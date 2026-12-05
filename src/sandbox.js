@@ -3,7 +3,7 @@ import { workspaces } from './store.js';
 import { forgetChat } from './shellfs.js';
 import { conflictName } from './mirror.js';
 
-export const PYODIDE_URL = 'https://cdn.jsdelivr.net/pyodide/v314.0.7/full/';
+export const PYODIDE_URL = 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder('utf-8', { fatal: false });

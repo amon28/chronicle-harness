@@ -337,17 +337,17 @@ export function pluginToPack(pl, { shell = false } = {}) {
         mcpServers.push({ name: s.name, url: s.url });
         if (s.type === 'sse') notes.push(`${s.name} uses the older SSE transport; Chronicle speaks Streamable HTTP, so it may not connect.`);
         const need = Object.keys(s.headers);
-        if (need.length) notes.push(`${s.name} wants header${need.length === 1 ? '' : 's'} ${need.join(', ')}: add ${need.length === 1 ? 'it' : 'them'} in Settings › MCP servers before switching it on.`);
+        if (need.length) notes.push(`${s.name} wants header${need.length === 1 ? '' : 's'} ${need.join(', ')}: add ${need.length === 1 ? 'it' : 'them'} in Settings › Connections › MCP servers before switching it on.`);
       }
     } else if (s.type === 'stdio' || s.command) {
       const all = [s.command, ...s.args, ...Object.values(s.env).map(String)].join(' ');
-      if (!shell) skipped.push({ what: `${label} (${s.command})`, why: 'it runs a program; that needs the built-in Linux (Settings › Linux terminal), which is not set up' });
+      if (!shell) skipped.push({ what: `${label} (${s.command})`, why: 'it runs a program; that needs the built-in Linux (Settings › Connections › Linux terminal), which is not set up' });
       else if (PLUGIN_VAR.test(all)) skipped.push({ what: `${label} (${s.command})`, why: 'it runs a program from the plugin folder, which only exists on a computer' });
       else {
         const env = Object.entries(s.env).filter(([, v]) => !/\$\{/.test(String(v)));
         const need = Object.entries(s.env).filter(([, v]) => /\$\{/.test(String(v))).map(([k]) => k);
         mcpServers.push({ name: s.name, command: [...env.map(([k, v]) => `${k}=${q(String(v))}`), s.command, ...s.args.map(q)].join(' ') });
-        if (need.length) notes.push(`${s.name} needs ${need.join(', ')}: put ${need.map((k) => k + '=…').join(' ')} in front of its command in Settings › MCP servers.`);
+        if (need.length) notes.push(`${s.name} needs ${need.join(', ')}: put ${need.map((k) => k + '=…').join(' ')} in front of its command in Settings › Connections › MCP servers.`);
       }
     } else skipped.push({ what: label, why: 'it has neither an address nor a command' });
   }

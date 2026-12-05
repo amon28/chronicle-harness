@@ -15,7 +15,7 @@ const loaderFor = (template) => {
   if (!loaders.has(template)) loaders.set(template, createTileLoader({ template, store }));
   return loaders.get(template);
 };
-/** Settings › Tools: forget the kept map tiles. */
+/** Settings › Tools & agent: forget the kept map tiles. */
 hooks.clearMapTiles = () => store.clear();
 
 // decoded tiles, so dragging redraws without waiting (a few dozen small pictures)

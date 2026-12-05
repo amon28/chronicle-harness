@@ -97,6 +97,7 @@ test('Claude Code in the model picker: pick, send, switch model and effort, usag
   await expect(reply).toContainText('(model sonnet, effort default, set: model=sonnet): echo second', { timeout: 15000 });
   await expect(app.locator('#effort-btn')).toBeVisible();
   await app.click('#effort-btn');
+  await app.click('#choose-list .menu-item:has(> span:text-is("Low"))');
   await expect(app.locator('#effort-btn')).toHaveText('🧠 low');
   await send(app, 'echo third');
   await expect(reply).toContainText('(model sonnet, effort low, set: model=sonnet,effort=low): echo third', { timeout: 15000 });

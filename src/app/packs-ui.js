@@ -42,7 +42,6 @@ function openPacks() {
   $('#pk-review').hidden = true;
   $('#pk-market').hidden = true;
   openDrawer(false);
-  openSheet('#settings-sheet', false);
   openSheet('#packs-sheet', true);
 }
 function review(text) {
@@ -249,7 +248,7 @@ async function searchReg() {
 async function addFromRegistry(h) {
   // a remote server if there is one (nothing runs on the phone), else the package in Linux
   const opt = h.options.find((o) => o.kind === 'remote') || h.options.find((o) => canUseShell() || globalThis.__ocmShell) || null;
-  if (!opt) return toast('This server only comes as a package, which needs the built-in Linux (Settings › Linux terminal)', 4500);
+  if (!opt) return toast('This server only comes as a package, which needs the built-in Linux (Settings › Connections › Linux terminal)', 4500);
   const what = opt.kind === 'remote' ? `connects to ${opt.url}` : `runs this in the built-in Linux:\n${opt.command}`;
   if (!confirm(`Add “${h.title}”${h.publisher ? ` by ${h.publisher}` : ''}?\n\nIt ${what}\n\nThe registry lists servers; it does not check them. Add only servers you trust.`)) return;
   const values = {};

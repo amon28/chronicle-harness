@@ -18,6 +18,7 @@ const shown = (node, page) => {
   return true;
 };
 
+const ITEMS = '.label, label.hint.inline, .toggle, h3.section, summary, .ghost-btn.block, .btn-grid > button, .link-btn';
 let index = null;
 function buildIndex() {
   const out = [];
@@ -29,7 +30,6 @@ function buildIndex() {
     titles[page] = label;
     out.push({ kind: 'page', page, label, hint: b.querySelector('.set-txt small')?.textContent || '', where: '', order: order++ });
   }
-  const ITEMS = '.label, label.hint.inline, .toggle, h3.section, summary, .ghost-btn.block, .btn-grid > button, .link-btn';
   for (const page of document.querySelectorAll('#settings-sheet .set-page')) {
     const pid = page.dataset.page;
     let section = '';
@@ -47,8 +47,31 @@ function buildIndex() {
       out.push({ kind: 'setting', page: pid, label: label.slice(0, 90), hint, where: `${titles[pid] || pid}${section && section !== label ? ` › ${section}` : ''}`, node, order: order++ });
     }
   }
+  // the sheets a Settings button opens (memory, usage, phone models, MCP) are searched too: their settings live there
+  for (const [sheetSel, openSel] of SUB_SHEETS) {
+    const sheet = $(sheetSel);
+    const opener = $(openSel);
+    const page = opener?.closest('.set-page');
+    if (!sheet || !page || !shown(opener, page)) continue;
+    const pid = page.dataset.page;
+    const title = textOf(sheet.querySelector('h2') || opener);
+    let section = '';
+    for (const node of sheet.querySelectorAll(ITEMS)) {
+      if (node.matches('h3.section')) section = textOf(node);
+      if (!shown(node, sheet) || (node.matches('button') && node.closest('.toggle, summary'))) continue;
+      const label = textOf(node);
+      if (!label || label.length < 2) continue;
+      out.push({ kind: 'setting', page: pid, opener, sheet, label: label.slice(0, 90), hint: extraOf(node), where: `${titles[pid] || pid} › ${title}${section && section !== label ? ` › ${section}` : ''}`, node, order: order++ });
+    }
+  }
   return out;
 }
+const SUB_SHEETS = [
+  ['#memory-sheet', '#settings-memory'],
+  ['#usage-sheet', '#open-usage'],
+  ['#models-sheet', '#open-models-2'],
+  ['#mcp-sheet', '#open-mcp'],
+];
 
 function render() {
   const q = $('#set-search').value;
@@ -75,7 +98,12 @@ function render() {
 /** Open the setting's page, scroll to it and light it up for a moment. */
 function go(e) {
   showSettingsPage(e.page);
-  const node = e.node;
+  let node = e.node;
+  if (e.opener) {
+    e.opener.click(); // a setting in a sheet Settings opens: open it over Settings first
+    // the sheet may have drawn its rows again as it opened: the row with the same words
+    if (!node?.isConnected || node.offsetParent === null) node = [...e.sheet.querySelectorAll(ITEMS)].find((n) => n.offsetParent !== null && textOf(n).slice(0, 90) === e.label) || node;
+  }
   if (!node?.isConnected) return;
   for (let d = node.closest('details'); d; d = d.parentElement?.closest('details')) d.open = true;
   const flash = [node];
@@ -99,4 +127,6 @@ $('#set-search').addEventListener('keydown', (e) => {
 new MutationObserver(() => {
   if ($('#settings-sheet').classList.contains('open')) index = null;
 }).observe($('#settings-sheet'), { attributes: true, attributeFilter: ['class'] });
+// …and after one of the sheets it opens closes: what it shows may have changed
+for (const [sheetSel] of SUB_SHEETS) $(sheetSel)?.addEventListener('sheet-close', () => (index = null));
 export { buildIndex as buildSettingsIndex };

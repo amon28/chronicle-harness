@@ -52,6 +52,7 @@ export function buildChatExport(conv, ctx = {}) {
     .map((p) => {
       const c = scrub(JSON.parse(JSON.stringify(p)));
       delete c.reimportUndo; // the card before its last re-import: this phone's undo, not the character
+      delete c.noMemory; // memory off for it (decision 360): this phone's choice, not the character
       const art = p.hasArt ? ctx.art?.[p.id] : null;
       if (art) c.art = art;
       else delete c.hasArt;
@@ -116,7 +117,7 @@ export function parseChatExport(text) {
 }
 
 // what makes two characters "the same": everything that shapes how it plays, not ids, pictures or bookkeeping
-const IGNORE = new Set(['id', 'builtin', 'hasArt', 'art', 'avatar', 'lorebookId', 'createdAt', 'updatedAt', 'lastUsed', 'order', 'usedByChat', 'reimportedAt', 'reimportUndo', 'sourcePicHash', 'lastModels']);
+const IGNORE = new Set(['id', 'builtin', 'hasArt', 'art', 'avatar', 'lorebookId', 'createdAt', 'updatedAt', 'lastUsed', 'order', 'usedByChat', 'reimportedAt', 'reimportUndo', 'sourcePicHash', 'lastModels', 'noMemory']);
 const stable = (v) => {
   if (Array.isArray(v)) return '[' + v.map(stable).join(',') + ']';
   if (v && typeof v === 'object')

@@ -63,6 +63,25 @@ test('per-chat sampler settings are sent', async ({ app, request }) => {
   expect(req.stop).toEqual(['Alex:']);
 });
 
+test('a sampler the model refuses is left out and the reply sent again (decision 286)', async ({ app, request }) => {
+  await app.click('#persona-name-btn');
+  await app.click('#chat-samplers summary');
+  await app.fill('#cs-min_p', '0.05');
+  await app.dispatchEvent('#cs-min_p', 'change');
+  await closeSheets(app);
+  await send(app, 'NOMINP hello');
+  await app.waitForFunction(() => !document.body.classList.contains('streaming'));
+  await expect(app.locator('.msg.assistant').last().locator('.msg-error')).toHaveCount(0);
+  await expect(app.locator('#toast')).toContainText('does not take min_p');
+  const req = await lastRequest(request);
+  expect(req).not.toHaveProperty('min_p');
+  // the next one leaves it out at once
+  await send(app, 'NOMINP again');
+  await app.waitForFunction(() => !document.body.classList.contains('streaming'));
+  await expect(app.locator('.msg.assistant').last().locator('.msg-error')).toHaveCount(0);
+  expect(await lastRequest(request)).not.toHaveProperty('min_p');
+});
+
 test('prompt inspector shows the last request', async ({ app }) => {
   await send(app, 'inspect me');
   await app.click('#chat-more-btn');

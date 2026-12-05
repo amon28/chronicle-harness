@@ -45,7 +45,7 @@ export async function searchRegistry(query, { http, limit = 30 }) {
   return [...byName.values()].sort((a, b) => (b.options.length > 0) - (a.options.length > 0));
 }
 
-/** A chosen option + the values you gave → the server to add to Settings › MCP servers. */
+/** A chosen option + the values you gave → the server to add to Settings › Connections › MCP servers. */
 export function serverFrom(entry, option, values = {}, { id, secret }) {
   const name = (entry.title || entry.name.split('/').pop() || 'server').slice(0, 30);
   if (option.kind === 'remote') {

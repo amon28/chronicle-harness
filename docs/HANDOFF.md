@@ -1,6 +1,6 @@
 # Chronicle – handoff
 
-Chronicle is an installable Android app: Capacitor 8 + Vite, vanilla JS. Package `dev.chronicle.app`, repo `amon28/chronicle-harness`. Chat, roleplay (SillyTavern-style), personas and memory, an agent with tools, OpenCode Go plus custom OpenAI-compatible endpoints.
+Chronicle is an installable Android app: Capacitor 9 + Vite, vanilla JS. Package `dev.chronicle.app`, repo `amon28/chronicle-harness`. Chat, roleplay (SillyTavern-style), personas and memory, an agent with tools, OpenCode Go plus custom OpenAI-compatible endpoints.
 
 ## Where things are
 - `src/` – app code. `src/app/*.js` is the UI/engine split: `core.js` (state, prefs), `engine.js` (replies, tools loop, per-chat runs), `render.js` (messages), `chatlist.js` (drawer, chat menu), `personas-ui.js`, `settings.js`, `extras.js`, plus feature modules (`review-ui`, `mods-ui`, `charview`, `select-ui`, `sortable`, `fence`, …).
@@ -15,9 +15,10 @@ Chronicle is an installable Android app: Capacitor 8 + Vite, vanilla JS. Package
 
 ## Working on it
 - Work branch: `ccr-3600dcaa-tmuwka`. PR #1 to `main` exists. Push only to the work branch.
+- **Before adding or changing any UI, read `docs/UI.md`.** It lists every control, sheet and entry point, the helpers to reuse (sheets, `chooseOne`/`askText`/`confirmSheet`, the sampler box, `modelFor`/`effortFor`, the 🧠 chip), and the rules. Extend what exists rather than adding a second copy, and keep the catalogue current.
 - Gate before every push: lint (`src` and `tests`), unit tests, all e2e. The author's script runs these and then commits and pushes; a change is not "done" until all three pass.
 - CI builds the APK on main, and on another branch only when the commit message has `[apk]` (Actions minutes are limited); otherwise build locally with the release key (`scripts/build-local.sh`). The signing keystore is never committed (secrets `OCM_KEYSTORE_BASE64`, `OCM_KEYSTORE_PASSWORD`).
-- Android code can be compile-checked offline (`./gradlew --offline compileDebugJavaWithJavac`) but only runs on a phone. `docs/DEV.md` sets that up on Windows (JDK 21 pinned for Gradle, command-line SDK, `scripts/proot-from-apk.ps1`) and the app can check its own native half on a device: `adb shell touch /sdcard/Android/data/dev.chronicle.app/files/selftest.key` once (the key: other apps cannot start the self-test), then `adb shell am start -n dev.chronicle.app/.MainActivity --es selftest 1`, then `adb logcat -s ChronicleSelfTest`.
+- Android code can be compile-checked offline (`./gradlew --offline compileDebugJavaWithJavac`) but only runs on a phone. `docs/DEV.md` sets that up on Windows (JDK 25 pinned for Gradle, command-line SDK, `scripts/proot-from-apk.ps1`) and the app can check its own native half on a device: `adb shell touch /sdcard/Android/data/dev.chronicle.app/files/selftest.key` once (the key: other apps cannot start the self-test), then `adb shell am start -n dev.chronicle.app/.MainActivity --es selftest 1`, then `adb logcat -s ChronicleSelfTest`.
 
 ## Status
 All approved features are shipped and pass the automated tests. Nothing marked below has been verified on a phone by the developer. `docs/DEVICE-TESTS.md` is the short on-phone checklist (37 steps, what only a phone can show) and the real acceptance test; `docs/DEVICE-TESTS-FULL.md` is the full per-feature reference (the section numbers in DECISIONS.md point there).

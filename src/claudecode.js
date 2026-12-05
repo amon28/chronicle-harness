@@ -18,7 +18,7 @@ export const ACP_PKG = '@agentclientprotocol/claude-agent-acp';
 export const ACP_BIN = 'claude-agent-acp';
 export const NODE_MIN = 22;
 /** Where Node comes from on Debian (its own nodejs is 20): the current LTS line, with its SHA256SUMS (decision 190). */
-export const NODE_DIST = 'https://nodejs.org/dist/latest-v24.x';
+export const NODE_DIST = 'https://nodejs.org/dist/latest-v26.x';
 /** Where the bridge script, its log, port and pid live in Linux (nothing secret is ever written here). */
 export const DIR = '/root/.cache/chronicle-claude';
 export const SHELL_ID = 'claude-code';
@@ -277,7 +277,16 @@ export function stopCmd({ dir = DIR } = {}) {
  * one, written to the port file) and the secret on its stdin, running claude-agent-acp in the chosen folder. Waits up
  * to ~20 s for the port and prints "@@PORT n", or "@@FAIL" with the end of the log.
  */
-export function startCmd({ cwd = '/root', secret, script = bridgeBody, dir = DIR } = {}) {
+/** The phone's time zone (an IANA name), for Claude Code's Linux: proot's Linux runs on UTC otherwise (decision 289). */
+export const phoneTz = () => {
+  try {
+    const z = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    return /^[A-Za-z_]+(\/[A-Za-z0-9_+-]+){0,2}$/.test(z) ? z : '';
+  } catch {
+    return '';
+  }
+};
+export function startCmd({ cwd = '/root', secret, script = bridgeBody, dir = DIR, tz = phoneTz() } = {}) {
   if (!/^[A-Za-z0-9_-]{16,}$/.test(String(secret || ''))) throw new Error('a bridge secret is needed');
   if (String(script).includes('OCM_EOF_ACP')) throw new Error('heredoc marker in the bridge');
   return [
@@ -292,6 +301,8 @@ export function startCmd({ cwd = '/root', secret, script = bridgeBody, dir = DIR
     `command -v ${ACP_BIN} >/dev/null 2>&1 || { echo "@@FAIL not-installed"; exit 0; }`,
     'CLI=$(command -v claude) || { echo "@@FAIL not-installed"; exit 0; }',
     'rm -f "$D/port"',
+    // the phone's time zone, when Linux knows it: Claude Code's "today" and \`date\` are the user's, not UTC (decision 289)
+    ...(tz && /^[A-Za-z_]+(\/[A-Za-z0-9_+-]+){0,2}$/.test(tz) ? [`[ -f '/usr/share/zoneinfo/${tz}' ] && export TZ='${tz}'`] : []),
     // printf is the shell's own: the secret is in no process's command line; the bridge reads it from stdin
     `printf '%s\\n' '${secret}' | CLAUDE_CODE_EXECUTABLE="$CLI" USE_BUILTIN_RIPGREP=0 DISABLE_AUTOUPDATER=1 setsid nohup python3 "$D/acp-bridge.py" --host 127.0.0.1 --port 0 --port-file "$D/port" --secret-stdin -- ${ACP_BIN} > "$D/bridge.log" 2>&1 &`,
     'echo $! > "$D/bridge.pid"',

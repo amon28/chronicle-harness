@@ -1,4 +1,4 @@
-// The assistant looks after the user's MCP servers (Settings › MCP servers), as it does their shortcuts (decision 213):
+// The assistant looks after the user's MCP servers (Settings › Connections › MCP servers), as it does their shortcuts (decision 213):
 // it lists them, searches the official registry, adds a server (a remote one by its address, or a package / command
 // run in the built-in Linux), connects to test it, switches servers and single tools on or off, trusts a server's
 // "read-only" labels, and removes one. Every change is shown to the user and waits for their OK. Secrets never pass
@@ -11,7 +11,7 @@ const fn = (name, description, properties, required = []) => ({ type: 'function'
 export const mcpManageDefs = () => [
   fn(
     'manage_mcp',
-    "The user's MCP servers (Settings › MCP servers): each adds tools named mcp_<server>_<tool>. action list: every server, on/off, its tools; search: the official MCP registry (query); add: a remote server by url, a command run in the built-in Linux (command, e.g. \"npx -y @modelcontextprotocol/server-memory\"), or a registry entry (registry: its name from search, option: which way to run it); test: connect and list its tools; enable / disable: switch a server on or off; set_tools: switch single tools off (disable_tools) or back on (enable_tools) – fewer tools keep the prompt small; trust: whether its read-only labels count (they let its read tools run in plan mode); remove. Every change asks the user first. You cannot set tokens, headers or secret values: for a server that needs one, tell the user to add it in Settings › MCP servers (or to sign in there).",
+    "The user's MCP servers (Settings › Connections › MCP servers): each adds tools named mcp_<server>_<tool>. action list: every server, on/off, its tools; search: the official MCP registry (query); add: a remote server by url, a command run in the built-in Linux (command, e.g. \"npx -y @modelcontextprotocol/server-memory\"), or a registry entry (registry: its name from search, option: which way to run it); test: connect and list its tools; enable / disable: switch a server on or off; set_tools: switch single tools off (disable_tools) or back on (enable_tools) – fewer tools keep the prompt small; trust: whether its read-only labels count (they let its read tools run in plan mode); remove. Every change asks the user first. You cannot set tokens, headers or secret values: for a server that needs one, tell the user to add it in Settings › Connections › MCP servers (or to sign in there).",
     {
       action: { type: 'string', enum: ['list', 'search', 'add', 'test', 'enable', 'disable', 'set_tools', 'trust', 'remove'] },
       name: { type: 'string', description: 'test / enable / disable / set_tools / trust / remove: the server name from list. add: the name to give it (its tools are mcp_<name>_…)' },
@@ -50,7 +50,7 @@ const where = (sv) => (sv.transport === 'stdio' ? `🐧 runs: ${masked(sv.comman
 const line = (sv) => {
   const off = (sv.disabledTools || []).length;
   const tools = sv.toolCount != null ? ` · ${sv.toolCount - off}/${sv.toolCount} tools on` : ' · not connected yet';
-  const auth = sv.oauth?.access ? ' · signed in' : sv.needsAuth ? ' · needs a sign-in (Settings › MCP servers)' : sv.token || sv.headers ? ' · has a token/headers' : '';
+  const auth = sv.oauth?.access ? ' · signed in' : sv.needsAuth ? ' · needs a sign-in (Settings › Connections › MCP servers)' : sv.token || sv.headers ? ' · has a token/headers' : '';
   return `${sv.name} – ${sv.enabled === false ? 'OFF' : 'on'} – ${where(sv)}${tools}${sv.trusted ? ' · read-only labels trusted' : ''}${auth}${sv.pack ? ` [pack ${sv.pack}]` : ''}${sv.registry ? ` [registry ${sv.registry}]` : ''}`;
 };
 const toolLine = (sv, t) => {
@@ -94,7 +94,7 @@ export async function runMcpManageTool(name, args, ctx) {
         sv.needsAuth = true;
         sv.wwwAuth = e.wwwAuth || '';
         mm.commit();
-        return { tools: null, text: `It needs a sign-in: ask the user to open Settings › MCP servers and tap Sign in next to ${sv.name}.` };
+        return { tools: null, text: `It needs a sign-in: ask the user to open Settings › Connections › MCP servers and tap Sign in next to ${sv.name}.` };
       }
       return { tools: null, text: `Could not connect: ${e?.message || e}` };
     }
@@ -133,14 +133,14 @@ export async function runMcpManageTool(name, args, ctx) {
       if (!opt) throw new Error(`${reg} has ${h.options.length} way(s) to run it (option 0–${h.options.length - 1})`);
       const vars = opt.kind === 'remote' ? opt.headers : opt.env;
       const secret = vars.filter((v) => v.secret && v.required);
-      if (secret.length) return { ok: false, result: `${h.title} needs ${secret.map((v) => v.name).join(', ')}, which ${secret.length === 1 ? 'is a secret' : 'are secrets'} – those are the user's to enter. Ask them to add it in Settings › MCP servers › Find servers (search "${reg.split('/').pop()}"), where it asks for ${secret.length === 1 ? 'it' : 'them'}.`, display: { error: 'needs a secret' } };
+      if (secret.length) return { ok: false, result: `${h.title} needs ${secret.map((v) => v.name).join(', ')}, which ${secret.length === 1 ? 'is a secret' : 'are secrets'} – those are the user's to enter. Ask them to add it in Settings › Connections › MCP servers › Find servers (search "${reg.split('/').pop()}"), where it asks for ${secret.length === 1 ? 'it' : 'them'}.`, display: { error: 'needs a secret' } };
       const values = {};
       for (const v of vars) {
         const given = args.values?.[v.name];
         if (given != null && !v.secret) values[v.name] = String(given);
         else if (v.required && !v.def) throw new Error(`${v.name} is required (${v.description || 'see the server\'s docs'}) – give it in values`);
       }
-      if (opt.kind !== 'remote' && !mm.canShell?.()) throw new Error('That option runs a package in the built-in Linux, which is not set up (Settings › Linux terminal). Pick a remote option, or ask the user to set up Linux first.');
+      if (opt.kind !== 'remote' && !mm.canShell?.()) throw new Error('That option runs a package in the built-in Linux, which is not set up (Settings › Connections › Linux terminal). Pick a remote option, or ask the user to set up Linux first.');
       const id = 'mcp_' + mm.uid().slice(0, 8);
       if (opt.kind === 'remote') {
         const headers = vars.filter((v) => values[v.name]).map((v) => `${v.name}: ${values[v.name]}`).join('\n');
@@ -163,7 +163,7 @@ export async function runMcpManageTool(name, args, ctx) {
       sv = { id: 'mcp_' + mm.uid().slice(0, 8), name: String(args.name || u.hostname.split('.').slice(-2, -1)[0] || 'server').trim(), url };
       what = `a remote server at ${masked(url)}`;
     } else if (args.command) {
-      if (!mm.canShell?.()) throw new Error('A command server runs in the built-in Linux, which is not set up (Settings › Linux terminal).');
+      if (!mm.canShell?.()) throw new Error('A command server runs in the built-in Linux, which is not set up (Settings › Connections › Linux terminal).');
       const command = String(args.command).trim();
       const guess = command.split(/\s+/).find((w) => /[@/]|server|mcp/i.test(w) && !/^-/.test(w)) || command.split(/\s+/)[0];
       sv = { id: 'mcp_' + mm.uid().slice(0, 8), name: String(args.name || guess.replace(/^@[^/]+\//, '').replace(/^(mcp-)?server-|-mcp$/g, '') || 'local').trim(), transport: 'stdio', command, bridgeSecret: mm.uid() + mm.uid() };

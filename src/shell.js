@@ -41,7 +41,7 @@ export async function shellStatus() {
 }
 
 // which Linux is installed (decision 190): Debian for new installs; an Alpine one from before keeps working until the
-// user switches (Settings › Linux terminal) – what the assistant is told to install packages with follows it
+// user switches (Settings › Connections › Linux terminal) – what the assistant is told to install packages with follows it
 let distro = 'debian';
 export const setDistro = (d) => (distro = String(d || '').toLowerCase() === 'alpine' ? 'alpine' : 'debian');
 export const linuxDistro = () => distro;
@@ -250,6 +250,38 @@ export async function runShell(cmd, { id = 'main', timeoutMs = 60000, mounts = '
     },
     signal,
   );
+}
+/**
+ * The git history Claude Code (or the assistant's shell) keeps in this chat's folder in Linux (decision 288): its .git
+ * stays in Linux and is not copied into the chat's files, so the Git history panel reads it here.
+ * → { repo: false } | { repo: true, branch, dirty, commits: [{ oid, at, message }] }
+ */
+export function parseGitLog(output) {
+  const out = String(output || '');
+  if (!/^@@GIT\s*$/m.test(out)) return { repo: false };
+  const branch = (/@@BRANCH (.*)/.exec(out)?.[1] || '').trim();
+  const dirty = Number((/@@DIRTY (\d+)/.exec(out) || [])[1] || 0);
+  const commits = out
+    .split('\n')
+    .filter((l) => l.startsWith('@@C\t'))
+    .map((l) => {
+      const [, oid, at, ...msg] = l.split('\t');
+      return { oid, at: Number(at) * 1000, message: msg.join('\t') };
+    });
+  return { repo: true, branch, dirty, commits };
+}
+export async function chatGitLog(convId, n = 15) {
+  if (!canUseShell()) return { repo: false, unavailable: true };
+  const mount = await mountSpec(null, convId);
+  const cmd = `cd /workspace 2>/dev/null && command -v git >/dev/null && git rev-parse --is-inside-work-tree >/dev/null 2>&1 && { echo "@@GIT"; echo "@@BRANCH $(git rev-parse --abbrev-ref HEAD 2>/dev/null)"; echo "@@DIRTY $(git status --porcelain 2>/dev/null | wc -l)"; git log -n ${Math.max(1, Math.min(50, n | 0))} --format='@@C%x09%h%x09%ct%x09%s' 2>/dev/null; }; true`;
+  const id = 'chat:' + convId + ':git';
+  usedShells.add(id);
+  try {
+    const r = await runShell(cmd, { id, timeoutMs: 60000, mounts: mount.mounts });
+    return parseGitLog(r.output);
+  } finally {
+    releaseShell(id);
+  }
 }
 /** A helper job's own shell is not needed any more: let it end once what runs in it (a nohup / setsid server) ends. */
 export function releaseShell(id) {
@@ -469,7 +501,7 @@ export async function runShellTool(args, ctx) {
   if (!canUseShell()) return { ok: false, result: 'The Linux shell is only available in the Android app.', display: { error: 'unavailable' } };
   const st = await shellStatus();
   if (!st.available) return { ok: false, result: 'This phone cannot run the built-in Linux (it needs a 64-bit ARM phone and the app build that includes it).', display: { error: 'unavailable' } };
-  if (!st.installed) return { ok: false, result: 'Linux is not installed yet. Ask the user to open Settings → Linux terminal and tap Install (Debian, about 30 MB), then try again.', display: { error: 'not installed' } };
+  if (!st.installed) return { ok: false, result: 'Linux is not installed yet. Ask the user to open Settings › Connections › Linux terminal and tap Install (Debian, about 30 MB), then try again.', display: { error: 'not installed' } };
   const asked = String(args.command || '').trim();
   if (!asked) throw new Error('command is required');
   // a helper's command starts in the chat's /workspace like its Python does (decision 182): the chat's shell keeps the

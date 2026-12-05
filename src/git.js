@@ -38,6 +38,12 @@ export function httpClient(send) {
 
 const AUTHOR = (name) => ({ name: name || 'Chronicle', email: 'chronicle@localhost' });
 const IGNORE = (p) => p.startsWith('.out/') || p.startsWith('node_modules/') || p.startsWith('.cache/');
+/**
+ * Names git itself refuses in a tree, as isomorphic-git does since 1.4x: `.git` in any case, its 8.3 name `git~1`,
+ * and a part that is only dots or spaces. Such a file stays out of the commit, so one odd name does not stop every
+ * auto-commit after it.
+ */
+export const UNSAFE_PATH = (p) => String(p).split('/').some((s) => /^\.git$/i.test(s) || /^git~1$/i.test(s) || /^[. ]+$/.test(s));
 
 /** A repo handle for one workspace. store: { git: {path: bytes} } (persisted by the caller). */
 export function repo(workspace, store) {
@@ -54,7 +60,7 @@ export function repo(workspace, store) {
     async commitAll(message, { author } = {}) {
       const g = await git();
       if (!has()) await g.init({ ...base, defaultBranch: 'main' });
-      const rows = await g.statusMatrix({ ...base, filter: (p) => !IGNORE(p) });
+      const rows = await g.statusMatrix({ ...base, filter: (p) => !IGNORE(p) && !UNSAFE_PATH(p) });
       let changed = 0;
       for (const [p, head, wd, stage] of rows) {
         if (head === 1 && wd === 1 && stage === 1) continue;

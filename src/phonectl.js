@@ -1,5 +1,5 @@
 /**
- * The phone itself as tools (Settings › Tools › Phone status & controls):
+ * The phone itself as tools (Settings › Tools & agent › Phone status & controls):
  *   phone_status  – battery, heat, storage, memory, device, network, sound, next alarm (nothing that identifies the
  *                   user, so no question); with what "wifi" / "wifi_scan" the Wi-Fi network names, after an OK per chat
  *   phone_control – flashlight, volume, media keys, vibration, clipboard (an OK per chat; reading the clipboard asks

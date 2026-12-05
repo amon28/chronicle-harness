@@ -89,3 +89,23 @@ describe('read_lorebook with copies of the same name', () => {
     expect((await rmt('read_lorebook', { name: 'lb3' }, ctx)).result).toContain('2 entries');
   });
 });
+
+describe('memory off for the chat or its persona (decision 360)', () => {
+  it('the memory tool is not offered, and a call anyway reads and saves nothing', async () => {
+    const names = (e) => manageDefs(e).map((d) => d.function.name);
+    expect(names({})).toContain('memory');
+    expect(names({ memoryTool: true })).toContain('memory');
+    expect(names({ memoryTool: false })).not.toContain('memory');
+    expect(names({ memoryTool: false })).toContain('manage_mod'); // the other tools stay
+    const { ctx, calls } = mk();
+    ctx.memoryOff = true;
+    const list = await runManageTool('memory', { action: 'list' }, ctx);
+    expect(list.ok).toBe(false);
+    expect(list.result).not.toContain('Mochi');
+    expect(list.result).toMatch(/Memory is off/);
+    await runManageTool('memory', { action: 'add', text: 'Lives in Manila' }, ctx);
+    await runManageTool('memory', { action: 'forget', id: 'm1' }, ctx);
+    expect(ctx.settings.memories).toHaveLength(2);
+    expect(calls).toHaveLength(0);
+  });
+});

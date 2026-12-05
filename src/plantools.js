@@ -41,6 +41,18 @@ export function cleanTodos(items) {
   return out.slice(0, 30);
 }
 
+/**
+ * The model stopped while its to-do list still has open items (decision 280, owner: "the todo list sometimes is not
+ * being followed or skipped… when all is done it forgets to close it"): sent back once, to bring the list in line with
+ * what it did. → the note, or '' when nothing is open. An empty list or one that is all done needs nothing.
+ */
+export function todoCheckNote(todos) {
+  const open = (Array.isArray(todos) ? todos : []).filter((t) => t && t.status !== 'done');
+  if (!open.length) return '';
+  const lines = open.map((t) => `- ${t.status === 'in_progress' ? '▶ ' : ''}${String(t.text || '').slice(0, 160)}`).join('\n');
+  return `[To-do check – from the app, not from the user] You are finishing, but your to-do list still has ${open.length} open item${open.length === 1 ? '' : 's'}:\n${lines}\n\nCall todo_write now so the list says what really happened: mark done what is done; a step you skipped, either do it now or drop it from the list and say why in one line; keep an item open only if it really is still going (a job running in the background) or waits for the user. Do not repeat your answer – after the update, end with one short line (or nothing).`;
+}
+
 export async function runPlanTool(name, args, ctx) {
   if (name === 'todo_write') {
     const items = cleanTodos(args.items);

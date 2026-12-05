@@ -1,5 +1,5 @@
 // Decision 154: cross-chat recall of your own words, and batched learning.
-import { test, expect, send, MOCK } from './helpers.js';
+import { test, expect, send, MOCK, closeSheets, offeredTools } from './helpers.js';
 
 const all = async (request) => (await (await request.get(MOCK + '/__requests')).json()).filter((r) => r.messages);
 // the system prompt and the per-turn context after the history (memories are there since decision 199)
@@ -141,5 +141,100 @@ test.describe('long story memory and recall by name (roleplay)', () => {
     expect(after).toContain('Mira hid the silver key'); // fits the last messages
     expect(after).toContain('Recalled from earlier in this story');
     expect(after).toContain('I pick up the Moonblade from the altar'); // by name, no embeddings needed
+  });
+});
+
+// the persona's memory switch is in its editor (decision 360)
+async function personaMemory(app, on) {
+  await app.click('#menu-btn');
+  await app.click('#open-personas');
+  await app.click('#persona-list .persona-item:has-text("Assistant")');
+  await expect(app.locator('#pe-memory')).toBeChecked({ checked: !on });
+  await app.locator('#pe-memory').setChecked(on);
+  await app.click('#pe-save');
+  await closeSheets(app);
+}
+
+test.describe('memory off for a whole persona (decision 360)', () => {
+  test.use({ appSettings: { prefs: { learn: true, useMemory: true, episodes: false, learnEvery: 1 }, memories: [{ id: 'mb1', text: 'Alex keeps bees on the roof', scope: 'global', createdAt: 1, updatedAt: 1, source: 'manual' }] } });
+  test('off in the persona editor: nothing learned or sent in this chat or a new one; the chat shows why; on again', async ({ app, request }) => {
+    const learns = async () => (await all(request)).filter(isLearn);
+    const lastReply = async () => JSON.stringify((await replies(request)).at(-1).messages);
+    await send(app, 'I have been hiking in the Alps this summer');
+    await expect.poll(async () => (await learns()).length).toBe(1);
+    expect(await lastReply()).toContain('keeps bees');
+    await personaMemory(app, false);
+    // the chat's own switch shows off, greyed, and says why
+    await app.click('#persona-name-btn');
+    await expect(app.locator('#chat-memory')).not.toBeChecked();
+    await expect(app.locator('#chat-memory')).toBeDisabled();
+    await expect(app.locator('#chat-memory-note')).toBeVisible();
+    await expect(app.locator('#chat-memory-note')).toContainText('Memory is off for Assistant in its persona settings');
+    await app.click('#chat-mem-box summary');
+    await expect(app.locator('#chat-mem-info')).toContainText('Memory is off for Assistant');
+    await closeSheets(app);
+    await send(app, 'My favourite trail goes past three lakes');
+    await app.waitForTimeout(700);
+    expect(await learns()).toHaveLength(1);
+    expect(await lastReply()).not.toContain('keeps bees');
+    // a new chat with the same persona: still off
+    await app.click('#menu-btn');
+    await app.click('#drawer-new');
+    await send(app, 'Next year I want to try the Dolomites with my sister');
+    await app.waitForTimeout(700);
+    expect(await learns()).toHaveLength(1);
+    expect(await lastReply()).not.toContain('keeps bees');
+    // and it stays off after a reload (kept with the persona)
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    await personaMemory(app, true);
+    // back in the first chat: what was said there while memory was off is not learned now that it is on
+    await app.click('#menu-btn');
+    await app.click('.conv-item >> nth=1');
+    await expect(app.locator('.msg.user').nth(1)).toContainText('three lakes');
+    await app.click('#persona-name-btn'); // the chat's switch is as it was
+    await expect(app.locator('#chat-memory')).toBeChecked();
+    await expect(app.locator('#chat-memory')).toBeEnabled();
+    await expect(app.locator('#chat-memory-note')).toBeHidden();
+    await closeSheets(app);
+    await send(app, 'My sister and I want to camp by a glacier lake');
+    await expect.poll(async () => (await learns()).length).toBe(2);
+    const batch = (await learns())[1].messages.at(-1).content;
+    expect(batch).toContain('glacier lake');
+    expect(batch).not.toContain('three lakes');
+    expect(await lastReply()).toContain('keeps bees');
+  });
+});
+
+test.describe('memory off for a persona with tools on (decision 360)', () => {
+  test.use({ appSettings: { prefs: { tools: true, useMemory: true } } });
+  test('its chats are not offered the memory tool; the other tools stay', async ({ app, request }) => {
+    const toolsOf = async () => offeredTools((await replies(request)).at(-1));
+    await send(app, 'hello');
+    expect(await toolsOf()).toContain('memory');
+    await personaMemory(app, false);
+    await send(app, 'hello again');
+    const now = await toolsOf();
+    expect(now).not.toContain('memory');
+    expect(now).toContain('read_lorebook'); // only the memory tool goes
+  });
+});
+
+test.describe("notes of what happened, with a persona's memory off for a while (decision 360)", () => {
+  test.use({ appSettings: { prefs: { learn: true, useMemory: true, episodes: true, episodeEvery: 4 } } });
+  test('the stretch said while off is passed over, not noted once it is on again', async ({ app, request }) => {
+    const notes = async () => (await all(request)).filter((r) => sysOf(r).includes('personal memory of past chats'));
+    await personaMemory(app, false);
+    await send(app, 'My secret project is a treehouse for the cat');
+    await send(app, 'The treehouse has a rope ladder');
+    await app.waitForTimeout(2500); // notes are written 1.5 s after a reply
+    expect(await notes()).toHaveLength(0);
+    await personaMemory(app, true);
+    await send(app, 'I started learning the cello last week');
+    await send(app, 'The cello teacher is very patient');
+    await expect.poll(async () => (await notes()).length, { timeout: 8000 }).toBe(1);
+    const asked = JSON.stringify((await notes())[0].messages);
+    expect(asked).toContain('cello');
+    expect(asked).not.toContain('treehouse');
   });
 });

@@ -6,8 +6,12 @@ import { shellChecks } from './shellguard.js';
 const FILE_TOOLS = new Set(['write_file', 'edit_file', 'apply_patch', 'move_file']);
 const PHONE_TOOLS = new Set(['phone_write']);
 const CHECK_TOOLS = new Set(['run_python', 'preview_page', 'shell_job']);
-// files nobody runs: notes, docs, captures and spilled output do not need a check
-const NOT_CODE = /(^|\/)\.out\/|^output\/screenshots\/|^downloads\/|\.(md|markdown|txt|rst|log)$/i;
+// files nobody runs: notes, docs, captures and spilled output do not need a check – nor pictures, sound, video,
+// documents and archives (decision 343: a picture make_image saved was "sent back once to check")
+const NOT_CODE = /(^|\/)\.out\/|^output\/screenshots\/|^downloads\/|\.(md|markdown|txt|rst|log|png|jpe?g|gif|webp|bmp|heic|heif|avif|ico|tiff?|mp3|wav|ogg|oga|opus|m4a|aac|flac|mp4|m4v|webm|mov|mkv|avi|pdf|epub|docx?|xlsx?|pptx?|odt|zip|gz|tgz|tar|7z|rar|ttf|otf|woff2?|gguf|safetensors|onnx|tflite)$/i;
+// tools whose files are what they make or fetch (a picture, a capture, a page), not code someone runs
+// (fetch_url, web_search and view_images never get here: they run as reads, with no file snapshot)
+const MAKER_TOOLS = new Set(['make_image', 'screenshot_page', 'take_photo', 'deep_research', 'show_image']);
 const SERVED = /^(https?:\/\/)?(127\.0\.0\.1|localhost|0\.0\.0\.0|[\w-]+\.workspace\.localhost)([:/]|$)|^\/?workspace\//i;
 
 const argsOf = (raw) => {
@@ -95,6 +99,7 @@ export function workTracker() {
         if (ok && args.path && !NOT_CODE.test(String(args.path))) changed.set('/phone/' + String(args.path).replace(/^\/+/, ''), name);
         return;
       }
+      if (MAKER_TOOLS.has(name)) return; // what it made is the answer, not work to run (decision 343)
       // file tools, a shell command that only wrote files, a script or helper that changed files without running any
       for (const p of paths) changed.set(p, name);
       if (FILE_TOOLS.has(name) && !paths.length) return; // it failed or changed nothing

@@ -4,7 +4,7 @@ import { setIconPack } from '../icons.js';
 // usage history, backup & restore.
 import { Capacitor } from '@capacitor/core';
 import { streamChat, needsProxy, setModelRoutes, PROVIDER_PRESETS, listProviderModels, httpRequest, hasBalance, providerBalance, hasSpend, providerSpend } from '../api.js';
-import { conversations, saveSettings, secureStorageActive, art } from '../store.js';
+import { conversations, saveSettings, secureStorageActive, art, pictures } from '../store.js';
 import { fmtBytes } from '../files.js';
 import { renderMarkdown as mdRender, hydrateRich } from '../markdown.js';
 import { cleanOsmUrl } from '../osm.js';
@@ -46,7 +46,7 @@ function showSettingsPage(page) {
   $('#set-title').textContent = setPage ? SET_TITLES[setPage] : 'Settings';
   $('#settings-sheet .sheet-card').scrollTop = 0;
 }
-document.querySelectorAll('.set-item').forEach((b) => (b.onclick = () => showSettingsPage(b.dataset.page)));
+document.querySelectorAll('.set-item[data-page]').forEach((b) => (b.onclick = () => showSettingsPage(b.dataset.page))); // Image Studio opens its own sheet
 $('#set-back').onclick = () => showSettingsPage(null);
 
 // ---------- Settings › Prompts: every built-in instruction, editable ----------
@@ -140,9 +140,11 @@ $('#prompts-search').addEventListener('input', renderPromptsPage);
 // auto-save: every change in Settings is applied right away
 let setSaveTimer = null;
 // before the roleplay page shows another preset: what was typed for this one is saved into it first
+// Only while Settings is open: the form is filled when it opens, so read at any other time it would put its HTML
+// defaults (no key, boxes unticked) or values since changed in other sheets over the settings (docs/UI.md).
 hooks.flushSettings = () => {
   clearTimeout(setSaveTimer);
-  readSettingsForm();
+  if ($('#settings-sheet').classList.contains('open')) readSettingsForm();
 };
 const autoSave = () => {
   clearTimeout(setSaveTimer);
@@ -164,10 +166,38 @@ $('#settings-sheet').addEventListener('change', (e) => e.target.closest('.set-pa
 
 function openSettings(page) {
   showSettingsPage(typeof page === 'string' ? page : !state.settings.apiKey ? 'account' : null);
+  fillSettingsForm();
+  openDrawer(false);
+  openSheet('#settings-sheet', true);
+}
+// a sheet over Settings changed something Settings shows too (memory, the agent mode, a default persona…): Settings
+// shows it when it is back on top, so a later change there does not put the old value back (decision 303)
+// (not after the small question sheets a Settings page opens itself – a pick there is not saved yet)
+const QUESTION_SHEETS = new Set(['#settings-sheet', '#pick-sheet', '#choose-sheet', '#text-sheet']);
+hooks.sheetClosed = (id) => {
+  if (!QUESTION_SHEETS.has(id) && $('#settings-sheet').classList.contains('open')) fillSettingsForm({ refresh: true });
+};
+/**
+ * Show a saved number in its choice list. A value not in the list (from a backup, an older version or the AI) is
+ * added as its own choice, so saving Settings keeps it instead of rounding it to a neighbour.
+ */
+function setSelectKeep(sel, v, label) {
+  sel.querySelector('option[data-kept]')?.remove();
+  if (![...sel.options].some((o) => Number(o.value) === v)) {
+    const o = el('option', null, label(v));
+    o.value = String(v);
+    o.dataset.kept = '1';
+    sel.append(o);
+  }
+  sel.value = String(v);
+}
+/** Settings' fields from the settings. refresh: Settings is already open – the preset being edited and the cards
+ *  opened by hand stay as they are. */
+function fillSettingsForm({ refresh = false } = {}) {
   const s = state.settings;
   $('#api-key').value = s.apiKey;
   // the OpenCode Go card opens by itself while there is no key; its summary says what is set
-  $('#ocg-box').open = !s.apiKey;
+  if (!refresh) $('#ocg-box').open = !s.apiKey;
   $('#ocg-sum').textContent = s.apiKey ? `Key saved${s.workspaceId ? ' · usage meters on' : ''}${pref('zenFree') ? ' · Zen free models' : ''}` : 'No key yet – add your API key here';
   $('#proxy-url').value = s.proxyUrl;
   $('#workspace-id').value = s.workspaceId || '';
@@ -201,11 +231,12 @@ function openSettings(page) {
   $('#pref-rp-lore').checked = pref('rpLore');
   $('#pref-rp-recall').checked = pref('rpRecall');
   $('#pref-tracker').checked = pref('tracker');
+  $('#pref-living-lore').checked = pref('livingLore');
   $('#pref-tracker-fields').value = pref('trackerFields') || '';
   fillSamplerBox('rps', state.settings.rpSamplers || {});
   $('#pref-rp-main').value = pref('rpMain') || '';
   $('#pref-rp-main').placeholder = DEFAULT_MAIN + '\n' + RP_GUIDE;
-  fillPresetPage(state.settings.rpPresetId || ''); // the roleplay fields show the default preset
+  fillPresetPage(refresh ? undefined : state.settings.rpPresetId || ''); // the roleplay fields show the default preset (or, back from a sheet over Settings, the one being edited)
   fillCtxSelect($('#pref-ctx-rp'), pref('ctxLimitRp'));
   fillCtxSelect($('#pref-ctx-other'), pref('ctxLimitOther'));
   $('#pref-story').checked = pref('storyMemory');
@@ -259,6 +290,9 @@ function openSettings(page) {
   $('#pref-code-wrap').checked = pref('codeWrap');
   $('#pref-memory').checked = pref('useMemory');
   $('#pref-episodes').checked = pref('episodes');
+  const whole = (v, min, max, def) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.min(max, Math.max(min, Math.round(Number(v)))) : def);
+  setSelectKeep($('#pref-episode-every'), whole(pref('episodeEvery'), 2, 500, 16), (v) => `${v} messages`);
+  setSelectKeep($('#pref-py-timeout'), whole(pref('pyTimeout'), 5, 3600, 120), (v) => (v % 60 ? `${v} seconds` : `${v / 60} minutes`));
   $('#pref-tools').checked = pref('tools');
   $('#pref-tool-web').checked = pref('toolWeb');
   $('#pref-tool-python').checked = pref('toolPython');
@@ -293,10 +327,11 @@ function openSettings(page) {
   fillRpColors();
   rpPreview();
   $('#settings-status').textContent = '';
+  // the newest of a backup you saved yourself and an automatic one (decision 277): it said "No backup yet" right under
+  // the automatic backup's "Last backup: …"
   const lb = pref('lastBackup');
-  $('#backup-status').textContent = lb ? `Last backup: ${new Date(lb).toLocaleString()}` : 'No backup yet – your data only lives on this phone.';
-  openDrawer(false);
-  openSheet('#settings-sheet', true);
+  const auto = state.settings.autoBackup?.last || 0;
+  $('#backup-status').textContent = lb || auto ? `Last backup: ${new Date(Math.max(lb || 0, auto)).toLocaleString()}${auto >= (lb || 0) ? ` (automatic, in “${state.settings.autoBackup?.folder?.name || 'your folder'}”)` : ' (saved by you)'}` : 'No backup yet – your data only lives on this phone.';
 }
 $('#open-settings').onclick = openSettings;
 $('#proxy-block').hidden = !needsProxy;
@@ -349,6 +384,7 @@ function readSettingsForm() {
     rpLore: $('#pref-rp-lore').checked,
     rpRecall: $('#pref-rp-recall').checked,
     tracker: $('#pref-tracker').checked,
+    livingLore: $('#pref-living-lore').checked,
     trackerFields: $('#pref-tracker-fields').value.trim(),
     rpMain: $('#pref-rp-main').value,
     ctxLimitRp: Number($('#pref-ctx-rp').value) || 0,
@@ -380,6 +416,8 @@ function readSettingsForm() {
     codeWrap: $('#pref-code-wrap').checked,
     useMemory: $('#pref-memory').checked,
     episodes: $('#pref-episodes').checked,
+    episodeEvery: Number($('#pref-episode-every').value) || 16,
+    pyTimeout: Number($('#pref-py-timeout').value) || 120,
     toolsRp: $('#pref-tools-rp').checked,
     rpColors: $('#pref-rp-colors').checked,
     rpAction: $('#pref-rp-action').dataset.picked ? $('#pref-rp-action').value : '',
@@ -403,7 +441,7 @@ function readSettingsForm() {
     leanTools: $('#pref-lean-tools').value,
     cacheHour: $('#pref-cache-hour').checked,
     toolCreate: $('#pref-create').checked,
-    localModel: $('#pref-local').checked,
+    toolImage: $('#pref-image-tool').checked,
     toolBrowser: $('#pref-browser').checked,
     toolShell: $('#pref-shell').checked,
     toolPreview: $('#pref-preview').checked,
@@ -575,7 +613,6 @@ function openSkills() {
     d.append(el('div', 'label', 'Parameters'), params, el('div', 'label', 'Code'), code, del);
     list.append(d);
   }
-  openSheet('#settings-sheet', false);
   openSheet('#skills-sheet', true);
 }
 $('#open-skills').onclick = openSkills;
@@ -698,7 +735,6 @@ function openMcp() {
     row.append(on, info, test, auth, del);
     list.append(row, status);
   }
-  openSheet('#settings-sheet', false);
   openSheet('#mcp-sheet', true);
 }
 $('#open-mcp').onclick = openMcp;
@@ -707,7 +743,7 @@ $('#mcp-add').onclick = () => {
   if (!url) return toast('Enter the server URL (https://…) or a command (npx …)');
   if (!/^https?:\/\//.test(url)) {
     // a command: a stdio server, run in the app's Linux behind mcp-bridge
-    if (!canUseShell()) return toast('Commands need the built-in Linux – Settings › Linux terminal. Or enter an https:// URL.', 4500);
+    if (!canUseShell()) return toast('Commands need the built-in Linux – Settings › Connections › Linux terminal. Or enter an https:// URL.', 4500);
     const guess = url.split(/\s+/).find((w) => /[@/]|server|mcp/i.test(w) && !/^-/.test(w)) || url.split(/\s+/)[0];
     const name = $('#mcp-name').value.trim() || guess.replace(/^@[^/]+\//, '').replace(/^(mcp-)?server-|-mcp$/g, '').slice(0, 24) || 'local';
     state.settings.mcpServers.push({ id: 'mcp_' + uid().slice(0, 8), name, transport: 'stdio', command: url, bridgeSecret: uid() + uid(), enabled: true });
@@ -822,7 +858,6 @@ function openProviders() {
   }
   $('#prov-main').hidden = false;
   $('#prov-edit').hidden = true;
-  openSheet('#settings-sheet', false);
   openSheet('#prov-sheet', true);
 }
 function editProvider(p, preset) {
@@ -980,7 +1015,7 @@ function openUsageHistory() {
   const bud = $('#uh-budget');
   bud.value = pref('dailyBudgetM') || 0;
   bud.onchange = () => {
-    (state.settings.prefs ||= {}).dailyBudgetM = Math.max(0, Number(bud.value) || 0);
+    setPref('dailyBudgetM', Math.max(0, Number(bud.value) || 0));
     saveSettings(state.settings);
     $('#uh-budget-note').textContent = state.settings.prefs.dailyBudgetM ? `Warns when today passes ${state.settings.prefs.dailyBudgetM}M` : 'No limit';
   };
@@ -994,7 +1029,6 @@ function openUsageHistory() {
     tbl.append(row);
   }
   openDrawer(false);
-  openSheet('#settings-sheet', false);
   openSheet('#usage-sheet', true);
 }
 $('#open-usage').onclick = openUsageHistory;
@@ -1102,7 +1136,7 @@ $('#move-export').onclick = async () => {
   btn.disabled = false;
 };
 $('#move-linux-import').onclick = async () => {
-  if (!(await linuxReady())) return moveSay('✗ Set up Linux first (Settings › Linux terminal), then import its home folder.');
+  if (!(await linuxReady())) return moveSay('✗ Set up Linux first (Settings › Connections › Linux terminal), then import its home folder.');
   if (!confirm('Unpack a Linux home archive (chronicle-linux-home-….tar.gz) into /root? Files of the same name there are replaced.')) return;
   const btn = $('#move-linux-import');
   btn.disabled = true;
@@ -1217,7 +1251,7 @@ async function renderStorage() {
   // the chats as the app has them, sized a few at a time so the page stays responsive; the files from the workspace index
   // (count and size per chat) – not every chat and every file read from the database at once (decision 258)
   await hooks.loadAllMessages?.(); // the chats whose messages are not loaded yet (decision 260)
-  const [wss, arts, est] = await Promise.all([workspaceSummaries().catch(() => []), art.all().catch(() => ({})), navigator.storage?.estimate?.().catch(() => null)]);
+  const [wss, arts, est, pics] = await Promise.all([workspaceSummaries().catch(() => []), art.all().catch(() => ({})), navigator.storage?.estimate?.().catch(() => null), pictures.list().catch(() => [])]);
   const convs = [...state.convs];
   const chats = [];
   for (let i = 0; i < convs.length; i++) {
@@ -1238,7 +1272,9 @@ async function renderStorage() {
   const sum = (l) => l.reduce((n, x) => n + x.bytes, 0);
   const settingsBytes = approxSize(state.settings);
   box.innerHTML = '';
-  const total = sum(chats) + sum(files) + sum(arts2) + settingsBytes;
+  // the Image tab's picture history (decision 320 review): its pictures, and their small copies (about 8 KB each)
+  const picBytes = pics.reduce((n, r) => n + (r.bytes || 0) + 8192, 0);
+  const total = sum(chats) + sum(files) + sum(arts2) + settingsBytes + picBytes;
   box.append(el('p', 'hint', `About ${fmtBytes(total)} in total${est?.usage ? ` (the phone reports ${fmtBytes(est.usage)} used by the app's storage)` : ''}.`));
 
   const section = (title, list, size, row, empty) => {
@@ -1283,6 +1319,19 @@ async function renderStorage() {
       toast(x.p ? 'Full art removed' : 'Deleted');
       renderStorage();
     }, true)), 'No full-size art saved.');
+  if (pics.length)
+    box.append(
+      line(`🕘 Picture history (${pics.length} picture${pics.length === 1 ? '' : 's'})`, picBytes, btn('Open', () => {
+        openSheet('#settings-sheet', false);
+        hooks.openPictureHistory?.();
+      }), btn('Delete all', async () => {
+        if (!confirm(`Delete all ${pics.length} pictures in the history? This cannot be undone.`)) return;
+        await pictures.remove(pics.map((r) => r.id));
+        toast('Picture history deleted');
+        hooks.paintPictureCount?.();
+        renderStorage();
+      }, true)),
+    );
   const mem = state.settings.memories?.length || 0;
   box.append(line(`⚙ Settings, personas, ${mem} memories, lorebooks`, settingsBytes));
 }

@@ -1,5 +1,6 @@
 // Shared core: app state, preferences, persona lookups and small DOM helpers.
 // Imports nothing from the other app modules, so it is always fully initialised first.
+import { localParts } from '../localfigures.js';
 import { Capacitor } from '@capacitor/core';
 import { isCcModel, setModelRoutes } from '../api.js';
 import { isErrorText, logError } from '../errorlog.js';
@@ -60,6 +61,17 @@ if (!Array.isArray(state.settings.providers)) state.settings.providers = [];
 // Chub blocks the native client (Cloudflare) – existing Chub endpoints switch to browser requests
 for (const pv of state.settings.providers) if (!pv.via && /chub\.ai/i.test(pv.baseUrl || '')) Object.assign(pv, { via: 'browser', auth: 'ch-api-key' });
 setModelRoutes(state.models, state.settings.providers); // cached list: route Zen / custom models before the first refresh
+// the old in-browser model (Qwen2.5 0.5B on transformers.js) is gone (decision 298): a chat that used it picks again
+if (state.settings.model === 'local:qwen2.5-0.5b' || state.settings.prefs?.localModel != null) {
+  if (state.settings.model === 'local:qwen2.5-0.5b') delete state.settings.model;
+  delete state.settings.prefs?.localModel;
+  saveSettings(state.settings);
+}
+// …and from the model list kept from last time, so an offline start does not offer it (decision 298 review)
+if (state.models.some((m) => m.id === 'local:qwen2.5-0.5b')) {
+  state.models = state.models.filter((m) => m.id !== 'local:qwen2.5-0.5b');
+  cache('models', state.models);
+}
 if (!Array.isArray(state.settings.memories)) state.settings.memories = [];
 if (ensureSnippets(state.settings)) saveSettings(state.settings);
 if (!Array.isArray(state.settings.lorebooks)) state.settings.lorebooks = [];
@@ -85,18 +97,20 @@ for (const p of state.settings.personas) {
   if (p.card && p.cardMode == null && typeof p.card.description === 'string' && p.prompt === cardPrompt(p.card)) p.cardMode = true;
 }
 const lorebookById = (id) => state.settings.lorebooks.find((b) => b.id === id);
-const memoryOn = (conv = state.current) => pref('useMemory') && !conv?.noMemory;
+// Memory can be off for the whole app (Settings › Memory), one chat (incognito) or one persona in every chat (decision
+// 360). A group has no one persona: each speaker is checked where it learns or is sent its memories.
+const memoryOn = (conv = state.current, p = isGroup(conv) ? null : chatPersona(conv)) => pref('useMemory') && !conv?.noMemory && !p?.noMemory;
 // Two sides of the app: 💬 Chats (assistants, agents) and 🎭 Roleplay (characters, groups)
 const rpPersonaFlag = (p) => !!(p?.cardMode || p?.rp || ['roleplay', 'narrator'].includes(p?.id));
 const convIsRp = (c) =>
   c?.group?.members?.length ? c.group.members.some((id) => rpPersonaFlag(state.settings.personas.find((p) => p.id === id))) : rpPersonaFlag(state.settings.personas.find((p) => p.id === c?.personaId));
 const toolsOn = (conv = state.current) => conv?.tools ?? chatPersona(conv)?.tools ?? (convIsRp(conv) ? pref('toolsRp') : pref('tools'));
 const enabledTools = (conv = state.current) => applyToolset(enabledToolsAll(conv), chatPersona(conv)?.toolset);
-const enabledToolsAll = (conv = state.current) => ({ web: pref('toolWeb'), python: pref('toolPython'), files: true, phone: canUsePhoneFolder() && pref('toolPhone'), pc: pcList(state.settings).length ? pcList(state.settings) : false, intents: canOpenApps() && pref('toolIntents'), device: canUseDevice() && pref('toolDevice'), phonectl: canUsePhoneCtl() && pref('toolPhoneCtl'), private: privateOn(), skills: (state.settings.agentSkills || []).filter((k) => k.enabled !== false), delegate: pref('toolDelegate'), creator: pref('toolCreate'), browser: canControlBrowser() && pref('toolBrowser'), shell: canUseShell() && pref('toolShell'), preview: canControlBrowser() && pref('toolPreview'), modAuthor: !!(pref('modTools') || chatPersona(conv)?.modTools), autonomy: true, goal: conv?.goal || null, planMode: !!conv?.planMode, plan: conv?.plan || null, advisor: !!pref('advisorModel') && (state.models.some((m) => m.id === pref('advisorModel')) || (isCcModel(pref('advisorModel')) && !!hooks.ccJobModels?.().length)), claudecode: (pref('toolClaudeCode') && hooks.ccTaskInfo?.(conv)) || false });
+const enabledToolsAll = (conv = state.current) => ({ web: pref('toolWeb'), python: pref('toolPython'), files: true, phone: canUsePhoneFolder() && pref('toolPhone'), pc: pcList(state.settings).length ? pcList(state.settings) : false, intents: canOpenApps() && pref('toolIntents'), device: canUseDevice() && pref('toolDevice'), phonectl: canUsePhoneCtl() && pref('toolPhoneCtl'), private: privateOn(), skills: (state.settings.agentSkills || []).filter((k) => k.enabled !== false), delegate: pref('toolDelegate'), creator: pref('toolCreate'), browser: canControlBrowser() && pref('toolBrowser'), shell: canUseShell() && pref('toolShell'), preview: canControlBrowser() && pref('toolPreview'), modAuthor: !!(pref('modTools') || chatPersona(conv)?.modTools), autonomy: true, memoryTool: memoryOn(conv), goal: conv?.goal || null, planMode: !!conv?.planMode, plan: conv?.plan || null, advisor: !!pref('advisorModel') && (state.models.some((m) => m.id === pref('advisorModel')) || (isCcModel(pref('advisorModel')) && !!hooks.ccJobModels?.().length)), claudecode: (pref('toolClaudeCode') && hooks.ccTaskInfo?.(conv)) || false, image: pref('toolImage') !== false && !!hooks.canMakeImage?.() });
 
 // ---------- preferences ----------
 const pref = (k) => state.settings.prefs?.[k] ?? PREF_DEFAULTS[k];
-const PREF_DEFAULTS = { thinking: 'stream', compactStyle: 'both', checkWork: true, shellGuard: true, bypassDefault: false, advisorModel: '', textSize: 'm', enterSends: false, showStats: true, showTimes: true, updateCheck: true, notifyDone: true, autoResume: true, proactive: false, proactiveCap: 3, quietFrom: '22:00', quietTo: '08:00', autoContinue: true, ttsAuto: false, ttsDialogue: true, ttsSkipActions: false, ttsRate: 1, ttsEngine: '', ttsVoice: '', episodes: true, episodeEvery: 16, highlight: true, useMemory: true, learn: true, learnEvery: 3, crossRecall: false, learnModel: 'auto', tools: true, toolWeb: true, toolPython: true, maxSteps: 20, wrapUp: true, leanTools: 'auto', pyTimeout: 120, codeCollapse: 20, codeWrap: false, searchProvider: 'auto', autoTitle: true, autoCompact: true, compactAt: 0.8, outputStyle: 'default', showGoUsage: true, showClaudeUsage: true, perfTrace: false, memLimit: 12, smartMemory: false, toolPhone: true, toolIntents: true, toolDevice: true, toolPhoneCtl: true, modTools: false, fallbackModel: '', toolDelegate: true, toolClaudeCode: false, lazyTools: true, toolCreate: true, localModel: false, dailyBudgetM: 0, toolBrowser: false, tracker: false, trackerFields: '', toolShell: false, toolPreview: true, helperModel: 'auto', agentMode: 'ask', ctxLimitRp: 0, ctxLimitOther: 0, storyMemory: true, storyEvery: 16, storyModel: 'auto', userName: '', theme: 'system', iconPack: 'line', accent: '', toolsRp: false, mode: 'chat', rpColors: true, rpAction: '', rpQuote: '', tint: true, chatBg: 'none', rpBg: 'none', bgDim: 72, rpImpersonate: '', rpNames: false, rpNoEmoji: false, rpChoices: false, rpPrefill: '', rpNote: '', rpNoteDepth: 4, rpNoteRole: 'system', rpTrim: false, rpFixMarks: true, rpLore: true, rpRecall: true };
+const PREF_DEFAULTS = { thinking: 'stream', compactStyle: 'both', checkWork: true, shellGuard: true, bypassDefault: false, advisorModel: '', textSize: 'm', enterSends: false, showStats: true, showTimes: true, updateCheck: true, notifyDone: true, autoResume: true, proactive: false, proactiveCap: 3, quietFrom: '22:00', quietTo: '08:00', autoContinue: true, ttsAuto: false, ttsDialogue: true, ttsSkipActions: false, ttsRate: 1, ttsEngine: '', ttsVoice: '', episodes: true, episodeEvery: 16, highlight: true, useMemory: true, learn: true, learnEvery: 3, crossRecall: false, learnModel: 'auto', tools: true, toolWeb: true, toolPython: true, maxSteps: 20, wrapUp: true, leanTools: 'auto', pyTimeout: 120, codeCollapse: 20, codeWrap: false, searchProvider: 'auto', autoTitle: true, autoCompact: true, compactAt: 0.8, outputStyle: 'default', showGoUsage: true, showClaudeUsage: true, perfTrace: false, memLimit: 12, smartMemory: false, toolPhone: true, toolIntents: true, toolDevice: true, toolPhoneCtl: true, modTools: false, fallbackModel: '', toolDelegate: true, toolClaudeCode: false, lazyTools: true, toolCreate: true, toolImage: true, dailyBudgetM: 0, toolBrowser: false, tracker: false, trackerFields: '', livingLore: false, toolShell: false, toolPreview: true, helperModel: 'auto', agentMode: 'ask', ctxLimitRp: 0, ctxLimitOther: 0, storyMemory: true, storyEvery: 16, storyModel: 'auto', userName: '', theme: 'system', iconPack: 'line', accent: '', toolsRp: false, mode: 'chat', rpColors: true, rpAction: '', rpQuote: '', tint: true, chatBg: 'none', rpBg: 'none', bgDim: 72, rpImpersonate: '', rpNames: false, rpNoEmoji: false, rpChoices: false, rpPrefill: '', rpNote: '', rpNoteDepth: 4, rpNoteRole: 'system', rpTrim: false, rpFixMarks: true, rpLore: true, rpRecall: true };
 // The roleplay colours were stored even when never changed (the Settings form saves every field), as the dark theme's
 // values – on the light theme those are unreadable (2.4:1 and 1.8:1). Those two values count as "not picked".
 const OLD_RP_DEFAULTS = { rpAction: '#9aa4b2', rpQuote: '#f0b35a' };
@@ -265,9 +279,12 @@ function fmtUsage(u) {
     if (inT > 0 && u.usage.cached_tokens != null) parts.push(`${Math.round((100 * u.usage.cached_tokens) / inT)}% cached`);
     if (outT != null) parts.push(`${fmtTokens(outT)} out`);
   }
+  // an on-device model (decision 353): the engine's own figures
+  const lo = u.local;
+  if (lo) parts.push(...localParts(lo));
   // output tokens per second while it was writing (thinking included); the wait for the first token is apart
-  if (u.speed?.ms >= 200 && u.speed.out > 0) parts.push(`${(u.speed.out / (u.speed.ms / 1000)).toFixed(u.speed.out / (u.speed.ms / 1000) < 10 ? 1 : 0)} tok/s`);
-  if (u.speed?.ttft != null) parts.push(`${(u.speed.ttft / 1000).toFixed(1)} s to first`);
+  else if (u.speed?.ms >= 200 && u.speed.out > 0) parts.push(`${(u.speed.out / (u.speed.ms / 1000)).toFixed(u.speed.out / (u.speed.ms / 1000) < 10 ? 1 : 0)} tok/s`);
+  if (!lo && u.speed?.ttft != null) parts.push(`${(u.speed.ttft / 1000).toFixed(1)} s to first`);
   const a = u.opencode?.allowance ?? u.opencode;
   if (typeof a === 'number') parts.push(`$${a.toFixed(4)}`);
   else if (a && typeof a === 'object') {

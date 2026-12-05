@@ -1,0 +1,171 @@
+// JNI for LlamaPlugin.java → llama_engine.cpp (decision 296). Text crosses as UTF-8 bytes: Java's modified UTF-8
+// cannot carry emoji.
+#include <jni.h>
+
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "llama_engine.h"
+
+namespace {
+
+std::mutex err_lock;
+std::string last_error;
+
+std::string jstr(JNIEnv *env, jstring s) {
+    if (!s) return "";
+    const char *c = env->GetStringUTFChars(s, nullptr);
+    std::string out(c ? c : "");
+    if (c) env->ReleaseStringUTFChars(s, c);
+    return out;
+}
+
+std::string jbytes(JNIEnv *env, jbyteArray a) {
+    if (!a) return "";
+    jsize n = env->GetArrayLength(a);
+    std::string s((size_t) n, '\0');
+    if (n) env->GetByteArrayRegion(a, 0, n, reinterpret_cast<jbyte *>(&s[0]));
+    return s;
+}
+
+jbyteArray bytes(JNIEnv *env, const std::string &s) {
+    jbyteArray a = env->NewByteArray((jsize) s.size());
+    if (!a) return nullptr; // out of memory: Java has an OutOfMemoryError waiting
+    env->SetByteArrayRegion(a, 0, (jsize) s.size(), reinterpret_cast<const jbyte *>(s.data()));
+    return a;
+}
+
+// a Java String from UTF-8 bytes (NewStringUTF wants modified UTF-8, which emoji are not)
+jstring utf(JNIEnv *env, const std::string &s) {
+    jbyteArray b = bytes(env, s);
+    if (!b) return nullptr;
+    jclass str = env->FindClass("java/lang/String");
+    jmethodID ctor = env->GetMethodID(str, "<init>", "([BLjava/lang/String;)V");
+    jstring cs = env->NewStringUTF("UTF-8");
+    auto out = (jstring) env->NewObject(str, ctor, b, cs);
+    env->DeleteLocalRef(b);
+    env->DeleteLocalRef(cs);
+    env->DeleteLocalRef(str);
+    return out;
+}
+
+void fail(const std::string &why) {
+    std::lock_guard<std::mutex> g(err_lock);
+    last_error = why;
+}
+
+} // namespace
+
+// No C++ exception may cross into Java (it would end the app): each entry point catches them.
+extern "C" {
+
+JNIEXPORT void JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeInit(JNIEnv *env, jclass, jstring libDir, jstring stateDir) {
+    try {
+        chronicle::init_backends(jstr(env, libDir), jstr(env, stateDir));
+    } catch (const std::exception &x) {
+        fail(x.what());
+    }
+}
+
+JNIEXPORT jlong JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeLoad(JNIEnv *env, jclass, jstring path, jint nCtx, jint nThreads, jint nThreadsBatch, jint draft, jboolean gpu, jstring draftPath, jint ngram) {
+    chronicle::LoadOpts o;
+    o.gpu = gpu;
+    o.n_ctx = nCtx;
+    o.n_threads = nThreads;
+    o.n_threads_batch = nThreadsBatch;
+    o.draft = draft;
+    if (draftPath) o.draft_path = jstr(env, draftPath);
+    o.ngram = ngram; // decision 349
+    std::string err;
+    chronicle::Engine *e = nullptr;
+    try {
+        e = chronicle::load(jstr(env, path), o, err);
+    } catch (const std::exception &x) {
+        err = std::string("llama.cpp could not load it: ") + x.what();
+    }
+    if (!e) fail(err);
+    return reinterpret_cast<jlong>(e);
+}
+
+JNIEXPORT jstring JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeLastError(JNIEnv *env, jclass) {
+    std::lock_guard<std::mutex> g(err_lock);
+    return utf(env, last_error);
+}
+
+JNIEXPORT void JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeFree(JNIEnv *, jclass, jlong h) {
+    chronicle::free_engine(reinterpret_cast<chronicle::Engine *>(h));
+}
+
+JNIEXPORT void JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeCancel(JNIEnv *, jclass, jlong h) {
+    chronicle::cancel(reinterpret_cast<chronicle::Engine *>(h));
+}
+
+JNIEXPORT void JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeArm(JNIEnv *, jclass, jlong h) {
+    chronicle::arm(reinterpret_cast<chronicle::Engine *>(h));
+}
+
+// callback: an object with void onToken(byte[]). → a JSON object of figures, or {"error":…}
+JNIEXPORT jstring JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeGenerate(JNIEnv *env, jclass, jlong h, jobjectArray roles, jobjectArray contents, jfloat temp,
+                                                                         jint topK, jfloat topP, jfloat minP, jfloat repeatPenalty, jint seed, jint maxOut,
+                                                                         jboolean thinking, jint thinkBudget, jint draft, jint ngram, jboolean side, jobject callback) {
+    auto *e = reinterpret_cast<chronicle::Engine *>(h);
+    try {
+    std::vector<chronicle::ChatMsg> chat;
+    jsize n = env->GetArrayLength(roles);
+    for (jsize i = 0; i < n; i++) {
+        auto r = (jstring) env->GetObjectArrayElement(roles, i);
+        auto c = (jbyteArray) env->GetObjectArrayElement(contents, i);
+        chat.push_back({jstr(env, r), jbytes(env, c)});
+        env->DeleteLocalRef(r);
+        env->DeleteLocalRef(c);
+    }
+    chronicle::GenOpts g;
+    g.temp = temp;
+    g.top_k = topK;
+    g.top_p = topP;
+    g.min_p = minP;
+    g.repeat_penalty = repeatPenalty;
+    g.seed = (unsigned) seed;
+    g.max_out = maxOut;
+    g.thinking = thinking;
+    g.think_budget = thinkBudget; // decision 348: -1, no limit
+    g.draft = draft;
+    g.ngram = ngram; // decision 349: 0, off
+    g.side = side;
+    jclass cbClass = env->GetObjectClass(callback);
+    jmethodID onToken = env->GetMethodID(cbClass, "onToken", "([B)V");
+    std::string out = chronicle::generate(e, chat, g, [&](const std::string &piece) {
+        jbyteArray b = bytes(env, piece);
+        if (b) env->CallVoidMethod(callback, onToken, b);
+        if (b) env->DeleteLocalRef(b);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            chronicle::cancel(e);
+        }
+    });
+    env->DeleteLocalRef(cbClass);
+    return utf(env, out);
+    } catch (const std::exception &x) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return utf(env, std::string("{\"error\":\"the engine failed: ") + x.what() + "\"}");
+    }
+}
+
+JNIEXPORT void JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeSetThreads(JNIEnv *, jclass, jlong h, jint n) {
+    try {
+        chronicle::set_threads(reinterpret_cast<chronicle::Engine *>(h), n);
+    } catch (const std::exception &x) {
+        fail(x.what());
+    }
+}
+
+JNIEXPORT jstring JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeInfo(JNIEnv *env, jclass, jlong h) {
+    try {
+        return utf(env, chronicle::info(reinterpret_cast<chronicle::Engine *>(h)));
+    } catch (const std::exception &) {
+        return utf(env, "{}");
+    }
+}
+
+} // extern "C"

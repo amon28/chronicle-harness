@@ -8,29 +8,32 @@ real phone, and until now that meant pushing and waiting four minutes for CI. Th
 
 The machine needs three things that a fresh install does not have:
 
-1. **JDK 21.** Android Gradle Plugin 8.13 does not accept JDK 25 (it fails with *Unsupported class file
-   major version 69*). Keep your system JDK, but pin 21 for Gradle in `%USERPROFILE%\.gradle\gradle.properties`:
+1. **JDK 25.** LiteRT-LM 0.20 ships Java 25 classes (*class file major version 69*), so Gradle has to run on
+   JDK 25; JDK 21 stops at the first compile. If your system JDK is older, pin 25 for Gradle in
+   `%USERPROFILE%\.gradle\gradle.properties` (use your install's folder name):
 
    ```
-   org.gradle.java.home=C:/Program Files/Eclipse Adoptium/jdk-21.0.13.9-hotspot
+   org.gradle.java.home=C:/Program Files/Eclipse Adoptium/jdk-25.0.5.11-hotspot
    org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
    ```
 
 2. **Android SDK** (command-line tools are enough; no Studio):
 
    ```powershell
-   winget install EclipseAdoptium.Temurin.21.JDK
+   winget install EclipseAdoptium.Temurin.25.JDK
    # download commandlinetools-win-*_latest.zip from developer.android.com/studio, unpack to
    #   %LOCALAPPDATA%\Android\Sdk\cmdline-tools\latest
    & "$env:LOCALAPPDATA\Android\Sdk\cmdline-tools\latest\bin\sdkmanager.bat" --licenses
-   & "$env:LOCALAPPDATA\Android\Sdk\cmdline-tools\latest\bin\sdkmanager.bat" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+   & "$env:LOCALAPPDATA\Android\Sdk\cmdline-tools\latest\bin\sdkmanager.bat" "platform-tools" "platforms;android-37.0" "build-tools;36.0.0"
    ```
 
    Then `android/local.properties` (gitignored) needs one line:
    `sdk.dir=C:/Users/<you>/AppData/Local/Android/Sdk`.
 
 3. **The proot libraries.** `android/app/src/main/jniLibs/arm64-v8a/` is gitignored and CI fills it with
-   `scripts/fetch-proot.sh` (which needs bash, `ar` and `patchelf`). On Windows, take the four `.so` out
+   `scripts/fetch-proot.sh` (which needs bash, `ar` and `patchelf`). The on-device image engine
+   (`libstable_diffusion_core.so`, local-dream via Off Grid AI) goes there too: `scripts/fetch-sd.sh` (bash + curl;
+   pinned and SHA-256 checked). On Windows, take the four `.so` out
    of the APK CI already built:
 
    ```powershell
@@ -38,6 +41,14 @@ The machine needs three things that a fresh install does not have:
    ```
 
    Without this a local build runs, but the shell reports *"this phone cannot run the built-in Linux"*.
+
+4. **llama.cpp (the GGUF engine, decision 296).** `scripts/fetch-llama.sh` clones llama.cpp at a pinned release into
+   `android/app/src/main/cpp/llama.cpp` (gitignored); the build compiles it with the NDK (`ndk;30.0.16248370`,
+   `cmake;4.1.2` from the SDK manager). Without it the Android build stops at CMake.
+   The first build also needs network access: llama.cpp's CMake downloads Arm's KleidiAI kernels from GitHub.
+   The engine (`android/app/src/main/cpp/llama_engine.cpp`) is also built for your computer and checked against real
+   GGUF files: `scripts/test-llama-host.sh model.gguf [more.gguf…]` (needs cmake and a C++ compiler; CI runs it with
+   SmolLM2 135M and Qwen 3.5 0.8B MTP).
 
 ## The loop
 
@@ -49,8 +60,8 @@ cd android
 ./gradlew :app:installDebug         # needs a phone on adb
 ```
 
-`npx cap sync android` is the step that bites: without it Gradle fails with
-*could not read cordova.variables.gradle*. CI runs it before every build.
+`npx cap sync android` is the step that bites: it copies the built web app (`dist/`) into the Android project and
+lists the plugins for Gradle. Without it the APK carries an old web app, or none. CI runs it before every build.
 
 ## The phone
 

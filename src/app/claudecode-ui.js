@@ -57,7 +57,7 @@ function render() {
     if (st.installing || polling) parts.push('Installing…');
     else if (installed) parts.push(`✓ Claude Code ${st.claude} installed (Node ${st.node})`);
     if (installed && upd && !st.installing && !polling) parts.push(`⬆ Update available: ${upd.latest} (you have ${upd.installed})`);
-    else if (st.nodeMajor && st.nodeMajor < NODE_MIN) parts.push(`Node ${st.node} is too old: Claude Code needs Node ${NODE_MIN} or newer. Remove and install Linux again (Settings › Linux terminal) to get the newest Alpine.`);
+    else if (st.nodeMajor && st.nodeMajor < NODE_MIN) parts.push(`Node ${st.node} is too old: Claude Code needs Node ${NODE_MIN} or newer. Remove and install Linux again (Settings › Connections › Linux terminal) to get the newest Alpine.`);
     else if (!installed) parts.push('Not installed yet.');
     if (installed) parts.push(st.auth === 'yes' ? `✓ ${authLabel(st)} (in Claude Code)` : `${authLabel(st)} – sign in inside Claude Code (step 2)`);
     if (run.running) parts.push(`● running on 127.0.0.1:${run.port} in ${run.cwd}`);
@@ -101,7 +101,7 @@ async function refresh() {
   }
   const s = await shellStatus();
   if (!s.available) st = { unavailable: 'This phone cannot run the built-in Linux.' };
-  else if (!s.installed) st = { unavailable: 'Install Linux first: Settings › Linux terminal › Install.' };
+  else if (!s.installed) st = { unavailable: 'Install Linux first: Settings › Connections › Linux terminal › Install.' };
   else {
     try {
       st = await readStatus();
@@ -207,7 +207,7 @@ hooks.ccWarm = (conv) => {
   const cc = conv?.acp ? conv.acp.agentId === AGENT_ID : !!hooks.ccShown?.();
   // the background protection is held while a Claude Code chat is the open one: Android stopping the app's Linux
   // in the background kills every open session with it, and the next message pays the whole ladder again
-  hooks.ccKeepAlive?.(cc && !!(st?.installed || hooks.ccIsReady?.()));
+  hooks.ccKeepAlive?.(cc && !!(st?.installed || hooks.ccIsReady?.()), conv?.acp ? conv : null);
   if (!cc || warming || !(st?.installed || hooks.ccIsReady?.())) return;
   if (bridgeState().running) {
     hooks.ccPrewarm?.(conv); // already up: the chat's dead session is picked up now, not when you press send

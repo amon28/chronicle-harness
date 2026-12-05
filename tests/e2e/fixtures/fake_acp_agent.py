@@ -7,7 +7,7 @@
 # to the "chronicle" http server the way Claude Code's MCP client does (initialize, notifications/initialized,
 # tools/list, tools/call), in a thread, and echoes what came back; "mcp-info" lists the servers and _meta it got.
 # session/cancel (decision 167) ends a turn that waits on its permission question with stopReason "cancelled".
-import json, os, sys, threading, urllib.request, urllib.error
+import json, os, sys, threading, time, urllib.request, urllib.error
 # FAKE_ACP_STORE (decision 234): like Claude Code, sessions are kept on disk – a restarted agent can session/resume them
 STORE = os.environ.get("FAKE_ACP_STORE", "")
 def stored():
@@ -88,12 +88,43 @@ def mcp_run(pid, sid, line):
         chunk(sid, "MCP failed: " + repr(e))
     send({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn"}})
 CURSORS = False
+BG_N = 0
+ASYNC = False  # the client declared claude-agent-acp's asyncTasks (decision 284)
+def upd(sid, u): send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": u}})
+def bg_task(pid, sid, last):
+    # as Claude Code with Bash run_in_background: the command's result says so, the turn ends, the command runs on;
+    # when it ends Claude Code takes a turn by itself (no prompt) – reported as async tasks to a client that asked
+    old = last == "bg-task-old"
+    tell = ASYNC and not old
+    global BG_N
+    BG_N += 1
+    tid = "bx%d" % (6 + BG_N)
+    out = "/tmp/tasks/" + tid + ".output"
+    upd(sid, {"sessionUpdate": "tool_call", "toolCallId": "t-bg" + tid, "title": "python3 search.py", "kind": "execute", "status": "in_progress"})
+    upd(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "t-bg" + tid, "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "Command running in background with ID: " + tid + ". Output is being written to: " + out}}]})
+    if tell:
+        upd(sid, {"sessionUpdate": "async_task_spawned", "asyncTaskId": tid, "name": "Background task", "taskType": "shell", "description": "python3 search.py", "showInTranscript": True, "canStop": True, "toolCallId": "t-bg" + tid, "outputFilePath": out})
+    chunk(sid, "The search runs in the background.")
+    send({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn"}})
+    if last == "bg-task-long":
+        return  # ends only when it is stopped
+    time.sleep(4)
+    if tell:
+        upd(sid, {"sessionUpdate": "async_task_state_update", "asyncTaskId": tid, "state": "completed", "summary": "Background command completed (exit code 0)"})
+        upd(sid, {"sessionUpdate": "async_task_spawned", "asyncTaskId": "autonomous-turn-1", "name": "Claude is working", "taskType": "turn", "description": "Background command \"python3 search.py\" completed (exit code 0)", "showInTranscript": False, "canStop": True})
+    for w in ["The search ", "finished: ", "269 songs matched."]:
+        chunk(sid, w)
+        time.sleep(0.2)
+    upd(sid, {"sessionUpdate": "usage_update", "used": 40000, "size": 1000000})
+    if tell:
+        upd(sid, {"sessionUpdate": "async_task_state_update", "asyncTaskId": "autonomous-turn-1", "state": "completed"})
 def chunk(sid, text): send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
 for line in sys.stdin:
     m = json.loads(line)
     if m.get("method") == "initialize":
         # like claude-agent-acp (decision 253): cursors for a client that declares session.cursors, and session/fork
         CURSORS = ((m.get("params") or {}).get("clientCapabilities") or {}).get("session", {}).get("cursors") is not None
+        ASYNC = "asyncTasks" in ((((m.get("params") or {}).get("clientCapabilities") or {}).get("_meta") or {}).get("jetbrains", {}).get("air", {}).get("capabilities") or [])
         caps = {"close": {}, "systemPrompt": {"mode": {"override": {}}}, "fork": {}}
         if STORE:
             caps["resume"] = {}
@@ -137,6 +168,14 @@ for line in sys.stdin:
     elif m.get("method") == "session/prompt":
         text = "".join(b.get("text", "") for b in m["params"]["prompt"])
         sid = m["params"]["sessionId"]
+        # the time line the app puts first (decision 289): kept for "what-time", then set aside like Claude Code reads past it
+        sent_at = ""
+        if text.startswith("[Sent ") and "]\n" in text:
+            sent_at, text = text.split("\n", 1)
+        if text.endswith("what-time"):
+            chunk(sid, "TIME " + (sent_at or "none"))
+            send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
+            continue
         if sessions.get(sid, {}).get("closed"):  # as claude-agent-acp: a closed session is gone
             send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32603, "message": "Session not found"}})
             continue
@@ -164,10 +203,19 @@ for line in sys.stdin:
         if last == "signed out":
             send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32000, "message": "Invalid API key · Please run /login"}})
             continue
+        if "[The user sent nothing – carry on." in text:
+            # a "carry on" with nothing typed, sent into the chat's own session (decision 287)
+            chunk(sid, "CARRY-ON in " + sid + (" with guidance" if "[For this reply only" in text else "") + " | prompt lines: " + str(text.count("\n") + 1))
+            send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
+            continue
+        if last.startswith("bg-task"):
+            threading.Thread(target=bg_task, args=(m["id"], sid, last), daemon=True).start()
+            continue
         if last.startswith("mcp "):
             threading.Thread(target=mcp_run, args=(m["id"], sid, last), daemon=True).start()
             continue
-        if last.endswith("show-prompt"):
+        # (the roleplay's reply instructions may follow the user's words – decision 305)
+        if last.endswith("show-prompt") or "show-prompt\n\n[How to write your reply" in text:
             # decision 238: what a roleplay sends – the session's system prompt and the whole message
             s = sessions[sid]
             chunk(sid, "SESSION<<" + s["sp"] + ">>MESSAGE<<" + text + ">>")
@@ -215,6 +263,10 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Edit main.py", "kind": "edit", "status": "pending"}}})
         send({"jsonrpc": "2.0", "id": 900, "method": "session/request_permission", "params": {"sessionId": sid, "toolCall": {"toolCallId": "t1", "title": "Edit main.py"}, "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}, {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]}})
         pending[900] = (m["id"], sid, text)
+    elif m.get("method") == "_session/async_task/stop":
+        p = m["params"]
+        upd(p["sessionId"], {"sessionUpdate": "async_task_state_update", "asyncTaskId": p["asyncTaskId"], "state": "stopped"})
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {}})
     elif m.get("method") == "session/cancel":
         # Stop (decision 167): a turn waiting on its permission question ends as cancelled
         sid = m["params"]["sessionId"]

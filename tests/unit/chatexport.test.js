@@ -143,3 +143,14 @@ describe('Chronicle chat import', () => {
     expect(detectChatFile('')).toBe(null);
   });
 });
+
+describe('memory off for a character (decision 360)', () => {
+  it('is not exported, and toggling it does not make the same character look new on re-import', () => {
+    const off = { ...sera, noMemory: true };
+    const x = buildChatExport(conv, { ...ctx, personas: [off, finn] });
+    expect(x.characters.find((c) => c.name === 'Seraphina').noMemory).toBeUndefined();
+    // exported with memory on, re-imported here after switching it off: still the same character
+    const plan = planChatImport(parseChatExport(JSON.stringify(buildChatExport(conv, ctx))), { personas: [off, { ...finn, apiKey: undefined }], userPersonas: [me], lorebooks: [book], ...ids() });
+    expect(plan.addPersonas).toEqual([]);
+  });
+});

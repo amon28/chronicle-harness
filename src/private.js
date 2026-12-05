@@ -1,5 +1,5 @@
 /**
- * Sensitive phone access (Settings › Tools › 🔒 Sensitive phone access) – three things, each off until the user
+ * Sensitive phone access (Settings › Tools & agent › 🔒 Sensitive phone access) – three things, each off until the user
  * switches it on:
  *   notifications – other apps' notifications, from the apps the user ticked only (list once per chat; dismiss and open
  *                   ask every time). Needs Android's notification access for Chronicle (NotifyListener.java).
@@ -161,7 +161,7 @@ function failed(e, what) {
   const m = String(e?.message || e);
   const code = e?.code || '';
   if (code === 'BACKGROUND') return { ok: false, result: `Chronicle is not on screen, so ${what} cannot be done now. Ask the user to open Chronicle and try again.`, display: { error: 'not on screen', path: what } };
-  if (code === 'NOT_CONNECTED') return { ok: false, result: "Android's notification access for Chronicle is off (or Android has not connected it yet). The user can turn it on in Settings › Tools › 🔒 Sensitive phone access.", display: { error: 'no notification access', path: what } };
+  if (code === 'NOT_CONNECTED') return { ok: false, result: "Android's notification access for Chronicle is off (or Android has not connected it yet). The user can turn it on in Settings › Tools & agent › 🔒 Sensitive phone access.", display: { error: 'no notification access', path: what } };
   if (code === 'NOT_FOUND') return { ok: false, result: 'That notification is gone (dismissed, or replaced by a newer one). Call notifications list again.', display: { error: 'gone', path: what } };
   if (code === 'NOT_CLEARABLE') return { ok: false, result: 'That notification cannot be dismissed (the app keeps it there while it works).', display: { error: 'cannot be dismissed', path: what } };
   if (code === 'NO_ACTION') return { ok: false, result: 'That notification has nothing to open.', display: { error: 'nothing to open', path: what } };
@@ -183,12 +183,12 @@ export async function runPrivateTool(name, args = {}, ctx = {}) {
   if (name === 'notifications') {
     const nt = ctx.notify;
     if (!nt) return unavailable("Other apps' notifications are only available in the Android app.");
-    if (!priv.notifications) return unavailable('Reading notifications is switched off (Settings › Tools › 🔒 Sensitive phone access).');
+    if (!priv.notifications) return unavailable('Reading notifications is switched off (Settings › Tools & agent › 🔒 Sensitive phone access).');
     if (!ctx.ask || ctx.unattended) return nobodyHere('Reading notifications');
     const action = String(args.action || 'list');
     if (!['list', 'dismiss', 'open'].includes(action)) return { ok: false, result: 'notifications needs action list, dismiss or open.', display: { error: 'unknown action' } };
     const allowed = priv.apps.filter((p) => !appBlocked(p));
-    if (!allowed.length) return unavailable('No app is allowed yet: the user picks the apps whose notifications the assistant may read in Settings › Tools › 🔒 Sensitive phone access.');
+    if (!allowed.length) return unavailable('No app is allowed yet: the user picks the apps whose notifications the assistant may read in Settings › Tools & agent › 🔒 Sensitive phone access.');
     const names = allowed.map((p) => priv.labels[p] || p);
     if (action === 'list') {
       const no = await deviceOkOnce(ctx, 'notifications', `Let the assistant read your notifications from ${names.slice(0, 6).join(', ')}${names.length > 6 ? ` and ${names.length - 6} more` : ''} in this chat?\n\n(Only these apps. One-time codes ${priv.showCodes ? 'are shown – you switched that on' : 'are hidden'}. What it reads goes to your AI provider with the chat.)`, 'Allow');
@@ -245,7 +245,7 @@ export async function runPrivateTool(name, args = {}, ctx = {}) {
   if (name === 'messages') {
     const ms = ctx.messages;
     if (!ms) return unavailable('Text messages and the call log are only available in the Android app.');
-    if (!priv.messages) return unavailable('Reading text messages and calls is switched off (Settings › Tools › 🔒 Sensitive phone access).');
+    if (!priv.messages) return unavailable('Reading text messages and calls is switched off (Settings › Tools & agent › 🔒 Sensitive phone access).');
     if (!ctx.ask || ctx.unattended) return nobodyHere('Reading text messages and the call log');
     const action = String(args.action || '');
     if (action !== 'sms_search' && action !== 'calls') return { ok: false, result: 'messages needs action sms_search or calls.', display: { error: 'unknown action' } };

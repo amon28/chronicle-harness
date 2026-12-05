@@ -141,6 +141,9 @@ test('the assistant can make a roleplay preset and make it the default, after yo
   expect(noir.rpNote).toBe('Rain, always rain.');
   expect(noir.rpPhi).toMatch(/Let the story breathe/);
   expect(s.rpPresetId).toBe(noir.id);
+  // Settings was never opened: saving the presets left the rest of the settings as they were (the key, the prefs)
+  expect(s.apiKey).toBe('good');
+  expect(s.prefs.userName).toBe('Alex');
 });
 
 // Decision 265: a roleplay persona that is not a full card – its greeting and extra greetings can be changed too

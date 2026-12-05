@@ -41,21 +41,42 @@ public class GenerationService extends Service {
         return PendingIntent.getActivity(ctx, req, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
-    @Override
-    public int onStartCommand(Intent intent, int flags, int startId) {
-        channels(this);
-        String title = intent != null && intent.getStringExtra("title") != null ? intent.getStringExtra("title") : "Writing a reply…";
-        String text = intent != null && intent.getStringExtra("text") != null ? intent.getStringExtra("text") : "Keeps going if you switch apps";
-        Notification n = new NotificationCompat.Builder(this, CH_WORK)
+    /**
+     * The ongoing notification (decision 283): the chat that is running, tapping it opens that chat, and two buttons –
+     * Open, and Stop (NotifActionReceiver, kind "work": the app stops its replies and this service).
+     */
+    static Notification work(Context ctx, String title, String text, String uri, boolean stop) {
+        channels(ctx);
+        PendingIntent open = openApp(ctx, uri, 1);
+        NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, CH_WORK)
                 .setSmallIcon(R.drawable.ic_tile)
                 .setContentTitle(title)
                 .setContentText(text)
                 .setOngoing(true)
                 .setSilent(true)
-                .setProgress(0, 0, true)
-                .setContentIntent(openApp(this, "chronicle://open", 1))
-                .build();
-        startedAt = System.currentTimeMillis();
+                .setOnlyAlertOnce(true)
+                .setContentIntent(open)
+                .addAction(new NotificationCompat.Action.Builder(0, "Open", open).build());
+        if (stop) {
+            Intent i = new Intent(ctx, NotifActionReceiver.class);
+            i.putExtra("id", "");
+            i.putExtra("kind", "work");
+            i.putExtra("action", "stop");
+            i.putExtra("nid", ID_WORK);
+            b.addAction(new NotificationCompat.Action.Builder(0, "Stop", PendingIntent.getBroadcast(ctx, ID_WORK, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)).build());
+        }
+        return b.build();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        channels(this);
+        String title = intent != null && intent.getStringExtra("title") != null ? intent.getStringExtra("title") : "Writing a reply…";
+        String text = intent != null && intent.getStringExtra("text") != null ? intent.getStringExtra("text") : "Keeps going if you switch apps";
+        String uri = intent != null && intent.getStringExtra("uri") != null ? intent.getStringExtra("uri") : "chronicle://open";
+        boolean stop = intent != null && intent.getBooleanExtra("stop", false);
+        Notification n = work(this, title, text, uri, stop);
+        if (!running) startedAt = System.currentTimeMillis(); // a second start only changes what the notification says
         try {
             // Android 14+: special use has no time limit (dataSync stops after 6 hours on Android 15)
             if (Build.VERSION.SDK_INT >= 34) startForeground(ID_WORK, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);

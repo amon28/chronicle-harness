@@ -56,7 +56,7 @@ export async function runRecipe(conv, name, argText = '', args = null) {
     conv.messages.push({ role: 'user', content: s.text, at: Date.now(), recipe: { name: r.name, step: i + 1, total: steps.length, label: s.label } });
     persist(conv);
     if (state.current === conv) renderMessages();
-    await runCompletion(null, { conv });
+    await (conv.acp && hooks.acpRespond ? hooks.acpRespond(conv) : runCompletion(null, { conv })); // a Claude Code chat: Claude Code answers (decision 287)
     const last = conv.messages[conv.messages.length - 1];
     if (last?.error || state.stopped.has(conv.id)) {
       if (state.current === conv) toast(`Recipe ${r.name} stopped at step ${i + 1} of ${steps.length}`, 4000);
@@ -99,6 +99,7 @@ function openRecipes() {
       const run = el('button', 'act', 'Run');
       run.onclick = () => askArgs(r, (argText) => {
         openSheet('#recipes-sheet', false);
+        openSheet('#settings-sheet', false); // the chat it runs in shows (decision 303)
         runRecipe(state.current, r.name, argText).catch((e) => toast(e.message, 4500));
       });
       row.append(run);
@@ -119,7 +120,6 @@ function openRecipes() {
   $('#rc-main').hidden = false;
   $('#rc-editor').hidden = true;
   openDrawer(false);
-  openSheet('#settings-sheet', false);
   openSheet('#recipes-sheet', true);
 }
 /** Ask for the parameters (only when it has any). */

@@ -20,6 +20,7 @@ export const CC_TOOLS = new Set([
   'web_search',
   'view_images',
   'show_image',
+  'make_image', // the phone's image model (decision 306): the picture shows under Claude Code's reply
   'phone_folder',
   'phone_list',
   'phone_read',
@@ -60,7 +61,26 @@ export const CC_TOOLS = new Set([
   'edit_lorebook',
   'read_lorebook',
   'shortcuts',
+  // saving a skill into Chronicle (decision 339): Claude Code's own Skill tool only runs installed ones, and the
+  // chat's skills already reach it as ~/.claude/skills (so no use_skill)
+  'save_skill',
+  'edit_skill',
 ]);
+
+/**
+ * What Claude Code is told after it saved or changed a skill (decision 339 review), from the copy to its folder:
+ * copied ([first, second] results of the sync), the same already, a folder of the user's own by that name (left
+ * alone), switched off (no folder), or the copy failed or is still going on.
+ */
+export function ccSkillNote(name, copied, enabled = true) {
+  if (!name) return '';
+  const dir = `~/.claude/skills/${name}/SKILL.md`;
+  if (!enabled) return 'It is switched off, so it is not in ~/.claude/skills.';
+  if (copied === 'slow') return `It is being copied to ${dir}; read it there in a moment.`;
+  if (!Array.isArray(copied)) return `It could not be copied to ~/.claude/skills (it is saved in Chronicle); it will be there after the next message.`;
+  if (copied.some((r) => r?.user?.includes(name))) return `${dir} is a skill folder of the user's own, so Chronicle left it alone: what is there is NOT this skill. To change this skill, rewrite it whole with save_skill.`;
+  return `Its current text is in ${dir}.`;
+}
 
 /** The app's tool definitions (toolDefs for the chat's switches) → the MCP tools a Claude Code chat gets. */
 export function mcpToolList(defs) {
@@ -71,13 +91,19 @@ export function mcpToolList(defs) {
     const schema = f.parameters && typeof f.parameters === 'object' ? { ...f.parameters } : { type: 'object', properties: {} };
     if (schema.type !== 'object') schema.type = 'object';
     schema.properties ||= {};
-    out.push({ name: f.name, description: String(f.description || f.name).slice(0, 2000), inputSchema: schema });
+    // Claude Code has no use_skill: it reads a skill as Chronicle copied it into its skills folder (decision 339)
+    const description = String(f.description || f.name).replace('Call use_skill first to see the current text.', 'Read ~/.claude/skills/<name>/SKILL.md first to see the current text.');
+    out.push({ name: f.name, description: description.slice(0, 2000), inputSchema: schema });
   }
   return out;
 }
 
-/** The chat's switches for Claude Code's sake: tools off → none; no shell/Python/delegate (Claude Code has its own). The creator tools follow the chat's switch (decision 250). */
-export const ccEnabled = (enabled, toolsOn) => (toolsOn ? { ...enabled, noLan: true, shell: false, python: false, delegate: false, modAuthor: false, advisor: false, planMode: false, claudecode: false, skills: [], vision: true } : null);
+/**
+ * The chat's switches for Claude Code's sake: tools off → none; no shell/Python/delegate (Claude Code has its own). The
+ * creator tools follow the chat's switch (decision 250); saving and editing skills follow the persona's Skills switch
+ * (decision 339: skillsOn false when its toolset turns Skills off).
+ */
+export const ccEnabled = (enabled, toolsOn, skillsOn = true) => (toolsOn ? { ...enabled, noLan: true, shell: false, python: false, delegate: false, modAuthor: false, advisor: false, planMode: false, claudecode: false, skills: skillsOn ? enabled.skills || [] : false, vision: true } : null);
 
 // ---------- Claude Code calls Chronicle's models (decision 167) ----------
 /** Tools Chronicle adds for Claude Code beyond CC_TOOLS: a helper on one of the user's models, and the list of them. */
@@ -175,7 +201,7 @@ export function mcpResult(res) {
 export const chronicleServer = (bridgeUrl, chat, token) => ({ type: 'http', name: SERVER, url: `${String(bridgeUrl).replace(/\/+$/, '')}/mcp/${chat}`, headers: [{ name: 'Authorization', value: `Bearer ${token}` }] });
 
 /**
- * The user's MCP servers (Settings › MCP servers) as ACP mcpServers for Claude Code, and the tools switched off in
+ * The user's MCP servers (Settings › Connections › MCP servers) as ACP mcpServers for Claude Code, and the tools switched off in
  * them as deny rules. HTTP ones with the headers and sign-in the user saved for them; stdio ones as the same command
  * (Claude Code runs it itself, in the same Linux). Nothing else of the app's goes with them.
  */
@@ -210,7 +236,7 @@ export function userServers(servers, { on = true } = {}) {
 /** The line in the persona text that says the tools are there. */
 export const toolsLine = (names, cwd = '') =>
   names.length
-    ? `Chronicle's phone and app tools are available to you as the "${SERVER}" MCP tools (mcp__${SERVER}__…: ${names.slice(0, 12).join(', ')}${names.length > 12 ? ', …' : ''}); each call goes through the user's permissions in the app. Claude Code may hold them back as deferred tools: load a tool's schema first (ToolSearch "select:mcp__${SERVER}__<name>") instead of guessing its parameters. ${cwd ? `Where they say /workspace they mean your working directory ${cwd} (the chat's files).` : "Where they say /workspace they mean the Chronicle chat's own files, not your working directory."}`
+    ? `Chronicle's phone and app tools are available to you as the "${SERVER}" MCP tools (mcp__${SERVER}__…: ${names.slice(0, 12).join(', ')}${names.length > 12 ? ', …' : ''}); each call goes through the user's permissions in the app. Claude Code may hold them back as deferred tools: load a tool's schema first (ToolSearch "select:mcp__${SERVER}__<name>") instead of guessing its parameters. ${names.includes('save_skill') ? `To make or change a skill when the user asks, use mcp__${SERVER}__save_skill${names.includes('edit_skill') ? ' / edit_skill' : ' (the same name again replaces it)'}: it is kept in Chronicle (Settings › Tools & agent › Skills, for every chat) and copied to ~/.claude/skills for you – a SKILL.md you write yourself stays in this Linux only. ` : ''}${cwd ? `Where they say /workspace they mean your working directory ${cwd} (the chat's files).` : "Where they say /workspace they mean the Chronicle chat's own files, not your working directory."}`
     : '';
 
 // common near-misses for a parameter name: what was sent → what the tools call it
@@ -264,4 +290,23 @@ export function ccSpillHint(text, mounted) {
     ? 'it is in your working directory (the chat\'s files) – read parts of it with your Read tool (offset / limit) or search it with Grep'
     : 'that file is in Chronicle, not where you can read it – call the tool again asking for less (a query, a limit / offset, a narrower range)';
   return String(text).replace(/read parts of it with read_file \(start_line \/ offset\) or search it with grep_files \(path "\.out"\)/, how);
+}
+
+/** Claude Code's own tool names, which a normal model that saw its turns in the chat may copy (decision 342). */
+export const CC_OWN_TOOLS = new Set(['Bash', 'BashOutput', 'KillShell', 'Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Glob', 'Grep', 'LS', 'WebFetch', 'WebSearch', 'TodoWrite', 'Task', 'Agent', 'Skill', 'ExitPlanMode']);
+/**
+ * A normal model's call by Claude Code's name for a Chronicle tool (mcp__chronicle__location): the tool it means, when
+ * this chat offers it (`has`) – it then goes through the same gates as the tool's own name. Anything else as it was.
+ */
+export function ccAliasName(name, has, hadAgent = false) {
+  const m = /^mcp__chronicle__([A-Za-z0-9_]+)$/.exec(String(name || ''));
+  // (in a chat that had Claude Code, a tool that is switched off here gets its own name too: "x is switched off" is
+  // the right answer then, not "not one of your tools")
+  return m && (has(m[1]) || hadAgent) ? m[1] : name;
+}
+/** Why a call by one of Claude Code's tool names did not run, for a normal model (decision 342) – or null. */
+export function ccToolRefusal(name, hadClaudeCode, who = 'Claude Code') {
+  // (Chronicle's own MCP tools are mcp_<server>_<tool>: a mcp__ name is Claude Code's form only in a chat that had it)
+  if (!CC_OWN_TOOLS.has(name) && !(hadClaudeCode && /^mcp__/.test(String(name || '')))) return null;
+  return `${name} is not one of your tools${hadClaudeCode ? ` – it is ${who}'s, which wrote earlier replies in this chat` : ''}. Nothing ran. Use only the tools you were given, by calling them (shell, read_file, write_file and the like when this chat has them); do not ask the user to turn ${name} on.`;
 }

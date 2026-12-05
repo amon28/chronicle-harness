@@ -187,7 +187,7 @@ describe('built-in Linux', () => {
     globalThis.__ocmShell.status = async () => ({ available: true, installed: false });
     const r = await runShellTool({ command: 'ls' }, {});
     expect(r.ok).toBe(false);
-    expect(r.result).toMatch(/Settings → Linux terminal/);
+    expect(r.result).toMatch(/Settings › Connections › Linux terminal/);
     expect(shellDefs()[0].function.name).toBe('shell');
   });
 });

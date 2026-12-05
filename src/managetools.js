@@ -7,7 +7,8 @@ import { GLOBAL, newMemory } from './memory.js';
 
 const fn = (name, description, properties, required = []) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
 
-export const manageDefs = (enabled) => [
+// memoryTool false: memory is off for the chat or its persona (decision 360), so memories are neither read nor added to
+const memoryDef = () =>
   fn(
     'memory',
     "The user's memories – the facts assistants remember about them across chats (shown to you in the Memories block). action list: with ids – by default the shared ones and this persona's own (scope all: every persona's too), 50 at a time (offset for more); add: remember something new (a near-duplicate is refused – edit that one instead); edit: correct one; forget: remove one. Only change memories when the user asks, or to fix one that is clearly wrong or outdated. Don't save momentary state (which network the phone is on, where it is now): check it with the phone tools when it matters.",
@@ -22,7 +23,10 @@ export const manageDefs = (enabled) => [
       force: { type: 'boolean', description: 'add: add it although a similar memory exists (only when they really say different things)' },
     },
     ['action'],
-  ),
+  );
+
+export const manageDefs = (enabled) => [
+  ...(enabled.memoryTool === false ? [] : [memoryDef()]),
   ...(enabled.python
     ? [
         fn(
@@ -58,6 +62,7 @@ const scopeLabel = (m, personaName) => ((m.scope || GLOBAL) === GLOBAL ? 'everyo
 export async function runManageTool(name, args, ctx) {
   const s = ctx.settings;
   if (name === 'memory') {
+    if (ctx.memoryOff) return { ok: false, result: 'Memory is off for this chat or this persona: memories are not read or saved here. The user can switch it on in the chat settings or the persona editor.', display: { error: 'memory off' } };
     const list = (s.memories ||= []);
     const pn = ctx.personaName || (() => '');
     const a = String(args.action || 'list');

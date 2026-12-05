@@ -1,4 +1,4 @@
-// 🎛 Roleplay presets: the preset bar on Settings › Roleplay prompts & preset, and the picker in a chat's sheet.
+// 🎛 Roleplay presets: the preset bar on Settings › Roleplay presets, and the picker in a chat's sheet.
 // The page's fields always show the preset being edited; Standard is the page's own values (settings.prefs).
 import { saveSettings } from '../store.js';
 import { PRESET_FIELDS, STARTERS, activePreset, exportPreset, importPreset, makePreset, presetById, presets } from '../rppresets.js';

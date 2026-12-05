@@ -1,11 +1,14 @@
 // Rendering the chat: message bubbles, character art, tool cards, lazy loading, in-chat search,
 // the context meter and the HTML preview.
+import { phoneToolDefs, toolBlock } from '../localtools.js';
+import { isLocalModel } from '../localllm.js';
 import { mcpDestructive } from '../mcphints.js';
 import { fmtResume } from '../autoresume.js';
 import { parseChoices, stripChoices } from '../choices.js';
 import { art, saveSettings } from '../store.js';
 import { cleanPath } from '../sandbox.js';
 import { wsPathIn as wsPath } from './wspath.js';
+import { liveByMsg, liveImageNode } from './imagelive.js';
 import { fileToPrompt } from '../files.js';
 import { renderUserText, previewDoc, hydrateRich } from '../markdown.js';
 import { memoryBlock } from '../memory.js';
@@ -17,7 +20,7 @@ import { openSheet, persist } from './chatlist.js';
 import { makeSortable } from './sortable.js';
 import { fileChip, openModels } from './composer.js';
 import { applyRegexScripts } from '../regexscripts.js';
-import { $, appMode, cardFor, chatPersona, chatPrompt, convIsRp, copyText, currentModel, el, enabledTools, fmtTokens, fmtUsage, groupMembers, hooks, isGroup, mdOpts, memoryOn, personaById, personas, pref, renderMarkdown, rpPersonaFlag, state, toast, toolsOn, userPersona } from './core.js';
+import { $, appMode, cardFor, chatPersona, chatPrompt, convIsRp, copyText, el, enabledTools, fmtTokens, fmtUsage, groupMembers, hooks, isGroup, mdOpts, memoryOn, personaById, personas, pref, renderMarkdown, rpPersonaFlag, state, toast, toolsOn, userPersona } from './core.js';
 import { undoFileChanges, apiMessages, autoGrow, contextLimit, continueReply, undoMemory, openMsgMenu, editMessage, editReply, loreFor, nextSpeaker, pager, regenerate, rpCtx, storyOn, switchAlt, switchVersion } from './engine.js';
 import { openExternal, openImageViewer, openMemory, openWsFile, wsCacheSync } from './extras.js';
 import { isCreditsOut } from '../anthropic.js';
@@ -41,8 +44,40 @@ messagesEl.addEventListener('scroll', () => {
   if (Math.abs(messagesEl.scrollTop - ownScroll) < 2 && !touching) return; // caused by scrollBottom()
   setStick(distFromBottom() < 24);
 });
-messagesEl.addEventListener('touchstart', () => (touching = true), { passive: true });
-const endTouch = () => setTimeout(() => (touching = false), 700); // allow for momentum scrolling
+let touchTimer = 0;
+// the fingers that went down in the chat, by id: a finger elsewhere (the composer, the keyboard) does not keep the chat
+// "touched", and a finger whose message was drawn again under it still ends its touch (decision 323 review)
+const fingers = new Set();
+const endTouch = (e) => {
+  for (const t of e?.changedTouches || []) fingers.delete(t.identifier);
+  if (fingers.size) return;
+  clearTimeout(touchTimer);
+  // allow for momentum scrolling; then catch up with what was added at the end meanwhile
+  touchTimer = setTimeout(() => {
+    touching = false;
+    if (stickToBottom && distFromBottom() > 2) scrollBottom();
+  }, 700);
+};
+messagesEl.addEventListener(
+  'touchstart',
+  (e) => {
+    clearTimeout(touchTimer); // an earlier finger's release must not end this touch (decision 323)
+    touching = true;
+    for (const t of e.changedTouches || []) fingers.add(t.identifier);
+    // a touch's end goes to the node it started on: when that node is replaced meanwhile, the end no longer reaches the chat
+    const t = e.target;
+    if (t && t !== messagesEl) {
+      const once = (ev) => {
+        t.removeEventListener('touchend', once);
+        t.removeEventListener('touchcancel', once);
+        if (!messagesEl.contains(t)) endTouch(ev); // still in the chat: the chat's own listener has it
+      };
+      t.addEventListener('touchend', once, { passive: true });
+      t.addEventListener('touchcancel', once, { passive: true });
+    }
+  },
+  { passive: true },
+);
 messagesEl.addEventListener('touchend', endTouch, { passive: true });
 messagesEl.addEventListener('touchcancel', endTouch, { passive: true });
 messagesEl.addEventListener('wheel', (e) => e.deltaY < 0 && setStick(false), { passive: true });
@@ -109,8 +144,7 @@ function emptyState() {
   const p = chatPersona();
   wrap.append(avatarEl(p.avatar, 64, 'empty-avatar'));
   wrap.append(el('div', 'empty-name', p.name));
-  const m = currentModel();
-  const mName = hooks.shownModelName?.() || m?.name;
+  const mName = hooks.shownModelName?.() || hooks.chatModel()?.name;
   wrap.append(el('p', 'empty-sub', mName ? `${p.description || 'Custom persona'} · ${mName}` : 'Pick a model to start.'));
   if (!mName) {
     const b = el('button', 'primary-btn', 'Choose model');
@@ -288,6 +322,7 @@ function charCard(x, active) {
 }
 
 function setChatPersona(id) {
+  if (state.current.personaId !== id) delete state.current.modelPin; // picked over the old persona's model (decision 303)
   state.current.personaId = id;
   state.current.systemPrompt = null;
   const onlyGreeting = state.current.messages.every((m) => m.greeting);
@@ -457,7 +492,7 @@ function updateHeader() {
   hooks.updatePresetChip?.(); // 🎛 only in roleplays: a new chat or another persona must not keep the last chat's chip
   const slot = $('#persona-avatar');
   slot.innerHTML = '';
-  const incog = state.current?.noMemory && pref('useMemory') ? ' 🕶' : '';
+  const incog = state.current && !memoryOn() && pref('useMemory') ? ' 🕶' : ''; // this chat, or its persona, has memory off
   if (isGroup()) {
     const ms = groupMembers();
     slot.append(groupAvatar(ms, 32));
@@ -629,6 +664,11 @@ function messageNode(msg, index, reuse = null) {
           const files = /exactly these files: (.*?) – and ran nothing/.exec(r.steer || '')?.[1] || '';
           col.append(el('div', 'steer-note check-note', `🔎 ${files ? `Wrote ${files}` : 'Files were written'} and ran nothing to check them – sent back once to check (Settings › Tools & agent)`));
         }
+        else if (r.auto === 'todo') {
+          // the to-do check (decision 280): how many items were still open when it tried to finish
+          const n = /still has (\d+) open item/.exec(r.steer || '')?.[1] || '';
+          col.append(el('div', 'steer-note check-note', `📋 ${n ? `${n} to-do item${n === '1' ? ' was' : 's were'}` : 'The to-do list was'} still open – sent back once to update the list`));
+        }
         else col.append(el('div', 'steer-note', `↪ You added: ${r.steer}`));
       }
     });
@@ -645,7 +685,7 @@ function messageNode(msg, index, reuse = null) {
       body.innerHTML = `<span class="dots"><i></i><i></i><i></i></span>${msg.reasoning ? '<span class="dots-label">thinking</span>' : ''}`;
     col.append(body);
     // pictures the assistant showed you (show_image, decision 225): under the reply, not folded into the tool steps
-    const shown = [...(msg.rounds || []).flatMap((r) => r.calls.filter((c) => c.name === 'show_image' && c.display?.shown?.length).map((c) => c.display)), ...(msg.shownImages || [])];
+    const shown = [...(msg.rounds || []).flatMap((r) => r.calls.filter((c) => (c.name === 'show_image' || c.name === 'make_image') && c.display?.shown?.length).map((c) => c.display)), ...(msg.shownImages || [])];
     for (const d of shown) {
       const imgs = el('div', 'msg-images shown-images');
       for (const x of d.shown) {
@@ -659,6 +699,13 @@ function messageNode(msg, index, reuse = null) {
       col.append(imgs);
       if (d.caption) col.append(el('div', 'shown-caption dim', d.caption));
     }
+    // a picture being made on the phone for this reply (decision 314): the picture so far, a slow bar and the step
+    const lp = liveByMsg.get(msg);
+    if (lp) {
+      const n = liveImageNode(lp, liveNodes.get(msg));
+      liveNodes.set(msg, n);
+      col.append(n);
+    } else liveNodes.delete(msg);
     const choices = !msg.streaming && index === state.current.messages.length - 1 ? parseChoices(msg.content) : [];
     if (choices.length) {
       const row = el('div', 'choice-chips');
@@ -708,7 +755,7 @@ function messageNode(msg, index, reuse = null) {
       const note = el('div', 'msg-cut');
       const lim = msg.cut.maxTokens ? ` (${msg.cut.maxTokens} tokens)` : '';
       if (msg.cut.reason === 'length')
-        note.append(el('b', null, msg.content?.trim() ? `✂ Cut off – this reply hit its length limit${lim}.` : `✂ No reply – the model used up its length limit${lim} before writing anything.`), el('span', 'dim', ' Raise “Max reply length” in the character’s or this chat’s sampler settings, in Settings › Roleplay › samplers, or the endpoint’s max tokens.'));
+        note.append(el('b', null, msg.content?.trim() ? `✂ Cut off – this reply hit its length limit${lim}.` : `✂ No reply – the model used up its length limit${lim} before writing anything.`), el('span', 'dim', ' Raise “Max reply length” in the character’s or this chat’s sampler settings, in Settings › Roleplay presets › samplers, or the endpoint’s max tokens.'));
       else if (msg.cut.reason === 'closed') note.append(el('b', null, '⚠ The app was closed (or Android stopped it) before this reply was finished.'));
       else if (msg.cut.reason === 'repeat') note.append(el('b', null, '🔁 Stopped: the model kept writing the same words over and over. One copy is kept – Retry, or try another model.'));
       else note.append(el('b', null, '⚠ The connection ended before the reply was finished.'));
@@ -725,6 +772,15 @@ function messageNode(msg, index, reuse = null) {
       col.append(note);
     }
     if (!msg.streaming && msg.checkpoint?.files?.length && !msg.checkpoint.undone) col.append(changesCard(msg.checkpoint.files));
+    // 📖 what this reply changed in the chat's living lorebook (decision 290)
+    if (!msg.streaming && msg.loreChanges?.length) {
+      const lore = el('div', 'lore-note');
+      lore.append(el('span', null, `📖 Lorebook: ${hooks.livingSummary?.(msg.loreChanges) || ''}`));
+      const undo = el('button', 'act', 'Undo');
+      undo.onclick = () => hooks.undoLivingLore?.(state.current, msg);
+      lore.append(undo);
+      col.append(lore);
+    }
     if (!msg.streaming) {
       const actions = el('div', 'msg-actions');
       actions.append(iconAct('copy', 'Copy', () => copyText(msg.content || '')));
@@ -749,7 +805,7 @@ function messageNode(msg, index, reuse = null) {
       if (msg.storyNote) {
         const sn = el('button', 'act story-note', '📜 Story memory updated');
         sn.onclick = () => {
-          openChatSheet();
+          openChatSheet({ settings: true });
           $('#story-box').open = true;
         };
         col.append(sn);
@@ -805,6 +861,24 @@ function messageNode(msg, index, reuse = null) {
 // ---------- tool cards ----------
 // a call's arguments, parsed once per change (the subject and the card both need them, every frame while streaming)
 const argsSeen = new WeakMap();
+/** message → its live picture block, kept so a redraw moves the same node (the bar keeps moving, the preview is not reloaded) */
+const liveNodes = new WeakMap();
+/**
+ * A step of a picture being made in a chat (decision 323): its block is updated where it is, not the whole message
+ * drawn again. Redrawing a tall reply with pictures on every step made scrolling stutter on a phone and pulled the
+ * view back down. → false when the block is not on screen yet (the message is then drawn once, as before).
+ */
+function updateLive(msg) {
+  const n = liveNodes.get(msg);
+  const lp = liveByMsg.get(msg);
+  if (!lp || !n?.isConnected) return false;
+  // only measured when it will follow the end: reading the height lays the chat out, on every step (323 review)
+  const follow = stickToBottom && !touching;
+  const h = follow ? messagesEl.scrollHeight : 0;
+  liveImageNode(lp, n);
+  if (follow && messagesEl.scrollHeight !== h) scrollBottom();
+  return true;
+}
 function callArgs(c) {
   const raw = c.arguments || '{}';
   const got = argsSeen.get(c);
@@ -1285,7 +1359,7 @@ function renderMessages({ all = false } = {}) {
   messagesEl.classList.toggle('rp-on', !!(pref('rpColors') && state.current && convIsRp(state.current)));
   if (state.current) {
     try {
-      apiMessages(state.current, { agent: toolsOn(state.current) }); // sets windowStart for the divider
+      apiMessages(state.current, { agent: toolsOn(state.current), modelId: hooks.modelFor?.(state.current) }); // sets windowStart for the divider
     } catch {
       /* ignore */
     }
@@ -1404,12 +1478,12 @@ const IMAGE_TOKENS = 1100; // rough cost of one resized image
 
 /** Estimate what the next request would contain, split into parts. */
 function contextBreakdown(conv = state.current) {
-  const persona = isGroup(conv) ? groupMembers(conv)[0] || chatPersona(conv) : chatPersona(conv);
+  const persona = isGroup(conv) ? groupMembers(conv).find((p) => memoryOn(conv, p)) || groupMembers(conv)[0] || chatPersona(conv) : chatPersona(conv);
   const agent = toolsOn(conv);
   const wsCount = wsCacheSync(conv.id) ? Object.keys(wsCacheSync(conv.id).files).length : 0;
   const parts = { persona: 0, memory: 0, tools: 0, messages: 0, files: 0, toolResults: 0, images: 0 };
   parts.persona = estTokens(isGroup(conv) ? persona.prompt + groupBlock(persona, groupMembers(conv), conv.group.scenario) : chatPrompt(conv));
-  if (memoryOn(conv)) parts.memory = estTokens(memoryBlock(state.settings.memories, persona.id, conv.id, { rp: convIsRp(conv), limit: pref('memLimit'), query: conv.messages.slice(-3).map((x) => x.content || '').join('\n') }));
+  if (memoryOn(conv, persona)) parts.memory = estTokens(memoryBlock(state.settings.memories, persona.id, conv.id, { rp: convIsRp(conv), limit: pref('memLimit'), query: conv.messages.slice(-3).map((x) => x.content || '').join('\n') }));
   parts.summary = estTokens(conv.summary?.text);
   const lb = loreFor(conv, persona);
   parts.lore = estTokens(lb.text + lb.depth.map((d) => d.content).join(''));
@@ -1418,7 +1492,9 @@ function contextBreakdown(conv = state.current) {
     parts.persona = estTokens([DEFAULT_MAIN, RP_GUIDE, c.system_prompt, c.description, c.personality, c.scenario, c.mes_example, c.depth_prompt?.prompt, c.post_history_instructions].filter(Boolean).join('\n'));
   }
   parts.persona += estTokens(userPersona(conv)?.description || '') + estTokens(conv.authorsNote?.text || '');
-  if (agent) parts.tools = estTokens(toolsSystemPrompt({ ...enabledTools(), bypass: state.current.permMode === 'bypass' }, wsCount, state.current.phoneFolder, hooks.agentMode?.(state.current), state.current.lastReview) + JSON.stringify(toolDefs(enabledTools(), enabledTools().python ? skillDefs(state.settings.skills) : [])));
+  const phone = isLocalModel(hooks.modelFor?.(conv) ?? conv.model ?? state.settings.model);
+  if (agent && phone) parts.tools = estTokens(toolBlock(phoneToolDefs(toolDefs(enabledTools())))); // a phone model's small set (decision 299)
+  else if (agent) parts.tools = estTokens(toolsSystemPrompt({ ...enabledTools(), bypass: state.current.permMode === 'bypass' }, wsCount, state.current.phoneFolder, hooks.agentMode?.(state.current), state.current.lastReview) + JSON.stringify(toolDefs(enabledTools(), enabledTools().python ? skillDefs(state.settings.skills) : [])));
   parts.story = estTokens(conv.story?.text);
   for (const m of conv.messages.slice(Math.max(conv.summary?.upto || 0, conv.windowStart || 0))) {
     if (m.role === 'user') {
@@ -1459,7 +1535,7 @@ function contextNow(conv = state.current) {
   const lastA = [...conv.messages].reverse().find((m) => m.role === 'assistant' && !m.streaming);
   const lastIdx = lastA ? conv.messages.lastIndexOf(lastA) : -1;
   const afterLast = conv.messages.slice(lastIdx + 1).filter((m) => m.role === 'user');
-  const exact = lastA?.ctx && lastA.ctx.model === state.settings.model && !isGroup(conv) && !(conv.summary && conv.summary.at > lastA.ctx.at);
+  const exact = lastA?.ctx && lastA.ctx.model === hooks.modelHere(conv)?.model && !isGroup(conv) && !(conv.summary && conv.summary.at > lastA.ctx.at);
   // real count of the last request + estimate for anything added since
   const tokens = exact ? lastA.ctx.tokens + afterLast.reduce((n, m) => n + estTokens(m.content) + (m.files || []).reduce((k, f) => k + estTokens(fileToPrompt(f, toolsOn(conv))), 0), 0) : b.total;
   return { tokens, exact, breakdown: b };
@@ -1505,7 +1581,7 @@ function updateContextChipNow() {
     chip.style.setProperty('--pct', Math.min(100, pct * 100).toFixed(1) + '%');
     return;
   }
-  const m = currentModel();
+  const m = hooks.chatModel();
   const lim = contextLimit(state.current);
   const max = lim.tokens;
   if (!max) return (chip.hidden = true);
@@ -1578,7 +1654,7 @@ function openContextSheet() {
   $('#ctx-compact').hidden = false;
   $('#ctx-compact').textContent = '📝 Compact now – summarize older messages';
   $('#ctx-inspect').hidden = false;
-  const m = currentModel();
+  const m = hooks.chatModel();
   const lim = contextLimit(state.current);
   const max = lim.tokens || 0;
   const { tokens, exact, breakdown } = contextNow();
@@ -2041,4 +2117,4 @@ $('#html-sheet').addEventListener('transitionend', () => {
   if (!$('#html-sheet').classList.contains('open')) $('#html-frame').srcdoc = '';
 });
 
-export { changesCard, repaintMessage, IMG_EXT, addGreeting, applyChatArt, closeArt, closeFind, contextNow, groupAvatar, messageNode, messagesEl, mimeOf, modelName, msgNode, openArt, openContextSheet, openFind, openHtmlPreview, appendMessage, renderMessages, rerenderLast, scrollBottom, setChatPersona, setStick, toolSubject, updateContextChip, updateHeader, wsBlobUrl, lazySrc };
+export { changesCard, repaintMessage, updateLive, IMG_EXT, addGreeting, applyChatArt, closeArt, closeFind, contextNow, groupAvatar, messageNode, messagesEl, mimeOf, modelName, msgNode, openArt, openContextSheet, openFind, openHtmlPreview, appendMessage, renderMessages, rerenderLast, scrollBottom, setChatPersona, setStick, toolSubject, updateContextChip, updateHeader, wsBlobUrl, lazySrc };

@@ -4,7 +4,7 @@ import { describe, it, expect } from 'vitest';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { toolDefs } from '../../src/tools.js';
-import { CC_TOOLS, ccEnabled, chronicleServer, mcpResult, mcpToolList, toolsLine, userServers } from '../../src/cctools.js';
+import { CC_TOOLS, ccEnabled, ccSkillNote, chronicleServer, mcpResult, mcpToolList, toolsLine, userServers } from '../../src/cctools.js';
 import { AcpClient } from '../../src/acp.js';
 
 const BRIDGE = fileURLToPath(new URL('../../scripts/acp-bridge.py', import.meta.url));
@@ -28,6 +28,38 @@ describe('which Chronicle tools Claude Code gets', () => {
     expect(n).not.toContain('manage_mcp'); // its server list is part of Claude Code's session
     const off = names({ ...ALL, creator: false });
     for (const t of ['save_persona', 'save_character', 'save_lorebook', 'shortcuts']) expect(off).not.toContain(t);
+  });
+  it('saving and editing skills (decision 339), with the Skills switch; use_skill never (they are in ~/.claude/skills)', () => {
+    const n = names(ALL);
+    expect(n).toContain('save_skill');
+    expect(n).toContain('edit_skill');
+    expect(n).not.toContain('use_skill');
+    // no skills yet: saving one is offered, editing is not
+    const none = names({ ...ALL, skills: [] });
+    expect(none).toContain('save_skill');
+    expect(none).not.toContain('edit_skill');
+    // the persona's toolset turns Skills off
+    const e = ccEnabled(ALL, true, false);
+    expect(mcpToolList(toolDefs(e)).map((t) => t.name)).not.toContain('save_skill');
+    // edit_skill says where Claude Code reads a skill's current text
+    const edit = mcpToolList(toolDefs(ccEnabled(ALL, true))).find((t) => t.name === 'edit_skill');
+    expect(edit.description).toContain('~/.claude/skills/<name>/SKILL.md');
+    expect(edit.description).not.toContain('use_skill');
+    // the prompt says to save a skill with the tool, not as a file
+    expect(toolsLine(n)).toContain('mcp__chronicle__save_skill / edit_skill');
+    expect(toolsLine(names(ALL, true).filter((x) => x !== 'save_skill'))).not.toContain('save_skill /');
+    // no edit_skill offered (no skill yet): the line does not name it (339 review)
+    expect(toolsLine(none)).toContain('save_skill (the same name again replaces it)');
+    expect(toolsLine(none)).not.toContain('edit_skill');
+  });
+  it("after a save, Claude Code is told where the skill is, or why it is not there (339 review)", () => {
+    expect(ccSkillNote('a-b', [{ wrote: ['a-b'], user: [] }, null])).toBe('Its current text is in ~/.claude/skills/a-b/SKILL.md.');
+    expect(ccSkillNote('a-b', [null, null])).toContain('Its current text is in');
+    expect(ccSkillNote('a-b', [{ wrote: [], user: ['a-b'] }, null])).toContain('is a skill folder of the user\'s own');
+    expect(ccSkillNote('a-b', [null, null], false)).toContain('switched off');
+    expect(ccSkillNote('a-b', 'slow')).toContain('being copied');
+    expect(ccSkillNote('a-b', 'failed')).toContain('after the next message');
+    expect(ccSkillNote('', [null, null])).toBe('');
   });
   it("follows the chat's switches: tools off → none; a group off → its tools gone", () => {
     expect(names(ALL, false)).toEqual([]);

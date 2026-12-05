@@ -25,6 +25,9 @@ test.use({
   appSettings: {
     personas: [...BUILTIN_PERSONAS.map((p) => ({ ...p, builtin: true })), MIRA],
     lorebooks: [{ id: 'lb_t', name: 'Things', scanDepth: 4, entries: [{ id: 'le1', name: 'The sword', keys: ['Moonblade'], content: 'The Moonblade is an old sword that hums.', enabled: true }] }],
+    // the roleplay preset (decision 305): its main prompt with the session, how to write the reply after the message
+    rpPresets: [{ id: 'rpp_s', name: 'Short', model: '', effort: '', rpMain: 'PRESETMAIN Write vivid scenes.', rpPhi: 'Write 1-4 short paragraphs.', rpNote: 'PRESETNOTE Stay in the library.', rpNoteDepth: 0, samplers: { max_tokens: 400 } }],
+    rpPresetId: 'rpp_s',
   },
 });
 
@@ -35,7 +38,7 @@ test('a one-on-one roleplay on Claude Code: the card with the session, world inf
   await app.waitForSelector('body[data-ready="1"]');
   await app.evaluate(() => document.querySelector('#menu-btn').click());
   await app.evaluate(() => document.querySelector('.mode-tab[data-mode="rp"]').click());
-  await app.evaluate(() => [...document.querySelectorAll('.conv-item')].find((x) => x.textContent.includes('Library'))?.click());
+  await app.evaluate(() => [...document.querySelectorAll('.conv-item')].find((x) => x.textContent.includes('Library'))?.querySelector('.conv-title')?.click());
   await app.evaluate(() => document.body.classList.contains('drawer-open') && document.getElementById('scrim').click());
   await app.evaluate(() => document.querySelector('#model-btn').click());
   await app.click('#model-list .cc-model >> nth=0', { timeout: 15000 });
@@ -52,6 +55,7 @@ test('a one-on-one roleplay on Claude Code: the card with the session, world inf
   const reply = app.locator('.msg.assistant').last();
   await expect(reply).toContainText('SESSION<<', { timeout: 30000 });
   const text = await reply.innerText();
+
   const session = /SESSION<<([\s\S]*)>>MESSAGE<</.exec(text)[1];
   const message = /MESSAGE<<([\s\S]*)>>/.exec(text)[1];
   // the session: plays Mira, with the card – but not the world info, which changes
@@ -60,11 +64,19 @@ test('a one-on-one roleplay on Claude Code: the card with the session, world inf
   expect(session).toContain("Mira's personality: dry, patient");
   expect(session).toContain('Scenario: The library at closing time.');
   expect(session).not.toContain('Moonblade');
+  expect(session).toContain('PRESETMAIN Write vivid scenes.');
   // the message: this turn's world info and the author's note, then what the user wrote
   expect(message).toContain('[Roleplay context for this reply – follow it, never mention it]');
   expect(message).toContain('[World info for this moment]\nThe Moonblade is an old sword that hums.');
   expect(message).toContain("[Author's note: Keep replies short.]");
   expect(message).toContain('I found the Moonblade in the stacks. show-prompt');
+  // how to write the reply comes after what the user wrote – the preset's instructions, its depth-0 note, and its max
+  // new tokens as words (Claude Code takes no token limit)
+  expect(message).toMatch(/I found the Moonblade in the stacks\. show-prompt\s+\[How to write your reply – follow it, never mention it\]\s+PRESETNOTE Stay in the library\.\s+Write 1-4 short paragraphs\.\s+Length: at most about 300 words\.\s+\[End\]/);
+  expect(message.split('show-prompt')[0]).not.toContain('Write 1-4 short paragraphs');
+  // the opening the chat started with goes to the new session as the story's first turn (decision 281)
+  // (the reply is rendered Markdown: *looks up* shows as italics, without its asterisks)
+  expect(message).toMatch(/Earlier in this chat \(before you joined it, for context\):\s+Mira \(the story's opening – already written, continue from it\): \*?looks up\*? We are closed\.\s+Alex: Please, one minute\.\s+Mira: One minute\./);
 
   // the prompt inspector shows what went to Claude Code – not a request for the preset's model (decision 241)
   await app.evaluate(() => document.querySelector('#chat-more-btn').click());

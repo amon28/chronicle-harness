@@ -119,7 +119,6 @@ function item(k) {
 
 export function openSkillsManager() {
   render();
-  openSheet('#settings-sheet', false);
   openSheet('#askills-sheet', true);
 }
 $('#open-askills').onclick = openSkillsManager;

@@ -40,3 +40,34 @@ test('"What this chat changed" shows one diff of everything since the chat start
   await expect(app.locator('#ws-changes-box .changes-card > summary').first()).toContainText('2 files changed');
   await expect(app.locator('#ws-changes-box')).toContainText('app.py');
 });
+
+// decision 288: the git Claude Code keeps in the chat's Linux folder (it stays there) is shown on request
+test("the Linux folder's own git history is shown in the panel", async ({ app }) => {
+  await app.addInitScript(() => {
+    globalThis.__gitRepo = false;
+    globalThis.__ocmShell = {
+      status: async () => ({ available: true, installed: true }),
+      addListener: async () => ({ remove() {} }),
+      kill: async () => {},
+      exec: async ({ cmd }) => {
+        if (!cmd.includes('git rev-parse --is-inside-work-tree')) return { output: '', exit: 0 };
+        if (!globalThis.__gitRepo) return { output: '', exit: 0 };
+        return { output: '@@GIT\n@@BRANCH main\n@@DIRTY 2\n@@C\tab12cd3\t1764600000\tAdd the song list\n@@C\t9f00e11\t1764590000\tFirst commit\n', exit: 0 };
+      },
+    };
+  });
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await app.fill('#input', 'PATCHME please'); // a file in the chat: the 📁 chip shows
+  await app.click('#send-btn');
+  await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 30000 });
+  await app.click('#files-btn');
+  await app.click('#git-box summary');
+  await app.click('#git-linux-btn');
+  await expect(app.locator('#git-linux-log')).toContainText('No git repository in this chat');
+  await app.evaluate(() => (globalThis.__gitRepo = true));
+  await app.click('#git-linux-btn');
+  await expect(app.locator('#git-linux-log .git-row')).toHaveCount(2);
+  await expect(app.locator('#git-linux-log')).toContainText('Branch main · 2 commits · 2 files changed since the last commit');
+  await expect(app.locator('#git-linux-log .git-row').first()).toContainText('Add the song list');
+});

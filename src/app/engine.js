@@ -2,9 +2,10 @@
 // streaming replies, agent tool loops, group turns, swipes/branches, story memory, auto-compact and memory learning.
 import { parseContextError, fitAfterContextError } from '../contexterror.js';
 import { Capacitor, registerPlugin } from '@capacitor/core';
-import { isCcModel, streamChat, needsProxy, SAMPLER_KEYS, getUsage } from '../api.js';
+import { CC_MODEL, isCcModel, streamChat, needsProxy, SAMPLER_KEYS, getUsage, setParamDroppedListener } from '../api.js';
 import { backgroundNotice, pausedSince } from '../bgstate.js';
 import { logError } from '../errorlog.js';
+import { withLocalFigures } from '../localfigures.js';
 import { beginStep, cancelJob, failJob, filesSummary, finishJob, getJob as getModelJob, jobListText, jobStatusText, jobsOf, loadJobs, markRead, noteActivity, noteFileChanges, noteOverwrites, noteQueue, noteShellJob, snapshotFiles as jobSnapshot, startJob } from '../modeljobs.js';
 loadJobs(); // ask_model jobs of earlier app runs (decision 181)
 onOverwrite((convId, list) => noteOverwrites(convId, list)); // a file both a job and someone else changed (decision 182)
@@ -15,9 +16,9 @@ import { ensureVectors, loadEmbedder, similarities } from '../embed.js';
 import { newMemory, setSim, setBulletSim, textKey, bulletsOf, episodesFor, selectStory, storyUnits, learnBatch, memoryBlock, dropReferenceLeaks, extractMemories, applyMemoryChanges, worthLearning, pickLearnModel, learnCandidates, visibleMemories, extractEpisode, applyEpisode, isEvent, snapshotMemories, diffMemories, revertMemoryLog, applyMemoryLog } from '../memory.js';
 import { mentionedMembers, groupBlock, pickSpeakers, mergeSameRole } from '../group.js';
 import { guidanceFor, toolDefs, toolLabel, toolsSystemPrompt, runTool, skillDefs } from '../tools.js';
-import { askableModels, ccEnabled, ccSpillHint, checkArgs, crossTools, listModelsText, mcpToolList } from '../cctools.js';
+import { askableModels, ccAliasName, ccEnabled, ccSkillNote, ccToolRefusal, ccSpillHint, checkArgs, crossTools, listModelsText, mcpToolList } from '../cctools.js';
 import { ORIGIN_MODEL } from '../cctask.js';
-import { agentReplyText } from '../acp.js';
+import { agentTurnForModel } from '../acp.js';
 import { onOverwrite, syncWork } from '../bridge.js';
 import { mcpToolDefs, needsConnect, reloadTools, slug as slugName } from '../mcp.js';
 import { abandonBrowser } from '../browsercontrol.js';
@@ -34,6 +35,7 @@ import { stylePrompt } from '../outputstyles.js';
 import { rememberText, addToAgentsMd } from '../remember.js';
 import { cleanTracker, fieldList, parseTracker, trackerToVars } from '../tracker.js';
 import { canUseShell, killShell, releaseShell, runShell, runShellTool, setShellStorage, usedShells } from '../shell.js';
+import { allLive as allBgLive, anyBgLive, onBgChange } from '../ccbg.js';
 import { anyJobRunning, getJob, jobSnapshot as shellJobSnapshot, settle as settleJob, isRunning as jobRunning, killJob, jobOnShell } from '../jobs.js';
 import { changeList, agentsInstructions, asksFirst } from '../planmode.js';
 import { activePreset, presetEffort, presetModel, presetPref, presetSamplers } from '../rppresets.js';
@@ -47,6 +49,9 @@ import { sendFileToApp } from '../phonectl.js';
 import { shellDanger } from '../shellguard.js';
 import { sshAsksPush } from '../github.js';
 import { workTracker, changedPaths, checkRan, isCheckCall, doneCheckNote } from '../donecheck.js';
+import { todoCheckNote } from '../plantools.js';
+import { phoneToolDefs } from '../localtools.js';
+import { isLocalModel, withoutThoughts } from '../localllm.js';
 import { ADVISOR_CAP, advisorMessages } from '../advisor.js';
 import { scriptPrompt } from '../runscript.js';
 import { runSubagent, helperToolDefs, helperMode, runsInParallel, HELPER_SYSTEM } from '../subagent.js';
@@ -75,13 +80,25 @@ import { updateFilesChip, wsMem } from './extras.js';
 import { findModel } from '../delegate.js';
 import { lanUsable, netKey } from '../lan.js';
 import { renderStoryBox } from './personas-ui.js';
-import { repaintMessage, modelName, appendMessage, contextNow, messageNode, messagesEl, msgNode, renderMessages, rerenderLast, scrollBottom, setStick, toolSubject, updateContextChip } from './render.js';
+import { liveByMsg } from './imagelive.js';
+import { repaintMessage, updateLive, modelName, appendMessage, contextNow, messageNode, messagesEl, msgNode, renderMessages, rerenderLast, scrollBottom, setStick, toolSubject, updateContextChip } from './render.js';
+
 import { openSettings } from './settings.js';
 import { P } from '../prompts.js';
-import { OVERLOADED_RX, isTransientError } from '../transient.js';
+import { isOverloaded, isTransientError } from '../transient.js';
 import { todayKey, todayTokens, sourceOfCalls } from '../usage.js';
 import { LORE_SYSTEM, buildLoreRequest, parseLoreSuggestions } from '../lorehelp.js';
+import { LIVING_LORE_SYSTEM, applyLivingChanges, buildLivingRequest, chatBook, livingSummary, parseLivingChanges, undoLivingChanges } from '../livinglore.js';
 import { canSpeak, canListen, speak, stopSpeaking, listen, speechText, isSpeaking } from '../speech.js';
+
+// a reply drawn again after a picture step: rerenderLast draws only the last message, so a reply that is no longer the
+// last one is drawn where it is (decision 323 review)
+function drawMsg(conv, msg) {
+  if (state.current !== conv) return;
+  const i = conv.messages.indexOf(msg);
+  if (i >= 0 && i < conv.messages.length - 1) repaintMessage(i);
+  else rerenderLast();
+}
 
 // ---------- sending ----------
 /** Lorebooks of the persona and the chat, matched against the recent messages. */
@@ -159,10 +176,13 @@ function modelFor(conv, persona, override = null) {
   if (ok(override)) return override;
   if (isGroup(conv) && ok(persona?.model)) return persona.model;
   const rp = conv && isRpConv(conv, persona);
-  return (rp && (ok(conv.modelPin) || presetModel(state.settings, conv, state.models))) || ok(persona?.model) || state.settings.model;
+  const own = ok(persona?.model);
+  // a model picked by hand in this chat beats its preset's and its character's own (decision 303)
+  return ((rp || own) && ok(conv?.modelPin)) || (rp && presetModel(state.settings, conv, state.models)) || own || state.settings.model;
 }
 /** The reasoning effort for this chat and model: its roleplay preset's, else the one set for the model. */
-const effortFor = (conv, persona, model) => (conv && isRpConv(conv, persona) && !conv.modelPin && presetEffort(state.settings, conv)) || state.settings.effort?.[model];
+const effortFor = (conv, persona, model) =>
+  (conv && isRpConv(conv, persona) && !(conv.modelPin && state.models.some((x) => x.id === conv.modelPin)) && presetEffort(state.settings, conv)) || state.settings.effort?.[model];
 hooks.modelFor = (conv = state.current) => (conv ? modelFor(conv, chatPersona(conv)) : state.settings.model);
 /** For the model button: in a roleplay, its preset and whether the preset (or a pin over it) decides the model. */
 hooks.presetHere = (conv = state.current) => {
@@ -173,6 +193,38 @@ hooks.presetHere = (conv = state.current) => {
   const fromPreset = presetModel(state.settings, conv, state.models);
   const model = modelFor(conv, me);
   return { preset: activePreset(state.settings, conv), presetModel: fromPreset, model, effort: effortFor(conv, me, model), pinned, decides: pinned || !!fromPreset };
+};
+/**
+ * The model a chat uses and why (decision 303) – what the header, the 🧠 chip, the picker and every check of "the
+ * chat's model" read, so they agree with the reply:
+ * { model, by: 'pin' | 'preset' | 'persona' | 'app', base (the model without the pin), persona, preset, effort, decides }.
+ * In a group each speaker can have its own model; the chat as a whole shows the preset's or the app's.
+ */
+hooks.modelHere = (conv = state.current) => {
+  if (!conv) return null;
+  const me = isGroup(conv) ? null : chatPersona(conv);
+  const ok = (id) => (id && state.models.some((x) => x.id === id) ? id : '');
+  const model = modelFor(conv, me);
+  const rp = isRpConv(conv, me);
+  const fromPreset = rp ? presetModel(state.settings, conv, state.models) : '';
+  const own = ok(me?.model);
+  const base = fromPreset || own;
+  const pinned = !!(ok(conv.modelPin) && (rp || own));
+  return {
+    model,
+    by: pinned ? 'pin' : fromPreset ? 'preset' : own ? 'persona' : 'app',
+    base,
+    baseBy: fromPreset ? 'preset' : own ? 'persona' : '',
+    persona: me,
+    preset: rp ? activePreset(state.settings, conv) : null,
+    effort: effortFor(conv, me, model),
+    decides: pinned || !!base,
+  };
+};
+/** The model object a chat's replies use (the app's selected one when the chat has none of its own). */
+hooks.chatModel = (conv = state.current) => {
+  const id = conv ? hooks.modelHere(conv).model : state.settings.model;
+  return state.models.find((x) => x.id === id) || currentModel();
 };
 /**
  * { tokens, max, windowed, reserve, auto } – the chat's limit, never above the model's window.
@@ -309,17 +361,21 @@ function apiMessages(conv = state.current, { agent = false, wsCount = 0, persona
   else if (guests.length) parts.push(X(`## Other characters\nThe user sometimes @mentions other characters into this chat (${guests.map((p) => p.name).join(', ')}). Their messages appear as "[Name]: …". You only speak as ${me.name}.`));
   // memories are picked for the last messages (and new ones are learned every few messages): after the history with
   // the other per-turn context, so a new pick does not change the start of the prompt and the cache keeps hitting
-  if (memoryOn(conv) && !off.has('memory')) late.unshift(memoryBlock(state.settings.memories, me.id, conv.id, { rp, trimmed: conv.windowStart != null || !!conv.summary, limit: pref('memLimit'), query: recentQ }));
+  if (memoryOn(conv, me) && !off.has('memory')) late.unshift(memoryBlock(state.settings.memories, me.id, conv.id, { rp, trimmed: conv.windowStart != null || !!conv.summary, limit: pref('memLimit'), query: recentQ }));
   // your own words from other chats with this persona (worked out after the last reply; off by default)
-  const past = !rp && !group && !isGuest && pref('crossRecall') && memoryOn(conv) && !off.has('memory') ? crossCache.get(conv.id) : null;
+  const past = !rp && !group && !isGuest && pref('crossRecall') && memoryOn(conv, me) && !off.has('memory') ? crossCache.get(conv.id) : null;
   if (past?.personaId === me.id && past.hits.length) late.unshift(pastBlock(past.hits));
-  if (agent) parts.push(toolsSystemPrompt({ ...enabledTools(conv), lazy: pref('lazyTools') !== false || leanFor(modelId || conv.model), lean: leanFor(modelId || conv.model), picked: chatPersona(conv)?.toolPicks?.on, bypass: isBypass(conv), agentsMd: agentsInstructions(wsMem.get(conv.id)?.files) }, wsCount, conv.phoneFolder, agentModeOf(conv), conv.lastReview));
+  if (agent && !isLocalModel(modelId || conv.model)) parts.push(toolsSystemPrompt({ ...enabledTools(conv), memoryTool: memoryOn(conv, me), lazy: pref('lazyTools') !== false || leanFor(modelId || conv.model), lean: leanFor(modelId || conv.model), picked: chatPersona(conv)?.toolPicks?.on, bypass: isBypass(conv), agentsMd: agentsInstructions(wsMem.get(conv.id)?.files) }, wsCount, conv.phoneFolder, agentModeOf(conv), conv.lastReview));
   // output style (per chat, else the default): built in, or from the project's .chronicle/styles/
   const style = stylePrompt(conv.outputStyle || pref('outputStyle'), projectStyles(wsMem.get(conv.id)?.files, wsText));
   if (style && !rp) parts.push(style);
   // what the chat draws (decision 276): models fell back to ASCII art or a Python chart for a diagram nobody told
   // them would render
   if (!rp && !group && !isGuest) parts.push(RENDER_NOTE);
+  // a chat that had Claude Code (or a PC agent) and is back with this model (decision 342): those turns' tools were not
+  // this model's – it copied them (called Bash, mcp__chronicle__…, or wrote the steps as text)
+  const agentsHere = agent && !group && !isGuest ? [...new Set(conv.messages.slice(conv.summary?.upto || 0).filter((m) => m.role === 'assistant' && m.acpParts?.length && !m.hidden).map(agentWho))] : [];
+  if (agentsHere.length) parts.push(`Some earlier replies in this chat were written by ${agentsHere.join(' and ')} – ${agentsHere.length > 1 ? 'other agents' : 'another agent'} with ${agentsHere.length > 1 ? 'their' : 'its'} own tools (Bash, Read, Edit${agentsHere.includes('Claude Code') ? ', mcp__chronicle__…' : ''} and the like); any steps taken are named at the end of those replies. Those tools are not yours. To do something now, call one of your own tools – never write a tool step as text.`);
   if (conv.summary?.text) parts.push(`## Earlier in this conversation (summary)\nThe older messages of this chat were summarized to save space:\n\n${conv.summary.text}${conv.summary.todoNote ? `\n\n${conv.summary.todoNote}` : ''}`);
   const out = [{ role: 'system', content: parts.filter((x) => x && x.trim()).join('\n\n') }];
 
@@ -363,7 +419,7 @@ function apiMessages(conv = state.current, { agent = false, wsCount = 0, persona
     }
     if (m.role === 'assistant') {
       // an agent's reply (Claude Code, a PC agent): its tool cards are what that agent did, not calls this model made
-      const agentSaid = m.acpParts?.length ? agentReplyText(m.acpParts) : null;
+      const agentSaid = m.acpParts?.length ? agentTurnForModel(m.acpParts, agentWho(m)) : null;
       const trimUpTo = m.streaming ? roundsToTrim((m.rounds || []).length) : mi < keepFrom ? Infinity : 0; // a long reply trims its own oldest rounds, ten at a time
       const browserCalls = m.streaming ? (m.rounds || []).flatMap((r) => r.calls).filter((c) => c.name === 'browser') : [];
       const oldSnaps = new Set([...supersededBrowser(browserCalls)].map((i) => browserCalls[i])); // browser snapshots newer ones replaced
@@ -391,8 +447,10 @@ function apiMessages(conv = state.current, { agent = false, wsCount = 0, persona
         // message in the middle is moved to the top by some providers, which would change the start of the prompt)
         if (r.todoNote && agent) push({ role: 'user', content: r.todoNote });
       }
-      const said = rxPrompt(stripChoices(agentSaid ?? m.content), 'ai', m.personaId || me.id); // the options offered are not part of the story
-      if (!m.streaming && (agentSaid ?? m.content)) push({ role: 'assistant', content: names && !group ? `${personaById(m.personaId)?.name || ctx.char}: ${said}` : said, ...(m.anthropic ? { anthropic: m.anthropic } : {}) });
+      // a model on the phone gets its own words back, as it wrote them (decision 295) – unless the reply was edited since
+      const raw = String(modelId).startsWith('local:') && m.nativeRaw?.of === m.content && !agentSaid ? m.nativeRaw.raw : null;
+      const said = raw ?? rxPrompt(stripChoices(agentSaid ?? m.content), 'ai', m.personaId || me.id); // the options offered are not part of the story
+      if (!m.streaming && (agentSaid ?? m.content)) push({ role: 'assistant', content: names && !group && raw == null ? `${personaById(m.personaId)?.name || ctx.char}: ${said}` : said, ...(m.anthropic ? { anthropic: m.anthropic } : {}) });
       // the reply that just failed: the assistant is told why, so "try again" or "what went wrong?" has something to go on
       if (m.error && !m.streaming && mi === lastFailed) push({ role: 'system', content: `[Your previous reply stopped with this error: ${String(m.error).replace(/\s+/g, ' ').slice(0, 400)}]` });
       continue;
@@ -484,8 +542,12 @@ function apiMessages(conv = state.current, { agent = false, wsCount = 0, persona
  * - rpSessionPrompt: what stays the same (main prompt, card, scenario, your persona, example dialogue), given when the
  *   session starts. What changes as the story goes (world info, story memory, memories, recall, the scene sheet) is
  *   left out, or every change would start a new session and send the whole chat again.
- * - rpTurnContext: what this reply needs now (the world-info entries the last messages trigger, the author's note, the
- *   preset's note, the card's depth prompt, post-history instructions), sent with each message.
+ * - rpTurnContext: what this reply needs now, sent with each message (decision 305) as { before, after }:
+ *   - before your message: the world-info entries the last messages trigger, the card's depth prompt, the author's note,
+ *     and the preset's note when it sits deeper than the last message;
+ *   - after it, where the post-history instructions go for every other model: those instructions, the preset's note at
+ *     depth 0, and the reply length the samplers' "max new tokens" asks for, as words – Claude Code takes no token
+ *     limit, so the words are the only limit it gets.
  */
 hooks.rpSessionPrompt = (conv) => {
   const me = chatPersona(conv);
@@ -517,15 +579,18 @@ hooks.rpTurnContext = (conv) => {
   const off = new Set(conv.ctxOff || []);
   const card = me.cardMode ? cardFor(me, conv) : null;
   const lore = off.has('lore') ? { before: '', after: '', depth: [] } : loreFor(conv, me);
-  const parts = [];
+  const before = [];
+  const after = [];
   const world = [lore.before, lore.after, ...(lore.depth || []).map((d) => d.content)].filter((x) => x && x.trim()).map(X);
-  if (world.length) parts.push(`[World info for this moment]\n${world.join('\n')}`);
-  if (card?.depth_prompt?.prompt?.trim()) parts.push(X(card.depth_prompt.prompt));
-  if (conv.authorsNote?.text?.trim()) parts.push(X(`[Author's note: ${conv.authorsNote.text.trim()}]`));
-  if (RP('rpNote')?.trim()) parts.push(X(RP('rpNote').trim()));
+  if (world.length) before.push(`[World info for this moment]\n${world.join('\n')}`);
+  if (card?.depth_prompt?.prompt?.trim()) before.push(X(card.depth_prompt.prompt));
+  if (conv.authorsNote?.text?.trim()) before.push(X(`[Author's note: ${conv.authorsNote.text.trim()}]`));
+  if (RP('rpNote')?.trim()) (Number(RP('rpNoteDepth')) > 0 ? before : after).push(X(RP('rpNote').trim()));
   const phi = card?.post_history_instructions?.trim() ? card.post_history_instructions.replace(/\{\{original\}\}/gi, RP('rpPhi') || '') : RP('rpPhi') || '';
-  if (phi.trim()) parts.push(X(phi));
-  return parts.join('\n\n');
+  if (phi.trim()) after.push(X(phi));
+  const max = samplerOpts(conv, me).samplers?.max_tokens;
+  if (max > 0) after.push(`Length: at most about ${Math.max(20, Math.round((max * 0.75) / 10) * 10)} words.`);
+  return { before: before.join('\n\n'), after: after.join('\n\n') };
 };
 hooks.rpCharName = (conv) => rpCtx(conv, chatPersona(conv)).char;
 
@@ -568,18 +633,97 @@ document.addEventListener('visibilitychange', () => {
 /** A Claude Code chat open in the foreground holds the background protection a reply does: without it Android stops
  * the app's Linux in the background, and with it every open Claude Code session (decision 234). The two holds do not
  * stop each other – a reply ending does not drop what the chat still holds, and leaving the chat does not stop a reply. */
-hooks.ccKeepAlive = (on) => {
-  if (!KeepAlive || on === ccHold) return;
+hooks.ccKeepAlive = (on, conv) => {
+  if (!KeepAlive) return;
+  if (on) ccConv = conv || null;
+  if (on === ccHold) return refreshWork(); // another Claude Code chat opened: the notification names it
   ccHold = on;
-  if (on && !keepAliveOn) {
-    keepAliveOn = true;
-    KeepAlive.start({ title: 'Claude Code is connected', text: 'Keeps going if you switch apps' }).catch(() => {});
-  } else if (!on && keepAliveOn && !state.runs.size) {
-    keepAliveOn = false;
-    bgWarned = false;
-    KeepAlive.stop().catch(() => {});
-  }
+  if (on && !keepAliveOn) startWork();
+  else if (!on && keepAliveOn && !state.runs.size) {
+    holdForJobs(); // stops it – unless a shell job or a Claude Code background task still runs
+    refreshWork();
+  } else refreshWork();
 };
+/**
+ * The ongoing notification (decision 283): which chat is running, and Open / Stop – not a generic "Claude Code is
+ * connected · Keeps going if you switch apps". Open goes to that chat; Stop stops the replies and the protection.
+ */
+let ccConv = null; // the Claude Code chat the protection is held for
+let workSig = '';
+let quietUntilIdle = false; // Stop was tapped: replies still winding down do not start the service again
+const chatName = (c) => (c?.title || '').trim() || 'New chat';
+const openUri = (c) => (c?.id ? `chronicle://open?conv=${encodeURIComponent(c.id)}` : 'chronicle://open');
+function writer(c) {
+  if (c.acp) return c.acp.agentId === 'acp_claude_phone' ? 'Claude Code' : 'The PC agent';
+  if (isGroup(c)) return 'Group chat';
+  return chatPersona(c)?.name || 'Assistant';
+}
+function workNotice() {
+  const busy = [...state.runs.keys()].map((id) => state.convs.find((x) => x.id === id) || (state.current?.id === id ? state.current : null)).filter(Boolean);
+  if (busy.length === 1) return { title: chatName(busy[0]), text: `${writer(busy[0])} is ${busy[0].acp ? 'working' : 'writing'}…`, uri: openUri(busy[0]), stop: true };
+  if (busy.length > 1) {
+    const first = busy.find((c) => c.id === state.current?.id) || busy[0];
+    return { title: `${busy.length} chats are running`, text: busy.map(chatName).join(' · '), uri: openUri(first), stop: true };
+  }
+  if (ccHold) return { title: ccConv ? chatName(ccConv) : 'Claude Code', text: 'Claude Code is connected', uri: openUri(ccConv), stop: true };
+  if (localWork.get('download')) return { title: 'Downloading on-device models', text: `${localWork.get('download')} download${localWork.get('download') === 1 ? '' : 's'} – paused ones resume where they stopped`, uri: 'chronicle://open', stop: true };
+  if (localWork.get('image')) return { title: 'Making an image on this phone', text: 'Keeps going if you switch apps', uri: 'chronicle://open', stop: true };
+  if (anyBgLive()) return { title: 'Claude Code', text: 'A background task is running', uri: 'chronicle://open', stop: true };
+  if (anyJobRunning()) return { title: 'A shell job is running', text: 'Kept alive until it ends', uri: 'chronicle://open', stop: true };
+  return { title: 'Chronicle', text: 'Keeps going if you switch apps', uri: 'chronicle://open', stop: true };
+}
+function startWork() {
+  keepAliveOn = true;
+  const n = workNotice();
+  workSig = JSON.stringify(n);
+  return KeepAlive.start(n);
+}
+/** What runs changed (a chat started or ended, another Claude Code chat opened): the notification says so. */
+function refreshWork() {
+  if (!KeepAlive || !keepAliveOn) return;
+  const n = workNotice();
+  const sig = JSON.stringify(n);
+  if (sig === workSig) return;
+  workSig = sig;
+  (KeepAlive.update ? KeepAlive.update(n) : Promise.resolve()).catch(() => {});
+}
+/** The notification's Stop: every reply stops (as with the Stop button), and the protection with them. */
+function stopAllWork() {
+  quietUntilIdle = !!state.runs.size;
+  for (const [id, r] of state.runs) {
+    state.stopped.add(id);
+    const g = groupRuns.get(id);
+    if (g) g.stopped = true;
+    r.cancel?.();
+  }
+  hooks.stopLocalWork?.(); // downloads of on-device models pause, an image being made stops (decision 295)
+  // Claude Code's background tasks too (those its adapter reported – the others cannot be asked to stop)
+  for (const { convId, task } of allBgLive()) hooks.ccStopTask?.(state.convs.find((c) => c.id === convId), task);
+  clearTimeout(jobHoldTimer);
+  ccHold = false;
+  keepAliveOn = false;
+  bgWarned = false;
+  workSig = '';
+  KeepAlive?.stop().catch(() => {});
+}
+hooks.stopAllWork = stopAllWork;
+/** Downloads and image making on the phone (decision 292) hold the background protection while they run. */
+const localWork = new Map(); // 'download' | 'image' → how many
+const localBusy = () => [...localWork.values()].some((n) => n > 0);
+hooks.localWork = (kind, n) => {
+  localWork.set(kind, n);
+  if (!KeepAlive) return;
+  if (n > 0 && !keepAliveOn) startWork().catch(() => {});
+  else if (!localBusy()) holdForJobs();
+  refreshWork();
+};
+// a model that refused one of the preset's sampler settings: the reply went out again without it (decision 286)
+setParamDroppedListener((model, param) => {
+  const name = state.models.find((x) => x.id === model)?.name || model;
+  toast(`${name} does not take ${param} – sent without it, and left out for this model from now on. Your preset keeps it for models that take it.`, 6000);
+  logError('reply', `${name} refused the parameter ${param}: left out for this model from now on`, { model });
+});
+onBgChange(() => refreshWork());
 /**
  * Replies run per chat: you can leave a chat while it is still writing and ask something in another one.
  * state.runs holds the chats that are busy (the one you are looking at is also state.stream).
@@ -610,13 +754,27 @@ function saveRunning() {
 const saveWhenIdle = () => (typeof requestIdleCallback === 'function' ? requestIdleCallback(saveRunning, { timeout: 2000 }) : saveRunning());
 // going to the background is when Android kills apps: what is being written is saved at once
 document.addEventListener('visibilitychange', () => document.hidden && state.runs.size && saveRunning());
+/** Who wrote an agent's reply in the chat: Claude Code, or the PC agent by its name. */
+const agentWho = (m) => (/^Claude Code/.test(m.model || '') || !m.model ? 'Claude Code' : m.model);
 const RENDER_NOTE = 'This chat renders Markdown: ```mermaid code blocks are drawn as diagrams (flowchart, sequence, class, state, ER, gantt), $…$ and $$…$$ as math (KaTeX; in a table cell write \\mid instead of |), and tables, task lists and code with syntax colours.';
+/**
+ * Is the list this model's own work in this chat (decision 280)? Only then is it sent back over it: the list was written
+ * with todo_write in this reply or one of the last few – an old list from days ago is not a reason to make a quick
+ * question cost a second request.
+ */
+function todoWriteUsed(msg, conv) {
+  const wrote = (m) => (m?.rounds || []).some((r) => (r.calls || []).some((c) => c.name === 'todo_write'));
+  if (wrote(msg)) return true;
+  const recent = conv.messages.filter((m) => m.role === 'assistant' && m !== msg).slice(-3);
+  return recent.some(wrote);
+}
 let jobHoldTimer = null;
 /** The service stops once no chat writes and no shell job runs (checked again every 15 s while a job does). */
 function holdForJobs() {
   clearTimeout(jobHoldTimer);
   if (state.runs.size || !keepAliveOn || ccHold) return;
-  if (anyJobRunning()) {
+  // also a command Claude Code left running in the background (decision 284): Android must not freeze its Linux
+  if (anyJobRunning() || anyBgLive() || localBusy()) {
     jobHoldTimer = setTimeout(holdForJobs, 15000);
     return;
   }
@@ -634,11 +792,9 @@ function syncRuns() {
   }
   if (state.runs.size) {
     clearTimeout(streamEndTimer);
-    if (KeepAlive && !keepAliveOn) {
-      keepAliveOn = true;
-      const p = chatPersona();
+    if (KeepAlive && !keepAliveOn && !quietUntilIdle) {
       const since = Date.now();
-      KeepAlive.start({ title: `${state.runs.size > 1 ? `${state.runs.size} chats are` : isGroup() ? 'Group chat is' : `${p?.name || 'Assistant'} is`} writing…`, text: 'Keeps going if you switch apps' })
+      startWork()
         .then(async (r) => {
           // refused at once, or by the service a moment later: said once per run instead of failing silently
           let note = backgroundNotice(r, null, since);
@@ -654,8 +810,9 @@ function syncRuns() {
         })
         .catch(() => {});
       if (pref('notifyDone')) KeepAlive.requestPermission().catch(() => {});
-    }
+    } else refreshWork();
   } else {
+    quietUntilIdle = false;
     // group chats / agent steps toggle quickly between turns – only act once things have settled
     clearTimeout(streamEndTimer);
     streamEndTimer = setTimeout(() => {
@@ -664,6 +821,7 @@ function syncRuns() {
       // the service was stopped 1.2 s after the reply, and Android could freeze the app – and the Linux under it –
       // mid-job. Looked at again every 15 s until the jobs are done.
       if (keepAliveOn && !ccHold) holdForJobs();
+      refreshWork(); // back to "Claude Code is connected" / "A shell job is running"
       if (document.hidden) notifyReplyDone();
     }, 1200);
   }
@@ -674,6 +832,7 @@ function syncRuns() {
 hooks.syncRuns = syncRuns;
 /** A chat starts writing. `foreground` runs (compact, impersonate…) belong to the screen and stop when you leave the chat. */
 function beginRun(conv, stream, { foreground = false } = {}) {
+  quietUntilIdle = false; // a new reply after Stop is protected again
   stream.foreground = foreground;
   state.runs.set(conv.id, stream);
   state.unseen.delete(conv.id);
@@ -695,6 +854,8 @@ function endRun(conv, stream, { finished = false } = {}) {
       replyIn(conv);
     }, 500);
   if (finished && state.current?.id !== conv.id) state.unseen.add(conv.id); // done while you were elsewhere: blue dot
+  // the app's held notes (decision 279) go in once nothing else is waiting: a message you queued goes first
+  if (appNotes.has(conv.id)) setTimeout(() => !state.queues.get(conv.id)?.length && flushAppNotes(conv), 1500);
   streamConvId = conv.id;
   syncRuns();
 }
@@ -734,10 +895,37 @@ function notifyReplyDone() {
 }
 
 /** Text typed into a notification's reply box: send it to that chat (queued if it is busy or on screen). */
-function sendFromNotification(convId, text, { fromApp = false } = {}) {
+/**
+ * The app's own notes to the model (a shell or ask_model job that ended, decision 279), held while the chat is writing:
+ * they went into the user's message queue, one row per job – "[Message from the Chronicle app…]" rows piling up under
+ * a long agent run as if the user had typed them. Now they wait out of sight and go in as ONE note when the reply
+ * ends, leaving out the jobs the model already looked at itself (stale()). convId → [{ text, stale }]
+ */
+const appNotes = new Map();
+const APP_TAG = '[Message from the Chronicle app, not from the user]';
+function flushAppNotes(conv) {
+  const held = (appNotes.get(conv.id) || []).filter((n) => !n.stale?.());
+  appNotes.delete(conv.id);
+  if (!held.length || state.runs.has(conv.id)) return void (held.length && appNotes.set(conv.id, held));
+  // after a reply you stopped, or one that failed, nothing starts by itself: they wait for the next reply's end
+  if (state.stopped.has(conv.id) || conv.messages.at(-1)?.error) return void appNotes.set(conv.id, held);
+  const body = (t) => t.replace(APP_TAG, '').trim();
+  const text = held.length === 1 ? held[0].text : `${APP_TAG} ${held.length} things you started in the background ended while you were working:\n\n${held.map((n) => `- ${body(n.text)}`).join('\n\n')}`;
+  conv.messages.push({ role: 'user', content: text, at: Date.now(), fromApp: true });
+  persist(conv);
+  if (state.current === conv) renderMessages();
+  replyIn(conv);
+}
+function sendFromNotification(convId, text, { fromApp = false, stale = null } = {}) {
   const conv = (state.convs || []).find((c) => c.id === convId);
   const t = String(text || '').trim();
   if (!conv || !t) return;
+  if (fromApp) {
+    // never into the user's queue: held until the chat is free, then delivered together
+    appNotes.set(conv.id, [...(appNotes.get(conv.id) || []), { text: t, stale }]);
+    if (!state.runs.has(conv.id)) setTimeout(() => flushAppNotes(conv), 300);
+    return;
+  }
   // its messages first, if they are not loaded yet (decision 260)
   if (hooks.messagesLoaded && !hooks.messagesLoaded(conv)) return void hooks.loadMessages(conv).then(() => hooks.messagesLoaded(conv) && sendFromNotification(convId, text, { fromApp }));
   const now = Date.now();
@@ -769,7 +957,8 @@ hooks.askNotify = async () => {
 hooks.clearAskNotification = (convId) => KeepAlive?.clear({ id: convId }).catch(() => {});
 function onNotifAction(a) {
   if (!a) return;
-  if (a.kind === 'reply' && a.text) sendFromNotification(a.id, a.text);
+  if (a.kind === 'work' && a.action === 'stop') stopAllWork();
+  else if (a.kind === 'reply' && a.text) sendFromNotification(a.id, a.text);
   else if (a.kind === 'ask') hooks.answerAsk?.(a.id, a.text || a.action);
 }
 if (KeepAlive) {
@@ -807,7 +996,7 @@ function runResumes() {
       if (!(last?.role === 'assistant' && last.error)) continue; // something else came after the failure (a scheduled task): nothing to redo
       conv.messages.pop(); // the failed reply
       persist(conv);
-      runCompletion(null, { conv, first: false }).catch(() => {});
+      replyIn(conv); // a Claude Code chat is answered by Claude Code (decision 287)
     }
   }
 }
@@ -915,7 +1104,7 @@ function fillSamplerBox(prefix, vals = {}, fallback = {}) {
     inp.placeholder = fallback[k] != null ? String(fallback[k]) : 'default';
   }
   const note = $(`#${prefix}-stop`)?.closest('.sampler-grid')?.parentElement?.querySelector('.sampler-claude');
-  const inUse = state.models.find((m) => m.id === ((prefix === 'cs' && state.current?.model) || state.settings.model));
+  const inUse = prefix === 'cs' ? hooks.chatModel() : state.models.find((m) => m.id === ((prefix === 'pes' && $('#pe-model')?.value) || state.settings.model));
   if (note) note.hidden = !inUse?.anthropic;
   $(`#${prefix}-stop`).value = (vals.stop || []).join('\n');
   if (fallback.stop?.length) $(`#${prefix}-stop`).placeholder = fallback.stop.join('\n');
@@ -953,9 +1142,15 @@ function inspectorRequest(tab) {
   const ws = wsMem.get(conv.id);
   return {
     model,
-    messages: apiMessages(conv, { agent, wsCount: ws ? Object.keys(ws.files).length : 0, persona }),
+    messages: apiMessages(conv, { agent, wsCount: ws ? Object.keys(ws.files).length : 0, persona, modelId: model }),
     ...samplerOpts(conv, persona),
-    tools: agent ? toolDefs(enabledTools(), enabledTools().python ? skillDefs(state.settings.skills) : []) : undefined,
+    // the thinking the reply will ask for, as the request sets it (decision 303)
+    reasoningEffort: (() => {
+      const m = state.models.find((x) => x.id === model);
+      const e = effortFor(conv, persona, model);
+      return effortOptions(m).includes(e) ? e : undefined;
+    })(),
+    tools: agent ? (isLocalModel(model) ? phoneToolDefs(toolDefs(enabledTools())) : toolDefs(enabledTools(), enabledTools().python ? skillDefs(state.settings.skills) : [])) : undefined,
     preview: true,
     persona: persona?.name,
   };
@@ -1049,7 +1244,7 @@ function checkBudget() {
   if (state.settings.prefs?.budgetWarned === today || todayTokens() < limit) return;
   (state.settings.prefs ||= {}).budgetWarned = today;
   saveSettings(state.settings);
-  toast(`You have passed today's token budget (${pref('dailyBudgetM')}M). Change it in Settings › Usage.`, 6000);
+  toast(`You have passed today's token budget (${pref('dailyBudgetM')}M). Change it in Settings › Data › Usage.`, 6000);
 }
 
 /** One model request for a helper: the whole answer, its tool calls and its reasoning. */
@@ -1256,7 +1451,7 @@ async function gateToolCall(conv, name, args, { signal, subject, onWait, via = '
  */
 hooks.ccTools = (conv, { origin = '' } = {}) => {
   const all = enabledTools(conv);
-  const on = ccEnabled(all, toolsOn(conv));
+  const on = ccEnabled(all, toolsOn(conv), chatPersona(conv)?.toolset?.skills !== false);
   // …and Chronicle's own models as helpers (ask_model, list_models), unless a model started this session (decision 167)
   return on ? [...mcpToolList(toolDefs(on)), ...crossTools({ delegate: !!all.delegate, origin })] : [];
 };
@@ -1399,11 +1594,10 @@ async function askModelFor(conv, args, ctx, signal, { sync = null } = {}) {
   }
 }
 /** The "job is over" message (decisions 179, 181): sent when the chat is idle, skipped if the answer was already read. */
-function pingWhenIdle(conv, job, waited = 0) {
-  if (job.readAt) return;
-  if (state.runs.has(conv.id) && waited < 30 * 60000) return void setTimeout(() => pingWhenIdle(conv, job, waited + 2000), 2000);
-  if (job.readAt) return;
-  hooks.sendToChat?.(conv.id, `[Message from the Chronicle app, not from the user] Your ask_model job ${job.id} is ${job.state}. Call ask_model_status with job_id "${job.id}" for ${job.state === 'done' ? 'its answer' : 'what happened'}.`, { fromApp: true });
+function pingWhenIdle(conv, job) {
+  if (job.readAt || job.pinged) return;
+  job.pinged = true;
+  hooks.sendToChat?.(conv.id, `[Message from the Chronicle app, not from the user] Your ask_model job ${job.id} is ${job.state}. Call ask_model_status with job_id "${job.id}" for ${job.state === 'done' ? 'its answer' : 'what happened'}.`, { fromApp: true, stale: () => !!job.readAt });
 }
 /**
  * A shell job of this chat ended after the reply that started it (decision 199): the chat is told, with the exit code
@@ -1412,19 +1606,17 @@ function pingWhenIdle(conv, job, waited = 0) {
  */
 const SHELL_PINGS = 6;
 const shellPings = new Map(); // conv id → [times]
-function pingShellJob(conv, job, waited = 0) {
-  if (job.seenDone) return;
-  if (state.runs.has(conv.id) && waited < 30 * 60000) return void setTimeout(() => pingShellJob(conv, job, waited + 2000), 2000);
-  if (job.seenDone || !state.convs?.includes(conv)) return;
+function pingShellJob(conv, job) {
+  if (job.seenDone || job.pinged || !state.convs?.includes(conv)) return;
   const recent = (shellPings.get(conv.id) || []).filter((t) => Date.now() - t < 3600000);
   if (recent.length >= SHELL_PINGS) return;
   shellPings.set(conv.id, [...recent, Date.now()]);
-  job.seenDone = true;
+  job.pinged = true; // told once; held while the chat writes, and left out if the model polls it first (seenDone)
   const snap = shellJobSnapshot(job, { lines: 15 });
   const out = String(snap.output || '').trim();
   const tail = out.length > 1500 ? '…' + out.slice(-1500) : out;
   const how = snap.status === 'done' ? `finished with exit code ${snap.exit}` : snap.status === 'timed-out' ? 'hit its time limit and was stopped' : snap.status;
-  hooks.sendToChat?.(conv.id, `[Message from the Chronicle app, not from the user] Your shell job ${job.id} ${how} after ${snap.elapsed} s: ${String(job.cmd).split('\n')[0].slice(0, 120)}\n${tail ? `Last lines:\n${tail}` : '(it printed nothing)'}\nshell_job poll with job_id "${job.id}" shows more. Carry on with what it was for; nothing here is an answer from the user.`, { fromApp: true });
+  hooks.sendToChat?.(conv.id, `[Message from the Chronicle app, not from the user] Your shell job ${job.id} ${how} after ${snap.elapsed} s: ${String(job.cmd).split('\n')[0].slice(0, 120)}\n${tail ? `Last lines:\n${tail}` : '(it printed nothing)'}\nshell_job poll with job_id "${job.id}" shows more. Carry on with what it was for; nothing here is an answer from the user.`, { fromApp: true, stale: () => !!job.seenDone });
 }
 /** ask_model_status / ask_model_cancel (decisions 179, 183): this chat's jobs only. */
 async function modelJobTool(conv, name, args) {
@@ -1460,7 +1652,16 @@ async function modelJobTool(conv, name, args) {
  * pre/post-tool hooks (they need the chat's shell). → { ok, result, images? }
  */
 /** Chronicle tools that never read or write the chat's own files: no workspace sync around them (decision 256). */
-const NO_FILE_TOOLS = new Set(['local_network', 'roleplay_presets', 'calendar', 'contacts', 'location', 'places', 'phone_status', 'phone_control', 'notifications', 'messages', 'memory', 'search_chats', 'read_chat', 'web_search', 'list_personas', 'read_persona', 'save_persona', 'edit_persona', 'save_lorebook', 'edit_lorebook', 'read_lorebook', 'shortcuts', 'phone_folder', 'phone_list', 'pc_list', 'pc_search', 'list_models', 'ask_model_status', 'ask_model_cancel']);
+const NO_FILE_TOOLS = new Set(['local_network', 'roleplay_presets', 'calendar', 'contacts', 'location', 'places', 'phone_status', 'phone_control', 'notifications', 'messages', 'memory', 'search_chats', 'read_chat', 'web_search', 'list_personas', 'read_persona', 'save_persona', 'edit_persona', 'save_lorebook', 'edit_lorebook', 'read_lorebook', 'shortcuts', 'phone_folder', 'phone_list', 'pc_list', 'pc_search', 'list_models', 'ask_model_status', 'ask_model_cancel', 'save_skill', 'edit_skill']);
+/**
+ * Chronicle's skills copied to Claude Code's folder now (decision 339 review): after a copy already under way (it may
+ * have read the list before a save), once more – an unchanged set costs a hash per skill. At most 20 s: the answer
+ * does not wait longer, and the copy goes on.
+ */
+async function ccCopySkills() {
+  const copy = Promise.resolve(hooks.ccSyncSkills?.()).then(async (a) => [a, await hooks.ccSyncSkills?.()]);
+  return Promise.race([copy.catch(() => 'failed'), new Promise((res) => setTimeout(() => res('slow'), 20000))]);
+}
 hooks.ccRunTool = async (conv, name, args, { signal, origin = '' } = {}) => {
   const tools = hooks.ccTools(conv, { origin });
   if (!tools.some((t) => t.name === name)) {
@@ -1488,6 +1689,7 @@ hooks.ccRunTool = async (conv, name, args, { signal, origin = '' } = {}) => {
   const persona = chatPersona(conv);
   const phoneStage = new Map();
   const phoneLog = [];
+  let liveMsg = null;
   const ctx = {
     convId: conv.id,
     settings: state.settings,
@@ -1518,6 +1720,7 @@ hooks.ccRunTool = async (conv, name, args, { signal, origin = '' } = {}) => {
     ask: (q, opts, sig) => hooks.askUser({ questions: Array.isArray(q) ? q : [{ question: q, options: opts }], convId: conv.id, convTitle: conv.title || 'a chat', signal: sig || signal }).then((a) => (Array.isArray(q) ? a : a[0])),
     modSearch: (q, o) => modHost.runSearchSources(q, o),
     describeImages: (imgs, question, sig) => describeImages(imgs, question, sig, conv),
+    makeImage: hooks.makeImage && ((o) => hooks.makeImage({ ...o, convId: conv.id })), // the phone's image model (decisions 298, 306), kept in this chat's workspace (308)
     // the creator tools (decision 250): personas, characters, lorebooks, shortcuts – and a picture the user sent as the look
     creator: hooks.creator,
     presets: hooks.presetTool,
@@ -1525,12 +1728,42 @@ hooks.ccRunTool = async (conv, name, args, { signal, origin = '' } = {}) => {
     userImage: (n) => [...conv.messages].reverse().flatMap((m) => (m.role === 'user' ? [...(m.images || [])].reverse() : []))[n - 1] || null,
     signal,
     personaId: persona.id,
+    memoryOff: !memoryOn(conv, persona), // decision 360
     personaName: (id) => personaById(id)?.name || '',
     save: () => {
       saveSettings(state.settings);
       hooks.memoryChanged?.();
     },
+    // a skill Claude Code saved (decision 339): kept, and copied to its skills folder before the answer – its running
+    // session picks it up – and the answer says where Claude Code finds it, or why it is not there (339 review)
+    onSkillsChanged: async (name) => {
+      saveSettings(state.settings);
+      const copied = await ccCopySkills();
+      return ccSkillNote(name, copied, (state.settings.agentSkills || []).find((k) => k.name === name)?.enabled !== false);
+    },
     onStatus: () => {},
+    // a picture being made (decision 314): the picture so far and the step, under Claude Code's reply
+    // the reply is the one on screen when the picture starts, kept: a message added meanwhile does not leave the block
+    // behind on it (decision 314 review)
+    onProgress: (p) => {
+      if (origin) return;
+      if (p && !liveMsg) {
+        const m = conv.messages.at(-1);
+        if (m?.role !== 'assistant') return;
+        liveMsg = m;
+      }
+      if (!liveMsg) return;
+      if (p) {
+        liveByMsg.set(liveMsg, p);
+        if (state.current === conv && updateLive(liveMsg)) return; // only the block changes (decision 323)
+      }
+      const m = liveMsg;
+      if (!p) {
+        liveByMsg.delete(m);
+        liveMsg = null;
+      }
+      drawMsg(conv, m);
+    },
   };
   // a helper's own calls pass the same rules (it cannot ask about a dangerous command: nobody is watching it)
   ctx.gate = (n, a, via, sig) => gateToolCall(conv, n, a, { signal: sig || signal, via: `${via || 'a helper agent'} for Claude Code`, canAsk: false });
@@ -1697,7 +1930,9 @@ function streamOnce(run, msg, opts) {
             }
           : prev;
         if (usage) roundOut = usage.completion_tokens ?? usage.output_tokens ?? 0;
-        msg.usage = { ...msg.usage, usage: sum, opencode: opencode || msg.usage?.opencode };
+        // a server's round (a cloud fallback, a resumed reply): its figures replace an on-device round's (353 review)
+        const { local: _l, ...was } = msg.usage || {};
+        msg.usage = { ...(usage ? was : msg.usage), usage: sum, opencode: opencode || msg.usage?.opencode };
         if (onScreen) $('#usage').textContent = fmtUsage(msg.usage);
         if (usage) {
           // tokens of the latest request (+ its reply) = how full the context window is now
@@ -1708,6 +1943,9 @@ function streamOnce(run, msg, opts) {
         }
       },
       onDone(reason, info) {
+        // an on-device model (decision 353): no usage comes from a server, so the engine's own figures are the reply's –
+        // its tokens, how fast it wrote and read, the wait for the first token, and its guesses (summed over tool rounds)
+        if (info && (info.tokens > 0 || info.decodeTps > 0)) msg.usage = withLocalFigures(msg.usage, info);
         if (firstAt && roundOut) {
           const sp = msg.usage?.speed || {};
           const ms = Math.max(1, Date.now() - firstAt);
@@ -1770,16 +2008,16 @@ function prepareSmartMemory(conv, persona) {
   setSim(null);
   setBulletSim(null);
   const b = bulletCache.get(conv.id);
-  if (pref('smartMemory') && memoryOn(conv) && b?.personaId === persona.id) setBulletSim(b.map);
+  if (pref('smartMemory') && memoryOn(conv, persona) && b?.personaId === persona.id) setBulletSim(b.map);
   refreshBulletSims(conv, persona).catch(() => {});
   const limit = pref('memLimit');
-  if (!pref('smartMemory') || !memoryOn(conv) || !limit) return;
+  if (!pref('smartMemory') || !memoryOn(conv, persona) || !limit) return;
   const c = smartCache.get(conv.id);
   if (c && c.personaId === persona.id) setSim(c.map);
   refreshSmartMemory(conv, persona);
 }
 async function refreshSmartMemory(conv, persona) {
-  if (!pref('smartMemory') || !memoryOn(conv) || !pref('memLimit') || smartBusy.has(conv.id)) return;
+  if (!pref('smartMemory') || !memoryOn(conv, persona) || !pref('memLimit') || smartBusy.has(conv.id)) return;
   const facts = visibleMemories(state.settings.memories, persona.id, conv.id, isRpConv(conv, persona));
   if (facts.length <= pref('memLimit')) return;
   smartBusy.add(conv.id);
@@ -1799,7 +2037,7 @@ async function refreshSmartMemory(conv, persona) {
 const bulletCache = new Map(); // conv id → { personaId, map: Map(textKey → cosine) }
 const bulletBusy = new Set();
 async function refreshBulletSims(conv, persona) {
-  if (!pref('smartMemory') || !memoryOn(conv) || bulletBusy.has(conv.id)) return;
+  if (!pref('smartMemory') || !memoryOn(conv, persona) || bulletBusy.has(conv.id)) return;
   const eps = episodesFor(state.settings.memories, persona.id, conv.id, isRpConv(conv, persona), conv.windowStart != null || !!conv.summary);
   const items = eps.flatMap((e) => bulletsOf(e.text)).map((text) => ({ key: textKey(text), text }));
   if (items.length <= 8) return bulletCache.delete(conv.id); // they are all sent anyway
@@ -1825,7 +2063,7 @@ async function refreshStorySims(conv) {
 /** Cross-chat recall (assistant chats, Settings › Memory, off by default): your own words from your other chats with this persona. */
 const crossCache = new Map(); // conv id → { personaId, hits: [{ title, at, text }] }
 async function refreshCross(conv, persona) {
-  if (!pref('crossRecall') || !pref('smartMemory') || !memoryOn(conv) || isGroup(conv) || isRpConv(conv, persona)) return crossCache.delete(conv.id);
+  if (!pref('crossRecall') || !pref('smartMemory') || !memoryOn(conv, persona) || isGroup(conv) || isRpConv(conv, persona)) return crossCache.delete(conv.id);
   const others = (state.convs || []).filter((c) => c.id !== conv.id && !c.noMemory && !isGroup(c) && !convIsRp(c) && c.messages?.length && chatPersona(c)?.id === persona.id);
   if (!others.length) return crossCache.delete(conv.id);
   const embed = await loadEmbedder();
@@ -2001,7 +2239,7 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
   const wsBefore = ws ? (resume ? beforeResume(ws, msg) : snapshotFiles(ws)) : null;
   const phoneStage = new Map(); // phone-folder changes staged for review (review mode)
   const phoneLog = []; // phone-folder changes applied at once (auto mode), with what was there before
-  // your hooks (Settings › Tools › Hooks): shell commands at fixed points of the agent loop, in this chat's Linux
+  // your hooks (Settings › Tools & agent › Hooks): shell commands at fixed points of the agent loop, in this chat's Linux
   const hookList = (event, tool = '') => (agent && state.settings.hooks?.length ? hooksFor(state.settings.hooks, event, tool) : []);
   const hookCtx = { convId: conv.id, settings: state.settings, workspace: ws, phone: { folder: () => conv.phoneFolder, mode: () => agentModeOf(conv), stage: phoneStage, log: phoneLog }, onStatus: () => {} };
   const runHookCmd = async (script, timeoutS) => {
@@ -2022,7 +2260,8 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
   let stopHookRuns = 0;
   if (ws) wsMem.set(conv.id, ws);
   let mcp = { defs: [], route: {}, errors: [] };
-  if (agent && enabledTools(conv).mcp !== false && state.settings.mcpServers.some((x) => x.enabled !== false)) {
+  // a phone model never gets MCP tools (decision 299): its servers are not waited for
+  if (agent && !isLocalModel(model) && enabledTools(conv).mcp !== false && state.settings.mcpServers.some((x) => x.enabled !== false)) {
     const wait = needsConnect(state.settings.mcpServers); // only the very first time: later messages use the remembered tool list
     if (wait) {
       msg.live = [{ name: 'mcp', arguments: '', statusText: 'connecting to MCP servers…' }];
@@ -2040,7 +2279,7 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
     const on = enabledTools(conv);
     const extra = [...(on.python ? skillDefs(state.settings.skills) : []), ...(on.mcp === false ? [] : mcp.defs), ...(on.mods === false ? [] : modHost.toolDefs())];
     const { active, deferred } = splitDeferred(extra, conv.loadedTools || []);
-    const more = { vision, agents: projectAgents(ws?.files, wsText), models: state.models, helperName: modelName(learnCandidates(state.models, pref('helperModel'), currentModel()).find((id) => state.models.some((x) => x.id === id)) || ''), advisorName: pref('advisorModel') ? modelName(pref('advisorModel')) : '' };
+    const more = { memoryTool: memoryOn(conv, persona), vision, agents: projectAgents(ws?.files, wsText), models: state.models, helperName: modelName(learnCandidates(state.models, pref('helperModel'), currentModel()).find((id) => state.models.some((x) => x.id === id)) || ''), advisorName: pref('advisorModel') ? modelName(pref('advisorModel')) : '' };
     // the persona's single tools on top of its groups: one given from a group that is off, one taken from a group that is on
     const picks = chatPersona(conv)?.toolPicks;
     const all = applyToolPicks(
@@ -2048,6 +2287,8 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
       picks,
       () => toolDefs({ ...enabledToolsAll(conv), ...more }),
     );
+    // a phone model (decision 299): a few tools, a line each – no held-back list to load from
+    if (isLocalModel(model)) return phoneToolDefs(all);
     // the built-in tools a chat seldom needs wait in load_tools too (decision 175; Settings › Tools & agent)
     const lean = leanFor(model);
     const lazy = pref('lazyTools') !== false || lean ? splitBuiltins(all, conv.loadedTools || [], { lean }) : { active: all, deferred: [] };
@@ -2070,6 +2311,7 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
   // the done check: files changed and nothing run after them – sent back once to check (Settings › Tools & agent)
   const work = workTracker();
   let doneChecked = false;
+  let todoChecked = false;
   let advisorCalls = 0;
   prepareSmartMemory(conv, persona);
   perfMark('memory ready');
@@ -2205,9 +2447,20 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
         }
       }
       // files were changed and nothing ran after them: back once, to check them or to say they are unchecked
-      if (!run.stopped && !r.toolCalls?.length && agent && !msg.cut && !doneChecked && !goalOpen() && pref('checkWork') !== false && !isRpConv(conv, persona) && !(quiet && isNothingNew(msg.content)) && work.pending().length) {
+      // not for a phone model: it has nothing to run a check with (decision 299)
+      if (!run.stopped && !r.toolCalls?.length && agent && !isLocalModel(model) && !msg.cut && !doneChecked && !goalOpen() && pref('checkWork') !== false && !isRpConv(conv, persona) && !(quiet && isNothingNew(msg.content)) && work.pending().length) {
         doneChecked = true;
         msg.rounds = [...(msg.rounds || []), { content: msg.content, reasoning: r.roundReasoning, ...keptOf(r), calls: [], steer: doneCheckNote(work.pending()), auto: 'check' }];
+        msg.content = '';
+        redraw();
+        continue;
+      }
+      // the to-do list still has open items while the model finishes (decision 280): back once, to close what is done
+      // and own up to what was skipped – the list was left saying "▶ running" under a final answer that said it was over
+      const todoLeft = !run.stopped && !r.toolCalls?.length && agent && !msg.cut && !todoChecked && !goalOpen() && !isRpConv(conv, persona) && !quiet && todoWriteUsed(msg, conv) ? todoCheckNote(conv.todos) : '';
+      if (todoLeft) {
+        todoChecked = true;
+        msg.rounds = [...(msg.rounds || []), { content: msg.content, reasoning: r.roundReasoning, ...keptOf(r), calls: [], steer: todoLeft, auto: 'todo' }];
         msg.content = '';
         redraw();
         continue;
@@ -2218,7 +2471,11 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
         break;
       }
       nudges = 0;
-      const round = { content: msg.content, reasoning: r.roundReasoning, ...keptOf(r), calls: r.toolCalls.map((c) => ({ ...c, status: 'running' })) };
+      // Claude Code's name for a Chronicle tool (mcp__chronicle__x), copied from its turns earlier in the chat: the tool
+      // itself, through its usual gates (decision 342)
+      const lastAgentTurn = conv.messages.findLast((m) => m.role === 'assistant' && m.acpParts?.length);
+      const offeredName = (n) => currentTools().some((d) => d.function.name === n) || (deferredNow || []).some((d) => d.function?.name === n);
+      const round = { content: msg.content, reasoning: r.roundReasoning, ...keptOf(r), calls: r.toolCalls.map((c) => ({ ...c, name: ccAliasName(c.name, offeredName, !!lastAgentTurn), status: 'running' })) };
       msg.rounds = [...(msg.rounds || []), round];
       msg.content = '';
       redraw();
@@ -2230,7 +2487,9 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
         let hookRan = false;
         const filesBefore = ws && !READ_PARALLEL.has(call.name) ? { ...ws.files } : null; // for the done check: what this call changed
         // a tool that is switched off (or was never offered) is not run just because the model named it
-        if (!currentTools().some((d) => d.function.name === call.name) && !(deferredNow || []).some((d) => d.function?.name === call.name)) blocked = { msg: `${call.name} is not available in this chat (switched off in Settings › Tools or for this chat). Tell the user to turn it on if the task needs it.`, short: 'switched off' };
+        const ccRefusal = offeredName(call.name) ? null : ccToolRefusal(call.name, !!lastAgentTurn, lastAgentTurn && agentWho(lastAgentTurn));
+        if (ccRefusal) blocked = { msg: ccRefusal, short: 'not a tool here' };
+        else if (!offeredName(call.name)) blocked = { msg: `${call.name} is not available in this chat (switched off in Settings › Tools & agent or for this chat). Tell the user to turn it on if the task needs it.`, short: 'switched off' };
         let argNote = '';
         if (!blocked && toolCall.name !== 'load_tools') {
           // the arguments against the tool's own schema (decision 199): near-miss names and "5"/"true" are read right
@@ -2326,6 +2585,7 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
           shortcuts: hooks.shortcuts,
           mcpManage: hooks.mcpManage,
           userImage: (n) => [...conv.messages].reverse().flatMap((m) => (m.role === 'user' ? [...(m.images || [])].reverse() : []))[n - 1] || null,
+          makeImage: hooks.makeImage && ((o) => hooks.makeImage({ ...o, convId: conv.id })), // the phone's image model (decisions 298, 306), kept in this chat's workspace (308)
           delegate: (prompt, signal, o = {}) => delegateTo(prompt, signal, conv, { ...o, tools: currentTools(), toolCtx }),
           // the user's Claude Code in Linux (decision 167): a hidden session in this chat's folder, only while offered here
           // …not in a scheduled or background run: nobody is there to answer its permission questions
@@ -2349,6 +2609,7 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
             return r;
           },
           personaId: persona.id,
+          memoryOff: !memoryOn(conv, persona), // decision 360
           personaName: (id) => personaById(id)?.name || '',
           save: () => {
             saveSettings(state.settings);
@@ -2385,8 +2646,21 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
           // a shell job that outlives this call tells the chat when it ends (not in a quiet or scheduled run)
           onJobDone: canAsk ? (job) => job.done.then(() => pingShellJob(conv, job)).catch(() => {}) : undefined,
           onStatus: (t) => {
+            // a picture's steps show in its block under the reply: the card is not drawn again for each (decision 323)
+            if (/^Step \d+ of \d+/.test(t) && liveByMsg.has(msg)) {
+              if (call.statusText === 'Making the picture…') return;
+              t = 'Making the picture…';
+            }
             call.statusText = t;
             redraw();
+          },
+          // a picture being made (decision 314): the picture so far and the step, under the reply – in place (323)
+          onProgress: (p) => {
+            if (p) {
+              liveByMsg.set(msg, p);
+              if (state.current === conv && updateLive(msg)) return;
+            } else liveByMsg.delete(msg);
+            drawMsg(conv, msg);
           },
         };
         let res;
@@ -2562,11 +2836,16 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
     checkBudget();
     // lorebook timed effects advance only when a reply was really made
     if (conv._loreTimersNext && !run.stopped && msg.content) conv.loreTimers = conv._loreTimersNext;
+    const rawReply = msg.content; // as the model wrote it, before the clean-ups below
     if (msg.content && state.settings.regexScripts?.length) msg.content = applyRegexScripts(msg.content, state.settings.regexScripts, { who: 'ai', stage: 'save', personaId: persona.id });
     delete conv._loreTimersNext;
     msg.streaming = false;
     msg.live = null;
     if (msg.content && isRpConv(conv, persona)) msg.content = cleanRpReply(msg.content, run.stopped);
+    // a model on the phone keeps its own words loaded (decision 295): its next request gives them back as they were,
+    // or the conversation it holds would not match and the whole chat would be read again
+    if (String(model).startsWith('local:') && rawReply && rawReply !== msg.content) msg.nativeRaw = { raw: rawReply, of: msg.content };
+    else delete msg.nativeRaw;
     if (!msg.reasoning) delete msg.reasoning;
     if (ws && wsBefore) {
       const ck = recordCheckpoint(ws, wsBefore, { phone: phoneLog, folder: conv.phoneFolder });
@@ -2608,13 +2887,14 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
       if (first && !msg.error && msg.content && pref('autoTitle') && !conv.titleSource) autoTitle(conv);
       if (!msg.error && msg.content) setTimeout(() => !state.stream && (maybeUpdateStory(conv), maybeUpdateEpisodes(conv), refreshSmartMemory(conv, persona)), 1500);
       if (!msg.error && msg.content && trackerOn(conv)) updateTracker(conv).catch(() => {});
+      if (!quiet && !msg.error && msg.content) livingLoreAfter(conv, msg);
     });
     if (!quiet && !msg.error && msg.content && modHost.hasHook('afterReply')) modHost.runHook('afterReply', { content: msg.content, model: msg.model, persona: { id: persona.id, name: persona.name }, conversation: { id: conv.id, title: conv.title || '' } }).catch(() => {});
     if (msg.checkpoint?.count && conv.git?.auto) hooks.gitAutoCommit?.(conv, msg); // a commit per reply that changed files
     if (!msg.error && msg.content) refreshRecall(conv).catch(() => {}); // for the next reply: earlier moments that fit now
     if (!msg.error && msg.content) refreshStorySims(conv).catch(() => {}); // …and the parts of a long story memory that fit
     if (!msg.error && msg.content) refreshCross(conv, persona).catch(() => {}); // …and your words from other chats (if on)
-    if (learn && !msg.error && msg.content && pref('learn') && memoryOn(conv)) learnFrom(conv, msg); // every speaker of a group turn learns for itself
+    if (learn && !msg.error && msg.content && pref('learn')) learnFrom(conv, msg); // every speaker (a group's, an @mentioned guest) learns for itself if its memory is on
     run.result = msg;
     // the window moved: the "older messages are no longer sent" line moves with it
     if (conv.windowStart !== windowWas && state.current === conv) for (const i of [windowWas, conv.windowStart]) if (i != null) repaintMessage(i);
@@ -2625,7 +2905,7 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
     } else if (/FreeUsageLimitError|Invalid credential|AuthError/.test(msg.error || '') && state.models.find((x) => x.id === msg.model)?.source === 'zen') {
       msg.error += '\n\nThis is a free model from OpenCode Zen, not OpenCode Go. OpenCode only allows its free Zen models in its own apps, so it refuses them here – pick a Go model.';
       redraw();
-    } else if (OVERLOADED_RX.test(msg.error || '')) {
+    } else if (isOverloaded(msg.error)) {
       msg.error += '\n\nThe provider is busy right now – this is not your OpenCode Go limit. Tap Retry in a moment, or switch model.';
       redraw();
     } else if (/\b429\b|rate.?limit/i.test(msg.error || '')) {
@@ -2647,8 +2927,18 @@ function goOn() {
   if (!last) return;
   if (last.role === 'user') return respond(); // my message has no reply yet (e.g. it failed)
   if (last.error || !last.content?.trim()) return regenerate(); // the last reply is empty / failed: redo it
+  if (conv.acp && hooks.acpRespond) return agentGoOn(conv); // a Claude Code chat carries on in its own session (decision 287)
   if (isGroup(conv)) return nextSpeaker();
   return runCompletion(null, { first: false, learn: false, goOn: true });
+}
+/**
+ * A chat on Claude Code (or a PC agent) carried on with nothing typed (decision 287): the same "carry on" instruction
+ * the chat's preset model would get, sent into the chat's own session – not a reply from the preset's model, which
+ * is not the one the chat runs on. guidance: a /guide note for this reply.
+ */
+function agentGoOn(conv, guidance = '') {
+  const X = (t) => expandMacros(t || '', rpCtx(conv, chatPersona(conv)));
+  return hooks.acpRespond(conv, { say: X(P('rp_go_on')), guidance });
 }
 /** The send button shows ▶▶ ("carry on") when nothing is typed and the story can go on. */
 function updateSendMode() {
@@ -2694,6 +2984,11 @@ function holdMessage({ steer = false } = {}) {
     item.edit = editing;
     setEditing(null);
   }
+  enqueue(conv, q, item, { steer });
+}
+/** In the queue: at the back, or – steered, or an edit – at the front, with the running reply stopped for it. */
+function enqueue(conv, q, item, { steer = false } = {}) {
+  const run = state.runs.get(conv.id);
   // an edited message sent while a reply runs replaces the conversation from there: that reply is stopped, the edit goes now
   const now = steer || !!item.edit;
   if (now) {
@@ -2708,6 +3003,26 @@ function holdMessage({ steer = false } = {}) {
     run?.cancel?.();
   }
 }
+/**
+ * ↪ on a queued message (decision 291): use it to steer now instead of waiting. An agent turn takes it at its next
+ * step; a plain reply (or a Claude Code turn) is stopped and it is answered at once – as the composer's ↪ does.
+ */
+function steerQueued(conv, it) {
+  const q = (state.queues.get(conv.id) || []).filter((i) => i.id !== it.id);
+  const run = state.runs.get(conv.id);
+  if (!run) {
+    state.queues.set(conv.id, [it, ...q]); // the reply ended meanwhile: it is next anyway
+    renderQueue();
+    return scheduleDrain();
+  }
+  if (run.agent && it.text && !it.pending?.length && !it.edit) {
+    run.steer.push(it.text);
+    state.queues.set(conv.id, q);
+    renderQueue();
+    return toast('Added – the assistant takes it at its next step');
+  }
+  enqueue(conv, q, it, { steer: true });
+}
 function renderQueue() {
   const box = $('#queue-bar');
   const q = state.queues.get(state.current?.id) || [];
@@ -2716,7 +3031,15 @@ function renderQueue() {
   for (const it of q) {
     const row = el('div', 'queue-item');
     row.append(el('span', 'queue-text', `${it.urgent ? '↪' : '⏳'} ${it.text || '📎 attachment'}`.slice(0, 90)));
-    const x = el('button', 'icon-btn small', '✕');
+    // ↪ steer with it now, while the reply is still running (decision 291)
+    if (!it.urgent && state.runs.has(state.current.id)) {
+      const st = el('button', 'icon-btn small queue-steer', '↪');
+      st.setAttribute('aria-label', 'Steer with this now');
+      st.title = 'Steer – use this message now instead of after the reply';
+      st.onclick = () => steerQueued(state.current, it);
+      row.append(st);
+    }
+    const x = el('button', 'icon-btn small queue-x', '✕');
     x.setAttribute('aria-label', 'Remove from the queue');
     x.onclick = () => {
       state.queues.set(state.current.id, (state.queues.get(state.current.id) || []).filter((i) => i.id !== it.id));
@@ -2851,7 +3174,7 @@ async function runQuietTask(conv, t) {
   releaseChat(conv, hold);
   // no learning, no title, no reading aloud, no after-reply hook: a "nothing new" run is taken back out
   // (stopped while it compacted: no reply, and the check's message goes again below)
-  if (!(compacted === 'cancelled' && state.stopped.has(conv.id))) await runCompletion(null, { conv, first: false, learn: false, quiet: true }).catch(() => {});
+  if (!(compacted === 'cancelled' && state.stopped.has(conv.id))) await (conv.acp && hooks.acpRespond ? hooks.acpRespond(conv) : runCompletion(null, { conv, first: false, learn: false, quiet: true })).catch(() => {}); // decision 287
   const i = conv.messages.indexOf(user);
   const after = i >= 0 ? conv.messages.slice(i + 1) : [];
   const reply = after.filter((m) => m.role === 'assistant').at(-1) || null;
@@ -2861,6 +3184,7 @@ async function runQuietTask(conv, t) {
   if ((nothing && alone) || (i >= 0 && !after.length)) {
     conv.silenceUntil = Date.now() + 8000; // the "reply finished" notification is not sent for it
     conv.messages.splice(i);
+    hooks.acpResync?.(conv); // a Claude Code session had the check: taking it out of the chat is no "change" (no new session)
     if (state.unseen.delete(conv.id)) convListChanged(); // and no blue dot for it
     if (state.current === conv) renderMessages();
   }
@@ -3150,6 +3474,15 @@ async function sendNow(mine) {
       return hooks.updateSend?.();
     }
     // /guide <what should happen>: the next reply follows it, and nothing is said in the chat (Guided Generations)
+    // /imagine <what>: an image made on this phone (decision 292)
+    const im = input.value.trim().match(/^\/imagine(?:\s+([\s\S]*))?$/i);
+    if (im) {
+      hideSlash();
+      input.value = '';
+      autoGrow();
+      hooks.updateSend?.();
+      return hooks.imagine?.((im[1] || '').trim());
+    }
     const gd = input.value.trim().match(/^\/guide(?:\s+([\s\S]*))?$/i);
     if (gd) {
       hideSlash();
@@ -3161,6 +3494,7 @@ async function sendNow(mine) {
       input.value = '';
       autoGrow();
       hooks.updateSend?.();
+      if (conv.acp && hooks.acpRespond) return last.role === 'user' ? hooks.acpRespond(conv, { guidance }) : agentGoOn(conv, guidance); // decision 287
       if (last.role === 'user') return runCompletion(null, { guidance });
       return runCompletion(null, { first: false, learn: false, goOn: true, guidance });
     }
@@ -3202,7 +3536,7 @@ async function sendNow(mine) {
   const edit = draining ? draining.edit : editing;
   const empty = !text && !state.pending.length;
   if (empty && (edit || !state.current.messages.length)) return;
-  if (!state.settings.apiKey && !state.current.acp && !hooks.ccShown?.() && !['custom', 'local'].includes(currentModel()?.source)) return openSettings();
+  if (!state.settings.apiKey && !state.current.acp && !hooks.ccShown?.() && !['custom', 'local'].includes(hooks.chatModel()?.source)) return openSettings();
   // !command: run it yourself in this chat's Linux shell – no model involved; the command and its output stay in the
   // chat, so the assistant sees them on its next turn
   const bang = /^!(?!\[)\s*(\S[\s\S]*)$/.exec(text);
@@ -3215,7 +3549,7 @@ async function sendNow(mine) {
   }
   // a Claude Code model picked for this chat (or followed by a new chat): it becomes a Claude Code chat (decision 165)
   if (!empty && !edit) hooks.ccRoute?.(state.current);
-  if (!currentModel() && !state.current.acp) return openModels();
+  if (!hooks.chatModel() && !state.current.acp) return openModels();
   if (needsProxy && !state.settings.proxyUrl && !state.current.acp) {
     toast('Set a Proxy URL in Settings to chat from a browser');
     return openSettings();
@@ -3237,7 +3571,7 @@ async function sendNow(mine) {
   // a Claude Code chat from the model picker shares the chat's folder: the pictures are saved there and it opens them
   const ccChat = !!(state.current.acp?.cc || (!state.current.acp && hooks.ccShown?.()));
   if (imgs.length && state.current.acp && !state.current.acp.cc) return toast('This chat sends text only to its agent – remove the pictures');
-  if (imgs.length && !ccChat && !supportsImages(currentModel())) return toast(`${currentModel().name} can't see images – remove them or pick a vision model`);
+  if (imgs.length && !ccChat && !supportsImages(hooks.chatModel())) return toast(`${hooks.chatModel().name} can't see images – remove them or pick a vision model`);
   if (imgs.length) {
     msg.images = imgs.map((a) => a.src);
     const ws = await getWorkspace(state.current.id);
@@ -3465,6 +3799,93 @@ async function updateTracker(conv, { manual = false } = {}) {
   if (state.current === conv) hooks.trackerChanged?.();
   return true;
 }
+/**
+ * 📖 The living lorebook (decision 290): after roleplay replies, a helper model adds entries for what the story
+ * introduced and updates the ones whose facts changed – in a lorebook of the chat's own, applied at once, with the
+ * changes shown under the reply that caused them (and Undo). Every second reply, from the messages since the last run.
+ */
+const livingOn = (conv) => (conv.livingLore ?? (pref('livingLore') && isRpConv(conv))) === true;
+const livingBusy = new Set();
+function livingLoreAfter(conv, msg) {
+  if (!livingOn(conv) || !msg || msg.role !== 'assistant') return;
+  conv.livingCount = (conv.livingCount || 0) + 1;
+  if (conv.livingCount < 2) return;
+  updateLivingLore(conv, msg).catch(() => {});
+}
+hooks.livingLoreAfter = livingLoreAfter;
+async function updateLivingLore(conv, msg, { manual = false } = {}) {
+  if (livingBusy.has(conv.id)) return null;
+  const p = chatPersona(conv);
+  const from = Math.max(0, Math.min(conv.livingUpto ?? 0, conv.messages.length - 2));
+  const recent = conv.messages
+    .slice(from)
+    .filter((m) => m.content && !m.streaming && !m.hidden && !m.error)
+    .slice(-10)
+    .map((m) => `${m.role === 'user' ? userName(conv) : personaById(m.personaId)?.name || p.name}: ${m.content}`)
+    .join('\n\n')
+    .slice(-14000);
+  if (!recent.trim()) return null;
+  livingBusy.add(conv.id);
+  try {
+    const own = state.settings.lorebooks.find((b) => b.chatId === conv.id)?.entries || [];
+    const others = [...new Set([...(conv.lorebookIds || []), ...autoLoreIds(conv, p)])].map(lorebookById).filter((b) => b && b.chatId !== conv.id);
+    const elsewhere = others.flatMap((b) => b.entries.map((e) => e.name || e.keys?.[0]).filter(Boolean)).slice(0, 200);
+    const main = isGroup(conv) ? groupMembers(conv).map((x) => x.name) : [p.name, userName(conv)];
+    const model = pref('storyModel') === 'chat' ? conv.model || state.settings.model : learnCandidates(state.models, 'auto', conv.model || state.settings.model)[0];
+    const text = await new Promise((resolve) => {
+      let out = '';
+      streamChat(
+        state.settings,
+        { model, sessionId: conv.id + '-livinglore', temperature: 0.2, kind: 'helper', messages: [{ role: 'system', content: LIVING_LORE_SYSTEM }, { role: 'user', content: buildLivingRequest({ recent, own, elsewhere, charName: main.slice(0, -1).join(', ') || p.name, userName: userName(conv) }) }] },
+        { onContent: (t) => (out += t), onReasoning: () => {}, onDone: () => resolve(out), onError: (e) => (manual && toast('Living lorebook update failed: ' + e.message, 4000), resolve('')) },
+      );
+    });
+    if (chatDeleted(conv.id)) return null;
+    conv.livingCount = 0;
+    conv.livingUpto = conv.messages.length;
+    const changes = parseLivingChanges(text, { own, elsewhere, main });
+    if (!changes.length) {
+      persist(conv);
+      return [];
+    }
+    const { book } = chatBook(state.settings.lorebooks, conv, conv.title);
+    const done = applyLivingChanges(book, changes);
+    // shown under the reply that brought them (the newest reply when this one is gone)
+    const target = conv.messages.includes(msg) ? msg : conv.messages.findLast((m) => m.role === 'assistant');
+    if (target) target.loreChanges = [...(target.loreChanges || []), ...done.map((c) => ({ ...c, book: book.id }))];
+    saveSettings(state.settings);
+    persist(conv);
+    if (state.current === conv) {
+      const i = conv.messages.indexOf(target);
+      if (i >= 0) repaintMessage(i);
+      updateContextChip();
+      hooks.livingLoreChanged?.();
+    }
+    return done;
+  } finally {
+    livingBusy.delete(conv.id);
+  }
+}
+hooks.updateLivingLore = (conv) => updateLivingLore(conv, conv.messages.findLast((m) => m.role === 'assistant'), { manual: true });
+hooks.livingOn = livingOn;
+/** Undo the lorebook changes one reply made. */
+hooks.undoLivingLore = (conv, msg) => {
+  const list = msg?.loreChanges || [];
+  const byBook = new Map();
+  for (const c of list) byBook.set(c.book, [...(byBook.get(c.book) || []), c]);
+  for (const [id, done] of byBook) {
+    const book = lorebookById(id);
+    if (book) undoLivingChanges(book, done);
+  }
+  delete msg.loreChanges;
+  saveSettings(state.settings);
+  persist(conv);
+  const i = conv.messages.indexOf(msg);
+  if (state.current === conv && i >= 0) repaintMessage(i);
+  hooks.livingLoreChanged?.();
+  toast('Lorebook changes undone');
+};
+hooks.livingSummary = livingSummary;
 const storyOn = (conv) => (conv.storyAuto ?? (pref('storyMemory') && isRpConv(conv))) === true;
 const storyBusy = new Set();
 
@@ -3541,7 +3962,8 @@ async function updateStory(conv, { manual = false } = {}) {
 
 // ---------- episodic memory: what each persona remembers of what happened (per chat, per persona) ----------
 const episodeBusy = new Set();
-const episodesOn = (conv) => pref('episodes') && pref('learn') && memoryOn(conv);
+// whether a speaker's memory is on is checked per speaker in updateEpisodes (decision 360)
+const episodesOn = (conv) => pref('episodes') && pref('learn');
 
 function maybeUpdateEpisodes(conv) {
   if (!episodesOn(conv) || episodeBusy.has(conv.id)) return;
@@ -3554,8 +3976,15 @@ async function updateEpisodes(conv) {
   const from = conv.episodes?.upto || 0;
   const to = conv.messages.length;
   const slice = conv.messages.slice(from, to).filter((m) => m.content && !m.greeting && typeof m.content === 'string');
-  const speakers = [...new Set(slice.filter((m) => m.role === 'assistant').map((m) => m.personaId || chatPersona(conv).id))].map(personaById).filter(Boolean).slice(0, 4);
-  if (!speakers.length || slice.length < 2) return false;
+  const spoke = [...new Set(slice.filter((m) => m.role === 'assistant').map((m) => m.personaId || chatPersona(conv).id))].map(personaById).filter(Boolean);
+  if (!spoke.length || slice.length < 2) return false;
+  const speakers = spoke.filter((p) => memoryOn(conv, p)).slice(0, 4);
+  if (!speakers.length) {
+    // memory off for the chat or every speaker: nothing is noted, and this stretch is not noted later either
+    conv.episodes = { upto: to, at: Date.now() };
+    if (!chatDeleted(conv.id)) await conversations.put(JSON.parse(JSON.stringify(conv)));
+    return false;
+  }
   const me = userName(conv);
   const transcript = slice.map((m) => `${m.role === 'user' ? me : personaById(m.personaId)?.name || chatPersona(conv).name}: ${m.content}`).join('\n\n').slice(-20000);
   episodeBusy.add(conv.id);
@@ -3831,6 +4260,15 @@ async function learnFrom(conv, msg) {
   const scope = msg.personaId || chatPersona(conv).id;
   const rpChat = isRpConv(conv, personaById(scope)); // roleplay: this chat's own memory; assistants: persistent
   const batched = !rpChat && !isGroup(conv) && !msg.guest;
+  if (!memoryOn(conv, personaById(scope) || chatPersona(conv))) {
+    // memory is off for this chat or this persona (decision 360 review): what was said meanwhile is not learned
+    // later either, when it is on again – the batch's mark moves past this reply
+    if (batched && (conv.learnedUpto == null || conv.learnedUpto <= i)) {
+      conv.learnedUpto = i + 1;
+      if (!chatDeleted(conv.id)) await conversations.put(JSON.parse(JSON.stringify(conv)));
+    }
+    return;
+  }
   const replyTo = (k) => conv.messages.slice(k + 1, i + 1).find((m) => m.role === 'assistant' && !m.error) || null;
   let range = null;
   let turns;
@@ -4000,7 +4438,9 @@ async function continueReply() {
   // an agent's reply (Claude Code, a PC agent) is not carried on by the chat's normal model
   if (conv.acp) return toast('Ask the agent to go on instead: send “continue”');
   const persona = personaById(msg.personaId) || chatPersona(conv);
-  const model = (persona.model && state.models.some((x) => x.id === persona.model) && persona.model) || (msg.model && state.models.some((x) => x.id === msg.model) && msg.model) || modelFor(conv, persona);
+  // the model that wrote it goes on with it; else the chat's (a pick for this chat beats the character's own, decision 303)
+  const ok = (id) => (id && state.models.some((x) => x.id === id) ? id : '');
+  const model = (isGroup(conv) && ok(persona.model)) || ok(msg.model) || modelFor(conv, persona);
   const messages = apiMessages(conv, { persona, mode: 'continue' });
   const base = msg.content;
   let added = '';
@@ -4020,6 +4460,8 @@ async function continueReply() {
       },
       onReasoning() {},
       onDone(reason, info) {
+        // a continued part counts with the rest of the reply (353 review)
+        if (info && (info.tokens > 0 || info.decodeTps > 0)) msg.usage = withLocalFigures(msg.usage, info);
         if (!stopped) markCut(msg, reason, info); // may still be cut off (e.g. the limit again)
         resolve();
       },
@@ -4046,7 +4488,11 @@ async function impersonate() {
   if (!conv.messages.length) return toast('Start the chat first');
   const lastA = [...conv.messages].reverse().find((m) => m.role === 'assistant');
   const persona = personaById(lastA?.personaId) || chatPersona(conv);
-  const model = modelFor(conv, persona);
+  // a chat on Claude Code writes your line with the Claude Code model picked for it, in a session of its own (the
+  // chat's session is not told: it would take the line as said) – not with the preset's model (decision 287)
+  const cc = conv.acp?.agentId === 'acp_claude_phone' && (conv.acp.cc || conv.acp.model);
+  if (conv.acp && !cc) return toast('Write for me is not available in a chat with a PC agent');
+  const model = cc ? CC_MODEL + (conv.acp.model || 'default') : modelFor(conv, persona);
   const input = $('#input');
   const before = input.value;
   input.value = '';
@@ -4139,6 +4585,7 @@ function openMsgMenu(index) {
   $('#mm-hide').textContent = m.hidden ? '👁 Show to the AI again' : '🙈 Hide from the AI (keeps it on screen)';
   $('#mm-hide').hidden = !!m.streaming;
   $('#mm-speak').hidden = !String(m.content || '').trim() || !hooks.speak;
+  $('#mm-picture').hidden = m.role !== 'assistant' || !String(m.content || '').trim() || !hooks.canMakeImage?.() || !!m.streaming;
   $('#mm-actions').hidden = false;
   $('#mm-guide-box').hidden = true;
   $('#mm-model-box').hidden = true;
@@ -4331,6 +4778,46 @@ function rewriteText(conv, { system, user, model, tag }) {
     streamChat(state.settings, { model, sessionId: conv.id + '-' + tag, temperature: 0.3, kind: 'helper', messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }, { onContent: (t) => (out += t), onReasoning: () => {}, onDone: () => resolve(out), onError: reject });
   });
 }
+// ---------- 🎨 Picture this (decision 298): the chat's model writes the picture, the phone's image model draws it ----------
+const PICTURE_SYSTEM =
+  'You write prompts for a Stable Diffusion 1.5 image model. Given a chat message (and who is in it), describe ONE picture of what it shows: the subject and how they look, what they do, the setting, the mood, the light, and an art style. Answer with the prompt alone: one line of short English phrases separated by commas, at most 60 words, no names the model could not know (describe people instead), no text or captions in the picture.';
+$('#mm-picture').onclick = async () => {
+  openSheet('#msg-menu', false);
+  const conv = state.current;
+  const msg = conv?.messages[mmIndex];
+  if (!msg || !hooks.makeImage) return;
+  const p = msg.role === 'assistant' ? personaById(msg.personaId) || chatPersona(conv) : null;
+  const who = p ? `${p.name}: ${String(p.card?.description || p.prompt || '').slice(0, 1500)}` : '';
+  const user = `${who ? `Who is in it – ${who}\n\n` : ''}${msg.role === 'user' ? `${userName(conv)} wrote` : `${p?.name || 'The assistant'} wrote`}:\n${String(msg.content).slice(-3000)}`;
+  // the model that wrote it, else the chat's own (a preset's or a character's), not the app-wide one
+  const model = (msg.model && state.models.some((x) => x.id === msg.model) && msg.model) || modelFor(conv, chatPersona(conv));
+  toast('Writing the picture…', 2500);
+  try {
+    const prompt = withoutThoughts(await rewriteText(conv, { system: PICTURE_SYSTEM, user, model, tag: 'picture' }))
+      .trim()
+      .split('\n')
+      .find((l) => l.trim())
+      ?.replace(/^["'`*]+|["'`*]+$/g, '')
+      .slice(0, 600);
+    if (!prompt) throw new Error('the model sent no description');
+    toast('Drawing it on the phone…', 2500);
+    // the picture so far and the step under the message (decision 314)
+    const onProgress = (p) => {
+      if (p) {
+        liveByMsg.set(msg, p);
+        if (state.current === conv && updateLive(msg)) return; // only the block changes (decision 323)
+      } else liveByMsg.delete(msg);
+      drawMsg(conv, msg);
+    };
+    const r = await hooks.makeImage({ prompt, negative: 'blurry, text, watermark, extra fingers, deformed', convId: conv.id, onProgress });
+    (msg.shownImages ||= []).push({ shown: [{ url: r.url, name: `image-${r.seed}.png`, path: r.saved || '' }], caption: prompt.slice(0, 200) });
+    persist(conv);
+    if (state.current === conv) renderMessages();
+    toast(`Drawn ${r.where} in ${r.seconds} s`);
+  } catch (e) {
+    toast(`Could not picture it: ${e.message}`, 5000);
+  }
+};
 let correction = null;
 $('#mm-correct').onclick = () => {
   $('#mm-actions').hidden = true;
@@ -4349,7 +4836,7 @@ $('#mm-correct-go').onclick = async () => {
   btn.disabled = true;
   btn.textContent = 'Correcting…';
   try {
-    const model = (msg.model && state.models.some((x) => x.id === msg.model) && msg.model) || state.settings.model;
+    const model = (msg.model && state.models.some((x) => x.id === msg.model) && msg.model) || hooks.modelHere(conv).model;
     const out = cleanRewrite(await rewriteText(conv, { system: CORRECT_SYSTEM, user: buildCorrect(msg.content, instr), model, tag: 'correct' }), msg.content);
     if (!out) throw new Error('The model sent nothing back');
     correction = { msg, text: out };

@@ -1,6 +1,6 @@
 // Automation (Tasker, MacroDroid, a home-screen shortcut…): chronicle://run?token=…&prompt=… runs a prompt (or
 // recipe=name&args=…) in a new chat and broadcasts the reply back. Each caller app gets its own token
-// (Settings › Agent › 🤖 Automation); a link without a valid token runs nothing.
+// (Settings › Connections › 🤖 Automation); a link without a valid token runs nothing.
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { $, el, hooks, personaById, state, toast, uid } from './core.js';
 import { saveSettings } from '../store.js';
@@ -31,7 +31,7 @@ async function finished(conv, from, timeoutMs = 15 * 60 * 1000) {
 hooks.automationRun = async (u) => {
   const caller = tokenOk(u.searchParams.get('token'));
   if (!caller) {
-    toast('An app tried to run something in Chronicle without a valid token – create one in Settings › Agent › 🤖 Automation', 5000);
+    toast('An app tried to run something in Chronicle without a valid token – create one in Settings › Connections › 🤖 Automation', 5000);
     return true;
   }
   const prompt = (u.searchParams.get('prompt') || '').trim();
@@ -71,7 +71,7 @@ hooks.automationRun = async (u) => {
   return true;
 };
 
-// ---------- Settings › Agent › 🤖 Automation ----------
+// ---------- Settings › Connections › 🤖 Automation ----------
 function renderCallers() {
   const list = $('#auto-list');
   list.innerHTML = '';

@@ -152,9 +152,55 @@ export function protectTableMath(text) {
     .join('\n');
 }
 
+/**
+ * "~~~[OOC: …]~~~" is not a code box (decision 285). A roleplay model sets a note apart with tildes. Markdown takes a
+ * line that starts with ~~~ as the start of a code block, with the whole note as its "language", so the note
+ * vanished into an empty box. Shown as a dimmed note instead:
+ * - a ~~~ run with text after it that closes on the same line;
+ * - an opening whose "language" starts with [ or ( (a note, not a language) that closes on a later line.
+ * A real code block (~~~python, or ~~~ alone) is left as it is.
+ */
+const escText = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const noteSpan = (lines) => `<span class="ooc-note">${lines.map((x) => escText(x.trim())).filter(Boolean).join('<br>')}</span>`;
+export function tildeNotes(text) {
+  const src = String(text || '');
+  if (!src.includes('~~~')) return src;
+  const lines = src.split('\n');
+  const out = [];
+  let fence = null;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    const f = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(l);
+    if (fence) {
+      out.push(l);
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = null;
+      continue;
+    }
+    if (f && f[1][0] === '~') {
+      const same = /^(.*?\S)\s*~{3,}\s*$/.exec(f[2]);
+      if (same && same[1].replace(/~/g, '').trim()) {
+        out.push(noteSpan([same[1]]));
+        continue;
+      }
+      if (/^\s*[[(]/.test(f[2])) {
+        let j = i + 1;
+        while (j < lines.length && !/~{3,}\s*$/.test(lines[j])) j++;
+        if (j < lines.length) {
+          out.push(noteSpan([f[2], ...lines.slice(i + 1, j), lines[j].replace(/~{3,}\s*$/, '')]));
+          i = j;
+          continue;
+        }
+      }
+    }
+    if (f && !(f[1][0] === '`' && f[2].includes('`'))) fence = f[1];
+    out.push(l);
+  }
+  return out.join('\n');
+}
+
 /** Markdown → HTML before sanitizing (what renderMarkdown gives DOMPurify). */
 export function markdownHtml(text) {
-  return marked.parse(protectTableMath(escapeStrayTags(text || '')));
+  return marked.parse(protectTableMath(escapeStrayTags(tildeNotes(text || ''))));
 }
 
 const ALIASES = { js: 'javascript', ts: 'typescript', py: 'python', sh: 'bash', shell: 'bash', zsh: 'bash', yml: 'yaml', md: 'markdown', html: 'xml', htm: 'xml', svg: 'xml', vue: 'xml', jsonc: 'json', kt: 'kotlin', rs: 'rust', rb: 'ruby', cs: 'csharp', 'c++': 'cpp' };
@@ -253,7 +299,7 @@ export function renderMarkdown(text, opts = {}) {
   // the code box still being written is left uncoloured until its closing ``` arrives: colouring it again on every
   // frame was a large part of a streaming redraw (decision 239)
   const pres = div.querySelectorAll('pre');
-  const open = opts.streaming && ((text || '').match(/^\s*(```|~~~)/gm) || []).length % 2 === 1 ? pres[pres.length - 1] : null;
+  const open = opts.streaming && ((tildeNotes(text || '')).match(/^\s*(```|~~~)/gm) || []).length % 2 === 1 ? pres[pres.length - 1] : null;
   pres.forEach((pre) => {
     const code = pre.querySelector('code') || pre;
     const lang = ((code.className.match(/language-([\w+#-]+)/) || [])[1] || '').toLowerCase();

@@ -93,7 +93,7 @@ async function rpcHttp(server, method, params, { notify = false, renewed = false
   if (r.status === 401 || r.status === 403) {
     const wwwAuth = r.headers['www-authenticate'] || '';
     const oauthy = r.status === 401 && (/bearer/i.test(wwwAuth) || !server.token);
-    throw Object.assign(new Error(oauthy ? `${server.name}: needs you to sign in (Settings › MCP servers › Sign in)` : `${server.name}: not authorized (HTTP ${r.status}) – check the token`), { needsAuth: oauthy, wwwAuth });
+    throw Object.assign(new Error(oauthy ? `${server.name}: needs you to sign in (Settings › Connections › MCP servers › Sign in)` : `${server.name}: not authorized (HTTP ${r.status}) – check the token`), { needsAuth: oauthy, wwwAuth });
   }
   if (r.status === 404 && st.sessionId) {
     sessions.delete(server.id); // session expired → start over once
@@ -240,7 +240,7 @@ export async function mcpToolDefs(servers, { force = false } = {}) {
  */
 export async function reloadTools(servers) {
   const list = (servers || []).filter((s) => s.enabled !== false && (s.url || isStdio(s)));
-  if (!list.length) return { servers: [], errors: [], defs: [], route: {}, text: 'No MCP servers are enabled, so there is nothing to load. Add one in Settings → MCP servers.' };
+  if (!list.length) return { servers: [], errors: [], defs: [], route: {}, text: 'No MCP servers are enabled, so there is nothing to load. Add one in Settings › Connections › MCP servers.' };
   const out = await mcpToolDefs(list, { force: true });
   const lines = list.map((s) => {
     const err = out.errors.find((e) => String(e).includes(s.name));

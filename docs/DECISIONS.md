@@ -1096,3 +1096,3638 @@ Older WebViews without that API still get the freeze and long-task lists.
   - `ssh host …` and `ansible -a` payloads go through the same rules.
 - **Rebuildable folders:** `rm -rf` of node_modules, dist, build, .next, .cache, coverage, target and `__pycache__` no longer asks.
 - **Killed processes (exit 137):** the result explains Android's process limit and low memory, with fewer workers or the developer-options fix.
+
+277. **"Merge newest backup" works for a backup of any size (owner's screenshot: "Sync failed: That file is too big (511 MB)").**
+- **Why it failed:** the merge read the whole zip from the backups folder into the app's memory and refused anything over 500 MB. A raised cap would not have helped: half a gigabyte in the WebView's memory would likely crash it.
+- **Now:** the newest backup is copied into the app's cache by Android (new `FolderPlugin.copyToCache`, with progress and a free-space check). It is then read a piece at a time, as Restore already did (decision 220).
+  - Each chat's files are read when that chat is merged.
+  - The copy is deleted afterwards, also when the user cancels.
+  - Files damaged in the zip are named.
+  - The button's error now says "Merge failed".
+- **The status line no longer says "No backup yet":** it said so right under the automatic backup's "Last backup: …", because it only knew backups saved by hand. It now shows the newest of the two and which kind it was.
+
+278. **A picture opens in a viewer that zooms (owner: "let me zoom in and out of it… the image centered and the buttons at the bottom… the background is black transparent").**
+- **The viewer:** whenever the preview sheet shows a picture (a chat file, a picture you sent, the files screen), it becomes a full-screen viewer. The background is see-through black, the picture is centred and fitted, and the buttons (Download, Save as…, Share, Delete) are below it. Text previews keep the plain sheet.
+- **Zoom:** 1× to 8×, by pinching, double-tapping (2.5× at that point, again to go back), the mouse wheel, or − / + under the picture. A zoomed picture is dragged to pan, up to its edges, and Fit puts it back. A tap on the dark area around an unzoomed picture closes the viewer.
+- **How:** `src/app/imgzoom.js` watches the preview's image, so every place that opens a picture gets the viewer without its own code.
+
+279. **The app's own notes never go into your message queue (owner's screenshot: five "[Message from the Chronicle app…]" rows in the queue under a long run).**
+- **Why it happened:** a shell job or ask_model job that ended while the chat was still writing was queued like a message you had typed, one row per job. Each pinger also gave up waiting after 30 minutes and queued its note anyway, mid-run.
+- **Held while the chat writes:** they wait out of sight and go in once the reply is over. A message you queued goes first. Several notes go in together as one note ("N things you started in the background ended…").
+- **Dropped if already seen:** a job the model already polled itself (shell_job poll / wait, ask_model_status) is left out.
+- **Not after a stop or an error:** after a reply you stopped, or one that failed, nothing starts by itself; the notes wait for the next reply's end.
+
+280. **A to-do list left open at the end is brought in line (owner: "the todo list sometimes is not being followed or skipped. Most of the time when all is done it forgets to close it").**
+- **Why it happened:** a model finishes with "done, here are the numbers" while its list still shows "▶ Fill missing credits", or steps it never did as pending. The list was only shown to the model again every few rounds, never at the end.
+- **Sent back once:** when an agent reply ends with open items on a list the model wrote in this reply or one of the last three, it is sent back once (like the "check work" step, decision 230s). It is told to:
+  - mark done what is done;
+  - do a skipped step now, or drop it with one line saying why;
+  - keep an item open only if it is really still going or waits for the user;
+  - not repeat its answer.
+- **In the chat:** "📋 N to-do items were still open – sent back once to update the list".
+- **When it does not run:** not in roleplay, quiet scheduled runs, or with an open goal (which has its own checks). An old list from days ago does not trigger it.
+- **Claude Code chats:** their plan is Claude Code's own and is shown in the reply, so this does not touch them.
+
+281. **Claude Code is given the roleplay's opening (owner's screenshots: the reply to the first message wrote a new opening, "Lumina Square is loud… She looks up when the next person steps forward", after the greeting had already done that).**
+- **Why it happened:** the greeting was never part of what Claude Code received. The session's prompt is the card up to "[Start of the roleplay]". The chat handed to a new session left out messages marked as a greeting. So for the first reply Claude Code had the card and the user's "A-Astra?! … I brought a poster", and wrote an opening of its own.
+- **Not a recent change:** this has been so since Claude Code became a model choice (the greeting filter in `withEarlierTurns`). It shows whenever a session is new at the first reply, as here, where an alternate greeting had been picked.
+- **Now:** the greeting goes first in the chat a new session gets: "Astra (the story's opening – already written, continue from it): …". It is the one shown, after a swipe among the alternates.
+- **A greeting picked later counts as a change:** the fingerprint of what the session has seen now includes the greeting, so a different greeting picked after the session started gives a new session with the right opening. A fingerprint saved before this still matches its chat, so updating the app costs no session.
+- **Test fix:** the e2e for this clicked the chat row's container, which does not open the chat, so it had been sending in an empty new chat. It now opens the chat and checks the opening and the earlier turns.
+
+282. **Helpers working for the chat are shown (owner: "claude code. When it calls helper there is no tell if it did something. It looks like the reply just ended. No chip, no display or anything").**
+- **Why it happened:** a helper that Claude Code (or a model) starts with ask_model in the background keeps working after the reply ends. Only the model could look at it (ask_model_status), so the chat looked finished.
+- **The chip:** a 🤖 chip above the message box counts this chat's helpers.
+  - "🤖 2 helpers working", with a spinner, while any works.
+  - "🤖 N helpers done" for 20 minutes after the last one ends.
+- **The sheet:** tapping the chip opens it, one card per helper. Each shows:
+  - the model, the state, how long it has run, and its id;
+  - the task;
+  - what it is doing now;
+  - the files it changed;
+  - its recent steps;
+  - its answer when done, or its error;
+  - Cancel while it runs.
+- **How:** the chip and the open sheet follow the jobs as they change (`modeljobs.onJobsChange`) and the chat on screen. The chat is still told when each one ends (decision 279).
+
+283. **The ongoing notification names what runs, with Open and Stop (owner: "The app always has a notification like this. Can we just put what session is runnning and 2 buttons, open and stop").**
+- **Before:** the notification said "Claude Code is connected · Keeps going if you switch apps", or "<name> is writing…". It did not say which chat, a tap opened the app's start screen, and it had no buttons.
+- **What it says now:**
+  - One chat running: its title, and "<persona> is writing…" or "Claude Code is working…".
+  - Several: "N chats are running", with their titles.
+  - A Claude Code chat open with no reply running: the chat's title, and "Claude Code is connected".
+  - Only a shell job: "A shell job is running".
+- **Open:** a tap on the notification, or its Open button, opens that chat (the one on screen when several run).
+- **Stop:** stops every reply, as the Stop button does, drops the hold a Claude Code chat keeps, and ends the service and its notification.
+  - Replies still winding down do not start it again.
+  - The next message you send is protected again.
+  - Opening a Claude Code chat holds it again.
+  - Shell jobs are not killed by it; they are only no longer protected.
+  - With the app not running, Stop just ends the service. It is not queued for the next start, where it would stop new replies.
+- **How:** `KeepAlive.start` takes `uri` and `stop`. A new `KeepAlive.update` reposts the notification when what runs changes, instead of starting the service again (Android refuses starts from the background). The Stop button sends kind "work" to NotifActionReceiver, which skips the "You chose" notification. The indeterminate progress bar is gone.
+
+284. **Claude Code's background work is shown, and the turn it takes when that work ends lands in the chat (owner: "This one said it is running something in the background but no tell").**
+- **Why it happened:** Claude Code can leave a command running after its reply (Bash run_in_background, or a command moved to the background at its time limit). The app only listened to a session during a turn it had sent. So:
+  - the command showed only as a finished "Shell" step;
+  - when it ended, Claude Code went on by itself with no message from you, and the app threw that turn's text and steps away.
+- **What the app is told:**
+  - Chronicle now declares claude-agent-acp's `asyncTasks` capability (its AIR extension, `_meta.jetbrains.air`). A recent adapter then reports each background task: started, its progress, and how it ended (`async_task_*` updates).
+  - It also reports the turns Claude Code takes by itself, as tasks of type "turn".
+  - An older adapter says nothing of this. There the command's own result ("Command running in background with ID: …") is read instead.
+- **The chip:** the 🤖 chip above the message box (decision 282) also counts these: "⏳ 1 background task running", then "done" for 20 minutes. Its sheet, now "Working for this chat", has a card for each task with:
+  - the command, its state and how long it has run;
+  - its id and its output file;
+  - Stop, when the adapter reported the task (`_session/async_task/stop`).
+  - With an older adapter the card says it cannot tell when the task ends, and that updating Claude Code fixes that. Such a task leaves the list after 3 hours.
+- **The turn Claude Code takes by itself** is a new reply in that chat:
+  - It starts with "_(Claude Code went on by itself – <what ended>)_".
+  - It writes like any reply: spinner, Stop, the ongoing notification, and the "reply ready" notification when the app is away.
+  - It ends when the adapter says so, else on Claude Code's after-turn usage report, else after a quiet minute (five while a step runs).
+  - The session is marked as knowing it, so the next message does not count as "the chat changed" and start a new session.
+  - Sending a message ends it.
+  - It is not taken from what a session replays while it is loaded, nor from a chunk that arrives within 2.5 s of a turn's end.
+- **Kept alive:** while such a task runs, the background protection is held, as for a shell job. Before, leaving the chat could let Android freeze the Linux under it mid-command. The ongoing notification then says "A background task is running", and its Stop (decision 283) stops the tasks that can be stopped.
+
+285. **"~~~[OOC: …]~~~" is a dimmed note, not an empty code box (owner, with a screenshot: "In roleplay this turns into an empty code box: ~~~[OOC: instructional texts here]~~~").**
+- **Why it happened:** in Markdown a line that starts with three tildes opens a code block, and the rest of the line is that block's language. The whole note became the "language" of a block with nothing in it.
+- **Now:** before the Markdown is read, the note is shown as a dimmed, italic note with a line at its left (`.ooc-note`). That covers:
+  - a tilde run with text after it that closes on the same line;
+  - an opening whose "language" starts with `[` or `(`, closed by `~~~` at the end of a later line.
+- **Code stays code:** `~~~python`, `~~~` alone, and anything inside a real code block are left as they are.
+- **Safe:** the note's text is escaped, so markup in it shows as text.
+
+286. **A sampler setting the model refuses is left out, and the reply goes out again (owner, with a screenshot of "HTTP 400 – … [unsupported_parameter] Unrecognized request argument supplied: min_p": "the preset I am using has this parameter. If a model doesn't support it can it ignore that?").**
+- **Why it happened:** a roleplay preset sends its samplers (min P, top K, repetition penalty…) to whatever model the chat uses. A provider that does not know one of them refuses the whole request.
+- **Now:** when the provider's refusal names a parameter the request sent (temperature, max length, top P, min P, top K, the penalties, stop strings), the reply is sent again at once without it.
+  - It only names a parameter when the error says it is unsupported, unrecognized, unknown, not permitted or extra. A bad value ("min_p must be between 0 and 1") still fails as before.
+  - The parameter is left out for that model from then on. This is kept on the phone, so the next reply does not fail first.
+  - A toast says it once: "<model> does not take min_p – sent without it, and left out for this model from now on. Your preset keeps it for models that take it." The error log notes it too.
+  - Nothing is retried once the reply has started streaming; at most four parameters are dropped for one reply.
+- **The wrong note under the error:** "Upstream request failed" read as "The provider is busy right now – this is not your OpenCode Go limit". It was also retried as if the provider were busy.
+  - Now a 4xx refusal (other than 429) is neither: it fails the same way each time.
+  - A 429 or 5xx "upstream request failed" is still "busy".
+
+287. **Send with nothing typed in a Claude Code chat carries on in Claude Code (owner, with a screenshot of a reply labelled "soji" in a chat on Claude Code · Opus 5.5: "I pressed the send button without writing anything. This is the continue. Why did it use a different model?").**
+- **Why it happened:** a "carry on" (send with nothing typed, the ▶▶ button) and `/guide` always ran the normal reply path. In a chat that runs on Claude Code, that path uses the model of the chat's roleplay preset (here soji), not Claude Code.
+- **Now:** in a chat on Claude Code or a PC agent, the "carry on" instruction (the `rp_go_on` prompt, with its macros filled in) is sent into the chat's own session.
+  - No message of yours is added.
+  - The session is not counted as changed, so no new session starts.
+  - `/guide <what should happen>` sends its note with it. After a message of yours with no reply yet, the note goes with that message.
+  - An empty or failed last reply is still asked again, and a message with no reply still gets one, through Claude Code as before.
+- **Owner, after: "route it to the model that is currently being used".** In a Claude Code chat, the other paths that still went to the preset's model now use the chat's own model:
+  - **Write for me** (impersonate) uses the Claude Code model picked for the chat, in a session of its own. The chat's session must not take your line as said. A PC-agent chat says Write for me is not available there.
+  - **A failed reply retried in the background** goes to Claude Code.
+  - **A recipe's steps** go to Claude Code.
+  - **A scheduled check** goes to Claude Code. A quiet check with nothing new is taken out of the chat without the session counting as changed (`hooks.acpResync`).
+
+288. **Git history in a Claude Code chat (owner: "This git history. How does this work? do I have to put it manually? Does the AI can't do it? how does claude code app handle it in the PC?", then "okay" to both fixes offered).**
+- **Commits after Claude Code turns.** "Commit after every reply that changes files" now covers Claude Code replies too.
+  - **Why it didn't before:** the commit was made from a reply's checkpoint, the record of the files a model's tools changed. A Claude Code reply has none: its changes reach the chat when the files are copied back from Linux after the turn.
+  - **Now:** once that copy-back is done, the chat's files are committed. If nothing changed, nothing is committed.
+  - This covers a turn you sent and a turn Claude Code took by itself (decision 284).
+- **The chat's Linux git, shown in the panel.** Claude Code on a PC never commits by itself: it runs git in your project folder when you ask. Here it does the same in the chat's Linux folder, and that `.git` stays in Linux; it is not copied into the chat's files.
+  - The panel has a "🐧 Git in this chat's Linux folder" button. It reads that history through the shell (it starts Linux, so only on request): branch, how many files changed since the last commit, and the last 15 commits.
+  - With no repository there, it says to ask Claude Code to start one.
+  - The app's own history (above it) and this one are separate; the panel says so.
+- **Not tested:** the commit after a Claude Code turn needs the copy-back from the real Linux folder, which the web test build does not have. It is checked by reading only. The Linux view is tested with a stand-in shell.
+
+289. **Claude Code knows the time of day (owner, with a screenshot of "Done everything you needed to tonight?" at 9:19 AM: "is claude code aware of the time? it said tonight meanwhile it is morning").**
+- **Why it happened:** Claude Code puts only today's date in its own instructions, not the time. The app sent nothing about when a message was written. Claude Code's Linux (proot) runs on UTC, so even `date` there gave the wrong hour, and near midnight the wrong day.
+- **Now:**
+  - Each message to Claude Code starts with a line saying when it was sent, in the user's time: "[Sent Wed, Dec 3, 2026, 9:19 AM – the user's local time (Asia/Manila)]". A "carry on" and a /guide turn get it too.
+  - The line is not part of the chat: what you see and the session's history check are unchanged.
+  - Claude Code's Linux is started with the phone's time zone (`TZ`, when Linux has that zone's file), so `date` and Claude Code's own "today" follow the phone.
+  - The zone name is checked before it goes into the command.
+- **Takes effect:** the time line with the next message. The time zone with the next start of Claude Code (after an app restart, or Settings › Claude Code › Restart).
+
+290. **A living lorebook for roleplay (owner: "is a dynamic lorebook for rp possible? when a character gets introduced or an information gets updated the lorebook will get updated too"; chose "apply, undoable" and "this chat only").**
+- **Before:** the ✨ Suggest entries button proposed new entries from the chat, by hand, into the character's shared lorebook. It never updated one.
+- **Now:** with 📖 Living lorebook on, every second roleplay reply a helper model (the one story memory uses) reads the messages since its last run and returns at most four changes:
+  - **add:** a person, place, group, item or rule the story introduced that will matter again;
+  - **update:** one of the story's own entries whose facts changed (moved, hurt, a new job, a secret out). It writes the whole new text.
+- **Not added again:** the chat's main characters (their cards cover them) and anything already in the character's or the chat's other lorebooks. An "add" of an entry the story already has counts as an update; one with nothing new is dropped.
+- **Where:** a lorebook of the chat's own ("<chat> – living lore", tagged with the chat's id), added to the chat's lorebooks. It is read like any other, by keywords, and goes with each Claude Code roleplay message too. The character's shared lorebook is never changed, so one story's events stay out of your other chats with that character. Deleting the chat deletes its lorebook.
+- **Shown:** under the reply that caused them, "📖 Lorebook: added Daniel · updated Emily", with Undo. Undo removes the added entries and gives updated ones their words back.
+- **Chat sheet:** "📖 Living lorebook" has the switch for this chat, the entries it holds, and ↻ Update now.
+- **Settings:** Settings › Roleplay › "📖 Living lorebook in new roleplays" (off by default: one small request every second reply).
+- **Runs after:** a normal reply, a Claude Code roleplay turn, and a turn Claude Code took by itself. Entries can be edited or deleted in 📚 Lorebooks like any other.
+
+291. **A queued message can steer after all (owner, with a screenshot of a queued message with only ✕: "Add another button for the queued message if I want to use that message to steer").**
+- Each queued message now has ↪ beside its ✕ while the chat's reply is running. It does what the composer's ↪ does, for a message already in the queue:
+  - **In an agent turn (tools):** the message goes into the work at the next step and leaves the queue.
+  - **In a plain reply or a Claude Code turn:** the reply is stopped and the message is answered at once (it moves to the front, marked ↪).
+  - **If the reply has just ended,** it simply goes next.
+- A message with attachments, or one that is an edit, takes the "stop and answer" path; only plain text can join an agent turn mid-work.
+- ✕ still takes the message out of the queue. The test that clicked "the first button" in a queue row now names ✕.
+
+292. **On-device models: a Models screen, text on LiteRT-LM, images with local-dream (owner: "Let's add this. Local Models … like OFF GRID AI … Research how to do this and how to make it efficient for mobile devices"; then "we can use their engine … we are not using this app for commercial or monetary gains").**
+- **Research:** in `docs/LOCAL_MODELS.md`. Credits and licences are in `docs/THIRD_PARTY.md` and in the app.
+- **📴 On-device models** (side menu, and Settings › Offline): Text and Image tabs.
+  - **This phone:** RAM, chip and free space (`ModelStore.device`).
+  - **"For this phone":** Fast / Balanced / Best picks by RAM. Each model has a minimum; one above the phone's RAM is never suggested, and its row says why.
+  - **Every model:** size, parameters, licence, Download / Pause / Delete / Use this model.
+  - Credits.
+- **Downloads** (`ModelStorePlugin`):
+  - Only from huggingface.co, pinned to a commit, with the size and SHA-256 from the catalogue (`src/ondevice.js`).
+  - Resumable: a `.part` file and an HTTP Range request. Pause keeps what came; the hash covers the resumed part too.
+  - Free space is checked first. Image models are unzipped into a folder, with no entry allowed outside it.
+  - Files go in the app's external files folder: no permission needed, gone with the app.
+  - Downloads hold the background protection, and the ongoing notification says so.
+- **Text** (`LocalLlmPlugin`, LiteRT-LM 0.19.1):
+  - Catalogue, all Apache 2.0: Qwen 3.5 0.8B, Qwen 3 1.7B, Gemma 4 E2B, Qwen 3.5 4B (the GPU build made for 0.19), Gemma 4 E4B, Gemma 4 12B.
+  - A downloaded model appears in the model list as "<name> (on this phone)", with no tools.
+  - **GPU first, CPU as fallback:** the GPU is tried, the CPU (big-core threads) when it refuses. The GPU kernels are cached in the app's cache folder for faster loads.
+  - **No re-reading the whole chat:** the conversation stays loaded per chat; a request that only adds a message sends only that message. Any other change (an edit, a retry, another chat, other settings) starts it again from the history, cut to the newest turns that fit.
+  - **Memory:** the model is let go when Android trims memory in the background.
+  - **Why 0.19.1:** 0.20.0 is compiled for Java 25, which this build's JDK 21 cannot read.
+- **Images** (`LocalDreamPlugin`):
+  - **Engine:** local-dream's Stable Diffusion server (CC BY-NC 4.0, non-commercial use with credit), as built by Off Grid AI. `scripts/fetch-sd.sh` fetches it pinned and checked, as `libstable_diffusion_core.so`, run like proot.
+  - **Running it:** MNN on the CPU, plus the GPU through OpenCL where the phone has it. The engine serves 127.0.0.1:18081 for the model it was started with.
+  - **Catalogue:** Absolute Reality, Anything V5, QteaMix (SD 1.5, about 1.2 GB each, from xororz/sd-mnn).
+  - **Making one:** prompt, what to leave out, steps (12/20/30), size (256–512). Then "Add to this chat" puts the image under a reply. `/imagine <prompt>` opens it with the prompt.
+  - **Not included yet:** the Qualcomm NPU build, which needs about 146 MB of Qualcomm libraries.
+- **APK size:** grows from the text engine (about 23 MB uncompressed) and the image engine (12 MB).
+- **Tested:**
+  - Unit: catalogue integrity, picks per RAM, reasons, request shaping, model list.
+  - E2E with stand-in phone, text engine and image engine: picks, the exact pinned download, a chat answered by the phone model, an image added to the chat, `/imagine`.
+  - Native: compiled and packaged, but **not run on a phone**: GPU loading, speed, memory and the image engine still need trying there.
+
+293. **The image engine on the Snapdragon NPU, and leaner on memory and heat (owner: "it says we can remix and build upon it. If you find any optimization you can do to the engine you can do it").**
+- **Why the NPU and not a rebuild:**
+  - The biggest gain is not in the engine's code. local-dream's binary already has a Qualcomm NPU path (QNN), 3–5× faster than MNN on the CPU/GPU: about 5–7 s against about 15 s for 20 steps at 512×512 on an 8 Gen 3, by Off Grid's figures.
+  - Decision 292 did not use it, because it needs Qualcomm's runtime (about 138 MB) and an NPU build of each model.
+  - Rebuilding the engine from source (NDK + MNN + QNN SDK) could not be tested without a phone, so it was left; the licence allows adapting it, and that remains possible later.
+- **NPU builds:**
+  - **Which chips:** on a Snapdragon (`Build.SOC_MODEL` SM…), each image model offers "⚡ NPU build". The build follows local-dream's chip table: 8gen2 for SM8550/8650/8735/8750/8845/8850, 8gen1 for SM8450/8475, "min" for other Snapdragons. Pinned and checked from xororz/sd-qnn, about 1 GB.
+  - **Qualcomm's runtime:** the first NPU build also downloads the runtime: 20 files from Off Grid AI's repository at the pinned commit, each SHA-256 checked. They go into *internal* storage (`files/models/qnnlibs`), because Android does not load native libraries from external storage. The downloader allows that one commit path besides huggingface.co.
+  - **Making an image:** it starts on the NPU (`--backend libQnnHtp.so`, `--system_library libQnnSystem.so`, `ADSP_LIBRARY_PATH`, the text encoder on the CPU) at 512×512, which is what the build is made for.
+  - **Fallback:** if the NPU refuses, the same image is made on MNN, and the status line says why. It says "Made on the NPU / GPU / CPU in N s".
+  - Deleting a model deletes its NPU build; the runtime stays for the others.
+- **One big model in memory at a time:**
+  - The text model is unloaded before an image is made.
+  - The image engine (about 2 GB) is stopped before a phone text model runs, and after 3 minutes without an image.
+- **Heat:** Android's thermal status is read before each image. A hot phone (severe) makes it in at most 12 steps and a critical one in 8, and says so, instead of throttling halfway.
+- **Tested:**
+  - Unit: chip → build, pinned URLs and checksums for every model and variant, the 20 runtime files, steps by heat.
+  - E2E: with a stand-in phone, the runtime and build downloads, and an image made on the NPU.
+  - **Not tested:** the NPU on a real phone.
+
+294. **Speculative decoding for Gemma 4 on the phone (owner: "Some model benefit from having a draft model. Like gemma 4 and qwen which has an inbuilt draft model. would they work?").**
+- **Gemma 4: yes.**
+  - Google's `.litertlm` files carry a draft head; files from 5 May 2026 on, and the pinned ones are from November.
+  - LiteRT-LM 0.19.1 has `SpeculativeDecodingConfig`: the draft guesses a few tokens and the model checks them in one pass.
+  - Google's figures for Gemma 4 E2B on a Galaxy S26 Ultra, in tokens/s:
+
+    | Backend | Draft head off | Draft head on |
+    |---|---|---|
+    | GPU | 51.5 | 66–92 |
+    | CPU | 40.7 | 36–47 (code got slower) |
+
+  - So it is asked for on the GPU only (`SpeculativeDecodingMode.ON`), for the Gemma 4 models (`draft: true` in the catalogue).
+  - If the GPU refuses it, the model loads without it, and then the CPU fallback is as before.
+  - The reply's backend reads "gpu+draft" when it is in use. The model rows show a "draft head" badge.
+- **Qwen 3.5: not here.** Its checkpoints have multi-token-prediction heads, but litert-community's Qwen 3.5 builds dropped them (their model card: "vision tower and MTP heads dropped"), so LiteRT-LM has nothing to use. A llama.cpp engine (phase 2) could use them.
+- **Not tested:** the speed-up on a real phone.
+
+295. **On-device models: review fixes (owner: "run fable to check for more optimization and possible bugs"). Two read-only reviews, one of the native plugins and one of the JavaScript; every finding below was checked and fixed.**
+- **The chat is not re-read every turn.** The loaded conversation was reused only in short plain chats. Now:
+  - **Instructions vs. per-turn context:** `nativeTurns` keeps only the system messages before the chat as instructions. What `apiMessages` puts after the history goes with the new message as `context`, and only when it changed: the scene sheet, recalled moments, a note about a failed reply, continue/go-on instructions. Before, all of it went into the instructions, so the scene tracker forced a full re-read every turn.
+  - **The model's own words:** a reply that was cleaned up after the model wrote it is kept with its raw text (`msg.nativeRaw`). The clean-ups are roleplay trimming, regex scripts, a name prefix, choices. Its next request gives the raw text back. An edit of the reply drops the raw text, as it should.
+  - **Stepped cut:** a long chat's kept history is cut in steps of half the room, so its first turn stays the same for several turns instead of moving every turn.
+  - **Room:** the room for the history counts the instructions, the new message, the context and room for the answer. A huge card is capped.
+  - **Matching:** native compares replies with trailing whitespace ignored.
+  - **One-off requests:** a title, a memory note or a side question runs in a conversation of its own and leaves the chat's loaded. If the engine will not hold two, the chat's is read again next turn, as before.
+- **The chat itself:**
+  - **Opener:** the character's opening message is kept (in the instructions). It was dropped.
+  - **Begun reply:** a reply already started (prefill, continue) answers the user's message, with what was written so far as context. Before, it sent "Go on.".
+- **Native text engine:**
+  - **Stop:** a Stop while the model loads is kept and honoured as soon as it would start. Cancelling and closing never overlap (a lock): a freed native handle would crash.
+  - **After a stop:** a stopped or failed turn starts the conversation over next time (its state is unknown). A stop reads as "cancelled", and the model's own limit as a cut reply.
+  - **Engine reuse:** the engine is reused only with the same context length and draft setting.
+  - **GPU guard:** a GPU load that once killed the app is not tried again for that model.
+  - **Memory:** a memory trim during a reply unloads after it.
+  - **Sampling:** a random seed per turn, so Retry gives a new answer. Values are clamped to what LiteRT-LM accepts. Output defaults to at most 2048 tokens.
+  - **Thinking:** off, so the reply is not blank while a model thinks.
+  - **Draft head:** ADAPTIVE (backs off when its guesses are rejected).
+  - **Speed figures:** each reply reports decode/prefill tokens per second and time to first token (LiteRT-LM's benchmark).
+- **Native image engine:**
+  - **Refused NPU:** remembered for the session, instead of being tried on every image (each try stopped the working CPU/GPU engine and reloaded 1.2 GB).
+  - **GPU crash:** if the engine dies with the GPU (OpenCL) on, the image is made again on the CPU, and the CPU is used from then on. Off Grid never asks this engine for the GPU, so that path is the less tried one.
+  - **Shutdown:** stopping is off the main thread.
+- **Downloader:**
+  - **Bytes:** `Accept-Encoding: identity`, so the bytes line up with the resumed file.
+  - **Pause:** disconnects at once, and is checked while re-hashing and unzipping.
+  - **Already there:** a file that is already complete (finished while the app was closed) is not fetched again. A 416 on resume means the file is whole, and it is checked.
+  - **OpenCL:** found on Pixel and Mali phones too.
+- **Models screen:**
+  - **Installed state:** what is installed follows the files on the phone: checked at start and when the sheet opens. A finished download is found, and a model whose files are gone is not offered.
+  - **Deleting:** deleting a text model takes it out of the list and out of use at once, even offline. An image model's half-done NPU download is cancelled with it.
+  - **Image making:** taken at once, so a second tap or `/imagine` does nothing.
+  - **One big model in memory:** a text reply on the phone waits its turn ("an image is being made…") instead of loading beside the image engine.
+  - **Notification Stop** (decision 283) pauses downloads and stops an image being made.
+  - **Persona model:** "Use this model" says so when the chat's persona keeps a model of its own.
+  - **Warnings:** no "0.0 GB" warning before the phone has been read.
+- **Tested:**
+  - Unit: context apart from the instructions, the opener kept, begun replies, the stepped cut, the cap on huge cards, one-shot requests, cut vs cancelled, the image/text exclusion.
+  - Native: compiled. Behaviour on a phone is still untested.
+
+## 296. GGUF models on llama.cpp: any Hugging Face model, prompt reuse, MTP measured on the phone
+You asked for llama.cpp next to LiteRT-LM: any GGUF from Hugging Face, Qwen 3.5's MTP head where it helps, and K2 Horizon and Spark.
+- **Engine:** llama.cpp release b12942, built from source with the NDK (pinned, `scripts/fetch-llama.sh`).
+  - Its CPU backend is built in every ARM variant (dotprod, i8mm, SVE…), and the phone's best one is loaded at start. KleidiAI kernels and OpenMP are on.
+  - About 20 MB of libraries before compression.
+- **Our engine** (`llama_engine.cpp`) is plain C++ behind a thin JNI layer (`chronicle_llama.cpp`, `LlamaPlugin.java`), so the same code is built and checked on a computer.
+- **Prompt:** the app sends the chat as messages, and the model's own template (Jinja, from the GGUF) makes the prompt. Templates without a system role and "continue" are handled by llama.cpp's chat layer (a reply already begun is continued inside that message).
+- **Reuse:** each turn keeps the longest start the model's memory already holds and reads only the rest – a new message reads only itself, an edit reads from the change.
+  - Models whose memory cannot be cut anywhere (Qwen 3.5's recurrent layers) keep checkpoints of it: at the end of the last user message, and after a long system prompt (a card), so a retry or an early edit does not read the whole chat again.
+  - Sliding-window models get a full-size window cache, so they can be cut anywhere.
+- **Side requests** (titles, memory notes, lorebook updates): the chat's memory is set aside and put back after, so the next turn does not read the chat again.
+  - Not for sliding-window models: llama.cpp leaves the cells outside the window out of a saved state, so a long chat would come back incomplete (found by the host test; such models just read the chat again).
+- **MTP:** a GGUF with MTP layers (unsloth's Qwen 3.5 -MTP builds) loads its head, and each request says whether to draft.
+  - Measured on a 4-core x86 computer with Qwen 3.5 2B Q4_0, MTP was slower at every draft length (16 tok/s plain, 9–13 with it) though most guesses were taken: the large vocabulary makes each guess costly there.
+  - Phones may differ, so it is off until the Models sheet's speed test measures plain vs MTP on that phone and keeps the faster.
+- **Stop:** works while the chat is read too (llama.cpp's abort callback), and the memory stays in line with what was read.
+- **Chats too long:** a chat too long for the model is sent again with less of its history (cut in steps, so the start – and the memory – stays the same for a while).
+- **List:** LFM3 1.7B, Qwen 3.5 2B and 9B (MTP), K2 Horizon 3.7B, Spark X2.6 4B. Each is pinned to a Hugging Face commit with its size and SHA-256 (the Spark and LFM3 files as in Off Grid AI's catalogue). The architectures (`lfm3`, `qwen35`, `k2-horizon`, `spark2_5`) are checked against this llama.cpp.
+- **Hugging Face search** (Models › Text › More models): searches GGUF repos, lists a repo's single-file GGUFs pinned to its current commit with sizes and checksums, and suggests the best quant for a phone CPU that fits its RAM (Q4_0 first).
+  - Split files, vision projectors and gated repos are not offered.
+  - An added model is kept in settings, downloaded and checked like the list's, and deleted with its file.
+- **One engine at a time:** switching between a LiteRT-LM and a llama.cpp model unloads the other, and the image engine still goes first.
+- **Tested:**
+  - On this computer, with real models, by `scripts/test-llama-host.sh` (SmolLM2 135M, Gemma 3 270M sliding window, Qwen 3.5 0.8B and 2B hybrid + MTP). A warm engine answers exactly as a cold one (greedy) after new turns, retries, edits, a swap back, a side request, a Stop, and a too-long chat. MTP never changes a greedy answer. A continued reply goes on from where it stopped. Emoji come out whole. CI runs it with SmolLM2 and Qwen 3.5 0.8B MTP.
+  - Unit: messages and samplers to the plugin, side requests, continue, the retry with less history, cut vs cancelled, the MTP choice and speed test, the catalogue, the Hugging Face listing and the chat shaping.
+  - e2e: the GGUF list, a search, a repo's files, an added model's pinned download, a chat with it, after a reload, the speed test, and delete.
+  - Native Android: compiled. Not run on a phone yet: speed, memory, the CPU variant picked, and whether MTP helps there are untested.
+
+## 297. GGUF on llama.cpp: review fixes
+
+A read-only review of decision 296 (one reviewer for the native engine, one for the app side) found these. Each was checked against the code before it was fixed.
+
+**Native engine and plugin**
+- **Stop vs free:** a Stop could reach an engine at the moment it was freed (a reply ending while memory was low, or a new model loading). The handle is now stopped and freed only under one lock.
+- **No C++ exception reaches Java:** every JNI entry point catches them and returns an error. A failure mid-reply clears the memory and starts clean.
+- **Side requests have a memory cap:** the copy of the chat's memory set aside for a side request is skipped above 192 MB; the chat is then read again after it.
+- **Stop on Qwen 3.5 keeps the memory:**
+  - llama.cpp cannot cut a recurrent layer back after a stopped batch, so a Stop used to make the engine forget the whole chat.
+  - It now goes back to the newest checkpoint instead. This is the same step an edit uses.
+- **Stop texts:** a template's stop text written as several pieces could show its first part. Text that could be the start of a stop text is now held back until that is clear.
+- **A Stop just before a reply starts is not lost:**
+  - The plugin clears the stop flag (`arm`) when it takes a request up, before its last check for a Stop.
+  - The engine clears the flag only when a request ends.
+  - Cancel ids count only for requests still waiting or running, so an old id reused after a page reload is not stopped.
+- **The MTP head loads only when drafting is on:** the head costs a second pass over every token even when it guesses nothing. The model is loaded again when that choice changes. The speed test runs each way twice and counts the second run, so loading is not measured.
+- **Smaller fixes:**
+  - The MTP head goes on from the last guess actually kept.
+  - The batch is never bigger than the context.
+  - Closing the app stops a running reply.
+
+**App side**
+- **One engine at a time, by request:**
+  - Each request takes its engine (LiteRT-LM or llama.cpp) for as long as it runs. A request for the other engine waits until those are done, then unloads the first model.
+  - Before this fix, a title on LiteRT-LM could unload a GGUF in the middle of its reply, or both models could be loaded at once.
+- **A model added from Hugging Face is known at once:**
+  - Settings are read before every on-device reply, not only when the model list loads. A chat sent right after launch, offline, used to fall back to the small offline model.
+  - An unknown phone model is now an error, not a quiet switch.
+- **Chat shaping (`llamaMessages`):**
+  - The instructions leave the chat at least 40% of the room after the answer.
+  - The notes that come with a turn (scene sheet, recalled moments) take at most 30% of it and are kept apart from the turn's own words.
+  - A long note can no longer push out the newest message, and the prompt can no longer pass the context by its own estimate.
+- **Stop reasons:**
+  - Only `length` reads as a cut reply, which the app continues.
+  - Running out of room or a failed MTP head is shown as an error, not continued into the same failure.
+  - Stop during a too-long retry ends as cancelled, and a retry the plugin rejects is an error, not a reply that never ends.
+- **Entries from settings are checked:** an imported or synced custom entry gets its file name from its id and a bounded context. Its repo, commit and path must be plain (no `..`).
+- **Hugging Face:**
+  - Gated repos say so and offer nothing to add.
+  - A second tap on Add does nothing while the download runs.
+  - A slower, older search does not overwrite a newer one.
+  - "suggested" only marks a file that fits.
+  - "MTP" is read from a name part, not any "mtp" in a name ("smtp").
+  - A model trained on less than 4K gets that context.
+- **Speed test:** it waits until no reply is being written, and its model cannot be deleted while it runs.
+
+**Not changed**
+- **Continue** on a GGUF sends "continue" as a note in a new user turn, rather than continuing inside the cut message: the app's prompt does not say which mode it is in.
+- **KleidiAI:** llama.cpp fetches its KleidiAI kernels from GitHub when CMake configures, so the first Android build needs network access (CI has it).
+
+**Tested**
+- On this computer, with real models, `scripts/test-llama-host.sh` adds two checks: after a Stop the memory is kept (reused > 0, on Qwen 3.5 too), and a Stop just before a request stops it while the next request runs normally.
+- Unit tests now cover:
+  - the engine queue (a title on LiteRT-LM waits for the GGUF reply);
+  - the order of the unload and the chat;
+  - Stop before sending and during a retry;
+  - a failed retry;
+  - the non-length stop reasons;
+  - an unknown phone model;
+  - the budget for a huge card, long notes and one huge message;
+  - checks on custom entries.
+
+## 298. On-device models: one place in the model picker, each model's settings, and pictures from any chat model
+
+**Asked:** Remove the side-menu on-device button and the old in-browser model. Add a "Local" chip to the model picker. Let other models use the image model. Show where a local model's settings are. Think of more quality-of-life.
+
+**What changed**
+- **One way in.** The side-menu **📴 On-device models** button is gone. The sheet opens from:
+  - the model picker: **📴 Local** chip › **Manage on-device models** (the first row of that view);
+  - Settings › Account & models: a row that says what is on the phone ("On this phone: 2 text models, 1 image model").
+  The chip shows on any phone that can run them, with a count, and each model has a **LOCAL** badge and its engine.
+- **The old in-browser model is removed.** That was Qwen2.5 0.5B on transformers.js: `local.worker.js`, the *On-device model* tick box and its tests. A chat set to it, or the old preference, is cleared once at start.
+- **Each text model's settings (⚙ under the model):**
+  - *Chat length*: up to the model's own for LiteRT-LM, up to 32K (or what it was trained on) for GGUF;
+  - *Longest reply*;
+  - LiteRT-LM: *Runs on* (auto/GPU/CPU) and *Draft head*;
+  - GGUF: *CPU threads* (fast cores, or 1–8) and *MTP head* (as the speed test says, on, off);
+  - Temperature, Top-K, Top-P, Min-P and repeat penalty, with a **Reset**.
+  A line under the name says what it runs with. The chat's own sampler settings (a preset, a character) still win; then the model's; then the defaults.
+- **Any chat model can draw.** With an image model on the phone, chat models get a `make_image` tool (prompt, negative, size 256/384/512, quality fast/good/best). The phone draws the picture and shows it under the reply; the model is told it is shown, not sent to it.
+  - Settings › Tools (*Make pictures with the phone's image model*) and the image tab (*Chat models can make pictures with it*) switch it, on by default.
+  - Helper agents do not get it.
+- **🎨 Picture this** in a reply's ⋯ menu: the chat's model writes a picture prompt for that reply, and the phone draws it under the reply.
+- **Memory:** the top of the sheet says which model is in memory, with **Let it go**, and *Keep a model loaded after its reply* (until the phone needs the memory, or 1/5/15/60 minutes).
+- The image tab's size, steps and model choice are kept as the defaults for `make_image` and Picture this.
+
+**Not changed:** Continue on a GGUF still adds a note in a new turn (decision 297).
+
+**Tested**
+- Unit: the settings (`tuned`, `ctxChoices`, MTP setting over the speed test), sampler precedence, `make_image` offered only with an image model, run, and the error without one.
+- e2e:
+  - the Local chip and badge, and the way to the sheet;
+  - ⚙ settings reaching the engine (4K chat, CPU, top-K 20);
+  - In memory / Let it go;
+  - Picture this;
+  - a cloud model calling `make_image` (offered, drawn at 384 with 12 steps, shown);
+  - the Settings row.
+- **Not tested on a phone:** threads and the GPU/CPU choice on real hardware, the keep-loaded timer, and the image tool with a real model.
+
+## 299. Phone models use tools; the tool list checked for bloat
+
+**Asked:** "Local model can't use tool? Check whether our tool definitions are bloated or just right."
+
+**What was wrong**
+- Phone models were marked as having no tools, so a chat with tools on sent them none.
+- The tools panel said "another model gets these". That was not true: nothing else picked them up.
+
+**The tool list, measured** (definitions plus the tool guide in the system prompt, about 3.6 characters to a token, with the rarely used tools held behind `load_tools` as they are by default):
+
+| Tools on | Tools sent | Tokens |
+|---|---|---|
+| Web only | 6 | ~2.9K |
+| Web + files + memory | 18 | ~5.6K |
+| + shell + Python | 21 | ~7.7K |
+
+That is about right for cloud models: decision 175 already holds the rarely used tools back, and these models have 128K+ of context. The largest single descriptions (`apply_patch`, `screenshot_page`, `memory`, `fetch_url`) carry rules the models need, so they stay.
+
+For a 2–4B phone model with a 4–8K chat it is far too much: half the chat or more, before a word is said.
+
+**What changed**
+- **Phone models get tools.**
+  - **The set:** at most 8 tools, and only the ones on in the chat: web search, read a page, list/read/write/edit files, memory, make a picture.
+  - **Short definitions:** each is one line, its description cut to the first sentence (`web_search(query, num_results?: integer) – Search the web for current information…`).
+  - **Short guide:** about 150 tokens of how to call a tool, in place of the 1–2K-token cloud guide. The whole block is about 400 tokens with every phone tool on.
+- **Calls in the prompt.** LiteRT-LM and llama.cpp take chat turns, not tool definitions, so the app does what a server's template would:
+  - It puts the tool list first in the instructions. A long character card is cut from its end, never the tools.
+  - It reads `<tool_call>{"name": …, "arguments": …}</tool_call>` out of the reply (Qwen's own format; Gemma follows it from the instructions).
+  - It also accepts a small model's slips: no closing tag, a trailing comma, Gemma-style `<|tool_call>`, a code fence, or a reply that is only the JSON.
+  - Only known tool names count, so JSON in an answer is not taken for a call.
+  - The call is never shown as words while the reply streams.
+- **Results.** A tool result goes back as a `<tool_response>` turn, cut to a third of the chat length.
+- **Not for side requests.** Titles, memory notes and other side requests never get tools.
+- **The context chip** counts the phone set for a phone model.
+- **The tools panel** now says "its replies are sent without them" for a model that has no tools.
+
+**Tested**
+- Unit:
+  - the size of the phone set: under 700 tokens, and less than an eighth of the cloud set;
+  - parsing of each form and slip, with unknown tools and JSON answers ignored;
+  - the streaming filter (a tag split across pieces, a "<" that is not a tag);
+  - the turns both engines get;
+  - `streamLocal` turning a reply with a call into `onToolCalls`, and a side request getting no tools.
+- e2e: Gemma (stand-in engine) with tools on calls `list_files`, gets a `<tool_response>`, and answers; the tag is never shown.
+
+**Not tested on a phone:** how reliably real Gemma 4 E2B, Qwen 3.5 and the other GGUFs follow the format. Small models will sometimes answer without the tool, or call one badly; a bad call comes back as the tool's error, and the model can try again.
+
+**Review fixes (Fable read-only reviews of 298 and 299)**
+- **Tool results named.** Results come back named by their call; the engine's tool messages carry only the call's id.
+- **Shared room for results.** The results of one step share half of what the chat has left after the instructions and the answer. Before, two big results could push the question and the call itself out of a 4K chat.
+- **Code streams.** A reply that starts with a code fence or `{` streams at once. Only a reply that starts like `{"name": …` is held back as a possible call. What was held back is shown if the reply fails.
+- **Calls cut off.** A call cut off by the length limit goes to the tool as it is, so the tool answers that its arguments were cut off. It is never shown as raw markup, and never "repaired" into a different call.
+- **Parser.** A tagged call to a tool the chat lacks gets "not available", as from a server. `</tool_call>` inside the arguments, and a second call after one without its closing tag, both parse; the parser matches braces instead of using a regular expression.
+- **Tool steps without tools.** A request without tools (the continuation after a cut, a title) still gets the chat's tool steps as text, never as the user's own words.
+- **Written back as written.** The model's calls go back as it wrote them: its text, then the call, with the spacing the models write (`{"name": "x", "arguments": {…}}`). LiteRT-LM then keeps its conversation instead of reading the whole chat again each step.
+- **Format first.** The tool block puts the call format before the list, so a cut of long instructions never takes it.
+- **No MCP, no done check.** A phone model does not wait for MCP servers, and gets no "check your work" round (it has no tool to check with).
+- **Inspector.** The inspector and the window divider look at the real model.
+- **Make a picture (298).**
+  - Stop while it is getting ready means nothing is drawn.
+  - The speed test runs with the model's own chat length and threads.
+  - A new *Keep a model loaded* choice counts from then; "until the phone needs it" stops a running timer.
+- **Memory line (298).**
+  - It follows loads and unloads, and checks with the phone (a failed load, or Android taking the memory back).
+  - *Let it go* says "after this reply" while one is running.
+- **Settings and switches (298).**
+  - Changing the chat length, Runs on, threads or MTP of the model in memory lets it go, so the next reply uses the new setting.
+  - The image tab's switch and the one in Settings › Tools stay in step.
+- **Old model list (298).** The old in-browser model is also removed from the model list kept from last time.
+- **Tool sets (298).** Characters' tool sets have a 🎨 Pictures group, on in the roleplay set.
+- **Smaller fixes (298):**
+  - threads are compared as asked, so a core count read differently never reloads mid-chat;
+  - Top-K is a whole number;
+  - a GGUF trained on less than 4K is not offered more;
+  - Picture this uses the chat's model.
+
+## 300. Thinking for phone models, from the 🧠 chip
+
+**Asked:** "Is the local model thinking, or is thinking off? We already have a chip for reasoning/thinking for chats. Add it there."
+
+**Before:** thinking was off on both engines (LiteRT-LM `ThinkingConfig(false)`; llama.cpp `enable_thinking = false`). Phone models said they could not think, so the 🧠 chip did nothing for them.
+
+**What changed**
+- **The chip.** Phone models now offer one level, **on**. The chip reads **🧠 off** by default and **🧠 on** after a tap, per model, as for cloud models. Off stays the default: a 2B model at 10–20 tokens a second can think for a minute before it answers, and the thought uses up the chat.
+- **LiteRT-LM (Gemma).**
+  - The conversation is made with `ThinkingConfig(on)`.
+  - The thought arrives in the message's channels and goes to the reasoning panel.
+  - Switching thinking starts the conversation again.
+- **llama.cpp (GGUF).**
+  - The chat template is rendered with thinking on.
+  - A template that opens the thought itself (Qwen 3.5 ends the prompt with `<think>\n`) leaves the reply without its opening tag, so the engine says `<think>` first.
+  - The app sends `<think>…</think>` to the reasoning panel, and the rest is the answer.
+  - A reply with thinking on gets more room by default: half the chat, at most 3,072 tokens.
+- **Side requests.** Titles, notes and other side requests never think.
+
+**Tested**
+- On this computer, with real models (`scripts/test-llama-host.sh`):
+  - Qwen 3.5 0.8B with thinking on starts its reply with `<think>` ("Thinking Process: …");
+  - SmolLM2, which has no thinking template, answers plainly;
+  - a reply without thinking never has a `<think>`.
+- Unit:
+  - the splitter (tags split anywhere, no tags, a thought cut off);
+  - the flag and the room reaching llama.cpp;
+  - LiteRT-LM's thought channel;
+  - titles never thinking.
+- e2e: the chip shows off, then on, for Gemma, and both steps of a tool reply ask for thinking.
+
+**Not tested on a phone:** whether Gemma 4's thought really arrives in LiteRT-LM's channels (the API has them; the channel name was not checked), and how long thinking takes on real phones.
+
+## 301. Saving roleplay presets from the AI tool no longer wipes the settings
+
+**Found by:** the UI study (docs/UI.md).
+
+**The bug.** The `roleplay_presets` tool's save called `hooks.flushSettings`, which read the whole Settings form back into the settings. The form is filled only when Settings opens. In a run where Settings had not been opened, approving the tool therefore:
+- cleared the API key;
+- reset the prefs to the form's HTML defaults.
+
+When Settings had been opened earlier, it put back stale values for prefs changed since in other sheets (memory, mode).
+
+**The fix.** `flushSettings` reads the form only while the Settings sheet is open. That is the case it was written for: keeping what was typed on the preset page before another preset shows.
+
+**Test.** The e2e for the preset tool now checks that the key and prefs survive. It fails without the fix (the key came back empty).
+
+## 302. A UI study: docs/UI.md, and the two CSS bugs it found
+
+**Why.** Older UI was being forgotten. New features grew second copies of controls that already existed (four
+sampler editors, four thinking controls), and a reusable control (the 🧠 chip) was nearly left out for phone models.
+Three read-only studies covered the chat screen, Settings and its sheets, and the design system.
+
+**docs/UI.md** holds:
+- where every control and sheet is, and every place it opens from;
+- the helpers and classes to reuse;
+- the bugs, duplicates and forgotten UI found;
+- rules for new UI;
+- a proposed clean-up (A–N), left for the owner to choose.
+
+HANDOFF.md now says to read it before any UI work.
+
+**Fixed now (clear bugs, small):**
+- **Dark-theme code colours.** The light theme's highlight rules carried the `:root…` prefix on the first selector of
+  each list only, so built-ins, regexes, attributes and parameters took the light colours (dark navy, brown) in the
+  dark theme too. Every selector is now scoped.
+- **Two tokens that no theme defines.** `--muted` now uses `--text-3`, and `--border` uses `--line`. Five dim texts
+  (resume link, stale-memory note, word-diff deletions, voice status, recipe tags) weren't dim, and two borders
+  (context toggles, prompt-test variants) were missing.
+
+**Test.** An e2e reads the computed code colours in both themes. It fails without the fix.
+
+**Found but not changed (awaiting a decision; docs/UI.md §3 and §5):**
+- the header and the 🧠 chip ignore a persona's own model;
+- the persona editor drops a model it can't list;
+- prefs edited in two places;
+- group chats can't open This chat;
+- about 45 native dialogs;
+- duplicated sampler, model-select, meter and toggle code;
+- four icon mechanisms;
+- the hard-coded design values.
+
+## 303. UI clean-up, phase 1: one answer to "which model", thinking as a list, sheets over Settings, old paths
+
+**Why.** The owner asked for the clean-up docs/UI.md recommends. This phase covers A, B, E, G and I, plus the three
+small bugs found with them.
+
+**A. One answer to "which model does this chat use".**
+- `hooks.modelHere(conv)` says which model a chat's replies use and why: a pin, the preset, the character, or the
+  app. `hooks.chatModel(conv)` gives the model itself.
+- The header, the 🧠 chip, the start screen, the context chip and sheet, the image check, the attachment warning,
+  Correct, /btw, the sampler note and the fast-model text all use it now.
+- **The bug it fixes.** In a chat whose character had its own model:
+  - the header named the app's model;
+  - the 🧠 chip saved the effort under the app's model, so the tap did nothing;
+  - picking a model in the picker changed the app's model, which the chat didn't use.
+- **Picking a model now works the way it already did for a preset.** In a chat whose character or preset picks the
+  model, the pick is kept for that chat (`conv.modelPin`). It now beats the character's own model too. Picking the
+  character's model again removes the pin. "Use in chat" in the on-device models sheet does the same.
+- **Opening a chat no longer sets the app's model to the chat's** when the chat picks its own.
+
+**B. Thinking as a list.**
+- The 🧠 chip opens a list of the model's levels, each with one line on what it does, and marks the current one. It
+  saves the level for the model the chat uses. Phone models get Off / On.
+- When a roleplay preset sets the effort, the chip says so and offers to edit the preset. Before, it gave a toast
+  with an old path.
+- The chip moved from the end of the row to right after Tools.
+
+**E and G. Sheets over Settings.**
+- The thirteen sub-sheets that used to close Settings now open over it: snippets, memory, mods, packs, recipes, rules,
+  skills, saved tools, MCP, providers, usage, personas and your personas. Closing one returns to Settings.
+- When a sheet over Settings closes, Settings refills its form (`hooks.sheetClosed`), so a later change there can't put
+  back an old value. This covers memory on/off and learning, the agent mode, the default persona and the image tool.
+  Small question sheets are left out: a pick there is not saved yet.
+- Opening a chat (or a new one) closes Settings, so a persona's "Chat" from the manager over Settings lands in the
+  chat.
+- Android Back in providers, your personas, lorebooks, snippets and recipes returns to the list first (`data-back`).
+
+**I. Old paths and dead UI.**
+- About 57 "Settings › …" paths in the UI copy and tool results named pages that moved. Examples: "Settings › Linux
+  terminal" is now under Connections, "Settings › MCP servers" too, and "Settings › Tools" is now "Tools & agent".
+- Removed the always-hidden Plan chip and its handler, which used a native confirm().
+- Removed CSS rules that matched nothing, and fixed misleading HTML comments.
+
+**Small bugs.**
+- The persona editor keeps a model that isn't in the list right now, shown as "(not available now)". Before, saving
+  the persona dropped it.
+- The inspector's "next reply" preview shows the thinking effort.
+- `dailyBudgetM` and the agent-mode default are written through a new prefs object instead of being mutated in place.
+
+**Tests.** The e2e `chatmodel.spec.js` covers:
+- a character's own model in the header, the chip and the request;
+- a pick kept for one chat only;
+- the levels list;
+- the memory sheet over Settings, staying in step;
+- an unlisted model kept by the editor.
+
+The chip tests in thinkoff, ccmodels and ondevice pick from the list.
+
+**Not tested:** Android Back (needs the device; the handler clicks the visible `data-back` button).
+
+**Review fixes (Fable).**
+- **Closing a sheet over Settings reset the Roleplay presets page to the default preset.** Typing then went into the
+  wrong preset. The refill now keeps the preset being edited and leaves the OpenCode Go card as the user opened it.
+- **Settings stayed over the chat** after running a recipe, or adding an on-device picture, from a sheet over
+  Settings.
+- **Continue sent to the character's own model even when another was picked for the chat.** It now uses the model
+  that wrote the message, then the chat's. A group speaker's own model still comes first.
+- **The 🧠 list wrote an effort that replies ignored.** This happened when a roleplay preset sets the effort but no
+  model. The chip now defers to the preset whenever its effort applies (`effortFor`), and a pin to a model that's gone
+  no longer counts as a pin there either. "Edit the preset…" opens the chat's preset, not the default one.
+- **Picking a normal model in a Claude Code chat whose character has its own model** set the app's model instead of
+  the chat's. The chat now leaves Claude Code first, then the pick follows the usual rule.
+- **A pin outlived a persona change.** Switching the chat's persona now drops a model picked over the old persona's.
+- Three tool messages still said "Settings → Linux terminal" / "Settings → MCP servers"; they now give the right paths.
+
+## 304. UI clean-up, phase 2: This chat for groups, sheets stack, findability, one sampler look
+
+The second phase of the docs/UI.md §5 clean-up (D, H, C, and the rest of E).
+
+**This chat for group chats (D).** A group chat had no way to its own settings: the name button opens the group
+editor, and so did the chat menu's ⚙ item. The engine already applies a group's context limit, samplers, author's note,
+lorebooks, story memory, tracker, output style and "me" persona; only the page was missing.
+- The chat menu's settings item and the group editor's new "⚙ This chat's settings" button open This chat for a group.
+- The persona box (a group has members, not one persona), the prompt box (a group's prompt is per member) and the
+  "manage" row are hidden there; "👥 Group chat" reads "👥 Members" and opens the group editor.
+- The name button still opens the group editor.
+
+**Sheets stack (E).** A sheet opened while another is open now sits on top of it, whatever their order in index.html.
+`openSheet` gives a newly opened sheet a higher layer than the ones open; sheets with their own layer (the pickers,
+dialogs) keep it. Before, a sheet earlier in the file opened under one later in it, so several openers closed the sheet
+they came from to be seen – losing what was typed there. `openSheet` also fires a `sheet-close` event on the sheet.
+
+**Findability (H).**
+- Settings search also finds the settings inside the sheets Settings opens: Memory, Usage, On-device models and MCP
+  servers. A result names the path ("Tools & agent › 📊 Usage") and opens that sheet over Settings.
+- 📚 Lorebooks has a button on Settings › Roleplay and a "📚 Lorebooks…" link beside the persona editor's lorebook
+  choice. Lorebooks opens over the sheet it came from (the persona list, the editor, This chat) instead of closing
+  them, so an unsaved persona is kept; a lorebook made there shows in the editor's and the "me" sheet's choices, and in
+  This chat's world-info list, when Lorebooks closes. The two lorebook `<select>` fillers are one function.
+- Two prefs that had no setting got one: how often each persona's notes are updated (`episodeEvery`, Settings › Memory)
+  and how long Python may run (`pyTimeout`, Settings › Tools & agent). A saved value between the choices shows as the
+  nearest one. The global `outputStyle` keeps no setting of its own: it is only the fallback ('default') for a chat
+  that picks none, and This chat sets it per chat.
+
+**One sampler look (C, in part).** The phone model's ⚙ samplers use the same fields as a chat's and a character's
+(`.sampler-grid`/`.sampler-f`), and This chat's sampler box on a phone model shows the phone model's values (its ⚙, or
+the engine's defaults) greyed as what an empty field gives (`localSamplerHints`). Not done: the ⚙ panel still saves
+per model through its own code, and a persona's temperature is still its own choice beside its sampler box – folding
+them in changes saved data and was left for later.
+
+**Tests.** `uiphase2.spec.js`: a group's This chat from both ways in, with its author's note in the request; Settings
+search into Usage and Memory, and the stacking order; Lorebooks over an unsaved persona and the new book in its list;
+the Roleplay link and the two new prefs saved. `ondevice.spec.js` checks the greyed phone values.
+
+**Not tested on a phone:** the stacking with Android Back (Back closes the top sheet as before).
+
+**Review fixes (Fable).**
+- **Back closed the sheet under the top one.** Back took the open sheet latest in the page as the top one, which is no
+  longer true: with 📚 Lorebooks over the persona editor, Back closed the editor and its unsaved edits. Back now takes
+  the open sheet with the highest layer (then the latest in the page).
+- **The layer only grew while a sheet stayed open.** After about 20 sub-sheets opened over Settings, new sheets
+  covered the toasts (layer 60), and at the cap the old order came back. A sheet now opens one above the highest open
+  sheet, so the layers stay as low as the stack is deep (at most 59).
+- **"Change persona" in a group's 📎 menu** led to This chat, which has no persona there; it opens the members again.
+- **This chat in a group** no longer offers "Can write first" (groups never write first), and its context-limit
+  default no longer names the first member's limit. "⚙ This chat's settings" opens over the group editor instead of
+  closing it, so members or a scenario changed there are not lost; "👥 Members" goes back to it as it was.
+- **Tapping the persona editor's "Lorebook" label opened Lorebooks** (the button was inside the label); the link sits
+  under the choice now.
+- **Settings search into a sheet that draws its rows again** found the row again by its words after the sheet opens,
+  and the index is read again after such a sheet closes.
+- **A saved value between the choices** (a backup's `pyTimeout` of 900) shows as its own choice and is kept on save,
+  instead of being rounded to a neighbour.
+
+## 305. Claude Code roleplay: the reply instructions after the message, and the preset's length as words
+
+**Report.** The owner's roleplay preset asked for "1–4 short paragraphs under 300 words"; on Claude Code the replies
+were much longer.
+
+**Why.** Two things worked against the preset on Claude Code (decision 238 split a roleplay prompt into a session part
+and a per-message part):
+- Everything sent per message – the world info, the author's note, *and* the post-history instructions and the
+  preset's note – went in one "[Roleplay context …]" block **above** what the user wrote. For every other model the
+  post-history instructions come after the chat, the last thing read before the reply; that is where presets (and
+  SillyTavern) put "how long, how to write". Above the user's message, under a heading that says "context", they are
+  easy to read past – most of all in a long session whose earlier replies were long.
+- The preset's **max new tokens** did nothing: Claude Code takes no token limit, so a length set there never reached it.
+
+**Change.**
+- `hooks.rpTurnContext` returns `{ before, after }`. Before the message: world info, the card's depth prompt, the
+  author's note, and the preset's note when its depth is above 0. After it, under "[How to write your reply – follow
+  it, never mention it]": the post-history instructions (the card's, with `{{original}}`), the preset's note at depth 0,
+  and "Length: at most about N words" from the effective max new tokens (chat › character › preset; N ≈ 0.75 × tokens,
+  rounded to 10).
+- `withTurn(turn, body)` in acp-ui.js builds the message for a send and for the inspector's "Next reply" alike.
+- The main prompt (pre-history) is unchanged: it goes with the session when it starts, and a changed one starts a new
+  session.
+
+**Note for users.** A card's own system prompt or post-history instructions replace the preset's (as in SillyTavern;
+`{{original}}` inside the card inserts them). The inspector (chat ⋮ › More › Inspect) shows exactly what went to
+Claude Code.
+
+**Tests.** `ccroleplay.spec.js` adds a preset: its main prompt is in the session; its instructions, depth-0 note and
+"about 300 words" (400 tokens) come after the user's text and not before it.
+
+**Not tested on a phone:** how closely real Claude Code keeps to the length – the order and the words are what the app
+controls.
+
+## 306. Claude Code can draw with the phone's image model (make_image over MCP)
+
+**Report.** In a Claude Code chat, "surprise me, use the make image tool" found no such tool: Claude Code went looking
+in another MCP server it had ("glint"), which failed to start.
+
+**Why.** Chronicle gives a Claude Code chat its phone tools over its own MCP server ("chronicle"), but only those in
+`CC_TOOLS` (src/cctools.js). `make_image` (decision 298) was added for the app's own models and phone models and never
+put on that list, and the runner for Claude Code's tool calls had no `makeImage` in its context.
+
+**Change.**
+- `make_image` is in `CC_TOOLS`, under the same switches as for any model: tools on in the chat, Settings › Tools &
+  agent › "Make pictures with the phone's image model", and an image model on the phone.
+- The Claude Code tool runner passes `makeImage: hooks.makeImage`. The picture goes under Claude Code's reply the way
+  `show_image` does (decision 225); Claude Code gets the text result. The bridge waits up to 30 minutes for a tool, so a
+  slow picture is not cut off.
+- A chat's tool list is part of what a Claude Code session starts with, so the first message after updating starts a
+  new session (with the chat so far as context), as for any change of tools.
+
+**Tests.** `ondevice.spec.js`: a Claude Code chat on a phone with an image model – `make_image` is in the tools it
+lists, its call makes the picture on the phone (prompt and quality reach the image engine) and the picture shows under
+the reply.
+
+**Not tested on a phone:** a real Claude Code calling it, and a real image model.
+
+## 307. More image settings, and longer chats for LiteRT-LM models
+
+**Asks.** "The image model Anything V5 – the settings for it are limited, like steps and resolution?" then "yes add
+those" (shape, seed reuse, CFG, more steps, the same for `make_image`). Then, on Gemma 4 E2B's Chat length of 2K/4K/8K:
+"why limit the parameters on the local model?"
+
+**Image settings (Models › Image tab).**
+- **Shape**: square, portrait or landscape. Size is now the long side (Large 512 / Medium 384 / Small 256); the short
+  side is ¾ of it in multiples of 64 (512 → 384 × 512). The engine takes 128–512 in steps of 64, and these models were
+  trained at 512, so larger is not offered. The size line under it says the pixels.
+- **Steps**: 40 and 50 added (the engine's limit is 50).
+- **CFG** (how closely the picture keeps to the prompt): a 3–12 slider, 7.5 by default; the engine and `make_image`
+  accept 1–15.
+- **Seed**: empty is a new one each time. Each picture has "🔁 Same seed (N)": it fills the seed, so a changed prompt
+  gives a variation with the same layout; 🎲 empties it. The seed is not remembered between visits; shape, steps, size
+  and CFG are.
+- **NPU**: the ⚡ NPU builds make only 512 × 512 (the native side forces it). Another shape or size now runs on the GPU
+  or CPU instead of coming back square, and the size line says so.
+- **`make_image`** takes `shape`, `cfg`, `seed` and the quality `finest` (50 steps). Its result says the size, steps,
+  CFG and seed, and how to make a variation; the caption has the size and seed.
+
+**Chat length for LiteRT-LM models.** The 2K–8K list was this app's choice, not a known limit: a `.litertlm` file does
+not say the longest chat it was converted for, so the list stopped at the catalogue's length. The engine takes the
+length when it loads; a file converted for less, or a phone without the memory, fails to load. Now:
+- A LiteRT-LM model offers up to 32K, as a GGUF does, with "Past 8K the file may not load on this phone – then the app
+  goes back to 8K by itself".
+- When a longer length than the model's own fails before any word of the reply, the same reply is asked again at the
+  model's own length, the setting goes back to the default, a toast says so, and that length (and above) is not offered
+  for that model again (`ctxRefused` in its settings). An error after the reply began is shown as before. A Stop is not
+  retried.
+- A longer chat uses more memory and reads a new chat more slowly; the hint says that, as before.
+
+**Review fixes (Fable).**
+- Only "the model did not load" goes back to the default length. The native side now marks a load failure (`load` on
+  its error event); a missing file, the image engine being busy or a failed turn are shown as before, and the setting
+  is kept.
+- Asked for more than the model's own length, a GPU that refuses is an error, not a quiet move to the CPU at 32K (very
+  slow): the app goes back to the model's own length, where the GPU is tried again. A phone whose GPU never works can
+  pick "CPU only" for a long chat. The model's own length goes to the native side as `ownTokens`.
+- A refused length can be offered again: the model's ⚙ says "32K would not load on this phone" with "Offer 32K and
+  longer again" (Reset to defaults also clears it). An open ⚙ shows the change at once.
+- The refusal saves both settings in one go and does not let the model go under the retry.
+- A seed below 0 (-1 is often meant as "random") is a new seed; a CFG that is not a number uses the Image tab's.
+- The status line says "Starting…" when a picture starts, so it never shows the last picture's line for this one.
+- An app whose phone is killed for memory while loading (a native out-of-memory) cannot be caught: the next start
+  loads at the setting again. Not handled.
+- Switching between square (NPU) and other shapes on an NPU phone restarts the image engine each time: correct but slow.
+
+**Tests.** Unit: `imageDims`, `clampSteps`, `clampCfg`, `cleanSeed`, `npuCanMake`; `make_image` with a portrait,
+`finest`, CFG and seed; LiteRT chat lengths up to 32K and after a refusal. E2E (`ondevice.spec.js`): a landscape at 50
+steps and CFG 9 reaches the engine at 512 × 384; Same seed fills the seed and the next picture uses it; the settings are
+kept; a portrait with an NPU build runs without it and the note says why; Gemma set to 32K on a phone that refuses it
+gets its reply at 8K, the setting goes back, 32K is not offered again and can be offered again. Unit
+(`locallength.test.js`): a load failure is retried at the model's own length with `ownTokens`; another error is not.
+
+**Not tested on a phone:** real pictures in portrait/landscape, CFG and a kept seed with Anything V5; the NPU fallback
+to GPU/CPU; whether Gemma 4 E2B or the other LiteRT files load at 16K or 32K on a real phone, and how a refusal looks
+from the real engine (any error before the first word is treated as one).
+
+## 308. Pictures made on the phone are kept in the chat's workspace
+
+**Ask.** "Where do the generated images go? Where is it stored?" – then "you can make it save into the workspace".
+
+**Before.** A picture was only in memory: on screen in the Image tab, and inside a chat's message when added to it (or
+made by `make_image` / 🎨 Picture this). Nothing was written as a file unless the viewer's Download or Save as was used.
+
+**Change.** Every picture made for a chat is also a file in that chat's workspace, `images/image-<seed>.png` (the same
+seed again: `image-<seed>-2.png`, …, so a variation never writes over the first):
+- the Image tab: the chat on screen; the status line says where it was saved;
+- `make_image` from any chat model or Claude Code: the chat that called it; its result tells the model the path, so it
+  can use the file (attach it, edit it with Python, show it again);
+- 🎨 Picture this: the chat of that message.
+The picture under the reply keeps showing as before; its tooltip is the workspace path. From the workspace the usual
+Save / Share / Save to the phone folder work, and the files go with the workspace into backups and exports. A save that
+fails does not fail the picture.
+
+**Review fixes (Fable).**
+- A chat with nothing in it yet (a new chat) is not saved, so an Image-tab picture made there is not filed; it goes into
+  the workspace when it is added to the chat. Otherwise a workspace with no chat would be left behind.
+- "💬 Add to this chat" on a picture made while another chat was on screen writes the file into the chat it is added
+  to, so the path under the picture is in that chat's workspace.
+- `make_image` saves into the workspace object its tool run is using (the one synced to Claude Code's folder after the
+  call), not a second copy of it.
+- A picture with no seed from the engine is named by the time.
+- Every Image-tab picture in a chat is kept (that is the ask); old ones are deleted in the chat's files like any file.
+
+**Tests.** E2E (`ondevice.spec.js`): a picture in an empty chat is not filed until it is added, then it is
+`images/image-42.png`; the same seed again in that chat is `images/image-42-2.png`, said on the status line, and both
+are listed in the chat's files. Unit: `make_image` says the path.
+
+**Not tested on a phone:** the saved files with a real image model.
+
+## 309. GGUF models can run on the phone's GPU (llama.cpp's OpenCL backend for Adreno)
+
+**Ask.** "The gguf models only work on the CPU? No GPU?" (a RedMagic 11 Air: Snapdragon 8 Elite, Adreno 830, 12–16 GB),
+then "do what you recommend".
+
+**Why it was CPU-only.** llama.cpp was built with only its CPU backend (decision 296), which runs on every phone. The
+same llama.cpp release carries an OpenCL backend made by Qualcomm for Adreno GPUs (verified upstream on Snapdragon 8
+Gen 3 and 8 Elite; Adreno 7xx/8xx; most phone Adreno 6xx drivers are too old), handling Q4_0 (fastest), Q4_1, Q5_0/1,
+Q8_0, Q4_K, Q5_K, Q6_K, MXFP4 and IQ4_NL.
+
+**Change.**
+- **Build.** llama.cpp's OpenCL backend is built with the app, against Khronos' OpenCL headers and loader (Apache-2.0,
+  pinned in `scripts/fetch-llama.sh`). The loader is only linked against and is left out of the APK: on the phone the
+  backend uses the phone's own `libOpenCL.so` (already allowed in the manifest for the image engine). Qualcomm's
+  prebuilt binary kernels are not fetched; the backend's own Adreno kernels are used. The vendored llama.cpp is
+  unchanged.
+- **Loaded only when asked for.** The backend is a library of its own name (`libchronicle_gpu_opencl.so`), so the
+  start, which loads the CPU backend in the variant the chip runs best, does not touch OpenCL. It is loaded the first
+  time a GGUF model is set to the GPU: a phone whose driver misbehaves is untouched otherwise.
+- **Per model:** the ⚙ of a GGUF has **Runs on: CPU (default) / GPU (Snapdragon Adreno), else the CPU**. On the GPU
+  every layer is offloaded; on the CPU nothing is (no device is given to llama.cpp, so not even a large batch's work
+  goes to the GPU). Changing it loads the model again.
+- **Fallback.** No GPU llama.cpp can use, or the GPU cannot load the model (memory, an unsupported type): the model
+  loads on the CPU, and a toast says so once, with why. The Models sheet's "In memory" line says where the model runs
+  ("· on the GPU (QUALCOMM Adreno(TM) 830)" or "· on the CPU").
+- The default stays the CPU: the GPU is not yet measured on a real phone, and on phones other than recent Snapdragons
+  it does not run.
+
+**Tests.** Unit: a GGUF's backend is the CPU unless set to the GPU. E2E (`gguf.spec.js`): set to the GPU, the request
+asks for it, the summary and "In memory" say GPU (with the device); on a phone without one the reply comes from the CPU
+and a toast says why; set back, the CPU is asked for. The engine's own CPU path is still checked by
+`scripts/test-llama-host.sh`.
+
+**Not tested on a phone:** everything on the GPU itself – that the backend loads with the phone's driver, the speed
+against the CPU (reading the chat and writing the reply), memory use, which quantizations are fastest, and the
+fallback when the GPU refuses a model.
+
+**Review fixes (decision 309).** A read of llama.cpp's OpenCL backend showed that failure there is often an abort,
+not an error:
+- **Too big for the GPU.** Running out of GPU memory part way through a load ends the app (`CL_CHECK` asserts). Before
+  trying the GPU, the engine compares the file (+15 %, +512 MB) with the smaller of what the GPU reports and what the
+  phone has free (`MemAvailable`). A model that does not fit loads on the CPU: "too big for the GPU: it needs about
+  9.1 GB and the GPU has about 6.2 GB free".
+- **A GPU load that ends the app anyway** (a kernel the driver refuses calls `exit`). The model's name is written to
+  a marker file before it loads on the GPU and removed after its first reply or a normal unload. Found at the next
+  start, that model runs on the CPU, saying why, until the user chooses the GPU for it again (`retryGpu`).
+- **Kernel cache.** `GGML_OPENCL_KERNEL_CACHE_DIR` is set to the app's cache folder. Without it, llama.cpp looks in
+  `/data/local/tmp`, which an app cannot write, and compiles every kernel again on each load.
+- **Memory type.** On Adrenos before the 8xx, the chat's memory stays F16. Their OpenCL attention does not take Q8,
+  so attention would run on the CPU every token. 8xx (the 8 Elite's 830) keeps Q8.
+- **No symbol versions** against `libOpenCL.so`: the Khronos loader's version script is dropped. Without this, the
+  backend needed `OPENCL_1.0…3.0`, which a vendor's library may not define. NEEDED stays the unversioned
+  `libOpenCL.so`; checked in the APK with readelf.
+- **Clearer reasons.** "The GPU part of the engine did not load on this phone" is now told apart from "no GPU
+  llama.cpp can use". A build without the OpenCL sources warns at configure time.
+- **JS.**
+  - Where the model ran is compared without " (llama.cpp)", so the sheet is not redrawn on every reply.
+  - The speed test records where it ran.
+  - The MTP choice measured on the CPU is not used on the GPU, and the other way round.
+  - The fallback toast comes again after the model is let go of.
+
+Tests:
+- Unit: the MTP choice applies only where it was measured.
+- E2E: choosing the GPU asks the engine to retry it; the "too big" reason is shown.
+- Host engine: a GPU load with no GPU falls back to the CPU, says why, and answers.
+
+Still not tested on a phone: whether the fit estimate is right on Adreno, and the crash marker after a real abort.
+
+## 310. More from the image engine: Euler a, start from a picture, paint what to change, 4× upscaling, two more models
+
+The image engine we ship (local-dream as Off Grid builds it) could already do more than Chronicle asked of it. Its
+strings and command line match upstream local-dream v2.3–v2.4, which was read for each request format:
+- the `euler_a` sampler;
+- `image` + `denoise_strength` (img2img);
+- `mask` (inpaint);
+- a `/upscale` endpoint for local-dream's NPU upscalers.
+
+What changed:
+- **Two more models:** ChilloutMix (photo-like people) and CuteYukiMix (soft anime), from xororz/sd-mnn at the pinned
+  commit, each with its NPU builds from xororz/sd-qnn (8gen1, 8gen2, min).
+- **Sampler** in the Image tab: DPM++ 2M (the default, sharp) or Euler a (softer, more varied). It is kept with the
+  other image choices and is what chat models get unless they ask.
+- **Start from a picture** (🖼 in the Image tab, or ✏️ *Change this* on a result).
+  - The picture is cut to cover the size asked and sent as a PNG. Its shape is set to the picture's own; the saved
+    choice is not changed.
+  - **How much to change** goes from 0.1 (a touch) to 0.95 (only the layout stays); the default is 0.6.
+- **Paint what to change.** 🖌 paints translucent red over the picture, with a thin, normal or wide brush. The paint
+  becomes the mask: white where painted, black elsewhere, at the size asked. Only that part changes.
+- **The NPU and a start picture.** A start picture needs the model's picture encoder. An NPU build without
+  `vae_encoder.bin` leaves that picture to the GPU/CPU, and a CPU download without `vae_encoder.mnn` says so instead
+  of failing in the engine.
+- **4× sharper** (🔍 on a result).
+  - local-dream's upscalers are built for Qualcomm's NPU only (xororz/upscaler, pinned): Real-ESRGAN x4plus anime 6B
+    for drawings, and 4x-UltraSharp V2 Lite for photos. The one that suits the model's style is used, in the build for
+    the phone's chip (~8–24 MB), with the NPU runtime once.
+  - They run in a small engine of their own (`--upscaler_mode`, port 18082), so the image model in memory is not let
+    go. Pictures up to 1024 a side are taken; 512 → 2048.
+  - The result is a JPEG kept next to the original as `images/image-<seed>-4x.jpg`. The upscalers have their own rows
+    in the Image tab (download, delete), shown on Snapdragon phones only.
+- **Chat models:** make_image takes `sampler`, `start_from` (a workspace picture), `change` and `upscale`.
+  - The result says what was done and how to change the picture again.
+  - `upscale` is used only when an upscaler is on the phone; otherwise the result says it was not done. A chat model
+    never starts a download.
+
+Licences:
+- Real-ESRGAN is BSD-3-Clause.
+- 4x-UltraSharp V2 Lite (Kim2091) is CC BY-NC-SA 4.0, non-commercial like the engine.
+- Both are credited in the Models sheet and THIRD_PARTY.md.
+
+Tests:
+- Unit: the new models' NPU builds; the upscaler for each chip and style; sampler, strength and shape helpers;
+  make_image passing the new arguments and saying the result.
+- E2E (`ondevice.spec.js`, image extras):
+  - Euler a is sent and kept.
+  - *Change this* starts from the picture at 0.4.
+  - Painting sends a mask that is white where painted and black elsewhere.
+  - Clearing sends no picture.
+  - 🔍 downloads the runtime and this chip's drawings upscaler, upscales, and the 4× JPEG is added to the chat and its
+    workspace.
+
+**Not tested on a phone:** all of it against the real engine – Euler a's look, img2img and inpaint results, whether
+the NPU builds carry a picture encoder, and whether the upscaler engine starts with Off Grid's QNN runtime (2.28).
+
+### 310 review fixes (Fable)
+
+- **A Stop left over** from an earlier picture no longer turns an upscale failure into "cancelled". The flag is reset
+  when the upscale starts, and a Stop during the upscaler's start-up now ends the wait.
+- **The NPU image model and the upscaler together.** local-dream never runs its upscaler beside an image model on the
+  NPU. When the first try fails while the image engine is up, that engine is let go and the upscale is tried once more.
+- **A start picture's shape** is kept with the picture. It survives the sheet being drawn again, a change to another
+  setting does not save it as the default, and Generate uses it.
+- **One job at a time.** The upscale checks again after its download, so a picture started meanwhile is not raced.
+  A chat model's upscale stops with the chat's Stop.
+- **A start picture on the GPU/CPU because the NPU build has no picture encoder** now says so ("not on the NPU: …"),
+  instead of "(the NPU refused: )" with no reason.
+- **Smaller fixes:**
+  - `start_from` paths are cleaned the way the workspace cleans them (`./images/x.png`).
+  - The upscalers are found on the phone, and found missing, like the models.
+  - The chat keeps a copy of a 4× picture at most 1600 pixels a side; the full one is the workspace file.
+  - A transparent start picture is put on white, not black.
+  - Clearing the picture mid-stroke no longer throws.
+
+E2E: the start picture's shape stays through a redraw, is sent (384 × 512), and goes back to the saved one when the
+picture is cleared.
+
+## 311 – The persona tools take a picture the assistant made
+
+Asked: "it can't save an image to the persona using its own created image like when it crops an image it can't use it.
+I need to save it and resend it to the chat."
+
+save_persona, save_character and edit_persona took only `image` (the n-th picture the user sent). Now they also take
+`image_path`, a picture file the assistant has:
+- a workspace path (a crop it saved, a make_image result in `images/`);
+- `/phone/<path>`;
+- an absolute path in the Linux shell.
+
+It is read the way show_image reads files; the reading is now one shared helper. It is kept at most 1600 pixels a side,
+PNG kept as PNG.
+- When both are given, `image_path` wins.
+- A file that cannot be read stops the tool with its path and the reason, and nothing is saved.
+- The approval and the result name the file ("with the picture avatar.png").
+- The creator prompt and the Persona Maker say to use `image_path` instead of showing the picture and asking for it
+  back.
+
+Unit (`creator.test.js`):
+- a persona saved with a workspace file;
+- `image_path` preferred over `image` for a character;
+- a missing file names itself and saves nothing;
+- without a file reader it says to use `image`;
+- all three tools offer the argument.
+
+**Not tested on a phone:** a shell or `/phone/` path through a real persona save (the same reader as show_image).
+
+## 312 – local-dream v3: SDXL, Z-Image Turbo and FLUX.2 Klein 4B on the 8 Elite's NPU
+
+Step 3 of the image plan. Asked choices:
+- NPU runtime: "your chip only";
+- new models: Z-Image Turbo and FLUX.2 Klein 4B;
+- SDXL: yes.
+
+**The engine.** The engine is now local-dream v3.0.0-alpha.8, taken from xororz's own signed release APK and pinned by
+SHA-256. Each file taken from it is checked against its own SHA-256 (`scripts/fetch-sd.sh`; `LD_APK=` takes a local
+copy where GitHub's release files cannot be reached).
+- It replaces the 2.x build that Off Grid AI shipped.
+- It adds `libdit_engine.so`, a stable-diffusion.cpp/ggml engine for the DiT models.
+- v3's command line is new (`--type sd15cpu|sd15npu|sdxl|zimage|klein …`), and the old flags make it exit. The plugin
+  speaks only the new one.
+
+**Qualcomm's NPU runtime ships in the app.**
+- It is QNN 2.51, the version v3 is built against. It has no public download, and Off Grid AI's copy is 2.28.
+- Only the Snapdragon 8 Elite's part (Hexagon V79) is kept, plus the DiT engine's V79 NPU library. That adds about
+  37 MB to the APK; all chips would add about 200 MB.
+- Qualcomm's licence and notice ship next to it.
+- On first use it is copied to private storage, stamped with its version and the app's update time, and copied again
+  after an update. The old downloaded `qnnlibs` folder is deleted.
+- Other Snapdragons lose the NPU and make pictures on the GPU/CPU. Their NPU builds downloaded before this stay on the
+  phone until removed.
+
+**SD 1.5.**
+- The models and NPU builds are unchanged: the `8gen2` builds suit the 8 Elite.
+- On the NPU they now also make 768 and 1024, and 512 × 768 / 768 × 512 / 768 × 1024 / 1024 × 768: the size patches the
+  builds carry, picked by the plugin.
+- Any other size runs on the GPU/CPU at most 512, and the size note says so.
+
+**SDXL** (xororz/sdxl-qnn, NPU only, 1024): Illustrious XL v16 and CyberRealistic XL v10, each also as a "fast" DMD2
+build.
+- The fast builds' defaults are LCM, 8 steps, CFG 1.
+- A non-square picture is asked for with the engine's `aspect_ratio` (3:4 or 4:3). The size note says "made at
+  1024 × 1024 and cut to this shape".
+- On a phone with less than 15 GB of RAM it runs with `--lowram`.
+
+**DiT** (NPU, 1024 / 768 / 512, needs about 11 GB of RAM):
+- Z-Image Turbo: 8 steps.
+- FLUX.2 Klein 4B: 4 steps.
+- Each is four files (model, text encoder, VAE, tokenizer) from their makers' pinned Hugging Face commits, each checked
+  by SHA-256. They download one after another into one folder, under the names the engine expects, and show as one
+  download (one Pause).
+- They have their own sampler and CFG 1 built in: the Image tab turns those settings off and says "its own sampler".
+  They take no start picture or mask.
+
+**Settings per model.**
+- Steps, CFG, sampler and size are now kept per image model. A model with defaults (the fast SDXL builds, the DiT models)
+  starts from them, not from the last model's.
+- The size list is the model's own.
+- The CFG slider now goes down to 1.
+- The samplers are v3's: DPM++ 2M (Karras), DPM++ SDE, Euler (a) and LCM.
+
+**Smaller changes.**
+- The engine is asked for PNG, which is smaller over the socket than raw pixels.
+- The upscalers run through the same runtime.
+- Credits: the in-app credits and THIRD_PARTY now name local-dream v3, stable-diffusion.cpp/ggml, Qualcomm's runtime and
+  terms, and each new model's licence (DMD2 is CC BY-NC 4.0).
+
+APK: +37 MB of runtime and +56 MB of DiT engine.
+
+Tests:
+- Unit: the 8 Elite only gets the NPU; the SDXL/DiT catalogue, with pinned files and the engine's names; the sizes per
+  model; the patch sizes; the new samplers.
+- E2E:
+  - the SD 1.5 NPU build without a runtime download, making 512 × 768 on the NPU and a 384 × 512 off it;
+  - Z-Image Turbo downloaded as four files and made at 1024 with its own settings;
+  - SDXL fast with LCM/CFG 1 as a portrait;
+  - each model's choices coming back.
+
+**Not tested on a phone:** all of the v3 engine. In particular:
+- the runtime copy and its stamp;
+- SD 1.5 at the patch sizes;
+- SDXL and `--lowram`;
+- whether Z-Image Turbo and FLUX.2 Klein fit in 12 GB;
+- the DiT environment (library paths);
+- PNG output;
+- the upscalers on the new runtime.
+
+Not done: the hi-res fix and FLUX.2 Klein's reference pictures.
+
+### 312 review fixes
+
+The engine's arguments, environment and request fields were checked against upstream and match. The fixes:
+- **SDXL start picture in portrait or landscape.** SDXL makes such a picture at 1024 × 1024 and cuts the middle out, so
+  a start picture cut to 768 × 1024 came back zoomed in. It now goes in the middle of a 1024 square, on a blurred copy
+  of itself, with the paint in the same place.
+- **Painting on Z-Image / FLUX.2 Klein.** Their mask was dropped, so the whole picture changed. It is now sent: upstream's
+  DiT engine paints too.
+- **Stop while the engine starts** (up to 4 minutes for SDXL) now stops it at once. A Stop is no longer taken for the
+  NPU refusing, which would have marked the NPU build as failed and started the CPU one. A Stop given while the picture
+  waited for the worker is no longer forgotten: the old Stop is cleared when the picture is asked, not when it starts.
+- **The old downloaded runtime** (138 MB) is deleted on every phone, not only on the 8 Elite.
+- **Old NPU builds** a phone can no longer run (any chip but the 8 Elite) are named in the Image tab with their size,
+  and can be deleted in one tap.
+- **A download left half-way** (a DiT model can leave 6 GB) shows "Resume · N to go" and "Delete the N downloaded".
+  Pausing between two of a DiT model's files now stops it instead of going on to the next.
+- **The upscaler** no longer starts beside SDXL or a DiT model on the NPU: the image engine is let go first.
+- **A failed runtime copy** (a full disk) falls back to the CPU build like an NPU refusal.
+- **`--lowram`** is used under 14 GiB (a 12 GB phone). A 16 GB phone reports about 15 GiB.
+- **DiT sizes.** The sizes are 1024 and 768 (local-dream makes no side under 512), and 1024 is the default.
+- **The Image tab** no longer resets the CFG slider while a download ticks. The added step choices (4, 8) do not pile
+  up.
+- **Licences:**
+  - CyberRealistic XL is OpenRAIL++-M.
+  - happyyzy's stable-diffusion.cpp fork is credited.
+  - zhiyuanasad's files are marked "other" with no licence text, and this is now said.
+  - Where Qualcomm's licence files are in the APK is now said.
+
+E2E: on a phone with an 8 Gen 2:
+- a Z-Image download left after its first file shows what is left and can be deleted;
+- an old NPU build is named and deleted.
+
+**Not tested on a phone:** all of the above that runs natively (Stop during a start, the SDXL square framing, DiT
+painting, the upscaler after SDXL).
+
+## 313 – Less cramped menus on a phone
+
+Asked, with a screenshot of the ⋮ chat menu at a large text size: "Improve cramp UIs like this. If you can visually see
+how they look while you improve them that would be good."
+
+In the screenshot, every row of the menu was a box of its own. With More open, the menu ran under the navigation bar,
+and the title and first rows were scrolled off the top. Each change below was checked in a screenshot of a 412 × 915
+phone in dark mode at text sizes L and XL, before and after.
+- **The boxes were a bug.** The chat memory list uses the same class names (`.cm-item`, `.cm-head`), and its bordered
+  row style applied to the menu too. The memory list's rules are now kept inside `.chat-mem-list`.
+- **The ⋮ menu:**
+  - Search, Fork, Pin and Rename are one row of four tiles. The full name is the button's title.
+  - Rows are a little shorter (2.5 rem).
+  - A long label wraps instead of being cut ("Compact older messages", "Make a chat persona from …").
+  - The menu is a little wider (296 px).
+  - The More list is in groups:
+    - what the AI does;
+    - the prompt tools;
+    - export and archive;
+    - delete, on its own.
+  - With More open, the whole menu fits on screen at L and XL, title included. The side menu's shorter version gets the
+    same tiles (Fork, Pin, Rename).
+- **A reply's menu:** the hints ("The later messages are kept", "Changes only what you say", "A new chat with the
+  conversation up to here") are a second line under the action, not run-on text. The icons sit in one column.
+- **The Tools popover:** a tool group that wraps continues under its text, not under its icon.
+- **Checkboxes** sit at the first line of a label of several lines (Smart memory) instead of half-way down.
+- **Personas:** "+ New" takes only the room it needs, so "Import card" and "Lorebooks" are no longer cut.
+
+The screenshots come from a local Playwright script (not committed), which opens the menus and sheets in turn.
+
+**Not tested on a phone:** the real WebView's font scaling on top of the app's text size. If Android's own font size
+is also large, the menu may still need to scroll.
+
+313 review:
+- The Tools popover's switch row, the one toggle in a taller row, stays centred.
+- The icon column of the reply menu and the Tools list is only as wide as an icon, so a label without one keeps the
+  full width.
+- What scoping the memory list's styles also did:
+  - memory rows are back to their own look, with buttons at the top of a long memory;
+  - the menus' small titles are no longer in capitals, a style that had leaked in from the memory list.
+
+## 314 – The picture while it is made; the Image tab remembers what was typed
+
+Asked: "when generating an image in chat no preview or which steps it is currently on. Show a preview with a slow
+loading bar steps. Show a preview too in the on device model screen. In the on device model screen save my prompts and
+settings so I can continue it next time. Negative prompt make it multiline. Positive and negative prompt by default make
+the box bigger."
+
+**The picture so far.** local-dream v3 can send a look at the picture while it is made (`show_diffusion_process`). The
+app asks for one about every quarter of the steps (`show_diffusion_stride` = steps ÷ 4, rounded up), as a JPEG, so the
+picture that is kept is still the PNG. Each look is one more decode of the picture, which is why it is not sent every step.
+- **One block, in two places** (`src/app/imagelive.js`): the picture so far, a bar, and "Step n of N".
+  - It is shown under the reply in a chat, for make_image from a chat model, for Claude Code, and for 🎨 Picture this.
+  - It is shown in the Image tab, where the last picture was until the new one is made.
+  - The block is made once and then updated, so a redraw of the reply does not reload the picture or reset the bar.
+- **The bar moves on slowly.** It goes to the step reached, then creeps towards the next one over about the time a step
+  has taken so far, never past 90% of that step. The time is measured from step 1 (step 0 is the engine starting, much
+  longer than a step), so the creeping starts at step 2. Before step 1, a stripe slides along the bar and the text says the engine is starting.
+- **Looks can be turned off:** Image tab › "Show the picture while it is made". Off, the engine is not asked for them,
+  and the bar and step still show.
+- **No look**, only the bar and the step:
+  - the CPU and GPU engine (MNN), which has no previews;
+  - SDXL on a phone under 14 GiB (low-memory mode).
+
+**Kept for next time.** The prompt, what to leave out, the seed and how much to change are kept in the settings
+(`ondevice.image.draft`). They are saved a moment after typing stops, and again on Generate and /imagine, then filled
+in when the Image tab is next shown. A start picture is not kept (it can be large). The model, steps, size, shape, CFG
+and sampler were already kept per model (decision 312).
+- A chat model's picture never takes the draft. Its seed and prompt are its own, so a seed left in the box does not
+  make every chat picture the same.
+
+**The boxes.** The prompt box is 5 lines high and the box of what to leave out is 3. What to leave out is now a text box
+of several lines, not one line. Both can be made taller.
+
+Checked in screenshots of a 412 × 915 phone (dark, text size L) from a local script.
+
+**Not tested on a phone:**
+- How much the looks slow a picture down, on the NPU and for SDXL and the DiT models at 1024.
+- Whether the DiT models (Z-Image Turbo, FLUX.2 Klein) send looks at the same stride.
+- The step count the engine reports for them: it includes the pre-sample and decode steps.
+
+314 review:
+- **Claude Code:** the block belongs to the reply that was last when the picture started. Before, a message added while
+  the picture was being made (Stop, then a new message) could leave a frozen block on the old reply.
+- **A block used again** for a second picture on the same reply drops the first picture's look and pace.
+- **/imagine** before any image model is on the phone no longer wipes the kept prompt, seed and strength.
+- **Portrait looks** are shown whole (contained), not cut at the top and bottom by the height limit.
+- **What counts as a look:** a progress event's picture is taken when it says it is a JPEG. When it says no format, it
+  is taken if its base64 starts like a JPEG's. Which fields local-dream v3 really sends is checked only on a phone.
+
+## 315 – Image phase A: editing with pictures, a size of your own, several pictures at once, how often the picture shows
+
+Asked, after a comparison with the local-dream app (the same engine, v3.0.0-alpha.8, still its newest release): "all
+of them sounds good. no need for filters." So the engine's NSFW filter is left out. The rest comes in phases:
+- A: this decision;
+- B: the newer models;
+- C: UltraFix;
+- D: your own models, LoRA, CLIP skip and embeddings;
+- E: tag autocomplete, history, a remote engine and the smaller tools.
+
+What each feature needs was read from the engine's own source (`RequestParser.hpp`, `PipelineDit.hpp`, `main.cpp`).
+
+**Editing with pictures (FLUX.2 Klein).** The engine's DiT pipeline has a native edit mode for Klein and Qwen Image.
+- The start picture is reference 1. `reference_images` adds more, each kept at its own shape.
+- A change below 1, or a painted part, also starts from the start picture. A change of 1 keeps it only as a guide, and
+  the prompt says what changes ("the woman from picture 1 holding the dog from picture 2").
+- With Klein picked, the Image tab says "🖼 Edit a picture" and offers "Pictures to take from" (up to 3, numbered 2–4,
+  each with ✕). The change goes up to 1, labelled "1 – edit". Other models stay at 0.95 and send no references.
+- The pictures are numbered as the engine counts them: from 2 with a start picture (it is picture 1), else from 1.
+- References are cut to about a megapixel and sent as JPEGs. Each one lengthens what the model reads, and memory is
+  what limits them. They are not saved: they can be large.
+
+**A size of your own.** The shape list has "✎ Your own size", with Width and Height boxes. Each size is fitted to what
+its engine makes and kept per model:
+- DiT: each side 512–2048, in steps of 64.
+- SDXL: made at 1024 × 1024 and cut to the shape asked. The longer side is 1024, the other in proportion, in steps of 8.
+  The engine's `aspect_ratio` now takes any shape (`W:H`), not only 3:4 and 4:3.
+- SD 1.5: each side 128–512, in steps of 64, on the GPU or CPU. Its NPU builds make only their own sizes.
+
+A chat model's picture uses this size too when "Your own size" is the Image tab's choice.
+
+**Several pictures at once.** Next to Generate: 1–10 pictures.
+- With a seed, they take that seed and the next ones; without one, a new seed each.
+- Each shows as it is made, and stays in view, with the ones before it small underneath, while the next is made.
+  Tapping one shows it with its buttons and line.
+- Stop stops the picture being made and the rest. The count is kept.
+
+**How often the picture shows** replaces decision 314's switch. The choices are about every quarter of the way (as
+before), every step, every 2, every 5, or off. A saved "off" from before stays off.
+
+Checked in screenshots of a 412 × 915 phone from a local script.
+
+**Not tested on a phone:**
+- Klein's edit mode on the 8 Elite: speed and memory with 1–3 references at 1024.
+- Sizes above 1024 on the DiT models. The engine decodes up to 1536 × 1536 whole and tiles above that.
+- SDXL shapes other than 3:4 and 4:3.
+
+315 review:
+- **A batch:**
+  - the pictures made stay in view while the next one is made (before, each was hidden again as soon as the next
+    started);
+  - every picture takes what was set when Generate was pressed;
+  - a seed past the largest goes round to 0;
+  - the strip shows small copies, and each picture is kept once, as its URL, not twice;
+  - a picture made 4× sharper keeps its new line in the strip.
+- **"Your own size":**
+  - kept, it opens with its Width and Height boxes;
+  - a start picture fits itself to it instead of switching the shape away;
+  - the boxes show the size that will be made.
+- **Pictures to take from** are numbered from 1 when there is no start picture.
+- **With a painted part,** a change of 1 says "the painted part is made anew".
+- **The size note** is right for an SDXL square and for an SD 1.5 size its NPU build makes.
+- **Java** knows the DiT types qwen21 and krea2turbo (phase B), and lets Qwen Image edit with pictures.
+
+## 316. The rest of local-dream v3's DiT models (image phase B)
+
+Five more models, from the same list and files local-dream's own app downloads (its Model.kt), each pinned to a commit,
+size and SHA-256:
+
+| Model | Steps | Edits with pictures | Download | Licence |
+|---|---|---|---|---|
+| FLUX.2 Klein 9B | 4 | yes | 10.0 GiB | FLUX Non-Commercial License |
+| FLUX.3 Image Klein | 16 | yes | 8.4 GiB | FLUX Kommunity License |
+| Qwen Image 2.1 | 20 | yes | 12.8 GiB | Qwen Research License |
+| Qwen Image 2.1 Turbo | 8 | yes | 12.8 GiB | Qwen Research License |
+| Krea 2 Turbo | 8 | no | 9.6 GiB | Krea 2 Community License |
+
+- Each is one download of four or five files into its folder, under the names the engine expects:
+  - the DiT is `dit.safetensors` or `dit.gguf`;
+  - Qwen Image and Krea also take the vision part of their prompt reader (`llm_vision.gguf`), and the phone checks
+    for it before starting.
+- The engine already shipped knows all five (`qwen21`, `krea2turbo` and `klein`), so nothing native was added beyond
+  that check.
+- local-dream's INT4 "ConvRot" variants (`--dit_convrot`) are not offered: its app uses the files above by default.
+- Like Z-Image and Klein 4B, they are listed for phones with about 11 GB of RAM or more. That figure is a guess:
+  local-dream does not gate them.
+- The licences are not open-source ones. Each shows on the model's row before it downloads; the credits and
+  THIRD_PARTY.md name them and where each file comes from.
+- Anima (local-dream's QNN anime model) is not in its download list: it comes as a zip you import, so it waits for
+  phase D's import.
+
+**Not tested on a phone:** whether these run at all on the 8 Elite with its RAM, how fast, and how hot. The 8B prompt
+readers (Klein 9B, Qwen Image) are the largest things this app has loaded.
+
+316 review:
+- **The 4× upscaler** now lets go of Qwen Image and Krea before it starts, as it already did for SDXL, Z-Image and
+  Klein. Before, it would have started beside the largest models the app loads.
+- **A hot phone** no longer cuts a DiT model below its own step count. Qwen Image (20 steps) and FLUX.3 Klein (16) would
+  have been cut to 12 or 8, which leaves a half-made picture. They keep their steps; the note says to let the phone cool.
+- Comments in the Android plugin now name the new models.
+
+## 317. UltraFix (image phase C)
+
+local-dream's UltraFix: after a picture is made 4× sharper, the model redraws it tile by tile at its full size. Every
+step runs over overlapping tiles of the model's own size, and the tiles are blended back. The picture gets real detail
+instead of the upscaler's smoothing.
+
+- **Where:** "✨ UltraFix" shows under a picture made 4× sharper in the Image tab, on the fast SDXL models (the DMD2
+  builds), in tiles of 1024 at CFG 1 – where local-dream offers it (see the review below).
+- **Its own settings**, kept per model, with local-dream's defaults:
+  - steps 1–20 (default 10);
+  - "steps that change it" 1–10, never more than the steps (default 4). A note warns when more than half change it;
+  - "use quality words instead of the prompt" (on by default): `masterpiece, best quality, 4k resolution`, so the
+    tiles do not each redraw the subject.
+- The prompt, negative, sampler and seed are the picture's own; CFG is 1. The engine runs exactly the steps asked, because
+  the strength aims at the middle of that step, as local-dream's app does.
+- **The engine's rules** are checked before it starts, with a reason: sides in multiples of 8, the shorter side at
+  least the tile (and at least 512, or 1024 on SDXL), the longer side at most 8192.
+- It runs on the NPU only: when the NPU does not start, it says so rather than falling back.
+- No preview along the way: each would decode the whole 4× picture. The status line counts the steps instead.
+- The result comes back as a JPEG, as in local-dream's app (a 4× PNG is tens of MB). In a chat's workspace it is saved
+  as `image-<seed>-4x-fix.jpg`.
+- The button turns into Stop while it runs.
+
+**Not tested on a phone:**
+- how long it takes. Upstream warns it is slow and warms the phone;
+- whether a 4096-pixel SDXL picture fits in memory beside the engine;
+- whether the engine reads the JPEG it is sent. Upstream sends a JPEG too.
+
+317 review:
+- **Only the fast SDXL models**, at CFG 1, as local-dream offers it. Its recipe is tuned for few steps at CFG 1; above
+  that every tile runs twice, and local-dream found SD 1.5 "not worth it". The engine would take SD 1.5's NPU build,
+  but the app no longer offers it.
+- **Stop** works from the moment it is pressed, also while the engine is still starting. Before, a Stop pressed then
+  was forgotten when the request went in. The Image tab's Stop shows while it runs too, so it stays reachable when
+  another picture in the strip is opened. When it finishes, it no longer takes the screen back from that picture.
+- **The 4× upscaler** is let go before SDXL or a DiT model loads, so the two do not sit on the NPU together for the
+  whole UltraFix.
+- **An engine refusal** now says why (its message), not only "answered 400". An SDXL download without the picture
+  encoder is told so before it starts.
+- **"Steps that change it"** starts at 1: the engine always runs at least one. The note about more than half shows as
+  soon as the box opens.
+- **The negative prompt** is the picture's own, not what is in the box now.
+- **A very hot phone** with an 8-step model no longer hears "this model needs its steps".
+
+## 318. Your own image models and embeddings (image phase D)
+
+local-dream lets you bring your own models. The Image tab now has a **Your own models** section (shown where the
+image engine is in the app) with three ways in:
+
+- **Convert an SD 1.5 file.**
+  - You pick a `.safetensors` checkpoint, a CLIP skip (1, or 2 for many anime models) and up to 8 LoRAs, each with
+    a weight from −2 to 2.
+  - The engine's own converter (`--convert`) bakes the LoRAs in and writes an MNN model for the GPU/CPU (about
+    1.2 GB, up to 512 × 512).
+  - It starts from local-dream's base files, shipped in `assets/cvtbase/` and credited in THIRD_PARTY.md and in the
+    app. As upstream does, `clip_skip_N.mnn` becomes `clip_v2.mnn` and LoRAs are named `lora.N.safetensors` with
+    `lora.N.weight` files.
+  - The image engine (and the text model) is let go first, because converting takes a few GB.
+  - Success is known from the `finished` file. The checkpoint and LoRAs are deleted after.
+  - Progress lines show, and Cancel kills the converter and deletes the folder.
+- **Add a converted model (.zip).**
+  - The zip is unpacked flat into its own folder. What it is comes from its files, by local-dream's markers:
+    - `unet.bin` → an SD 1.5 NPU build, making 512 and its square patch sizes;
+    - `unet.mnn` → SD 1.5 on the GPU/CPU;
+    - `SDXL` with `unet.bin` → SDXL on the NPU; with `unet.mnn` → SDXL on MNN;
+    - `ANIMA` or `unet_part1.bin` → Anima, with its Low RAM and one-DiT-half switches;
+    - `ZIMAGE`, `KLEIN`, `QWEN_IMAGE_2_1` or `KREA_2_TURBO` → that DiT model (with `llm_vision.gguf` where needed).
+  - A `V_PRED` marker adds `--use_v_pred`.
+  - A zip that is none of these is refused with the reason, and its folder is deleted.
+  - An NPU-only model never falls back to an MNN build it does not have. It says why instead.
+- **Embeddings.**
+  - Kept beside the models (`…/embeddings`) and linked into each model folder when the engine starts; the engine
+    reads them then.
+  - Add takes a `.safetensors` up to 64 MB, named from its file. Its name is the word a prompt uses. The engine
+    restarts to take a new one.
+  - Delete with a confirm.
+
+A model you add:
+- is listed with the others (name, what it is, how it was made, GPU/CPU or NPU, its size);
+- is picked in the Image tab at once and runs as its family does;
+- is deleted with its folder.
+
+One model is added at a time; a second form waits. A folder left half made, because the app closed while copying or
+converting, is found the next time and offered for deletion with the old NPU builds.
+
+The SD 1.5 picker sets nothing about licence: a model, LoRA or embedding you add keeps its own.
+
+**Not tested on a phone:**
+- converting a real checkpoint: how long it takes and how much memory, and whether the converter runs from the app's
+  native folder with these environment variables;
+- unpacking a multi-GB zip (time, storage);
+- whether an unpacked NPU zip made for another chip runs on the 8 Elite. Upstream builds are per chip;
+- embeddings actually changing a picture.
+
+318 review:
+- **A failed conversion keeps its LoRAs.**
+  - Every LoRA is checked before anything is touched.
+  - The ones renamed for the converter get their names back when it does not finish, so Convert can be tried again
+    as the form shows it.
+  - The form stays open with its files, and they are not offered as a leftover.
+- **No picture while a model converts.**
+  - The image engine is busy for minutes, and a picture would only wait behind it.
+  - Image tab, chat pictures, 4× and UltraFix say why instead.
+  - Stop on a picture never ends a conversion: the engine's cancel takes `convert: true` for that, with its own flag
+    set when Convert is pressed, so a Cancel while it sets up counts.
+- **Cancel during a copy or an unzip stops it.**
+  - The copy checks between blocks and the engine deletes the folder (`cancelImport`).
+  - Whatever answers after Cancel is not kept.
+- **What came in is not left half there.**
+  - A zip that fails (disk full, a broken zip) has its folder deleted, so the next pick starts clean.
+  - A file that fails is deleted, and its pick is needed again.
+  - Convert is off while any file is still coming in.
+- **Zips are checked for the parts the engine needs** (from its own list in main.cpp: tokenizer, text-encoder files,
+  embeddings tables, VAE, and llm/vae for the DiT models). One short of a part is refused at once, naming what is
+  missing. A `V_PRED` marker is kept with the model.
+- **Embeddings:**
+  - saved through a temporary file, so a copy that fails or is too big never leaves a broken one the engine would
+    read, nor replaces a good one;
+  - the engine restarts after a picture being made, never under it. Before, killing it mid-picture looked like a GPU
+    crash, and the GPU or NPU was turned off for the session;
+  - add and delete wait while the engine is busy.
+- **A model of your own whose folder is gone** (deleted outside the app) leaves the list instead of becoming a dead row
+  offering a download.
+- **An SD 1.5 model is the only one retried on the CPU** when the engine dies with the GPU on. An imported SDXL on MNN
+  dying is memory, not the GPU.
+- **Smaller fixes:**
+  - a zip's progress no longer compares unpacked bytes with the zip's size;
+  - missing converter files are said plainly.
+
+## 319. Anima in the download list
+
+local-dream's author publishes NPU builds of CircleStone Labs' **Anima** and eight fine-tunes of it
+(`xororz/anima-qnn`). They are now in the Image tab's list like the SDXL models: one tap, no browser or zip import.
+
+- **The models:** Anima (base, Turbo), WAI Anima v1, NovaAnime v3 and v2.5, AnimaYume v1, Miaomiao v1.4, Rin Flanime v1,
+  Sam Anima Realistic v2.3 and CyberRealistic Anima v3, all as Turbo builds.
+- **Pinning:** each is pinned to the repository's commit, with its size and SHA-256 from Hugging Face.
+- **The chip:** each is built for 8 Gen 3 and newer, so it runs on the 8 Elite's NPU.
+- **Checked from their file lists:** every zip has the parts the engine needs, in a folder inside the zip. The engine
+  looks up to three folders down, as it does for SDXL. Each unpacks to 5.73 GB; the free-space check before a download
+  now counts what a zip unpacks to (`unpacked`), not only its size.
+- **Settings:** each zip's own `config.json` says Euler, 10 steps, CFG 1, matching CircleStone's advice for Turbo
+  (CFG 1, 8–12 steps). The pictures are 1024 × 1024, with other shapes cut from it.
+- **Memory switches:** Low RAM (on by default) and "one DiT half at a time" were kept only on your own models; they
+  are now kept per model for the listed ones too.
+- **Licence:** the CircleStone Labs Non-Commercial License, shown on each row and credited in the app and in
+  THIRD_PARTY.md with the attribution notice it asks for.
+- **minRam 10** is a guess: the parts load one at a time with Low RAM. Upstream says that fits a 12 GB phone.
+
+**Not tested on a phone:** whether it loads and how fast and hot it runs on the 8 Elite; the time to unpack a 4.3 GB
+zip.
+
+319 review:
+- **Samplers:** Anima's engine knows two, Euler and Euler a; anything else it runs as Euler a. Only those two are offered
+  for Anima, and a saved choice of another becomes Euler a, so the picture's caption names what ran.
+- **Low RAM is always on under 14 GiB of RAM** (a 16 GB phone reports about 15), as SDXL is: all 5.7 GB at once would
+  not fit. The engine gets `--lowram` there whatever is set; the switch shows on and greyed, with why.
+- **The space warning** counts what a zip unpacks to (`spaceNeeded`), as the phone's own check now does. Before, a phone
+  with 9–10 GB free saw no warning and was then refused.
+- **A model left half unpacked** (`<id>.unzip`, after the app closed or the disk filled) is deleted before the space
+  check, when unpacking fails, and with Delete.
+- **Sizes under 2 GB reach the phone's checks.** A JSON number that small arrives as an Integer, and `getLong` answered
+  0 for it, so every SD 1.5 zip, upscaler and small text model skipped its size and free-space checks (the SHA-256
+  check still ran). It is now read with `Args.whole`, as the calendar ids already were.
+
+## 320. Picture history, settings as text, tag suggestions (image phase E1)
+
+Three local-dream features, done our way.
+
+- **History.** Every picture made on the phone is kept, with what it was made with. That covers the Image tab and a
+  chat model's make_image, plus their 4× and UltraFix copies (marked 4× and Fix).
+  - **Storage:** the app's own IndexedDB. The picture is a Blob under `pic:<id>`; its record (settings, a 192 px copy
+    for the grid, time, seconds, where it ran) is under `picm:<id>`. The grid reads only the small records. The ids
+    sort by time. Nothing is sent anywhere.
+  - **Keep:** the newest 200 by default; the choices are off, 50, 200, 500, 1000 and 5000. Off keeps nothing new and
+    leaves what is there. Lowering it asks before the oldest go.
+  - **The sheet:** search the prompts, filter by model, open a picture, then Use these settings, Copy settings, Share
+    or Delete. Delete all (or the filtered ones) asks first.
+  - **Export and import:** export makes a .zip of the pictures shown, with `history.json`. Each PNG carries its
+    settings as a `parameters` text chunk, as Stable Diffusion web UIs write them, so a web UI's PNG Info reads them.
+    Import takes such a zip, any zip of PNG/JPEG files, or PNG/JPEG files, recognised by content rather than name. A
+    PNG without a record has its settings read from its own `parameters` chunk. Every field is checked and clipped (it
+    is untrusted), and a picture the phone cannot show is skipped. When the pictures would not fit under Keep, it asks
+    to raise it.
+  - **The main backup leaves the history out:** it would add hundreds of MB to every backup. Export is the history's
+    own backup.
+- **Settings as text.** The web UIs' format: the prompt, a `Negative prompt:` line, then `Steps: 20, Sampler: DPM++ 2M,
+  CFG scale: 7.5, Seed: 1, Size: 512x768, Model: …, Model id: …`.
+  - **Writing:** "📋 Settings" under a picture and Copy settings in the history write it.
+  - **Reading:** "📋 Paste settings" in the Image tab reads it from the clipboard. If Android will not let the page
+    read the clipboard, a box asks for it.
+    - It reads web UIs' own lines too: quoted values and settings we do not have are skipped.
+    - Sampler names map to ours.
+    - The model is matched by id, then by name. A model not on the phone is said, and the rest goes to the model
+      picked.
+    - A size becomes the shape and size that make it, else "Your own size", saying when the model's nearest differs.
+    - Steps, CFG and sampler are kept as that model's choices, as if set by hand. A DiT model takes neither CFG nor
+      sampler. With a start picture, the shape stays the picture's.
+- **Tag suggestions.** These come from a tag list the user imports; nothing is downloaded for it.
+  - **The list:** the tag-complete extension's `danbooru.csv` (`tag,category,count,"aliases"`), a `tag,count` list, or
+    one tag a line. Up to 400,000 tags and 40 MB. It is kept in IndexedDB as compact rows and loaded the first time a
+    prompt box is used.
+  - **While typing:** the word at the caret (after the last comma, a bracket or a line break) shows up to 8 tags that
+    start with it, or whose alias does, most used first, with their counts. Colour shows the category. A weight being
+    typed (`smile:1.`) is not completed.
+  - **A tap** puts the tag in with spaces for underscores and brackets escaped. Short emoticon tags (`^_^`) stay as
+    they are. Then comes ", ". Inside a group with a weight, `(lon|:1.2)` becomes `(long hair:1.2)`, with no comma.
+    The keyboard stays up.
+  - **Where:** both the prompt and the "leave out" box.
+- `art.all()` now reads only `art:` keys, because the history's Blobs share the store.
+
+**Not tested on a phone:**
+- reading the clipboard in Android's WebView (the fallback box covers a refusal);
+- the share sheet with a large export;
+- how a 100,000-tag list feels while typing;
+- IndexedDB Blobs of a few hundred 1024² pictures in the WebView.
+
+320 review:
+- **Import no longer deletes your pictures quietly.** Over Keep, it offers to raise Keep. If you decline, it says how
+  many of the oldest will go and lets you cancel. Pictures already in the history (by their id from the zip) are
+  skipped and not counted.
+- **Imported pictures get new ids** from their checked time, which is never in the future. The zip's id is kept apart
+  (`from`), only to skip a picture already here. Before, a zip with ids sorting "after" every new one would have
+  outlived each newly made picture once Keep was full.
+- **Paste settings opens a sheet:** the text (from the clipboard when Android allows), what it will replace and set,
+  and a button. Nothing in the Image tab changes before the button. This replaces `prompt()`, which may also have
+  flattened the lines.
+- **A seed over 2147483647** (web UIs go to 2^32) is said, and a new one is used, rather than being silently clamped
+  to another picture.
+- **A 4× or UltraFix record keeps the size the picture was made at.** Use these settings makes it again rather than
+  asking for 2048² in one go. The detail line shows the 4× size.
+- **PNGs from elsewhere:**
+  - Compressed text is unpacked only for `parameters`, 1 KB at a time, and given up past 64 KB; a small chunk could
+    unpack to a gigabyte.
+  - A picture's size is read from its header first, and over 6400 × 6400 it is skipped, not decoded.
+  - Writing the settings replaces a `parameters` chunk the picture already had, rather than adding a second.
+- **The settings line is split by hand.** The regex took time growing with the square of a long line. A line over
+  4000 characters is not read as settings.
+- **Small copies are stored apart** (`pict:<id>`) and read for the cells shown. The list holds records only, and is
+  let go when the sheet closes.
+- **Trims run one after another,** each with its own limit.
+- **Exports over 3.5 GB are refused,** with a suggestion to export fewer: zips without zip64 stop at 4 GB. The share
+  copy left in the cache is for E2's temp cleaner.
+- **A tag list missing from the database** (settings restored from another phone) turns the suggestions off. Before,
+  the database was read again on every key.
+- **Tags:**
+  - With the caret inside a tag of two words, the whole tag is replaced.
+  - The suggestions update after a short pause for a big list.
+  - The bar is a labelled live region the prompt box points to.
+  - Targets are at least 34 px high.
+- **The Storage view lists the picture history,** with Open and Delete all, and counts it in the total.
+- **Before this:** changing a model's steps, CFG or size rebuilt the Image tab's settings from that model's choices
+  alone. It dropped the saved prompt draft, the number of pictures and the preview setting. They now stay.
+
+## 321. Downloads and upkeep: a mirror, the temp cleaner, the engine's caches, logs (image phase E2)
+
+The Models sheet gets a closed "Downloads and upkeep" section, before the credits. Ideas from local-dream's mirror
+setting, `TempCleaner`, `LogCapture` and per-model cache clearing; no code taken.
+
+- **Download from: Hugging Face or hf-mirror.com.**
+  - The setting is `ondevice.source`, Hugging Face by default.
+  - Only links to huggingface.co are rewritten, and only for a file with a pinned SHA-256: the checksum from Hugging
+    Face itself still decides whether a file is kept. A model added from a search has no checksum and always comes
+    from Hugging Face.
+  - The Java downloader accepts hf-mirror.com only when the call carries a 64-hex checksum. It checks this itself
+    rather than trusting the app.
+- **Clean temporary files.** `ModelStore.temp()` lists, and `temp({clean:true})` deletes:
+  - `.part` files of downloads that are not running, at the top of the models folders or in a model's folder (a DiT
+    model's pieces); they start again from nothing, and the confirm says so;
+  - `.unzip` folders left by an unpack that stopped;
+  - a half-copied embedding (`.name.part` in the embeddings folder) over an hour old;
+  - files in the cache's `share` folder over an hour old (an app may still be reading one shared just now; a camera
+    photo being taken is written there too).
+  It is refused while a picture is being made or a model is being added; this is checked again after the confirm.
+  Models, upscalers and pictures are never listed.
+- **The image engine's caches.** The engine keeps a `cache` folder next to a model's files (prompt encodings, GPU
+  programs, a black picture's latent). `LocalDream.caches()` lists them with their size, by model name where the folder is known;
+  `clearCache({name})` clears one, and `''` clears all.
+  - It is refused while the engine is busy, and runs on the engine's own thread.
+  - If the engine's server has that model loaded, the server is stopped first.
+- **Logs.** The engine's output (launch, upscaler and convert lines, 128 KB at most, with a marker at each start) and
+  this app's own lines from Android's log (`logcat --pid`, the last 1500) open in the text viewer. From there they can
+  be copied, saved or shared. The page says to read them first: they may name models, files or errors. Nothing is
+  sent anywhere by this.
+
+321 review:
+
+- **The cleaner runs on its own thread.** It ran on the two download threads, so with two downloads running it waited
+  behind them, and a clean could run long after its confirm.
+- **Each item is checked and deleted under one lock,** the same lock a download holds to mark itself running. A
+  download resumed between the listing and the deletion is no longer cut short; the deletion could leave a hole in a
+  file with no checksum to catch it.
+- **Names and types both decide.** A `.part` must be a file and an `.unzip` a folder.
+- **It finds what it claims.** A DiT model's pieces are `name.part` inside its folder, not hidden files. The only
+  hidden `.part` writer is the embeddings copy, in its own folder.
+- **The share folder keeps anything under an hour old.**
+- **Only a real engine cache is cleared.** A `cache` folder counts when it holds files only and sits beside `.mnn` or
+  `.bin` files, two folders deep at most. Folders still unpacking are skipped by "clear all" too.
+- **The logs' notice says the engine's lines may hold prompts.**
+- **The cache sizes are measured again** when the sheet is opened with the section open. A Clear button is disabled
+  while it runs.
+
+## 322. Another phone's image engine over the Wi-Fi (image phase E3)
+
+One phone lends its image engine; another phone on the same Wi-Fi makes pictures with it. Useful when one phone has
+the NPU or the models and the other does not. Off by default on both sides; each side is the user's own explicit act.
+
+- **Lending** (Models › 📡 Lend this phone's image engine; `LanEnginePlugin.serve`):
+  - Off until "Start lending…", after a confirm that names the Wi-Fi and says plainly what is shared, that the Wi-Fi
+    carries it without encryption, and when it stops. Never kept on over a restart; a new code each time.
+  - The server listens on this phone's own private Wi-Fi address only (checked against the phone's interfaces), not
+    on every interface: never on mobile data. Port 47830, else any free port.
+  - A 10-character pairing code (about 50 bits, from SecureRandom, no 0/O or 1/I) is shown to read off the screen. It
+    is compared in constant time. A wrong code waits half a second, and the tenth wrong code turns lending off.
+  - Three endpoints only: `GET /v1/info` (the image models offered: id and name), `POST /v1/generate`, `POST
+    /v1/cancel`. Requests are capped at 64 KB with 8 KB of headers, 15-second reads, and 4 connections at once. No
+    CORS headers.
+  - One picture at a time. The answer is a line per step, then the picture. Pictures are made by the app's own
+    `makeImage`, with its checks; the request is checked first (`cleanLanRequest`): a model it offers, a prompt of at
+    most 4000 characters, steps/CFG/seed/size in range. Words only: no start or reference pictures, nothing written
+    to a chat. A picture made for another phone is not kept in this phone's history (its prompt is that person's).
+  - It stops when the user presses Stop, when the app leaves the screen (its pictures are made by the app's screen,
+    which Android freezes in the background), when the phone leaves that Wi-Fi (checked every 30 s), after two hours
+    with no picture asked for, or after 10 wrong codes. The screen says why.
+- **Using** (Image › 📡 Another phone; `LanEnginePlugin.info/generate/cancel`):
+  - The user types the address and the code the lending phone shows. Only a literal private IPv4 address is taken,
+    never a name; the Java side checks this again, sends no proxy, and follows no redirect.
+  - The pairing is kept with the Wi-Fi it was made on (`netKey`, as decision 271's grants). On another network
+    nothing is sent, and the Image tab says why.
+  - "Made on" in the Image tab switches between this phone and the other one. The models listed are the ones the
+    other phone offers that this app knows. Stop stops the picture there too.
+  - Pictures made there come back as PNG and go into this phone's history like its own.
+  - A chat model's pictures (make_image) are always made on this phone: a chat never reaches the local network
+    without its own grant.
+- **Not encrypted.** Plain HTTP on the Wi-Fi: anyone on it can read prompts and pictures, and see the code in
+  passing. Both screens say so. TLS with a pinned key read off the screen would fix it, at the cost of a longer
+  pairing; left for later.
+- **Not tested between two phones.** The plugin was compiled, and the app's side was tested with stand-ins for the
+  network.
+
+322 review:
+
+- **Wi-Fi only, really.**
+  - A private address on mobile data or a VPN no longer counts: the network must be Wi-Fi or wired.
+  - The Java side takes only an address on a `wlan`/`eth`/hotspot interface.
+- **Nothing a request sends can bring the app down.**
+  - JSON nested deeper than 16 is refused before it is parsed; the parser would recurse until the stack ran out.
+  - Every connection thread catches everything, out-of-memory included.
+  - The using phone takes lines of 24 MB at most.
+- **Slow senders.**
+  - The request head must arrive within 10 seconds in all, not 15 seconds per byte, and the body soon after.
+  - The two-hour idle stop is checked on every turn of the loop, not only when nothing connects.
+- **The wrong-code count is exact,** using an atomic counter.
+- **Cancel is scoped.** The answer's first line carries the picture's id, and `/v1/cancel` stops only that picture.
+- **Leaving the Wi-Fi** is caught when the new network gives the same address, by comparing the whole network.
+- **The server stops when the app goes to the background,** and on a reload of the screen. Before, it could answer
+  with a screen that showed it off.
+- **A stop from the native side,** after 10 wrong codes or two idle hours, stops the picture being made.
+- **The lender's text model is respected.** A request is refused while that model is answering, rather than
+  unloading it.
+- **Stop on the using phone reads as stopped,** not as "Socket closed", also when pressed before the picture started.
+- **The answer is checked.**
+  - The picture must be base64.
+  - Seed, size, steps, CFG and sampler are read as numbers or known names.
+  - They are the values the lending phone used (the heat may cut steps), not the ones asked.
+  - The lender's errors go without its file paths.
+  - At most 50 models are listed.
+- **Pairing with no model of one's own.** The Image tab stays in reach after a pairing, even with no model on this
+  phone and "this phone" chosen, so it can be switched back. `/imagine` works with the other phone's models.
+- **Backups leave out the pairing.**
+
+## 323. A picture being made in a chat: its steps no longer redraw the reply
+
+Reported on the phone: scrolling a chat while a picture was being made stuttered, and the view kept going back to
+the bottom.
+
+- **The cause.** Every step of a picture redrew the whole reply, sometimes twice: the step's text on the tool card,
+  then the progress.
+  - A tall reply with pictures was rebuilt about once a second.
+  - Pictures already in it were decoded again.
+  - The node under the finger was replaced in the middle of a fling.
+- **The fix.** A step now updates the picture's block (the picture so far, the bar, "Step n of m") where it is. The
+  reply is drawn only when the block appears and when it goes. On the tool card, the step text is replaced by
+  "Making the picture…" once; the steps show in the block.
+- **Following the end is unchanged.** At the end of the chat, it still follows as the block grows. Scrolled up, the
+  view no longer moves.
+- **Touch.** An earlier finger's release, 700 ms after it lifts, no longer ends a touch that started since. "Touching"
+  ends only when no finger is down.
+- **The test.** `ondevice.spec.js` checks that the reply's element is the same one across the steps, and that the
+  scroll position holds. With the old code, the reply was replaced on every step and the test fails. Desktop
+  Chromium did not show the jump itself: headless touch flings do not scroll this list. So the cause above is read
+  from the code, not seen on a phone.
+
+323 review: four fixes. (1) The chat counts as touched only by fingers that went down in it, by id: a second finger on the composer or keyboard no longer keeps it "touched" for good, which had stopped the chat following the end at all. (2) A finger whose message is drawn again under it (the picture block appearing or going) still ends its touch: the end goes to the detached node, so a one-shot listener on that node ends it. After the release the chat catches up with what was added at the end meanwhile, when it was at the end. (3) A picture step measures the chat's height only when it will follow the end: reading it lays the chat out, on every step, exactly when scrolled up. (4) A reply that is no longer the last message (a message added under a Claude Code reply) is drawn where it is after a step it could not update in place; it used to redraw only the last message, so the block never showed and every step redrew. Test: synthetic touches (a redraw under the finger; a second finger on the composer) then more at the end, checked to fail on the old code.
+
+## 324. Anima Turbo v1.1 on the app's own NPU engine
+
+sebekblessing publishes CircleStone's Anima Turbo v1.1 compiled for the Snapdragon 8 Elite's NPU
+(`sebekblessing/anima-qnn-8elite`). The model card claims about 7 s for a 512 picture in 8 steps. It is a different
+build from local-dream's Anima (decision 319): QNN context binaries in four parts, a text model, and two word tables.
+local-dream's engine cannot run it, so the app now has an engine of its own for it.
+
+- **The models.** "Anima Turbo v1.1" (4.31 GB) and "· Low memory" (3.66 GB; a 4-bit text model and drawing layers).
+  - Both are pinned to one commit, with every file checked by SHA-256.
+  - The guide picture and LoRA parts of the repository are not taken.
+  - Both run on the 8 Elite NPU only.
+- **What it makes.** It makes six sizes, the graphs part0 carries:
+  - the 512 class: 512 × 512, 384 × 672 and 672 × 384;
+  - the 768 class: 768 × 768, 576 × 1024 and 1024 × 576.
+  - Size and shape pick one of these; a size of one's own snaps to the nearest.
+- **Settings.** 8 steps, Euler (or Euler a); CFG is fixed at 1, since this is a Turbo build. There is no start picture
+  or reference picture: the files have no picture encoder, so the button is hidden and a request with one is refused.
+- **The engine.** `libanima_engine.so` is a program the app starts, as with local-dream: a crash on the NPU ends that
+  process, not the app, and stopping it gives all its memory back. It speaks JSON lines (`engine_main.cpp`).
+  - The prompt is tokenized for Qwen and T5, with tokenizers of our own (Qwen's BPE with NFC and its split pattern;
+    T5's Unigram with the precompiled normaliser).
+  - The tokens go through the word tables (Qwen int8 with per-row scales, T5 fp16) into text.bin, which gives the
+    context.
+  - Each step runs part0 → part3 on 2 × 2 patches of the latent, at noise levels from ComfyUI's "simple" schedule
+    with shift 3. The decoder gives the picture.
+  - Only the asked size's graphs are loaded.
+  - On a phone with more than 15 GB the text model stays loaded between pictures.
+  - The look while it draws is decoded every 2 steps by default.
+- **One NPU engine at a time.** Starting Turbo stops local-dream's engine and the upscaler; starting local-dream stops
+  Turbo. Stop, Clear cache and the 4× upscaler treat it like local-dream's big models.
+- **Qualcomm's headers** are "Confidential and Proprietary", so they are not in git. `scripts/fetch-qnn.sh` reads
+  them from Qualcomm's public SDK zip with range requests and checks a pinned hash. The engine is built only when they
+  are present.
+- **Licences.** Anima is under CircleStone Labs' Non-Commercial License; the build is sebekblessing's. Both are
+  credited in THIRD_PARTY.md. The engine is ours; anima-android (no licence) and local-dream were read for ideas
+  only.
+
+**Tested.**
+- **On this computer** (`scripts/test-anima-host.sh`): both tokenizers give Hugging Face's ids for 46 prompts
+  (`host-test/fixture.json`: CJK, accents, emoji, tags, weights, long spaces). Also checked: the noise levels, the
+  patch layout both ways, Euler reaching the picture with the true velocity, the last Euler a step, the seeded noise,
+  and the prompt rows.
+- **The real text model** ran in Qualcomm's x86 simulator with these tokenizers and tables: the values were finite,
+  and the rows past the prompt were zero.
+- **The app:** unit tests and an e2e test with a fake engine check the sizes, samplers, CFG, the hidden start picture,
+  and the request.
+- **Not tested on a phone.** The four drawing parts and the decoder hold several sizes each, and Qualcomm's simulator
+  cannot run such files, so the first real picture will come from a phone. The speed is the model card's figure, not
+  measured. The shared spill-fill memory the card mentions is not used yet, so the engine may take more memory than
+  the card says.
+
+324 review: nine fixes.
+1. **A build without the engine no longer offers the models.** The engine is built only when Qualcomm's headers are
+   present, and CI did not fetch them, so a CI build would have offered 4.3 GB that could never draw. Now CI runs
+   `scripts/fetch-qnn.sh`, `ModelStore.device()` says whether `libanima_engine.so` is in the build, and the row says
+   "this build of the app has no Anima Turbo engine" when it is not.
+2. **Every tensor's size is checked against its buffer.** `Graph::run` takes vectors and refuses any whose size is not
+   the tensor's, so a file of another version is an error, not a write past a buffer. The decoder's layout is checked
+   when it opens: `lat` (1, 16, h/8, w/8) in and `rgb` (1, 3, h, w) out. That is what the files hold; it was read
+   from all six of dec.bin's graphs. A fixed-point encoding other than scale/offset is refused instead of being read
+   with scale 1.
+3. **Stop always ends a picture.**
+   - If the engine has not ended the picture 10 s after a Stop, it is ended itself.
+   - If it says nothing for 6 minutes, it is taken as stuck and ended, so it can no longer hold the image worker for
+     good.
+   - Stop is also checked between the five model files while they open.
+4. **Memory.**
+   - The same prompt again (a new seed, another size) reuses its context and skips the text model, so on a phone
+     under 16 GB the drawing model is reloaded only for a new prompt.
+   - On a 16 GB phone, if the text model and the drawing model do not fit together, the text model goes, and the
+     engine lets it go after each use from then on.
+   - The catalogue's "about 7 s" is now said to be its maker's figure.
+5. **A Stop can no longer be lost.** It names the picture, and the engine reads it under the same lock as the job it
+   starts. A Stop that arrives before the picture starts drops it. A picture finished just as Stop was pressed is not
+   shown.
+6. **Events and the runtime's log no longer mix.** Events go to stdout and the log to stderr, read apart. Each log
+   line is one write. An event is found even if something else was written on its line first.
+7. **Stop never waits on the engine's shutdown.** `stop()` takes the process under the lock and waits outside it;
+   stdin has a lock of its own.
+8. **An old engine cannot affect a new one.** Each run of the engine has its own event queue, so an old engine's
+   last words cannot reach the new one.
+9. **Smaller fixes.**
+   - A request's file names are read inside the error handling.
+   - A damaged tokenizer file is an error message, not a crash.
+   - The NPU power setting is released when the engine ends.
+
+Simulation: the text model ran again through the size-checked `run()`, with finite values and the rows past the prompt at zero.
+
+
+## 325. A chat model can inpaint: make_image takes a mask
+
+Reported on the phone: asked in a chat to edit an anime picture, the model changed the whole picture and said a
+masked inpainting tool was not available. The Image tab has one (paint over the start picture: only that part is
+made anew), but `make_image` had no way to pass a mask, so the model was right about the tool it had.
+
+- **`mask_areas`:** the parts to make anew, as fractions of the start picture (x, y from the top left; w, h), each a
+  box or an oval; up to 8. A model that sees the picture can name a face or the sky this way without any file. Areas
+  are clamped inside the picture; any it cannot read are an error that says what is needed.
+- **`mask`:** a black-and-white picture in the workspace (one made with the shell, say), white where it is made anew.
+  It is stretched to the start picture and cut at mid-grey, so a JPEG's grey noise does not count as paint.
+- Both need `start_from`. They build the same mask the Image tab's brush makes and go to the engine the same way.
+  `change` then applies to the masked part only, and the result says "changed n% of the masked part (the rest kept
+  as it was)".
+- A mask that covers nothing is refused.
+- The tools prompt says how to change only part of a picture.
+
+Tested: unit tests (the areas are cleaned, the mask goes through, and the result text and errors are right) and an e2e
+test in which a chat model inpaints with an oval and the mask the engine gets is checked pixel by pixel. Not tested
+on a phone: how well each engine follows a mask is its own (the Image tab's brush uses the same path).
+
+325 review: three fixes.
+1. **`mask_areas` it cannot read is an error, never a whole redraw.** One area sent as a bare object, or the list
+   sent as JSON text, is now taken; this matters for Claude Code, whose arguments are not coerced. Anything else that
+   gives no areas is an error, where before it was dropped silently and the whole picture was redrawn.
+2. **A mask keeps the start picture's own shape.** Another shape cut off part of the picture, and perhaps all of the
+   masked part. As a second guard, a mask with no paint left after the cut is refused, never sent as an "inpaint" of
+   nothing.
+3. **A masked part is made anew by default.** Change defaults to 0.85 with a mask, against 0.6 without one, since 0.6
+   kept too much of the part asked to change.
+
+The e2e test now also checks the default and the mask-file path with its mid-grey cut.
+
+## 326. "Starting the image engine" only when it starts; it stays loaded longer, as chosen
+
+Reported on the phone: every picture said "Starting the image engine", as if the engine unloaded after each one.
+
+- **What was true.** The message was shown before every picture, whether the engine was loaded or not. The engine
+  itself stayed loaded for 3 minutes after a picture. It was also let go whenever a text model on the phone ran,
+  since the two are never in memory together (decision 295).
+- **Now the status says what happens.** Before a picture the app asks the engine what it holds; its key names the
+  model (`npu:<name>…`, `sdxl:<name>`, `animaturbo:<name>`).
+  - When it already holds this model, the status is "Making the picture…" and the picture block says "Getting
+    ready…".
+  - When it has to start, the status says why: the first time; "it was let go after n minutes unused"; "a text model
+    on the phone needed its memory"; or "it had stopped" for anything else (a model deleted, the upscaler).
+- **How long it stays is a choice** in the Image tab: 3, 10 (the default, up from 3) or 30 minutes, or until the
+  app closes. A text model on the phone still takes the memory back when it runs, whichever is chosen.
+
+Tested: an e2e test in which the fake engine holds the first start, so the message can be read. It checks the first
+start, the next picture with the engine loaded, a start after the engine was let go, and that the choice is kept.
+Not tested on a phone. The engine's own start time is unchanged: an SDXL or Anima start still takes tens of seconds.
+
+326 review: the guess is replaced by what the phone does, plus three smaller fixes.
+1. **The phone itself says when it starts an engine.** The first version asked `status()` whether the running engine
+   held the model, and read the model's name in its key. That was a guess. The native side compares the whole key: an
+   NPU size patch, a CPU build where the NPU one is wanted next, Anima's low-memory and one-half-at-a-time options,
+   and an engine that is alive but not answering. So the app could say "Making the picture…" while one was being
+   started. Now LocalDreamPlugin sends an `engineStart` event, with the key, exactly when it starts local-dream's
+   engine or Anima Turbo's. The status says "Getting ready…" until then, and "Starting the image engine (why)…" only
+   on that event. This also removes the race with an idle stop still queued on the worker.
+2. **The reasons are kept only when an engine was running.**
+   - The idle stop, and a phone text model taking the memory, record why only if `status()` says an engine ran.
+   - Changing how long it stays restarts the count only when an engine is loaded.
+   - The idle stop also waits while a model is being converted.
+   - A new reason, "another model or size needs it", covers a start while another engine ran.
+3. **UltraFix says the same:** "getting ready", then "starting the image engine (why)" only when it starts.
+
+The e2e fake now removes listeners when asked, as Capacitor does, and starts an engine only when its key changes. The
+test checks the first start, a picture with the engine loaded ("Getting ready…" and no start), a size that needs
+another engine, and a start after a stop.
+
+
+## 327. A list of what the app is built from, and what is newer upstream
+
+Owner: "can you setup a list to the stuff we are using. Incase they updated."
+
+`docs/UPSTREAM.md` is that list, and `npm run upstream` (`node scripts/upstream.mjs --write`) refreshes it. It covers:
+
+- the engines and native code: local-dream, llama.cpp, the Khronos OpenCL code, LiteRT-LM, the QNN headers and
+  Termux's proot;
+- the Android and npm libraries;
+- what the phone installs at run time: Claude Code, its ACP adapter and Node;
+- every Hugging Face repository the model catalogue downloads from, including the 8 Elite NPU builds and the
+  upscalers.
+
+How it works:
+
+1. **Each pin is read from the file that sets it:**
+   - the fetch scripts, the Gradle files, package-lock.json, `src/embed.worker.js` and `src/claudecode.js`;
+   - for the models, the catalogue itself (`src/ondevice.js` imported, every entry with a repo, commit and path).
+
+   A model added later is in the list with no change to the script.
+2. **Hugging Face is asked about files, not just commits.** A newer commit on a repo often only touches a README.
+   For each repo the script compares, between the pinned commit and main:
+   - the git ids of the pinned files ("files changed", or "gone from main");
+   - the model files that are new (a new quant, a new NPU build).
+
+   Pictures, READMEs and configs are not news. A repo that is gone or private is flagged, because its downloads
+   would fail.
+3. **Release checks:**
+   - GitHub with `git ls-remote` (the API is not reachable from the sandbox and is rate-limited);
+   - npm, Google Maven, Maven Central and Node with their public indexes.
+
+   Pre-releases count only when the pin is one: local-dream is on v3 alphas.
+4. **Nothing is updated by itself.** Each update needs its new hash, the gate and a phone test. Things with no pin
+   (Claude Code, the ACP adapter, proot, the embedding model) are listed with the version a build or the phone takes
+   now. The Qualcomm runtime has no public version list, so it is "check by hand".
+
+Behind a proxy (`HTTPS_PROXY`), the script restarts itself with `NODE_USE_ENV_PROXY=1`, as Node's fetch needs.
+Tests: `tests/unit/upstream.test.js` covers:
+- version order (semver, pre-releases, llama.cpp's bNNNN);
+- the Gradle and shell parsers, and that the real files still have the pins the check reads;
+- the catalogue walk, with a shared file counted for every model that uses it;
+- the Hugging Face verdicts;
+- the rendering.
+
+### 327 review
+
+1. **Pins that were missing:**
+   - Pyodide (`src/sandbox.js`);
+   - the androidx, activity, core, fragment and Cordova versions in `android/variables.gradle` that only
+     Capacitor's own modules use (they go into the APK);
+   - the NDK and CMake (the Android SDK's stable channel), the Gradle wrapper;
+   - the Debian image the Linux shell downloads (compared with Debian's current stable).
+
+   From Capacitor's build files, only the versions our variables.gradle sets are taken: its own publishing plugin
+   is not part of the build.
+2. **Labels that misled:**
+   - Hugging Face answers 401, not 404, for a repo that is gone. Both now say the downloads will fail.
+   - A repo that becomes gated, private or disabled with no new commit was "up to date". It is now flagged, because
+     the phone's downloads have no sign-in.
+   - A file missing even at the pinned commit is an error, not "only other files changed".
+   - A file list cut short (over 50 pages) no longer invents new files.
+   - A pin the parser cannot read is an error, never "newer". Build metadata (`+…`) is ignored when comparing.
+3. **npm** counts versions up to the one tagged `latest`, which is what `npm install` takes, and skips deprecated
+   ones. The unpinned rows show that tagged version.
+4. **`--write` refuses to overwrite the list when over a quarter of the rows could not be checked** (offline), and
+   exits 1.
+5. **Requests are retried** on 429 and 5xx, with a pause.
+6. **Google Maven** is used only for androidx and Android groups and Google's Android, AI, GMS, Firebase and ML Kit
+   groups. Other `com.google.*` groups go to Maven Central.
+
+A pinned alpha is still compared with later alphas: local-dream is followed on its v3 pre-releases.
+
+## 328. Updates, pass 1: the minor versions
+
+Owner: "let's update" (after the list in decision 327). In two passes: this one takes what needs no migration, the
+second the major versions.
+
+**Taken:**
+- npm, within package.json's ranges: @anthropic-ai/sdk 1.17, isomorphic-git 1.45, dompurify 3.5.1, marked 18.4,
+  mermaid 12.4.1, vite 8.4.1, Capacitor 8.6.3 and its plugins' patch releases; lucide 1.87.0 and the Material
+  Symbols icons 1.2.101 (pinned exactly, as before).
+- Pyodide 314.0.8.
+- llama.cpp b12973: `scripts/test-llama-host.sh` passes every check on SmolLM2 135M and Qwen 3.5 0.8B with MTP.
+- androidx: appcompat 1.8.0, activity 1.13.0, core 1.18.0, fragment 1.9.1, webkit 1.18.0, documentfile 1.1.0;
+  google-services 4.6.0.
+
+**Left for pass 2, with the toolchain they need:**
+- androidx.core 1.19.1 needs compileSdk 37 and Android Gradle plugin 9.1.
+- LiteRT-LM 0.20.1 is compiled for Java 25 (class file 69), which javac 21 cannot read.
+
+**Kept:**
+- @playwright/test stays at 1.63.0, pinned exactly. The test machine's browser belongs to that version, so a newer
+  one would stop the e2e tests running here.
+
+### 328 review
+
+- **@anthropic-ai/sdk 1.17 changed its network error.** It now wraps the network's own error in `APIConnectionError`
+  with a fixed message, "Connection error.". A connection dropped mid-reply used to say why (an SSL reset, the
+  connection aborted); it now said only "could not reach Anthropic (Connection error.)". The reason is now read
+  from the error's `cause`, and the wording is "Network error talking to Anthropic", which is also right when part
+  of the reply had arrived. The retry is unchanged: it never read the text.
+- **isomorphic-git 1.45 refuses some tree names when it commits:** `.git` in another case, `git~1`, and a name made
+  only of dots or spaces. One such file in a workspace stopped every auto-commit after it, with only a console
+  warning. These files are now left out of the commit, and the rest is committed. Unit test in `git.test.js`.
+- **Not checked here:** activity 1.13 rebuilds the Back dispatcher, and Capacitor 8.6.3 builds against 1.11. The
+  bytecode shows no break, but the Back button and keyboard insets need checking on the phone.
+
+## 329. Updates, pass 2: the major versions
+
+Owner: "let's update". The second pass takes what needed a migration or a new toolchain.
+
+**Web and tooling:**
+- eslint 10 and globals 17, vitest 5: no config change; lint and every unit test pass.
+- xterm 6 and its fit addon 0.11: the shell's terminal e2e tests pass unchanged.
+- transformers.js 4.3.2 for smart memory's embeddings (from 3.7.5). EmbeddingGemma's vectors from 4.3.2 were
+  compared with 3.7.5's, each run in its own process (the two versions' onnxruntime builds clash in one).
+- The phone's Linux takes Node from the 26 line (`latest-v26.x`, still checked against SHA256SUMS) on a fresh
+  install. A phone that already has Node 22 or newer keeps it: the repair reinstalls only an older one. CI and local
+  builds run on Node 26: the Capacitor 9 CLI needs Node 24 or newer.
+
+**Android:**
+- Capacitor 9 with its plugins (In-App Browser 5).
+  - Its System Bars plugin now defaults to `'native'` insets. The layout reads the `--safe-area-inset-*`
+    variables that `'css'` provides, so `capacitor.config.json` sets `insetsHandling: 'css'`, which keeps what
+    the app does now.
+  - The Cordova layer is gone: Capacitor 9 only adds it when a Cordova plugin is installed, and none is.
+- Android Gradle plugin 9.5.3, Gradle 9.9.3, compileSdk 37 (the SDK platform is `android-37.0`), androidx.core
+  1.19.1.
+  - Gradle 9 no longer looks names up in the root project: `app/build.gradle` reads its versions with `def`.
+    `rootProject.buildDir` became `layout.buildDirectory`.
+  - AGP 9 rejects `proguard-android.txt` (now the `-optimize` file; minify stays off, so nothing changes in the
+    APK). `aaptOptions` became `androidResources`, its current name.
+  - Properties are assigned with `=`; our build files raise no Gradle 10 deprecation. The ones left come from
+    Capacitor's own modules.
+- **targetSdk stays at 36.** AGP 9 would take compileSdk's 37. Targeting Android 17 changes how the app behaves
+  there (the local-network permission among others), so it gets its own step and a phone test.
+- NDK 30 and CMake 4.1.2 for llama.cpp and the native engines. All 26 native libraries are in the APK.
+- LiteRT-LM 0.20.1. It is compiled for Java 25, so **the build needs JDK 25** (CI, `docs/DEV.md`, README).
+
+- One test changed for Node 26: it names its stand-in process by symlinking Node under another name, and Node 26 calls
+  its main thread `node-MainThread`, so the process list no longer showed the link's name. The stand-in now sets
+  `process.title`, which names it on every Node. The app's own kill check was right throughout.
+
+**Kept:** @playwright/test 1.63.0 (decision 328).
+
+**Not checked here, only on a phone:** Capacitor 9 as a whole (system bars, keyboard insets, Back), LiteRT-LM 0.20.1
+running a model, Node 26 installing in the phone's Linux, and transformers.js 4 in the app's worker (its vectors were
+compared in Node, not through the CDN bundle in a WebView).
+
+A note for builds in this sandbox: Maven Central rate-limits it (429). A local Gradle init script, not in the repo,
+asks Google's public mirror of Maven Central first.
+
+### 329 review
+
+- **Edge-to-edge.** Capacitor 9 expects the window to draw under the system bars: its migration adds
+  `EdgeToEdge.enable(this)` to `MainActivity`, and ours had none. Its System Bars plugin hands the page the bars'
+  real heights as `--safe-area-inset-*`. Android 15 and later draw edge-to-edge by themselves at targetSdk 36, but on
+  Android 8–14 the page would have been padded twice. `MainActivity` now enables it right after `super.onCreate`. The
+  icon colours still follow the app's theme (`SystemBars.setStyle`). Unit test: `tests/unit/systembars.test.js`.
+- **Docs:** HANDOFF said Capacitor 8; DEV.md's note on `cap sync` named a Cordova file that no longer exists; the
+  upstream list no longer reads the removed Cordova module. Decision 329's wording on `aaptOptions`, on which phones
+  get Node 26, and on what was checked for transformers.js 4 is corrected above.
+- **The Gradle wrapper is pinned:** `distributionSha256Sum` is set to Gradle's published hash for 9.9.3, checked
+  against the downloaded zip. The wrapper's jar and scripts were regenerated by 9.9.3.
+- **Left as before, not new here:** transformers.js's CDN bundle loads onnxruntime-common without a version (3.7.5
+  did the same).
+
+## 330. Big model files over four connections; the CPU kept awake while a download runs
+
+Owner: Anima Turbo was downloading at about 1 MB/s ("I think huggingface caps connections"). The hf command line on a
+computer is fast because it fetches many pieces of a file at once.
+
+What was found:
+- A token does not speed up a public download: Hugging Face's limits without one count requests, not bytes per
+  second. This sandbox, without a token, got 34 MB/s on one connection and 75 MB/s on four, from Hugging Face's
+  download network (CloudFront). One connection is held to a rate; several together go faster.
+- Downloads already held the ongoing notification (decision 292), so Android does not stop the app. Nothing held the
+  CPU awake, though, so with the screen off the phone could sleep between packets.
+
+What changed:
+- **A file of 64 MB or more comes in over four connections** (`SplitDownload.java`). It is cut into four ranges
+  (none under 16 MB), each fetched with an HTTP Range request and written at its own place in the one `.part` file.
+  - How far each range got is kept beside it, in `name.part.ranges` (written every 2 s, through a temporary file).
+    A pause, a lost connection or a killed app resumes each range where it stopped.
+  - A `.part` from a one-connection download before this update counts as a finished first piece: only the rest is
+    split.
+  - A dropped connection is tried again up to five times, from where it stopped. A reply for another range than the
+    one asked for is never written, and is not tried again. A server that answers a range with the whole file (no
+    ranges) gets the one-connection download, from the start.
+  - The size and SHA-256 are checked as before, on the whole file, read through once at the end.
+- **A split `.part` is counted at what has come in, not its length.** Its length is the whole file's from early on.
+  A model made of several files (Anima Turbo) is installed when its folder holds all its bytes, so a part-downloaded
+  one must not look complete. The "Resume · X to go" button and the temporary-files cleaner (Models › Downloads and
+  upkeep) count the same way. The ranges file is a download's own file to the cleaner, kept while the download runs.
+- **A partial wake lock is held while a download runs** (six hours at most). A Wi-Fi lock would do nothing: Android
+  14 made the high-performance lock a no-op, and the low-latency one only works with the app on screen.
+
+Tests: `SplitDownloadTest` (JVM, against a local server): the four ranges and a whole file; small files not cut
+fine; a dropped connection; a pause that keeps each range's progress and resumes; a server with no ranges; a reply
+for the wrong range; progress files that do not line up. CI runs it (`testDebugUnitTest`). The same class was run
+against Hugging Face itself: a 156 MB Anima Turbo file came in over four connections with the right SHA-256.
+
+On the phone: the owner reports downloads are faster with it (before: about 1 MB/s on Anima Turbo). Four
+connections help when one connection is the limit, not when the phone's own network is.
+
+### 330 review
+
+- **A failed progress save stopped only the watcher.** If saving the progress failed (a full disk), the file closed
+  while the range threads went on trying for a quarter of an hour behind the app's back. Now the four stop and are
+  waited for, whatever ends the watch.
+- **A split `.part` must never be left without its progress**, or it would be read as a whole first piece with the
+  gaps never fetched. The progress file is replaced in one step (no delete first). The temporary-files cleaner treats
+  a `.part` and its progress as one item, and removes the progress only once the `.part` is gone; so does Delete.
+  This also fixes the cleaner's "Freed" figure and its count of downloads.
+- **The data is on disk before the progress that names it** (`force` before each save), so after a power cut the
+  progress is never ahead of what was written.
+- **A pause during a retry's wait stops at once**, and a pause always ends as "paused", not as an error. An answer
+  that a retry would not change (403, 404) stops the download at once instead of after five tries.
+
+Tests: a 404 is not tried again; a pause in a retry's wait.
+
+## 331. The Anima Turbo engine carries its own C++ runtime
+
+Owner, with a screenshot: "Could not make it: the Anima Turbo engine stopped while starting: CANNOT LINK EXECUTABLE
+…/lib/arm64/libanima_engine.so: library "libc++_shared.so" not found".
+
+The engine is a program of its own (decision 324), started with the NPU runtime's folder and the phone's system
+folders on its library path. The app's own library folder, where `libc++_shared.so` is, is not on it, so the engine
+could not start. Its build settings did not change in the updates (329), and the earlier NDK linked it the same way,
+so it most likely never started on a phone. The other engine programs (the DiT engine, local-dream's) need only
+system libraries.
+
+- **The C++ runtime is built into the engine** (`-static-libstdc++`): it no longer depends on any library path. It
+  now needs only libc, libm and libdl.
+- **`scripts/check-engines.sh`** reads each engine program in a built APK and fails if one needs a library a phone
+  does not have on the engine's path. CI runs it after the build. It caught this build before the fix and passes
+  after it.
+
+Not checked here: the engine running on the phone (an x86 computer cannot start an Android arm64 program).
+
+### 331 review (with the 330 fixes)
+
+- **`check-engines.sh` passed when an engine was missing.** A release without the Anima Turbo engine (no QNN headers
+  fetched, which CMake only warns about) now fails it. So do no APK at the path and no NDK, each with its message.
+  The libraries counted as "every phone has" are now only the NDK's stable system ones (not OpenCL or the DSP's RPC
+  library, which are vendor libraries).
+- **A stop that came while a range was connecting** walked the list of connections before that one was in it; it is
+  now checked again once the connection is listed, instead of waiting out the timeouts.
+- **The failure that ended a split download is the one reported**, not a second one from flushing the file.
+- **The progress file is synced before it replaces the old one**, so a power cut never leaves an empty one (which
+  would have meant starting that file again). Delete also removes a left-over temporary progress file.
+
+## 332. Anima Turbo says how far a picture got after its last step
+
+Owner, with a screenshot: with the engine starting (331), Anima Turbo v1.1 ran all 8 steps, with previews, and then
+stayed at "Step 8 of 8" without a picture. Illustrious XL works.
+
+The previews at steps 2, 4 and 6 went through the same decoder as the final picture, so the decoder works. After the
+last step come the final decode, the NPU going back to normal power, saving the picture, the "done" message, and the
+app making a PNG. Reading the code does not show which of them stops, and the engine wrote nothing of its own to its
+log. Each of these stages now writes a line with its time to the engine's log (Models › Downloads and upkeep › Logs),
+so the next attempt shows where it stops.
+
+Not a fix yet: a diagnostic build.
+
+## 333. Anima Turbo's finished picture reaches the app
+
+The owner's log from the diagnostic build (332) showed the engine finishing everything: 8 steps in 14.9 s, decoded
+in 54 ms, the picture saved, and its "done" message sent – which then appeared in the log as a plain line,
+`{"cut":false,"ev":"done",…}`.
+
+The app picked out the engine's messages by looking for `{"ev"`. The engine's JSON library writes the fields in
+alphabetical order. Every other message begins with "ev", but "done" begins with "cut", so the one message that
+carries the picture was read as a log line, and the app waited until its 6-minute limit. Anima Turbo could never
+finish a picture.
+
+- A line is an event when it holds a JSON object with an "ev" field, wherever on the line it starts and whatever
+  order its fields are in (`AnimaTurbo.eventOf`).
+- Tests (`AnimaTurboTest`, JVM, with the real org.json for tests): the exact line from the owner's log; every event
+  the engine sends; an event after other text; log lines and JSON without "ev" are not events.
+- The stage lines of 332 stay: they cost nothing and show where a picture stops.
+
+## 334. Anima's Low RAM may be switched off on any phone
+
+Owner: "let's make the low ram can be disabled too even for my phone. Best it can do is crash the app. If it crashes
+then I will turn it back on." Since the 319 review, Low RAM for the older Anima models (NovaAnime, WAI and the other
+local-dream zips) was forced on under 14 GiB of RAM, in the app and in the engine's start, and its switch was greyed.
+
+- The switch works on every phone. It stays on by default. Under 14 GiB its hint says that off is faster but all of
+  it at once may not fit, so Android may close the image engine or the app, and to turn it back on if it does.
+- `LocalDreamPlugin.startAnima` gives `--lowram` exactly as the app asks; the engine's key still names the choice, so
+  switching restarts the engine.
+- A picture that fails with Low RAM off says so: "… – Low RAM is off for this model; turn it back on if this happens
+  again". Not after a Stop, and not with Low RAM on.
+- Unchanged: SDXL's `--lowram` under 14 GiB, which has no switch, and Anima Turbo (its own engine, no Low RAM).
+- Test: the 12 GB e2e test now switches it off, checks that off is sent, that a failure carries the hint, and that it
+  does not once Low RAM is back on.
+
+Not tried on the phone. On a 12 GB phone the whole model (about 5.7 GB unpacked, plus the NPU's working memory) may
+not fit; most likely Android's memory killer stops the engine process (the hint shows), less likely the app itself.
+
+## 335. Downloaded image models first in the list
+
+Owner: "can you make the downloaded image model appear first on the list?" The Image tab's list of models now shows
+the ones on this phone first (downloaded, or their NPU build downloaded), then the rest; each group keeps the list's
+own order, so nothing else moves. The list is drawn again after a download or a delete, so a model moves up when it
+arrives and back when it goes. "Your own models" and the text models are unchanged.
+
+Test: the 12 GB Anima e2e test checks that its downloaded model, eleventh in the list's order, is drawn first.
+
+## 334 review
+
+A read-only review of 334 found no blocking bug, and four small ones, fixed:
+
+- The Image tab's Stop cancels without a signal, so a cancelled picture could get the Low RAM hint (seen when the
+  picture was a chat's). The hint now skips "cancelled", as well as a model that is not complete, a build with no NPU
+  runtime, and the engine refusing a request (it answered 4xx): those are not memory.
+- Not added for a picture made for another phone: its owner cannot change this phone's setting.
+- "One DiT half at a time" was saved as used, which is off while Low RAM is off, so switching Low RAM off and on
+  again lost it for a model from the list. It is now kept as set.
+- The engine is not started a second time after it dies with Low RAM off: that retry is for SD 1.5 on the GPU only.
+
+- A second review: the reasons are looked for only in the message's first 60 characters, so a word in the engine's
+  log appended after it cannot hide the hint; "not part of this build" is skipped too.
+
+Test: the 12 GB test also turns the one-half switch on before Low RAM goes off and finds it on again after, and checks
+that a refusal gets no hint.
+
+## 336. Anima Turbo makes the seed it is asked for
+
+Owner, with a screenshot of the in-app assistant's report: "Anima Turbo ignores the seed. I passed the same seed to
+all three images and each came back with a random one."
+
+It did. The app sends the seed as a JSON number; one that fits in 32 bits (every seed the app sends: they are capped
+at 2147483647) arrives in Java as an Integer, and Capacitor's `PluginCall.getLong` answers only for a Long – so the
+seed read as missing and the engine was given a random one, and the picture's info showed that one. The engine itself
+uses the seed it gets. The other image engines read the seed with `getInt` and were not affected.
+
+`Args.whole` (from an earlier fix of the same mistake, line 248 and the "sizes under 2 GB" entry) already read such
+numbers right; four `getLong` calls were left:
+
+- `LocalDreamPlugin`: Anima Turbo's seed – the bug seen.
+- `ShellPlugin.install`: the Linux image's size, used for the progress when the server gives no length.
+- `FolderPlugin`: the size under which a picked file is read inline (the app sends the same as the default).
+- `FileModePlugin`: a file's mtime (in milliseconds always a Long, so it worked).
+
+All four now use `Args.whole`. Tests: `ArgsTest` (JVM, with Capacitor's own PluginCall: its getLong drops 12345,
+Args.whole does not; the Anima Turbo request carries the seed asked), and a source check that no plugin calls
+`call.getLong` again.
+
+The assistant's other remark – "start from the image for small fixes" – does not apply to Anima Turbo, which has no
+start picture; a fixed seed with a changed prompt is now the way to make variations.
+
+Review: the seed path holds end to end (the chat's make_image, a seed of 0, a phone lending its engine). Two small
+changes from it: the chat tool's seed now says its range (0 to 2147483647: a larger one is cut to the top, so two
+large seeds made the same picture), and the source check catches `getLong("…")` on a PluginCall of any name.
+
+## 337. A GGUF's badge says CPU or GPU as set
+
+Owner: "when I check more text models they are listed as cpu and no gpu?" GGUF models have been able to run on the GPU
+since 309 (llama.cpp's OpenCL backend for Adreno), chosen per model in ⚙ › Runs on, with the CPU as the default. The
+badge beside each GGUF's name was a fixed "CPU", even for one set to the GPU, so the list read as CPU only.
+
+- The badge follows the setting: "GPU" when the model is set to the GPU, else "CPU". Its tooltip says where to change
+  it (⚙ › Runs on), and that the GPU is a Snapdragon Adreno's. It changes as soon as the setting does.
+- The default stays the CPU. The GPU has still not been measured on a phone; once the owner has, it may become the
+  default on an Adreno 7xx/8xx.
+- Whether a model really ran there is still said by the "In memory" line and by the toast when it falls back to the CPU.
+
+Test: the GGUF GPU e2e test checks the badge as CPU, as GPU once chosen (with its tooltip), and as CPU again.
+
+Owner, on 334: with NovaAnime's Low RAM off the phone lagged and the app closed, as expected on 12 GB; it stays on.
+Owner, on 336: the seed works.
+
+## 338. Each image model says which chip it was made for
+
+Owner: "In the list can you display which model is tuned for my phone." (Earlier: "Is it because novaanime is not
+tuned for my phone?")
+
+An NPU model is compiled ahead of time for one Qualcomm chip; a build for another chip of the same line may run, but
+not as well as one made for it. On a phone whose NPU the app runs (today the Snapdragon 8 Elite), each image model in
+the list now has a badge, with a tooltip that explains it:
+
+- **Made for your 8 Elite** (highlighted): Anima Turbo v1.1 and its low-memory version – sebekblessing's build for the
+  8 Elite's NPU (Hexagon V79). The only ones.
+- **8 Gen 3 build**: the SDXL models and the older Anima models (NovaAnime, WAI, …) – local-dream's `…_8gen3.zip`
+  builds. They run on the 8 Elite but were not made for it. That may be part of why NovaAnime is slower than Anima
+  Turbo, but it is not measured: the two also differ in engine, size (1024 against 768/512) and Low RAM.
+- **8 Gen 2+ build**: the SD 1.5 models' NPU builds – the "8gen2" build local-dream gives every chip from the 8 Gen 2.
+- **Not chip-specific**: the DiT models (Z-Image, FLUX Klein, Qwen Image, Krea) – plain model files (safetensors, and
+  GGUF for some), not compiled for a chip, run by the app's image engine, whose NPU part is built for the 8 Elite only.
+
+On another phone nothing is shown. Models you add yourself have no badge: the app does not know their build.
+`chipFit` (ondevice.js) decides; the chip's name comes from its part number (SM8750 → 8 Elite).
+
+Tests: unit (`chipfit.test.js`: only the two Anima Turbo models are exact; each "8 Gen 3 build" is an `_8gen3.zip`;
+every image model has a badge on an 8 Elite; none on another chip), and the Snapdragon e2e test checks the badges.
+
+Review: the DiT files were called GGUF, but most are safetensors, and "Any chip" overstated (the app runs them on the
+8 Elite only); now "Not chip-specific", with a tooltip that says so. NovaAnime's slowness is no longer put down to its
+build as a fact.
+
+## 339. Claude Code can save a skill into Chronicle
+
+Owner, with a screenshot of a Claude Code chat ("Persona Maker"): asked to make a skill, Claude Code answered that its
+Chronicle tools cannot create one, wrote `skills/anime-image-prompting/SKILL.md` in the chat's files instead, and
+suggested importing it or switching the chat to Ink. "Is this right? the tool for skills are on." It was right: since
+166 a Claude Code chat gets the enabled skills as Claude Code skills (`~/.claude/skills`), but none of the skill tools –
+`ccEnabled` set `skills: []`. Owner: "yes" to adding them.
+
+- **save_skill and edit_skill** are now among Chronicle's MCP tools for Claude Code (`CC_TOOLS`). They are the app's
+  own tools: a saved skill is in Settings › Tools & agent › Skills, offered in every chat, through the user's permissions as any call.
+  edit_skill only once there is a skill. Not use_skill: Claude Code already has the skills in its folder, and runs
+  them with its own Skill tool.
+- They follow the persona's Skills switch: a toolset that turns Skills off gives Claude Code neither.
+- **At once in Claude Code too.** A save or an edit is kept (settings saved) and copied to `~/.claude/skills` right
+  away, not at the next message, so Claude Code's watcher shows it in the running session. A copy already under way
+  may have read the list before the save, so a second one follows it; an unchanged set costs a hash per skill.
+- edit_skill's description says to read `~/.claude/skills/<name>/SKILL.md` for the current text, instead of calling
+  use_skill, which Claude Code does not have.
+- Claude Code's prompt says to save a skill with the tool, because a SKILL.md it writes itself stays in its Linux only.
+- They read and write no chat files, so the two workspace copies around a call are skipped.
+
+Tests: unit (offered with skills, save but not edit with none, neither with Skills off, never use_skill, edit_skill's
+description, the prompt line), and the Claude Code bridge e2e test: save_skill over MCP through the real bridge, the
+skill copied to Claude Code's folder, and edit_skill changing its description.
+
+Not tried on the phone: Claude Code picking up the new skill in its running session under proot (166 left the
+watcher unverified there too); if it does not, it has the skill from the next message.
+
+Review: no blocking bug; fixed:
+- **The copy is waited for** (up to 20 s) before the answer, and the answer says where Claude Code reads the skill –
+  or that `~/.claude/skills/<name>` is a folder of the user's own (left alone, so what is there is not this skill: it
+  should rewrite it whole with save_skill), that it is switched off (no folder), or that the copy is slow or failed.
+  Before, edit_skill's description could send it to read the user's unrelated SKILL.md.
+- **edit_skill is named in the prompt only when it is offered.** With no skill yet, Claude Code's tool list (taken at
+  its session's start) has save_skill only, and saving the same name again replaces a skill.
+- Wording: "Settings › Tools & agent › Skills"; "a hash per skill".
+
+Left as they are: a chat of another model with Skills off in its persona still gets save_skill (`applyToolset` turns
+Skills off as an empty list, and the empty list still offers saving), while Claude Code gets neither; and a persona's
+add/remove tool picks are not applied to Claude Code's tools at all – both older than this and not about skills alone.
+
+## 340. Backspace deletes in the Hugging Face search box
+
+Owner, with a screenshot of Models › More text models: "the letters in this textbox can't be deleted using backspace.
+Only way to delete is highlighting then deleting."
+
+The box's key handler was `onkeydown = (e) => e.key === 'Enter' && hfSearch()`. A handler set as an `on…` property
+that returns `false` cancels the event, and that expression is `false` for every key but Enter. Letters still came in
+(the phone's keyboard types through input events), but Backspace is a key press, and it was cancelled; deleting a
+selection goes through input events, which is why that worked.
+
+- It is a keydown listener now, which runs the search on Enter and never cancels a key.
+- It was the only `on…` key handler of that shape in the app. A source check (`keyhandlers.test.js`) fails on any
+  `.onkeydown/keypress/keyup/beforeinput = (…) => … && …` so it cannot come back.
+- The GGUF e2e test types two letters too many, presses Backspace twice and expects them gone, then searches with
+  Enter. Against the old handler it fails as on the phone ("tiny chatxx" stays).
+
+Review: the explanation holds (Android keyboard letters come as composition, keyCode 229, which cancelling does not
+stop; Backspace outside a composition is a real key; a hardware keyboard would have been blocked altogether), and no
+other handler in the app cancels anything a user needs. Changed after it:
+- The source check bans key and submit handler properties outright (`.onkeydown =` and the like, and inline
+  `onkeydown=` in index.html), since none is left: the old check missed parenthesised and multi-line shapes.
+- Enter in the box lets the keyboard go (so it does not cover the results), and the Enter that ends a composition
+  does not search.
+
+## 341. Gemma 4's thinking goes to the thought panel; the GPU is blamed less and can be tried again
+
+Owner, with two screenshots of Ink on a GGUF Gemma 4 E2B: "the thoughts texts shows. The gguf models are so slow even
+running on the gpu." The first showed the reply starting `<|channel>thought` followed by the model's whole thinking,
+then `<channel|>` and the answer. The second showed the toast "… runs on the CPU: the GPU closed the app the last time
+this model ran on it – choose the GPU in its settings to try again".
+
+**Thinking.** The phone engine's replies were split on `<think>…</think>` only (decision 300). Gemma 4 writes its
+thought as `<|channel>thought` … `<channel|>`. `thinkSplitter` now knows both: a thought opened by either tag goes to
+the thought panel until its own closing tag (the other kind inside it is just text), tags split over pieces are held,
+the line break after the opening tag and the blank lines after the closing one are dropped.
+
+**The GPU.** It was not running on the GPU: a model whose GPU load once ended the app stays on the CPU (309 review).
+Two problems with that:
+- *Blamed too easily.* The mark was taken off only when the first reply finished, so the app ending for any other
+  reason during that reply (Android closing it for memory, an image engine starting, the user) counted as a GPU
+  crash. It is now taken off at the first token: by then the GPU has read the whole prompt and run its kernels.
+- *No way back.* The toast said to choose the GPU in the model's settings, but it was chosen already, and choosing
+  the same thing again does nothing. The ⚙ of such a model now says why it is on the CPU and has **Try the GPU
+  again**: the mark is removed, the model let go of, and the next reply loads it on the GPU. The toast points there.
+
+Not known: whether the GPU really ended the app for this model, or something else did during its first reply (the
+owner had just closed the app with NovaAnime's Low RAM off). If it does again, the mark comes back and the model
+stays on the CPU.
+
+**Slow either way.** On the CPU, with thinking on, the model writes its whole thought before the answer: thinking off
+(the 🧠 chip) is much faster for a chat like Ink's.
+
+Tests: unit (Gemma 4's channel split anywhere, as on the owner's screen; the other tag inside a thought; text with
+neither); e2e (a model kept on the CPU after a GPU crash shows the note and the button in its ⚙, which asks the engine
+to try again, lets the model go and says so; a GPU too small for the model shows neither).
+
+Review of 341, fixed:
+- **The engine's own opening tag is not the GPU's first token.** For a template that opens the thought (decision 300),
+  the engine says `<think>` before it reads the prompt; that cleared the GPU mark before the GPU had done anything, so
+  a model whose GPU load ends the app would have ended it on every reply. The tag the engine says itself is skipped.
+- **A template that opens Gemma 4's thought channel** is handled as one that opens `<think>`: the engine says
+  `<|channel>thought` first, so the thought goes to its panel. A closing `<channel|>` with no opening is dropped.
+- **Thought markers are never shown for a phone model, also with thinking off**, and chat titles and picture prompts
+  lose Gemma 4's thought as they lost `<think>` (`withoutThoughts`).
+- **Try the GPU again shows whenever the model is kept off the GPU**, also when it is not in memory or after the app
+  starts again: the app remembers it per model when a reply says so (and forgets it when the model runs on the GPU or
+  the button is used), and an open ⚙ is drawn again. While a reply is running the button says to wait: the engine is
+  busy, so the model could not be let go of and nothing would change yet.
+- The line break after an opening tag is dropped also when it comes in a piece of its own.
+
+Not changed: a crash after the first token is not caught (it was not after the first reply either).
+
+## 342. A chat back with a normal model after Claude Code: Claude Code's steps are not this model's tools
+
+The owner asked whether switching a chat from Claude Code to another model (DeepSeek) breaks tool calls. The round
+trip itself was fine: the normal model is offered its tools, its calls run and their results come back, and no
+Claude Code step is sent as a call of its own (checked with a test, as on the phone: Claude Code calls a Chronicle tool
+over MCP, then a normal model in the same chat calls list_files).
+
+What was wrong is what the model was shown. Claude Code's reply went back as the model's own earlier turn with its
+steps inline: `[Tool: mcp__chronicle__location]`, `[Ran: npm test]`, `[Tool: Edit main.py]`. A model copies its own
+earlier turns, so it would call `Bash`, `Edit` or `mcp__chronicle__location` (tools it does not have), or write such a
+bracket as text and stop, as if it had done the step. A call by a name it was not offered was answered "switched off
+– tell the user to turn it on", which sent the owner looking for a Bash switch.
+
+- **Claude Code's turn is its words, then its steps named as its own** at the end:
+  `(Claude Code wrote this reply; its steps, done with its own tools – not yours: ran npm test; Edit main.py (failed))`
+  (in a long turn its last 16, after how many came before). Nothing in it looks like a step the model could write.
+- **The system prompt says so** while such a turn is in the chat (not one that was summarized away): earlier replies
+  were written by Claude Code, another agent with its own tools; those are not this model's; to do something it calls
+  one of its own, and never writes a step as text. A PC agent's turns are named after the agent.
+- **`mcp__chronicle__x` runs `x`** when the chat offers `x`: that is Claude Code's name for the same Chronicle tool.
+  The call is renamed before anything else, so it goes through the tool's own permission, plan-mode and mod gates.
+- **Claude Code's own tool names (Bash, Read, Edit, Glob, Grep, WebFetch, TodoWrite…) are refused plainly:** "Bash is
+  not one of your tools – it is Claude Code's… Use only the tools you were given… do not ask the user to turn Bash on".
+  Chronicle's own MCP tools are `mcp_<server>_<tool>`, so a `mcp__` name is treated as Claude Code's only in a chat
+  that had it.
+
+A new Claude Code session given the chat so far still gets the inline form (decision 252): those are its own steps.
+
+Tests: unit (the turn's text, the long list, the renaming, the refusal with and without Claude Code in the chat);
+e2e (Claude Code calls a Chronicle tool over MCP; a normal model in the same chat is sent the turn in the new form and
+the note, its own list_files call runs, `mcp__chronicle__list_files` runs list_files, `Bash` is refused plainly).
+
+Not tested with DeepSeek itself: whether it stops copying Claude Code's steps is up to the model; the note and the new
+form make it much less likely, and a copied name now runs the right tool or says why it did not.
+
+## 343. The done check leaves out pictures and what a tool made
+
+The owner's screen: "Wrote images/image-1046844418-4.png and ran nothing to check them – sent back once to check".
+The done check (sending a turn that changed files and ran nothing back once) counted a picture `make_image` saved as
+work to run, so every picture cost a turn the model spent saying the picture was fine.
+
+- Pictures, sound, video, PDFs and office documents, archives, fonts and model files never need a check, whoever wrote
+  them (as notes and logs did not).
+- Files a tool *made or fetched* (make_image, screenshot_page, take_photo, fetch_url, web_search, deep_research and the
+  picture viewers) are not work either, whatever their name.
+- Code is checked as before, an SVG too (it is drawn from text that can be wrong).
+
+Tests: unit (make_image, screenshot_page and deep_research leave nothing to check; media from any tool are left out;
+code and SVG are not).
+
+Review of 342 and 343, fixed:
+- **A long Claude Code turn keeps its last steps**, not its first: the latest edits and commands are what the next
+  model needs. Step titles keep 200 characters.
+- **A Chronicle tool that is switched off** and called by Claude Code's name (`mcp__chronicle__shell`) gets its own
+  name, so the answer is the usual "shell is switched off… tell the user to turn it on", which is right, not "not
+  one of your tools".
+- **A PC agent is named as itself**, in the note and in the refusal; the note names every agent that wrote in the
+  chat, and mentions `mcp__chronicle__…` only when Claude Code is one of them. A group or guest chat, where other
+  members' turns are sent as "[Name]: …" without the steps, gets no note.
+- The done check's list of makers holds only tools that exist and can change files (`fetch_url`, `web_search` and
+  `view_images` run as reads, with no file snapshot).
+
+Not changed: a summary of older messages still describes Claude Code's steps without saying whose they were; once
+summarized, its turns are no longer in the chat as replies to copy.
+
+## 344. GGUFs on the phone: every fast core reads the chat, and the speed test finds the threads
+
+The owner asked whether the GGUF models could be made faster on the phone, perhaps by changing llama.cpp. The engine
+was already built the way that matters most on a Snapdragon: KleidiAI's Arm kernels, a CPU variant per core type
+(i8mm and dot product on the 8 Elite), and Qualcomm's own Adreno kernels for the GPU, from an upstream of December
+2026. Changing llama.cpp itself would mean carrying a fork of code Qualcomm and Arm tune upstream, for no known gain.
+What we set was the problem:
+
+- **The chat was read with 4 threads.** The engine took the phone's fast cores, at most 4, for both reading the chat
+  and writing the reply. Reading is compute-bound and grows with the cores; the 8 Elite's eight cores are all fast
+  (two at 4.3 GHz, six at 3.5). The chat is now read with every fast core (up to 8, `n_threads_batch`), whatever
+  writes the reply. On this computer's 4 cores, with a small model: 1,396 tokens/s reading with 4 threads, 451 with 1.
+- **Writing a reply is memory-bound**, and the best count differs per phone and model (more threads can be slower).
+  It stays at the fast cores, at most 4, unless measured. **The speed test now tries 4, 6 and 8 threads** (as many as
+  the phone has fast cores) on the loaded model, without loading it again (`llama_set_n_threads`), and keeps a count
+  only when it is more than 5 % faster than the one the model runs with. A thread count set in the model's ⚙ wins;
+  the result says so. Measured on the CPU, it is not used on the GPU.
+- **The speed test is offered for every GGUF**, not only those with an MTP head (the head is still measured where
+  there is one, with the chosen threads). It also reads a chat of about 700 tokens once, so it can say how fast the
+  model reads: the short prompt is read again from memory on the later runs, which said nothing about reading.
+- **A model set to the GPU is measured on the CPU too**, and the result says when the CPU writes more than 15 %
+  faster ("choose it in ⚙ Settings › Runs on", and that the GPU still reads a long chat faster when it does). The
+  owner found the GPU slow; the GPU is not always the faster one for writing, and now the phone can show it.
+
+Tests: host (the real engine, a 135M GGUF: the reply's threads changed on the loaded model and back, the same greedy
+reply each time, 1 thread → 182 tokens/s, 4 → 323, 1 again → 191; the long chat read faster with 4 batch threads than
+1; the engine's other checks all pass); unit (4/6/8 tried, the fastest kept only when clearly faster; the order of the
+runs and the threads each used; a model without MTP; a GPU model measured on the CPU too and the advice; the measured
+count used on the CPU, not over a ⚙ setting, not on the GPU; the result lines); e2e (the Models sheet: the speed test
+runs the counts, shows them, keeps 6, and the model's line says 6 threads).
+
+Not measured on the phone: how much faster the 8 Elite reads with 8 threads than 4 (more, not 2×: the six slower cores
+and the heat), and which count writes fastest there – that is what the speed test is for.
+
+Review of 344, fixed:
+- **A reply with the MTP head was written with the reading threads.** llama.cpp takes the batch count for any step
+  of more than one token, and a reply step with the head's guesses is one: on the 8 Elite every such step ran with 8
+  threads, whatever the test chose or the ⚙ set. The engine now sets both counts to the reply's once the chat is read,
+  and back to every fast core before the next chat is read.
+- **A model set to the GPU is measured on the CPU first**, so the test ends with the model loaded where it runs (it
+  ended on the CPU, and the next chat loaded it again). A CPU that cannot take the model only leaves that comparison
+  out; the GPU's figures are kept.
+- **A short context** (a custom GGUF can have 512 tokens) skips the long chat, which would not fit.
+- **No winner is not written down:** when no count beats the phone's default, nothing is saved (the model loaded
+  again for the same count, and a backup carried a count to another phone). A model already running with a measured
+  count keeps it. The result then says "With the default threads".
+- The ⚙ threads setting says it is for writing the reply, and that the chat is read with every fast core.
+
+Not changed: a model set to the GPU that runs on the CPU (it closed the app there once) does not use counts measured
+on the CPU, as the MTP choice does not.
+
+## 345. A model is kept off the GPU only when Android says the app crashed
+
+The owner's speed test of a Gemma 4 E2B GGUF set to the GPU said it "runs on the CPU: the GPU closed the app the last
+time this model ran on it". The app did not close during the test: the model had been marked earlier, and the test
+said so. But the mark was given for any end of the app while a model was loading onto the GPU or had not yet written
+a token there (decision 341): the app wrote a marker, and found it at the next start. The owner had just had the app
+closed by Android for memory (NovaAnime with Low RAM off, decision 334) – an end of the app that, with a GGUF loading
+onto the GPU at the time, looked exactly like a GPU crash. A model marked that way stayed on the CPU for good.
+
+- **The marker names the process**, and at the next start Android's record of how that process ended (Android 11+,
+  `ApplicationExitInfo`) decides: a native crash (llama.cpp's OpenCL backend aborts), a fatal signal or the app not
+  responding (a hung GPU can freeze the screen) keep the model off the GPU; out of memory, closed by the user, an
+  update, a crash in the app's own code do not – the model stays on the GPU, and the log says why it was not marked.
+  No record (Android 10 and older): marked, as before.
+- **What failed is kept with the mark:** for a native crash, the telling line of Android's crash record (a
+  `GGML_ASSERT` with its file and line, an OpenCL error) is read from it. The toast when the model loads on the CPU and
+  its ⚙ note say "Android said: a crash in the engine: …" – something to send back if it happens.
+- Try the GPU again forgets that too.
+
+The mark already on the owner's phone is from before this: Try the GPU again (in the model's ⚙) clears it once. If the
+GPU really ends the app with this model, the mark comes back with Android's reason.
+
+Tests: JVM (which reasons are put down to the GPU, the words, the line read from a crash record); e2e (the ⚙ note shows
+what Android said; the earlier steps unchanged).
+
+Not tested on a phone: reading the exit record and the crash record (only Android has them).
+
+Review of 345, fixed:
+- **The OpenCL backend's own exit was not put down to the GPU.** When the driver refuses a kernel the backend calls
+  `exit(1)`, not abort; Android records that as the app ending itself, and the model went back to the GPU and ended
+  the app on every load. The app never ends itself while the marker is there, so that counts.
+- **A kill is not a crash.** Some phones report the low-memory killer as a signal (SIGKILL) instead of "out of
+  memory": a signal counts only when it is not a kill.
+- **What failed comes from llama.cpp itself, not Android's crash record.** llama.cpp's abort message went to stderr,
+  which an app does not keep, so the crash record had no message and the line read from it would have been a library
+  path. The engine now writes llama.cpp's abort message (and, for `exit(1)`, its last error line) to a file in the
+  app's folder when it happens, and gives it to Android's crash record too; both files are removed before each GPU
+  load, so what the next start reads is that load's.
+- **Twice in a row is the GPU's doing.** If the app is closed for memory twice in a row while the same model loads on
+  the GPU (its memory there may be what tips the phone over), it is kept off the GPU, saying so. A reply the GPU
+  answers clears the count.
+
+## 346. Quick speed wins: 16-bit chat memory, fewer threads on the GPU, the best guess length, Turbo's 4 and 6 steps
+
+The owner asked how to make downloaded GGUFs and pictures (NovaAnime and the like) faster on the phone. Two research
+passes (GGUF, pictures) ranked the ideas; this is the first round: small changes, each measured by the app itself.
+
+GGUFs:
+- **The chat's memory in 16 bits up to 8192 tokens on the CPU, 4096 on the GPU** (8 bits above, where the GPU takes
+  it). It was 8 bits always.
+  llama.cpp's faster CPU attention paths take only 16-bit memory, and 8 bits adds a rotation per layer on every
+  backend. On the test computer (SmolLM2-135M, 4 threads, a 1,028-token chat) reading was 1,150–1,260 tokens/s with 16
+  bits against 450–510 with 8 bits, five runs each; writing was within noise. The cost is memory: a 4K chat of an 8B
+  model takes about 0.5 GB instead of 0.25. A context that does not fit in 16 bits is tried once in 8.
+  16-bit memory rounds a little differently by how a chat was read in pieces, so a greedy reply after an edit may part
+  ways with a cold engine's after a few words; the exact check stays, on 8-bit memory.
+- **Two CPU threads by default when the model runs on the GPU**, not four. The CPU only does small parts there, and
+  llama.cpp's idle threads spin for 200 ms after each step, heating the phone. When the GPU does not take the model
+  after all, the CPU's own default is used. The speed test tries 1, 2 and 4 on the GPU (4, 6 and 8 on the CPU) and
+  keeps a count that is clearly faster, used only where it was measured.
+- **The MTP head may guess 2, 3 or 4 tokens ahead** (it was 2). The speed test tries each and keeps the fastest when
+  it is clearly faster than no guessing; "MTP head: on" in ⚙ uses that count, else 2. The engine loads the head for up
+  to 4; each reply asks for its own count.
+
+Pictures:
+- **Anima Turbo offers 8, 6 or 4 steps** (its maker's card lists all three), instead of the usual 12–50 list, which
+  only made it slower. A count kept from before, or one a chat model asks for, that is not one of them becomes 8.
+- **The prompt reader is kept loaded on a 12 GB phone** when the memory free as the engine starts holds both models
+  with 2.5 GiB to spare (before: only phones over 15 GiB). Without it, each new prompt let the drawing model go and
+  loaded it again – 4.1 s on the owner's log of a 768 picture. If the app or the engine ends mid-picture while it is
+  kept, it is not kept on that phone again (a marker file while it draws, as for the GPU in decision 345).
+- **Where a picture's time went** is shown after it is made: "(prompt 0.6 s · loading 4.1 s · drawing 14.9 s ·
+  decoding 0.1 s)", from what the engine already measured – so the next round is decided on numbers.
+
+Tests: host engine (16-bit memory by default, 8-bit when asked, both answer; the edit check split by memory type); JVM
+(when the prompt reader is kept); unit (draft counts up to 4, threads measured on the GPU used only there, the speed
+test's order of runs and its choices, Turbo's steps, the timing line); e2e (the speed test's 2/3/4 guesses, Turbo's
+step list, 4 steps sent and kept, the usual list back for another model, the timing line).
+
+Not tested on a phone: any of the speeds (only the host computer's reading speed was measured), whether 1–2 threads
+help on the Adreno, whether 3 or 4 guesses beat 2 with the owner's models, how often 6–7 GiB is free on the owner's
+phone when Turbo starts, and the picture quality at 4 and 6 steps.
+
+Review of 346, fixed:
+- **A thread count measured on the GPU is sent apart from the ⚙ setting.** It was sent as the setting, so when the GPU
+  did not take the model after all (not enough memory free that moment, or kept off it by decision 345) the reply was
+  written on the CPU with the GPU's one or two threads. Now the plugin uses it only when the model runs on the GPU.
+- **The prompt reader is turned off only for an end for memory.** The marker now holds the app's process, and at the
+  next start Android's record of how it ended decides (as in decision 345): out of memory or a kill turn it off; the
+  user closing the app, a crash or an update do not. The engine's own end counts only when it was killed (SIGKILL). A
+  phone over 15 GiB keeps the reader whatever happened, as before. The other Turbo model is stopped before the memory
+  free is read, and an engine that had to start again without the reader is not taken to have it.
+- **16-bit memory on the GPU only up to 4096 tokens.** The GPU fit check allows for the model and 512 MB, and the
+  OpenCL backend ends the app when its memory runs out, so the 8-bit fallback would never get its turn there.
+- **Guesses measured after the model moved** (the reload with the MTP head landing on the CPU) are not kept for the
+  GPU.
+- **The time a picture's parts leave out** (the engine starting, the picture saved) is shown when it is over 2 s, and
+  the ⚡ button's tip names the GPU's 1, 2 and 4 threads and the 2, 3 and 4 guesses.
+- Kept as it is: the host check of an edit against a cold engine compares the reply's start with 16-bit memory and
+  all of it with 8-bit memory; a reuse error specific to 16-bit memory past the first words would not be caught.
+
+## 347. Gemma 4's helper model guesses ahead; the speed test says what the engine fell back on
+
+The second round of the speed ideas (346). The owner's GGUF is a Gemma 4 E2B. It has no MTP head of its own, so it
+never guessed ahead. Google ships a small "assistant" model for each Gemma 4 that guesses the next tokens from the big
+model's own memory. llama.cpp runs it as an MTP draft with the assistant as a separate file, and ggml-org converts it
+next to its Gemma 4 GGUFs.
+
+- **Two helpers in the catalogue, not listed on their own:** `mtp-gemma-4-E2B-it-Q8_0.gguf` (98 MB) and the E4B one,
+  from ggml-org at pinned commits with their checksums (Apache-2.0). Q8_0 rather than Q4_0: on the test computer it
+  had more of its guesses taken (86 of 221 against 79 of 242 at 3 ahead).
+- **Which model gets which:** by what the engine read from the file the last time it loaded it (Gemma 4, and its
+  width: 1536 for E2B, 2560 for E4B), else by Hugging Face's word for its kind and its name ("gemma-4-E2B…"). The
+  model's ⚙ then offers "Download the Gemma 4 E2B helper". Once it is on the phone, the ⚙ setting is "Helper model:
+  as the speed test found / on / off", and the speed test tries it 2, 3 and 4 ahead, as for an MTP head.
+- **The engine checks a helper before llama.cpp loads it** – from the file's header: a Gemma 4 assistant, made for
+  this model's width and vocabulary. One for another size would fail deep in llama.cpp; it is refused and the reason
+  shown ("the helper is made for another size of Gemma 4 (width 2560, this model 1536)"). The helper goes on the same
+  device as the model.
+- **What the engine fell back on is said.** llama.cpp's info lines (not kept before) are read while the context is
+  made: whether flash attention stayed on, and how many pieces each step is split into. The speed test says "Flash
+  attention off (the GPU does not take it for this model)" and "Each step runs in N pieces between the GPU and the
+  CPU", only when it happened. Those are the first things to look at if the GPU is slower than expected.
+
+Measured on the test computer (x86, 4 threads, CPU, Gemma 4 E2B Q4_0): the same greedy reply with and without the
+helper, 12 of 27 guesses taken; but no faster – 21.3 tokens/s without, 16.4 / 19.4 / 20.7 / 19.8 with 1–4 ahead. On a
+CPU, checking several tokens costs about as much more as the guesses save; others report the gain on GPUs (+50–60%).
+The speed test keeps it only when it is clearly faster, so on the CPU it stays off by itself.
+
+Tests: host engine (the helper fits, guesses, the same reply; a helper for another size and for another model refused
+with why, the model answering without it); unit (pairing by the engine's word, by name, not for another kind or a
+model with its own head; sent with the request once on the phone; on/off; the speed test's words); e2e (a Gemma 4 E2B
+from Hugging Face: the helper downloaded from its ⚙ with its pinned URL and checksum, tried by the speed test, used in
+a chat 3 ahead, and not when switched off).
+
+Not tested on a phone: any speed with the helper on the Adreno, whether the abliterated model takes as many guesses,
+and the flash attention and split lines on the GPU.
+
+### 347 review
+
+A second reader (read-only) found nothing wrong in the engine's use of llama.cpp, and these smaller things, all fixed:
+
+- **The helper was sent with every request once on the phone**, also with guessing off. The engine dropped it, but the
+  request now carries it only when the model guesses.
+- **"N pieces between the GPU and the CPU" would have shown on nearly every GPU run.** llama.cpp looks the words up on
+  the CPU, so a model fully on the GPU is in 2 pieces. The line now uses the writing step's count (the last of
+  "pp / tg") and shows only above 2, saying "2 is usual".
+- **Deleting the helper left the app thinking it was there** until the sheet was opened again, and the models it
+  guessed for still said "Helper model: on". The list of helpers on the phone is now read again at once. The
+  speed-test results of those models are set to "not used: it was deleted". The confirmation says every Gemma 4 model
+  of that size then writes without it. "Delete the helper" waits while a speed test runs.
+- **The speed test could keep "guessing" when the helper was not taken.** A refused helper, or a missing file, gave
+  plain runs, and noise could make one 5% faster. Guessing is now kept only when the engine says the helper was used.
+  "Helper model not used" is said also without a reason, and the plugin gives one when the file is missing.
+- **A GPU crash with the helper loaded was put down to the model alone.** The GPU mark now records the helper, and
+  the crash line says switching the helper off may let the model run on the GPU.
+- **The width check now uses the one llama.cpp checks**: the model's output width, not its inner width. A mismatch
+  there stops the app instead of throwing an error the engine could catch.
+- **A Gemma 4 file in a repo named "…-MTP"** was taken to have its own head by its name, so the helper was never
+  offered. The engine now says whether the file has a head (`ownHead`). When it has none, the helper stands in.
+- Smaller fixes: the capture buffer is cleared under its lock; a deleted Hugging Face model's engine info goes with
+  it; the speed test's tooltip mentions the helper.
+
+Tests: unit tests for the named-MTP Gemma 4 getting the helper, "not used" without a reason, the pieces line at 2 and
+at 3, the helper not sent with guessing off, and the speed test not keeping guessing when the helper was refused.
+
+## 348 – A thinking budget for models that think
+
+With 🧠 on, a model that thinks (Qwen3, Gemma 4, DeepSeek R1 distills…) may think for hundreds or thousands of tokens
+before it answers. On a phone at 10–20 tokens/s that is a minute or more before the first word of the answer. The app
+allowed up to 3K tokens and could only stop the whole reply.
+
+- **A per-model ⚙ "Thinking budget": no limit (default), 256, 512, 1K or 2K tokens.** It is used only when 🧠 is on,
+  and shown under the model's name ("thinking up to 512").
+- **The engine uses llama.cpp's own budget sampler** (`common/reasoning-budget`, used by llama-server's
+  `--reasoning-budget`). It counts the thought's tokens from its opening tag. That is the tag the template wrote (the
+  sampler is then given it as the prompt's end, so it counts from the first token), else the one the model writes
+  itself (Qwen3 does). The tags are Gemma 4's `<|channel>thought … <channel|>` when the model's vocabulary has
+  `<channel|>` as one token, else `<think> … </think>`. When the budget is spent, after the last whole character, the
+  model is made to write "I have thought about this long enough; time to answer." and the closing tag. It then answers
+  as after a thought of its own.
+- **The closing line is in the model's own voice**, so the model reads it as its own decision to stop and goes on to
+  answer (a note addressed to someone else was not tried; this wording worked on both models tested). It stays
+  at the end of the thought in the reasoning panel, so the cut is visible there. The reply's figures say
+  `thoughtCut`.
+- **Room for the answer:** with a budget, the longest reply is the budget plus 1.5K (at least the 3K as before), and
+  half of the chat length at most.
+- It works with guessing ahead (an MTP head or a helper). A guess that is not the forced token is simply not taken.
+
+Measured on the test computer (CPU), "17 sheep, buys 23, sells 9": Qwen3 0.6B thought 696 tokens without a budget,
+and wrote 107 tokens in all with a budget of 24. The answer, 31, was still right. Gemma 4 E2B: 163 tokens without a
+budget, 107 with 24, also right, and the same reply with its helper guessing 3 ahead (61 of 141 guesses taken).
+
+Tests: host engine on Qwen3 (`<think>` written by the model) and Gemma 4 (the tag opened by the template, with the
+helper). Each checks: not cut without a budget; cut at 24 with the closing line before the closing tag and an answer
+after it; a shorter thought; the right answer; closed at once at 0; the same reply when guessing. Unit: the budget is
+sent only with 🧠 on and never for a title; a value not offered is ignored; room for the reply; `thoughtCut` passed
+on. E2E: the ⚙ list, the summary line, and the budget sent when 🧠 is on but not when it is off.
+
+Not tested on a phone. Not tested: models whose thought tags are neither of these two (they think without a limit,
+as before).
+
+### 348 review
+
+A second reader (read-only) checked the use of llama.cpp's budget sampler and found it correct:
+- The prompt's end arms it.
+- Guesses that were not taken never reach it.
+- The forced line starts only after a whole character.
+
+Fixed:
+
+- **"2K" in a 4K chat gave no answer at all.** The reply's room there is 2K, so the line would have been forced at
+  the very end, where the reply stops. The same happened with a short "Longest reply". 512 tokens of the room are now
+  always kept for the closing line and the answer. The budget sent is the smaller of the setting and that room, and
+  at least 64. The ⚙ hint says so.
+- **A continued reply had no limit.** After Continue in the middle of a thought, the opening tag is already in the
+  past, so the sampler waited for one forever. The engine now finds the open thought in the reply being continued
+  and takes what was thought from the budget. It gives the sampler only the opening tag: given the whole thought
+  instead, a budget spent within it used up the start of the closing line. The host test caught that; the line read
+  "; time to answer.".
+- **Tags that are plain text in a tokenizer that puts a space before the first piece** never matched, because
+  llama.cpp drops that first piece from the prompt's end. The engine drops it from the tag too.
+- **`thoughtCut` is said only with a budget, and only for the line followed by the closing tag.** Before, a reply
+  that merely quoted the line set it.
+- The summary says "thinking up to 512 tokens".
+- The host test now checks that the thought ends by itself without a budget. That makes "shorter with a budget" a
+  real comparison. It also checks the answer after either tag's length, and a continued thought (budget 8, after
+  about 15 tokens already thought: cut at once, then the right answer).
+
+Known and left: a model that writes its opening tag again inside the answer (asked "what does `<think>` do?") starts
+a new budget there. The sampler's re-arming cannot be switched off through `common_sampler`. At worst the line and
+the closing tag appear in that answer.
+
+## 349 – Guesses taken from the chat itself (n-gram speculation)
+
+A reply often repeats words already in the chat: a rewrite of a paragraph, a quote, code being edited, a story
+continued with names and phrases from before. llama.cpp can guess ahead from that without any extra model. When the
+last 8 tokens written appeared earlier in the chat, what followed them there is guessed (up to 16 tokens) and
+checked in one step. A wrong guess costs one slightly larger step, and the reply is the same.
+
+- **On by default for every GGUF, with a ⚙ "Guesses from the chat: on / off".** The summary under the name says "no
+  guesses from the chat" when it is off.
+- **llama.cpp's `ngram-map-k`**, with an 8-token key and up to 16 tokens guessed. It keeps count of how often each
+  guess was taken. It is set up with every model the engine loads (it costs a small table); each request says how
+  many it may guess, and 0 is off.
+- **Not for models with recurrent layers** (Qwen3.5, LFM2 and other hybrid or recurrent models). Their memory cannot
+  take back a wrong guess, so the engine does not set it up for them and reports `ngram: 0`.
+- **With an MTP head or a helper:** llama.cpp asks the n-gram map first and the head when there is no n-gram guess.
+  Both are limited to the count the speed test chose for the head, so the head never guesses more than it was
+  measured with. With the head set off for a reply, there are no guesses at all, as before.
+- **The speed test measures without them.** Its text repeats nothing, and a guess would only blur the counts.
+- The engine's `mtp` figure now means a head or helper is loaded, not merely that something guesses.
+
+Measured on the test computer (CPU, 4 threads, greedy, 200 tokens):
+
+| Model | Task | Without | With n-gram guesses | Guesses taken |
+|---|---|---|---|---|
+| Qwen3 0.6B | Rewrite a paragraph with one name changed | 39.8–43.8 tok/s | 109–128 tok/s | 96 of 96 |
+| Qwen3 0.6B | A new story | 44.3–47.4 tok/s | 45.4–46.9 tok/s | 1 of 11 |
+
+The Qwen3 rows are three runs each; the story's differences (−4% to +6%) are run-to-run noise. The rewrite gives the
+same greedy reply. (A Gemma 4 row was here first; it compared the helper together with the n-grams against no
+guessing at all. The 349 review below has the right comparison.)
+
+Found on the way: with a head or helper guessing, a long greedy reply can differ from the one written without it.
+Checking several tokens in one step rounds slightly differently from one at a time. Gemma 4's story differed after
+344 characters, with the helper alone too. The host test therefore compares the n-gram reply with the head-alone
+reply when a head is loaded. The 347 helper test used a short reply and did not reach this. The words stay as likely
+either way.
+
+Tests:
+- Host: on Qwen3 (no head) and Gemma 4 with its helper, the same reply with and without n-gram guesses, and many
+  guesses taken in the rewrite.
+- Unit: on by default and sent with a chat, off from ⚙, and never sent by the speed test.
+- E2E: sent by default, the ⚙ choice, the summary line, and 0 once off.
+
+Not tested on a phone. There the step that checks 16 tokens costs more than on this computer, relative to one token,
+on the GPU in particular. The gain in a rewrite is expected but not measured.
+
+### 349 review
+
+A second reader (read-only) found the n-gram path itself correct: the output sizes, an empty guess, no draft context
+assumed, and the hybrid-model check. These were wrong, all fixed:
+
+- **With a head or helper loaded, n-grams could not be switched off.** They live in the same llama.cpp set as the
+  head and are asked first on every step, so "Off" in ⚙ and the speed test's head runs still used them. Now, for a
+  model that guesses with a head, they are part of how it is loaded: off means loaded without them. A change reloads
+  the model, as switching the head does. Without a head, each reply still says whether it takes them, and nothing
+  reloads.
+- **The Gemma 4 comparison was wrong.** It set the helper with n-grams against nothing guessed, so the gain was mostly
+  the helper's. Measured again with an engine loaded without n-grams, a rewrite with Gemma 4 E2B on the test
+  computer:
+
+  | Configuration | Speed | Guesses taken |
+  |---|---|---|
+  | Nothing guessed | 19.8 tok/s | – |
+  | The helper alone (3 ahead) | 36.6 tok/s | 81 of 87 |
+  | With n-grams too | 40.1 tok/s | 81 of 87 |
+
+  With a head, an n-gram guess is limited to the head's count. It is only cheaper to make (no helper step), about 10%
+  here. The big gain is for models without a head: 3× for Qwen3 0.6B.
+- **The n-gram map went stale after a change of chat.** llama.cpp's map starts over by itself only when the chat got
+  shorter, and then only partly. The engine now tells it first where the new chat parts from the one in memory. The
+  host test caught the effect: after a long story chat and then a longer, different chat, a rewrite in a new chat
+  took 0 of 0 guesses without this, and 96 of 96 with it.
+- **A guess was marked as taken or not after steps that asked for none.** That could stop a good n-gram from being
+  used again. Now it is marked only after a step that asked, or always with a head, which needs it.
+- **After a head that could not be set up**, the n-gram-only set-up no longer reuses its settings, which could point
+  to a context already freed.
+- **The n-gram set-up also needs a memory that can be cut anywhere**, as the context reports it, not only judged by
+  the kind of model.
+
+Known and left: for a hybrid model (Qwen3.5, LFM2) the ⚙ still shows "On (default)". The hint says such models
+cannot use the guesses, and the engine sets none up for them. (Changed by 350: they use them now.)
+
+## 350 – Guesses from the chat for Qwen3.5 and other hybrid models
+
+349 left out models with recurrent layers (Qwen3.5, LFM2, and other hybrid or recurrent models). Their memory keeps
+one running state per layer instead of a row per token, so a wrong guess could not be cut back out. That included
+the catalogue's own Qwen3.5 GGUFs. llama.cpp's memory can keep the states of the last few tokens to go back to (as
+it does for an MTP head), so the ones it can do that for can be included: Qwen3.5 and LFM2 among them. llama.cpp
+cannot for pure recurrent models (Mamba, RWKV) and some hybrids (Jamba, Falcon-H1, PLaMo2, Granite's hybrid…); they
+still get no guesses (the engine checks what the memory can do after it is set up).
+
+- **With the MTP head guessing:** the memory already keeps as many states as the head guesses. An n-gram guess is
+  limited to the head's count, so it never goes back further than that.
+- **Without it** (the speed test usually finds Qwen3.5's head slower on a CPU, so it is off there): the engine asks
+  the memory to keep 4 states. An n-gram guess is then at most 4 tokens. Qwen3.5 keeps them by reading the last
+  tokens again from one state (llama.cpp's replay), which costs little; LFM2 keeps 4 copies of its state instead
+  (small for these models, a few MB, but not measured here).
+- The ⚙ hint now says these models guess at most 4 tokens (or the head's count), and that some of that kind cannot.
+
+Measured on the test computer (CPU, 4 threads, greedy, 200 tokens), with the catalogue's Qwen3.5 0.8B MTP Q4_0 (the
+file CI uses):
+
+| Head | Task | Without | With n-gram guesses | Guesses taken |
+|---|---|---|---|---|
+| Off | Rewrite a paragraph | 33.2 tok/s | 54.7 tok/s | 77 of 80 |
+| Off | A new story | 32.5 tok/s | 32.1 tok/s | none made |
+| On, 3 ahead | Rewrite | 27.2–28.0 tok/s (the head alone) | 41.7–44.4 tok/s | 84 of 90 |
+
+Every run gave the same greedy reply as its reference. On this CPU the head alone is slower than no guessing (14.5
+against 29.8 tok/s in the story), which is why the speed test turns it off. With n-grams, rewrites get faster with or
+without it.
+
+Tests:
+- Host: the n-gram check on Qwen3.5 with its head and without (the same reply, guesses taken, the map starting over
+  at a change of chat).
+- A new `ENGINE_TEST_NGRAM=1` runs the whole engine check with n-gram guesses on and no head: new turns, a retry,
+  edits and a swap back compared with a cold engine, side requests, Stop, a too-long chat. Qwen3.5 (32 checks, in its
+  memory that keeps states) and SmolLM2 (32 checks) pass. The usual check without it still passes (Qwen3.5 35,
+  SmolLM2 32).
+
+Not tested on a phone.
+
+### 350 review
+
+A read-only review found nothing that goes wrong in the app as it is set up, and these:
+- **The engine now keeps the bound itself.** With the head, the room for a guess was the count the request asked for.
+  The app never asks for more than the head was set up with (4), but a request asking for more would have let the
+  n-gram map guess past what the memory keeps, and the failed take-back was not noticed. Now a guess is never longer
+  than the states the memory keeps, whatever is asked, and if a take-back fails anyway the reply stops there and the
+  memory is put back from a checkpoint (or the chat is read again) instead of going on from a wrong one. Host test:
+  Qwen3.5 with its head asked for 8 gives the very reply asked for 4 (with the bound taken out, the test fails and the
+  failed take-back is reported).
+- **A hybrid model whose head could not be set up** lost the n-gram guesses too (they were set up for 16, and the
+  memory kept only the head's 4). They now go on at 4. The ⚙ figures say 4 for Qwen3.5 with its head too (they said
+  16).
+- Docs and hint: not every recurrent or hybrid model can use the guesses (above); Qwen3.5 keeps no copies of its state.
+- Known and left: with the guesses set Off, a model without a head is still set up for them (its memory keeps the 4
+  states); only the requests stop asking. For Qwen3.5 that costs little. For LFM2 it is a few copies of a small
+  state, unmeasured. Setting them up only when On would load the model again after every speed test (which asks for
+  none).
+
+### Not done from the list: image Graph::run trims and ADPF hints
+
+- **Trims in the image engines' graph runs:** the time there is in the model's own layers on the NPU/GPU. What the app
+  does around them is a small share of a step, so nothing worth measuring would come of it.
+- **ADPF (Android's performance hints):** they need a phone to tell whether they help, and a wrong hint can make the
+  phone slower or hotter. Not done without a way to measure it.
+
+## 351 – After a GPU crash with the helper loaded, the model keeps the GPU without the helper
+
+The owner's phone (RedMagic 11 Air, 8 Elite) ran the ⚡ speed test on Huihui Gemma 4 E2B (Q4_0, from Hugging Face)
+with its helper model, on the GPU. The app closed. The next start put the model on the CPU with:
+
+> the GPU closed the app the last time this model ran on it (Android: a crash in the engine:
+> /home/user/opencode-mobile/…/ggml-opencl.cpp:1401: GGML_ASSERT(0) failed, with its helper model loaded – switching
+> the helper off in its settings may let it run on the GPU)
+
+Line 1401 is `CL_CHECK(clEnqueueNDRangeKernel(...))`: the driver refused to run a GPU job. `CL_CHECK` logs the error
+code, then asserts 0. The app kept only the assert, so the code (which says why) was lost. The second speed test ran
+on the CPU and finished: with the helper, 27.9 tok/s against 17.9 without.
+
+What changed:
+- **The error before the abort is kept.** When llama.cpp's last error line has an OpenCL code and an abort follows, the
+  note has both, with the code in words, for example "… GGML_ASSERT(0) failed (after: ggml_opencl:
+  clEnqueueNDRangeKernel error -54 = CL_INVALID_WORK_GROUP_SIZE, a job shape this GPU does not take at
+  ggml-opencl.cpp:1401)".
+  - The build machine's folders and the OpenCL call's argument list are dropped.
+  - The limit is 300 characters (it was 200).
+- **A crash with the helper loaded no longer costs the model the GPU.** The helper is left out on the GPU from then
+  on, and the model keeps the GPU without it (no helper at all there; set to the CPU, the model still takes its helper).
+  - If the app closes again without the helper, the model goes to the CPU as before.
+  - The marker names the helper only when it is actually loaded. One asked for but left out, or missing, cannot be
+    what closed the app.
+- **What the user sees:**
+  - a toast "… runs on the GPU without its helper model: the app closed the last time the helper ran there with it";
+  - in ⚙, a note saying so, with what Android said, and **Try the GPU again**, which tries the helper on the GPU again;
+  - the speed test's line "Helper model not used: …" with the same reason.
+  - Choosing the GPU again also clears it, as it does for the whole model.
+
+Not known: which GPU job the driver refused, and why. The next crash will show the code. A model already marked
+before this version stays on the CPU until **Try the GPU again**; from then on, a crash with the helper costs only
+the helper.
+
+Tests:
+- JVM (`GpuExitTest`): the phone's own message gives the line above; an error line without a code is not taken as
+  the cause; a code with no words stays as it is; the backend line for "without its helper".
+- e2e (`gguf.spec.js`): that backend line gives the toast, the ⚙ note with what Android said, and Try the GPU again,
+  which asks the phone to try again and clears the note.
+
+Not tested on a phone: the helper left out after a real crash, and the error code really arriving with the abort.
+
+## 352 – A home-built Anima Turbo zip can be imported
+
+The owner asked how to build NovaAnime for the 8 Elite's NPU on their own PC. NovaAnime is a fine-tune of Anima, and
+the 8 Elite build of Anima Turbo publishes its build scripts. So a NovaAnime build in that format can run on the
+app's own Anima Turbo engine (decision 324). `docs/novaanime-npu-handoff.md` is the guide:
+- what the PC needs (Linux, QAIRT 2.50.40 – not newer than the app's 2.51 runtime – 32 GB of memory, about 150 GB
+  of disk);
+- a Turbo version of NovaAnime: an "add the difference" merge, checked in ComfyUI before compiling;
+- the build with the published scripts, Standard 8-bit only, reusing the decoder, tokenizers and (when NovaAnime did
+  not change the prompt adapter) the prompt reader;
+- packing, and the import on the phone.
+
+The app's part:
+- **"＋ Add a converted model (.zip)" recognises an Anima Turbo build:** `part0.bin` and `text.bin` with `part1–3.bin`,
+  `dec.bin`, the Qwen word table (8-bit or fp16), the T5 table and both tokenizers.
+  - A zip short of one is refused, naming what is missing.
+  - It becomes the user's own model of family `animaturbo`: the same engine, sizes (512 and 768 classes), steps
+    (8/6/4), Euler or Euler a, and CFG 1 as the listed Anima Turbo models.
+  - As with every own model, it has no chip badge.
+- **The engine already took the fp16 Qwen table;** the app's file check now does too.
+- **Two scripts of our own** in `scripts/novaanime/`:
+  - `merge_turbo.py`: the merge, checking that all three files are Anima drawing models (685 tensors), normalising
+    the `net.` and `model.diffusion_model.` prefixes, and saying whether the prompt adapter changed;
+  - `pack_for_phone.py`: checks the files, the table sizes and the size and tensor names inside the pieces, then
+    writes an uncompressed zip64.
+
+  The build scripts themselves are sebekblessing's and are not copied here.
+
+Tests:
+- unit (`ondevice.test.js`): a complete build, the fp16 table, an incomplete one with what is missing, `part0.bin`
+  alone, and the app model made from it (family, steps, CFG, sizes, "Your own Anima Turbo model, from a zip (NPU)").
+- Both scripts were run here on test files: the merge's arithmetic and output names, and the packer on a complete
+  folder and on one missing a piece.
+
+Not tested: the conversion itself (Qualcomm's SDK is not here), how the merged NovaAnime looks, and a real import
+of such a zip on a phone.
+
+### 351 and 352 review
+
+A read-only review found no fault in the import route or the scripts' arithmetic. Fixed:
+- **Two notes after Try the GPU again.** After a helper crash and then a whole-model crash, Try the GPU again on the
+  CPU note left the helper's note behind, although the phone had forgotten both. Each button now clears both marks.
+  The helper's mark is also forgotten once the model runs on the GPU without the suffix. Choosing the GPU again saved
+  the cleared helper mark only at some later save; it is saved at once now.
+- **A helper the engine did not take is not blamed.** The marker named the helper when its file was there, before the
+  engine had checked it fits the model. After the load, a marker for a helper the engine refused names no helper.
+- **The "In memory" line** shows only the GPU's name, not the helper's long note after it.
+- **Last words:**
+  - only an OpenCL error line is joined to the abort (any "error -N" line was);
+  - a code of more than six digits is ignored instead of throwing;
+  - a path that is not absolute (`llama.cpp/ggml/…/ggml-opencl.cpp`) also comes down to its file name. Before, it
+    became `llama.cppggml-opencl.cpp`.
+- **352:**
+  - a build missing only `text.bin` is named as an incomplete Anima Turbo model;
+  - `pack_for_phone.py` packs the fp16 Qwen table when the 8-bit one is the wrong size, as the engine would use it;
+  - the guide runs the scripts with the export venv's Python and a full path. `-I` skips user-installed packages, so
+    a plain `python3 -I` could miss torch.
+
+Known and left:
+- **Later crashes are not marked.** The GPU marker is removed at a load's first token and not written again while
+  the model stays loaded. A crash in a later speed-test run (the 3 or 4 guesses, which reuse the load) leaves no mark.
+  The owner's crash was marked, so it came during a load or its first reply.
+- **The packer's name check is weak.** It searches for tensor names of four letters (`lora`, `cemb`, `keep`) in about
+  a gigabyte, where they can occur by chance, so it only warns.
+
+## 353 – An on-device model's reply shows its speed
+
+Owner: "during chat for local models it doesn't show the token per second and other stuff after replies."
+
+The line under a reply ("1.2K in · 312 out · 24 tok/s · 0.8 s to first") is made from the usage a server sends with
+its reply. An on-device model has no server, so nothing was ever recorded and the line stayed empty. Yet its engine
+says all of it when it finishes:
+- llama.cpp: tokens read and written, writing and reading speed, the wait for the first token, guesses made and
+  taken, where it ran;
+- LiteRT-LM: fewer of these.
+
+Now those figures are kept with the reply (`withLocalFigures`, `src/localfigures.js`) and shown the same way:
+
+> 1.2K in · 225 out · 22.5 tok/s · read 176 tok/s · 0.4 s to first · 47 of 90 guesses · GPU
+
+- **Writing speed** is the engine's own, without the wait before the first word. With tool rounds, the rounds' tokens
+  and writing times add up. It has one decimal, as the speed test says it.
+- **"read"** is how fast it read the chat.
+- **"guesses"** shows only with a head, a helper or n-gram guesses.
+- **CPU or GPU** is where it actually ran.
+- **What is not known is not said:** LiteRT-LM gives no guesses.
+- **Kept with the chat,** so the line stays after a restart, as a server's does.
+
+Not changed: the context chip, which still fills only from a server's usage.
+
+Tests:
+- unit (`localfigures.test.js`): llama.cpp's figures, LiteRT-LM's fewer ones, two tool rounds adding up, and nothing
+  shown for what is not known.
+- e2e (`gguf.spec.js`): a GGUF reply shows "20 in · 3 out · 10.0 tok/s · read 120 tok/s · GPU".
+
+Not tested on a phone.
+
+### 353 review
+
+A review of 353 found:
+- **LiteRT-LM's token count was the whole conversation's.** `Conversation.getTokenCount()` counts every turn so far,
+  so "out" grew with each reply. The reply's own count is `BenchmarkInfo.getLastDecodeTokenCount()`. Its prompt count,
+  `getLastPrefillTokenCount()`, was already sent and is now passed on as "in".
+- **An auto-continued part was not counted.** A reply cut at its length and continued showed only its first part.
+  `continueReply` now adds its part's figures too.
+- **A server's round after an on-device one** (the cloud fallback, a resumed reply) kept the on-device figures, which
+  hid the server's speed and still said "GPU". A server's usage now drops them.
+- **A wait under 0.05 s** printed "0.0 s to first". It is left out.
+
+Left as they are:
+- "read" is the last round's reading speed, not an average over tool rounds.
+- A reply stopped by its chant gets its figures after it was saved, so they may be saved only with the chat's next change.
+
+Tests:
+- unit: LiteRT-LM's prompt count passed on (`localnative.test.js`); prompt counts summed and a tiny wait left out
+  (`localfigures.test.js`).
+- e2e (`gguf.spec.js`): a GGUF reply cut at its length and continued shows "40 in · 6 out". It fails without the fix.
+
+Not tested on a phone.
+
+## 354 – A local-dream picture says where its time went
+
+Owner, with a NovaAnime v3 picture: "I unticked the low ram and use my ram expander to add a bit of ram. It can
+generate now without crashing but still takes awhile." Its caption said "Made 1024 × 1024 on the NPU in 78 s · 10
+steps", with nothing on where the 78 s went. Anima Turbo's own engine reports its parts (decision 346), but local-dream's
+engine (SDXL, the listed Anima models, SD 1.5, the DiT models) reports only its whole time.
+
+The app now times it from outside (`StepTimes.split`, called from `LocalDreamPlugin.generateOnce`):
+- **starting the engine:** from asking for the picture to the engine answering. This is 0 when it was already running.
+- **getting ready:** from the request to the first step's start, which covers reading the prompt and, with Low RAM,
+  loading parts.
+- **drawing:** the steps. The first step heard is counted at the pace of the others, since the engine reports a step
+  only once it is done.
+- **decoding:** from the last step to the picture arriving, which covers the decoder and the picture's way to the app.
+
+The caption then reads, for example, "… in 78 s (starting the engine 9.2 s · getting ready 3.1 s · drawing 60.5 s ·
+decoding 4.2 s) · 10 steps …". This shows whether the time goes to the steps (fewer steps help) or to starting and
+loading (the next picture, with the engine still running, is faster).
+
+Assumed, not seen: local-dream counts its steps from 1, as the Image tab's "Step 1 of 10" shows. With fewer than two
+steps heard, nothing is said.
+
+Tests:
+- JVM (`StepTimesTest`): ten steps heard, steps heard from the third on, and too little heard.
+- unit (`ondevicesettings.test.js`): the caption's new parts, and what is left over shown as "saving and the rest".
+
+Not tested on a phone.
+
+### 354 review
+
+A read-only review found:
+- **A picture started from another could show "drawing" longer than the whole time.** The steps before the first one
+  heard were assumed to have run. A picture started from another runs only its last steps, and if the engine numbers
+  them from where it starts, steps that never ran were added. Those steps are now capped at the time before the first
+  one heard.
+- **The leftover was labelled "starting the engine and saving"** for a second picture, though the engine was already
+  running. With local-dream's parts it is now "saving and the rest".
+
+Left as they are:
+- After the OpenCL retry (SD 1.5 on an old GPU), the failed try shows only in the leftover.
+- A 0-based step counter would move one step from "drawing" to "getting ready".
+
+Tests:
+- JVM: a picture started from another.
+- unit: the leftover's label with the engine already running.
+
+## 355 – NovaAnime's steps: 12 to 6, counted as the engine draws them
+
+Owner, with NovaAnime v3 pictures: "can't change steps. It says steps total is 12 while generating." The Steps menu for
+the listed Anima models offered only the usual 12–50, so nothing under the 10 each zip was made for. The bar said
+"Step 1 of 12" for 10 steps. The new caption said "starting the engine 47.2 s · drawing 94.5 s · decoding 3.3 s ·
+saving and the rest 26.0 s", with 26 s unexplained.
+
+**Why 12:** local-dream's pipeline (`Pipeline::generate` in v3.0.0-alpha.8, the bundled engine, for every model but
+the DiT ones) numbers its events 1…T, with T = steps + 2 (+1 with a start picture):
+- one after the prompt is read, and one after a start picture is encoded;
+- then one on entering each step, the first repeating the last number;
+- then T−1 after the last step, and T after the decoder.
+
+Decision 354's split read those as steps: it put the prompt into "drawing" and called the engine's last checks
+"decoding".
+
+**Changes:**
+- **Steps:** the nine listed Anima Turbo builds take 12, 10, 8 or 6 steps: "Finer (12 steps)", "Best (10 steps, as it
+  was made)", "Faster (8 steps)", "Fastest (6 steps)". CircleStone advises 8–12 for Turbo; 6 is offered as the
+  fastest and may look worse. A saved count it does not take becomes 10. `stepName` now names counts from the model's
+  own: as made is "Best", more is "Finer", fewer is "Faster", and the fewest is "Fastest". Anima Turbo's names are
+  unchanged.
+- **The bar:** `StepTimes.Track` follows the events. "Getting ready…" shows until the first step, then "Step 1 of
+  10" … "Step 10 of 10". This applies to SD 1.5, SDXL and the listed Anima, but not to UltraFix, whose own label
+  counts tiles, nor to the DiT models, which count differently.
+- **The caption's parts**, from the same events:
+  - getting ready: the prompt, and a start picture encoded;
+  - loading: the drawing model, with Low RAM;
+  - drawing: the steps, with the looks at the picture asked for;
+  - decoding: the decoder;
+  - finishing the picture: from the decoder to the PNG, in the app;
+  - saving it in the chat's files: the copy kept in the open chat's workspace (decision 308), which was the likeliest
+    part of the 26 s.
+  - Whatever is left over is "the rest".
+
+The DiT models keep 354's split.
+
+Seen in the source, not on the phone: the looks at the picture. The engine draws one on entering a step, so the first
+is of pure noise, and each costs a run of the decoder (about 3 s at 1024). "Show the picture while it is made" off
+saves that time.
+
+Tests:
+- JVM (`StepTimesTest`): 10 steps shown as 10, with the parts; a start picture at 0.6, which runs 6 steps; events of
+  another shape giving no times.
+- unit: the step names and choices, and the caption's new parts.
+- e2e (`ondevice.spec.js`): a listed Anima offers 12 to 6 and sends 8. Anima Turbo's test now checks the other model's
+  own choices.
+
+Not tested on a phone.
+
+### 355 review
+
+A read-only review checked `Track` against every path of the bundled engine: text to picture, a start picture with its
+start-step limits, painting, the non-square SDXL and Anima pictures (a start picture at 1.0), 1 step, looks on and off.
+It found no wrong count. It found:
+- **The bar was full while the last step was still being drawn.** An event says a step has begun, not that it is done.
+  Such events now carry `entering`, and the bar stands at the steps done, creeping towards the one being drawn.
+- **"loading" included the first look at the picture.** The engine decodes the noise before it says the first step
+  has begun. With a look there, nothing was loaded (Low RAM has no looks), so that time now counts as drawing.
+- **"Reading the prompt…"** also covered encoding a start picture and loading with Low RAM. It now says "Getting
+  ready…", as the bar's block does.
+- **Pasted or history settings** with 20 steps were kept for a listed Anima model and quietly became 10. They now take
+  the nearest count it has (20 → 12), with a note (`nearestSteps`).
+
+Left as is: an Anima model you imported keeps the usual 12–50. It may not be a Turbo build, which needs fewer steps.
+
+Tests:
+- JVM: a look at the first step counted as drawing.
+- unit: `nearestSteps`.
+- e2e: the bar stands at 0 while the first step is drawn.
+
+## 356 – Anima Turbo takes 10 and 12 steps too
+
+Owner, after the first home-built NovaAnime (decision 352, built on their PC from the handoff): "so it works but max
+steps and size is different." It made 768 × 768 in 23 s (prompt 1.3 s, loading 5.0 s, drawing 14.8 s at 8 steps),
+against 78–171 s for local-dream's NovaAnime at 1024. Its Steps menu stopped at 8, while local-dream's went to 12.
+
+- **Steps:** the app's Anima Turbo engine takes 1–50 steps on ComfyUI's simple schedule at shift 3
+  (`pipeline.cpp sigmas`). Only the menu held it to 8, 6 and 4. CircleStone advises 8–12 for Turbo, so Anima Turbo v1.1
+  and every home-built Turbo zip now offer 12, 10, 8, 6 and 4 (`TURBO_STEPS`): "Finest (12 steps)", "Finer (10 steps)",
+  "Standard (8 steps, as it was made)", "Faster (6 steps)" and "Fastest (4 steps)". More steps take proportionally longer:
+  about 18.5 s of drawing at 10 and 22 s at 12, from the 14.8 s measured at 8.
+- **Names:** the count a model was made for is now "Standard". "Best" read wrong once finer counts sat above it. The
+  listed Anima models read "Finer (12 steps)" and "Standard (10 steps, as it was made)".
+- **Sizes, not changed:** the build has six graphs, `s512x512`, `s384x672`, `s672x384`, `s768x768`, `s576x1024` and
+  `s1024x576`, so 768 is its largest square and 1024 only the long side of 576 × 1024. A 1024 × 1024 picture needs:
+  - a rebuild on the PC with `s1024x1024` added to `SHAPES`, about 1 more hour;
+  - a decoder with that graph: the published `dec.bin` has the six only, and the build guide's `export_dec.py` makes one;
+  - the app to offer the sizes a build's `part0.bin` holds, instead of a fixed 768 and 512.
+  
+  Not done yet.
+
+Tests: unit tests for the names and choices, both kinds of Anima, and a count it does not take becoming 8. e2e: Anima
+Turbo's menu lists the five.
+
+Not tested on a phone.
+
+### 356 review
+
+A read-only review confirmed the engine takes 10 and 12: `sigmas()` stays in range, nothing is sized for 8 steps, and
+Java clamps to 1–50. It found:
+- **A chat's "fast" picture would be 12 steps, the slowest.** Not so: a chat's picture (`makeImage({ chat: true })`)
+  drops its quality's count for any model with its own defaults, which includes both kinds of Anima, and takes the
+  Image tab's choice. Checked in the code, unchanged.
+- **The handoff still said "8, 6 or 4".** Fixed.
+- **1024 × 1024 would also need `pack_for_phone.py`'s size check widened.** The list of sizes lives in the published
+  build's `build_shapes.sh` (`SHAPES`), the decoder's export in its `export_dec.py`. Noted for when it is done.
+
+## 357 – An Anima Turbo build of one's own offers the sizes it holds: 1024 × 1024 too
+
+Owner, after the first home-built NovaAnime (decision 356): "so it works but max steps and size is different", then
+"can you create a handoff about that rebuild?" The steps were decision 356. The size needs a rebuild on the PC, which
+the app has to be ready for.
+
+**The handoff:** `docs/novaanime-1024-rebuild-handoff.md`, for the Claude session on the owner's PC that made the first
+build. It covers:
+- what the first build left: the six sizes' converted programs, so only `1024x1024` is converted;
+- moving the old pieces aside, since `build_shapes.sh` skips a piece already built;
+- `SHAPES` with the seventh size, `JOBS=1`, and what to do if a packing job is killed, without raising WSL's memory
+  past 20 GB;
+- the decoder with the same sizes (`export_dec.py STAGE=shapes`, `build_small_ms.sh dec`) and its weights' source;
+- packing, the phone, and what to report.
+
+The tall and wide 1024 sizes (896 × 1152, 1152 × 896) are optional there.
+
+**The app:**
+- **Sizes read at import.** A context binary keeps its graph names as text. So when a zip unpacks to an Anima Turbo
+  build, `TurboSizes` scans its four pieces and `dec.bin` for names `s<W>x<H>`:
+  - each name must stand alone, with each side a multiple of 16 from 256 to 2048;
+  - a size counts only when all five files name it, because the engine loads that graph from each;
+  - a name split across two reads is still found.
+  
+  On the published files it finds the six in 0.1 s. The names sit in the first 8 MB of `part0.bin`.
+- **The import keeps them.** `ownKind(files, sizes)` keeps `sizes`, and the Size menu offers each square it holds
+  ("Largest (1024)" with `1024x1024`).
+  - With nothing read (an older import, or junk) it is the six, as before.
+- **A shape and side are the nearest size the build holds:** the same shape first, then the nearest long side, the
+  smaller on a tie.
+  - The 1024 class asks for 1024 × 1024, 896 × 1152 and 1152 × 896. A build without the tall and wide ones makes
+    576 × 1024 and 1024 × 576 there.
+  - A size of one's own snaps the same way. Before, the 768 class started at a long side of 900 for every shape. Now a
+    square snaps to 768 from a long side of 641 (800 goes to 768 rather than 512), and a portrait or landscape snaps to
+    the 1024-long one from 849.
+  - The listed Anima Turbo is unchanged (sides 768 and 512).
+- **`pack_for_phone.py`** finds the sizes the same way. It prints the ones the app will offer and those beyond the
+  published six, and warns for a size missing from a piece or the decoder, naming the file.
+
+Tests:
+- JVM (`TurboSizesTest`): names among binary data, split across every read length, at the end of the file, parts of
+  longer words and odd sizes refused, and only sizes every file names.
+- unit: a seven-size and a nine-size build's sides, shapes and own sizes; nothing read or junk → the six; a build with
+  no square; the published model's sides unchanged.
+- e2e: a seven-size zip imported, Size lists 1024/768/512, a picture made at 1024 × 1024 and a portrait at 576 × 1024,
+  and the sizes kept over a reload.
+- The packer was run on test folders (seven sizes; a decoder without 1024; a name across the 16 MB read).
+
+Not tested: the rebuild itself, a real seven-size zip on the phone, and the 1024 graph's speed and memory there.
+
+### 357 review
+
+A read-only review found the scanner and the stored-model fallback sound, and the handoff's commands matching the
+published scripts. Fixed:
+- **Ties went to the slower size.** A custom 640 × 640 made 768 × 768. Ties now go to the smaller size.
+- **A square side with no class of its own** (a build holding 640 × 640) was offered but made the 512 class. It now
+  makes that square, and 9:16 and 16:9 at that long side.
+- **Using a past picture's settings** took the 1024 side for a 576 × 1024 portrait that the 768 side also makes. It
+  now takes the smallest side that makes it.
+- **The import's size check could not be cancelled and said nothing.** It reads about 2.5 GB after the unzip. The
+  status now reads "Reading which picture sizes it holds…", and Cancel stops it (checked every 4 MB).
+- **`pack_for_phone.py` could take a name that runs into a word** when it lay exactly at its 64-byte overlap between
+  reads. Matches in the overlap's first 32 bytes, already decided in the read before, are now skipped. Sizes of the
+  same area print in a fixed order.
+- **The handoff:**
+  - It relied on `~/nova/env.sh`, which only the owner's PC has. The plain settings are now there as a fallback.
+  - It now says that every new shell (after `wsl --shutdown`) needs step 0 again.
+  - `export_dec.py` first runs test-set checks when `testset/prompts.json` exists. The handoff says to move that file
+    aside.
+  - `curl -f`, so a 404 is not saved as the weights.
+
+Tests: JVM, Cancel stopping the scan. The unit and e2e tests are unchanged in what they check; ties went to the expected
+side already.
+
+## 358 – A handoff for JANIMA, in folders of its own
+
+Owner: "Janima a fine tuned of anima. Would that work on phone if I convert it?", then "create a handoff for janima
+convert". They keep the six sizes: "I think right now I am satisfied with this small resolution."
+
+JANIMA (civitai.com/models/2642932) is a fine-tune of the 2B Anima under CircleStone's licence, made for about 24–30
+steps at CFG 5. So it takes NovaAnime's path: the Turbo merge, a ComfyUI check, the published build, and a zip for the
+app's import (decision 352). `docs/janima-npu-handoff.md` is for the PC session that built NovaAnime, and says only
+what differs:
+- **Its own `MODELS` and `WORK` folders.** `build_shapes.sh` skips sizes already converted in `WORK`, so a second model
+  built in NovaAnime's `WORK` would silently be NovaAnime again. The merge must carry the name the scripts read
+  (`anima-turbo-v1.1.safetensors`), so it gets its own `MODELS` too. The handoff says how to spot the mistake:
+  "already converted" in a new `WORK`, or JANIMA drawing like NovaAnime.
+- Not `~/nova/build_all.sh` as it is: it has NovaAnime's paths and done-markers.
+- Getting the file from Civitai through Windows, finding the Anima it was trained from, and refusing the different
+  29B "OOO_ANIMA".
+- The ComfyUI check against JANIMA at its own settings, with what to change for each kind of fault.
+- Its own prompt reader when the adapter changed: never NovaAnime's.
+- Six sizes, Standard only; 1024 later through `docs/novaanime-1024-rebuild-handoff.md` in JANIMA's folders.
+
+No app change: an Anima Turbo zip of any Anima imports as NovaAnime's did.
+
+Not checked: JANIMA's file, its base, the merge's look, the build and the phone.
+
+### 358 review
+
+A read-only review confirmed the isolation: every path the build scripts touch is under `MODELS` or `WORK`, and the
+three files linked into `MODELS` are all these steps read. Fixed:
+- **The 1024 pointer** now lists every NovaAnime path to change in the 1024 handoff: the prompt reader's folder, the
+  old-pieces folder, `env.sh` resetting the folders, and the zip's name.
+- **A merge again after the build started** would have been built over with the old one ("already converted"). The
+  handoff now says to start JANIMA's `WORK` afresh.
+- **The prompt reader** is an explicit either/or by what the merge said. The packer cannot tell a wrong one.
+- "already converted" means a wrong `WORK` only on the first run, and `tee` hides the exit status.
+- JANIMA itself is linked into ComfyUI for the comparison, and `--base` follows the base step 1 found.
+
+## 359 – Anima Turbo follows a guide picture
+
+Owner: "the anima models don't have image to image? I realized when the agent tries to use the same image it said it
+can't", then, offered a guide picture first or a true start picture later: "do guide pic first".
+
+The app's Anima Turbo engine (Anima Turbo v1.1, and home-built zips such as NovaAnime) has no picture encoder, so it
+cannot start from a picture (decision 324). Its drawing pieces carry kohya's Anima-LLLite any-test-like-v2 adapter:
+- every published build has it, and the NovaAnime handoff builds it in;
+- the extra inputs are `cemb`, the guide embedding, and `st`, its strength;
+- the engine fed both as zeros.
+
+The same published build has the guide reader, `ms/guide.bin`: 2.8 MB, the six sizes, grey picture → `cemb`. So a
+picture can guide the layout and pose of a new one. Colours and details come from the prompt.
+
+**The engine** (`pipeline.cpp`):
+- A request may carry `guide` (a file of width × height grey floats 0..1), `guideBin`, `guideStrength` and `guideEnd`.
+- The guide reader's graph for the size is loaded, run once and let go. Its picture input is taken channels-first or
+  channels-last, whichever the file has; its output must be (1, L, 32).
+- `st` is the strength while the noise level is at or above ComfyUI's `percent_to_sigma(guideEnd)` on shift 3, and 0
+  after. The build's notes advise end_percent 0.5, which is sigma 0.75: 5 of 8 steps, 6 of 12.
+
+**Java:**
+- `GuideInput` turns the picture into Rec. 601 grey floats and keeps the strength to 0.1–2.
+- `generateTurbo` decodes the picture (already cut to the size), writes the floats to the cache and finds the guide
+  reader by name in the models folder. It deletes the file after.
+
+**The app:**
+- **Anima Turbo's picture is a guide:** "🖼 Follow a picture's layout".
+  - The box has its own "How closely to follow it" (0.2–1.5, default 1, kept with the draft) in place of "How much to
+    change".
+  - No painting: a mask is refused with why, from the Image tab and from a chat.
+  - It works at the six published sizes; another size is refused with why.
+- **The guide reader is downloaded the first time** (2.8 MB, pinned, checked by its sha256), once for every Anima Turbo
+  model. If it has gone from the phone, it is fetched again the time after.
+- **The picture's line** reads "following the guide picture's layout (1)".
+- **A chat's make_image** with `start_from` on Anima Turbo follows the picture. Its result says so, and the tool's
+  description tells the model that this keeps layout and pose, with no change amount and no mask.
+
+Tests:
+- engine host tests: the input layouts and clamping, end_percent 0.5 being sigma 0.75, and the steps guided at 8;
+- JVM: the grey floats, the strength range, and the request;
+- unit: the guide reader's source, size and hash, the six sizes, and the strength;
+- e2e: a guided picture at 576 × 1024, the reader fetched once, strength 1.3 passed on, no "how much to change" and
+  no painting.
+
+Not tested: the guide on the phone's NPU, meaning whether the reader's graph loads and how strongly the picture
+guides.
+
+### 359 review
+
+A read-only review found the engine, Java and app paths sound. It checked:
+- the grey 0..1 input matches the exporter, which scales it itself;
+- the guide graph is released on every path;
+- the request reaches the engine whole;
+- the chat path is guided and its mask refused.
+
+Fixed:
+- **The Image tab's Stop did not stop the guide reader's first download.** The picture was then made anyway. Stop
+  now cancels that download.
+- **After a restored backup or a cleared models folder, the guide reader was still counted as downloaded.** The first
+  guided picture then failed. The check of what is on the phone now covers it.
+- **Paint from another model stayed drawn, with its "Clear the paint", once an Anima Turbo model was picked.** Both are
+  hidden for a guide. The paint was already left out of the picture.
+
+Kept: at 8 steps the 5th noise level is exactly 0.75, ComfyUI's end_percent 0.5, and it counts as guided. ComfyUI's
+control ranges include their ends.
+
+## 360 – Memory on or off for a whole persona
+
+**Asked:** switch learning and memory off and on for one persona, in every chat with it, not only one chat.
+
+**What there was:** two switches. Settings › Memory switched memory off for the whole app. "Use & learn memory in this
+chat" switched it off for one chat (incognito 🕶).
+
+**The new switch:** `persona.noMemory`, kept with the persona and in backups. While it is on:
+- the persona learns nothing: no facts after replies, no notes of what happened, no "remember…" batch;
+- it is sent none of its memories, no past-chat notes and no earlier words from other chats;
+- the agent's `memory` tool is not offered, and a call made anyway reads and saves nothing;
+- what it already remembers is kept, not deleted, and is back when the switch is on again.
+
+**Where it is:** the persona editor, "🧠 Learn & use memory". (At first also a second switch in the chat sheet; see
+the follow-up below.)
+
+**How it is checked:** `memoryOn(conv, persona)` in `core.js` now also reads the persona. With no persona given it
+uses the chat's persona, or none in a group. Every place that sends or learns passes the persona that speaks:
+- in a group, each member learns and recalls by its own switch;
+- an @mentioned guest likewise.
+
+Also:
+- the header's 🕶 shows when the chat's persona has memory off, not only an incognito chat;
+- the chat's 🧠 list says whose switch is off;
+- Settings › Memory's list, filtered to that persona, says its memories are kept but not used.
+
+**Also changed:** an incognito chat now also hides the `memory` tool (and moves the learning mark, see the review). Before, the agent could still list and add
+memories there, which "nothing is learned or used" did not match.
+
+**Kept as it was:** "# something" typed in a chat still saves a shared memory. It is the user's own, explicit note.
+
+Tests:
+- unit: the tool is not offered with memory off, and a call reads and saves nothing;
+- e2e:
+  - switched off in the chat sheet: no learning and no memories sent, in that chat and a new one;
+  - it stays off after a reload;
+  - switched on again in the editor: it learns and remembers again;
+  - with tools on, the `memory` tool goes and the others stay.
+
+### 360 review
+
+A read-only review checked every place memories are sent or written. Sending was covered everywhere: normal replies,
+groups, guests, continue, impersonate, btw, proactive messages and phone models all build the prompt in one place,
+which checks the speaker. Smart memory, cross-chat words and helper tools are gated per speaker.
+
+Fixed:
+- **What was said while memory was off was learned once it was on again.** Assistant chats learn in batches from a
+  mark. That mark did not move while memory was off, so the next batch read the private messages too. The incognito
+  switch already had this hole. A reply with memory off now moves the mark past itself.
+  - Cost: messages waiting for a batch when memory is switched off (at most 2 at "every 3") are not learned.
+- **The same for notes of what happened.** A stretch where no speaker's memory is on is now passed over, not noted
+  later.
+- **Notes followed the chat's persona, not each speaker.** With the host off, an @mentioned guest whose memory is on
+  got no notes. Notes now check each speaker.
+- **The `memory` tool followed the chat's persona, not the speaker.** In a group it was offered to a member whose memory
+  is off; the call was refused, so nothing leaked. It is now offered by the speaker's own switch.
+- **The switch travelled in chat exports.** A shared chat could arrive with a character's memory silently off.
+  Re-importing your own chat after switching it made a duplicate character. The switch is now left out of the export
+  and of the "same character" check.
+- **In a group whose first member is off,** the chat's 🧠 list said "off" and pointed to a switch that groups do not
+  show. The list and the context meter now use the first member whose memory is on.
+
+Tests:
+- e2e: back in the first chat after switching on, the batch holds only the new message;
+- e2e: notes after a stretch with memory off hold only what came after;
+- unit: the export leaves the switch out, and the same character is still found.
+
+### 360 follow-up: one switch per place
+
+The owner asked for the chat sheet's persona switch to go: the persona's memory is set in its persona settings. They
+also asked whether the chat's own "Use & learn memory in this chat" conflicts with it.
+
+It does not; memory works only when all three are on: Settings › Memory (the app), the persona, and the chat. It did
+look like a conflict, though. With the persona off, the chat's box still showed ticked, a choice that changed nothing.
+
+Now:
+- **The chat sheet has only the chat's switch.**
+- **While the chat's persona has memory off, that switch shows unticked and greyed,** with "Memory is off for <name> in
+  its persona settings…" under it.
+- **The chat's own choice is kept.** It is back as it was when the persona's memory is on again.
+- A group shows no note: each member has its own switch.
+
+The e2e tests switch it in the persona editor and check the greyed box, the note, and the chat's choice coming back.
+
+## 361 – The Image Studio: making pictures on a page of its own
+
+**Asked:** move image generation away from the image model list, which had grown cramped. Add an "Image Studio"
+under Settings › App, on a new page, and make it look good.
+
+**What it was:** On-device models › Image held everything in one long sheet: the prompt and every choice for making a
+picture, the results, then the lists of models, upscalers and your own models.
+
+**Now:**
+- **🎨 Image Studio** is a sheet of its own, almost the full height of the screen. It opens from:
+  - Settings › App › Image Studio;
+  - a card at the top of On-device models › Image;
+  - `/imagine`;
+  - the toasts that say a model is ready.
+- **Its parts are cards:**
+  - ✍️ Prompt, with 📋 Paste and 🕘 History as chips in its heading;
+  - 🧩 Model & size: the model across the width, then Quality, Shape and Size in a grid, and 📡 Another phone when
+    paired;
+  - 🎚 Fine-tune: CFG, sampler, seed;
+  - 🖼 From a picture.
+- **Generate** sits in a bar that stays at the bottom while the page scrolls, with the picture count and Stop.
+- **Results** come under it as before.
+- **Studio settings** are folded away: how often the picture shows, how long the engine stays loaded, tag
+  suggestions, chat models' use.
+- **With no image model,** the studio shows an empty page that says so, with "Get an image model".
+- **📴 Models** in the studio's header goes to On-device models › Image. The two sheets swap rather than stack, as the
+  models sheet sits under the studio's.
+- **The Image tab** keeps only the models: the studio card (which names the models ready), image models, upscalers,
+  lending the engine to another phone, and your own models.
+- **A model's own switches** (Low RAM, one DiT half) stay on its row in the list. They belong to the model, not to one
+  picture.
+
+**How:** the generation markup moved whole, with every id kept. The code that draws it (`render()` in `models-ui.js`)
+now runs while either sheet is open. Settings › App's menu items open pages only when they have a `data-page`.
+
+Tests:
+- e2e: the studio from Settings › App; its empty state; to the models and back; the model list without the prompt;
+  the folded settings; the sticky Generate; a picture made.
+- The Image tab tests now make pictures in the studio, and switch the model's own settings in the list.
+- Checked by screenshots at a phone's width.
+
+## 362 – Newer samplers for Anima Turbo (ER-SDE, Res multistep, DPM++ 2M), and the picker's title
+
+**Asked:** "We limit the samplers? janima model recommended to use er_sde or other modern samplers." The screenshot
+also showed the Sampler picker titled "Follow the prompt (CFG) 1".
+
+**Where they go.** Only the Anima Turbo engine (our own engine, decision 324 onwards, which also runs a converted
+JANIMA) gets new samplers: it now offers DPM++ 2M, Euler, Euler a, ER-SDE and Res multistep. The plain Anima
+engine is local-dream's own, which only knows Euler and Euler a, so it keeps those two. SD 1.5/SDXL models keep
+their list; the two new names are not offered there, and a saved "er_sde" falls back to DPM++ 2M for them
+(`samplerFor`). The Java side passes a Turbo sampler through only if it is in `TURBO_SAMPLERS`, otherwise Euler.
+
+**How they work.** Anima is a flow model: x = (1−σ)·x0 + σ·ε, and the model's velocity v gives
+denoised = x − σ·v. Each sampler is written from its paper, in the same σ terms:
+- DPM++ 2M (Lu et al., arXiv 2211.01095): second order from the previous denoised, in log-SNR steps; the last step
+  (σ = 0) lands on the denoised.
+- Res multistep (the RES exponential integrator of Zhang et al., arXiv 2308.02157): the RES second-order
+  multistep with φ functions, no added noise.
+- ER-SDE-Solver-3 (Cui et al., arXiv 2309.06169): third order with the λ·(e^(λ^0.3)+10) noise scaler and 200-point
+  integrals, and fresh noise each step. σ = 1 has no log-SNR, so its first level starts a hair below (0.99996666 on
+  the shift-3 schedule); the starting noise is still drawn at σ = 1.
+ComfyUI's sampling code is GPL: it was read for its conventions (that offset, the default scaler) and nothing was
+copied. To check the C++ independently, a small Python version of the three samplers (kept out of the repository)
+gave reference numbers on a fixed toy model; the host test (`scripts/test-anima-host.sh`) now checks each sampler
+against those to 2e-5, after 7 and after all 8 steps, and that ER-SDE with noise stays finite.
+
+**The picker's title.** A select inside its own label (`<label>Sampler <select>`) took the label of the field
+before it, so the Sampler sheet said "Follow the prompt (CFG) 1". `labelBefore` now uses the field's own label
+first (without its value and greyed note). And since the custom picker lists hidden options too (greyed), the
+sampler options are rebuilt for each model instead of hidden.
+
+**Not tested on the phone:** how ER-SDE and Res multistep look on JANIMA, and their speed (ER-SDE does the same one
+model call per step, so it should cost the same as Euler a).
+
+## 363 – Anima Turbo takes 16, 20 and 24 steps too
+
+Owner: "why the converted models their steps are limited 8 and not more than that?", then "yes add more."
+
+The converted models (NovaAnime, JANIMA) are Turbo merges: Anima Turbo is mixed in, which is made for 8 steps at
+CFG 1. The engine takes 1–50 steps (decision 356); only the menu stopped at 12, CircleStone's advice for Turbo. A merge
+of a model made for many more (JANIMA's 24–30) may still gain from more, especially with ER-SDE (decision 362), so
+every Anima Turbo model now also offers 16, 20 and 24 (`TURBO_STEPS`): "Finest (24 steps)", "Finer (20 steps)",
+"Finer (16 steps)", then 12 to 4 as before. A pasted or asked count snaps to the nearest of these (`nearestSteps`), so
+30 is 24 now; a stored count it does not take still becomes 8. A hot phone still lowers them to 12 (and a very hot one
+to 8), with its note. Drawing time grows with the steps: about 1.9 s each at 768 × 768, so 30 s at 16 and 45 s at 24.
+
+The JANIMA handoff's list of the app's steps is updated.
+
+Tests: unit tests for the names, choices and snapping; the e2e Turbo test lists the eight.
+
+Not tested on the phone: whether more steps look better on a Turbo merge, or overcook it.
+
+## 364 – Copy a picture to the clipboard from the viewer
+
+Owner, with a screenshot of the picture viewer (Download, Save as…, Share): "Add a copy image to clipboard here in the
+image previews."
+
+The viewer now has **📋 Copy picture** for PNG, JPEG, GIF and WebP pictures: a generated one in the Image Studio, one
+in a chat, and one among a chat's files. A toast says "Copied the picture", or why it could not.
+
+- **On the phone** (`ClipPlugin.copyImage`): Android's clipboard holds a picture as a content link, not the bytes. The
+  picture is written to the cache's `share/` folder, the one the file provider already hands out for Share, as
+  `clip-<its name>` (the name kept to letters, digits, `.`, `-` and `_`, else `picture.png`), and its link goes on the
+  clipboard. Android lets the app that pastes it read it. Each copy deletes the copy before it.
+- **Pasting it back into Chronicle:** the clipboard reader refused all of the app's own links (so another app cannot
+  make it read its private files). It now also takes its own `share/clip-` copies, and nothing else of its own.
+- **In a browser:** `navigator.clipboard.write` with a PNG, the one picture type browsers take; another type is
+  turned into a PNG first.
+- The temporary-file cleaner (decision 321) may delete share files older than an hour, a copy among them; pasting
+  after that gets nothing.
+
+Tests: e2e for the button (a workspace picture and a Studio picture; its message when the phone refuses), JVM for the
+file name.
+
+Not tested on the phone: pasting into other apps (Gboard, messengers) and back into Chronicle.
+
+## 365 – CFG for Anima Turbo
+
+Owner: "allow me to adjust cfg too for turbo models."
+
+The Anima Turbo engine ran the drawing model once a step, with the prompt: CFG 1, and "leave out" unused. Now the
+CFG slider works for every Anima Turbo model (1 to 12, still 1 by default):
+- **The engine** (`pipeline.cpp`): above 1, each step also runs the drawing model with what to leave out, and mixes
+  the two velocities as ComfyUI's CFG does: v = uncond + cfg·(v − uncond) (`cfgMix`). Both contexts come from one load
+  of the text model, and each is kept for the next picture while it stays the same (`ctx_`, `ctxNeg_`). An empty
+  "leave out" reads as "worst quality, low quality" (`DEFAULT_NEGATIVE`): the model needs a second prompt to steer away
+  from, and the empty one has no words for the prompt reader. A guide picture (decision 359) is followed in both runs.
+  A cancel is checked between the two.
+- **Time:** two model runs a step, so the drawing takes about twice as long (about 3.7 s a step at 768 × 768). The
+  note under the slider says so, and that Turbo builds are made for 1 (try 1.5 to 3; higher can look burnt).
+- **Java** (`LocalDreamPlugin.withCfg`) keeps it to 1–12 and passes "leave out" (up to 4,000 characters) only above 1.
+- **The app** keeps the CFG per model like the other choices; pasted settings and history set it too. A chat's
+  picture with an Anima Turbo model takes the CFG set for it in the Image Studio.
+
+Tests: host test for the mix and the 1–12 range (the rest runs on the NPU only); JVM for the request; e2e for the
+slider, its note, the request (CFG 2.5 with "leave out") and the CFG kept per model.
+
+Not tested on the phone: how a Turbo merge looks above CFG 1, the time, and the memory of the second text pass.
+
+## 366 – Saved prompts in the Image Studio
+
+Owner: "add prompt templates too. Like I like a prompt with settings that I made. I can save it."
+
+**⭐ Saved**, beside Paste and History under the prompt, opens the saved prompts:
+- **＋ Save the prompt and settings now** asks for a name (the prompt's start by default) and keeps the prompt, what to
+  leave out, the model, the size as width × height, steps, CFG, sampler and, when one is typed, the seed (empty: a new
+  one each time). A small picture of what the Studio shows then (if anything) is its thumbnail.
+- **The same name** (in any case) asks before replacing it; the replaced one moves to the top, keeping its id.
+- **Tapping one** puts it all back through the same path as Paste and History (`applyParams`): the model if it is on
+  this phone (else the settings go to the model picked, and a toast says so), the nearest steps it takes, the size as
+  the shape and side that make it.
+- **🗑** deletes one after asking; pictures made with it stay. A search box shows from 8 saved.
+- Kept with the app's settings (`ondevice.templates`, so in its backups), newest first, at most 100, each field
+  checked when read (`cleanTemplate`; a thumbnail only as a JPEG data URL). Never sent anywhere.
+
+The Studio's prompt heading had Paste and History beside it; with Saved they wrapped at phone width, so the three now
+sit in a row under it. `cleanParams` moved from the history's module to `src/imageparams.js` so saved prompts share it
+(and their pure parts, `src/imagetemplates.js`, are unit-tested).
+
+Tests: unit tests for checking, replacing, the limit and the summary line; e2e for save, put back (another model and
+prompt picked first), make, replace by name with a thumbnail, kept after a restart, and delete.
+
+Not tested on the phone.

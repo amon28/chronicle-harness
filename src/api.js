@@ -6,7 +6,7 @@ import { bridgeBytes } from './bridgebytes.js';
 import { modelAbilities } from './modelcaps.js';
 import { Capacitor, registerPlugin, CapacitorHttp } from '@capacitor/core';
 import { recordUsage, chatIdOf, sourceOf } from './usage.js';
-import { isLocalModel, localModels, streamLocal } from './localllm.js';
+import { isLocalModel, localModels, streamLocal, syncOnDevice } from './localllm.js';
 import { ANTHROPIC_BASE, ANTHROPIC_DEFAULT_MODEL, anthropicBase, anthropicModel, anthropicParams, goStreamFetch, listAnthropicModels, runAnthropicStream, describeAnthropicError } from './anthropic.js';
 
 export const GO_BASE = import.meta.env.VITE_GO_BASE || 'https://opencode.ai/inference/go';
@@ -102,7 +102,7 @@ export const isAnthropic = (p) => p?.kind === 'anthropic';
 async function anthropicClient(p) {
   const mod = await import('@anthropic-ai/sdk');
   const A = mod.default;
-  if (!p.apiKey) throw new Error('Add your Anthropic API key (from platform.claude.com › API keys) in Settings › Custom endpoints › Anthropic (Claude).');
+  if (!p.apiKey) throw new Error('Add your Anthropic API key (from platform.claude.com › API keys) in Settings › Account & models › Custom endpoints › Anthropic (Claude).');
   // Android: through the native GoStream plugin like every other provider (background-safe, no CORS);
   // the web build: the browser's fetch (Anthropic answers CORS for direct browser access)
   const native = isNative && p.via !== 'browser';
@@ -286,7 +286,7 @@ export async function listModels(settings) {
     settings.prefs?.zenFree !== true ? Promise.resolve([]) : listZenFree(settings),
     ...providers.map((p) => listProviderModels(p)),
   ]);
-  const local = localModels(settings.prefs?.localModel);
+  const local = localModels(settings.ondevice?.installed, settings.ondevice);
   if (go.status === 'rejected' && !local.length && !custom.some((c) => c.status === 'fulfilled' && c.value.models.length)) throw go.reason;
   const goList = go.status === 'fulfilled' ? go.value : [];
   const ids = new Set(goList.map((m) => m.id));
@@ -477,13 +477,105 @@ export const isCcModel = (id) => typeof id === 'string' && id.startsWith(CC_MODE
 let ccTextRunner = null;
 export const setCcTextRunner = (fn) => (ccTextRunner = fn);
 
-export function streamChat(settings, { model, messages, sessionId, reasoningEffort, temperature, samplers, tools, kind, source }, handlers) {
+/**
+ * Sampler settings a model refused (decision 286): a preset's min_p, top_k or repetition_penalty is not taken by every
+ * provider, and one that does not know a parameter refuses the whole request ("unsupported_parameter … min_p"). The
+ * reply is sent again without it, and it is left out for that model from then on (kept on this phone). The preset
+ * keeps it for the models that take it.
+ */
+const DROPPABLE = ['temperature', 'stop', ...SAMPLER_KEYS];
+const UNSUPPORTED_KEY = 'ocm_unsupported_params';
+let unsupported = null;
+function unsupportedMap() {
+  if (unsupported) return unsupported;
+  unsupported = {};
+  try {
+    const j = JSON.parse(globalThis.localStorage?.getItem(UNSUPPORTED_KEY) || '{}');
+    if (j && typeof j === 'object') unsupported = j;
+  } catch {
+    /* none kept */
+  }
+  return unsupported;
+}
+export const unsupportedParams = (model) => [...(unsupportedMap()[model] || [])];
+export function forgetUnsupported(model) {
+  const m = unsupportedMap();
+  if (model) delete m[model];
+  else for (const k of Object.keys(m)) delete m[k];
+  try {
+    globalThis.localStorage?.setItem(UNSUPPORTED_KEY, JSON.stringify(m));
+  } catch {
+    /* kept in memory only */
+  }
+}
+function learnUnsupported(model, param) {
+  const m = unsupportedMap();
+  m[model] = [...new Set([...(m[model] || []), param])];
+  try {
+    globalThis.localStorage?.setItem(UNSUPPORTED_KEY, JSON.stringify(m));
+  } catch {
+    /* kept in memory only */
+  }
+}
+/** The parameter a refused request names, when it is one this request sent and could do without. */
+export function refusedParam(text, sent) {
+  const t = String(text || '');
+  if (!/\b4(00|22)\b|unsupported|unrecogni[sz]ed|unknown|not supported|not permitted|not allowed|extra (inputs|fields)|invalid/i.test(t)) return null;
+  if (!/unsupported|unrecogni[sz]ed|unknown|not supported|not permitted|not allowed|extra (inputs|fields)|invalid param|invalid argument|does not support/i.test(t)) return null;
+  return sent.find((k) => new RegExp(`(^|[^a-z_])${k}([^a-z_]|$)`, 'i').test(t)) || null;
+}
+let onParamDropped = null;
+/** The app is told when a parameter was left out, to say so once (decision 286). */
+export const setParamDroppedListener = (fn) => (onParamDropped = fn);
+
+export function streamChat(settings, opts, handlers) {
+  let inner = null;
+  let cancelled = false;
+  let emitted = false;
+  let tries = 0;
+  const seen = (fn) => (...a) => {
+    emitted = true;
+    return fn?.(...a);
+  };
+  const go = () => {
+    const skip = new Set(unsupportedParams(opts.model));
+    const samplers = opts.samplers ? Object.fromEntries(Object.entries(opts.samplers).filter(([k]) => !skip.has(k))) : opts.samplers;
+    const o = { ...opts, samplers, temperature: skip.has('temperature') ? undefined : opts.temperature };
+    const sent = DROPPABLE.filter((k) => (k === 'temperature' ? typeof o.temperature === 'number' : k === 'stop' ? o.samplers?.stop?.length : typeof o.samplers?.[k] === 'number'));
+    inner = streamChatOnce(settings, o, {
+      ...handlers,
+      onContent: seen(handlers.onContent),
+      onReasoning: seen(handlers.onReasoning),
+      onToolCallDelta: seen(handlers.onToolCallDelta),
+      onError: (e) => {
+        const p = !cancelled && !emitted && tries < 4 && refusedParam(e?.message || e, sent);
+        if (!p) return handlers.onError?.(e);
+        tries++;
+        learnUnsupported(opts.model, p);
+        onParamDropped?.(opts.model, p);
+        go();
+      },
+    });
+  };
+  go();
+  return {
+    cancel() {
+      cancelled = true;
+      inner?.cancel();
+    },
+  };
+}
+
+function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort, temperature, samplers, tools, kind, source }, handlers) {
   if (isCcModel(model)) {
     if (ccTextRunner) return ccTextRunner({ value: model.slice(CC_MODEL.length), messages, sessionId }, handlers);
     queueMicrotask(() => handlers.onError?.(new Error('Claude Code is not set up on this phone')));
     return { cancel() {} };
   }
-  if (isLocalModel(model)) return streamLocal({ messages, temperature }, handlers, (p) => handlers.onReasoning?.(`Downloading the on-device model… ${p}%\n`));
+  if (isLocalModel(model)) {
+    syncOnDevice(settings?.ondevice); // a GGUF added from Hugging Face is known even before the model list loads
+    return streamLocal({ model, messages, temperature, sessionId, samplers, tools, reasoningEffort }, handlers, (p) => handlers.onReasoning?.(`Downloading the on-device model… ${p}%\n`));
+  }
   const route = modelRoutes[model];
   const provider = route?.providerId ? providersById[route.providerId] : null;
   const usageKind = () => kind || (String(sessionId).match(/-(memory|title|compact|group)$/)?.[1]) || (tools?.length ? 'agent' : 'chat');

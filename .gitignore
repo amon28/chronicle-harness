@@ -19,4 +19,9 @@ playwright-report/
 
 # fetched by scripts/fetch-proot.sh
 android/app/src/main/jniLibs/
+android/app/src/main/cpp/llama.cpp/
+android/app/src/main/cpp/opencl/
 __pycache__/
+.cache/
+android/app/src/main/assets/ldrt/
+android/app/src/main/cpp/qnn-sdk/

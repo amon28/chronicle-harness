@@ -184,7 +184,7 @@ public class FileModePlugin extends Plugin {
             call.reject("That path is outside the app's own files");
             return;
         }
-        Long t = call.getLong("mtime");
+        Long t = Args.whole(call, "mtime");
         if (t == null || t <= 0) {
             call.reject("mtime is required");
             return;

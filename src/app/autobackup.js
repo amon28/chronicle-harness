@@ -1,6 +1,6 @@
 // Automatic backups into a phone folder you picked: a backup zip now and then, keeping only the newest few.
-import { applyBackup, readBackup, streamBackup } from '../backup.js';
-import { canUsePhoneFolder, listFolder, openPhoneWriter, pickFolder, readPhoneFile, removePhoneFile } from '../phonefolder.js';
+import { applyBackup, readBackup, readBackupFile, streamBackup } from '../backup.js';
+import { canCopyToCache, canUsePhoneFolder, listFolder, openPhoneWriter, phoneFileToCache, pickFolder, readPhoneFile, removePhoneFile } from '../phonefolder.js';
 import { ensurePersonas } from '../personas.js';
 import { fmtBytes } from '../files.js';
 import { saveSettings } from '../store.js';
@@ -63,16 +63,29 @@ async function syncNow() {
     const names = (await listFolder(c.folder, '', false)).filter((e) => !e.isDir && NAME_RX.test(e.name)).map((e) => e.name).sort();
     const newest = names.at(-1);
     if (!newest) return toast('No backup found in that folder yet');
-    const bytes = await readPhoneFile(c.folder, newest, 500 * 1024 * 1024);
-    const parsed = readBackup(bytes);
-    if (!confirm(`Merge “${newest}” (${parsed.data.conversations?.length || 0} chats, ${parsed.data.settings?.memories?.length || 0} memories) into this phone?\n\nNewer copies win; nothing here is deleted.`)) return;
+    // a backup of any size (decision 277): copied into the app's cache and read a piece at a time, like Restore – it was
+    // read whole into memory and one over 500 MB was refused ("That file is too big (511 MB)")
+    let parsed;
+    let copy = null;
+    if (canCopyToCache()) {
+      $('#ab-status').textContent = `⏳ Reading “${newest}”…`;
+      copy = await phoneFileToCache(c.folder, newest, (done, total) => ($('#ab-status').textContent = `⏳ Reading “${newest}”: ${fmtBytes(done)}${total > 0 ? ` of ${fmtBytes(total)}` : ''}`));
+      if (!copy) throw new Error('the backup could not be read');
+      parsed = await readBackupFile(copy);
+    } else parsed = readBackup(await readPhoneFile(c.folder, newest, 500 * 1024 * 1024));
+    render();
+    if (!confirm(`Merge “${newest}” (${parsed.data.conversations?.length || 0} chats, ${parsed.data.settings?.memories?.length || 0} memories) into this phone?\n\nNewer copies win; nothing here is deleted.`)) return void copy?.drop();
+    $('#ab-status').textContent = '⏳ Merging…';
     const { settings, stats } = await applyBackup(parsed, 'merge', state.settings);
     ensurePersonas(settings);
     await saveSettings(settings);
+    copy?.drop();
+    if (stats.damaged?.length) alert(`Merged, but ${stats.damaged.length} file${stats.damaged.length === 1 ? ' was' : 's were'} damaged in the backup and left out:\n\n${stats.damaged.slice(0, 8).join('\n')}${stats.damaged.length > 8 ? '\n…' : ''}`);
     toast(`Merged ${stats.chats} changed chat${stats.chats === 1 ? '' : 's'} – reloading…`);
     setTimeout(() => location.reload(), 700);
   } catch (e) {
-    toast('Sync failed: ' + e.message, 5000);
+    render();
+    toast('Merge failed: ' + e.message, 6000);
   } finally {
     btn.disabled = false;
   }

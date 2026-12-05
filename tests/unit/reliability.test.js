@@ -19,6 +19,15 @@ describe('done check: workTracker', () => {
     w.record('shell', { command: 'node app.js' }, { ran: true });
     expect(w.pending()).toEqual([]);
   });
+  it('a picture the turn made is no work to check (decision 343): no wasted turn', () => {
+    const w = workTracker();
+    w.record('make_image', '{"prompt":"a cat"}', { paths: ['images/image-1046844418-4.png'] });
+    w.record('screenshot_page', '{"url":"https://example.com"}', { paths: ['output/page.png'] });
+    w.record('deep_research', '{"question":"x"}', { paths: ['research/report.html'] });
+    expect(w.pending()).toEqual([]);
+    // media written by any tool are not run either; code still is
+    expect(changedPaths({}, { 'images/a.png': { data: [1] }, 'song.mp3': { data: [2] }, 'report.pdf': { data: [3] }, 'app.js': { data: [4] }, 'pic.svg': { data: [5] } })).toEqual(['app.js', 'pic.svg']);
+  });
   it('a check before the change does not count', () => {
     const w = workTracker();
     w.record('run_python', '{}', {});

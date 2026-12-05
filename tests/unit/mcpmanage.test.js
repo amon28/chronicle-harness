@@ -67,7 +67,7 @@ describe('manage_mcp', () => {
     expect(settings.mcpServers.at(-1)).toMatchObject({ name: 'Weather', url: 'https://weather.example/mcp', headers: 'X-Units: metric', registry: 'io.github.acme/weather' });
     const r = await call({ action: 'add', registry: 'io.github.acme/mail' });
     expect(r.ok).toBe(false);
-    expect(r.result).toMatch(/needs Authorization, which is a secret – those are the user's to enter. Ask them to add it in Settings › MCP servers › Find servers/);
+    expect(r.result).toMatch(/needs Authorization, which is a secret – those are the user's to enter. Ask them to add it in Settings › Connections › MCP servers › Find servers/);
     expect(settings.mcpServers.some((x) => x.name === 'Mail')).toBe(false);
     const s = await call({ action: 'search', query: 'mail' });
     expect(s.result).toMatch(/Authorization \(secret – the user enters it\)/);
@@ -82,7 +82,7 @@ describe('manage_mcp', () => {
     settings.mcpServers[0].url = 'https://needs-auth.example/mcp';
     const a = await call({ action: 'test', name: 'notes' });
     expect(a.ok).toBe(false);
-    expect(a.result).toMatch(/needs a sign-in: ask the user to open Settings › MCP servers and tap Sign in/);
+    expect(a.result).toMatch(/needs a sign-in: ask the user to open Settings › Connections › MCP servers and tap Sign in/);
   });
   it('set_tools, disable, trust and remove, each after an OK', async () => {
     await call({ action: 'set_tools', name: 'notes', disable_tools: ['write'], enable_tools: ['wipe'] });

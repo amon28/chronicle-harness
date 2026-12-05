@@ -4,6 +4,9 @@
  * session/new, session/prompt), its notifications (session/update) and its requests (session/request_permission).
  * We offer no file system or terminal to the agent: it works on the PC's own files.
  */
+/** The AIR extension of claude-agent-acp: with asyncTasks declared it reports background work (decision 284). */
+const ASYNC_TASKS_META = { jetbrains: { air: { version: 1, capabilities: ['asyncTasks'] } } };
+
 export class AcpClient {
   /** http(url, { method, headers, body, timeoutMs }) → { status, body } */
   /**
@@ -29,6 +32,7 @@ export class AcpClient {
     this.closed = false;
     this.info = null;
     this.configs = new Map(); // session id → its configOptions (model, effort, mode…), as the agent last sent them
+    this.replaying = new Set(); // sessions whose session/load is under way (their history comes back as updates)
   }
   async post(msg, path = '/send') {
     // 45 s: a busy phone (Claude Code working under proot) can be slow to take a message it does deliver
@@ -127,7 +131,8 @@ export class AcpClient {
     if (m.method === 'session/update') {
       const u = m.params?.update || {};
       if (u.sessionUpdate === 'config_option_update' && Array.isArray(u.configOptions)) this.configs.set(m.params?.sessionId, u.configOptions);
-      return this.onUpdate(u, m.params?.sessionId);
+      // a session being loaded replays its history as updates: said, so they are not taken for new work (decision 284)
+      return this.onUpdate(u, m.params?.sessionId, this.replaying.has(m.params?.sessionId));
     }
     if (m.method === 'session/request_permission' && m.id != null) {
       // not awaited: a question waiting for its answer must not hold up every chat's stream (like bridge/mcp above)
@@ -189,7 +194,7 @@ export class AcpClient {
       /* the loop finds out what is wrong */
     }
     this.loop().catch((e) => this.fail(e)); // a bug in the loop must still end as a failure, not a silent stop
-    this.info = await this.request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, session: { cursors: {} } }, clientInfo: { name: 'chronicle', version: '1' } });
+    this.info = await this.request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, session: { cursors: {} }, _meta: ASYNC_TASKS_META }, clientInfo: { name: 'chronicle', version: '1' } });
     return this.info;
   }
   /** Does the agent take a system prompt on session/new (sessionCapabilities.systemPrompt, e.g. claude-agent-acp)? */
@@ -209,8 +214,13 @@ export class AcpClient {
   /** The agent's session from before, if it can load sessions. */
   async loadSession(sessionId, cwd = '.', { mcpServers = [], meta = null } = {}) {
     if (!this.info?.agentCapabilities?.loadSession) return false;
-    const r = await this.request('session/load', { sessionId, cwd, mcpServers, ...(meta ? { _meta: meta } : {}) });
-    if (Array.isArray(r?.configOptions)) this.configs.set(sessionId, r.configOptions);
+    this.replaying.add(sessionId);
+    try {
+      const r = await this.request('session/load', { sessionId, cwd, mcpServers, ...(meta ? { _meta: meta } : {}) });
+      if (Array.isArray(r?.configOptions)) this.configs.set(sessionId, r.configOptions);
+    } finally {
+      this.replaying.delete(sessionId);
+    }
     return true;
   }
   /**
@@ -259,6 +269,10 @@ export class AcpClient {
   cancel(sessionId) {
     return this.notify('session/cancel', { sessionId }).catch(() => {});
   }
+  /** Stop one background task of a session (a command Claude Code left running), not the turn (decision 284). */
+  stopTask(sessionId, asyncTaskId) {
+    return this.request('_session/async_task/stop', { sessionId, asyncTaskId });
+  }
   /** Let go of the connection (Claude Code restarted or stopped, the agent removed): what still waits fails now. */
   close() {
     this.closed = true;
@@ -295,6 +309,14 @@ function rawText(r) {
 
 export function readUpdate(u) {
   switch (u.sessionUpdate) {
+    // Claude Code's background work (claude-agent-acp's async tasks, decision 284): a command it left running, a
+    // monitor, or a turn it took by itself (taskType "turn") when one of them finished
+    case 'async_task_spawned':
+      return u.asyncTaskId ? { task: { id: u.asyncTaskId, state: 'running', name: u.name || '', type: u.taskType || 'task', desc: u.description || '', canStop: u.canStop !== false, ...(u.toolCallId ? { toolCallId: u.toolCallId } : {}), ...(u.outputFilePath ? { out: u.outputFilePath } : {}) } } : {};
+    case 'async_task_progress':
+      return u.asyncTaskId ? { task: { id: u.asyncTaskId, ...(u.description ? { desc: u.description } : {}), ...(u.summary ? { summary: u.summary } : {}), ...(u.lastToolName ? { lastTool: u.lastToolName } : {}), ...(u.outputFilePath ? { out: u.outputFilePath } : {}), ...(u.toolCallId ? { toolCallId: u.toolCallId } : {}) } } : {};
+    case 'async_task_state_update':
+      return u.asyncTaskId ? { task: { id: u.asyncTaskId, ...(u.state ? { state: u.state } : {}), ...(u.summary ? { summary: u.summary } : {}), ...(u.outputFilePath ? { out: u.outputFilePath } : {}), ...(u.toolCallId ? { toolCallId: u.toolCallId } : {}) } } : {};
     case 'agent_message_chunk':
       return { text: u.content?.type === 'text' ? u.content.text : '' };
     case 'agent_thought_chunk':
@@ -368,8 +390,26 @@ export function acpRounds(parts) {
 }
 
 /**
- * An agent's reply as plain text for a model that was not that agent (the chat went back to a normal model) or for a
- * new session's context: what it said and, in brackets, what it did – its tool calls were never the other model's.
+ * An agent's reply as the turn a normal model gets back when the chat went back to it (decision 342): its words, and
+ * its steps named at the end as that agent's own. They were inline "[Tool: Bash …]" markers in the model's own voice,
+ * and a model then copied them – it called Bash or mcp__chronicle__… (tools it does not have) or wrote steps as text.
+ */
+export function agentTurnForModel(parts, who = 'Claude Code') {
+  const words = (parts || [])
+    .map((p) => (p.t === 'text' ? p.s : '\n'))
+    .join('')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  const steps = (parts || []).filter((p) => p.t !== 'text').map((p) => `${p.kind === 'execute' ? 'ran ' : ''}${String(p.title || 'a tool').replace(/\s+/g, ' ').slice(0, 200)}${p.status === 'failed' ? ' (failed)' : ''}`);
+  if (!steps.length) return words;
+  // a long turn: its last steps (the latest edits and commands are the ones that matter now)
+  const list = steps.length > 16 ? [`${steps.length - 16} earlier steps`, ...steps.slice(-16)] : steps;
+  return `${words ? words + '\n\n' : ''}(${who} wrote this reply; its steps, done with its own tools – not yours: ${list.join('; ')})`;
+}
+
+/**
+ * An agent's reply as plain text for a new agent session's context (decision 252): what it said and, in brackets, what it
+ * did, where it did it.
  */
 export function agentReplyText(parts) {
   return (parts || [])

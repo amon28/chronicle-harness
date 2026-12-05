@@ -320,9 +320,10 @@ describe("the agent's report: jobs, depth, line numbers, append, and what a kill
     const bin = join(dir, 'pcfzzz');
     // Node itself under another name: a link to it is run as "pcfzzz" (the process list names it so). A copy of the
     // system's sleep was used before, but on newer Ubuntu (the GitHub runner) that is a multi-call program that quit at
-    // once under another name, however it was started.
+    // once under another name, however it was started. Node 26 names its main thread "node-MainThread", so the link's
+    // name no longer shows: the title sets it, on every Node.
     symlinkSync(process.execPath, bin);
-    const wait = ['-e', 'setTimeout(() => {}, 300000)'];
+    const wait = ['-e', 'process.title = "pcfzzz"; setTimeout(() => {}, 300000)'];
     const ps = [spawn(bin, wait), spawn(bin, wait)];
     procs.push(...ps);
     await new Promise((r) => setTimeout(r, 300));

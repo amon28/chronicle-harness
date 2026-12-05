@@ -177,11 +177,18 @@ Note: the agent's browser shares cookies with Browse Chub/BotBooru, so if you ar
 3. **Prompt test:** chat ⋯ menu › **🧪 Prompt test** – ✅ pick two different models (or "No system prompt" for one), **▶ Run all** – answers stream side by side with time and size; the chat itself is untouched.
 4. **Spend:** Settings › Data › 📊 Usage history – ✅ **Busiest chats** lists tokens and list-price value per chat (counting from this update); set a **Daily token budget** (e.g. 2) – ✅ one warning appears the first time today passes it.
 
-## 4q. Quick actions, folder sync, offline model 📴
+## 4q. Quick actions, folder sync, on-device models 📴
 1. **Widget:** long-press the home screen › Widgets › *Chronicle quick chat*. Tap **✎ New chat** – ✅ a fresh chat opens with the keyboard up. Tap **🎤** – ✅ a fresh chat opens and starts listening (if voice input is available).
 2. **Ask Chronicle:** select text in any app (a browser, a message) › ⋯ / the selection toolbar › **Ask Chronicle** – ✅ Chronicle opens with the "what to do with this" sheet (summarize, translate, explain…). If the item is missing, look under the toolbar's overflow menu.
 3. **Folder sync:** Settings › Data › Automatic backup: choose a folder that is synced to your PC (Syncthing, Drive, OneDrive…). On the other device keep the same kind of folder. Tap **🔄 Merge newest backup from folder** – ✅ it asks, merges (newer chat/memory edit wins, nothing is deleted) and reloads.
-4. **Offline model (experimental):** Settings › Account & models › tick **On-device model** – ✅ a ~400 MB download shows its progress. Save, pick *On-device Qwen2.5 0.5B (offline)* in the model list, turn on airplane mode and ask a short question – ✅ it answers (slowly, a few words per second). It has no tools and a short memory of the chat by design.
+4. **On-device models:** tap the model name › **📴 Local** › **Manage on-device models** (also Settings › Account & models › the *On-device models* row). Download a small model (Qwen 3.5 0.8B), tap **Use**, turn on airplane mode and ask a short question – ✅ it answers, and the picker lists it with a **LOCAL** badge.
+   - **⚙ Settings** on the model: set *Chat length* 4K, *Longest reply* 512, *Temperature* 0.3 – ✅ the line under its name says so, and the next reply is shorter. **Reset** brings the defaults back.
+   - On a GGUF: *CPU threads* 2 vs *fast cores* – ✅ the speed is different (note both).
+   - The top of the sheet says **In memory: …**; **Let it go** frees it. Set *Keep a model loaded* to 1 minute, wait 2 – ✅ it says *No text model in memory*.
+   - **Image tool:** download an image model, keep *Chat models can make pictures with it* on. In a chat with tools on and a cloud model, ask "draw me a lighthouse" – ✅ the picture is made on the phone and shown under the reply. On any reply, ⋯ › **🎨 Picture this** – ✅ a picture of that reply appears under it.
+   - **Tools on a phone model** (decision 299): pick Gemma 4 E2B, tools on, ask "search the news today" – ✅ a web search step shows, then an answer from it (no `<tool_call>` text in the reply). Try a Qwen 3.5 GGUF the same way. Note how often each one uses the tool when it should.
+   - **Thinking** (decision 300): with a phone model picked, the 🧠 chip says *off*; tap it to *on* and ask "is 91 a prime number?" – ✅ the thought shows in the reasoning panel, then the answer. Try Gemma 4 E2B and a Qwen 3.5 GGUF. Note how long each one thinks.
+   - The old *On-device model* tick box and the side-menu *On-device models* button are gone; a chat that used the old Qwen2.5 0.5B moves to another model.
 
 ## 4r. UI cleanup
 1. **Header:** the + in the top right is gone (use **+ New chat** in the side menu).

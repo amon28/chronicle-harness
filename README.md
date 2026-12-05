@@ -82,7 +82,7 @@ npm run dev            # the web version at http://localhost:5173
 npm run android:apk    # Android build → android/app/build/outputs/apk/release/
 ```
 
-The Android build needs JDK 21 and the Android SDK. [`docs/DEV.md`](docs/DEV.md) has the setup and a fast build-and-install loop.
+The Android build needs JDK 25 and the Android SDK. [`docs/DEV.md`](docs/DEV.md) has the setup and a fast build-and-install loop.
 
 ### Signing (so updates install over each other)
 

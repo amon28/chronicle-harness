@@ -246,7 +246,26 @@ export function jobListText(list, t = now()) {
 const plain = (j) => ({ shellJobs: j.shellJobs, dropped: j.dropped, id: j.id, seq: j.seq, conv: j.conv, model: j.model, task: j.task, tools: j.tools, background: j.background, state: j.state, startedAt: j.startedAt, lastAt: j.lastAt, lastWhat: j.lastWhat, tail: j.tail, changes: [...j.changes], conflicts: j.conflicts, chars: j.chars, result: j.result, error: j.error, endedAt: j.endedAt, readAt: j.readAt });
 let saveTimer = null;
 /** Write the jobs out (shortly after a change; a running job is saved too, as "interrupted" if the app stops). */
+// who wants to know when a job changes (the 🤖 helpers chip and sheet, decision 282)
+const listeners = new Set();
+export const onJobsChange = (f) => void listeners.add(f);
+let tellQueued = false;
+const tell = () => {
+  if (tellQueued) return;
+  tellQueued = true;
+  setTimeout(() => {
+    tellQueued = false;
+    for (const f of listeners) {
+      try {
+        f();
+      } catch {
+        /* a broken listener never stops the jobs */
+      }
+    }
+  }, 50);
+};
 export function saveJobs({ now: soon = false } = {}) {
+  tell();
   clearTimeout(saveTimer);
   const write = () => {
     try {

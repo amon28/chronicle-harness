@@ -13,7 +13,7 @@ import java.util.Locale;
 /**
  * Chronicle's notification listener. Android binds it once the user turns on notification access for Chronicle
  * (Settings › Notifications › Notification access / Device & app notifications); it does nothing while the in-app switch
- * (Settings › Tools › 🔒 Sensitive phone access › Notifications) is off.
+ * (Settings › Tools & agent › 🔒 Sensitive phone access › Notifications) is off.
  *
  * It keeps nothing by itself: the notifications are read on demand by NotifyPlugin.list. Two small things happen as a
  * notification arrives, and only while the switch is on: the app's package name is remembered (so the user can pick it

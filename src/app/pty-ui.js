@@ -20,7 +20,7 @@ function send(data) {
   ptyWrite(ID, d).catch(() => {});
 }
 
-/** prefill: text typed at the prompt without Enter (the user runs it) – e.g. `claude` from Settings › Claude Code in Linux. */
+/** prefill: text typed at the prompt without Enter (the user runs it) – e.g. `claude` from Settings › Account & models › Claude Code in Linux. */
 async function open(cmd = LOGIN_SHELL, title = 'Terminal', { prefill = '' } = {}) {
   if (!canPty()) return toast('The full terminal needs the Android app with Linux installed');
   const [{ Terminal }, { FitAddon }] = await Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit')]);

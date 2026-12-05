@@ -1,0 +1,602 @@
+package dev.chronicle.app;
+
+import android.app.ActivityManager;
+import android.content.Context;
+import android.os.Build;
+import android.os.PowerManager;
+import android.os.StatFs;
+
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+
+import java.io.BufferedInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.RandomAccessFile;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.security.MessageDigest;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+/**
+ * On-device models (decision 292): the phone's abilities (RAM, free RAM, chip, GPU, free space, heat) for the
+ * "For this phone" picks and the memory checks, and the model downloader – from Hugging Face only, resumable (a
+ * .part file and an HTTP Range request), checked against the catalogue's size and SHA-256, a zip unpacked into its
+ * folder. Models live in the app's own external files folder (no permission; removed with the app).
+ *
+ * JS: ModelStore.device() · download({ id, url, name, size, sha256, unzip, unpacked? }) with events "progress" {id, done, total}
+ * and "finished" {id, ok, path?, error?} · cancel({ id }) · list() · remove({ name }) · path({ name })
+ */
+@CapacitorPlugin(name = "ModelStore")
+public class ModelStorePlugin extends Plugin {
+    private final ExecutorService pool = Executors.newFixedThreadPool(2);
+    private final Map<String, AtomicBoolean> running = new ConcurrentHashMap<>();
+    private final Map<String, HttpURLConnection> conns = new ConcurrentHashMap<>(); // so Pause does not wait for the next read
+
+    static File dir(Context ctx) {
+        File d = ctx.getExternalFilesDir("models");
+        if (d == null) d = new File(ctx.getFilesDir(), "models");
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+
+    /** App-private internal storage: native libraries must load from here (external storage is mounted noexec). */
+    static File internalDir(Context ctx) {
+        File d = new File(ctx.getFilesDir(), "models");
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+
+    /** Where a download goes: the models folder (or the internal one), optionally one plain-named folder inside. */
+    static File target(Context ctx, String folder, String name, boolean internal) {
+        File base = internal ? internalDir(ctx) : dir(ctx);
+        if (folder != null && !folder.isEmpty()) {
+            File f = inDir(ctx, folder); // checks the name
+            base = new File(base, f.getName());
+            base.mkdirs();
+        }
+        File t = inDir(ctx, name);
+        return new File(base, t.getName());
+    }
+
+    /** Downloads come from Hugging Face, or from Off Grid AI's repository at the one pinned commit (Qualcomm's NPU runtime, decision 293). */
+    static boolean allowed(URL u, String sha) {
+        if (!"https".equals(u.getProtocol())) return false;
+        if ("huggingface.co".equals(u.getHost())) return true;
+        // the mirror Hugging Face is copied to (decision 321): only for a file with its SHA-256, so what comes from it is
+        // checked against the pin made from Hugging Face itself and cannot be anything else
+        if ("hf-mirror.com".equals(u.getHost())) return sha != null && sha.matches("[0-9a-f]{64}");
+        return "raw.githubusercontent.com".equals(u.getHost()) && u.getPath().startsWith("/off-grid-ai/OGAM/bf30b4248a44ce77baed509fce6a120b8901ce83/") && !u.getPath().contains("..");
+    }
+
+    /** A plain file or folder name inside the models folder – never a path. */
+    static File inDir(Context ctx, String name) {
+        if (name == null || !name.matches("[A-Za-z0-9._-]{1,160}") || name.startsWith(".")) throw new IllegalArgumentException("bad model name");
+        return new File(dir(ctx), name);
+    }
+
+    @PluginMethod
+    public void device(PluginCall call) {
+        Context ctx = getContext();
+        JSObject r = new JSObject();
+        ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+        ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+        if (am != null) am.getMemoryInfo(mi);
+        r.put("totalMem", mi.totalMem);
+        r.put("availMem", mi.availMem);
+        r.put("lowMemory", mi.lowMemory);
+        r.put("threshold", mi.threshold);
+        r.put("cores", Runtime.getRuntime().availableProcessors());
+        r.put("abi", Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "");
+        r.put("soc", Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : "");
+        r.put("socMaker", Build.VERSION.SDK_INT >= 31 ? Build.SOC_MANUFACTURER : "");
+        r.put("hardware", Build.HARDWARE);
+        r.put("board", Build.BOARD);
+        // whether this build carries the Anima Turbo engine (decision 324 review): it is built only with the QNN headers
+        r.put("animaTurbo", new java.io.File(getContext().getApplicationInfo().nativeLibraryDir, "libanima_engine.so").exists());
+        r.put("model", Build.MODEL);
+        r.put("sdk", Build.VERSION.SDK_INT);
+        r.put("opencl", new File("/vendor/lib64/libOpenCL.so").exists() || new File("/system/vendor/lib64/libOpenCL.so").exists() || new File("/system/lib64/libOpenCL.so").exists() || new File("/vendor/lib64/libOpenCL-pixel.so").exists() || new File("/vendor/lib64/egl/libGLES_mali.so").exists());
+        try {
+            StatFs fs = new StatFs(dir(ctx).getAbsolutePath());
+            r.put("freeBytes", fs.getAvailableBytes());
+        } catch (Exception e) {
+            r.put("freeBytes", -1);
+        }
+        PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+        if (pm != null && Build.VERSION.SDK_INT >= 29) r.put("thermal", pm.getCurrentThermalStatus());
+        if (pm != null && Build.VERSION.SDK_INT >= 30) {
+            float h = pm.getThermalHeadroom(10);
+            if (!Float.isNaN(h)) r.put("headroom", h);
+        }
+        call.resolve(r);
+    }
+
+    @PluginMethod
+    public void list(PluginCall call) {
+        JSArray a = new JSArray();
+        File[] fs = dir(getContext()).listFiles();
+        if (fs != null) for (File f : fs) {
+            if (tempName(f.getName())) continue;
+            JSObject o = new JSObject();
+            o.put("name", f.getName());
+            o.put("bytes", f.isDirectory() ? folderBytes(f) : f.length());
+            o.put("folder", f.isDirectory());
+            o.put("path", f.getAbsolutePath());
+            a.put(o);
+        }
+        JSObject r = new JSObject();
+        r.put("models", a);
+        r.put("dir", dir(getContext()).getAbsolutePath());
+        call.resolve(r);
+    }
+
+    /**
+     * The bytes in a model's folder. A ".part" counts what has come in: a split one (decision 330) is as long as the
+     * whole file from early on, and a folder must not look complete while one of its files is still coming.
+     */
+    private static long folderBytes(File d) {
+        long n = 0;
+        File[] fs = d.listFiles();
+        if (fs != null) for (File f : fs) {
+            if (f.isDirectory()) n += folderBytes(f);
+            else if (f.getName().endsWith(".part")) n += SplitDownload.partBytes(f);
+            else if (!tempName(f.getName())) n += f.length();
+        }
+        return n;
+    }
+
+    /** The file a download's own file belongs to ("x" for "x.part", "x.part.ranges" and its .tmp), or null. */
+    private static String downloadOwner(String p) {
+        for (String end : new String[] { ".part", ".part" + SplitDownload.SUFFIX, ".part" + SplitDownload.SUFFIX + ".tmp" }) {
+            if (p.endsWith(end)) return p.substring(0, p.length() - end.length());
+        }
+        return null;
+    }
+
+    /**
+     * A download's leftover as the cleaner lists it: a ".part" (its progress file goes with it), or a progress file
+     * whose ".part" is gone.
+     */
+    private static boolean leftover(File f) {
+        String p = f.getPath(), owner = downloadOwner(p);
+        if (owner == null) return false;
+        return p.endsWith(".part") || !new File(owner + ".part").exists();
+    }
+
+    /** A download's own files: its ".part", and a split one's progress beside it. */
+    private static boolean tempName(String n) {
+        return n.endsWith(".part") || n.endsWith(".part" + SplitDownload.SUFFIX) || n.endsWith(".part" + SplitDownload.SUFFIX + ".tmp");
+    }
+
+    private static void wipe(File f) {
+        if (f.isDirectory()) {
+            File[] fs = f.listFiles();
+            if (fs != null) for (File c : fs) wipe(c);
+        }
+        f.delete();
+    }
+
+    @PluginMethod
+    public void remove(PluginCall call) {
+        try {
+            File f = target(getContext(), null, call.getString("name"), Boolean.TRUE.equals(call.getBoolean("internal", false)));
+            wipe(f);
+            File part = new File(f.getAbsolutePath() + ".part");
+            wipe(part);
+            if (!part.exists()) { // never a split .part left without its progress
+                wipe(SplitDownload.rangesOf(part));
+                wipe(new File(SplitDownload.rangesOf(part).getPath() + ".tmp"));
+            }
+            wipe(new File(f.getAbsolutePath() + ".unzip"));
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(e.getMessage());
+        }
+    }
+
+    /** The files of downloads that are running now: never temporary leftovers (decision 321). */
+    static final java.util.Set<String> busyPaths = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** Held while a download is marked busy, and while the cleaner checks an item and deletes it (decision 321 review). */
+    static final Object tempLock = new Object();
+
+    /** A leftover the cleaner found: the file, its kind, and the download it belongs to (null: none). */
+    private static final class Left {
+        final File f;
+        final String kind;
+        final String owner;
+
+        Left(File f, String kind, String owner) {
+            this.f = f;
+            this.kind = kind;
+            this.owner = owner;
+        }
+    }
+
+    /**
+     * Temporary files the app leaves (decision 321):
+     * - what came in of downloads that are not running (a ".part" file at the top or in a model's folder – the download
+     *   then starts again from nothing);
+     * - models left half unpacked (a ".unzip" folder);
+     * - a half-copied embedding (".name.part" in the embeddings folder, an hour old);
+     * - files handed to Android's share sheet more than an hour ago (the cache's share/ folder).
+     * Never a model, an upscaler, the NPU runtime, or a running download (checked again, under a lock, just before each
+     * deletion). Runs on its own thread: the download threads may be busy for an hour.
+     * JS: temp({ clean? }) → { bytes, items: [{ name, bytes, kind }], freed? }
+     */
+    @PluginMethod
+    public void temp(PluginCall call) {
+        final boolean clean = Boolean.TRUE.equals(call.getBoolean("clean", false));
+        new Thread(() -> {
+            try {
+                long hourAgo = System.currentTimeMillis() - 3600_000L;
+                java.util.List<Left> found = new java.util.ArrayList<>();
+                for (File base : new File[] { dir(getContext()), internalDir(getContext()) }) {
+                    File[] fs = base.listFiles();
+                    if (fs == null) continue;
+                    for (File f : fs) {
+                        String n = f.getName(), p = f.getAbsolutePath();
+                        if (f.isFile() && leftover(f)) found.add(new Left(f, "download", downloadOwner(p)));
+                        else if (f.isDirectory() && n.endsWith(".unzip")) found.add(new Left(f, "unpack", p.substring(0, p.length() - 6)));
+                        else if (f.isDirectory()) partsIn(f, 2, found);
+                    }
+                }
+                File emb = new File(dir(getContext()).getParentFile(), "embeddings");
+                File[] es = emb.listFiles();
+                if (es != null) for (File f : es) {
+                    if (f.isFile() && f.getName().startsWith(".") && f.getName().endsWith(".part") && f.lastModified() < hourAgo) found.add(new Left(f, "copy", null));
+                }
+                File[] sh = new File(getContext().getCacheDir(), "share").listFiles();
+                if (sh != null) for (File f : sh) {
+                    if (f.lastModified() < hourAgo) found.add(new Left(f, "share", null));
+                }
+                JSArray items = new JSArray();
+                long bytes = 0, freed = 0;
+                for (Left l : found) {
+                    long b = l.f.isDirectory() ? folderBytes(l.f) : l.f.getName().endsWith(".part") ? SplitDownload.partBytes(l.f) : l.f.length();
+                    synchronized (tempLock) {
+                        if (l.owner != null && busyPaths.contains(l.owner)) continue;
+                        if (clean) {
+                            wipe(l.f);
+                            if (!l.f.exists()) freed += b;
+                            // a split download's progress goes with its .part, and only once the .part is gone: a
+                            // split .part alone would be read as all there (decision 330 review)
+                            if (!l.f.exists() && l.f.getName().endsWith(".part")) {
+                                wipe(SplitDownload.rangesOf(l.f));
+                                wipe(new File(SplitDownload.rangesOf(l.f).getPath() + ".tmp"));
+                            }
+                        }
+                    }
+                    bytes += b;
+                    JSObject o = new JSObject();
+                    o.put("name", l.f.getName());
+                    o.put("bytes", b);
+                    o.put("kind", l.kind);
+                    items.put(o);
+                }
+                JSObject r = new JSObject();
+                r.put("bytes", bytes);
+                r.put("items", items);
+                if (clean) r.put("freed", freed);
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            }
+        }, "model-store-temp").start();
+    }
+
+    /** What came in of a file downloaded into a model's folder ("name.part", a DiT model's pieces), two folders deep. */
+    private static void partsIn(File d, int depth, java.util.List<Left> found) {
+        File[] fs = d.listFiles();
+        if (fs == null) return;
+        for (File f : fs) {
+            String p = f.getAbsolutePath();
+            if (f.isDirectory()) {
+                if (depth > 0) partsIn(f, depth - 1, found);
+            } else if (leftover(f) && f.getName().length() > 5) {
+                found.add(new Left(f, "download", downloadOwner(p)));
+            }
+        }
+    }
+
+    @PluginMethod
+    public void path(PluginCall call) {
+        try {
+            File f = inDir(getContext(), call.getString("name"));
+            JSObject r = new JSObject();
+            r.put("path", f.getAbsolutePath());
+            r.put("exists", f.exists());
+            File part = new File(f.getAbsolutePath() + ".part");
+            r.put("partial", SplitDownload.partBytes(part));
+            call.resolve(r);
+        } catch (Exception e) {
+            call.reject(e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void cancel(PluginCall call) {
+        String id = call.getString("id", "");
+        AtomicBoolean stop = running.get(id);
+        if (stop != null) stop.set(true);
+        // not on the plugin thread; a split download (decision 330) has one connection per range, "id#n"
+        new Thread(() -> {
+            for (Map.Entry<String, HttpURLConnection> c : conns.entrySet()) {
+                if (c.getKey().equals(id) || c.getKey().startsWith(id + "#")) c.getValue().disconnect();
+            }
+        }).start();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void download(PluginCall call) {
+        final String id = call.getString("id");
+        final String url = call.getString("url", "");
+        final String name = call.getString("name");
+        final long size = Args.whole(call, "size", 0L); // (getLong reads a size under 2 GB as 0 – decision 319 review)
+        final String sha = call.getString("sha256", "").toLowerCase();
+        final boolean unzip = Boolean.TRUE.equals(call.getBoolean("unzip", false));
+        // what the zip unpacks to, when it is bigger than the zip (decision 319: Anima, 4.3 GB → 5.7 GB)
+        final long unpacked = Math.max(size, Args.whole(call, "unpacked", 0L));
+        final boolean internal = Boolean.TRUE.equals(call.getBoolean("internal", false));
+        final File target;
+        try {
+            target = target(getContext(), call.getString("folder", ""), name, internal);
+            URL u = new URL(url);
+            // models come from Hugging Face (its CDN is reached by its own redirect), the NPU runtime from one pinned commit
+            if (!allowed(u, sha)) throw new IllegalArgumentException("models are downloaded from huggingface.co only (or its mirror, for a file with a checksum)");
+        } catch (Exception e) {
+            call.reject(e.getMessage());
+            return;
+        }
+        if (id == null || running.containsKey(id)) {
+            call.reject("already downloading");
+            return;
+        }
+        final AtomicBoolean stop = new AtomicBoolean(false);
+        running.put(id, stop);
+        synchronized (tempLock) {
+            busyPaths.add(target.getAbsolutePath()); // its .part and .unzip are not temporary while it runs (decision 321)
+        }
+        call.resolve();
+        pool.execute(() -> {
+            JSObject end = new JSObject();
+            end.put("id", id);
+            final PowerManager.WakeLock wake = awake("download");
+            try {
+                File part = new File(target.getAbsolutePath() + ".part");
+                // already here (it finished while the app was not listening): nothing to fetch again
+                if (!part.exists() && (unzip ? target.isDirectory() : target.isFile() && (size == 0 || target.length() == size))) {
+                    end.put("ok", true);
+                    end.put("path", target.getAbsolutePath());
+                    end.put("already", true);
+                    return;
+                }
+                // a split download (decision 330) keeps how far each range got beside the .part
+                long[][] split = size >= SplitDownload.MIN_SIZE ? SplitDownload.read(part, size) : null;
+                if (split == null && SplitDownload.rangesOf(part).exists()) {
+                    // kept for a file of another size, or damaged: what the .part holds cannot be placed
+                    SplitDownload.rangesOf(part).delete();
+                    part.delete();
+                }
+                long have = split != null ? SplitDownload.done(split) : part.exists() ? part.length() : 0;
+                if (size > 0 && have > size) {
+                    part.delete();
+                    have = 0;
+                }
+                // a model half unpacked before (the app closed, the disk filled): its space counts as free again
+                if (unzip) wipe(new File(target.getAbsolutePath() + ".unzip"));
+                long free = new StatFs(target.getParentFile().getAbsolutePath()).getAvailableBytes();
+                long need = (size > 0 ? size - have : 0) + (unzip && size > 0 ? unpacked : 0) + 64L * 1024 * 1024;
+                if (size > 0 && free < need) throw new IOException("not enough free space: " + (need >> 20) + " MB needed, " + (free >> 20) + " MB free");
+                MessageDigest md = MessageDigest.getInstance("SHA-256");
+                // a big file comes in over several connections at once (decision 330); the server's download network
+                // serves each connection at a limited rate
+                boolean many = size >= SplitDownload.MIN_SIZE && have < size;
+                if (many) {
+                    try {
+                        SplitDownload.fetch(url, part, size, split != null ? split : SplitDownload.plan(have, size, SplitDownload.STREAMS), stop, conns, id, (d) -> progress(id, d, size));
+                    } catch (SplitDownload.NoRanges e) {
+                        many = false; // the server sends only whole files (it removed what was there): one connection
+                        have = 0;
+                    }
+                }
+                // what is already there goes into the hash first, so a resumed file is checked whole
+                if (!many && have > 0 && !sha.isEmpty()) {
+                    try (InputStream in = new BufferedInputStream(new FileInputStream(part))) {
+                        byte[] b = new byte[1 << 16];
+                        int n;
+                        while ((n = in.read(b)) > 0) {
+                            if (stop.get()) throw new InterruptedException("cancelled");
+                            md.update(b, 0, n);
+                        }
+                    }
+                }
+                long done = have;
+                if (!many && (size == 0 || have < size)) {
+                    HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+                    c.setConnectTimeout(30000);
+                    c.setReadTimeout(60000);
+                    c.setInstanceFollowRedirects(true);
+                    c.setRequestProperty("User-Agent", "Chronicle");
+                    // the bytes as they are on the server: a gzipped answer would not line up with the .part file
+                    c.setRequestProperty("Accept-Encoding", "identity");
+                    if (have > 0) c.setRequestProperty("Range", "bytes=" + have + "-");
+                    conns.put(id, c);
+                    int code;
+                    try {
+                        code = c.getResponseCode();
+                    } catch (IOException e) {
+                        c.disconnect();
+                        throw stop.get() ? new InterruptedException("cancelled") : e;
+                    }
+                    if (code == 416 && have > 0) {
+                        // the server says the range starts past the end: the .part is whole, it is checked below
+                        c.disconnect();
+                    } else if (code == 200 && have > 0) {
+                        // the server sent the whole file: start over
+                        have = 0;
+                        done = 0;
+                        md.reset();
+                        part.delete();
+                    } else if (code != 200 && code != 206) {
+                        c.disconnect();
+                        throw new IOException("HTTP " + code);
+                    }
+                    if (code != 416) {
+                    long total = size > 0 ? size : (c.getContentLengthLong() > 0 ? c.getContentLengthLong() + have : -1);
+                    try (InputStream in = new BufferedInputStream(c.getInputStream()); RandomAccessFile out = new RandomAccessFile(part, "rw")) {
+                        out.seek(have);
+                        byte[] b = new byte[1 << 16];
+                        int n;
+                        long lastEmit = 0;
+                        while ((n = in.read(b)) > 0) {
+                            if (stop.get()) throw new InterruptedException("cancelled");
+                            out.write(b, 0, n);
+                            if (!sha.isEmpty()) md.update(b, 0, n);
+                            done += n;
+                            long now = System.currentTimeMillis();
+                            if (now - lastEmit > 400) {
+                                lastEmit = now;
+                                JSObject p = new JSObject();
+                                p.put("id", id);
+                                p.put("done", done);
+                                p.put("total", total);
+                                notifyListeners("progress", p);
+                            }
+                        }
+                    } catch (IOException e) {
+                        throw stop.get() ? new InterruptedException("cancelled") : e;
+                    } finally {
+                        c.disconnect();
+                    }
+                    }
+                }
+                if (size > 0 && part.length() != size) throw new IOException("the file is " + part.length() + " bytes, not " + size + " – try again");
+                if (!sha.isEmpty()) {
+                    // a split file came in out of order: it is read through once, start to end
+                    String got = many ? hashOf(part, stop) : hex(md.digest());
+                    if (!got.equals(sha)) {
+                        part.delete();
+                        SplitDownload.rangesOf(part).delete();
+                        throw new IOException("the file did not match its checksum – it was deleted, try again");
+                    }
+                }
+                SplitDownload.rangesOf(part).delete(); // whole and checked: nothing left to resume
+                if (unzip) {
+                    File tmp = new File(target.getAbsolutePath() + ".unzip");
+                    wipe(tmp);
+                    tmp.mkdirs();
+                    try {
+                        unzipTo(part, tmp, stop);
+                    } catch (Exception e) {
+                        wipe(tmp); // not left half unpacked (the downloaded zip is kept: a retry unpacks it again)
+                        throw e;
+                    }
+                    wipe(target);
+                    if (!tmp.renameTo(target)) throw new IOException("could not move the unpacked model into place");
+                    part.delete();
+                } else {
+                    wipe(target);
+                    if (!part.renameTo(target)) throw new IOException("could not move the model into place");
+                }
+                end.put("ok", true);
+                end.put("path", target.getAbsolutePath());
+            } catch (InterruptedException e) {
+                end.put("ok", false);
+                end.put("cancelled", true);
+                end.put("error", "cancelled – what was downloaded is kept, and it resumes from there");
+            } catch (Exception e) {
+                end.put("ok", false);
+                end.put("error", e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            } finally {
+                if (wake != null && wake.isHeld()) wake.release();
+                busyPaths.remove(target.getAbsolutePath());
+                running.remove(id);
+                conns.remove(id);
+                notifyListeners("finished", end);
+            }
+        });
+    }
+
+    private static void unzipTo(File zip, File into, AtomicBoolean stop) throws IOException, InterruptedException {
+        String root = into.getCanonicalPath() + File.separator;
+        try (ZipInputStream z = new ZipInputStream(new BufferedInputStream(new FileInputStream(zip)))) {
+            ZipEntry e;
+            byte[] b = new byte[1 << 16];
+            while ((e = z.getNextEntry()) != null) {
+                if (stop.get()) throw new InterruptedException("cancelled");
+                File f = new File(into, e.getName());
+                // no entry may land outside the folder (zip slip)
+                if (!f.getCanonicalPath().startsWith(root)) throw new IOException("bad entry in the archive: " + e.getName());
+                if (e.isDirectory()) {
+                    f.mkdirs();
+                    continue;
+                }
+                File p = f.getParentFile();
+                if (p != null) p.mkdirs();
+                try (FileOutputStream out = new FileOutputStream(f)) {
+                    int n;
+                    while ((n = z.read(b)) > 0) out.write(b, 0, n);
+                }
+            }
+        }
+    }
+
+    /**
+     * The CPU kept awake while a download runs (decision 330): the ongoing notification keeps the app alive, but with
+     * the screen off the phone may still sleep between packets. Six hours at most, should a release ever be missed.
+     */
+    private PowerManager.WakeLock awake(String what) {
+        try {
+            PowerManager pm = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+            PowerManager.WakeLock w = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "chronicle:model-" + what);
+            w.setReferenceCounted(false);
+            w.acquire(6 * 3600_000L);
+            return w;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void progress(String id, long done, long total) {
+        JSObject p = new JSObject();
+        p.put("id", id);
+        p.put("done", done);
+        p.put("total", total);
+        notifyListeners("progress", p);
+    }
+
+    /** The SHA-256 of a whole file, read start to end. */
+    private static String hashOf(File f, AtomicBoolean stop) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        try (InputStream in = new FileInputStream(f)) {
+            byte[] b = new byte[1 << 20];
+            int n;
+            while ((n = in.read(b)) > 0) {
+                if (stop.get()) throw new InterruptedException("cancelled");
+                md.update(b, 0, n);
+            }
+        }
+        return hex(md.digest());
+    }
+
+    private static String hex(byte[] d) {
+        StringBuilder s = new StringBuilder();
+        for (byte x : d) s.append(String.format("%02x", x));
+        return s.toString();
+    }
+}

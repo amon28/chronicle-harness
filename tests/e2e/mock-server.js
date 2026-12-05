@@ -238,6 +238,8 @@ http
       // resume (decision 199): a tool step, then the next request fails once; a resumed reply goes on from the step
       const userTextR = (jb.messages || []).filter((m) => m.role === 'user').map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join(' ');
       if (/RESUMEME/.test(userTextR) && (jb.messages || []).some((m) => m.role === 'tool') && nth('resume') === 1) return json(400, { error: { message: 'Bad request: the test provider refused this one' } });
+      // a provider that does not know min_p (decision 286): it refuses the whole request
+      if (/NOMINP/.test(lt) && 'min_p' in jb) return json(400, { error: { type: 'invalid_request_error', message: 'Upstream request failed: [unsupported_parameter] Unrecognized request argument supplied: min_p.' } });
       if (/LIMITME/.test(lt) && nth('limit') === 1) {
         limitedUntil = Date.now() + 1000;
         return json(429, { error: { type: 'rate_limit_error', message: 'Usage limit reached for the 5-hour window' } });
@@ -364,6 +366,11 @@ http
       }
       if (sys.includes('personal memory of past chats')) return say(JSON.stringify({ notes: ['I talked with Alex about apples.'] }));
       if (sys.startsWith('## Your role (from the project') || sys.includes('YOU ARE THE TESTER AGENT')) return say('tester agent here: all green');
+      // the living lorebook (decision 290): a new person the first time, then what changed about them
+      if (sys.startsWith("You keep a roleplay's lorebook")) {
+        const has = /THE STORY'S OWN ENTRIES[^]*?- Daniel \[/.test(lastText);
+        return say(JSON.stringify({ changes: has ? [{ op: 'update', name: 'Daniel', keys: ['Daniel'], content: 'Daniel is the miller. He hurt his arm at the mill.' }] : [{ op: 'add', name: 'Daniel', keys: ['Daniel', 'the miller'], content: 'Daniel is the miller who lives by the river.' }] }));
+      }
       if (sys.startsWith('You keep the scene state')) return say('Time & date: dusk, day 1\nLocation: the old mill\nWeather: light rain\nWhat each character wears: Seraphina – green cloak\nMood of each character: Seraphina – calm\nNotable items: a lantern\nCurrent goal: find shelter');
       if (sys.startsWith('You keep the "story memory"')) return say(`## Key events\n- Alex woke up in the glade and asked where he was. (update ${nth('story')})\n## Current situation\n- Night in the glade.`);
       // group moderator: whoever is named in the latest line, else the main character, else the first member
@@ -449,6 +456,20 @@ http
       // the shell returns a job handle, then shell_job reports how it ended
       // (the turn prompt is the last *user* message: after a tool result, lastText is the result)
       const userText = JSON.stringify(msgs.filter((x) => x.role === 'user').at(-1)?.content || '');
+      // a chat that was with Claude Code and went back to a normal model (decision 342): this model's own tool call, then
+      // an answer that says what it got back
+      if (/AFTERCC/.test(userText)) {
+        const turn = msgs.slice(msgs.map((x) => x.role).lastIndexOf('user'));
+        const res = turn.find((x) => x.role === 'tool');
+        if (!res && offered(jb, 'list_files')) {
+          // AFTERCC-ALIAS / AFTERCC-BASH: the model copies Claude Code's tool names from its turns
+          const name = /AFTERCC-ALIAS/.test(userText) ? 'mcp__chronicle__list_files' : /AFTERCC-BASH/.test(userText) ? 'Bash' : 'list_files';
+          send({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_acc', type: 'function', function: { name, arguments: name === 'Bash' ? '{"command":"ls"}' : '{}' } }] } }] });
+          send({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
+          return done();
+        }
+        return say(res ? `AFTERCC tool result: ${String(res.content).slice(0, 120)}` : `AFTERCC no tool (${(jb.tools || []).length} tools offered)`);
+      }
       if (/SHELLJOB/.test(userText) && offered(jb, 'shell_job')) {
         const toolMsgs = msgs.slice(msgs.map((x) => x.role).lastIndexOf('user')).filter((x) => x.role === 'tool');
         const last = toolMsgs.at(-1)?.content || '';
@@ -693,6 +714,13 @@ http
       }
       if (/TWOERRORS/.test(lastText) && offered(jb, 'read_file') && noToolYet) {
         send({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_e1', type: 'function', function: { name: 'read_file', arguments: '{"path":"missing-one.txt"}' } }, { index: 1, id: 'call_e2', type: 'function', function: { name: 'read_file', arguments: '{"path":"missing-two.txt"}' } }] } }] });
+        send({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
+        return done();
+      }
+      // the app's to-do check (decision 280): the model marks the rest done, then one short line
+      if (/^\[To-do check – from the app/.test(lastText) && offered(jb, 'todo_write')) {
+        if (msgs.at(-1)?.role === 'tool') return say('List updated.');
+        send({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_tc', type: 'function', function: { name: 'todo_write', arguments: JSON.stringify({ items: [{ text: 'Look at the site', status: 'done' }, { text: 'Write the page', status: 'done' }, { text: 'Test on a phone', status: 'done' }] }) } }] } }] });
         send({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
         return done();
       }

@@ -7,6 +7,15 @@ let target = null;
 
 /** The visible label written before a field (without its greyed explanation), or ''. */
 const labelBefore = (s) => {
+  // a field inside its own label ("Sampler <select>", decision 362): that label's words – the label before it is
+  // another field's (the Image Studio's sampler was titled "Follow the prompt (CFG) 1")
+  const own = s.parentElement?.closest?.('label');
+  if (own) {
+    const c = own.cloneNode(true);
+    c.querySelectorAll('.dim, select, input, textarea, b').forEach((x) => x.remove()); // <b>: a value shown in the label
+    const t = c.textContent.replace(/\s+/g, ' ').trim();
+    if (t) return t;
+  }
   let n = s.previousElementSibling || s.parentElement?.previousElementSibling;
   for (let i = 0; i < 4 && n; i++, n = n.previousElementSibling) {
     if (!n.matches?.('.label, label, h3')) continue;

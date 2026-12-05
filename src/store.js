@@ -549,7 +549,8 @@ export const art = {
   remove: (id) => art.put(id, null),
   all: () => db().then((d) => new Promise((res, rej) => {
     const out = {};
-    const r = d.transaction(KV_STORE).objectStore(KV_STORE).openCursor();
+    // only the art keys: the picture history (decision 320) keeps big pictures in the same store
+    const r = d.transaction(KV_STORE).objectStore(KV_STORE).openCursor(IDBKeyRange.bound('art:', 'art:\uffff'));
     r.onsuccess = () => {
       const c = r.result;
       if (!c) return res(out);
@@ -558,6 +559,54 @@ export const art = {
     };
     r.onerror = () => rej(r.error);
   })),
+};
+/**
+ * The Image tab's picture history (decision 320): each picture's file (a Blob) under "pic:<id>", what it was made with
+ * under "picm:<id>", and its small copy for the grid under "pict:<id>" – the list reads the records only, the grid
+ * the small copies it shows. Ids sort by time.
+ */
+const keysIn = (lo) => db().then((d) => new Promise((res, rej) => {
+  const r = d.transaction(KV_STORE).objectStore(KV_STORE).getAllKeys(IDBKeyRange.bound(lo, lo + '\uffff'));
+  r.onsuccess = () => res((r.result || []).map((k) => String(k).slice(lo.length)));
+  r.onerror = () => rej(r.error);
+}));
+const valuesIn = (lo) => db().then((d) => new Promise((res, rej) => {
+  const r = d.transaction(KV_STORE).objectStore(KV_STORE).getAll(IDBKeyRange.bound(lo, lo + '\uffff'));
+  r.onsuccess = () => res(r.result || []);
+  r.onerror = () => rej(r.error);
+}));
+export const pictures = {
+  /** Every picture's record (no file), oldest first. */
+  list: () => valuesIn('picm:'),
+  ids: () => keysIn('picm:'),
+  file: (id) => kvGet('pic:' + id).then((v) => v || null),
+  thumb: (id) => kvGet('pict:' + id).then((v) => v || '').catch(() => ''),
+  /** A picture, its record and its small copy, in one write (all or none). */
+  put: (meta, blob, thumb = '') => db().then((d) => new Promise((res, rej) => {
+    const t = d.transaction(KV_STORE, 'readwrite');
+    t.objectStore(KV_STORE).put(blob, 'pic:' + meta.id);
+    t.objectStore(KV_STORE).put(meta, 'picm:' + meta.id);
+    if (thumb) t.objectStore(KV_STORE).put(thumb, 'pict:' + meta.id);
+    t.oncomplete = () => res();
+    t.onerror = () => rej(t.error);
+    t.onabort = () => rej(t.error || new Error('The save was aborted (is the phone out of storage?)'));
+  })),
+  remove: (ids) => db().then((d) => new Promise((res, rej) => {
+    const t = d.transaction(KV_STORE, 'readwrite');
+    for (const id of [].concat(ids)) {
+      t.objectStore(KV_STORE).delete('pic:' + id);
+      t.objectStore(KV_STORE).delete('picm:' + id);
+      t.objectStore(KV_STORE).delete('pict:' + id);
+    }
+    t.oncomplete = () => res();
+    t.onerror = () => rej(t.error);
+  })),
+};
+/** The tag list for prompt suggestions (decision 320): the parsed list, as the user imported it. */
+export const tagList = {
+  get: () => kvGet('tags:list').then((v) => v || null).catch(() => null),
+  put: (v) => kvPut('tags:list', v),
+  remove: () => kvDel('tags:list'),
 };
 const kvDel = (key) => db().then((d) => new Promise((res, rej) => {
   const t = d.transaction(KV_STORE, 'readwrite');

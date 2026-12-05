@@ -16,11 +16,9 @@ test('with a key saved the OpenCode Go card is folded and says so; it opens on a
   await card.locator('summary').click();
   await expect(app.locator('#api-key')).toBeVisible();
   await expect(app.locator('#workspace-id')).toBeVisible();
-  // the on-device model is a card too, folded
-  await expect(app.locator('#local-box summary')).toContainText('On-device model');
-  await expect(app.locator('#pref-local')).toBeHidden();
-  await app.click('#local-box summary');
-  await expect(app.locator('#pref-local')).toBeVisible();
+  // the on-device models: one row to their sheet (the old in-browser model is gone, decision 298)
+  await expect(app.locator('#open-models-2')).toContainText('On-device models');
+  await expect(app.locator('#pref-local')).toHaveCount(0);
   // the fallback is for every model, outside the cards
   await expect(app.locator('#pref-fallback')).toBeVisible();
 });

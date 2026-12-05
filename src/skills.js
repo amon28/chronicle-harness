@@ -349,14 +349,15 @@ export async function runSkillTool(name, args, ctx) {
   if (name === 'edit_skill') {
     const list = (ctx.settings.agentSkills ||= []);
     const r = editSkill(list, args);
-    ctx.onSkillsChanged?.();
-    return { ok: true, result: r.deleted ? `Deleted the skill "${r.skill.name}".` : `Changed the skill "${r.skill.name}": ${r.changed.join(', ')}. Everything else is as it was.`, display: { path: r.skill.name } };
+    // a note from whoever keeps a copy of the skills (Claude Code's folder, decision 339 review), when there is one
+    const note = await ctx.onSkillsChanged?.(r.deleted ? '' : r.skill.name);
+    return { ok: true, result: (r.deleted ? `Deleted the skill "${r.skill.name}".` : `Changed the skill "${r.skill.name}": ${r.changed.join(', ')}. Everything else is as it was.`) + (typeof note === 'string' && note ? ` ${note}` : ''), display: { path: r.skill.name } };
   }
   if (name === 'save_skill') {
     const list = (ctx.settings.agentSkills ||= []);
     const { skill, created } = upsertSkill(list, args, 'agent');
-    ctx.onSkillsChanged?.();
-    return { ok: true, result: `${created ? 'Saved' : 'Updated'} the skill "${skill.name}". It is now listed in every chat with tools on${skill.files && Object.keys(skill.files).length ? ` (with ${Object.keys(skill.files).length} reference file(s))` : ''}.`, display: { path: skill.name } };
+    const note = await ctx.onSkillsChanged?.(skill.name);
+    return { ok: true, result: `${created ? 'Saved' : 'Updated'} the skill "${skill.name}". It is now listed in every chat with tools on${skill.files && Object.keys(skill.files).length ? ` (with ${Object.keys(skill.files).length} reference file(s))` : ''}.${typeof note === 'string' && note ? ` ${note}` : ''}`, display: { path: skill.name } };
   }
   return null;
 }

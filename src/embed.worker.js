@@ -1,5 +1,5 @@
 // Smart memory's embedding model runs here, off the main thread, so the app never freezes while it works.
-const LIB = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.5/+esm';
+const LIB = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/+esm';
 const MODEL = 'onnx-community/embeddinggemma-300m-ONNX';
 const DIMS = 256;
 const PREFIX = { query: 'task: search result | query: ', document: 'title: none | text: ' };

@@ -96,4 +96,17 @@ test('a Claude Code chat calls Chronicle tools over MCP: consent sheet, permissi
   await expect(reply).toContainText('No chat with id nope');
   await send(app, 'mcp read_chat {"foo":1}');
   await expect(reply).toContainText('read_chat: unknown parameter "foo". It takes: id (required)', { timeout: 20000 });
+
+  // 7. decision 339: Claude Code saves a skill into Chronicle – kept in Settings › Skills, and copied to its own skills
+  // folder at once (its running session picks it up); use_skill is not offered (the skills are in that folder already)
+  await send(app, 'mcp save_skill {"name":"anime-image-prompting","description":"Prompts for anime pictures","instructions":"Use tags."}');
+  await expect(reply).toContainText('save_skill -> Saved the skill "anime-image-prompting"', { timeout: 20000 });
+  // copied before the answer, which says where (339 review)
+  await expect(reply).toContainText('Its current text is in ~/.claude/skills/anime-image-prompting/SKILL.md.');
+  expect(await reply.innerText()).toMatch(/tools: [^|]*\bsave_skill\b/);
+  expect(await reply.innerText()).toMatch(/tools: [^|]*\bedit_skill\b/);
+  expect(await reply.innerText()).not.toMatch(/tools: [^|]*\buse_skill\b/);
+  expect(await app.evaluate(() => globalThis.__cc.cmds.filter((c) => c.head === '# ocm-claude skills-write').some((c) => c.cmd.includes('anime-image-prompting')))).toBe(true);
+  await send(app, 'mcp edit_skill {"name":"anime-image-prompting","description":"Prompts for anime pictures, with tags"}');
+  await expect(reply).toContainText('edit_skill -> Changed the skill "anime-image-prompting": description', { timeout: 20000 });
 });

@@ -24,6 +24,8 @@ export function withoutSecrets(s) {
   // a PC agent's bridge secret; the phone's own Claude Code agent never stores one (claudecode.js)
   if (Array.isArray(s.acpAgents)) s.acpAgents = s.acpAgents.map(({ secret: _s, ...rest }) => rest);
   if (Array.isArray(s.pcFiles)) s.pcFiles = s.pcFiles.map(({ secret: _s, ...rest }) => rest); // Files on my PC (decision 223)
+  // another phone's pairing (decision 322): its code is for one lending session on one Wi-Fi
+  if (s.ondevice?.lanUse) s.ondevice = { ...s.ondevice, lanUse: undefined };
   return s;
 }
 export const BACKUP_VERSION = 1;

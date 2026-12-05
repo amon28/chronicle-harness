@@ -109,7 +109,6 @@ function showDetail(rec) {
 }
 export function openMods() {
   renderList();
-  openSheet('#settings-sheet', false);
   openSheet('#mods-sheet', true);
 }
 $('#open-mods').onclick = openMods;

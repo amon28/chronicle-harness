@@ -10,6 +10,8 @@ const fn = (name, description, properties, required = []) => ({
 });
 
 const IMAGE_ARG = { type: 'integer', description: 'Optional: use a picture the user sent in this chat as the picture of what you create. 1 = the most recent image they sent, 2 = the one before it, and so on. Use it when the user sent a reference image for the look.' };
+// a picture you made or changed yourself – a crop, a make_image result, a file you downloaded (decision 311)
+const IMAGE_PATH_ARG = { type: 'string', description: 'Optional, instead of image: a picture file to use as its picture – one you made or edited (e.g. a crop saved as images/avatar.png, a make_image result), a workspace path, /phone/<path>, or an absolute path in the Linux shell. Save the file first, then pass its path here; there is no need to show it to the user and ask them to send it back.' };
 
 const GROUPS = TOOL_GROUPS.map(([k]) => k);
 const TOOLS_ARGS = {
@@ -62,6 +64,7 @@ export const creatorDefs = () => [
       add_greetings: { type: 'array', items: { type: 'string' }, description: 'Extra greetings (alternate first messages) to add' },
       remove_greetings: { type: 'array', items: { type: 'integer' }, description: 'Numbers (1-based, as read_persona lists them) of extra greetings to remove' },
       image: { ...IMAGE_ARG, description: 'Optional: make a picture the user sent in this chat its picture (1 = the most recent image they sent, 2 = the one before…)' },
+      image_path: IMAGE_PATH_ARG,
       delete: { type: 'boolean', description: 'Delete this persona or character entirely (with its memories; asks first). Built-ins cannot be deleted.' },
       ...TOOLS_ARGS,
     },
@@ -89,7 +92,7 @@ export const creatorDefs = () => [
   fn(
     'save_character',
     'Create a roleplay character for the user. Give the finished SillyTavern/Chub character card as JSON (chara_card_v2: {spec, spec_version, data:{name, description, personality, scenario, first_mes, mes_example, alternate_greetings, system_prompt, post_history_instructions, creator_notes, tags, character_book}}). An embedded character_book becomes the character\'s lorebook. The user is asked to approve first; it appears in their Roleplay list. To change a character later, call save_character again – a same-named character is updated only if the user agrees to add it as a new copy.',
-    { card: { type: 'object', description: 'The character card JSON (a JSON string also works)' }, replace: { type: 'string', description: 'To CHANGE an existing character instead of adding a new one: its name or id (see list_personas). Its card is replaced and its lorebook updated; the picture stays unless you pass image.' }, image: IMAGE_ARG, ...TOOLS_ARGS },
+    { card: { type: 'object', description: 'The character card JSON (a JSON string also works)' }, replace: { type: 'string', description: 'To CHANGE an existing character instead of adding a new one: its name or id (see list_personas). Its card is replaced and its lorebook updated; the picture stays unless you pass image or image_path.' }, image: IMAGE_ARG, image_path: IMAGE_PATH_ARG, ...TOOLS_ARGS },
     ['card'],
   ),
   fn(
@@ -113,13 +116,14 @@ export const creatorDefs = () => [
       emoji: { type: 'string', description: 'One emoji for the avatar' },
       ...TOOLS_ARGS,
       image: IMAGE_ARG,
+      image_path: IMAGE_PATH_ARG,
     },
     ['name', 'prompt'],
   ),
 ];
 
 export const creatorPrompt = () =>
-  '- Before changing something the user already has (a persona, a character, even the Persona Maker itself), call list_personas and read_persona, then change it in place – for a small change use edit_persona / edit_lorebook (only what changes; the rest stays exactly as it is), and save_persona / save_character with replace only to rewrite it completely. Never make a second copy. You can create things for the user: save_character (a full roleplay character card with its lorebook), save_lorebook, and save_persona (a chat assistant). Give each one only the tools it needs with tools/toolset (and single tools with add_tools / remove_tools – e.g. a light persona that keeps only memory) – a roleplay character usually needs none or just web, which keeps its prompt small. Each asks the user to approve, so make the real thing and call the tool rather than pasting it into chat. For a big character, keep each call small: save_character with the card (a short lorebook at most), then save_lorebook with attach_to for a large one – one huge call can get cut off and fail. If the user has creation skills (character-sheet, lorebook, scenario, initial-message, example-dialogue…), load them with use_skill first.\n- When the user wants a new ability from an MCP server (GitHub, a database, a service), use manage_mcp: search the registry, add the server (they approve it), then test it; switch off tools they will not need. Tokens and secret values are never yours to set – ask them to enter those in Settings › MCP servers.';
+  '- Before changing something the user already has (a persona, a character, even the Persona Maker itself), call list_personas and read_persona, then change it in place – for a small change use edit_persona / edit_lorebook (only what changes; the rest stays exactly as it is), and save_persona / save_character with replace only to rewrite it completely. Never make a second copy. You can create things for the user: save_character (a full roleplay character card with its lorebook), save_lorebook, and save_persona (a chat assistant). Give each one only the tools it needs with tools/toolset (and single tools with add_tools / remove_tools – e.g. a light persona that keeps only memory) – a roleplay character usually needs none or just web, which keeps its prompt small. To give one a picture: image: 1 for the picture the user sent last, or image_path for a file you made or cropped (workspace path, /phone/<path> or a shell path) – also with edit_persona. Each asks the user to approve, so make the real thing and call the tool rather than pasting it into chat. For a big character, keep each call small: save_character with the card (a short lorebook at most), then save_lorebook with attach_to for a large one – one huge call can get cut off and fail. If the user has creation skills (character-sheet, lorebook, scenario, initial-message, example-dialogue…), load them with use_skill first.\n- When the user wants a new ability from an MCP server (GitHub, a database, a service), use manage_mcp: search the registry, add the server (they approve it), then test it; switch off tools they will not need. Tokens and secret values are never yours to set – ask them to enter those in Settings › Connections › MCP servers.';
 
 const asObject = (v, what) => {
   let x = v;
@@ -135,14 +139,25 @@ const asObject = (v, what) => {
 };
 const entryCount = (b) => (Array.isArray(b?.entries) ? b.entries.length : Object.keys(b?.entries || {}).length);
 
-/** The picture the user sent (n-th most recent), as a data URL; null when no image was asked for. */
-function pickImage(args, ctx) {
+/**
+ * The picture asked for, as a data URL; null when none was. image_path: a file the model made or changed (a crop, a
+ * make_image result…), read as show_image reads one (decision 311); image: the n-th picture the user sent.
+ */
+async function pickImage(args, ctx, deps = {}) {
+  const path = String(args.image_path || '').trim();
+  if (path) {
+    if (!deps.imageFile) throw new Error('A picture file cannot be used here – use image (a picture the user sent) instead.');
+    return await deps.imageFile(path);
+  }
   if (args.image == null || args.image === false) return null;
   const n = Math.max(1, Number(args.image) || 1);
   const url = ctx.userImage?.(n);
   if (!url) throw new Error(`The user has not sent ${n === 1 ? 'an image' : `${n} images`} in this chat – leave out "image", or ask them to send one.`);
   return url;
 }
+
+/** How the picture is named to the user (asking) or the model (the result). */
+const picLabel = (args, told = false) => (String(args.image_path || '').trim() ? `the picture ${String(args.image_path).trim().split('/').pop()}` : told ? 'the picture they sent' : 'the picture you sent');
 
 /** A "not found" the model can act on: what matched, or what exists. */
 function lookupError(q, found, ctx, wantCharacter) {
@@ -236,15 +251,15 @@ export async function runCreatorTool(name, args, ctx, deps = {}) {
     if (!String(data.name || '').trim()) throw new Error('The card needs a name');
     if (!String(data.description || '').trim()) throw new Error('The card needs a description');
     const card = raw.data && raw.spec ? raw : { spec: 'chara_card_v2', spec_version: '2.0', data };
-    const image = pickImage(args, ctx);
+    const image = await pickImage(args, ctx, deps);
     const n = entryCount(card.data.character_book);
-    const summary = `Add the character “${card.data.name}”?\n\n${String(card.data.description).replace(/\s+/g, ' ').slice(0, 220)}…\n\n${[card.data.first_mes ? 'first message' : '', card.data.alternate_greetings?.length ? `${card.data.alternate_greetings.length} extra greetings` : '', card.data.mes_example ? 'example dialogue' : '', n ? `lorebook with ${n} entries` : '', image ? 'the picture you sent' : '', toolsNote(args)].filter(Boolean).join(' · ')}`;
+    const summary = `Add the character “${card.data.name}”?\n\n${String(card.data.description).replace(/\s+/g, ' ').slice(0, 220)}…\n\n${[card.data.first_mes ? 'first message' : '', card.data.alternate_greetings?.length ? `${card.data.alternate_greetings.length} extra greetings` : '', card.data.mes_example ? 'example dialogue' : '', n ? `lorebook with ${n} entries` : '', image ? picLabel(args) : '', toolsNote(args)].filter(Boolean).join(' · ')}`;
     const target = args.replace ? ctx.creator.find(String(args.replace), 'character') : null;
     if (args.replace && (!target || target.ambiguous || !target.character)) throw new Error(lookupError(args.replace, target, ctx, true));
     const no = await approve(ctx, target ? summary.replace(/^Add the character/, 'Replace the character').replace('?\n', ` (keeps its place in your list)?\n`) : summary);
     if (no) return declined(no);
     const r = await ctx.creator.character(card, image, target?.id, { tools: args.tools, toolset: args.toolset, toolPicks: picksArg(args) });
-    return { ok: true, result: `${r.updated ? 'Updated' : 'Added'} ${r.name}${r.lorebook ? ` with a ${r.lorebook}-entry lorebook` : ''}${image ? ' and the picture they sent' : ''}. The user finds it in their Roleplay list.`, display: { path: r.name } };
+    return { ok: true, result: `${r.updated ? 'Updated' : 'Added'} ${r.name}${r.lorebook ? ` with a ${r.lorebook}-entry lorebook` : ''}${image ? ` and ${picLabel(args, true)}` : ''}. The user finds it in their Roleplay list.`, display: { path: r.name } };
   }
   if (name === 'edit_persona') {
     const cur = readPersona(ctx, args.persona);
@@ -256,9 +271,9 @@ export async function runCreatorTool(name, args, ctx, deps = {}) {
       return { ok: true, result: `Deleted “${cur.name}”.`, display: { path: cur.name } };
     }
     const plan = planPersonaEdit(cur, args);
-    const image = pickImage(args, ctx);
+    const image = await pickImage(args, ctx, deps);
     const tsn = toolsNote(args);
-    const what = [...plan.changed, image ? 'picture (the one you sent)' : '', tsn].filter(Boolean).join(', ');
+    const what = [...plan.changed, image ? `picture (${picLabel(args)})` : '', tsn].filter(Boolean).join(', ');
     // the new greetings are shown in full: they are what the chats will open with
     const greet = plan.card ? [plan.card.first_mes !== cur.card?.first_mes ? plan.card.first_mes : ''] : [plan.persona.greeting !== (cur.greeting || '') ? plan.persona.greeting : ''];
     const shown = greet.filter((g) => g && g.trim()).map((g) => `\n\nGreeting: ${g.slice(0, 400)}${g.length > 400 ? '…' : ''}`).join('');
@@ -297,14 +312,14 @@ export async function runCreatorTool(name, args, ctx, deps = {}) {
     return { ok: true, result: `Added the lorebook “${title}” with ${r.entries} entries${r.attached ? ` and attached it to ${r.attached}` : args.attach_to ? ` (no character called "${args.attach_to}" was found, so it is not attached yet)` : ''}.`, display: { path: title } };
   }
   if (name === 'save_persona') {
-    const image = pickImage(args, ctx);
+    const image = await pickImage(args, ctx, deps);
     const title = String(args.name || '').trim();
     const prompt = String(args.prompt || '').trim();
     if (!title || !prompt) throw new Error('name and prompt are required');
     const existing = ctx.creator.find(String(args.id || title), args.id ? undefined : 'persona');
     if (existing?.ambiguous) throw new Error(lookupError(args.id || title, existing, ctx, false));
     if (existing?.character) throw new Error(`“${existing.name}” (${existing.id}) is a roleplay character – change it with save_character and replace: "${existing.id}"`);
-    const no = await approve(ctx, `${existing ? 'Update' : 'Add'} the persona “${title}”${existing?.builtin ? ' (a built-in persona – it can be restored to the original in its editor)' : ''}${image ? ' with the picture you sent' : ''}?\n\n${String(args.description || prompt).replace(/\s+/g, ' ').slice(0, 220)}${toolsNote(args) ? `\n\n${toolsNote(args)}` : ''}`);
+    const no = await approve(ctx, `${existing ? 'Update' : 'Add'} the persona “${title}”${existing?.builtin ? ' (a built-in persona – it can be restored to the original in its editor)' : ''}${image ? ` with ${picLabel(args)}` : ''}?\n\n${String(args.description || prompt).replace(/\s+/g, ' ').slice(0, 220)}${toolsNote(args) ? `\n\n${toolsNote(args)}` : ''}`);
     if (no) return declined(no);
     const r = await ctx.creator.persona({ name: title, prompt, description: String(args.description || '').slice(0, 120), emoji: String(args.emoji || '').slice(0, 4), tools: typeof args.tools === 'boolean' ? args.tools : undefined, toolset: Array.isArray(args.toolset) ? args.toolset.filter((g) => GROUPS.includes(g)) : undefined, toolPicks: picksArg(args), image, id: existing?.id });
     return { ok: true, result: `${r.updated ? 'Updated' : 'Added'} the persona “${title}”. The user can pick it from the persona list.`, display: { path: title } };

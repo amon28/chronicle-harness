@@ -9,6 +9,7 @@ export const TOOL_GROUPS = [
   ['shell', '💻 Linux shell'],
   ['browser', '🧭 Browser control'],
   ['preview', '🖼 Page previews'],
+  ['image', '🎨 Pictures made on this phone'],
   ['delegate', '🤝 Helper agents'],
   ['claudecode', '💻 Claude Code tasks (your Claude plan)'],
   ['creator', '🎭 Create personas, characters, lorebooks, snippets, recipes, packs, MCP servers'],
@@ -29,7 +30,7 @@ export const TOOLSET_PRESETS = {
   all: TOOL_GROUPS.map(([k]) => k),
   research: ['web', 'files', 'delegate'],
   coding: ['web', 'python', 'files', 'shell', 'preview', 'delegate', 'claudecode', 'skills', 'autonomy', 'mcp'],
-  roleplay: ['web'],
+  roleplay: ['web', 'image'],
   none: [],
 };
 

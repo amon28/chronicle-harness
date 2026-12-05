@@ -110,16 +110,16 @@
         <div class="composer-meta">
           <button id="preset-btn" class="meta-chip preset-chip" hidden>🎛 Standard</button>
           <button id="tools-btn" class="meta-chip tools-chip">🛠 Tools</button>
+          <button id="effort-btn" class="meta-chip" hidden></button>
           <button id="files-btn" class="meta-chip" hidden>📁</button>
           <button id="mode-btn" class="meta-chip" hidden></button>
           <button id="ask-chip" class="meta-chip ask-chip" hidden>❓ Question waiting</button>
-          <button id="plan-btn" class="meta-chip plan-chip" hidden>📋 Plan mode</button>
           <button id="goal-btn" class="meta-chip goal-chip" hidden></button>
           <button id="todo-btn" class="meta-chip" hidden></button>
           <button id="sched-btn" class="meta-chip" hidden></button>
           <button id="grants-btn" class="meta-chip grants-chip" hidden></button>
+          <button id="helpers-btn" class="meta-chip helpers-chip" hidden></button>
           <span id="mod-chips" class="mod-chips"></span>
-          <button id="effort-btn" class="meta-chip" hidden></button>
           <button id="ctx-btn" class="meta-chip ctx-chip" hidden></button>
           <span id="usage" class="usage"></span>
         </div>
@@ -163,6 +163,7 @@
           <button class="set-item" data-page="tools"><span class="set-ico">🛠</span><span class="set-txt"><b>Tools &amp; agent</b><small>Web, Python, Linux, browser, permissions, skills, mods</small></span><span class="chev">›</span></button>
           <button class="set-item" data-page="connect"><span class="set-ico">🔌</span><span class="set-txt"><b>Connections</b><small>MCP servers, PC agents, files on your PC, automation, terminal</small></span><span class="chev">›</span></button>
           <div class="set-group">App</div>
+          <button class="set-item" id="open-studio"><span class="set-ico">🖼</span><span class="set-txt"><b>Image Studio</b><small>Make pictures on this phone – prompt, size, from a picture</small></span><span class="chev">›</span></button>
           <button class="set-item" data-page="voice"><span class="set-ico">🔊</span><span class="set-txt"><b>Voice</b><small>Read aloud, dictation, voice mode</small></span><span class="chev">›</span></button>
           <button class="set-item" data-page="notify"><span class="set-ico">🔔</span><span class="set-txt"><b>Notifications &amp; background</b><small>Reply notifications, retries, characters writing first</small></span><span class="chev">›</span></button>
           <button class="set-item" data-page="look"><span class="set-ico">🎨</span><span class="set-txt"><b>Appearance</b><small>Theme, colours, backgrounds, text size, code boxes</small></span><span class="chev">›</span></button>
@@ -170,7 +171,6 @@
           <button class="set-item" data-page="data"><span class="set-ico">💾</span><span class="set-txt"><b>Data</b><small>Backup &amp; restore, storage, usage, updates</small></span><span class="chev">›</span></button>
         </nav>
 
-        <!-- 🔑 Account & models -->
         <!-- 🔑 Account & models -->
         <section class="set-page" data-page="account" hidden>
           <h3 class="section">OpenCode</h3>
@@ -192,11 +192,7 @@
             <label class="toggle"><input id="pref-zenfree" type="checkbox" /> <span>Also show OpenCode Zen’s free models <span class="dim">(not part of Go – OpenCode currently refuses them outside its own apps)</span></span></label>
           </details>
           <h3 class="section">Offline</h3>
-          <details id="local-box" class="git-box conn-card">
-            <summary><span class="b-ico">📴</span><span class="b-txt"><b>On-device model</b><small id="local-sum">Experimental: a small model that works offline (~400 MB download)</small></span><span class="chev">›</span></summary>
-            <label class="toggle small"><input id="pref-local" type="checkbox" /> <span>Use the on-device model <span class="dim">(it appears in the model picker as OFFLINE)</span></span></label>
-            <p id="local-status" class="hint"></p>
-          </details>
+          <button id="open-models-2" class="ghost-btn block btn-2line"><span class="b-ico">📴</span><span class="b-txt"><b>On-device models</b><small id="od-account-sum">Text and image models that run on this phone – offline, private, free</small></span><span class="chev">›</span></button>
           <h3 class="section">Other providers</h3>
           <button id="open-providers" class="ghost-btn block btn-2line"><span class="b-ico">🌐</span><span class="b-txt"><b>Custom endpoints</b><small>Claude with your own API key, Chub Soji, DeepSeek, any OpenAI-compatible API</small></span></button>
           <h3 class="section">Claude Code (your subscription)</h3>
@@ -289,6 +285,8 @@
           <label class="toggle"><input id="pref-rp-trim" type="checkbox" /> <span>Trim incomplete sentences at the end of replies</span></label>
           <label class="toggle"><input id="pref-rp-recall" type="checkbox" /> <span>Recall earlier moments <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Long stories: older messages that fit the scene come back into the prompt – by the names and things mentioned, and by meaning with 🧠 Smart memory.</span></span></label>
           <label class="toggle"><input id="pref-rp-lore" type="checkbox" /> <span>Use lorebooks <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Scan depth, token budget, recursion &amp; whole words are set per lorebook in 📚 Lorebooks.</span></span></label>
+          <label class="toggle"><input id="pref-living-lore" type="checkbox" /> <span>📖 Living lorebook in new roleplays <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Every second reply a helper model adds entries for the people, places and things the story introduces, and updates the ones whose facts changed – in a lorebook of the chat's own, so your other chats with the character are not touched. What changed shows under the reply, with Undo. One small request each time.</span></span></label>
+          <button id="settings-lorebooks" class="ghost-btn block">📚 Lorebooks <span class="dim">– world info, import and edit</span></button>
           <h3 class="section">📊 Scene tracker</h3>
           <label class="toggle"><input id="pref-tracker" type="checkbox" /> <span>Keep a scene sheet in new roleplays <span class="dim">(time, place, clothes, mood…)</span> <button type="button" class="info-btn" data-info="tracker" aria-label="About the scene sheet" aria-expanded="false">i</button></span></label>
           <label class="label">Fields <span class="dim">(comma-separated; also usable as {{getvar::Location}})</span></label>
@@ -358,6 +356,7 @@
           <select id="pref-learn-every" class="field"><option value="1">After every reply</option><option value="3">Every 3 messages</option><option value="6">Every 6 messages</option></select>
           <p class="hint">Chats with assistants: one request reads your messages since the last check. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>“Remember…”, “forget…” and “my name is…” are learned right away. Roleplays learn after every reply.</span></p>
           <label class="toggle"><input id="pref-episodes" type="checkbox" /> <span>Let each persona remember what happened <span class="dim">(their own notes from past chats, also in groups)</span></span></label>
+          <label class="hint inline">Update their notes every <select id="pref-episode-every" class="field"><option value="8">8 messages</option><option value="16">16 messages</option><option value="32">32 messages</option></select></label>
           <label class="label">Model used for learning</label>
           <select id="pref-learn-model" class="field"></select>
           <p class="hint">A small request checks your messages for things worth remembering. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Auto uses DeepSeek V4.1 Flash (needs the Global region enabled in the OpenCode Console → Settings → Privacy) and falls back to GLM-5.3-Flash.</span></p>
@@ -371,6 +370,7 @@
           <label class="toggle"><input id="pref-tools" type="checkbox" /> <span>Tools on by default in new chats</span></label>
           <label class="toggle"><input id="pref-tool-web" type="checkbox" /> <span>🔍 Web search &amp; reading pages</span></label>
           <label class="toggle"><input id="pref-tool-python" type="checkbox" /> <span>🐍 Python sandbox<small class="t-hint">Runs on the phone</small></span></label>
+          <label class="hint inline">Python may run for <select id="pref-py-timeout" class="field"><option value="60">1 minute</option><option value="120">2 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option></select></label>
           <label class="label" for="pref-search">Web search</label>
           <select id="pref-search" class="field">
             <option value="auto">Auto – Bing, Brave, Google &amp; DuckDuckGo from your phone, Exa as fallback</option>
@@ -417,6 +417,7 @@
           <label class="toggle"><input id="pref-browser" type="checkbox" /> <span>Open pages, click and type<small class="t-hint">Shares cookies with the in-app Chub/BotBooru browsers</small></span></label>
           <label class="toggle"><input id="pref-preview" type="checkbox" /> <span>Look at the web pages it writes<small class="t-hint">Android app – screenshots, then improve</small></span></label>
           <label class="toggle"><input id="pref-create" type="checkbox" /> <span>Create characters, lorebooks and personas – and snippets, recipes and packs<small class="t-hint">Always asks first</small></span></label>
+          <label class="toggle"><input id="pref-image-tool" type="checkbox" /> <span>Make pictures with the phone's image model<small class="t-hint">make_image – once an image model is downloaded (On-device models › Image)</small></span></label>
           <label class="toggle"><input id="pref-delegate" type="checkbox" /> <span>Use a helper model</span></label>
           <label class="label" for="pref-helper">Helper model</label>
           <select id="pref-helper" class="field"></select>
@@ -644,13 +645,14 @@
           <p class="hint">Each code box also has its own ↩ Wrap button, and collapsed code expands when you tap it. Roleplay text colours are in 🎭 Roleplay.</p>
         </section>
 
-        <!-- 💾 Data -->
+        <!-- 📝 Prompts -->
         <section class="set-page" data-page="prompts" hidden>
           <p class="hint">These are the instructions the app sends to the model behind the scenes. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Edit any of them – changes apply right away; <b>Reset</b> brings back the original. <code>{placeholders}</code> are filled in by the app; <code>{{char}}</code> / <code>{{user}}</code> work in roleplay prompts.</span></p>
           <input id="prompts-search" class="field" type="search" placeholder="Search prompts…" autocomplete="off" />
           <div id="prompts-tabs" class="insp-tabs"></div>
           <div id="prompts-list"></div>
         </section>
+        <!-- 💾 Data -->
         <section class="set-page" data-page="data" hidden>
           <p class="hint">Everything (chats, files, personas, memories, settings) is stored only on this phone. Uninstalling the app deletes it – export a backup first.</p>
           <div class="row gap">
@@ -816,7 +818,7 @@
           <div class="row gap">
             <button id="pv-save" class="primary-btn">Save</button>
             <button id="pv-test" class="ghost-btn">Test</button>
-            <button id="pv-back" class="ghost-btn">Back</button>
+            <button id="pv-back" class="ghost-btn" data-back>Back</button>
             <button id="pv-delete" class="danger-btn" hidden>Remove</button>
           </div>
         </div>
@@ -836,7 +838,7 @@
       </div>
     </div>
 
-    <!-- Usage history -->
+    <!-- Error log -->
     <div id="errlog-sheet" class="sheet" aria-hidden="true">
       <div class="sheet-card">
         <div class="sheet-head">
@@ -1072,7 +1074,7 @@
           <label class="toggle"><input id="me-default" type="checkbox" /> <span>Use by default</span></label>
           <div class="row gap">
             <button id="me-save" class="primary-btn">Save</button>
-            <button id="me-back" class="ghost-btn">Back</button>
+            <button id="me-back" class="ghost-btn" data-back>Back</button>
             <button id="me-delete" class="danger-btn" hidden>Delete</button>
           </div>
         </div>
@@ -1108,7 +1110,7 @@
           <button id="lb-add-entry" class="ghost-btn block">+ Add entry</button>
           <div class="row gap">
             <button id="lb-save" class="primary-btn">Save</button>
-            <button id="lb-back" class="ghost-btn">Back</button>
+            <button id="lb-back" class="ghost-btn" data-back>Back</button>
             <button id="lb-delete" class="danger-btn">Delete</button>
           </div>
         </div>
@@ -1147,7 +1149,7 @@
           </select>
           <div class="row gap">
             <button id="snip-save" class="primary-btn">Save</button>
-            <button id="snip-back" class="ghost-btn">Back</button>
+            <button id="snip-back" class="ghost-btn" data-back>Back</button>
             <button id="snip-delete" class="danger-btn" hidden>Delete</button>
           </div>
         </div>
@@ -1217,7 +1219,7 @@
           <div id="rc-summary" class="hint"></div>
           <div class="row gap">
             <button id="rc-save" class="primary-btn">Save</button>
-            <button id="rc-back" class="ghost-btn">Back</button>
+            <button id="rc-back" class="ghost-btn" data-back>Back</button>
             <button id="rc-delete" class="danger-btn" hidden>Delete</button>
           </div>
         </div>
@@ -1294,13 +1296,16 @@
       <div class="sheet-card">
         <div class="cm-head"><span id="cm-title" class="cm-title">Chat</span><button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
         <div id="cm-actions" class="menu-list">
+          <!-- the quick ones as a row of tiles: the menu fits on a phone with More open (decision 313) -->
+          <div class="cm-quick">
+            <button id="cm-find" class="menu-item cm-item cm-tile" title="Search in this chat"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/></svg><span class="cm-label">Search</span></button>
+            <button id="cm-fork" class="menu-item cm-item cm-tile" title="Fork this chat"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="9" r="2"/><path d="M6 7v10M18 11c0 4-6 3-12 6"/></svg><span class="cm-label">Fork</span></button>
+            <button id="cm-pin" class="menu-item cm-item cm-tile" title="Pin to top"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l-1 6 3 3H7l3-3z"/><path d="M12 13v7"/></svg><span class="cm-label">Pin</span></button>
+            <button id="cm-rename" class="menu-item cm-item cm-tile" title="Rename"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg><span class="cm-label">Rename</span></button>
+          </div>
           <button id="cm-settings" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span class="cm-label">Chat settings</span></button>
           <button id="cm-character" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg><span class="cm-label">Character settings</span></button>
           <button id="cm-memory" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 5 1V5a2 2 0 0 0-2-1z"/><path d="M15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-5 1V5a2 2 0 0 1 2-1z"/></svg><span class="cm-label">Chat memory</span></button>
-          <button id="cm-find" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/></svg><span class="cm-label">Search in this chat</span></button>
-          <button id="cm-fork" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="9" r="2"/><path d="M6 7v10M18 11c0 4-6 3-12 6"/></svg><span class="cm-label">Fork this chat</span></button>
-          <button id="cm-pin" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l-1 6 3 3H7l3-3z"/><path d="M12 13v7"/></svg><span class="cm-label">Pin to top</span></button>
-          <button id="cm-rename" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg><span class="cm-label">Rename</span></button>
           <button id="cm-more" class="menu-item cm-item" aria-expanded="false"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/></svg><span class="cm-label">More</span><span class="cm-chev">▾</span></button>
           <div id="cm-more-list" class="cm-more-list" hidden>
             <button id="cm-autoname" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg><span class="cm-label">Name it with AI</span></button>
@@ -1309,10 +1314,13 @@
             <button id="cm-compact" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h14M5 15h14"/><path d="M12 4v3M12 17v3"/></svg><span class="cm-label">Compact older messages</span></button>
             <button id="cm-to-persona" class="menu-item cm-item" hidden><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H11l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/></svg><span class="cm-label">Make a chat persona</span></button>
             <button id="cm-panels" class="menu-item cm-item" hidden><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M4 10h16M10 10v10"/></svg><span class="cm-label">Mod panels</span></button>
-          <button id="cm-ptest" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3"/></svg><span class="cm-label">Prompt test</span></button>
+            <div class="cm-sep" role="separator"></div>
+            <button id="cm-ptest" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3"/></svg><span class="cm-label">Prompt test</span></button>
             <button id="cm-inspect" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><span class="cm-label">Inspect the prompt</span></button>
+            <div class="cm-sep" role="separator"></div>
             <button id="cm-export" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4"/><path d="M5 14v5h14v-5"/></svg><span class="cm-label">Export chat…</span></button>
             <button id="cm-archive" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11h14V8M10 12h4"/></svg><span class="cm-label">Archive</span></button>
+            <div class="cm-sep" role="separator"></div>
             <button id="cm-delete" class="menu-item cm-item danger"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg><span class="cm-label">Delete</span></button>
           </div>
         </div>
@@ -1353,12 +1361,13 @@
         </div>
         <div id="mm-actions" class="menu-list">
           <button id="mm-speak" class="menu-item">🔊 Read aloud</button>
-          <button id="mm-retry" class="menu-item">🔁 Retry this reply <span class="dim">– the later messages are kept</span></button>
+          <button id="mm-picture" class="menu-item">🎨 Picture this</button>
+          <button id="mm-retry" class="menu-item">🔁 Retry this reply <span class="dim">The later messages are kept</span></button>
           <button id="mm-retry-guided" class="menu-item">🎯 Retry with guidance…</button>
           <button id="mm-retry-model" class="menu-item">🔁 Retry with another model…</button>
-          <button id="mm-correct" class="menu-item">✏️ Correct it with an instruction… <span class="dim">(changes only what you say)</span></button>
+          <button id="mm-correct" class="menu-item">✏️ Correct it with an instruction… <span class="dim">Changes only what you say</span></button>
           <div class="menu-sep"></div>
-          <button id="mm-branch" class="menu-item">🌿 Fork from here <span class="dim">– a new chat that starts with the conversation up to this message</span></button>
+          <button id="mm-branch" class="menu-item">🌿 Fork from here <span class="dim">A new chat with the conversation up to here</span></button>
           <div class="menu-sep"></div>
           <button id="mm-delete" class="menu-item danger">🗑 Delete this message</button>
           <button id="mm-hide" class="menu-item">🙈 Hide from the AI</button>
@@ -1402,12 +1411,14 @@
           <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
         </div>
         <div id="chat-fork-box" class="fork-box" hidden></div>
+        <div id="chat-persona-box">
         <label class="label">Persona</label>
         <div id="chat-persona-current" class="persona-current"></div>
         <div id="chat-persona-picker" class="persona-picker" hidden>
           <input id="chat-persona-search" class="field" type="search" placeholder="Search characters…" autocomplete="off" />
           <div id="chat-persona-list" class="persona-list"></div>
           <label class="toggle small"><input id="chat-persona-all" type="checkbox" /> <span id="chat-persona-all-label">Show assistants too</span></label>
+        </div>
         </div>
           <div class="row gap-sm wrap chat-quick">
         <button id="chat-make-group" class="ghost-btn small">👥 Group chat</button>
@@ -1433,6 +1444,7 @@
           <option value="72">After 3 days</option>
         </select>
         <label class="toggle"><input id="chat-memory" type="checkbox" /> <span>Use &amp; learn memory in this chat <span class="dim">(off = incognito 🕶)</span></span></label>
+        <p id="chat-memory-note" class="hint" hidden></p>
         <details id="story-box" class="pc-adv">
           <summary>📜 Story memory</summary>
           <p class="hint">Important events of this roleplay, kept up to date in the background and sent with every message – so the story stays consistent even after old messages leave the context window. You can edit it.</p>
@@ -1443,6 +1455,13 @@
             <button id="story-update" class="ghost-btn small">↻ Update now</button>
             <button id="story-rebuild" class="ghost-btn small">Rebuild from whole chat</button>
           </div>
+        </details>
+        <details id="living-box" class="pc-adv">
+          <summary>📖 Living lorebook <span id="living-sum" class="dim"></span></summary>
+          <p class="hint">New people, places and things the story introduces get lorebook entries, and entries whose facts change are updated – in this chat's own lorebook, every second reply. What changed shows under the reply, with Undo.</p>
+          <label class="toggle small"><input id="living-on" type="checkbox" /> <span>Keep this chat's lorebook up to date</span></label>
+          <div id="living-list" class="living-list"></div>
+          <button id="living-update" class="ghost-btn small">↻ Update now</button>
         </details>
         <details id="tracker-box" class="pc-adv">
           <summary>📊 Scene tracker</summary>
@@ -1591,6 +1610,7 @@
         <label class="toggle"><input id="ge-memory" type="checkbox" /> <span>Use &amp; learn memory in this chat</span></label>
         <div class="row gap">
           <button id="ge-save" class="primary-btn">Save group</button>
+          <button id="ge-chat" class="ghost-btn" hidden>⚙ This chat’s settings</button>
           <button id="ge-remove" class="ghost-btn" hidden>Back to single persona</button>
         </div>
       </div>
@@ -1721,8 +1741,9 @@
           <textarea id="pe-greeting" class="field" rows="3" placeholder="*{{char}} looks up from the map.* Oh – you're finally here, {{user}}."></textarea>
           <p id="pe-alt-count" class="hint"></p>
         </div>
-        <label class="label">Lorebook <span class="dim">(world info)</span></label>
+        <label class="label" for="pe-lorebook">Lorebook <span class="dim">(world info)</span></label>
         <select id="pe-lorebook" class="field"></select>
+        <button id="pe-lore-edit" type="button" class="link-btn pe-lore-edit">📚 Edit lorebooks…</button>
         <label class="label">Context limit <span class="dim">(sliding window for chats with this persona)</span></label>
         <select id="pe-ctx" class="field"></select>
         <label class="label">Model <span class="dim">(optional – e.g. different models in a group chat)</span></label>
@@ -1735,6 +1756,7 @@
           <option value="1">Creative (1.0)</option>
           <option value="1.3">Wild (1.3)</option>
         </select>
+        <label class="toggle small"><input id="pe-memory" type="checkbox" /> <span>🧠 Learn &amp; use memory <span class="dim">(off: nothing is learned or used in any chat with this persona; what it already remembers is kept)</span></span></label>
         <details class="pc-adv" id="pe-tools-box">
           <summary>🛠 Tools <span id="pe-tools-sum" class="dim"></span></summary>
           <label class="label">When a chat with this persona starts</label>
@@ -1815,6 +1837,11 @@
           </div>
           <p id="git-status" class="hint"></p>
           <div id="git-log" class="git-log"></div>
+          <div id="git-linux" class="git-linux" hidden>
+            <button id="git-linux-btn" type="button" class="ghost-btn small">🐧 Git in this chat's Linux folder</button>
+            <p class="hint">Claude Code (and the assistant's shell) runs real git in this chat's folder in Linux – it commits when you ask it to (“commit this”). That history stays in Linux; the list above is the app's own.</p>
+            <div id="git-linux-log" class="git-log"></div>
+          </div>
         </details>
         <div id="phone-box" class="phone-box" hidden>
           <div class="phone-row">
@@ -1848,7 +1875,6 @@
       </div>
     </div>
 
-    <!-- File preview sheet -->
     <!-- Tidy up memories: review proposals -->
     <div id="tidy-sheet" class="sheet" aria-hidden="true">
       <div class="sheet-card">
@@ -1887,7 +1913,7 @@
         <p class="hint">For this chat.</p>
         <p class="hint" id="mode-bypass-note" hidden>⚡ Bypass is on: 🛡 Review acts like ⚡ Auto in this chat; 👁 Read-only stays read-only.</p>
         <div id="perm-options" class="menu-list">
-          <button class="menu-item" data-perm="auto">⚡ <b>Auto</b> – tools run as your 🔐 Permissions allow (Settings › Tools).</button>
+          <button class="menu-item" data-perm="auto">⚡ <b>Auto</b> – tools run as your 🔐 Permissions allow (Settings › Tools & agent).</button>
           <button class="menu-item" data-perm="ask">🛡 <b>Ask first</b> – every change (writing files, shell, Python, browser…) waits for your OK; reading never asks.</button>
           <button class="menu-item" data-perm="bypass">⚡ <b>Bypass permissions</b> – tools run without asking you first (asks once, with what still asks). Tools set to Never stay off; your personal data still asks.</button>
           <button class="menu-item" data-perm="plan">📋 <b>Plan</b> – the agent only looks around and proposes a plan; nothing changes until you approve it.</button>
@@ -1902,7 +1928,7 @@
       </div>
     </div>
 
-    <!-- Review the assistant's changes to the phone folder -->
+    <!-- Prompt test: the same message against several prompt variants -->
     <div id="pt-sheet" class="sheet" aria-hidden="true">
       <div class="sheet-card">
         <div class="sheet-head">
@@ -2042,6 +2068,297 @@
       </div>
     </div>
 
+    <!-- On-device models (decision 292): download, pick for this phone, make images -->
+    <div id="models-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2>📴 On-device models</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <p class="hint">Models that run on this phone – offline, private, free. Downloaded from Hugging Face once, checked, and kept in the app's own storage.</p>
+        <p id="od-device" class="dim od-device"></p>
+        <div class="od-tabs" role="tablist">
+          <button class="od-tab on" data-tab="text" role="tab">Text</button>
+          <button class="od-tab" data-tab="image" role="tab">Image</button>
+        </div>
+        <div id="od-text">
+          <div id="od-now" class="od-now"></div>
+          <h3 class="section">For this phone</h3>
+          <div id="od-picks" class="od-picks"></div>
+          <h3 class="section">All text models</h3>
+          <div id="od-text-list" class="od-list"></div>
+          <h3 class="section">More models · GGUF</h3>
+          <p class="hint">Any GGUF model from Hugging Face, run by llama.cpp on the phone's CPU. Each turn reads only what is new in the chat.</p>
+          <div id="od-gguf-list" class="od-list"></div>
+          <div class="row gap-sm od-hf">
+            <input id="od-hf-q" class="field" placeholder="Search Hugging Face – qwen 3.5, llama 3.2 1b…" enterkeyhint="search" />
+            <button id="od-hf-go" class="ghost-btn">Search</button>
+          </div>
+          <div id="od-hf-results" class="od-hf-results"></div>
+        </div>
+        <div id="od-image" hidden>
+          <button id="od-studio-open" type="button" class="ghost-btn block btn-2line studio-entry"><span class="b-ico">🎨</span><span class="b-txt"><b>Image Studio</b><small id="od-studio-sum">Make pictures with the models below</small></span><span class="chev">›</span></button>
+          <h3 class="section">Image models</h3>
+          <div id="od-image-list" class="od-list"></div>
+          <div id="od-orphans" class="od-orphans row gap-sm" hidden><span class="dim"></span><button id="od-orphans-del" class="ghost-btn small">🗑 Delete them</button></div>
+          <div id="od-up-sec" hidden>
+            <h3 class="section">4× upscalers · Snapdragon NPU</h3>
+            <p class="hint">Make a picture four times bigger and sharper (512 → 2048 pixels) in a few seconds. They run on the NPU only, with Qualcomm's NPU runtime.</p>
+            <div id="od-up-list" class="od-list"></div>
+          </div>
+          <div id="od-own-sec" hidden>
+            <h3 class="section">Your own models</h3>
+            <p class="hint">An SD 1.5 model you have as a <b>.safetensors</b> file, converted here for the GPU/CPU – with LoRAs baked in and CLIP skip. Or a model already converted for local-dream (a <b>.zip</b> of an NPU or MNN build: SD 1.5, SDXL, Anima, the DiT models). Embeddings add words your prompts can use.</p>
+            <div id="od-own-list" class="od-list"></div>
+            <div class="row gap-sm wrap">
+              <button id="od-own-convert" class="ghost-btn small">＋ Convert an SD 1.5 file</button>
+              <button id="od-own-zip" class="ghost-btn small">＋ Add a converted model (.zip)</button>
+              <button id="od-emb-btn" class="ghost-btn small">Embeddings</button>
+            </div>
+            <div id="od-own-form" class="od-own-form" hidden></div>
+            <div id="od-emb" class="od-own-form" hidden></div>
+          </div>
+        </div>
+        <details id="od-upkeep" class="od-upkeep" hidden>
+          <summary>Downloads and upkeep</summary>
+          <label class="sampler-f">Download from <select id="od-source" class="field"></select></label>
+          <p class="hint">hf-mirror.com is a copy of Hugging Face, often faster where Hugging Face is slow or blocked. Every file from it is checked against the SHA-256 pinned from Hugging Face itself; a model you add from a search (it has no checksum) always comes from Hugging Face.</p>
+          <div class="row gap-sm wrap">
+            <button id="od-clean-temp" type="button" class="ghost-btn small">🧹 Clean temporary files</button>
+            <button id="od-logs" type="button" class="ghost-btn small">🧾 Logs</button>
+          </div>
+          <div id="od-cache-sec">
+            <h4 class="section">The image engine's caches</h4>
+            <p class="hint">The engine keeps what it worked out for a model (prompt encodings, GPU programs) to start and draw faster. Clearing one makes its next picture slower; it can help when a model misbehaves after an update.</p>
+            <div id="od-cache-list" class="od-emb-list"></div>
+            <button id="od-cache-all" type="button" class="ghost-btn small" hidden>Clear every model's cache</button>
+          </div>
+        </details>
+        <details id="od-lend" class="od-upkeep" hidden>
+          <summary>📡 Lend this phone's image engine</summary>
+          <p class="hint">Another phone on the same Wi-Fi can make pictures with this phone's image models – handy when this phone has the NPU or the models and the other one does not. Off until you start it, and off again when the app closes.</p>
+          <div id="od-lend-off"><button id="od-lend-start" type="button" class="ghost-btn small">Start lending…</button></div>
+          <div id="od-lend-on" hidden>
+            <p>On the other phone, in Image › 📡 Another phone, type:</p>
+            <p class="od-lend-code">Address <b id="od-lend-addr"></b> · Code <b id="od-lend-code"></b></p>
+            <p id="od-lend-status" class="hint" aria-live="polite"></p>
+            <button id="od-lend-stop" type="button" class="ghost-btn small danger">Stop lending</button>
+          </div>
+        </details>
+        <details class="od-credits">
+          <summary>Credits and licences</summary>
+          <p class="hint">Text models run on <b>Google LiteRT-LM</b> (Apache 2.0). Images are made with <b>local-dream</b> v3 by xororz (github.com/xororz/local-dream, CC BY-NC 4.0 – used non-commercially, with thanks); its DiT engine is built on <b>stable-diffusion.cpp</b> (leejet, with happyyzy's phone optimisations) and <b>ggml</b> (MIT). The NPU runs on <b>Qualcomm's QNN runtime</b> 2.51 for the Snapdragon 8 Elite, shipped as local-dream ships it, under Qualcomm's terms (its licence and notices come with the app: QNN_LICENSE.pdf and QNN_NOTICE.txt in the APK's assets/ldrt/licenses). The model screen follows <b>Off Grid AI</b>'s (github.com/off-grid-ai/OGAM, MIT, Mohammed Ali Chherawalla). Image models: xororz/sd-mnn and sd-qnn on Hugging Face (Stable Diffusion 1.5 models, CreativeML OpenRAIL-M); xororz/sdxl-qnn – Illustrious XL v16 (OnomaAI, Illustrious licence) and CyberRealistic XL v10 (CreativeML OpenRAIL++-M), the fast builds with DMD2 (CC BY-NC 4.0); Z-Image Turbo (Tongyi-MAI, Apache 2.0) and FLUX.2 Klein 4B (Black Forest Labs, Apache 2.0, with Qwen3 4B), their text encoders and VAEs for the phone by zhiyuanasad (marked "other" licence on Hugging Face, with no licence text). FLUX.2 Klein 9B (Black Forest Labs, FLUX Non-Commercial License; GGUF by leejet), FLUX.3 Image Klein (Black Forest Labs, FLUX Kommunity License; fp8 by unsloth), Qwen Image 2.1 and its Turbo (Qwen, Qwen Research License; fp8 by unsloth, VAE by Comfy-Org) and Krea 2 Turbo (Krea, Krea 2 Community License; GGUF by gguf-org), with Qwen3 8B and Qwen3-VL 4B/8B (Alibaba, Apache 2.0; GGUF by bartowski) and the Wan 2.1 VAE (Wan-AI, Apache 2.0) – these licences are for non-commercial or limited use, shown before each downloads. Anima (CircleStone Labs with Comfy Org, on NVIDIA Cosmos-Predict2; CircleStone Labs Non-Commercial License – the model is licensed by CircleStone Labs LLC, copyright CircleStone Labs LLC) and fine-tunes of it (WAI, NovaAnime, AnimaYume, Miaomiao, Rin Flanime, Sam Anima Realistic, CyberRealistic – by their authors, under the same licence), built for the NPU by xororz (xororz/anima-qnn). Upscalers: xororz/upscaler – Real-ESRGAN x4plus anime 6B (Xintao Wang et al., BSD-3-Clause) and 4x-UltraSharp V2 Lite (Kim2091, CC BY-NC-SA 4.0). Text models: Qwen (Alibaba) and Gemma (Google), Apache 2.0, from litert-community on Hugging Face. GGUF models run on <b>llama.cpp</b> by Georgi Gerganov and the ggml authors (github.com/ggml-org/llama.cpp, MIT); the GGUF list: LFM3 (Liquid AI, LFM Open License), Qwen 3.5 with MTP (Alibaba, Apache 2.0, built by unsloth), K2 Horizon (IFM, Apache 2.0), Spark X2.6 (XHToken, Apache 2.0) – the list after Off Grid AI's catalogue. A model you add from Hugging Face keeps its own licence, shown before you download it. Converting your own SD 1.5 model uses local-dream's base files (its MNN text encoder, CLIP-skip encoders, VAE and tokenizer from Stable Diffusion 1.5, CreativeML OpenRAIL-M) and its converter; a model, LoRA or embedding you add keeps its own licence.</p>
+        </details>
+      </div>
+    </div>
+
+    <!-- The Image tab's picture history (decision 320) -->
+    <div id="studio-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card studio-card">
+        <div class="sheet-head studio-head">
+          <h2>🎨 Image Studio</h2>
+          <button id="studio-models" type="button" class="chip-btn" title="Image models: download, delete, add your own">📴 Models</button>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div id="studio-empty" class="studio-empty" hidden>
+          <div class="studio-empty-art">🎨</div>
+          <b>No image model on this phone yet</b>
+          <p class="hint">Pictures are made on this phone, offline. Download a model once (about 1.2 GB), or add one of your own.</p>
+          <button id="studio-get-model" type="button" class="primary-btn">Get an image model</button>
+        </div>
+          <div id="od-imagine" class="od-imagine" hidden>
+          <section class="studio-sec">
+          <div class="studio-h"><span>✍️ Prompt</span></div>
+          <div class="studio-tools"><button id="od-paste-settings" type="button" class="chip-btn" title="Settings copied from a picture (a prompt, a Negative prompt: line, Steps: …, Seed: …)">📋 Paste</button><button id="od-tpl-open" type="button" class="chip-btn" title="Prompts you saved, with their settings">⭐ Saved</button><button id="od-hist-open" type="button" class="chip-btn">🕘 History</button></div>
+          <textarea id="od-prompt" class="field od-prompt-box" rows="5" placeholder="a lighthouse on a cliff at sunset, oil painting"></textarea>
+          <textarea id="od-negative" class="field od-prompt-box" rows="3" placeholder="leave out (blurry, text, extra fingers…)" aria-label="Leave out (negative prompt)"></textarea>
+          </section>
+          <section class="studio-sec">
+          <div class="studio-h"><span>🧩 Model &amp; size</span><button id="od-lan-use" type="button" class="chip-btn" hidden>📡 Another phone</button></div>
+          <select id="od-engine" class="field" aria-label="Where the picture is made" hidden></select>
+          <select id="od-img-model" class="field studio-model" aria-label="Image model"></select>
+          <div class="studio-grid">
+            <label class="studio-f"><span>Quality</span><select id="od-steps" class="field" aria-label="Steps"><option value="12">Fast (12 steps)</option><option value="20" selected>Good (20 steps)</option><option value="30">Best (30 steps)</option><option value="40">Finer (40 steps)</option><option value="50">Finest (50 steps)</option></select></label>
+            <label class="studio-f"><span>Shape</span><select id="od-shape" class="field" aria-label="Shape"><option value="square">◻ Square</option><option value="portrait">▯ Portrait</option><option value="landscape">▭ Landscape</option><option value="custom">✎ Your own size</option></select></label>
+            <label class="studio-f"><span>Size</span><select id="od-size" class="field" aria-label="Size"><option value="512">Large (512)</option><option value="384">Medium (384)</option><option value="256">Small (256)</option></select></label>
+          </div>
+          <div id="od-custom" class="row gap-sm od-custom" hidden>
+            <label class="sampler-f">Width <input id="od-w" class="field" type="number" min="64" max="2048" step="64" inputmode="numeric" value="768" /></label>
+            <span class="od-x">×</span>
+            <label class="sampler-f">Height <input id="od-h" class="field" type="number" min="64" max="2048" step="64" inputmode="numeric" value="1024" /></label>
+          </div>
+          <p id="od-size-note" class="hint"></p>
+          </section>
+          <section class="studio-sec">
+          <div class="studio-h"><span>🎚 Fine-tune</span></div>
+          <div class="od-img-adv">
+            <label class="sampler-f">Follow the prompt (CFG) <b id="od-cfg-val">7.5</b>
+              <input id="od-cfg" type="range" min="1" max="12" step="0.5" value="7.5" />
+            </label>
+            <label class="sampler-f">Sampler
+              <select id="od-sampler" class="field"><option value="dpm">DPM++ 2M (sharp, the default)</option><option value="euler_a">Euler a (softer, more varied)</option></select>
+            </label>
+            <p id="od-cfg-note" class="hint od-cfg-note" hidden></p>
+            <label class="sampler-f">Seed <span class="dim">(empty: a new one each time)</span>
+              <span class="row gap-sm"><input id="od-seed" class="field" type="number" min="0" max="2147483647" step="1" inputmode="numeric" placeholder="random" /><button id="od-seed-clear" type="button" class="ghost-btn small" title="A new seed each time">🎲</button></span>
+            </label>
+          </div>
+          </section>
+          <section class="studio-sec">
+          <div class="studio-h"><span>🖼 From a picture</span></div>
+          <div class="od-init">
+            <button id="od-init-pick" type="button" class="ghost-btn small">🖼 Start from a picture</button>
+            <input id="od-init-file" type="file" accept="image/*" hidden />
+            <div id="od-init-box" hidden>
+              <div class="od-init-stage"><img id="od-init-img" alt="The picture to start from" /><canvas id="od-mask" aria-label="Paint over what to change"></canvas></div>
+              <label class="sampler-f" id="od-strength-f">How much to change <b id="od-strength-val">0.6</b> <span class="dim">(low keeps the picture, high keeps only its layout)</span>
+                <input id="od-strength" type="range" min="0.1" max="0.95" step="0.05" value="0.6" />
+              </label>
+              <label class="sampler-f" id="od-guide-f" hidden>How closely to follow it <b id="od-guide-val">1</b> <span class="dim">(1 is usual; higher follows its layout and pose more strictly)</span>
+                <input id="od-guide" type="range" min="0.2" max="1.5" step="0.05" value="1" />
+              </label>
+              <div class="row gap-sm wrap">
+                <button id="od-mask-toggle" type="button" class="ghost-btn small" aria-pressed="false">🖌 Paint what to change</button>
+                <select id="od-brush" class="field small" aria-label="Brush size" hidden><option value="0.04">Thin brush</option><option value="0.08" selected>Brush</option><option value="0.16">Wide brush</option></select>
+                <button id="od-mask-clear" type="button" class="ghost-btn small" hidden>Clear the paint</button>
+                <button id="od-init-clear" type="button" class="ghost-btn small">✕ Start from nothing</button>
+              </div>
+              <p id="od-init-note" class="hint"></p>
+            </div>
+            <div id="od-refs" class="od-refs" hidden>
+              <p class="hint">Pictures to take from <span id="od-refs-hint" class="dim">– a face, a style, an object: say in the prompt what to take ("the dog from picture 1").</span></p>
+              <div id="od-ref-list" class="od-ref-list"></div>
+              <button id="od-ref-add" type="button" class="ghost-btn small">＋ Add a picture to take from</button>
+              <input id="od-ref-file" type="file" accept="image/*" hidden />
+            </div>
+          </div>
+          </section>
+          <div class="studio-go">
+            <button id="od-generate" class="primary-btn">🎨 Generate</button>
+            <select id="od-count" class="field small od-count" aria-label="How many pictures"><option value="1">1 picture</option><option value="2">2 pictures</option><option value="3">3 pictures</option><option value="4">4 pictures</option><option value="6">6 pictures</option><option value="8">8 pictures</option><option value="10">10 pictures</option></select>
+            <button id="od-gen-cancel" class="ghost-btn" hidden>Stop</button>
+          </div>
+          <p id="od-gen-status" class="hint studio-status"></p>
+          <div id="od-live" class="od-live" hidden></div>
+          <div id="od-gen-out" class="od-gen-out"></div>
+          <details class="studio-sec studio-more">
+          <summary class="studio-h"><span>⚙ Studio settings</span><span class="chev">›</span></summary>
+          <label class="sampler-f od-img-tool">Show the picture while it is made <span class="dim">(each look takes a moment more)</span>
+            <select id="od-stride" class="field"><option value="q">About every quarter of the way</option><option value="1">Every step</option><option value="2">Every 2 steps</option><option value="5">Every 5 steps</option><option value="off">Off – only the bar and the step</option></select>
+          </label>
+          <label class="sampler-f od-img-tool">Keep the image engine loaded after a picture <span class="dim">(the next one starts at once; a text model on the phone still takes the memory back when it runs)</span>
+            <select id="od-keep" class="field"><option value="3">3 minutes</option><option value="10">10 minutes</option><option value="30">30 minutes</option><option value="0">Until the app closes</option></select>
+          </label>
+          <div class="od-img-tool od-tags-set">
+          <span>🏷 Tag suggestions: <span id="od-tags-info" class="dim"></span></span>
+          <span class="row gap-sm wrap"><button id="od-tags-import" type="button" class="ghost-btn small">Import a tag list (.csv)</button><button id="od-tags-remove" type="button" class="ghost-btn small" hidden>Remove</button></span>
+          <small class="t-hint">A danbooru.csv as the web UI's tag-complete extension has it (tag,category,count,"aliases"), or one tag a line. Kept on this phone.</small>
+          <input id="od-tags-file" type="file" accept=".csv,.txt,text/csv,text/plain" hidden />
+        </div>
+        <label class="toggle small od-img-tool"><input id="od-img-tool" type="checkbox" /> <span>Chat models can make pictures with it<small class="t-hint">In a chat with tools, the model draws when you ask (make_image). In any chat, a message's menu has 🎨 Picture this. They use the model, steps and size set here.</small></span></label>
+          </details>
+        </div>
+      </div>
+    </div>
+    <div id="od-tpl-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2>⭐ Saved prompts</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <button id="od-tpl-save" type="button" class="primary-btn block">＋ Save the prompt and settings now</button>
+        <p class="hint">Tap one to put its prompt and settings in the Image Studio: the model (when it is on this phone), size, steps, CFG, sampler, what to leave out and the seed.</p>
+        <input id="od-tpl-q" class="field" type="search" placeholder="Search the saved prompts" aria-label="Search the saved prompts" hidden />
+        <p id="od-tpl-count" class="hint"></p>
+        <div id="od-tpl-empty" class="studio-empty tpl-empty" hidden><div class="studio-empty-art">⭐</div><p>Nothing saved yet. Write a prompt, set it up the way you like, and save it here.</p></div>
+        <div id="od-tpl-list" class="tpl-list"></div>
+      </div>
+    </div>
+    <div id="od-history-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2>🕘 Picture history</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div id="odh-list-view">
+          <div class="row gap-sm odh-filters">
+            <input id="odh-q" class="field" type="search" placeholder="Search the prompts" aria-label="Search the prompts" />
+            <select id="odh-model" class="field" aria-label="Model"></select>
+          </div>
+          <p id="odh-count" class="hint"></p>
+          <div id="odh-grid" class="odh-grid"></div>
+          <button id="odh-more" type="button" class="ghost-btn small" hidden>Show more</button>
+          <h3 class="section">Keep</h3>
+          <p class="hint">Every picture made on this phone (here, or by a chat model) is kept with what it was made with – in the app's own storage, never sent anywhere.</p>
+          <label class="sampler-f">Keep <select id="odh-keep" class="field"></select></label>
+          <div class="row gap-sm wrap">
+            <button id="odh-export" type="button" class="ghost-btn small">⬇ Export (.zip)</button>
+            <button id="odh-import" type="button" class="ghost-btn small">⬆ Import</button>
+            <button id="odh-clear" type="button" class="ghost-btn small danger">🗑 Delete these</button>
+            <input id="odh-file" type="file" accept=".zip,.png,.jpg,.jpeg,application/zip,image/png,image/jpeg" multiple hidden />
+          </div>
+          <p class="hint">The .zip has each picture with its settings written in (as Stable Diffusion web UIs write them) – import it on another phone, or read a PNG's settings in a web UI.</p>
+        </div>
+        <div id="odh-detail" class="odh-detail" hidden>
+          <img id="odh-img" alt="" />
+          <p id="odh-when" class="dim"></p>
+          <pre id="odh-params" class="odh-params"></pre>
+          <div class="row gap-sm wrap">
+            <button id="odh-use" type="button" class="primary-btn small">Use these settings</button>
+            <button id="odh-copy" type="button" class="ghost-btn small">📋 Copy settings</button>
+            <button id="odh-share" type="button" class="ghost-btn small">↗ Share</button>
+            <button id="odh-del" type="button" class="ghost-btn small danger">🗑 Delete</button>
+            <button id="odh-back" type="button" class="ghost-btn small">‹ All pictures</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Paste a picture's settings (decision 320 review): seen before anything in the Image tab changes -->
+    <div id="od-paste-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2>📋 Paste settings</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <textarea id="odp-text" class="field od-prompt-box" rows="7" placeholder="a lighthouse at dusk&#10;Negative prompt: blurry&#10;Steps: 20, Sampler: DPM++ 2M, CFG scale: 7, Seed: 42, Size: 512x512" aria-label="A picture's settings"></textarea>
+        <p id="odp-preview" class="hint" aria-live="polite"></p>
+        <div class="row gap-sm"><button id="odp-use" type="button" class="primary-btn small">Put them in the Image Studio</button></div>
+      </div>
+    </div>
+
+    <div id="od-lan-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2>📡 Another phone</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <p class="hint">Pictures made by another phone's image engine – one with Chronicle open on Models › 📡 Lend this phone's image engine, on the same Wi-Fi. Type what it shows. The prompt and the picture go over the Wi-Fi without encryption.</p>
+        <label class="label" for="odl-host">Address</label>
+        <input id="odl-host" class="field" inputmode="decimal" autocomplete="off" placeholder="192.168.1.20" />
+        <label class="label" for="odl-code">Code</label>
+        <input id="odl-code" class="field" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD-EFGH-JK" />
+        <p id="odl-msg" class="hint" aria-live="polite"></p>
+        <div class="row gap-sm"><button id="odl-go" type="button" class="primary-btn small">Connect</button></div>
+        <div id="odl-saved" hidden>
+          <p class="hint">Connected before: <span id="odl-saved-what"></span>. The code changes each time the other phone starts lending.</p>
+          <button id="odl-forget" type="button" class="ghost-btn small danger">Forget it</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Helpers working for this chat (ask_model jobs, decision 282) -->
+    <div id="helpers-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2>🤖 Working for this chat</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <p class="hint">Helper models this chat's assistant started (ask_model), and commands Claude Code left running in the background. They keep going after the reply ends; when one is done the chat is told, and Claude Code may go on by itself.</p>
+        <div id="helpers-items" class="helpers-list"></div>
+      </div>
+    </div>
+
     <!-- What this chat was allowed (decision 271): the local network, phone data, tools – each can be taken back -->
     <div id="grants-sheet" class="sheet" aria-hidden="true">
       <div class="sheet-card">
@@ -2148,7 +2465,7 @@
       </div>
     </div>
 
-    <!-- Settings › Tools › 🔒 Sensitive phone access (src/app/private-ui.js) -->
+    <!-- Settings › Tools & agent › 🔒 Sensitive phone access (src/app/private-ui.js) -->
     <div id="private-sheet" class="sheet" aria-hidden="true">
       <div class="sheet-card">
         <div class="sheet-head">
@@ -2178,13 +2495,15 @@
         <div id="preview-actions" class="row gap" hidden>
           <button id="preview-html" class="primary-btn" hidden>▶ Preview</button>
           <button id="preview-copy" class="ghost-btn" hidden>📋 Copy all</button>
+          <button id="preview-copyimg" class="ghost-btn" hidden>📋 Copy picture</button>
           <button id="preview-download" class="ghost-btn">⬇ Download</button>
           <button id="preview-saveas" class="ghost-btn">💾 Save as…</button>
           <button id="preview-share" class="ghost-btn">⤴ Share</button>
           <button id="preview-tochat" class="ghost-btn" hidden>📥 Copy into this chat</button>
           <button id="preview-delete" class="danger-btn">Delete</button>
         </div>
-        <img id="preview-img" class="preview-img" alt="" hidden />
+        <div id="preview-stage" class="preview-stage"><img id="preview-img" class="preview-img" alt="" hidden /></div>
+        <div id="preview-zoom" class="preview-zoom" hidden><button id="preview-zoom-out" class="icon-btn small" aria-label="Zoom out">−</button><span id="preview-zoom-level">100%</span><button id="preview-zoom-in" class="icon-btn small" aria-label="Zoom in">+</button><button id="preview-zoom-fit" class="ghost-btn small">Fit</button></div>
         <pre id="preview-body" class="preview-body"></pre>
       </div>
     </div>

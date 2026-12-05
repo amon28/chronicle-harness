@@ -204,6 +204,15 @@ test.describe('with the shell on', () => {
     const id = /Started (job_[a-z0-9]{6})/.exec(await reply.innerText())[1];
     await app.waitForFunction(() => (globalThis.__sleeping || []).length > 0, null, { timeout: 20000 }); // its step is running
     await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 20000 });
+    // the reply is over, the helper is not: a 🤖 chip says so, and its sheet shows what it does (decision 282)
+    await expect(app.locator('#helpers-btn')).toHaveText('🤖 1 helper working');
+    await app.click('#helpers-btn');
+    await expect(app.locator('#helpers-items .helper-card')).toHaveCount(1);
+    await expect(app.locator('#helpers-items')).toContainText(id);
+    await expect(app.locator('#helpers-items')).toContainText('⏳ working');
+    await expect(app.locator('#helpers-items')).toContainText('write partial then sleep');
+    await expect(app.locator('#helpers-items .helper-cancel')).toBeVisible();
+    await app.click('#helpers-sheet [data-close]');
     await send(app, `mcp ask_model_status {"job_id":"${id}"}`);
     await expect(reply).toContainText(`ask_model_status -> ${id}: running`, { timeout: 20000 });
     await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 20000 });
@@ -214,6 +223,7 @@ test.describe('with the shell on', () => {
     await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 20000 });
     await send(app, `mcp ask_model_status {"job_id":"${id}"}`);
     await expect(reply).toContainText(`ask_model_status -> ${id}: cancelled`, { timeout: 20000 });
+    await expect(app.locator('#helpers-btn')).toHaveText('🤖 1 helper done');
   });
 
   test('two helper jobs run shell commands at the same time, each in a shell of its own (decision 186)', async ({ app }) => {

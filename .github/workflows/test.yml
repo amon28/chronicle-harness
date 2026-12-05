@@ -26,7 +26,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
 
       - run: npm ci
@@ -52,3 +52,24 @@ jobs:
             playwright-report/
             test-results/
           retention-days: 7
+
+  # the phone's llama.cpp engine, built for Linux and checked with real GGUF models (decision 296): a warm engine answers
+  # as a cold one, the MTP head never changes a greedy answer, edits / side requests / Stop keep the memory right
+  llama-engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch llama.cpp
+        run: scripts/fetch-llama.sh
+
+      - name: Fetch two small models (pinned, checked)
+        run: |
+          mkdir -p "$RUNNER_TEMP/gguf" && cd "$RUNNER_TEMP/gguf"
+          curl -sfL -o smol.gguf https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/09816acd5d99df7be770d85ea30822623dab342c/SmolLM2-135M-Instruct-Q4_0.gguf
+          curl -sfL -o qwen35-mtp.gguf https://huggingface.co/unsloth/Qwen3.5-0.8B-MTP-GGUF/resolve/cf8a611f6ed2c2060046219a19f12cd3d5ecd67c/Qwen3.5-0.8B-Q4_0.gguf
+          printf '%s  %s\n' bcc3af2849ad6095af57e9b5cd43775256efdc66e306acb529172f92d0c04b03 smol.gguf 380a01e92fb3eae00c2da19e41f2fa28eb407a5e458cdfcd43391e57e46f7d20 qwen35-mtp.gguf | sha256sum -c
+
+      - name: Build the engine and check it
+        run: scripts/test-llama-host.sh "$RUNNER_TEMP/gguf/smol.gguf" "$RUNNER_TEMP/gguf/qwen35-mtp.gguf"

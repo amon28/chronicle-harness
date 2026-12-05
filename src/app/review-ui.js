@@ -90,7 +90,7 @@ document.querySelectorAll('#mode-options .menu-item').forEach((b) => {
   b.onclick = () => {
     state.current.agentMode = b.dataset.mode;
     if ($('#mode-default').checked) {
-      (state.settings.prefs ||= {}).agentMode = b.dataset.mode;
+      state.settings.prefs = { ...state.settings.prefs, agentMode: b.dataset.mode };
       saveSettings(state.settings);
     }
     persist();

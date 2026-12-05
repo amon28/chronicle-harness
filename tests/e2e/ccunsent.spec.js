@@ -81,7 +81,7 @@ test('a reply stopped before it reached Claude Code: the same session goes on, a
 // session/fork at the cursor Claude Code announced for it) – the story goes on as real turns, not as a new session
 // given a copy of the chat as text.
 test('Retry on a Claude Code roleplay reply forks the session before the message, with the earlier turns, no new session', async ({ app }) => {
-  await app.addInitScript(shell, 41801);
+  await app.addInitScript(shell, 41831); // (41801 can be taken by the test machine's own proxy)
   await app.evaluate(() => new Promise((res) => { const q = indexedDB.open('chronicle'); q.onsuccess = () => { const t = q.result.transaction('conversations', 'readwrite'); t.objectStore('conversations').put({ id: 'rp1', title: 'Library', personaId: 'p_mira', createdAt: Date.now(), updatedAt: Date.now(), messages: [{ role: 'assistant', personaId: 'p_mira', greeting: true, content: '*looks up* We are closed.', at: Date.now() }] }); t.oncomplete = res; }; }));
   await app.reload();
   await app.waitForSelector('body[data-ready="1"]');

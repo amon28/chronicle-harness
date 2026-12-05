@@ -54,6 +54,30 @@ describe('creator tools', () => {
     expect(r.result).toContain('the picture they sent');
     await expect(runCreatorTool('save_persona', { name: 'X', prompt: 'You are x.', image: 3 }, ctx)).rejects.toThrow('3 images');
   });
+  // decision 311: a picture the assistant made or cropped itself – a file, not one the user sent
+  it('uses a picture file the assistant made (image_path), and says clearly when it cannot be read', async () => {
+    const ctx = mkCtx();
+    const asked = [];
+    const deps = { imageFile: async (p) => (asked.push(p), p === 'images/avatar.png' ? 'data:image/png;base64,BBBB' : Promise.reject(new Error(`${p}: not found in the workspace.`))) };
+    const r = await runCreatorTool('save_persona', { name: 'Nova', prompt: 'You are Nova.', image_path: 'images/avatar.png' }, ctx, deps);
+    expect(asked).toEqual(['images/avatar.png']);
+    expect(ctx.calls.find((c) => c[0] === 'ask')[1]).toContain('with the picture avatar.png');
+    expect(ctx.calls.find((c) => c[0] === 'persona')[1].image).toBe('data:image/png;base64,BBBB');
+    expect(r.ok).toBe(true);
+    // image_path wins over image, and a character gets it too
+    ctx.userImage = () => 'data:image/png;base64,AAAA';
+    const c = await runCreatorTool('save_character', { card, image: 1, image_path: 'images/avatar.png' }, ctx, deps);
+    expect(c.result).toContain('the picture avatar.png');
+    // a file that is not there: an error naming it, and nothing saved
+    const before = ctx.calls.length;
+    await expect(runCreatorTool('save_persona', { name: 'Nova', prompt: 'x', image_path: 'crop.png' }, ctx, deps)).rejects.toThrow('crop.png: not found');
+    expect(ctx.calls.length).toBe(before);
+    // where no file can be read, it says to use a sent picture instead
+    await expect(runCreatorTool('save_persona', { name: 'Nova', prompt: 'x', image_path: 'a.png' }, ctx)).rejects.toThrow('use image');
+    // all three tools offer it
+    const defs = toolDefs({ creator: true });
+    for (const n of ['save_persona', 'save_character', 'edit_persona']) expect(defs.find((t) => t.function.name === n).function.parameters.properties.image_path).toBeTruthy();
+  });
   it('lists and reads what exists, so the assistant can change it', async () => {
     const ctx = mkCtx();
     expect((await runCreatorTool('list_personas', {}, ctx)).result).toContain('persona-maker · Persona Maker · persona · built-in');

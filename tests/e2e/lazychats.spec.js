@@ -1,4 +1,7 @@
 import { test, expect } from './helpers.js';
+// a chat row by its exact title: "Chat 1" next to the time "2:55 PM" reads "Chat 12:55 PM" as text, so hasText:
+// 'Chat 12' found the wrong row at some times of day
+const byTitle = (app, t) => app.locator('.conv-item').filter({ has: app.locator('.conv-name', { hasText: new RegExp(`^${t}$`) }) }).first();
 
 // Decision 260: a chat's messages are a record of their own. At start only the chats' records are read; messages are
 // read when a chat is opened, and the rest in the background. Saving a chat whose messages are not loaded yet keeps them.
@@ -36,7 +39,7 @@ test('chats saved the old way are saved apart; after a restart they open, search
   // right away – before the background has read them – pin one from the list: its messages stay
   await app.click('#menu-btn');
   await expect(app.locator('#conv-list .conv-item')).toHaveCount(30);
-  await app.locator('.conv-item', { hasText: 'Chat 29' }).locator('.conv-more').click();
+  await byTitle(app, 'Chat 29').locator('.conv-more').click();
   await app.click('#cm-pin');
   await expect.poll(async () => (await stored(app)).find((c) => c.id === 'c29')?.pinned).toBe(true);
   expect((await stored(app)).find((c) => c.id === 'c29').messages.map((m) => m.content)).toEqual(['question 29 about marmalade29', 'answer 29']);
@@ -44,8 +47,9 @@ test('chats saved the old way are saved apart; after a restart they open, search
   await app.fill('#conv-search', 'marmalade17');
   await expect(app.locator('#conv-list')).toContainText('Chat 17');
   await app.fill('#conv-search', '');
+  await expect(app.locator('#conv-list .conv-item')).toHaveCount(30); // the whole list back before a tap: a tap on a list still redrawing lands on another chat
   // a chat opens with its messages
-  await app.locator('.conv-item', { hasText: 'Chat 12' }).first().locator('.conv-title').click();
+  await byTitle(app, 'Chat 12').locator('.conv-title').click();
   await expect(app.locator('.msg.user').first()).toContainText('question 12');
   await expect(app.locator('.msg.assistant').last()).toContainText('answer 12');
   // and a message sent there is saved with the rest

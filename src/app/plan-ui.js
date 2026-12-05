@@ -63,15 +63,6 @@ $('#goal-btn').onclick = () => {
   }
 };
 
-// ---------- plan mode (/plan) ----------
-function updatePlanChip() {
-  $('#plan-btn').hidden = true; // the agent-mode chip shows "📋 Plan" now (one switch for Auto / Ask first / Plan)
-}
-hooks.planChanged = updatePlanChip;
-$('#plan-btn').onclick = () => {
-  if (confirm('Plan mode is on: the assistant looks around and proposes a plan, and changes nothing until you approve it.\n\nTurn plan mode off?')) hooks.togglePlanMode?.();
-};
-
 // ---------- scheduled tasks (schedule_task) ----------
 function updateSchedChip() {
   const l = state.current?.schedules || [];
@@ -214,7 +205,6 @@ hooks.toolsChanged = () => {
   updateTodoChip();
   updateGoalChip();
   updateSchedChip();
-  updatePlanChip();
 };
 
 // ---------- ask_user ----------

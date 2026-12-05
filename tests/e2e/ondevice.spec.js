@@ -1,0 +1,2175 @@
+import { test, expect, MOCK } from './helpers.js';
+
+// the Models sheet: from the model picker's Local chip (decision 298 – no sidebar button any more)
+// decision 361: making pictures is in the Image Studio, a sheet of its own; the models stay in On-device models › Image
+const toStudio = (app) => app.click('#od-studio-open');
+const toModels = (app) => app.click('#studio-models');
+const studioSettings = (app) => app.evaluate(() => (document.querySelector('#studio-sheet .studio-more').open = true)); // folded by default
+const closeStudio = (app) => app.evaluate(() => document.querySelector('#studio-sheet.open [data-close]')?.click());
+const openOnDevice = async (app) => {
+  await app.click('#model-btn');
+  await app.click('#model-filters .filter-chip.local');
+  await app.click('#model-local-manage');
+};
+
+// decision 292: on-device models – a stand-in phone (ModelStore), text engine (LocalLlm) and image engine (LocalDream)
+const fakes = () => {
+  const GB = 1024 ** 3;
+  const subs = { store: {}, llm: {}, dream: {} };
+  // a listener goes when removed, as Capacitor's does (decision 326 review: several would each say why the engine starts)
+  const on = (bag) => async (name, fn) => {
+    (bag[name] ||= []).push(fn);
+    return { remove: async () => (bag[name] = bag[name].filter((f) => f !== fn)) };
+  };
+  const emit = (bag, name, e) => (bag[name] || []).forEach((fn) => fn(e));
+  globalThis.__calls = { downloads: [], chats: [], gens: [] };
+  // what a test puts on the phone before the app looks; kept over a reload when the test asks (__keepFiles)
+  // (the top page only: a sandboxed frame has no sessionStorage)
+  const keep = globalThis.__keepFiles && window === window.top;
+  const kept = keep && JSON.parse(sessionStorage.getItem('__fakeFiles') || 'null');
+  const files = kept || [...(globalThis.__files0 || [])];
+  if (keep) addEventListener('pagehide', () => sessionStorage.setItem('__fakeFiles', JSON.stringify(files)));
+  globalThis.__ocmModelStore = {
+    // a Snapdragon 8 Elite: the chip the app carries Qualcomm's NPU runtime for (decision 312)
+    device: async () => ({ totalMem: (globalThis.__ramGb || 7.6) * GB, availMem: 3 * GB, abi: 'arm64-v8a', soc: globalThis.__soc || 'SM8750', freeBytes: 80 * GB, opencl: true }),
+    addListener: on(subs.store),
+    download: async (o) => {
+      globalThis.__calls.downloads.push(o);
+      setTimeout(() => emit(subs.store, 'progress', { id: o.id, done: o.size / 2, total: o.size }), 50);
+      setTimeout(() => {
+        // the phone keeps it: opening the sheet again finds it (a file into a folder: the folder, with all its bytes)
+        const dir = o.folder && files.find((f) => f.name === o.folder);
+        if (dir) dir.bytes += o.size;
+        else files.push(o.folder ? { name: o.folder, bytes: o.size, folder: true } : { name: o.name, bytes: o.size, folder: !!o.unzip });
+        emit(subs.store, 'finished', { id: o.id, ok: true, path: '/models/' + o.name });
+      }, o.id.startsWith('qnn:') ? 20 : 300);
+    },
+    cancel: async () => {},
+    remove: async (o) => files.splice(0, files.length, ...files.filter((f) => f.name !== o.name)),
+    list: async () => ({ models: files.slice() }),
+    // decision 321: temporary files left behind, and cleaning them
+    temp: async (o) => {
+      const items = globalThis.__temp || [];
+      const bytes = items.reduce((n, it) => n + it.bytes, 0);
+      if (!o?.clean) return { bytes, items };
+      (globalThis.__calls.cleans ||= []).push(o);
+      globalThis.__temp = [];
+      return { bytes: 0, items: [], freed: bytes };
+    },
+  };
+  globalThis.__ocmLocalLlm = {
+    addListener: on(subs.llm),
+    chat: async (o) => {
+      globalThis.__calls.chats.push(o);
+      // a phone that cannot hold a longer chat than this (decision 307): the file does not load
+      if (globalThis.__maxTokensOk && o.maxTokens > globalThis.__maxTokensOk) return void setTimeout(() => emit(subs.llm, 'error', { id: o.id, message: 'Failed to create engine: out of memory', load: true }), 30);
+      // a tool turn (decision 299): asked to list files, it calls list_files; given the result, it answers
+      const words = /^<tool_response/.test(o.prompt || '') ? ['The folder ', 'is empty.'] : /LISTME/.test(o.prompt || '') ? ['Looking. ', '<tool_call>{"name": "list_files", ', '"arguments": {}}</tool_call>'] : ['Hello ', 'from ', 'the ', 'phone.'];
+      setTimeout(() => {
+        for (const w of words) emit(subs.llm, 'token', { id: o.id, text: w });
+        emit(subs.llm, 'done', { id: o.id, text: words.join(''), backend: 'gpu' });
+      }, 50);
+    },
+    cancel: async () => {},
+    unload: async () => {},
+  };
+  globalThis.__dreamEmit = (name, e) => emit(subs.dream, name, e);
+  globalThis.__ocmLocalDream = {
+    addListener: on(subs.dream),
+    // what is loaded (decision 326): the engine's key names the model, as local-dream's does
+    status: async () => ({ running: !!globalThis.__dreamModel, model: globalThis.__dreamModel || '' }),
+    stop: async () => {
+      globalThis.__dreamModel = '';
+      (globalThis.__calls.dreamStops ||= []).push(Date.now());
+    },
+    generate: async (o) => {
+      globalThis.__calls.gens.push(o);
+      // a start only when what runs does not fit (as LocalDreamPlugin decides): the model, and a size if asked to differ
+      const key = `${o.kind === 'sd15' ? 'cpu' : o.kind}:${o.name || o.npuName}${globalThis.__keyBySize ? `:${o.width}` : ''}`;
+      if (key !== globalThis.__dreamModel) emit(subs.dream, 'engineStart', { key });
+      if (globalThis.__holdStart) await new Promise((res) => (globalThis.__releaseStart = res));
+      globalThis.__dreamModel = key;
+      if (globalThis.__slowGen) {
+        // decision 314: a step with the picture so far, then held until the test lets it finish
+        emit(subs.dream, 'progress', { id: o.id, step: 0, total: 3 });
+        emit(subs.dream, 'progress', { id: o.id, step: 1, total: 3, entering: true, preview: '/9j/PREVIEW' });
+        await new Promise((res) => (globalThis.__finishGen = res));
+      }
+      for (let s = 1; s <= 3; s++) emit(subs.dream, 'progress', { id: o.id, step: s, total: 3 });
+      // a 1×1 PNG, or a picture the size asked (decision 310: one to start from and paint on)
+      let png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+      if (globalThis.__bigPng) {
+        const c = document.createElement('canvas');
+        c.width = o.width;
+        c.height = o.height;
+        const g = c.getContext('2d');
+        g.fillStyle = '#3a6';
+        g.fillRect(0, 0, c.width, c.height);
+        png = c.toDataURL('image/png').split(',')[1];
+      }
+      // UltraFix (decision 317) answers with a JPEG, as the engine is asked to
+      if (o.ultrafix) return { jpg: '/9j/FIXED', width: o.width, height: o.height, seed: o.seed ?? 42, ms: 1000, backend: 'npu' };
+      // Anima Turbo's engine says where the time went (decision 346)
+      const parts = o.kind === 'animaturbo' ? { parts: { msText: 613, msLoad: globalThis.__dreamLoaded ? 0 : 4112, msDraw: 14883, msDecode: 54 } } : {};
+      if (o.kind === 'animaturbo') globalThis.__dreamLoaded = true;
+      return { png, width: o.width, height: o.height, seed: o.seed ?? 42, ms: 1000, backend: o.npuName || ['sdxl', 'zimage', 'klein', 'qwen21', 'krea2turbo', 'animaturbo'].includes(o.kind) ? 'npu' : 'cpu', ...parts };
+    },
+    upscale: async (o) => {
+      (globalThis.__calls.ups ||= []).push(o);
+      return { jpg: o.png, width: 2048, height: 2048, ms: 900 };
+    },
+    cancel: async (o) => {
+      if (o?.convert) globalThis.__stopConvert?.();
+    },
+    cancelImport: async (o) => (globalThis.__calls.cancelImports ||= []).push(o),
+    // decision 318: your own models – the picker hands over what the test queued (__picks), copied or unpacked into a folder
+    importFile: async (o) => {
+      (globalThis.__calls.imports ||= []).push(o);
+      const p = (globalThis.__picks || []).shift();
+      if (!p) return {};
+      emit(subs.dream, 'importProgress', { folder: o.folder, done: p.bytes / 2, total: p.bytes });
+      const dir = files.find((f) => f.name === o.folder);
+      if (dir) dir.bytes += p.bytes;
+      else files.push({ name: o.folder, bytes: p.bytes, folder: true });
+      return { name: p.name, bytes: p.bytes, files: p.files || [o.as], ...(p.sizes ? { sizes: p.sizes } : {}) };
+    },
+    dropImportFile: async (o) => (globalThis.__calls.drops ||= []).push(o),
+    convert: async (o) => {
+      (globalThis.__calls.converts ||= []).push(o);
+      emit(subs.dream, 'convertProgress', { folder: o.folder, line: 'unet 40%' });
+      // held until Cancel (decision 318 review), or failing once as a checkpoint that is not SD 1.5 would
+      if (globalThis.__holdConvert) await new Promise((res, rej) => (globalThis.__stopConvert = () => rej(new Error('cancelled'))));
+      if (globalThis.__failConvert) {
+        globalThis.__failConvert = false;
+        throw new Error('the conversion did not finish (exit 1) – it takes an SD 1.5 checkpoint');
+      }
+      const dir = files.find((f) => f.name === o.folder);
+      if (dir) dir.bytes = 1.2 * GB;
+      return { files: ['finished', 'unet.mnn', 'clip_v2.mnn', 'vae_decoder.mnn', 'vae_encoder.mnn', 'tokenizer.json', 'pos_emb.bin', 'token_emb.bin'], bytes: 1.2 * GB };
+    },
+    embeddings: async () => ({ embeddings: (globalThis.__embs ||= []).slice() }),
+    addEmbedding: async () => {
+      const e = { name: 'easynegative.safetensors', bytes: 24 * 1024 };
+      (globalThis.__embs ||= []).push(e);
+      return e;
+    },
+    removeEmbedding: async (o) => (globalThis.__embs = (globalThis.__embs || []).filter((e) => e.name !== o.name)),
+    // decision 321: the engine's caches per model folder, and its logs
+    caches: async () => ({ caches: (globalThis.__caches ||= []).slice() }),
+    clearCache: async (o) => {
+      (globalThis.__calls.clears ||= []).push(o);
+      const gone = (globalThis.__caches ||= []).filter((c) => !o.name || c.name === o.name);
+      globalThis.__caches = globalThis.__caches.filter((c) => !gone.includes(c));
+      return { freed: gone.reduce((n, c) => n + c.bytes, 0) };
+    },
+    logs: async () => ({ engine: '── 10:00 starting anything-v5 ──\n[engine] model loaded in 2.1 s', app: '12-04 10:00:01.000 I/Capacitor( 123): LocalDream generate' }),
+  };
+  // decision 322: the Wi-Fi this phone is on, and another phone's engine (lending and using)
+  subs.lan = {};
+  globalThis.__net = globalThis.__net || { connected: true, transport: 'wifi', ipv4: ['192.168.1.30/24'], gateway: '192.168.1.1', dns: ['192.168.1.1'], ssid: 'Home' };
+  globalThis.__ocmLanNet = async () => globalThis.__net;
+  globalThis.__lanEmit = (name, e) => emit(subs.lan, name, e);
+  globalThis.__ocmLanEngine = {
+    addListener: on(subs.lan),
+    offer: async (o) => void (globalThis.__calls.offered = o.models),
+    serve: async (o) => ((globalThis.__calls.serves ||= []).push(o), { address: o.address, port: 47830, code: 'ABCDEFGHJK' }),
+    unserve: async () => void (globalThis.__calls.unserved = (globalThis.__calls.unserved || 0) + 1),
+    progress: async (o) => (globalThis.__calls.lanProgress ||= []).push(o),
+    reply: async (o) => (globalThis.__calls.replies ||= []).push(o),
+    info: async (o) => {
+      globalThis.__calls.info = o;
+      if (o.code !== 'ABCDEFGHJK') throw new Error('the pairing code is not right');
+      return { app: 'Chronicle', v: 1, models: [{ id: 'sd-anythingv5', name: 'Anything V5' }, { id: 'not-in-our-list', name: 'Other' }] };
+    },
+    generate: async (o) => {
+      (globalThis.__calls.remote ||= []).push(o);
+      emit(subs.lan, 'remoteProgress', { id: o.id, step: 1, total: 2 });
+      return { done: true, png: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', width: 512, height: 512, seed: 99, ms: 7000, model: 'Anything V5', where: 'on the NPU' };
+    },
+    cancel: async (o) => (globalThis.__calls.lanCancels ||= []).push(o),
+  };
+};
+
+test('on-device models: picks for this phone, a checked download, a chat with the phone model, and an image', async ({ app }) => {
+  await app.addInitScript(fakes);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await expect(app.locator('#od-device')).toContainText('7.6 GB RAM · SM8750 · 80 GB free');
+  await expect(app.locator('#od-picks .od-pick')).toHaveCount(3);
+  await expect(app.locator('#od-picks')).toContainText('Gemma 4 E2B');
+  // too big for 7.6 GB: said, not hidden
+  await expect(app.locator('.od-row[data-id="gemma-4-12b"]')).toContainText('Not for this phone: needs about 15 GB of RAM');
+  // download from a pick: pinned URL, size and checksum go to the phone
+  await app.locator('#od-picks .od-pick', { hasText: 'Gemma 4 E2B' }).click();
+  await expect(app.locator('.od-row[data-id="gemma-4-e2b"]')).toContainText('on this phone', { timeout: 5000 });
+  const dl = await app.evaluate(() => globalThis.__calls.downloads[0]);
+  expect(dl).toMatchObject({ id: 'gemma-4-e2b', name: 'gemma-4-e2b.litertlm', size: 2588147712, sha256: '181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c', unzip: false });
+  expect(dl.url).toBe('https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/2e12bfd869b2962984f97a1f2a26807316d534cc/gemma-4-E2B-it.litertlm');
+  // use it in this chat: the reply comes from the phone's model, in pieces
+  await app.locator('.od-row[data-id="gemma-4-e2b"] .primary-btn').click();
+  await app.fill('#input', 'hi there');
+  await app.click('#send-btn');
+  await expect(app.locator('.msg.assistant').last()).toContainText('Hello from the phone.', { timeout: 15000 });
+  const chat = await app.evaluate(() => globalThis.__calls.chats[0]);
+  expect(chat).toMatchObject({ name: 'gemma-4-e2b.litertlm', prompt: 'hi there', maxTokens: 8192, draft: true });
+  expect(chat.key).toBeTruthy();
+  // the picker: the Local chip lists it, marked LOCAL, with the way to the Models sheet
+  await app.click('#model-btn');
+  await app.click('#model-filters .filter-chip.local');
+  await expect(app.locator('#model-filters .filter-chip.local')).toContainText('Local 1');
+  await expect(app.locator('#model-list .model-item')).toHaveCount(1);
+  await expect(app.locator('#model-list .model-item .badge.local')).toHaveText('LOCAL');
+  await app.click('#model-local-manage');
+  // its settings (⚙): a shorter chat, on the CPU, fewer top-K – the next reply runs with them
+  await expect(app.locator('.od-row[data-id="gemma-4-e2b"] .od-tuned')).toContainText('8K-token chat');
+  await app.locator('.od-row[data-id="gemma-4-e2b"] .od-gear').click();
+  const set = app.locator('.od-row[data-id="gemma-4-e2b"] .od-set');
+  await set.locator('.od-set-row', { hasText: 'Chat length' }).locator('select').selectOption('4096');
+  await set.locator('.od-set-row', { hasText: 'Runs on' }).locator('select').selectOption('cpu');
+  await set.locator('.sampler-f', { hasText: 'Top-K' }).locator('input').fill('20');
+  await set.locator('.sampler-f', { hasText: 'Top-K' }).locator('input').press('Tab');
+  await expect(app.locator('.od-row[data-id="gemma-4-e2b"] .od-tuned')).toContainText('4K-token chat · replies as the chat asks · CPU · 1 sampler set');
+  await app.click('#models-sheet [data-close]');
+  await app.fill('#input', 'again');
+  await app.click('#send-btn');
+  await expect(app.locator('.msg.assistant').last()).toContainText('Hello from the phone.', { timeout: 15000 });
+  expect(await app.evaluate(() => globalThis.__calls.chats.at(-1))).toMatchObject({ maxTokens: 4096, backend: 'cpu', topK: 20 });
+  // the chat's own samplers show the phone model's as what an empty field gives (decision 304)
+  await app.click('#persona-name-btn');
+  await app.click('#chat-samplers summary');
+  await expect(app.locator('#cs-top_k')).toHaveAttribute('placeholder', '20');
+  await expect(app.locator('#cs-temperature')).toHaveAttribute('placeholder', '0.8');
+  await expect(app.locator('#cs-min_p')).toHaveAttribute('placeholder', 'default'); // LiteRT has no min-P
+  await app.click('#chat-sheet [data-close]');
+  // the model in memory is said, and can be let go
+  await openOnDevice(app);
+  await expect(app.locator('#od-now')).toContainText('In memory: Gemma 4 E2B');
+  await app.locator('#od-now .ghost-btn', { hasText: 'Let it go' }).click();
+  await expect(app.locator('#od-now')).toContainText('No text model in memory');
+  await app.click('#models-sheet [data-close]');
+  // images: download a model, make one, put it in the chat
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await app.locator('.od-row[data-id="sd-anythingv5"] .od-acts .ghost-btn').click();
+  await toStudio(app);
+  await expect(app.locator('#od-imagine')).toBeVisible({ timeout: 5000 });
+  expect(await app.evaluate(() => globalThis.__calls.downloads.at(-1))).toMatchObject({ name: 'sd-anythingv5', unzip: true });
+  await app.fill('#od-prompt', 'a red fox in snow');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('seed 42');
+  expect(await app.evaluate(() => globalThis.__calls.gens[0])).toMatchObject({ name: 'sd-anythingv5', prompt: 'a red fox in snow', steps: 20, width: 512, gpu: true });
+  await app.click('#od-gen-out .ghost-btn');
+  await expect(app.locator('.msg.assistant').last()).toContainText('a red fox in snow');
+  await expect(app.locator('.msg.assistant').last().locator('.shown-images img')).toHaveCount(1);
+  // 🎨 Picture this on a reply: the chat's model writes the picture, the phone draws it under that reply
+  await app.fill('#input', 'tell me about a garden');
+  await app.click('#send-btn');
+  await expect(app.locator('.msg.assistant').last()).toContainText('Hello from the phone.', { timeout: 15000 });
+  await app.locator('.msg.assistant').last().locator('.act-more').click();
+  await app.click('#mm-picture');
+  await expect(app.locator('.msg.assistant').last().locator('.shown-images img')).toHaveCount(1, { timeout: 15000 });
+  const pic = await app.evaluate(() => globalThis.__calls.gens.at(-1));
+  expect(pic).toMatchObject({ prompt: 'Hello from the phone.', name: 'sd-anythingv5' });
+  expect(pic.negative).toMatch(/blurry/);
+  // the credits are there
+  await closeStudio(app);
+  await openOnDevice(app);
+  await expect(app.locator('.od-credits')).toContainText('local-dream v3 by xororz');
+});
+
+test.describe('a chat model draws with the phone (decision 298)', () => {
+  test.use({ appSettings: { prefs: { tools: true } } });
+  test('a cloud model calls make_image; the picture is made on the phone and shown under the reply', async ({ app, request }) => {
+    await app.addInitScript(fakes);
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    await openOnDevice(app);
+    await app.click('#models-sheet .od-tab[data-tab="image"]');
+    await app.locator('.od-row[data-id="sd-anythingv5"] .od-acts .ghost-btn').click();
+    await toStudio(app);
+    await expect(app.locator('#od-imagine')).toBeVisible({ timeout: 5000 });
+    await expect(app.locator('#od-img-tool')).toBeChecked();
+    await closeStudio(app);
+    await app.fill('#input', 'DOCALLS [["make_image",{"prompt":"a lighthouse at dusk, oil painting","size":384,"quality":"fast"}]]');
+    await app.click('#send-btn');
+    await expect(app.locator('.msg.assistant').last()).toContainText('RESULTS:', { timeout: 20000 });
+    await expect(app.locator('.shown-images img').last()).toBeVisible();
+    const gen = await app.evaluate(() => globalThis.__calls.gens.at(-1));
+    expect(gen).toMatchObject({ name: 'sd-anythingv5', prompt: 'a lighthouse at dusk, oil painting', width: 384, steps: 12 });
+    // the tool was offered to the cloud model
+    const reqs = (await (await request.get(MOCK + '/__requests')).json()).filter((r) => r.messages);
+    expect(reqs.at(-1).tools.map((t) => t.function.name)).toContain('make_image');
+  });
+
+  // decision 325: inpainting from a chat – the start picture and a mask made from areas of it, as the brush makes one
+  test('a chat model inpaints: start_from with mask_areas sends the picture and a mask of just those areas', async ({ app }) => {
+    await app.addInitScript(fakes);
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    await app.evaluate(() => (globalThis.__bigPng = true));
+    await openOnDevice(app);
+    await app.click('#models-sheet .od-tab[data-tab="image"]');
+    await app.locator('.od-row[data-id="sd-anythingv5"] .od-acts .ghost-btn').click();
+    await toStudio(app);
+    await expect(app.locator('#od-imagine')).toBeVisible({ timeout: 5000 });
+    await closeStudio(app);
+    await app.fill('#input', 'DOCALLS [["make_image",{"prompt":"a girl in a garden","size":512,"seed":42}]]');
+    await app.click('#send-btn');
+    await expect(app.locator('.msg.assistant').last()).toContainText('images/image-42.png', { timeout: 20000 });
+    await app.fill('#input', 'DOCALLS [["make_image",{"prompt":"a girl in a garden, smiling","start_from":"images/image-42.png","mask_areas":[{"x":0.25,"y":0.25,"w":0.5,"h":0.5,"shape":"oval"}]}]]');
+    await app.click('#send-btn');
+    await expect(app.locator('.msg.assistant').last()).toContainText('of the masked part', { timeout: 20000 });
+    const gen = await app.evaluate(() => globalThis.__calls.gens.at(-1));
+    expect(gen.image).toBeTruthy();
+    expect(gen.denoise).toBe(0.85); // a masked part is made anew unless asked otherwise
+    // the mask: white in the oval's middle, black in the corners and just outside the oval
+    const px = await app.evaluate(
+      (b64) =>
+        new Promise((res) => {
+          const img = new Image();
+          img.onload = () => {
+            const c = document.createElement('canvas');
+            c.width = img.width;
+            c.height = img.height;
+            const g = c.getContext('2d');
+            g.drawImage(img, 0, 0);
+            const at = (fx, fy) => g.getImageData(Math.floor(fx * c.width), Math.floor(fy * c.height), 1, 1).data[0];
+            res({ w: c.width, mid: at(0.5, 0.5), corner: at(0.02, 0.02), offOval: at(0.27, 0.27), edge: at(0.5, 0.27) });
+          };
+          img.src = `data:image/png;base64,${b64}`;
+        }),
+      gen.mask,
+    );
+    expect(px).toEqual({ w: 512, mid: 255, corner: 0, offOval: 0, edge: 255 });
+    // a mask file is cut at mid-grey: the fake's green picture (just under it) has no white part, so nothing is made
+    const before = await app.evaluate(() => globalThis.__calls.gens.length);
+    await app.fill('#input', 'DOCALLS [["make_image",{"prompt":"x","start_from":"images/image-42.png","mask":"images/image-42.png"}]]');
+    await app.click('#send-btn');
+    await expect(app.locator('.msg.assistant').last()).toContainText('has no white part', { timeout: 20000 });
+    expect(await app.evaluate(() => globalThis.__calls.gens.length)).toBe(before);
+  });
+
+  test('scrolled up while a picture is made in a chat: the steps do not pull you back down', async ({ app }) => {
+    await app.addInitScript(fakes);
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    await openOnDevice(app);
+    await app.click('#models-sheet .od-tab[data-tab="image"]');
+    await app.locator('.od-row[data-id="sd-anythingv5"] .od-acts .ghost-btn').click();
+    await toStudio(app);
+    await expect(app.locator('#od-imagine')).toBeVisible({ timeout: 5000 });
+    await closeStudio(app);
+    await app.evaluate(() => (globalThis.__slowGen = true));
+    // a long message, so the chat scrolls
+    const lines = Array.from({ length: 120 }, (_, i) => `line ${i + 1} of a long message`).join('\n');
+    await app.fill('#input', `${lines}\nDOCALLS [["make_image",{"prompt":"a lighthouse","size":512}]]`);
+    await app.click('#send-btn');
+    await expect(app.locator('.msg .img-live')).toBeVisible({ timeout: 20000 });
+    const box = app.locator('#messages');
+    await expect.poll(() => box.evaluate((m) => m.scrollHeight - m.scrollTop - m.clientHeight)).toBeLessThan(30);
+    // each step changes the picture's block where it is: the reply is not drawn again (that made scrolling stutter on
+    // a phone and pulled the view back down – decision 323)
+    await app.evaluate(() => (globalThis.__replyNode = [...document.querySelectorAll('.msg.assistant')].at(-1)));
+    await box.hover();
+    for (let k = 0; k < 6; k++) await app.mouse.wheel(0, -600);
+    await expect.poll(() => box.evaluate((m) => m.scrollHeight - m.scrollTop - m.clientHeight)).toBeGreaterThan(300);
+    const top = await box.evaluate((m) => m.scrollTop);
+    for (let s = 2; s <= 12; s++) {
+      await app.evaluate((st) => globalThis.__dreamEmit('progress', { id: globalThis.__calls.gens.at(-1).id, step: st, total: 20, preview: st % 2 ? '/9j/PREVIEWA' : '/9j/PREVIEWB' }), s);
+      await app.waitForTimeout(120);
+      expect(Math.abs((await box.evaluate((m) => m.scrollTop)) - top)).toBeLessThan(4);
+    }
+    await expect(app.locator('.msg .img-live .img-live-text')).toHaveText('Step 12 of 20');
+    expect(await app.evaluate(() => globalThis.__replyNode.isConnected && globalThis.__replyNode === [...document.querySelectorAll('.msg.assistant')].at(-1))).toBe(true);
+    await expect(app.locator('.msg.assistant').last()).toContainText('Making the picture…');
+    await expect(app.locator('#jump-btn')).toBeVisible();
+    await app.evaluate(() => globalThis.__finishGen());
+    await expect(app.locator('.msg.assistant').last()).toContainText('RESULTS:', { timeout: 20000 });
+    expect(Math.abs((await box.evaluate((m) => m.scrollTop)) - top)).toBeLessThan(4);
+  });
+
+  test('a finger lifted after its message was drawn again, or with another finger elsewhere, lets the chat follow the end again (decision 323 review)', async ({ app }) => {
+    const lines = Array.from({ length: 120 }, (_, i) => `line ${i + 1} of a long message`).join('\n');
+    await app.fill('#input', lines);
+    await app.click('#send-btn');
+    await expect(app.locator('.msg.assistant')).toHaveCount(1, { timeout: 20000 });
+    const box = app.locator('#messages');
+    await expect.poll(() => box.evaluate((m) => m.scrollHeight - m.scrollTop - m.clientHeight)).toBeLessThan(30);
+    // 1: the message under the finger is drawn again while it is down; its release goes to the old, detached node
+    await app.evaluate(() => {
+      const m = document.querySelector('#messages');
+      const node = [...m.querySelectorAll('.msg')].at(-1);
+      const f = new Touch({ identifier: 1, target: node, clientX: 10, clientY: 10 });
+      node.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, changedTouches: [f], touches: [f], targetTouches: [f] }));
+      node.replaceWith(node.cloneNode(true));
+      const pad = document.createElement('div');
+      pad.style.height = '800px';
+      pad.className = 'test-pad';
+      m.append(pad); // more at the end while the finger is down: not followed yet
+      node.dispatchEvent(new TouchEvent('touchend', { bubbles: true, changedTouches: [f], touches: [], targetTouches: [] }));
+    });
+    await expect.poll(() => box.evaluate((m) => m.scrollHeight - m.scrollTop - m.clientHeight), { timeout: 3000 }).toBeLessThan(30);
+    // 2: a second finger rests outside the chat (the composer) when the chat's finger lifts
+    await app.evaluate(() => {
+      const m = document.querySelector('#messages');
+      const node = [...m.querySelectorAll('.msg')].at(-1);
+      const a = new Touch({ identifier: 2, target: node, clientX: 10, clientY: 10 });
+      const b = new Touch({ identifier: 3, target: document.querySelector('#input'), clientX: 10, clientY: 10 });
+      node.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, changedTouches: [a], touches: [a, b], targetTouches: [a] }));
+      const pad = document.createElement('div');
+      pad.style.height = '800px';
+      m.append(pad);
+      node.dispatchEvent(new TouchEvent('touchend', { bubbles: true, changedTouches: [a], touches: [b], targetTouches: [] }));
+    });
+    await expect.poll(() => box.evaluate((m) => m.scrollHeight - m.scrollTop - m.clientHeight), { timeout: 3000 }).toBeLessThan(30);
+  });
+
+  test('the picture so far and the step show while it is made, in the Image tab and in a chat; what was typed is kept (decision 314)', async ({ app }) => {
+    // the model downloaded is still on the phone when the app is opened again (before the fakes: they read it)
+    await app.addInitScript(() => {
+      try {
+        globalThis.__files0 = JSON.parse(sessionStorage.getItem('__files') || '[]');
+      } catch {}
+    });
+    await app.addInitScript(fakes);
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    await openOnDevice(app);
+    await app.click('#models-sheet .od-tab[data-tab="image"]');
+    await app.locator('.od-row[data-id="sd-anythingv5"] .od-acts .ghost-btn').click();
+    await toStudio(app);
+    await expect(app.locator('#od-imagine')).toBeVisible({ timeout: 5000 });
+    // the boxes: the prompt is a big box, what to leave out is a box of several lines
+    expect(await app.locator('#od-negative').evaluate((n) => n.tagName)).toBe('TEXTAREA');
+    expect(await app.locator('#od-prompt').evaluate((n) => n.rows)).toBeGreaterThanOrEqual(4);
+    await expect(app.locator('#od-stride')).toHaveValue('q');
+    // the Image tab: the picture so far, the bar and the step, where the last picture shows when it is done
+    await app.evaluate(() => (globalThis.__slowGen = true));
+    await app.fill('#od-prompt', 'a lighthouse on a cliff');
+    await app.fill('#od-negative', 'blurry\ntext');
+    await app.fill('#od-seed', '77');
+    await app.click('#od-generate');
+    const live = app.locator('#od-live .img-live');
+    await expect(live).toBeVisible();
+    await expect(live.locator('.img-live-text')).toHaveText('Step 1 of 3');
+    await expect(live.locator('img')).toHaveAttribute('src', 'data:image/jpeg;base64,/9j/PREVIEW');
+    // the first step being drawn, not done (decision 355 review): the bar has not moved yet
+    await expect(live.locator('.img-live-bar i')).toHaveAttribute('style', /width: 0(\.0)?%/);
+    await expect(app.locator('#od-gen-out')).toBeHidden();
+    expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ preview: true, negative: 'blurry\ntext', seed: 77 });
+    await app.evaluate(() => globalThis.__finishGen());
+    await expect(app.locator('#od-gen-status')).toContainText('seed 77');
+    await expect(app.locator('#od-live')).toBeHidden();
+    await expect(app.locator('#od-gen-out img')).toBeVisible();
+    // decision 364: the picture, opened, can be copied to the clipboard
+    await app.evaluate(() => (globalThis.__ocmClip = { copyImage: async (o) => void (globalThis.__copied = o) }));
+    await app.locator('#od-gen-out img').first().click();
+    await expect(app.locator('#preview-copyimg')).toBeVisible();
+    await app.click('#preview-copyimg');
+    await expect(app.locator('#toast')).toContainText('Copied the picture');
+    const copied = await app.evaluate(() => globalThis.__copied);
+    expect(copied.name).toMatch(/\.(png|jpe?g)$/);
+    expect(copied.base64.length).toBeGreaterThan(4);
+    await app.evaluate(() => {
+      delete globalThis.__ocmClip;
+      document.querySelector('#preview-sheet.open [data-close]')?.click();
+    });
+    // what was typed is there again after the app is opened anew
+    await app.waitForTimeout(900);
+    await app.evaluate(async () => sessionStorage.setItem('__files', JSON.stringify((await globalThis.__ocmModelStore.list()).models)));
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    await closeStudio(app);
+    await openOnDevice(app);
+    await app.click('#models-sheet .od-tab[data-tab="image"]');
+    await toStudio(app);
+    await expect(app.locator('#od-imagine')).toBeVisible({ timeout: 5000 });
+    await expect(app.locator('#od-prompt')).toHaveValue('a lighthouse on a cliff');
+    await expect(app.locator('#od-negative')).toHaveValue('blurry\ntext');
+    await expect(app.locator('#od-seed')).toHaveValue('77');
+    // looks turned off: the engine is not asked for them
+    await studioSettings(app);
+    await app.selectOption('#od-stride', 'off');
+    await closeStudio(app);
+    // a chat model's picture: the same block under its reply while it is made, the picture once done; the draft's
+    // seed is not used for it
+    await app.evaluate(() => (globalThis.__slowGen = true));
+    await app.fill('#input', 'DOCALLS [["make_image",{"prompt":"a red kite over a beach","size":384,"quality":"fast"}]]');
+    await app.click('#send-btn');
+    const chatLive = app.locator('.msg.assistant').last().locator('.img-live');
+    await expect(chatLive).toBeVisible({ timeout: 15000 });
+    await expect(chatLive.locator('.img-live-text')).toHaveText('Step 1 of 3');
+    const gen = await app.evaluate(() => globalThis.__calls.gens.at(-1));
+    expect(gen).toMatchObject({ prompt: 'a red kite over a beach', preview: false });
+    expect(gen.seed).toBeUndefined();
+    await app.evaluate(() => globalThis.__finishGen());
+    await expect(app.locator('.msg.assistant').last()).toContainText('RESULTS:', { timeout: 20000 });
+    await expect(app.locator('.msg.assistant').last().locator('.img-live')).toHaveCount(0);
+    await expect(app.locator('.shown-images img').last()).toBeVisible();
+  });
+
+  test('Claude Code calls make_image over MCP; the picture is made on the phone and shown under its reply (decision 306)', async ({ app }) => {
+    await app.addInitScript(fakes);
+    await app.addInitScript((port) => {
+      globalThis.__ocmShell = {
+        status: async () => ({ available: true, installed: true }),
+        addListener: async () => ({ remove() {} }),
+        kill: async () => {},
+        exec: async ({ cmd }) => {
+          const head = cmd.split('\n')[0];
+          if (head === '# ocm-claude status') return { output: '@@NODE v22.11.0\n@@CLAUDE 2.1.325 (Claude Code)\n@@ACP yes\n@@AUTH yes claude.ai -\n@@END\n', exit: 0 };
+          if (head === '# ocm-claude start') {
+            const secret = /printf '%s\\n' '([A-Za-z0-9_-]+)' \|/.exec(cmd)[1];
+            await fetch(`${globalThis.__MOCK}/__spawn-acp?port=${port}&secret=${encodeURIComponent(secret)}`);
+            return { output: `@@PORT ${port}\n`, exit: 0 };
+          }
+          return { output: '', exit: 0 };
+        },
+      };
+    }, 41841);
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    await openOnDevice(app);
+    await app.click('#models-sheet .od-tab[data-tab="image"]');
+    await app.locator('.od-row[data-id="sd-anythingv5"] .od-acts .ghost-btn').click();
+    await toStudio(app);
+    await expect(app.locator('#od-imagine')).toBeVisible({ timeout: 5000 });
+    await closeStudio(app);
+    await app.click('#model-btn');
+    await app.click('#model-filters .filter-chip:text-is("All")'); // the Models sheet was opened from the Local filter
+    await app.click('#model-list .cc-model >> nth=0', { timeout: 20000 });
+    await expect(app.locator('#model-name')).toContainText('Claude Code');
+    await app.fill('#input', 'mcp make_image {"prompt":"a silver wolf on a rooftop, neon city, night","quality":"fast"}');
+    await app.click('#send-btn');
+    const reply = app.locator('.msg.assistant').last();
+    // offered to Claude Code with Chronicle's other tools, and called: the phone made it
+    await expect(reply).toContainText('make_image -> Made a', { timeout: 30000 });
+    await expect(reply).toContainText(/tools: [^|]*make_image/);
+    const gen = await app.evaluate(() => globalThis.__calls.gens.at(-1));
+    expect(gen).toMatchObject({ name: 'sd-anythingv5', prompt: 'a silver wolf on a rooftop, neon city, night', steps: 12 });
+    await expect(reply.locator('.shown-images img')).toHaveCount(1);
+  });
+});
+
+test.describe('a phone model uses tools (decision 299)', () => {
+  test.use({ appSettings: { prefs: { tools: true } } });
+  test('Gemma on the phone calls list_files, gets the result, and answers from it', async ({ app }) => {
+    await app.addInitScript(fakes);
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    await openOnDevice(app);
+    await app.locator('.od-row[data-id="gemma-4-e2b"] .od-acts .ghost-btn').click();
+    await expect(app.locator('.od-row[data-id="gemma-4-e2b"]')).toContainText('on this phone', { timeout: 5000 });
+    await app.locator('.od-row[data-id="gemma-4-e2b"] .primary-btn').click();
+    await expect(app.locator('#tools-btn')).not.toContainText('not with this model');
+    // thinking (decision 300): the 🧠 chip says off for a phone model, and on is asked of the engine
+    await expect(app.locator('#effort-btn')).toHaveText('🧠 off');
+    await app.click('#effort-btn');
+    await expect(app.locator('#choose-list .menu-item.current')).toContainText('Off');
+    await app.click('#choose-list .menu-item:has(> span:text-is("On"))');
+    await expect(app.locator('#effort-btn')).toHaveText('🧠 on');
+    await app.fill('#input', 'LISTME please');
+    await app.click('#send-btn');
+    await expect(app.locator('.msg.assistant').last()).toContainText('The folder is empty.', { timeout: 15000 });
+    await expect(app.locator('.msg.assistant').last()).not.toContainText('tool_call');
+    const chats = await app.evaluate(() => globalThis.__calls.chats.slice(-2));
+    // the first turn: the small tool list leads the instructions, nothing like the cloud guide
+    expect(chats[0].system).toMatch(/^## Tools\nTo use a tool, write exactly this/);
+    expect(chats[0].system).toContain('- list_files(');
+    expect(chats[0].system.length).toBeLessThan(6000);
+    // the second: the call as the model wrote it, then the result
+    expect(chats[1].prompt).toMatch(/^<tool_response name="list_files">/);
+    expect(chats.every((c) => c.thinking === true)).toBe(true);
+    // the model's own words back, exactly as it wrote them (so LiteRT-LM keeps its conversation)
+    expect(chats[1].history.at(-1)).toEqual({ role: 'assistant', content: 'Looking. <tool_call>{"name": "list_files", "arguments": {}}</tool_call>' });
+  });
+});
+
+test('/imagine opens the Image Studio with the prompt', async ({ app }) => {
+  await app.addInitScript(fakes);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await app.fill('#input', '/imagine a castle');
+  await app.click('#send-btn');
+  await expect(app.locator('#studio-sheet')).toHaveClass(/open/); // the Image Studio (decision 361)
+  await expect(app.locator('#models-sheet')).not.toHaveClass(/open/);
+  await expect(app.locator('#od-prompt')).toHaveValue('a castle');
+});
+
+// decision 293: the NPU build for this chip (decision 312: Qualcomm's runtime ships in the app – nothing else to download)
+test('a Snapdragon phone gets the NPU build of an image model, and images are made on the NPU', async ({ app }) => {
+  await app.addInitScript(fakes);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  // decision 338: which chip each one was made for – only Anima Turbo for this phone's 8 Elite
+  await expect(app.locator('.od-row[data-id="anima-turbo-11"] .od-chip')).toHaveText('Made for your 8 Elite');
+  await expect(app.locator('.od-row[data-id="anima-turbo-11"] .od-chip')).toHaveClass(/\bok\b/);
+  await expect(app.locator('.od-row[data-id="anima-novaanime3-turbo"] .od-chip')).toHaveText('8 Gen 3 build');
+  await expect(app.locator('.od-row[data-id="anima-novaanime3-turbo"] .od-chip')).toHaveAttribute('title', /not made for it/);
+  await expect(app.locator('.od-row[data-id="sd-qteamix"] .od-chip')).toHaveText('8 Gen 2+ build');
+  await expect(app.locator('.od-row[data-id="dit-zimage-turbo"] .od-chip')).toHaveText('Not chip-specific');
+  await expect(app.locator('#od-image-list .od-chip.ok')).toHaveCount(2);
+  await app.locator('.od-row[data-id="sd-qteamix"] .od-acts .ghost-btn').click();
+  await toStudio(app);
+  await expect(app.locator('#od-imagine')).toBeVisible({ timeout: 5000 });
+  await toModels(app);
+  const npuBtn = app.locator('.od-row[data-id="sd-qteamix"] .od-npu .ghost-btn');
+  await expect(npuBtn).toContainText('NPU build 1008 MB');
+  await npuBtn.click();
+  await expect(app.locator('.od-row[data-id="sd-qteamix"] .od-npu')).toContainText('⚡ NPU', { timeout: 15000 });
+  const dls = await app.evaluate(() => globalThis.__calls.downloads.slice(1));
+  expect(dls.filter((d) => d.folder === 'qnnlibs')).toHaveLength(0);
+  expect(dls.at(-1)).toMatchObject({ id: 'sd-qteamix-npu', name: 'sd-qteamix-npu', unzip: true, size: 1056615116 });
+  expect(dls.at(-1).url).toMatch(/xororz\/sd-qnn\/resolve\/[0-9a-f]{40}\/QteaMix_qnn2\.28_8gen2\.zip$/);
+  await toStudio(app);
+  await app.fill('#od-prompt', 'a teapot');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 512 × 512 on the NPU');
+  expect(await app.evaluate(() => globalThis.__calls.gens[0])).toMatchObject({ kind: 'sd15', name: 'sd-qteamix', npuName: 'sd-qteamix-npu' });
+  // a 512 portrait (decision 307): the NPU build has no such size, so it is said, and that picture runs without it
+  await app.selectOption('#od-shape', 'portrait');
+  await expect(app.locator('#od-size-note')).toContainText('384 × 512 pixels · the ⚡ NPU build has no such size');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 384 × 512');
+  let g = await app.evaluate(() => globalThis.__calls.gens.at(-1));
+  expect(g).toMatchObject({ name: 'sd-qteamix', width: 384, height: 512, npuName: '' });
+  // decision 312: with its NPU build the model also makes 768 and 1024 (the build's patches) – on the NPU
+  await expect(app.locator('#od-size option')).toHaveText(['Largest (1024)', 'Larger (768)', 'Large (512)', 'Medium (384)', 'Small (256)']);
+  await app.selectOption('#od-size', '768');
+  await expect(app.locator('#od-size-note')).toHaveText('512 × 768 pixels');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 512 × 768 on the NPU');
+  g = await app.evaluate(() => globalThis.__calls.gens.at(-1));
+  expect(g).toMatchObject({ name: 'sd-qteamix', width: 512, height: 768, npuName: 'sd-qteamix-npu' });
+});
+
+// decision 312 review: a download left half-way, and NPU builds an older version left on a phone it can no longer run them on
+test('what came in of a paused download, and old NPU builds the phone cannot run, can be deleted', async ({ app }) => {
+  // before the fakes: they read what is on the phone when they are made
+  await app.addInitScript(() => {
+    globalThis.__soc = 'SM8550'; // a Snapdragon 8 Gen 2: no NPU runtime in the app for it since decision 312
+    globalThis.__ramGb = 12;
+    globalThis.__files0 = [
+      { name: 'dit-zimage-turbo', bytes: 6158115074, folder: true }, // the first of its four files
+      { name: 'sd-qteamix-npu', bytes: 1056615116, folder: true },
+    ];
+  });
+  await app.addInitScript(fakes);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  const zi = app.locator('.od-row[data-id="dit-zimage-turbo"]');
+  await expect(zi.locator('.od-acts')).toContainText('Resume · 2.4 GB to go');
+  await expect(app.locator('#od-orphans')).toContainText('NPU builds from an earlier version (1008 MB)');
+  app.on('dialog', (d) => d.accept());
+  await zi.locator('.od-acts button', { hasText: 'Delete the 5.7 GB downloaded' }).click();
+  await expect(zi.locator('.od-acts')).toContainText('Download 8.2 GB');
+  await app.click('#od-orphans-del');
+  await expect(app.locator('#od-orphans')).toBeHidden();
+  expect(await app.evaluate(() => globalThis.__ocmModelStore.list().then((r) => r.models.map((f) => f.name)))).toEqual([]);
+});
+
+test('FLUX.2 Klein edits with pictures; a size of your own; several pictures from one Generate; how often the picture shows (decision 315)', async ({ app }) => {
+  // what was downloaded is still on the phone when the app is opened again (before the fakes: they read it)
+  await app.addInitScript(() => {
+    try {
+      globalThis.__files0 = JSON.parse(sessionStorage.getItem('__files') || '[]');
+    } catch {}
+  });
+  await app.addInitScript(fakes);
+  await app.addInitScript(() => {
+    globalThis.__ramGb = 12;
+    globalThis.__bigPng = true;
+  });
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  const kl = app.locator('.od-row[data-id="dit-flux2-klein-4b"]');
+  await kl.locator('.od-acts .ghost-btn').click();
+  await expect(kl).toContainText('on this phone', { timeout: 15000 });
+  await toStudio(app);
+  await expect(app.locator('#od-img-model')).toHaveValue('dit-flux2-klein-4b');
+  // an editing model: "Edit a picture", pictures to take from, and a change up to 1
+  await expect(app.locator('#od-init-pick')).toHaveText('🖼 Edit a picture');
+  await expect(app.locator('#od-refs')).toBeVisible();
+  const png = (w, h) =>
+    app.evaluate(
+      ([w, h]) => {
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        c.getContext('2d').fillRect(0, 0, w, h);
+        return c.toDataURL('image/png').split(',')[1];
+      },
+      [w, h],
+    );
+  const file = async (name, w, h) => ({ name, mimeType: 'image/png', buffer: Buffer.from(await png(w, h), 'base64') });
+  await app.setInputFiles('#od-init-file', await file('base.png', 600, 900));
+  await expect(app.locator('#od-init-box')).toBeVisible();
+  await app.setInputFiles('#od-ref-file', await file('dog.png', 2000, 1000));
+  await app.setInputFiles('#od-ref-file', await file('hat.png', 300, 300));
+  await expect(app.locator('#od-ref-list .od-ref')).toHaveCount(2);
+  await expect(app.locator('#od-ref-list .od-ref-n')).toHaveText(['2', '3']);
+  await app.locator('#od-ref-list .od-ref-x').last().click();
+  await expect(app.locator('#od-ref-list .od-ref')).toHaveCount(1);
+  await app.locator('#od-strength').evaluate((n) => {
+    n.value = '1';
+    n.dispatchEvent(new Event('input'));
+  });
+  await expect(app.locator('#od-strength-val')).toContainText('edit');
+  // a size of one's own: fitted to what the model makes (DiT: 512–2048, steps of 64)
+  await app.selectOption('#od-shape', 'custom');
+  await expect(app.locator('#od-custom')).toBeVisible();
+  await expect(app.locator('#od-size')).toBeHidden();
+  await app.fill('#od-w', '1000');
+  await app.fill('#od-h', '1500');
+  await app.locator('#od-h').dispatchEvent('change');
+  await expect(app.locator('#od-size-note')).toContainText('1024 × 1472 pixels');
+  // three pictures, seeds 7, 8, 9; the picture so far every 2 steps
+  await studioSettings(app);
+  await app.selectOption('#od-stride', '2');
+  await app.selectOption('#od-count', '3');
+  await app.fill('#od-prompt', 'the woman from picture 1 holding the dog from picture 2');
+  await app.fill('#od-seed', '7');
+  const before = await app.evaluate(() => globalThis.__calls.gens.length);
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('3 of 3 made', { timeout: 15000 });
+  const gens = await app.evaluate((n) => globalThis.__calls.gens.slice(n), before);
+  expect(gens.map((g) => g.seed)).toEqual([7, 8, 9]);
+  expect(gens[0]).toMatchObject({ kind: 'klein', width: 1024, height: 1472, denoise: 1, stride: 2, preview: true });
+  expect(gens[0].references).toHaveLength(1);
+  expect(gens[0].image).toBeTruthy();
+  // the dog picture: no bigger than about a megapixel, a JPEG
+  const ref = await app.evaluate(
+    (b64) =>
+      new Promise((res) => {
+        const i = new Image();
+        i.onload = () => res([i.width, i.height]);
+        i.src = 'data:image/jpeg;base64,' + b64;
+      }),
+    gens[0].references[0],
+  );
+  expect(ref[0] * ref[1]).toBeLessThanOrEqual(1024 * 1024 + 2048);
+  await expect(app.locator('#od-gen-status')).toContainText('took from 1 more picture');
+  // all three under the one in view; another one shown when tapped
+  await expect(app.locator('#od-gen-out .od-batch img')).toHaveCount(3);
+  await app.locator('#od-gen-out .od-batch img').first().click();
+  await expect(app.locator('#od-gen-status')).toContainText('seed 7');
+  await expect(app.locator('#od-gen-out .od-keep-seed')).toContainText('7');
+  // while the next of a batch is made, the ones made stay in view (315 review)
+  await app.evaluate(() => (globalThis.__slowGen = true));
+  await app.selectOption('#od-count', '2');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-live .img-live')).toBeVisible();
+  await app.evaluate(() => globalThis.__finishGen());
+  await expect(app.locator('#od-live .img-live-text')).toContainText('Picture 2 of 2');
+  await expect(app.locator('#od-gen-out img').first()).toBeVisible();
+  await app.evaluate(() => globalThis.__finishGen());
+  await expect(app.locator('#od-gen-status')).toContainText('2 of 2 made');
+  await app.evaluate(() => (globalThis.__slowGen = false));
+  // without a start picture, the pictures to take from count from 1 (as the engine counts them)
+  await app.click('#od-init-clear');
+  await expect(app.locator('#od-ref-list .od-ref-n')).toHaveText(['1']);
+  await expect(app.locator('#od-refs-hint')).toContainText('picture 1');
+  // kept: the count, how often, and a size of your own – with its boxes – when the app is opened again
+  await app.selectOption('#od-shape', 'custom');
+  await app.locator('#od-shape').dispatchEvent('change');
+  await app.waitForTimeout(300);
+  await app.evaluate(async () => sessionStorage.setItem('__files', JSON.stringify((await globalThis.__ocmModelStore.list()).models)));
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await closeStudio(app);
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await toStudio(app);
+  await expect(app.locator('#od-imagine')).toBeVisible({ timeout: 5000 });
+  await expect(app.locator('#od-count')).toHaveValue('2');
+  await expect(app.locator('#od-stride')).toHaveValue('2');
+  await expect(app.locator('#od-shape')).toHaveValue('custom');
+  await expect(app.locator('#od-custom')).toBeVisible();
+  await expect(app.locator('#od-w')).toHaveValue('1024');
+  await expect(app.locator('#od-size-note')).toContainText('1024 × 1472');
+  // a model that does not edit with pictures: none sent, a change no higher than 0.95
+  await toModels(app);
+  const zi = app.locator('.od-row[data-id="dit-zimage-turbo"]');
+  await zi.locator('.od-acts .ghost-btn').click();
+  await expect(zi).toContainText('on this phone', { timeout: 15000 });
+  await toStudio(app);
+  await app.selectOption('#od-img-model', 'dit-zimage-turbo');
+  await expect(app.locator('#od-refs')).toBeHidden();
+  await expect(app.locator('#od-strength')).toHaveAttribute('max', '0.95');
+  await app.selectOption('#od-count', '1');
+  await app.click('#od-generate');
+  await expect.poll(() => app.evaluate(() => globalThis.__calls.gens.at(-1).kind)).toBe('zimage');
+  const z = await app.evaluate(() => globalThis.__calls.gens.at(-1));
+  expect(z.references).toBeUndefined();
+  expect(z.denoise ?? 0).toBeLessThanOrEqual(0.95); // (no start picture here since it was cleared above)
+  await expect(app.locator('#od-strength')).toHaveValue('0.95');
+});
+
+// decision 312: local-dream v3's bigger models on the 8 Elite's NPU – SDXL, and Z-Image Turbo made of several files
+test('SDXL and Z-Image Turbo on the NPU: downloaded, made at their sizes with their own settings, kept per model', async ({ app }) => {
+  await app.addInitScript(fakes);
+  await app.addInitScript(() => (globalThis.__ramGb = 12));
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  // listed with what they are; on this phone nothing says they do not fit
+  const zi = app.locator('.od-row[data-id="dit-zimage-turbo"]');
+  await expect(zi).toContainText('Z-Image Turbo');
+  await expect(zi).toContainText('8.2 GB · DiT · Apache-2.0');
+  await expect(app.locator('.od-row[data-id="sdxl-illustrious-dmd2"]')).toContainText('3.5 GB · SDXL');
+  for (const id of ['dit-zimage-turbo', 'dit-flux2-klein-4b', 'sdxl-illustrious-dmd2']) await expect(app.locator(`.od-row[data-id="${id}"] .od-why`)).toHaveCount(0);
+  // Z-Image: four files into one folder, under the names the engine expects – one download as far as the user sees
+  await zi.locator('.od-acts .ghost-btn').click();
+  await expect(zi).toContainText('on this phone', { timeout: 15000 });
+  const parts = await app.evaluate(() => globalThis.__calls.downloads.filter((d) => d.folder === 'dit-zimage-turbo').map((d) => [d.id, d.name]));
+  expect(parts).toEqual([
+    ['dit-zimage-turbo:0', 'dit.safetensors'],
+    ['dit-zimage-turbo:1', 'llm.gguf'],
+    ['dit-zimage-turbo:2', 'vae.safetensors'],
+    ['dit-zimage-turbo:3', 'tokenizer.json'],
+  ]);
+  // its own settings: 8 steps at 1024, no sampler or CFG to set (built in); 1024 or 768 (local-dream makes no side under 512)
+  await toStudio(app);
+  await expect(app.locator('#od-img-model')).toHaveValue('dit-zimage-turbo');
+  await expect(app.locator('#od-steps')).toHaveValue('8');
+  await expect(app.locator('#od-sampler')).toBeDisabled();
+  await expect(app.locator('#od-size option')).toHaveText(['Largest (1024)', 'Larger (768)']);
+  await expect(app.locator('#od-size')).toHaveValue('1024');
+  await app.fill('#od-prompt', 'a red bicycle by a canal');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 1024 × 1024 on the NPU');
+  await expect(app.locator('#od-gen-status')).toContainText('CFG 1 · its own sampler');
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ kind: 'zimage', name: 'dit-zimage-turbo', npuName: '', steps: 8, width: 1024, height: 1024 });
+  // SDXL (a fast DMD2 build): LCM at 8 steps and CFG 1 by default; a portrait is made at 1024 and cut
+  await toModels(app);
+  const xl = app.locator('.od-row[data-id="sdxl-illustrious-dmd2"]');
+  await xl.locator('.od-acts .ghost-btn').click();
+  await expect(xl).toContainText('on this phone', { timeout: 15000 });
+  await toStudio(app);
+  await app.selectOption('#od-img-model', 'sdxl-illustrious-dmd2');
+  await expect(app.locator('#od-sampler')).toHaveValue('lcm');
+  await expect(app.locator('#od-cfg-val')).toHaveText('1');
+  await expect(app.locator('#od-size option')).toHaveText(['Largest (1024)']);
+  await app.selectOption('#od-shape', 'portrait');
+  await expect(app.locator('#od-size-note')).toContainText('768 × 1024 pixels · made at 1024 × 1024 and cut to this shape');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('LCM');
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ kind: 'sdxl', name: 'sdxl-illustrious-dmd2', scheduler: 'lcm', steps: 8, cfg: 1, width: 768, height: 1024 });
+  // back to Z-Image: its own choices come back (not SDXL's)
+  await app.selectOption('#od-img-model', 'dit-zimage-turbo');
+  await expect(app.locator('#od-size')).toHaveValue('1024');
+  await expect(app.locator('#od-steps')).toHaveValue('8');
+});
+
+// decision 316: the rest of local-dream v3's DiT models – their licences on the row, Qwen Image's five files, edits with pictures
+test('more DiT models: Klein 9B, FLUX.3 Klein, Qwen Image 2.1, Krea 2 Turbo listed, downloaded and run as their own kinds', async ({ app }) => {
+  await app.addInitScript(fakes);
+  await app.addInitScript(() => (globalThis.__ramGb = 12));
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  for (const [id, name, lic] of [
+    ['dit-flux2-klein-9b', 'FLUX.2 Klein 9B', 'FLUX Non-Commercial License'],
+    ['dit-flux3-klein', 'FLUX.3 Image Klein', 'FLUX Kommunity License'],
+    ['dit-qwen-image-21', 'Qwen Image 2.1', 'Qwen Research License'],
+    ['dit-qwen-image-21-turbo', 'Qwen Image 2.1 Turbo', 'Qwen Research License'],
+    ['dit-krea2-turbo', 'Krea 2 Turbo', 'Krea 2 Community License'],
+  ]) {
+    const row = app.locator(`.od-row[data-id="${id}"]`);
+    await expect(row).toContainText(name);
+    await expect(row).toContainText(`DiT · ${lic}`);
+    await expect(row.locator('.od-why')).toHaveCount(0);
+  }
+  // Qwen Image 2.1 Turbo: five files, the vision part of its prompt reader among them
+  const qw = app.locator('.od-row[data-id="dit-qwen-image-21-turbo"]');
+  await qw.locator('.od-acts .ghost-btn').click();
+  await expect(qw).toContainText('on this phone', { timeout: 15000 });
+  const parts = await app.evaluate(() => globalThis.__calls.downloads.filter((d) => d.folder === 'dit-qwen-image-21-turbo').map((d) => d.name));
+  expect(parts).toEqual(['dit.safetensors', 'llm.gguf', 'llm_vision.gguf', 'tokenizer.json', 'vae.safetensors']);
+  await toStudio(app);
+  await expect(app.locator('#od-img-model')).toHaveValue('dit-qwen-image-21-turbo');
+  // an editing model with its own sampler and guidance
+  await expect(app.locator('#od-steps')).toHaveValue('8');
+  await expect(app.locator('#od-sampler')).toBeDisabled();
+  await expect(app.locator('#od-cfg')).toBeDisabled();
+  await expect(app.locator('#od-init-pick')).toHaveText('🖼 Edit a picture');
+  await expect(app.locator('#od-refs')).toBeVisible();
+  await app.fill('#od-prompt', 'a shop sign that says OPEN');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 1024 × 1024 on the NPU');
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ kind: 'qwen21', name: 'dit-qwen-image-21-turbo', steps: 8, width: 1024, height: 1024 });
+  // Krea 2 Turbo: a DiT model that does not edit with pictures; GGUF DiT under the engine's name
+  await toModels(app);
+  const kr = app.locator('.od-row[data-id="dit-krea2-turbo"]');
+  await kr.locator('.od-acts .ghost-btn').click();
+  await expect(kr).toContainText('on this phone', { timeout: 15000 });
+  expect(await app.evaluate(() => globalThis.__calls.downloads.filter((d) => d.folder === 'dit-krea2-turbo').map((d) => d.name).sort())).toEqual(['dit.gguf', 'llm.gguf', 'llm_vision.gguf', 'tokenizer.json', 'vae.safetensors']);
+  await toStudio(app);
+  await app.selectOption('#od-img-model', 'dit-krea2-turbo');
+  await expect(app.locator('#od-refs')).toBeHidden();
+  await expect(app.locator('#od-sampler')).toBeDisabled();
+  await app.click('#od-generate');
+  await expect.poll(() => app.evaluate(() => globalThis.__calls.gens.at(-1).kind)).toBe('krea2turbo');
+});
+
+// decision 307: the Image tab's shape, CFG, 50 steps and a seed kept for a variation
+test('image settings: a landscape at 50 steps and CFG 9, then the same seed again', async ({ app }) => {
+  await app.addInitScript(fakes);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await app.locator('.od-row[data-id="sd-anythingv5"] .od-acts .ghost-btn').click();
+  await toStudio(app);
+  await expect(app.locator('#od-imagine')).toBeVisible({ timeout: 5000 });
+  await expect(app.locator('#od-size-note')).toHaveText('512 × 512 pixels');
+  await app.selectOption('#od-shape', 'landscape');
+  await app.selectOption('#od-steps', '50');
+  await app.locator('#od-cfg').fill('9');
+  await app.locator('#od-cfg').dispatchEvent('change');
+  await expect(app.locator('#od-cfg-val')).toHaveText('9');
+  await expect(app.locator('#od-size-note')).toHaveText('512 × 384 pixels');
+  await app.fill('#od-prompt', 'a harbour at dawn');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('seed 42');
+  // a chat with nothing in it yet: the picture is not filed anywhere until it is added (decision 308)
+  await expect(app.locator('#od-gen-status')).not.toContainText('saved in');
+  const first = await app.evaluate(() => globalThis.__calls.gens.at(-1));
+  expect(first).toMatchObject({ width: 512, height: 384, steps: 50, cfg: 9 });
+  expect(first.seed).toBeUndefined(); // a new seed each time unless one is kept
+  // keep the seed for the next picture, and add this one to the chat: then it is a file in the chat's workspace
+  await app.click('#od-gen-out .od-keep-seed');
+  await expect(app.locator('#od-seed')).toHaveValue('42');
+  await app.click('#od-gen-out button:has-text("Add to this chat")');
+  await expect(app.locator('.msg.assistant').last().locator('.shown-images img')).toHaveCount(1);
+  await app.click('#files-btn');
+  await expect(app.locator('#ws-list')).toContainText('image-42.png');
+  await app.click('#files-sheet [data-close]');
+  // opened again: shape, steps, CFG and the kept seed are as left
+  await closeStudio(app);
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await toStudio(app);
+  await expect(app.locator('#od-shape')).toHaveValue('landscape');
+  await expect(app.locator('#od-steps')).toHaveValue('50');
+  await expect(app.locator('#od-cfg')).toHaveValue('9');
+  await expect(app.locator('#od-seed')).toHaveValue('42');
+  // the same seed again, now in a chat with something in it: saved at once, as its own file
+  await app.fill('#od-prompt', 'a harbour at dusk');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText("saved in this chat's workspace as images/image-42-2.png");
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ prompt: 'a harbour at dusk', seed: 42, width: 512, height: 384, cfg: 9 });
+  await app.click('#od-seed-clear');
+  await expect(app.locator('#od-seed')).toHaveValue('');
+  await closeStudio(app);
+  await app.click('#files-btn');
+  await expect(app.locator('#ws-list')).toContainText('image-42-2.png');
+});
+
+// decision 310: the sampler, a picture to start from (img2img), paint over what to change (inpaint), and 4× upscaling
+test('image extras: Euler a, change a picture, paint what to change, and make it 4× sharper on the NPU', async ({ app }) => {
+  await app.addInitScript(fakes);
+  await app.addInitScript(() => (globalThis.__bigPng = true));
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  app.on('dialog', (d) => d.accept());
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  // the two new models are in the list
+  await expect(app.locator('.od-row[data-id="sd-chilloutmix"]')).toContainText('ChilloutMix');
+  await expect(app.locator('.od-row[data-id="sd-cuteyukimix"]')).toContainText('CuteYukiMix');
+  await app.locator('.od-row[data-id="sd-anythingv5"] .od-acts .ghost-btn').click();
+  await toStudio(app);
+  await expect(app.locator('#od-imagine')).toBeVisible({ timeout: 5000 });
+  // Euler a: sent to the engine, said in the result, kept for next time
+  await app.selectOption('#od-sampler', 'euler_a');
+  await app.fill('#od-prompt', 'a fox in snow');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Euler a · seed 42');
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ scheduler: 'euler_a', width: 512, height: 512 });
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1).image)).toBeUndefined();
+  // ✏️ Change this: the picture becomes the start of the next one, changed by the strength set
+  await app.click('#od-gen-out .od-change');
+  await expect(app.locator('#od-init-box')).toBeVisible();
+  await expect(app.locator('#od-init-note')).toContainText('The whole picture changes');
+  await app.locator('#od-strength').fill('0.4');
+  await app.locator('#od-strength').dispatchEvent('input');
+  await expect(app.locator('#od-strength-val')).toHaveText('0.4');
+  await app.fill('#od-prompt', 'a fox in snow, watercolour');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('changed 40% of the start picture');
+  let g = await app.evaluate(() => globalThis.__calls.gens.at(-1));
+  expect(g).toMatchObject({ denoise: 0.4, width: 512, height: 512 });
+  expect(g.image.length).toBeGreaterThan(100);
+  expect(g.mask).toBeUndefined();
+  // paint over a part: only that changes – the mask is white there and black elsewhere
+  await app.click('#od-mask-toggle');
+  await expect(app.locator('#od-brush')).toBeVisible();
+  await app.locator('#od-mask').scrollIntoViewIfNeeded();
+  const box = await app.locator('#od-mask').boundingBox();
+  await app.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.2);
+  await app.mouse.down();
+  await app.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.25, { steps: 5 });
+  await app.mouse.up();
+  await expect(app.locator('#od-init-note')).toContainText('Only the painted part changes');
+  await app.click('#od-mask-toggle');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('changed 40% of the painted part');
+  g = await app.evaluate(() => globalThis.__calls.gens.at(-1));
+  const px = await app.evaluate(
+    (b64) =>
+      new Promise((res) => {
+        const i = new Image();
+        i.onload = () => {
+          const c = document.createElement('canvas');
+          c.width = i.width;
+          c.height = i.height;
+          const x = c.getContext('2d');
+          x.drawImage(i, 0, 0);
+          const at = (fx, fy) => x.getImageData(Math.floor(i.width * fx), Math.floor(i.height * fy), 1, 1).data[0];
+          res({ w: i.width, painted: at(0.25, 0.22), away: at(0.8, 0.8) });
+        };
+        i.src = 'data:image/png;base64,' + b64;
+      }),
+    g.mask,
+  );
+  expect(px).toEqual({ w: 512, painted: 255, away: 0 });
+  // the start picture's shape (decision 310 review): chosen for it, it stays when the sheet is drawn again, and the
+  // saved choice is not changed by it
+  await app.selectOption('#od-shape', 'portrait');
+  await closeStudio(app);
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await toStudio(app);
+  await expect(app.locator('#od-shape')).toHaveValue('portrait');
+  const before = await app.evaluate(() => globalThis.__calls.gens.length);
+  await app.click('#od-generate');
+  await expect.poll(() => app.evaluate(() => globalThis.__calls.gens.length)).toBe(before + 1);
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ width: 384, height: 512 });
+  await expect(app.locator('#od-generate')).toBeEnabled();
+  // back to nothing: no start picture is sent
+  await app.click('#od-init-clear');
+  await expect(app.locator('#od-init-box')).toBeHidden();
+  await expect(app.locator('#od-shape')).toHaveValue('square');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Euler a · seed 42');
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1).image)).toBeUndefined();
+  // 4× upscalers: offered on a Snapdragon, for drawings and photos
+  await toModels(app);
+  await expect(app.locator('#od-up-list .od-row')).toHaveCount(2);
+  await expect(app.locator('#od-up-list .od-row[data-id="up-anime"]')).toContainText('8 MB');
+  // 🔍 4× sharper on an anime model's picture: the drawings upscaler for this chip, with the NPU runtime, then the NPU
+  await toStudio(app);
+  await app.click('#od-gen-out .od-upscale');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 4× sharper: 2048 × 2048', { timeout: 15000 });
+  const dls = await app.evaluate(() => globalThis.__calls.downloads);
+  expect(dls.filter((d) => d.folder === 'qnnlibs')).toHaveLength(0); // the NPU runtime ships in the app (decision 312)
+  const up = dls.find((d) => d.id === 'up:up-anime');
+  await toModels(app);
+  expect(up).toMatchObject({ name: 'up-anime-8gen2.bin', size: 8353936 });
+  expect(up.url).toMatch(/xororz\/upscaler\/resolve\/8cad540f76a4061f5aa601e6f6473f4a98b53021\/realesrgan_x4plus_anime_6b\/upscaler_8gen2\.bin$/);
+  expect(await app.evaluate(() => globalThis.__calls.ups.at(-1).upscaler)).toBe('up-anime-8gen2.bin');
+  await toStudio(app);
+  await expect(app.locator('#od-gen-out .od-upscale')).toHaveCount(0); // done once
+  await expect(app.locator('#od-gen-out .od-ultrafix-btn')).toHaveCount(0); // decision 317: the fast SDXL models only
+  await toModels(app);
+  await expect(app.locator('#od-up-list .od-row[data-id="up-anime"]')).toContainText('on this phone');
+  // added to the chat: the 4× picture, kept in the workspace as a JPEG
+  await toStudio(app);
+  await app.click('#od-gen-out button:has-text("Add to this chat")');
+  await expect(app.locator('.msg.assistant').last()).toContainText('4× sharper');
+  await app.click('#files-btn');
+  await expect(app.locator('#ws-list')).toContainText('image-42-4x.jpg');
+  await app.click('#files-sheet [data-close]');
+  // opened again: the sampler is as left
+  await closeStudio(app);
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await toStudio(app);
+  await expect(app.locator('#od-sampler')).toHaveValue('euler_a');
+});
+
+// decision 317: UltraFix – local-dream's tiled img2img over a picture made 4× sharper, with its own steps kept per model
+test('UltraFix: after 4× sharper on SDXL, redrawn in 1024 tiles at its full size with its own steps, kept per model', async ({ app }) => {
+  await app.addInitScript(fakes);
+  app.on('dialog', (d) => d.accept()); // the upscaler's download
+  await app.addInitScript(() => (globalThis.__ramGb = 12));
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  const xl = app.locator('.od-row[data-id="sdxl-illustrious-dmd2"]');
+  await xl.locator('.od-acts .ghost-btn').click();
+  await expect(xl).toContainText('on this phone', { timeout: 15000 });
+  await toStudio(app);
+  await app.selectOption('#od-img-model', 'sdxl-illustrious-dmd2');
+  await app.fill('#od-prompt', 'a fox in snow');
+  await app.fill('#od-negative', 'blurry');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 1024 × 1024');
+  // not before it is 4× bigger
+  await expect(app.locator('#od-gen-out .od-ultrafix-btn')).toHaveCount(0);
+  await app.click('#od-gen-out .od-upscale');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 4× sharper: 2048 × 2048', { timeout: 15000 });
+  await app.click('#od-gen-out .od-ultrafix-btn');
+  const box = app.locator('#od-gen-out .od-ultrafix');
+  await expect(box).toBeVisible();
+  await expect(box).toContainText('2048 × 2048 picture in 1024 × 1024 tiles');
+  // local-dream's defaults: 10 steps, 4 of them changing it, on quality words
+  await expect(box.locator('.od-uf-steps')).toHaveValue('10');
+  await expect(box.locator('.od-uf-change')).toHaveValue('4');
+  await expect(box.locator('.od-uf-quality')).toBeChecked();
+  // more than half changing it: a word of warning; the change list never offers more than the steps
+  await box.locator('.od-uf-steps').selectOption('6');
+  await expect(box.locator('.od-uf-change option')).toHaveCount(6); // 1–6
+  await box.locator('.od-uf-change').selectOption('5');
+  await expect(box.locator('.od-uf-note')).toContainText('may drift');
+  await box.locator('.od-uf-steps').selectOption('12');
+  await box.locator('.od-uf-change').selectOption('5');
+  await expect(box.locator('.od-uf-note')).toHaveText('');
+  await box.locator('.od-uf-quality').uncheck();
+  await box.locator('.od-uf-run').click();
+  await expect(app.locator('#od-gen-status')).toContainText('UltraFixed: 2048 × 2048');
+  await expect(app.locator('#od-gen-status')).toContainText('5 of 12 steps');
+  const g = await app.evaluate(() => globalThis.__calls.gens.at(-1));
+  expect(g).toMatchObject({ kind: 'sdxl', name: 'sdxl-illustrious-dmd2', ultrafix: true, width: 2048, height: 2048, cfg: 1, steps: 12, prompt: 'a fox in snow', negative: 'blurry', preview: false, seed: 42 });
+  expect(g.denoise).toBeCloseTo(4.5 / 12, 6);
+  expect(g.image).toBeTruthy();
+  // the fixed picture shows, once (no second UltraFix), as a JPEG
+  await expect(app.locator('#od-gen-out > img')).toHaveAttribute('src', 'data:image/jpeg;base64,/9j/FIXED');
+  await expect(app.locator('#od-gen-out .od-ultrafix-btn')).toHaveCount(0);
+  // the next picture: its settings come back as left (kept for this model); with the quality words: they go instead of the prompt
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 1024 × 1024');
+  await app.click('#od-gen-out .od-upscale');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 4× sharper', { timeout: 15000 });
+  await app.click('#od-gen-out .od-ultrafix-btn');
+  await expect(box.locator('.od-uf-steps')).toHaveValue('12');
+  await expect(box.locator('.od-uf-quality')).not.toBeChecked();
+  await box.locator('.od-uf-quality').check();
+  await box.locator('.od-uf-run').click();
+  await expect(app.locator('#od-gen-status')).toContainText('quality words');
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1).prompt)).toBe('masterpiece, best quality, 4k resolution');
+});
+
+// decision 307: a LiteRT-LM file may be given a longer chat than its own; when the phone cannot load it, the reply
+// comes at the model's own length and the setting goes back
+test('a longer chat for Gemma: offered up to 32K, and when it will not load, the reply comes at 8K and the setting goes back', async ({ app }) => {
+  await app.addInitScript(fakes);
+  await app.addInitScript(() => (globalThis.__maxTokensOk = 8192));
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.locator('#od-picks .od-pick', { hasText: 'Gemma 4 E2B' }).click();
+  await expect(app.locator('.od-row[data-id="gemma-4-e2b"]')).toContainText('on this phone', { timeout: 5000 });
+  await app.locator('.od-row[data-id="gemma-4-e2b"] .od-gear').click();
+  const len = app.locator('.od-row[data-id="gemma-4-e2b"] .od-set .od-set-row', { hasText: 'Chat length' });
+  await expect(len.locator('option')).toHaveText(['2K tokens', '4K tokens', '8K tokens (default)', '16K tokens', '32K tokens']);
+  await expect(len).toContainText('Past 8K the file may not load on this phone');
+  await len.locator('select').selectOption('32768');
+  await expect(app.locator('.od-row[data-id="gemma-4-e2b"] .od-tuned')).toContainText('32K-token chat');
+  await app.locator('.od-row[data-id="gemma-4-e2b"] .primary-btn').click();
+  await app.fill('#input', 'hello');
+  await app.click('#send-btn');
+  await expect(app.locator('.msg.assistant').last()).toContainText('Hello from the phone.', { timeout: 15000 });
+  await expect(app.locator('.msg.assistant').last()).not.toContainText('out of memory');
+  await expect(app.locator('#toast')).toContainText('would not load with a 32K-token chat on this phone – back to 8K');
+  const sent = await app.evaluate(() => globalThis.__calls.chats.map((c) => c.maxTokens));
+  expect(sent.slice(-2)).toEqual([32768, 8192]);
+  expect(await app.evaluate(() => globalThis.__calls.chats.at(-2).ownTokens)).toBe(8192); // the GPU refusing 32K is an error, not the CPU at 32K
+  // the setting went back, and 32K is not offered again; 16K still is
+  await openOnDevice(app);
+  await expect(app.locator('.od-row[data-id="gemma-4-e2b"] .od-tuned')).toContainText('8K-token chat');
+  // its ⚙ is still open from before: 32K is not offered, and why is said, with the way to offer it again
+  await expect(len.locator('option')).toHaveText(['2K tokens', '4K tokens', '8K tokens (default)', '16K tokens']);
+  await expect(app.locator('.od-row[data-id="gemma-4-e2b"] .od-ctx-refused')).toContainText('32K would not load on this phone');
+  await app.click('.od-row[data-id="gemma-4-e2b"] .od-ctx-again');
+  await expect(len.locator('option')).toHaveCount(5);
+  await expect(app.locator('.od-row[data-id="gemma-4-e2b"] .od-ctx-refused')).toHaveCount(0);
+});
+
+// decision 318: your own models – an SD 1.5 .safetensors converted on the phone with a LoRA and CLIP skip 2, a zip made
+// for local-dream unpacked and known from its files, one that is not a model refused, embeddings added and deleted,
+// and a folder left half made found and deleted
+test('your own models: convert an SD 1.5 file with a LoRA, add a converted zip, embeddings, and leftovers deleted', async ({ app }) => {
+  await app.addInitScript(() => {
+    globalThis.__files0 = [{ name: 'own-left-over-1', bytes: 900 * 1024 * 1024, folder: true }];
+    globalThis.__keepFiles = true;
+    globalThis.__picks = [
+      { name: 'meinamix.safetensors', bytes: 2 * 1024 ** 3 },
+      { name: 'detail.safetensors', bytes: 144 * 1024 * 1024 },
+    ];
+  });
+  await app.addInitScript(fakes);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await expect(app.locator('#od-own-sec')).toBeVisible();
+  // a folder from a model that was never finished: named, and deleted with the rest
+  await expect(app.locator('#od-orphans')).toContainText('Models of your own that were not finished (900 MB)');
+  app.on('dialog', (d) => d.accept());
+  await app.click('#od-orphans-del');
+  await expect(app.locator('#od-orphans')).toBeHidden();
+  expect(await app.evaluate(() => globalThis.__ocmModelStore.list().then((r) => r.models.map((f) => f.name)))).toEqual([]);
+
+  // convert: name, CLIP skip 2, the model, a LoRA at 0.6
+  await app.click('#od-own-convert');
+  const form = app.locator('#od-own-form');
+  await expect(form.locator('.od-own-go')).toBeDisabled();
+  await form.locator('.od-own-name').fill('Meina Mix');
+  await form.locator('.od-own-clip').selectOption('2');
+  await form.locator('.od-own-pick').click();
+  await expect(form.locator('.od-own-picked')).toContainText('meinamix.safetensors · 2.0 GB');
+  // a second form waits for this one
+  await app.click('#od-own-zip');
+  await expect(app.locator('#toast')).toContainText('Finish or cancel the model being added first');
+  // a LoRA taken off again: its file goes
+  await app.evaluate(() => globalThis.__picks.unshift({ name: 'wrong.safetensors', bytes: 9e7 }));
+  await form.locator('.od-own-lora-add').click();
+  await expect(form.locator('.od-own-lora')).toContainText('wrong.safetensors');
+  await form.locator('.od-own-lora button').click();
+  await expect(form.locator('.od-own-lora')).toHaveCount(0);
+  const f0 = await app.evaluate(() => globalThis.__calls.imports[0].folder);
+  expect(await app.evaluate(() => globalThis.__calls.drops)).toEqual([{ folder: f0, as: 'lora-1.safetensors' }]);
+  await form.locator('.od-own-lora-add').click();
+  await expect(form.locator('.od-own-lora')).toContainText('detail.safetensors');
+  await form.locator('.od-own-lora input').fill('0.6');
+  await form.locator('.od-own-lora input').dispatchEvent('change');
+  // a conversion that fails: why, and the form stays with its files to try again
+  await app.evaluate(() => (globalThis.__failConvert = true));
+  await form.locator('.od-own-go').click();
+  await expect(form.locator('.od-own-status')).toContainText('It could not be converted: the conversion did not finish (exit 1)');
+  await expect(form.locator('.od-own-go')).toBeEnabled();
+  await expect(form.locator('.od-own-lora')).toHaveCount(1);
+  await expect(app.locator('#od-orphans')).toBeHidden(); // still this form's folder, not a leftover
+  await form.locator('.od-own-go').click();
+  await expect(app.locator('#toast')).toContainText('Meina Mix is ready');
+  await expect(form).toBeHidden();
+  const conv = await app.evaluate(() => globalThis.__calls.converts[0]);
+  expect(conv.folder).toMatch(/^own-meina-mix-[a-z0-9]+$/);
+  expect(conv).toMatchObject({ clipSkip: 2, loras: [{ as: 'lora-2.safetensors', weight: 0.6 }] });
+  expect(await app.evaluate(() => globalThis.__calls.converts.at(-1))).toEqual(conv);
+  const imps = await app.evaluate(() => globalThis.__calls.imports);
+  expect(imps.map((i) => [i.folder, i.as])).toEqual([[conv.folder, 'model.safetensors'], [conv.folder, 'lora-1.safetensors'], [conv.folder, 'lora-2.safetensors']]);
+  const mine = app.locator(`#od-own-list .od-row[data-id="${conv.folder}"]`);
+  await expect(mine).toContainText('Meina Mix');
+  await expect(mine).toContainText('converted here · CLIP skip 2 · 1 LoRA (GPU/CPU)');
+  // picked in the Image tab, and run as an SD 1.5 model from its folder, on the GPU/CPU
+  await toStudio(app);
+  await expect(app.locator('#od-img-model')).toHaveValue(conv.folder);
+  await app.fill('#od-prompt', 'a cat in a garden');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 512 × 512');
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ kind: 'sd15', name: conv.folder, npuName: '', prompt: 'a cat in a garden' });
+
+  // a zip that is not a model: refused, and its folder deleted
+  await app.evaluate(() => globalThis.__picks.push({ name: 'photos.zip', bytes: 5e6, files: ['a.jpg', 'b.jpg'] }));
+  await toModels(app);
+  await app.click('#od-own-zip');
+  await form.locator('.od-own-name').fill('Holiday');
+  await form.locator('.od-own-pick').click();
+  await expect(form.locator('.od-own-status')).toContainText('This is not a model the image engine runs: it has none of the files');
+  expect(await app.evaluate(() => globalThis.__ocmModelStore.list().then((r) => r.models.filter((f) => /^own-holiday/.test(f.name)).length))).toBe(0);
+  // an SDXL NPU zip: known from its files, kept, and run as SDXL on the NPU at 1024
+  await app.evaluate(() => globalThis.__picks.push({ name: 'waixl.zip', bytes: 5 * 1024 ** 3, files: ['SDXL', 'unet.bin', 'vae_decoder.bin', 'tokenizer.json', 'clip.mnn', 'clip_2.mnn', 'pos_emb.bin', 'token_emb.bin', 'pos_emb_2.bin', 'token_emb_2.bin'] }));
+  await form.locator('.od-own-name').fill('WAI XL');
+  await form.locator('.od-own-pick').click();
+  await expect(app.locator('#toast')).toContainText('WAI XL is on this phone');
+  const xl = app.locator('#od-own-list .od-row', { hasText: 'WAI XL' });
+  await expect(xl).toContainText('Your own SDXL model, from a zip (NPU)');
+  await toStudio(app);
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 1024 × 1024');
+  const g = await app.evaluate(() => globalThis.__calls.gens.at(-1));
+  expect(g).toMatchObject({ kind: 'sdxl', width: 1024, height: 1024 });
+  expect(g.name).toMatch(/^own-wai-xl-/);
+
+  // embeddings: none, one added, then deleted
+  await toModels(app);
+  await app.click('#od-emb-btn');
+  const emb = app.locator('#od-emb');
+  await expect(emb).toContainText('None yet.');
+  await emb.locator('.od-emb-add').click();
+  await expect(app.locator('#toast')).toContainText('write easynegative in a prompt');
+  await expect(emb.locator('.od-emb-row')).toContainText('easynegative');
+  await emb.locator('.od-emb-row button').click();
+  await expect(emb).toContainText('None yet.');
+
+  // kept: after a reload the sheet again lists both, and deleting one takes it and its folder away
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await expect(app.locator('#od-own-list .od-row')).toHaveCount(2);
+  await mine.locator('.od-acts button', { hasText: 'Delete' }).click();
+  await expect(app.locator('#od-own-list .od-row')).toHaveCount(1);
+  expect(await app.evaluate((f) => globalThis.__ocmModelStore.list().then((r) => r.models.some((x) => x.name === f)), conv.folder)).toBe(false);
+});
+
+// decision 318 review: no picture while a model converts (it would wait minutes behind it, and its Stop would end the
+// conversion); Cancel ends the conversion only, and its folder goes
+test('your own models: no picture while one converts, and Cancel stops the conversion and deletes its folder', async ({ app }) => {
+  await app.addInitScript(() => {
+    globalThis.__picks = [{ name: 'mix.safetensors', bytes: 2 * 1024 ** 3 }];
+    globalThis.__holdConvert = true;
+  });
+  await app.addInitScript(fakes);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await app.locator('.od-row[data-id="sd-anythingv5"] .od-acts .ghost-btn').click();
+  await toStudio(app);
+  await expect(app.locator('#od-imagine')).toBeVisible({ timeout: 5000 });
+  await toModels(app);
+  await app.click('#od-own-convert');
+  const form = app.locator('#od-own-form');
+  await form.locator('.od-own-pick').click();
+  await expect(form.locator('.od-own-go')).toBeEnabled();
+  await form.locator('.od-own-go').click();
+  await expect(form.locator('.od-own-status')).toContainText('Converting… unet 40%');
+  const folder = await app.evaluate(() => globalThis.__calls.converts[0].folder);
+  // a picture asked for now is refused with why, and nothing reaches the engine
+  await toStudio(app);
+  await app.selectOption('#od-img-model', 'sd-anythingv5');
+  await app.fill('#od-prompt', 'a boat');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('a model is being converted on this phone – wait for it');
+  expect(await app.evaluate(() => globalThis.__calls.gens.length)).toBe(0);
+  // Cancel: the conversion stops, the form closes, its folder goes, and no model was added
+  await toModels(app);
+  await form.locator('.od-own-cancel').click();
+  await expect(form).toBeHidden();
+  await expect.poll(() => app.evaluate((f) => globalThis.__ocmModelStore.list().then((r) => r.models.some((x) => x.name === f)), folder)).toBe(false);
+  await expect(app.locator('#od-own-list .od-row')).toHaveCount(0);
+  // and pictures can be made again
+  await toStudio(app);
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 512 × 512');
+});
+
+// decision 319: CircleStone's Anima and its fine-tunes in the list, as Turbo builds for the NPU – downloaded as one zip,
+// made with the zips' own settings, with Low RAM on and the one-half switch kept per model
+test('Anima from the list: downloaded, made at 1024 with Euler, 10 steps, CFG 1, its memory switches kept per model', async ({ app }) => {
+  // before the fakes: they read these when they are made
+  await app.addInitScript(() => {
+    globalThis.__ramGb = 15.3; // a 16 GB phone: Low RAM may be switched off
+    globalThis.__keepFiles = true; // the model is still on the phone after the reload below
+  });
+  await app.addInitScript(fakes);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  const an = app.locator('.od-row[data-id="anima-base-turbo"]');
+  await expect(an).toContainText('Anima · Turbo');
+  await expect(an).toContainText('4.0 GB · Anima 2B · CircleStone Labs Non-Commercial License');
+  await expect(app.locator('.od-row[data-id="anima-wai-turbo"]')).toContainText('WAI Anima v1 · Turbo');
+  await expect(an.locator('.od-why')).toHaveCount(0);
+  await an.locator('.od-acts .ghost-btn').click();
+  await expect(an).toContainText('on this phone', { timeout: 15000 });
+  const dl = await app.evaluate(() => globalThis.__calls.downloads.find((d) => d.id === 'anima-base-turbo'));
+  expect(dl).toMatchObject({ name: 'anima-base-turbo', unzip: true, unpacked: 5734000000, size: 4290828128, sha256: 'c9e21f7bd437581502088af62cdd0eb3c15c51d317a81e60ee2207b6f664b942' });
+  expect(dl.url).toBe('https://huggingface.co/xororz/anima-qnn/resolve/69016e97f681a6de9aa34e55222c2ba697b7ec8e/anima_base_v1_turbo_qnn2.28_8gen3.zip');
+  // the zips' own settings
+  await toStudio(app);
+  await expect(app.locator('#od-img-model')).toHaveValue('anima-base-turbo');
+  await expect(app.locator('#od-steps')).toHaveValue('10');
+  // decision 355: a Turbo build takes 12 to 6 steps, not the usual 20 to 50
+  await expect(app.locator('#od-steps option')).toHaveText(['Finer (12 steps)', 'Standard (10 steps, as it was made)', 'Faster (8 steps)', 'Fastest (6 steps)']);
+  await expect(app.locator('#od-sampler')).toHaveValue('euler');
+  // its engine has Euler and Euler a only: the others are not offered
+  await expect(app.locator('#od-sampler option')).toHaveCount(2); // only these are in the list (decision 362)
+  await expect(app.locator('#od-sampler option[value="dpm"]')).toHaveCount(0);
+  await app.fill('#od-prompt', 'masterpiece, best quality, 1girl, cherry blossoms');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 1024 × 1024');
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ kind: 'anima', name: 'anima-base-turbo', width: 1024, height: 1024, steps: 10, cfg: 1, scheduler: 'euler', lowram: true, seqDit: false });
+  await app.selectOption('#od-steps', '8');
+  await app.click('#od-generate');
+  await expect.poll(() => app.evaluate(() => globalThis.__calls.gens.at(-1).steps)).toBe(8);
+  await expect(app.locator('#od-gen-status')).toContainText('· 8 steps ·');
+  // Low RAM is on; one DiT half at a time is offered under it, and kept for this model
+  await toModels(app);
+  const low = an.locator('.od-anima label', { hasText: 'Low RAM' }).locator('input');
+  await expect(low).toBeChecked();
+  await an.locator('.od-anima label', { hasText: 'One DiT half at a time' }).locator('input').check();
+  await toStudio(app);
+  await app.click('#od-generate');
+  await expect.poll(() => app.evaluate(() => globalThis.__calls.gens.length)).toBe(3);
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ lowram: true, seqDit: true });
+  // Low RAM off: the one-half switch goes with it
+  await toModels(app);
+  await an.locator('.od-anima label', { hasText: 'Low RAM' }).locator('input').uncheck();
+  await expect(an.locator('.od-anima label', { hasText: 'One DiT half' })).toHaveCount(0);
+  await toStudio(app);
+  await app.click('#od-generate');
+  await expect.poll(() => app.evaluate(() => globalThis.__calls.gens.length)).toBe(4);
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ lowram: false, seqDit: false });
+  // Euler a is the other one it takes
+  await app.selectOption('#od-sampler', 'euler_a');
+  await app.click('#od-generate');
+  await expect.poll(() => app.evaluate(() => globalThis.__calls.gens.length)).toBe(5);
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1).scheduler)).toBe('euler_a');
+  // kept over a reload
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await closeStudio(app);
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await expect(an).toContainText('on this phone', { timeout: 10000 });
+  await expect(an.locator('.od-anima label', { hasText: 'Low RAM' }).locator('input')).not.toBeChecked();
+});
+
+// decision 334 (was 319 review): under 16 GB Low RAM is on by default but may be switched off; a failure then says to turn it back on
+test('Anima on a 12 GB phone: Low RAM on by default, may be switched off, and a failure says to turn it back on', async ({ app }) => {
+  await app.addInitScript(() => (globalThis.__files0 = [{ name: 'anima-wai-turbo', bytes: 5734000000, folder: true }]));
+  await app.addInitScript(fakes);
+  await app.addInitScript(() => (globalThis.__ramGb = 11.2));
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  const an = app.locator('.od-row[data-id="anima-wai-turbo"]');
+  await expect(an).toContainText('on this phone', { timeout: 10000 });
+  // decision 335: the one on the phone comes first in the list (it is eleventh in the list's own order)
+  await expect(app.locator('#od-image-list > .od-row').first()).toHaveAttribute('data-id', 'anima-wai-turbo');
+  await expect(app.locator('#od-image-list > .od-row').nth(1)).toHaveAttribute('data-id', 'sd-absolutereality');
+  const low = an.locator('.od-anima label', { hasText: 'Low RAM' });
+  await expect(low.locator('input')).toBeChecked();
+  await expect(low.locator('input')).toBeEnabled();
+  await expect(low).toHaveAttribute('title', /less than 16 GB all of it at once may not fit.*turn it back on/);
+  await toStudio(app);
+  await app.selectOption('#od-img-model', 'anima-wai-turbo');
+  await app.fill('#od-prompt', '1girl, rain');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 1024 × 1024');
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ kind: 'anima', name: 'anima-wai-turbo', lowram: true });
+  // one DiT half at a time, then Low RAM off: sent off, and a failure says what to do
+  await toModels(app);
+  await an.locator('.od-anima label', { hasText: 'One DiT half' }).locator('input').check();
+  await an.locator('.od-anima label', { hasText: 'Low RAM' }).locator('input').uncheck();
+  await expect(an.locator('.od-anima label', { hasText: 'Low RAM' }).locator('input')).not.toBeChecked();
+  await toStudio(app);
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 1024 × 1024');
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ kind: 'anima', lowram: false, seqDit: false });
+  await app.evaluate(() => {
+    const gen = globalThis.__ocmLocalDream.generate;
+    globalThis.__ocmLocalDream.generate = async (o) => {
+      globalThis.__calls.gens.push(o);
+      globalThis.__ocmLocalDream.generate = gen;
+      throw new Error('the image engine stopped (exit 9)');
+    };
+  });
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Could not make it: the image engine stopped (exit 9) – Low RAM is off for this model; turn it back on');
+  // the engine refusing the request is not blamed on it (decision 334 review)
+  await app.evaluate(() => {
+    const gen = globalThis.__ocmLocalDream.generate;
+    globalThis.__ocmLocalDream.generate = async () => {
+      globalThis.__ocmLocalDream.generate = gen;
+      throw new Error('the image engine answered 400: bad prompt');
+    };
+  });
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toHaveText(/Could not make it: the image engine answered 400: bad prompt$/);
+  // back on: the one-half switch is as it was, and a failure no longer blames Low RAM
+  await toModels(app);
+  await an.locator('.od-anima label', { hasText: 'Low RAM' }).locator('input').check();
+  await expect(an.locator('.od-anima label', { hasText: 'One DiT half' }).locator('input')).toBeChecked();
+  await app.evaluate(() => {
+    const gen = globalThis.__ocmLocalDream.generate;
+    globalThis.__ocmLocalDream.generate = async () => {
+      globalThis.__ocmLocalDream.generate = gen;
+      throw new Error('the image engine stopped (exit 9)');
+    };
+  });
+  await toStudio(app);
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toHaveText(/Could not make it: the image engine stopped \(exit 9\)$/);
+});
+
+// decision 320: the picture history, settings as text both ways, and tag suggestions from an imported list
+test('picture history: kept with its settings, searched, used again, exported and imported; settings pasted; tags suggested', async ({ app }) => {
+  await app.addInitScript(fakes);
+  await app.addInitScript(() => {
+    // the clipboard, as the test sees it
+    globalThis.__clip = '';
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t) => void (globalThis.__clip = t), readText: async () => globalThis.__clip } });
+  });
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await app.locator('.od-row[data-id="sd-anythingv5"] .od-acts .ghost-btn').click();
+  await toStudio(app);
+  await expect(app.locator('#od-imagine')).toBeVisible({ timeout: 5000 });
+  await expect(app.locator('#od-hist-open')).toHaveText('🕘 History');
+  await app.selectOption('#od-steps', '30');
+  await app.fill('#od-prompt', 'a fox in snow');
+  await app.fill('#od-negative', 'blurry');
+  await app.fill('#od-seed', '7');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('seed 7');
+  await expect(app.locator('#od-hist-open')).toHaveText('🕘 History (1)');
+  const settings = 'a fox in snow\nNegative prompt: blurry\nSteps: 30, Sampler: DPM++ 2M, CFG scale: 7.5, Seed: 7, Size: 512x512, Model: Anything V5, Model id: sd-anythingv5';
+  await app.click('#od-gen-out .od-copy-settings');
+  expect(await app.evaluate(() => globalThis.__clip)).toBe(settings);
+  // a second picture, then the history: newest first, searchable, with what each was made with
+  await app.fill('#od-prompt', 'a lighthouse');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-hist-open')).toHaveText('🕘 History (2)');
+  await app.click('#od-hist-open');
+  await expect(app.locator('#od-history-sheet')).toHaveClass(/open/);
+  await expect(app.locator('#odh-grid .odh-cell')).toHaveCount(2);
+  await expect(app.locator('#odh-count')).toContainText('2 pictures');
+  await expect(app.locator('#odh-model option')).toHaveText(['All models', 'Anything V5']);
+  await app.fill('#odh-q', 'FOX');
+  await expect(app.locator('#odh-grid .odh-cell')).toHaveCount(1);
+  await expect(app.locator('#odh-count')).toContainText('1 of 2 pictures');
+  await app.click('#odh-grid .odh-cell');
+  await expect(app.locator('#odh-params')).toHaveText(settings);
+  await app.click('#odh-copy');
+  expect(await app.evaluate(() => globalThis.__clip)).toBe(settings);
+  // used again: the prompt, what to leave out, the seed and the steps are back in the Image tab
+  await app.fill('#od-prompt', 'something else');
+  await app.selectOption('#od-steps', '12');
+  await app.click('#odh-use');
+  await expect(app.locator('#od-history-sheet')).not.toHaveClass(/open/);
+  await expect(app.locator('#od-prompt')).toHaveValue('a fox in snow');
+  await expect(app.locator('#od-negative')).toHaveValue('blurry');
+  await expect(app.locator('#od-seed')).toHaveValue('7');
+  await expect(app.locator('#od-steps')).toHaveValue('30');
+
+  // settings a web UI wrote, pasted: a model not on this phone is said; the size becomes the shape that makes it
+  await app.evaluate(() => (globalThis.__clip = 'cat ears, smile\nNegative prompt: lowres\nSteps: 20, Sampler: Euler a, Schedule type: Karras, CFG scale: 5, Seed: 99, Size: 512x384, Model: Nope XL, Version: v1.10'));
+  await app.click('#od-paste-settings');
+  // seen first, nothing changed yet
+  await expect(app.locator('#od-paste-sheet')).toHaveClass(/open/);
+  await expect(app.locator('#odp-preview')).toHaveText('Replaces the prompt, what to leave out and sets 20 steps, sampler euler a, CFG 5, seed 99, 512 × 384, model Nope XL.');
+  await expect(app.locator('#od-prompt')).toHaveValue('a fox in snow');
+  await app.click('#odp-use');
+  await expect(app.locator('#od-paste-sheet')).not.toHaveClass(/open/);
+  await expect(app.locator('#toast')).toContainText('Nope XL is not on this phone: the settings are for Anything V5');
+  await expect(app.locator('#od-prompt')).toHaveValue('cat ears, smile');
+  await expect(app.locator('#od-negative')).toHaveValue('lowres');
+  await expect(app.locator('#od-seed')).toHaveValue('99');
+  await expect(app.locator('#od-steps')).toHaveValue('20');
+  await expect(app.locator('#od-sampler')).toHaveValue('euler_a');
+  await expect(app.locator('#od-cfg')).toHaveValue('5');
+  await expect(app.locator('#od-shape')).toHaveValue('landscape');
+  await expect(app.locator('#od-size-note')).toHaveText('512 × 384 pixels');
+  await app.evaluate(() => (navigator.clipboard.readText = async () => Promise.reject(new Error('not allowed'))));
+  await app.click('#od-paste-settings');
+  await expect(app.locator('#odp-text')).toHaveValue('');
+  await expect(app.locator('#odp-use')).toBeDisabled();
+  await app.fill('#odp-text', 'just words');
+  await expect(app.locator('#odp-preview')).toContainText('not a picture\'s settings');
+  await app.fill('#odp-text', 'a big seed\nSteps: 20, Seed: 3500000000');
+  await app.click('#odp-use');
+  await expect(app.locator('#toast')).toContainText('seed 3500000000 is bigger than this engine takes, so a new one is used');
+  await expect(app.locator('#od-seed')).toHaveValue('');
+  await expect(app.locator('#od-prompt')).toHaveValue('a big seed');
+  await app.evaluate(() => (globalThis.__clip = 'cat ears, smile\nNegative prompt: lowres\nSteps: 20, Sampler: Euler a, CFG scale: 5, Seed: 99, Size: 512x384'));
+  await app.evaluate(() => (navigator.clipboard.readText = async () => globalThis.__clip));
+  await app.click('#od-paste-settings');
+  await app.click('#odp-use');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('seed 99');
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ prompt: 'cat ears, smile', negative: 'lowres', steps: 20, cfg: 5, scheduler: 'euler_a', seed: 99, width: 512, height: 384 });
+
+  // export: a zip with each PNG carrying its settings and history.json; deleted, then imported back
+  await app.click('#od-hist-open');
+  await expect(app.locator('#odh-grid .odh-cell')).toHaveCount(3);
+  const [dl] = await Promise.all([app.waitForEvent('download'), app.click('#odh-export')]);
+  expect(dl.suggestedFilename()).toMatch(/^chronicle-pictures-\d{4}-\d{2}-\d{2}\.zip$/);
+  const zipPath = await dl.path();
+  const fs = await import('node:fs');
+  const { unzipSync, strFromU8 } = await import('fflate');
+  const zip = unzipSync(fs.readFileSync(zipPath));
+  const names = Object.keys(zip);
+  expect(names.filter((n) => n.endsWith('.png'))).toHaveLength(3);
+  const j = JSON.parse(strFromU8(zip['history.json']));
+  expect(j.pictures.map((p) => p.params.prompt).sort()).toEqual(['a fox in snow', 'a lighthouse', 'cat ears, smile']);
+  const foxPng = zip[j.pictures.find((p) => p.params.prompt === 'a fox in snow').file];
+  expect(Buffer.from(foxPng).toString('latin1')).toContain(`tEXtparameters\u0000${settings}`);
+  app.once('dialog', (d) => d.accept());
+  await app.click('#odh-clear');
+  await expect(app.locator('#odh-grid .odh-cell')).toHaveCount(0);
+  await expect(app.locator('#odh-count')).toContainText('No pictures yet');
+  await app.setInputFiles('#odh-file', zipPath);
+  await expect(app.locator('#odh-grid .odh-cell')).toHaveCount(3);
+  await expect(app.locator('#toast')).toContainText('3 pictures added to the history');
+  // the same zip again: nothing twice
+  await app.setInputFiles('#odh-file', zipPath);
+  await expect(app.locator('#toast')).toContainText('These pictures are in the history already');
+  await expect(app.locator('#odh-grid .odh-cell')).toHaveCount(3);
+  await app.fill('#odh-q', 'fox');
+  await app.click('#odh-grid .odh-cell');
+  await expect(app.locator('#odh-params')).toHaveText(settings);
+  // a PNG from elsewhere: its settings are read from it
+  await app.click('#odh-back');
+  await app.setInputFiles('#odh-file', { name: 'web-ui.png', mimeType: 'image/png', buffer: Buffer.from(foxPng) });
+  await app.fill('#odh-q', '');
+  await expect(app.locator('#odh-grid .odh-cell')).toHaveCount(4);
+  // Keep: none – nothing more is kept, what is there stays
+  await app.selectOption('#odh-keep', '0');
+  await app.click('#od-history-sheet [data-close]');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made');
+  await expect(app.locator('#od-hist-open')).toHaveText('🕘 History (4)');
+
+  // tag suggestions from an imported list
+  await expect(app.locator('#od-tags-info')).toContainText('off');
+  const csv = ['1girl,0,5000000,"1girls"', 'long_hair,0,3000000,"longhair"', 'looking_at_viewer,0,2500000,', 'hatsune_miku,4,100000,"miku"', 'smile,0,2000000,', 'blush,0,1900000,', 'short_hair,0,1800000,', 'open_mouth,0,1700000,', 'blue_eyes,0,1600000,', 'red_eyes,0,1500000,', 'hat,0,1400000,'].join('\n');
+  await app.setInputFiles('#od-tags-file', { name: 'danbooru.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) });
+  await expect(app.locator('#od-tags-info')).toContainText('11 tags from danbooru.csv');
+  await app.fill('#od-prompt', '');
+  await app.locator('#od-prompt').pressSequentially('1girl, lo');
+  const bar = app.locator('#od-prompt + .od-tag-bar');
+  await expect(bar.locator('.od-tag')).toHaveCount(2);
+  await expect(bar.locator('.od-tag')).toHaveText(['long hair3M', 'looking at viewer2.5M']);
+  await bar.locator('.od-tag').first().click();
+  await expect(app.locator('#od-prompt')).toHaveValue('1girl, long hair, ');
+  await app.locator('#od-prompt').pressSequentially('miku');
+  await expect(bar.locator('.od-tag')).toHaveText(['miku → hatsune miku100k']);
+  await bar.locator('.od-tag').click();
+  await expect(app.locator('#od-prompt')).toHaveValue('1girl, long hair, hatsune miku, ');
+  // kept over a reload
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await closeStudio(app);
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await toStudio(app);
+  await expect(app.locator('#od-tags-info')).toContainText('11 tags');
+  await expect(app.locator('#od-hist-open')).toHaveText('🕘 History (4)', { timeout: 10000 });
+});
+
+test('downloads and upkeep: the mirror, temporary files cleaned, the engine\'s caches cleared, the logs', async ({ app }) => {
+  await app.addInitScript(() => {
+    globalThis.__ramGb = 15.3; // Anima fits
+    globalThis.__keepFiles = true;
+    globalThis.__temp = [
+      { kind: 'download', bytes: 1.5 * 1024 ** 3, name: 'anima-base-turbo.part' },
+      { kind: 'download', bytes: 0.5 * 1024 ** 3, name: 'x.part' },
+      { kind: 'share', bytes: 2 * 1024 ** 2, name: 'share' },
+    ];
+    globalThis.__caches = [
+      { name: 'anything-v5', bytes: 300 * 1024 ** 2 },
+      { name: 'stranger', bytes: 10 * 1024 ** 2 },
+      { name: 'other', bytes: 5 * 1024 ** 2 },
+    ];
+  });
+  await app.addInitScript(fakes);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  const box = app.locator('#od-upkeep');
+  await expect(box).toBeVisible();
+  await box.locator('summary').click();
+  // the caches, by model name where the folder is known
+  const rows = app.locator('#od-cache-list .od-emb-row');
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(0)).toContainText('300 MB');
+  await expect(rows.nth(1)).toContainText('stranger');
+  await expect(app.locator('#od-cache-all')).toBeVisible();
+  // the mirror: a model with a checksum comes from hf-mirror.com, its checksum unchanged
+  await app.selectOption('#od-source', 'hf-mirror');
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  const an = app.locator('.od-row[data-id="anima-base-turbo"]');
+  await an.locator('.od-acts .ghost-btn').click();
+  await expect(an).toContainText('on this phone', { timeout: 15000 });
+  const dl = await app.evaluate(() => globalThis.__calls.downloads.find((d) => d.id === 'anima-base-turbo'));
+  expect(dl.url).toBe('https://hf-mirror.com/xororz/anima-qnn/resolve/69016e97f681a6de9aa34e55222c2ba697b7ec8e/anima_base_v1_turbo_qnn2.28_8gen3.zip');
+  expect(dl.sha256).toBe('c9e21f7bd437581502088af62cdd0eb3c15c51d317a81e60ee2207b6f664b942');
+  // temporary files: what they are, asked first; Cancel keeps them
+  const asked = [];
+  app.on('dialog', (d) => {
+    asked.push(d.message());
+    d[asked.length === 1 ? 'dismiss' : 'accept']();
+  });
+  await app.click('#od-clean-temp');
+  await expect.poll(() => asked.length).toBe(1);
+  expect(asked[0]).toContain('Free 2.0 GB?');
+  expect(asked[0]).toContain('2 downloads that did not finish (2.0 GB) – they start again from nothing');
+  expect(asked[0]).toContain('1 copy made for sharing (2 MB)');
+  expect(await app.evaluate(() => globalThis.__calls.cleans?.length || 0)).toBe(0);
+  await app.click('#od-clean-temp');
+  await expect(app.locator('.toast').last()).toContainText('Freed 2.0 GB');
+  expect(await app.evaluate(() => globalThis.__calls.cleans)).toEqual([{ clean: true }]);
+  await app.click('#od-clean-temp');
+  await expect(app.locator('.toast').last()).toContainText('No temporary files to clean');
+  // a cache cleared, asked first
+  await expect(rows).toHaveCount(3);
+  await rows.filter({ hasText: 'stranger' }).locator('button').click();
+  await expect(rows).toHaveCount(2);
+  expect(asked.at(-1)).toContain("Clear stranger's cache?");
+  expect(await app.evaluate(() => globalThis.__calls.clears)).toEqual([{ name: 'stranger' }]);
+  // every model's at once
+  await app.click('#od-cache-all');
+  await expect(app.locator('#od-cache-list')).toContainText('No model has a cache now.');
+  expect(asked.at(-1)).toContain("Clear every model's cache?");
+  expect(await app.evaluate(() => globalThis.__calls.clears.at(-1))).toEqual({ name: '' });
+  await expect(app.locator('#od-cache-all')).toBeHidden();
+  // the logs, in the text viewer, to read before sharing
+  await app.click('#od-logs');
+  await expect(app.locator('#preview-sheet')).toHaveClass(/open/);
+  await expect(app.locator('#preview-title')).toHaveText('🧾 Logs');
+  await expect(app.locator('#preview-body')).toContainText('model loaded in 2.1 s');
+  await expect(app.locator('#preview-body')).toContainText('LocalDream generate');
+  await expect(app.locator('#preview-body')).toContainText('Read them before you do');
+});
+
+test('another phone\'s engine: lending is asked first and shows a code; a request is checked and answered; using it makes the picture there', async ({ app }) => {
+  await app.addInitScript(fakes);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await app.locator('.od-row[data-id="sd-anythingv5"] .od-acts .ghost-btn').click();
+  await toStudio(app);
+  await expect(app.locator('#od-imagine')).toBeVisible({ timeout: 5000 });
+  // lending: off until started, asked first (No keeps it off)
+  const asked = [];
+  let yes = false;
+  app.on('dialog', (d) => {
+    asked.push(d.message());
+    d[yes ? 'accept' : 'dismiss']();
+  });
+  await toModels(app);
+  const lend = app.locator('#od-lend');
+  await lend.locator('summary').click();
+  await expect(app.locator('#od-lend-on')).toBeHidden();
+  await app.click('#od-lend-start');
+  await expect.poll(() => asked.length).toBe(1);
+  expect(asked[0]).toContain('the Wi-Fi “Home”');
+  expect(asked[0]).toContain('without encryption');
+  expect(await app.evaluate(() => globalThis.__calls.serves || [])).toEqual([]);
+  yes = true;
+  await app.click('#od-lend-start');
+  await expect(app.locator('#od-lend-on')).toBeVisible();
+  await expect(app.locator('#od-lend-addr')).toHaveText('192.168.1.30');
+  await expect(app.locator('#od-lend-code')).toHaveText('ABCD-EFGH-JK');
+  expect(await app.evaluate(() => globalThis.__calls.serves)).toEqual([{ address: '192.168.1.30' }]);
+  expect(await app.evaluate(() => globalThis.__calls.offered)).toEqual([{ id: 'sd-anythingv5', name: 'Anything V5' }]);
+  // a request from the other phone: made here, answered, and not kept in this phone's history
+  await app.evaluate(() => globalThis.__lanEmit('lanRequest', { rid: 'r1', from: '192.168.1.40', request: { prompt: 'a red boat', modelId: 'sd-anythingv5', steps: 12, seed: 5, shape: 'square', size: 512 } }));
+  await expect.poll(() => app.evaluate(() => (globalThis.__calls.replies || []).length)).toBe(1);
+  const rep = await app.evaluate(() => globalThis.__calls.replies[0]);
+  expect(rep).toMatchObject({ rid: 'r1', seed: 5, width: 512, height: 512, model: 'Anything V5' });
+  expect(rep.png).toMatch(/^iVBOR/);
+  const gen = await app.evaluate(() => globalThis.__calls.gens.at(-1));
+  expect(gen).toMatchObject({ prompt: 'a red boat', steps: 12, seed: 5 });
+  await expect(app.locator('#od-lend-status')).toContainText('Made a picture for 192.168.1.40');
+  await toStudio(app);
+  await expect(app.locator('#od-hist-open')).toHaveText('🕘 History');
+  // a model it does not offer, and a request with no prompt: refused
+  await app.evaluate(() => globalThis.__lanEmit('lanRequest', { rid: 'r2', from: '192.168.1.40', request: { prompt: 'x', modelId: 'sd-other' } }));
+  await app.evaluate(() => globalThis.__lanEmit('lanRequest', { rid: 'r3', from: '192.168.1.40', request: { modelId: 'sd-anythingv5' } }));
+  await expect.poll(() => app.evaluate(() => globalThis.__calls.replies.length)).toBe(3);
+  expect(await app.evaluate(() => globalThis.__calls.replies.slice(1))).toEqual([
+    { rid: 'r2', error: 'that model is not offered by this phone' },
+    { rid: 'r3', error: 'no prompt' },
+  ]);
+  // (one unserve at the start: a server left from before a reload is stopped)
+  await toModels(app);
+  await app.click('#od-lend-stop');
+  await expect(app.locator('#od-lend-off')).toBeVisible();
+  expect(await app.evaluate(() => globalThis.__calls.unserved)).toBe(2);
+
+  // using another phone: an address on the Wi-Fi (not a name) and its code
+  await toStudio(app);
+  await app.click('#od-lan-use');
+  await app.fill('#odl-host', 'printer.local');
+  await app.fill('#odl-code', 'ABCD-EFGH-JK');
+  await app.click('#odl-go');
+  await expect(app.locator('#odl-msg')).toContainText('not a name');
+  await app.fill('#odl-host', '192.168.1.40');
+  await app.fill('#odl-code', 'abcd efgh jx');
+  await app.click('#odl-go');
+  await expect(app.locator('#odl-msg')).toContainText('the pairing code is not right');
+  await app.fill('#odl-code', 'abcd-efgh-jk');
+  await app.click('#odl-go');
+  await expect(app.locator('#odl-msg')).toContainText('Connected: Anything V5, Other.');
+  expect(await app.evaluate(() => globalThis.__calls.info)).toEqual({ host: '192.168.1.40', port: 47830, code: 'ABCDEFGHJK' });
+  await app.locator('#od-lan-sheet [data-close]').click();
+  // the Image tab: made on the other phone, with the models it offers that this app knows
+  await expect(app.locator('#od-engine')).toHaveValue('lan');
+  await expect(app.locator('#od-img-model option')).toHaveCount(1);
+  const gens = await app.evaluate(() => globalThis.__calls.gens.length);
+  await app.fill('#od-prompt', 'a lighthouse');
+  await app.fill('#od-seed', '');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('seed 99');
+  await expect(app.locator('#od-gen-status')).toContainText('other phone (192.168.1.40');
+  const req = await app.evaluate(() => globalThis.__calls.remote[0]);
+  expect(req).toMatchObject({ host: '192.168.1.40', port: 47830, code: 'ABCDEFGHJK', request: { prompt: 'a lighthouse', modelId: 'sd-anythingv5' } });
+  expect(req.request.seed).toBeUndefined();
+  expect(await app.evaluate(() => globalThis.__calls.gens.length)).toBe(gens); // not drawn here
+  await expect(app.locator('#od-hist-open')).toHaveText('🕘 History (1)');
+  // on another Wi-Fi: not sent anywhere
+  await app.evaluate(() => (globalThis.__net = { ...globalThis.__net, gateway: '10.0.0.1', ipv4: ['10.0.0.5/24'], ssid: 'Cafe' }));
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('another Wi-Fi');
+  expect(await app.evaluate(() => globalThis.__calls.remote.length)).toBe(1);
+  // back to this phone
+  await app.selectOption('#od-engine', 'phone');
+  await app.click('#od-generate');
+  await expect.poll(() => app.evaluate(() => globalThis.__calls.gens.length)).toBe(gens + 1);
+});
+
+// decision 326: "Starting the image engine" only when it starts, with why; it stays loaded as long as chosen
+test('the image engine: started once and said why; a loaded one makes the next picture at once; how long it stays', async ({ app }) => {
+  await app.addInitScript(fakes);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await app.locator('.od-row[data-id="sd-anythingv5"] .od-acts .ghost-btn').click();
+  await toStudio(app);
+  await expect(app.locator('#od-imagine')).toBeVisible({ timeout: 5000 });
+  await expect(app.locator('#od-keep')).toHaveValue('10');
+  await app.evaluate(() => (globalThis.__holdStart = true));
+  await app.fill('#od-prompt', 'a red kite');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toHaveText('Starting the image engine (the first time takes a while)…');
+  await expect(app.locator('#od-live')).toContainText('Starting the image engine…');
+  await app.evaluate(() => globalThis.__releaseStart());
+  await expect(app.locator('#od-gen-status')).toContainText('Made ');
+  // loaded now: the next picture is made at once, and said so
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toHaveText('Getting ready…');
+  await expect(app.locator('#od-live')).toContainText('Getting ready…');
+  await app.evaluate(() => globalThis.__releaseStart());
+  await expect(app.locator('#od-gen-status')).toContainText('Made ');
+  // a size the running engine was not started for (an NPU patch, say): the phone starts it again, and that is said
+  await app.evaluate(() => (globalThis.__keyBySize = true));
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toHaveText('Starting the image engine (another model or size needs it)…');
+  await app.evaluate(() => globalThis.__releaseStart());
+  await expect(app.locator('#od-gen-status')).toContainText('Made ');
+  // stopped from outside the app's own reasons – the next start says it had stopped
+  await app.evaluate(() => globalThis.__ocmLocalDream.stop());
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toHaveText('Starting the image engine (it had stopped)…');
+  await app.evaluate(() => globalThis.__releaseStart());
+  await expect(app.locator('#od-gen-status')).toContainText('Made ');
+  // the choice is kept
+  await studioSettings(app);
+  await app.selectOption('#od-keep', '0');
+  await closeStudio(app);
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await toStudio(app);
+  await expect(app.locator('#od-keep')).toHaveValue('0');
+});
+
+// decision 359: Anima Turbo follows a guide picture's layout and pose – the guide reader fetched the first time
+test('Anima Turbo: a guide picture, its reader downloaded once, followed as closely as asked, no painting', async ({ app }) => {
+  await app.addInitScript(() => (globalThis.__files0 = [{ name: 'anima-turbo-11', bytes: 4305539620, folder: true }]));
+  await app.addInitScript(fakes);
+  await app.addInitScript(() => (globalThis.__ramGb = 11.2));
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await expect(app.locator('.od-row[data-id="anima-turbo-11"]')).toContainText('on this phone', { timeout: 10000 });
+  await toStudio(app);
+  await app.selectOption('#od-img-model', 'anima-turbo-11');
+  const png = (w, h) =>
+    app.evaluate(
+      ([w, h]) => {
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        c.getContext('2d').fillRect(0, 0, w, h);
+        return c.toDataURL('image/png').split(',')[1];
+      },
+      [w, h],
+    );
+  await app.setInputFiles('#od-init-file', { name: 'pose.png', mimeType: 'image/png', buffer: Buffer.from(await png(600, 1000), 'base64') });
+  await expect(app.locator('#od-init-box')).toBeVisible();
+  // its own control: how closely to follow it; no "how much to change", no painting
+  await expect(app.locator('#od-guide-f')).toBeVisible();
+  await expect(app.locator('#od-strength-f')).toBeHidden();
+  await expect(app.locator('#od-mask-toggle')).toBeHidden();
+  await expect(app.locator('#od-init-note')).toContainText('keeps this one’s layout and pose');
+  await expect(app.locator('#od-shape')).toHaveValue('portrait');
+  await app.selectOption('#od-size', '768');
+  await app.fill('#od-prompt', '1girl, school uniform, cherry blossoms');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 576 × 1024');
+  await expect(app.locator('#od-gen-status')).toContainText("following the guide picture's layout (1)");
+  const dl = await app.evaluate(() => globalThis.__calls.downloads.filter((d) => /guide/.test(d.id)));
+  expect(dl).toHaveLength(1);
+  expect(dl[0]).toMatchObject({ name: 'anima-guide.bin', size: 2838528, sha256: 'be08e2562eee3ef4a528e4c79b3c05b2489ab0266f3e885ea03df7e39dd58fbc' });
+  expect(dl[0].url).toContain('/ms/guide.bin');
+  const g = await app.evaluate(() => globalThis.__calls.gens.at(-1));
+  expect(g).toMatchObject({ kind: 'animaturbo', width: 576, height: 1024, guide: 1, guideFile: 'anima-guide.bin' });
+  expect(g.image.length).toBeGreaterThan(100);
+  expect(g.denoise).toBeUndefined();
+  expect(g.mask).toBeUndefined();
+  // followed more strictly, and the reader is not fetched again
+  await app.locator('#od-guide').evaluate((n) => {
+    n.value = '1.3';
+    n.dispatchEvent(new Event('input'));
+  });
+  await expect(app.locator('#od-guide-val')).toHaveText('1.3');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText("following the guide picture's layout (1.3)");
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1).guide)).toBe(1.3);
+  expect(await app.evaluate(() => globalThis.__calls.downloads.filter((d) => /guide/.test(d.id)).length)).toBe(1);
+});
+
+// decision 357: an Anima Turbo zip built at home with 1024 × 1024 – its sizes read at import, and 1024 offered
+test('an Anima Turbo zip of one\'s own offers the sizes its build holds, 1024 × 1024 among them', async ({ app }) => {
+  await app.addInitScript(() => {
+    globalThis.__picks = [{
+      name: 'novaanime-1024.zip', bytes: 3.6e9,
+      files: ['part0.bin', 'part1.bin', 'part2.bin', 'part3.bin', 'text.bin', 'dec.bin', 'qwen_embed_q8.raw', 't5_embed_f16.raw', 'qwen_tokenizer.json', 't5_tokenizer.json'],
+      sizes: ['384x672', '672x384', '512x512', '1024x576', '576x1024', '768x768', '1024x1024'],
+    }];
+    globalThis.__keepFiles = true; // its folder is still on the phone after the reload
+  });
+  await app.addInitScript(fakes);
+  await app.addInitScript(() => (globalThis.__ramGb = 11.2));
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await app.click('#od-own-zip');
+  const form = app.locator('#od-own-form');
+  await form.locator('.od-own-name').fill('Nova 1024');
+  await form.locator('.od-own-pick').click();
+  await expect(app.locator('#toast')).toContainText('Nova 1024 is on this phone');
+  await expect(app.locator('#od-own-list .od-row', { hasText: 'Nova 1024' })).toContainText('Your own Anima Turbo model, from a zip (NPU)');
+  const id = await app.locator('#od-own-list .od-row', { hasText: 'Nova 1024' }).getAttribute('data-id');
+  await toStudio(app);
+  await app.selectOption('#od-img-model', id);
+  await expect(app.locator('#od-size option')).toHaveText(['Largest (1024)', 'Larger (768)', 'Large (512)']);
+  await app.selectOption('#od-shape', 'square');
+  await app.selectOption('#od-size', '1024');
+  await app.fill('#od-prompt', '1girl, autumn forest');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 1024 × 1024');
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ kind: 'animaturbo', name: id, width: 1024, height: 1024, steps: 8 });
+  // no tall 1024 in this build: a portrait at 1024 is its largest portrait
+  await app.selectOption('#od-shape', 'portrait');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 576 × 1024');
+  // kept with its sizes after a reload
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await closeStudio(app);
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await toStudio(app);
+  await app.selectOption('#od-img-model', id);
+  await expect(app.locator('#od-size option')).toHaveText(['Largest (1024)', 'Larger (768)', 'Large (512)']);
+});
+
+// decision 324: Anima Turbo v1.1 on the app's own engine – its six sizes, Euler or Euler a, no CFG, no start picture
+test('Anima Turbo: its sizes, its samplers, its CFG, no start picture, and the engine asked for kind animaturbo', async ({ app }) => {
+  await app.addInitScript(() => (globalThis.__files0 = [{ name: 'anima-turbo-11', bytes: 4305539620, folder: true }, { name: 'anima-wai-turbo', bytes: 5734000000, folder: true }]));
+  await app.addInitScript(fakes);
+  await app.addInitScript(() => (globalThis.__ramGb = 11.2));
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  const row = app.locator('.od-row[data-id="anima-turbo-11"]');
+  await expect(row).toContainText('on this phone', { timeout: 10000 });
+  await expect(app.locator('.od-row[data-id="anima-turbo-11-low"]')).toContainText('Anima Turbo v1.1 · Low memory');
+  await toStudio(app);
+  await app.selectOption('#od-img-model', 'anima-turbo-11');
+  await expect(app.locator('#od-size option')).toHaveText(['Larger (768)', 'Large (512)']);
+  // decision 362: its own engine's samplers, the newer ComfyUI ones among them – and only those
+  await expect(app.locator('#od-sampler option')).toHaveText(['DPM++ 2M (sharp, the default)', 'Euler (simple, steady)', 'Euler a (softer, more varied)', 'ER-SDE (detailed, the newer one)', 'Res multistep (clean in few steps)']);
+  await expect(app.locator('#od-sampler')).toHaveValue('euler');
+  // the picker is titled with the sampler's own label, not the CFG one before it
+  await app.click('#od-sampler');
+  await expect(app.locator('#pick-title')).toHaveText('Sampler');
+  await app.locator('#pick-list .pick-item', { hasText: 'ER-SDE' }).click();
+  await expect(app.locator('#od-sampler')).toHaveValue('er_sde');
+  // decision 365: CFG can be changed, from the 1 it was made for; what it does is said
+  await expect(app.locator('#od-cfg')).toBeEnabled();
+  await expect(app.locator('#od-cfg-val')).toHaveText('1');
+  await expect(app.locator('#od-cfg-note')).toContainText('made for 1');
+  // decision 359: a picture is a guide to follow, not a start
+  await expect(app.locator('#od-init-pick')).toHaveText('🖼 Follow a picture’s layout');
+  // decision 346: the step counts it was made for, 8 by default
+  await expect(app.locator('#od-steps option')).toHaveText(['Finest (24 steps)', 'Finer (20 steps)', 'Finer (16 steps)', 'Finer (12 steps)', 'Finer (10 steps)', 'Standard (8 steps, as it was made)', 'Faster (6 steps)', 'Fastest (4 steps)']);
+  await expect(app.locator('#od-steps')).toHaveValue('8');
+  await app.selectOption('#od-shape', 'portrait');
+  await app.selectOption('#od-size', '512');
+  await app.fill('#od-prompt', '1girl, rain, city lights');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 384 × 672');
+  // where the time went: the prompt, loading the drawing model, the steps, the decoder
+  await expect(app.locator('#od-gen-status')).toContainText('(prompt 0.6 s · loading 4.1 s · drawing 14.9 s · decoding 0.1 s)');
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ kind: 'animaturbo', name: 'anima-turbo-11', width: 384, height: 672, steps: 8, cfg: 1, scheduler: 'er_sde' });
+  await expect(app.locator('#od-gen-status')).toContainText('ER-SDE');
+  // 4 steps: asked for, and kept for next time; the drawing model already loaded is not mentioned
+  await app.selectOption('#od-steps', '4');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('(prompt 0.6 s · drawing 14.9 s · decoding 0.1 s)');
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1).steps)).toBe(4);
+  // another model: its own step choices (a listed Anima's 12 to 6 – decision 355); Turbo again: its own, with the 4 kept
+  await app.selectOption('#od-img-model', 'anima-wai-turbo');
+  await expect(app.locator('#od-steps option', { hasText: 'Finer (12 steps)' })).toHaveCount(1);
+  await expect(app.locator('#od-steps option', { hasText: 'Fastest (4 steps)' })).toHaveCount(0);
+  await expect(app.locator('#od-steps')).toHaveValue('10');
+  await app.selectOption('#od-img-model', 'anima-turbo-11');
+  await expect(app.locator('#od-steps')).toHaveValue('4');
+  await app.selectOption('#od-steps', '8');
+  // the 768 class, landscape, with Euler a
+  await app.selectOption('#od-shape', 'landscape');
+  await app.selectOption('#od-size', '768');
+  await app.selectOption('#od-sampler', 'euler_a');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 1024 × 576');
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ kind: 'animaturbo', width: 1024, height: 576, scheduler: 'euler_a', cfg: 1 });
+  // decision 365: CFG 2.5 goes to the engine with what to leave out, and is kept for this model
+  await app.fill('#od-negative', 'blurry, extra fingers');
+  await app.locator('#od-cfg').fill('2.5');
+  await app.locator('#od-cfg').dispatchEvent('change');
+  await expect(app.locator('#od-cfg-note')).toContainText('about twice as long');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('CFG 2.5');
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ kind: 'animaturbo', cfg: 2.5, negative: 'blurry, extra fingers' });
+  await app.selectOption('#od-img-model', 'anima-wai-turbo');
+  await expect(app.locator('#od-cfg-note')).toBeHidden();
+  await app.selectOption('#od-img-model', 'anima-turbo-11');
+  await expect(app.locator('#od-cfg-val')).toHaveText('2.5');
+});
+
+// decision 361: making pictures has a page of its own, away from the list of models
+test('the Image Studio: from Settings › App, empty until a model is here, and to the models and back', async ({ app }) => {
+  await app.addInitScript(fakes);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await app.click('#menu-btn');
+  await app.click('#open-settings');
+  await app.click('#open-studio');
+  await expect(app.locator('#studio-sheet')).toHaveClass(/open/);
+  await expect(app.locator('#studio-sheet h2')).toHaveText('🎨 Image Studio');
+  // no image model yet: a friendly empty page with the way to one
+  await expect(app.locator('#studio-empty')).toBeVisible();
+  await expect(app.locator('#od-imagine')).toBeHidden();
+  await app.click('#studio-get-model');
+  await expect(app.locator('#studio-sheet')).not.toHaveClass(/open/);
+  await expect(app.locator('#models-sheet')).toHaveClass(/open/);
+  await expect(app.locator('#od-image')).toBeVisible(); // straight to the Image tab
+  // the model list has no picture-making left in it: one way to the studio, which says what it makes with
+  await expect(app.locator('#models-sheet #od-prompt')).toHaveCount(0);
+  await expect(app.locator('#od-studio-sum')).toContainText('Download an image model below first');
+  await app.locator('.od-row[data-id="sd-anythingv5"] .od-acts .ghost-btn').click();
+  await expect(app.locator('#od-studio-sum')).toContainText('Make pictures with Anything V5', { timeout: 5000 });
+  await app.click('#od-studio-open');
+  await expect(app.locator('#models-sheet')).not.toHaveClass(/open/);
+  await expect(app.locator('#studio-empty')).toBeHidden();
+  await expect(app.locator('#od-imagine')).toBeVisible();
+  await expect(app.locator('#od-img-model')).toHaveValue('sd-anythingv5');
+  // the studio's settings are folded away until wanted
+  await expect(app.locator('#od-stride')).toBeHidden();
+  await app.click('#studio-sheet .studio-more summary');
+  await expect(app.locator('#od-stride')).toBeVisible();
+  // Generate stays in reach while the page scrolls
+  await expect(app.locator('.studio-go')).toHaveCSS('position', 'sticky');
+  await app.fill('#od-prompt', 'a paper boat on a pond');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('seed');
+  await app.click('#studio-models');
+  await expect(app.locator('#models-sheet')).toHaveClass(/open/);
+  await expect(app.locator('#od-image')).toBeVisible();
+});
+
+// decision 366: a prompt with its settings saved under a name, put back later, replaced and deleted
+test('saved prompts: save the prompt and settings, put them back, replace by name, delete', async ({ app }) => {
+  await app.addInitScript(() => (globalThis.__files0 = [{ name: 'anima-turbo-11', bytes: 4305539620, folder: true }, { name: 'anima-wai-turbo', bytes: 5734000000, folder: true }]));
+  await app.addInitScript(fakes);
+  await app.addInitScript(() => (globalThis.__ramGb = 11.2));
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await expect(app.locator('.od-row[data-id="anima-turbo-11"]')).toContainText('on this phone', { timeout: 10000 });
+  await toStudio(app);
+  await app.selectOption('#od-img-model', 'anima-turbo-11');
+  await app.fill('#od-prompt', '1girl, rain, city lights');
+  await app.fill('#od-negative', 'blurry');
+  await app.selectOption('#od-steps', '16');
+  await app.selectOption('#od-sampler', 'er_sde');
+  await app.locator('#od-cfg').fill('2');
+  await app.locator('#od-cfg').dispatchEvent('change');
+  await app.selectOption('#od-shape', 'portrait');
+  await app.selectOption('#od-size', '512');
+  await app.fill('#od-seed', '42');
+  // nothing saved yet
+  await app.click('#od-tpl-open');
+  await expect(app.locator('#od-tpl-empty')).toBeVisible();
+  await app.click('#od-tpl-save');
+  await expect(app.locator('#text-input')).toHaveValue('1girl, rain, city lights');
+  await app.fill('#text-input', 'Rainy city');
+  await app.click('#text-ok');
+  await expect(app.locator('#toast')).toContainText('Saved “Rainy city”');
+  await expect(app.locator('#od-tpl-list .tpl-name')).toHaveText(['Rainy city']);
+  await expect(app.locator('#od-tpl-list .tpl-meta')).toHaveText('Anima Turbo v1.1 · 384 × 672 · 16 steps · CFG 2 · ER-SDE · seed 42');
+  await app.evaluate(() => document.querySelector('#od-tpl-sheet.open [data-close]')?.click());
+  // everything changed, another model too; the saved prompt puts it all back
+  await app.selectOption('#od-img-model', 'anima-wai-turbo');
+  await app.fill('#od-prompt', 'a cat');
+  await app.fill('#od-negative', '');
+  await app.fill('#od-seed', '');
+  await app.click('#od-tpl-open');
+  await app.locator('#od-tpl-list .tpl-use', { hasText: 'Rainy city' }).click();
+  await expect(app.locator('#od-tpl-sheet')).not.toHaveClass(/open/);
+  await expect(app.locator('#od-img-model')).toHaveValue('anima-turbo-11');
+  await expect(app.locator('#od-prompt')).toHaveValue('1girl, rain, city lights');
+  await expect(app.locator('#od-negative')).toHaveValue('blurry');
+  await expect(app.locator('#od-seed')).toHaveValue('42');
+  await expect(app.locator('#od-steps')).toHaveValue('16');
+  await expect(app.locator('#od-sampler')).toHaveValue('er_sde');
+  await expect(app.locator('#od-cfg-val')).toHaveText('2');
+  await expect(app.locator('#od-shape')).toHaveValue('portrait');
+  await expect(app.locator('#od-size')).toHaveValue('512');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 384 × 672');
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ kind: 'animaturbo', steps: 16, cfg: 2, scheduler: 'er_sde', seed: 42, negative: 'blurry', width: 384, height: 672 });
+  // the same name again replaces it (asked first), with the picture just made as its thumbnail; kept after a restart
+  await app.selectOption('#od-steps', '24');
+  await app.click('#od-tpl-open');
+  await app.click('#od-tpl-save');
+  await app.fill('#text-input', 'rainy CITY');
+  await app.click('#text-ok');
+  await app.locator('#choose-list .menu-item', { hasText: 'Replace' }).click();
+  await expect(app.locator('#toast')).toContainText('Replaced “rainy CITY”');
+  await expect(app.locator('#od-tpl-list .tpl-row')).toHaveCount(1);
+  await expect(app.locator('#od-tpl-list .tpl-meta')).toContainText('24 steps');
+  await expect(app.locator('#od-tpl-list .tpl-pic img')).toHaveAttribute('src', /^data:image\/jpeg;base64,/);
+  await app.waitForTimeout(700);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await toStudio(app);
+  await app.click('#od-tpl-open');
+  await expect(app.locator('#od-tpl-list .tpl-name')).toHaveText(['rainy CITY']);
+  // deleted, after asking
+  await app.locator('#od-tpl-list .tpl-del').click();
+  await app.locator('#choose-list .menu-item', { hasText: 'Delete' }).click();
+  await expect(app.locator('#od-tpl-list .tpl-row')).toHaveCount(0);
+  await expect(app.locator('#od-tpl-empty')).toBeVisible();
+});

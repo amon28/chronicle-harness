@@ -54,7 +54,7 @@ describe('install', () => {
     expect(s).toContain('apk add --no-cache $need'); // an Alpine installed before decision 190
     // Debian (decision 190): apt-get, and Node from nodejs.org checked against its SHA256SUMS when Debian's is too old
     expect(s).toContain('apt-get install -y -q --no-install-recommends ca-certificates curl xz-utils python3 ripgrep git procps');
-    expect(s).toContain('https://nodejs.org/dist/latest-v24.x');
+    expect(s).toContain('https://nodejs.org/dist/latest-v26.x');
     expect(s).toMatch(/sha256sum -c -/);
     expect(s).toContain('-lt 22');
     expect(s).toContain(`npm install -g ${CLI_PKG}`);
@@ -235,6 +235,11 @@ describe('start and stop', () => {
     expect(cmd.split('\n').filter((l) => l.includes(secret))).toEqual([expect.stringMatching(/^printf '%s\\n' '[^']+' \| .* --secret-stdin -- claude-agent-acp > "\$D\/bridge.log" 2>&1 &$/)]);
     expect(cmd).not.toContain('$(x)');
     expect(() => startCmd({ secret: 'short' })).toThrow();
+    // decision 289: Linux gets the phone's time zone when it has it; a strange name is never put in the command
+    const secret2 = 'b'.repeat(24);
+    expect(startCmd({ secret: secret2, tz: 'Asia/Manila' })).toContain("[ -f '/usr/share/zoneinfo/Asia/Manila' ] && export TZ='Asia/Manila'");
+    expect(startCmd({ secret: secret2, tz: "x'; rm -rf /" })).not.toContain('TZ=');
+    expect(startCmd({ secret: secret2, tz: '' })).not.toContain('TZ=');
     expect(cleanCwd('')).toBe('/root');
     expect(cleanCwd('~/a/../b')).toBe('/root/b');
     expect(cleanCwd('/../../etc')).toBe('/etc');

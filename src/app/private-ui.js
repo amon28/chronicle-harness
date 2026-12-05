@@ -1,4 +1,4 @@
-// Settings › Tools › 🔒 Sensitive phone access: the three switches (notifications, texts & calls, place triggers), the
+// Settings › Tools & agent › 🔒 Sensitive phone access: the three switches (notifications, texts & calls, place triggers), the
 // apps whose notifications may be read, Android's special accesses – and the glue between the native parts and the
 // chats: what a tool run may use (hooks.privateCtx), the triggers handed to Android (hooks.syncTriggers) and the events
 // Android kept for them (hooks.pullTriggers → task.pending → the scheduler runs the quiet task).
@@ -84,7 +84,7 @@ hooks.pullTriggers = async () => {
   }
 };
 
-// ---------- Settings › Tools › 🔒 Sensitive phone access ----------
+// ---------- Settings › Tools & agent › 🔒 Sensitive phone access ----------
 
 const available = !!(Notify || Messages || Geofence);
 function summary() {

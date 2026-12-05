@@ -54,7 +54,7 @@ export function ensureBridge(server, { exec = runShell, wait = 60000 } = {}) {
   if (starting.has(server.id)) return starting.get(server.id);
   const job = (async () => {
     if ((await health(server)) === 'up') return;
-    if (!globalThis.__ocmShell && !canUseShell()) throw new Error(`${server.name}: stdio servers need the built-in Linux (Settings › Linux terminal)`);
+    if (!globalThis.__ocmShell && !canUseShell()) throw new Error(`${server.name}: stdio servers need the built-in Linux (Settings › Connections › Linux terminal)`);
     await ensureShellToolkit('mcp').catch(() => {});
     const kill = `pkill -f ${q(`mcp-bridge --port ${bridgePort(server)} `)} 2>/dev/null; true`;
     await exec(`${kill}\n${startCommand(server)}`, { id: 'mcp', timeoutMs: 300000 });

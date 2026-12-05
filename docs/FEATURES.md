@@ -16,7 +16,7 @@ This file is a snapshot of what exists (November 2026). It is meant as input for
 - A fallback model when a model stays overloaded. Automatic retries on 5xx, TLS read errors and "overloaded" answers.
 - A reasoning-effort toggle per model. Thinking can be shown, collapsed or hidden.
 - Per-model vision override, when the list wrongly says a model can't see images.
-- An on-device offline model (experimental, ~400 MB).
+- On-device models (offline, private): LiteRT-LM and GGUF text models, and image models any chat model can draw with. Model picker › 📴 Local.
 - OpenCode on your PC: open OpenCode's own web UI (`opencode serve` / `opencode pair`) in the app.
 - Prompt test: one message to up to four model/prompt variants, compared side by side.
 

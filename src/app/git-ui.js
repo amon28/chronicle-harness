@@ -10,6 +10,7 @@ import { changesCard } from './render.js';
 import { persist } from './chatlist.js';
 import { loadWs } from './extras.js';
 import { askText } from './choose.js';
+import { canUseShell, chatGitLog } from '../shell.js';
 
 const stores = new Map(); // conv id → { git: {…} }
 async function storeFor(id) {
@@ -34,6 +35,7 @@ async function render() {
   if (!conv) return;
   const { r } = await repoFor(conv);
   $('#git-auto').checked = !!conv.git?.auto;
+  $('#git-linux').hidden = !canUseShell(); // the chat's Linux folder: shown on request (decision 288)
   const log = await r.log(15);
   const remote = await r.remote().catch(() => '');
   if (remote && !$('#git-remote').value) $('#git-remote').value = remote;
@@ -66,6 +68,33 @@ async function render() {
   }
 }
 hooks.renderGit = render;
+
+/** The git Claude Code keeps in the chat's Linux folder (decision 288): read on request – it starts Linux. */
+const when = (at) => new Date(at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+async function showLinuxGit() {
+  const conv = state.current;
+  const box = $('#git-linux-log');
+  box.innerHTML = '';
+  box.append(el('p', 'hint', 'Reading it in Linux…'));
+  let g;
+  try {
+    g = await chatGitLog(conv.id);
+  } catch (e) {
+    box.innerHTML = '';
+    return void box.append(el('p', 'hint', `Could not read it: ${String(e?.message || e).slice(0, 160)}`));
+  }
+  if (state.current !== conv) return;
+  box.innerHTML = '';
+  if (!g.repo) return void box.append(el('p', 'hint', g.unavailable ? 'Linux is not available here.' : 'No git repository in this chat\'s Linux folder yet. Ask Claude Code to “start a git repo here and commit” and it shows up here.'));
+  box.append(el('p', 'dim', `Branch ${g.branch || '?'} · ${g.commits.length}${g.commits.length === 15 ? '+' : ''} commit${g.commits.length === 1 ? '' : 's'}${g.dirty ? ` · ${g.dirty} file${g.dirty === 1 ? '' : 's'} changed since the last commit` : ''}`));
+  for (const c of g.commits) {
+    const row = el('div', 'git-row');
+    row.append(el('code', null, c.oid.slice(0, 7)), el('span', 'git-msg', c.message.slice(0, 80)), el('span', 'dim', when(c.at)));
+    box.append(row);
+  }
+}
+$('#git-linux-btn').onclick = () => showLinuxGit();
+
 
 /** After a reply that changed files: one commit, named after what you asked. */
 hooks.gitAutoCommit = async (conv, msg) => {
@@ -133,7 +162,7 @@ $('#git-clone').onclick = async () => {
 $('#git-push').onclick = async () => {
   const conv = state.current;
   try {
-    if (!token()) throw new Error('Pushing needs a GitHub token – Settings › Updates › GitHub token (with repo access)');
+    if (!token()) throw new Error('Pushing needs a GitHub token – Settings › Connections › GitHub (a token with repo access)');
     const url = remoteUrl();
     const { r } = await repoFor(conv);
     if (!r.has()) throw new Error('Turn on the history first (nothing has been committed)');

@@ -562,6 +562,59 @@ public class FolderPlugin extends Plugin {
         }).start();
     }
 
+    /**
+     * A file in the linked folder (the automatic backups' folder) copied into the app's cache, to be read in pieces with
+     * readCached like a picked file (decision 277): "Merge newest backup" read the whole zip into memory and refused one
+     * over 500 MB. Progress: "pickProgress" { done, total }. → { path, size, name }
+     */
+    @PluginMethod
+    public void copyToCache(final PluginCall call) {
+        DocumentFile root = root(call);
+        final DocumentFile f = root == null ? null : find(root, call.getString("path", ""));
+        if (f == null || !f.isFile()) {
+            call.reject("No such file: " + call.getString("path", ""));
+            return;
+        }
+        new Thread(() -> {
+            File dest = null;
+            try {
+                long total = f.length();
+                File dir = importDir();
+                File[] old = dir.listFiles();
+                if (old != null) for (File o : old) o.delete(); // one file at a time
+                if (!dir.isDirectory() && !dir.mkdirs()) throw new Exception("no room in the app's cache");
+                if (dir.getUsableSpace() < total + (64L << 20)) throw new Exception("not enough free space on the phone to read it (" + (total >> 20) + " MB needed)");
+                dest = new File(dir, "picked.bin");
+                long done = 0, told = 0;
+                try (InputStream in = getContext().getContentResolver().openInputStream(f.getUri()); OutputStream out = new java.io.FileOutputStream(dest)) {
+                    if (in == null) throw new Exception("could not open the file");
+                    byte[] buf = new byte[1 << 20];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                        done += n;
+                        if (done - told >= 16L << 20) {
+                            told = done;
+                            JSObject pr = new JSObject();
+                            pr.put("done", done);
+                            pr.put("total", total);
+                            notifyListeners("pickProgress", pr);
+                        }
+                    }
+                }
+                if (total > 0 && done != total) throw new Exception("only " + done + " of " + total + " bytes could be read");
+                JSObject r = new JSObject();
+                r.put("path", dest.getAbsolutePath());
+                r.put("size", done);
+                r.put("name", f.getName());
+                call.resolve(r);
+            } catch (Exception e) {
+                if (dest != null) dest.delete();
+                call.reject("Could not read the file: " + e.getMessage());
+            }
+        }).start();
+    }
+
     /** length bytes from offset of the file pickToCache made (at most 8 MB at a time). → { data: base64 } */
     @PluginMethod
     public void readCached(final PluginCall call) {
@@ -782,7 +835,7 @@ public class FolderPlugin extends Plugin {
             call.resolve(r); // cancelled
             return;
         }
-        final long inline = call.getLong("inline", 10L * 1024 * 1024);
+        final long inline = Args.whole(call, "inline", 10L * 1024 * 1024);
         new Thread(() -> {
             JSArray out = new JSArray();
             File dest = null;

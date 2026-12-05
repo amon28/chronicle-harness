@@ -17,7 +17,7 @@ const KINDS = {
   hooks: {
     key: 'hooks',
     title: '🪝 Hooks',
-    hint: 'Your own shell commands at fixed points of the agent loop, run in the chat\'s built-in Linux (Settings › Linux terminal) in /workspace. Exit code 2 blocks: a tool call is refused, or the agent must keep working instead of finishing. Other failures are only reported. The command sees $TOOL_NAME, $TOOL_ARGS (JSON) and $TOOL_RESULT.',
+    hint: 'Your own shell commands at fixed points of the agent loop, run in the chat\'s built-in Linux (Settings › Connections › Linux terminal) in /workspace. Exit code 2 blocks: a tool call is refused, or the agent must keep working instead of finishing. Other failures are only reported. The command sees $TOOL_NAME, $TOOL_ARGS (JSON) and $TOOL_RESULT.',
     make: newHook,
     render: hookCard,
   },
@@ -172,7 +172,6 @@ function render() {
 export function openRules(k) {
   kind = k;
   render();
-  openSheet('#settings-sheet', false);
   openSheet('#rules-sheet', true);
 }
 $('#rules-add').onclick = () => {

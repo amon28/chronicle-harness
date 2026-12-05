@@ -95,3 +95,56 @@ test('a file can be kept on the phone: Download into Download/Chronicle, or Save
   expect(saved[0]).toMatchObject({ name: 'todo.txt', mime: 'text/plain' });
   expect(atob(saved[0].data)).toBe('milk');
 });
+
+// Decision 278: a picture opens in a full-screen viewer – see-through black, centred, buttons below, zoomable
+test('a picture opens in a viewer: centred on black, buttons below it, zoom in / out / fit', async ({ app }) => {
+  await seed(app);
+  await app.click('#menu-btn');
+  await app.click('#open-wsm');
+  await app.locator('#wsm-list .wsm-row', { hasText: 'Aquarium build' }).locator('.wsm-open').click();
+  await app.locator('#wsm-list .wsm-row', { hasText: 'output' }).locator('.wsm-open').click();
+  await app.locator('#wsm-list .wsm-row', { hasText: 'chart.png' }).locator('.wsm-open').click();
+  const sheet = app.locator('#preview-sheet');
+  await expect(sheet).toHaveClass(/img-view/);
+  expect(await sheet.evaluate((e) => getComputedStyle(e).backgroundColor)).toBe('rgba(0, 0, 0, 0.88)');
+  const stage = await app.locator('#preview-stage').boundingBox();
+  const actions = await app.locator('#preview-actions').boundingBox();
+  expect(actions.y).toBeGreaterThan(stage.y + stage.height - 1); // the buttons are below the picture
+  await expect(app.locator('#preview-zoom-level')).toHaveText('100%');
+  await app.click('#preview-zoom-in');
+  await expect(app.locator('#preview-zoom-level')).toHaveText('150%');
+  expect(await app.locator('#preview-img').evaluate((e) => e.style.transform)).toContain('scale(1.5)');
+  // the mouse wheel zooms too
+  const box = await app.locator('#preview-stage').boundingBox();
+  await app.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await app.mouse.wheel(0, -100);
+  await expect(app.locator('#preview-zoom-level')).toHaveText('180%');
+  await app.click('#preview-zoom-fit');
+  await expect(app.locator('#preview-zoom-level')).toHaveText('100%');
+  // once the picture is gone (a text file shown), the sheet is the plain one again
+  await app.evaluate(() => (document.querySelector('#preview-img').hidden = true));
+  await expect(sheet).not.toHaveClass(/img-view/);
+  await expect(app.locator('#preview-zoom')).toBeHidden();
+});
+
+// Decision 364: a picture in the viewer can be copied to the clipboard; a text file has no such button
+test('a picture in the viewer is copied to the clipboard', async ({ app }) => {
+  await seed(app);
+  await app.evaluate(() => (globalThis.__ocmClip = { copyImage: async (o) => void (globalThis.__copied = o) }));
+  await app.click('#menu-btn');
+  await app.click('#open-wsm');
+  await app.locator('#wsm-list .wsm-row', { hasText: 'Aquarium build' }).locator('.wsm-open').click();
+  await app.locator('#wsm-list .wsm-row', { hasText: 'output' }).locator('.wsm-open').click();
+  await app.locator('#wsm-list .wsm-row', { hasText: 'chart.png' }).locator('.wsm-open').click();
+  await expect(app.locator('#preview-copyimg')).toBeVisible();
+  await expect(app.locator('#preview-copy')).toBeHidden();
+  await app.click('#preview-copyimg');
+  await expect(app.locator('#toast')).toContainText('Copied the picture');
+  const copied = await app.evaluate(() => globalThis.__copied);
+  expect(copied.name).toBe('chart.png');
+  expect(atob(copied.base64).slice(1, 4)).toBe('PNG');
+  // the phone refusing it says so
+  await app.evaluate(() => (globalThis.__ocmClip.copyImage = async () => { throw new Error('no room'); }));
+  await app.click('#preview-copyimg');
+  await expect(app.locator('#toast')).toContainText('Could not copy the picture: no room');
+});

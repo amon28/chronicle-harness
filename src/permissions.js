@@ -1,4 +1,4 @@
-// Tool permissions, like OpenCode's allow / ask / deny: per tool, set in Settings › Tools › Permissions.
+// Tool permissions, like OpenCode's allow / ask / deny: per tool, set in Settings › Tools & agent › Permissions.
 // "ask" shows the question sheet before the call ("Allow once", "Allow for this chat", "Deny" – or type what to do instead).
 
 /** The tools worth a rule, grouped for the settings list. [name, label] */

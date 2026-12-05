@@ -35,7 +35,7 @@ async function shellProbe(ctx) {
   const st = await shellStatus();
   if (!canUseShell()) return { rows: [line('shell', 'n/a', 'only in the Android app')], ok: true };
   if (!st.available) return { rows: [line('shell', 'n/a', 'this phone cannot run it (needs 64-bit ARM and the app build)')], ok: true };
-  if (!st.installed) return { rows: [line('shell', 'missing', 'Settings → Linux terminal → Install (Debian, about 30 MB)')], ok: false };
+  if (!st.installed) return { rows: [line('shell', 'missing', 'Settings › Connections › Linux terminal › Install (Debian, about 30 MB)')], ok: false };
   const id = 'chat:' + (ctx.convId || 'main'); // the chat's own shell, so its state is what gets checked
   // with the chat's own mounts: a shell started without them would be a different shell (the app restarts a shell
   // whose mounts change, losing cd, variables and background processes) and would report nothing about /workspace

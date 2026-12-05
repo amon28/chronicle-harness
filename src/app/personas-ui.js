@@ -26,6 +26,7 @@ import { findPersona } from '../findpersona.js';
 import { collapseDiff, diffStats, lineDiff } from '../diff.js';
 import { GLOBAL, learnCandidates, isEvent, newMemory, selectMemories, visibleMemories } from '../memory.js';
 import { canSpeak, listVoices, speak } from '../speech.js';
+import { localSamplerHints } from '../localllm.js';
 
 // ---------- persona & chat-prompt sheets ----------
 function fillPersonaSelect(sel, value, filter = () => true) {
@@ -90,28 +91,44 @@ function renderChatPersonaList() {
 $('#chat-persona-search').addEventListener('input', renderChatPersonaList);
 $('#chat-persona-all').addEventListener('change', renderChatPersonaList);
 
-function openChatSheet() {
-  if (isGroup()) return openGroupEditor();
-  if (!$('#chat-sheet').classList.contains('open')) {
-    $('#chat-persona-picker').hidden = true; // opens compact; the list only on "Change"
-    $('#chat-persona-search').value = '';
+/**
+ * This chat's settings. A group chat opens its members (the group editor) unless its settings are asked for
+ * (settings: true – the chat menu's Settings, the group editor's "This chat's settings"): then the same sheet, without
+ * what belongs to one persona (the persona, its card, its prompt) – decision 304.
+ */
+function openChatSheet({ settings = false } = {}) {
+  const group = isGroup();
+  if (group && !settings) return openGroupEditor();
+  $('#chat-persona-box').hidden = group;
+  $('#chat-make-group').textContent = group ? '👥 Members' : '👥 Group chat';
+  $('#chat-manage').hidden = group;
+  // a group never writes first (the scheduler leaves groups out): not offered there
+  $('label[for="chat-proactive"]').hidden = group;
+  $('#chat-proactive').hidden = group;
+  if (!group) {
+    if (!$('#chat-sheet').classList.contains('open')) {
+      $('#chat-persona-picker').hidden = true; // opens compact; the list only on "Change"
+      $('#chat-persona-search').value = '';
+    }
+    renderChatPersonaCurrent();
+    if (!$('#chat-persona-picker').hidden) renderChatPersonaList();
   }
-  renderChatPersonaCurrent();
-  if (!$('#chat-persona-picker').hidden) renderChatPersonaList();
   renderChatLore();
   updateLoreSuggestBtn();
   fillCtxSelect($('#chat-ctx'), state.current.ctxLimit, `Default (${(() => {
-    const p = chatPersona();
+    const p = group ? null : chatPersona(); // a group's members each bring their own limit
     const v = Number(p?.ctxLimit ?? (isRpConv(state.current) ? pref('ctxLimitRp') : pref('ctxLimitOther'))) || 0;
     return v ? fmtTokens(v) : isRpConv(state.current) ? 'automatic – just under the model limit' : 'model max';
   })()})`);
   fillStyleSelect();
   renderStoryBox();
   renderTrackerBox();
+  renderLivingBox();
   // story memory and the scene tracker are roleplay tools: in an ordinary chat they only show when switched on
   const rpish = isRpConv(state.current);
   $('#story-box').hidden = !rpish && !storyOn(state.current) && !state.current.story;
   $('#tracker-box').hidden = !rpish && !trackerOn(state.current) && !state.current.tracker;
+  $('#living-box').hidden = !rpish && !hooks.livingOn?.(state.current);
   renderChatMemories();
   renderForkBox();
   fillUserPersonaSelect($('#chat-me'), state.current.userPersonaId || '');
@@ -120,16 +137,27 @@ function openChatSheet() {
   $('#an-depth').value = an.depth ?? 4;
   $('#an-role').value = an.role || 'system';
   {
-    const p = chatPersona();
-    fillSamplerBox('cs', state.current.samplers || {}, { ...(isRpConv(state.current) ? presetSamplers(state.settings, state.current) : {}), ...(p?.samplers || {}), ...(p?.temperature != null ? { temperature: p.temperature } : {}) });
+    // a group's members each bring their own samplers: what shows under the chat's is its preset's
+    const p = group ? null : chatPersona();
+    // on a phone model, what its ⚙ in On-device models sets (or the engine's defaults) is what an empty field gives
+    const lm = hooks.chatModel?.();
+    fillSamplerBox('cs', state.current.samplers || {}, { ...(lm?.source === 'local' ? localSamplerHints(lm.id) : {}), ...(isRpConv(state.current) ? presetSamplers(state.settings, state.current) : {}), ...(p?.samplers || {}), ...(p?.temperature != null ? { temperature: p.temperature } : {}) });
     hooks.fillChatPreset?.();
     $('#chat-samplers').open = !!state.current.samplers;
   }
   $('#chat-proactive').value = String(state.current.proactive?.hours || '');
-  $('#chat-memory').checked = !state.current.noMemory;
-  $('#chat-memory').disabled = !pref('useMemory');
-  $('#chat-prompt').value = chatPrompt();
+  // the persona's own switch (decision 360) is in its editor: while it is off, this chat's switch shows off and is
+  // greyed – what the chat keeps comes back when the persona's memory is on again (a group's members each have theirs)
+  const pm = group ? null : chatPersona();
+  const personaOff = !!pm?.noMemory;
+  $('#chat-memory').checked = !state.current.noMemory && !personaOff;
+  $('#chat-memory').disabled = !pref('useMemory') || personaOff;
+  $('#chat-memory-note').hidden = !personaOff || !pref('useMemory');
+  if (personaOff) $('#chat-memory-note').textContent = `Memory is off for ${pm.name} in its persona settings, so nothing is learned or used in any chat with it.`;
   renderCardBox();
+  $('#chat-prompt-box').hidden = group; // each member speaks from its own prompt (the group's scenario is in the group editor)
+  if (group) return openSheet('#chat-sheet', true);
+  $('#chat-prompt').value = chatPrompt();
   $('#chat-prompt-note').textContent = state.current.systemPrompt != null ? 'Custom prompt for this chat (overrides the persona).' : `Using ${chatPersona().name}'s prompt. Edit it to customize just this chat.`;
   openSheet('#chat-sheet', true);
 }
@@ -233,13 +261,14 @@ function renderForkBox() {
 /** What this chat's persona remembers, and which of it goes out with the next message. */
 function renderChatMemories() {
   const conv = state.current;
-  const persona = isGroup(conv) ? groupMembers(conv)[0] || chatPersona(conv) : chatPersona(conv);
+  // a group: the first member whose memory is on (each member has its own switch, decision 360)
+  const persona = isGroup(conv) ? groupMembers(conv).find((p) => memoryOn(conv, p)) || groupMembers(conv)[0] || chatPersona(conv) : chatPersona(conv);
   const list = $('#chat-mem-list');
   list.innerHTML = '';
   $('#chat-mem-count').textContent = '';
   if (!persona) return;
-  if (!memoryOn(conv)) {
-    $('#chat-mem-info').textContent = 'Memory is off for this chat (incognito) – nothing is learned or used.';
+  if (!memoryOn(conv, persona)) {
+    $('#chat-mem-info').textContent = conv.noMemory || !pref('useMemory') ? 'Memory is off for this chat (incognito) – nothing is learned or used.' : isGroup(conv) ? 'Memory is off for every member of this group – each one has its own switch in its persona editor.' : `Memory is off for ${persona.name} – in every chat with it, nothing is learned or used. Switch it on in its persona settings.`;
     return;
   }
   const rp = isRpConv(conv, persona);
@@ -358,6 +387,40 @@ $('#chat-style').onchange = (e) => {
   persist();
 };
 
+/** 📖 The living lorebook of this chat (decision 290): on/off, what it holds, update now. */
+function renderLivingBox() {
+  const c = state.current;
+  $('#living-on').checked = !!hooks.livingOn?.(c);
+  const book = state.settings.lorebooks.find((b) => b.chatId === c.id);
+  const list = $('#living-list');
+  list.innerHTML = '';
+  $('#living-sum').textContent = book?.entries.length ? `· ${book.entries.length} entr${book.entries.length === 1 ? 'y' : 'ies'}` : '';
+  if (!book?.entries.length) return void list.append(el('p', 'hint', hooks.livingOn?.(c) ? 'Nothing yet – entries appear as the story introduces people and places.' : 'Off for this chat.'));
+  for (const e of book.entries) {
+    const d = el('details', 'living-entry');
+    d.append(el('summary', null, `${e.name} `), el('div', 'dim', `🔑 ${(e.keys || []).join(', ')}`), el('div', 'hint', e.content));
+    d.querySelector('summary').append(el('span', 'dim', e.updatedAt ? 'updated' : 'added'));
+    list.append(d);
+  }
+  list.append(el('p', 'hint', `Kept in the lorebook “${book.name}” – edit or delete entries in 📚 Lorebooks.`));
+}
+hooks.livingLoreChanged = () => $('#chat-sheet').classList.contains('open') && renderLivingBox();
+$('#living-on').onchange = (e) => {
+  state.current.livingLore = e.target.checked;
+  persist();
+  renderLivingBox();
+};
+$('#living-update').onclick = async () => {
+  $('#living-update').disabled = true;
+  try {
+    const done = await hooks.updateLivingLore?.(state.current);
+    toast(done == null ? 'Nothing to read yet' : done.length ? `📖 Lorebook: ${hooks.livingSummary(done)}` : 'Nothing new for the lorebook');
+  } finally {
+    $('#living-update').disabled = false;
+    renderLivingBox();
+  }
+};
+
 function renderTrackerBox() {
   const c = state.current;
   $('#tracker-on').checked = trackerOn(c);
@@ -460,22 +523,14 @@ function openMePersonas() {
   }
   $('#me-edit').hidden = true;
   $('#me-main').hidden = false;
-  openSheet('#settings-sheet', false);
-  openSheet('#chat-sheet', false);
+  openSheet('#chat-sheet', false); // (it lies above this sheet; Settings, below it, stays – decision 303)
   openSheet('#me-sheet', true);
 }
 function editMe(u) {
   meDraft = u ? { ...u } : { id: 'up_' + uid().slice(0, 8), name: '', description: '' };
   $('#me-name').value = meDraft.name;
   $('#me-desc').value = meDraft.description;
-  const mlb = $('#me-lorebook');
-  mlb.innerHTML = '';
-  for (const [v, l] of [['', 'None'], ...state.settings.lorebooks.map((b) => [b.id, `📚 ${b.name} (${b.entries.length})`])]) {
-    const o = el('option', null, l);
-    o.value = v;
-    mlb.append(o);
-  }
-  mlb.value = meDraft.lorebookId && lorebookById(meDraft.lorebookId) ? meDraft.lorebookId : '';
+  fillLoreSelect($('#me-lorebook'), meDraft.lorebookId);
   $('#me-default').checked = meDraft.id === state.settings.defaultUserPersonaId;
   $('#me-delete').hidden = !u || state.settings.userPersonas.length <= 1;
   $('#me-main').hidden = true;
@@ -578,8 +633,11 @@ $('#chat-prompt-reset').onclick = () => {
 };
 $('#chat-make-group').onclick = () => {
   openSheet('#chat-sheet', false);
-  openGroupEditor([chatPersona().id]);
+  if (isGroup() && $('#group-sheet').classList.contains('open')) return; // came from the group editor: back to it, as it was
+  openGroupEditor(isGroup() ? undefined : [chatPersona().id]);
 };
+// over the group editor, which stays as it is: members or a scenario changed there are not lost (decision 304)
+$('#ge-chat').onclick = () => openChatSheet({ settings: true });
 $('#chat-manage').onclick = () => {
   openSheet('#chat-sheet', false);
   openPersonaManager();
@@ -605,6 +663,7 @@ function openGroupEditor(preselect) {
     renderGroupMembers();
   };
   $('#ge-remove').hidden = !g;
+  $('#ge-chat').hidden = !g; // a group that exists has its own context, samplers, author's note, lore… (decision 304)
   $('#ge-memory').checked = !state.current.noMemory;
   renderGroupMembers();
   openSheet('#chat-sheet', false);
@@ -725,10 +784,7 @@ function renderPersonaManager() {
 document.querySelectorAll('#persona-tabs [data-ptab]').forEach((b) => (b.onclick = () => ((personaTab = b.dataset.ptab), renderPersonaManager())));
 $('#persona-search').addEventListener('input', () => renderPersonaManager());
 $('#open-personas').onclick = () => openPersonaManager();
-$('#settings-personas').onclick = () => {
-  openSheet('#settings-sheet', false);
-  openPersonaManager();
-};
+$('#settings-personas').onclick = () => openPersonaManager();
 $('#persona-new').onclick = () => openPersonaEditor(null, { rp: personaTab === 'rp' });
 $('#persona-restore').onclick = () => {
   const n = restoreBuiltins(state.settings);
@@ -924,6 +980,7 @@ function openPersonaEditor(id, opts = {}) {
     : { id: null, name: '', description: '', avatar: { emoji: opts.rp ? '🎭' : '🤖', bg: AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)] }, prompt: '', rp: !!opts.rp };
   $('#pe-rp').checked = rpPersonaFlag(draft);
   $('#pe-rp').disabled = !!draft.cardMode;
+  $('#pe-memory').checked = !draft.noMemory;
   fillToolset(draft);
   $('#pe-title').textContent = p ? 'Edit persona' : 'New persona';
   $('#pe-name').value = draft.name;
@@ -956,25 +1013,21 @@ function openPersonaEditor(id, opts = {}) {
   $('#pc-creator').textContent = [c.creator_notes, c.creator && `by ${c.creator}`, c.tags?.length && `tags: ${c.tags.join(', ')}`, c.related_lorebooks?.length && `links ${c.related_lorebooks.length} lorebook(s) on chub.ai${c.chub_path ? ` (${c.chub_path})` : ''} – download it there and import it in 📚 Lorebooks`].filter(Boolean).join('\n');
   $('#pc-creator').hidden = !$('#pc-creator').textContent;
   $('#pe-alt-count').textContent = draft.card?.alternate_greetings?.length ? `+ ${draft.card.alternate_greetings.length} alternate greetings (swipe in chat)` : '';
-  const lb = $('#pe-lorebook');
-  lb.innerHTML = '';
-  [['', 'None'], ...state.settings.lorebooks.map((b) => [b.id, `📚 ${b.name} (${b.entries.length})`])].forEach(([v, l]) => {
-    const o = el('option', null, l);
-    o.value = v;
-    lb.append(o);
-  });
-  lb.value = draft.lorebookId && lorebookById(draft.lorebookId) ? draft.lorebookId : '';
+  fillLoreSelect($('#pe-lorebook'), draft.lorebookId);
   $('#pe-export').hidden = !p;
   $('#pe-to-chat').hidden = !p || !rpPersonaFlag(p);
   $('#pe-pin').hidden = !p || !Capacitor.isNativePlatform();
   const ms = $('#pe-model');
   ms.innerHTML = '';
-  [['', 'Chat’s selected model (default)'], ...state.models.map((m) => [m.id, m.name])].forEach(([v, l]) => {
+  // a model that is not in the list right now (its provider did not answer, a phone model removed) stays picked, so
+  // saving the persona does not drop it – as the preset's and advisor's selects keep theirs (decision 303)
+  const gone = draft.model && !state.models.some((m) => m.id === draft.model) ? [[draft.model, `${draft.model} (not available now)`]] : [];
+  [['', 'Chat’s selected model (default)'], ...state.models.map((m) => [m.id, m.name]), ...gone].forEach(([v, l]) => {
     const o = el('option', null, l);
     o.value = v;
     ms.append(o);
   });
-  ms.value = draft.model && state.models.some((m) => m.id === draft.model) ? draft.model : '';
+  ms.value = draft.model || '';
   $('#pe-default').checked = !!p && (p.id === state.settings.defaultPersonaId || p.id === state.settings.defaultRpPersonaId);
   $('#pe-delete').hidden = !p || personas().length <= 1;
   $('#pe-reset').hidden = !(p && builtinFor(p.id));
@@ -1269,7 +1322,7 @@ $('#pe-save').onclick = () => {
   const card = greeting.trim() || draft.card ? { ...(draft.card || {}), first_mes: greeting } : undefined;
   draft.ctxLimit = $('#pe-ctx').value === '' ? undefined : Number($('#pe-ctx').value);
   draft.rp = $('#pe-rp').checked || undefined;
-  const p = { ...draft, name, prompt, description: $('#pe-desc').value.trim(), temperature: temp === '' ? undefined : Number(temp), model: $('#pe-model').value || undefined, card, lorebookId: $('#pe-lorebook').value || undefined, samplers: readSamplerBox('pes'), voice: readVoicePicker(), scenarioCard: (draft.cardMode && $('#pe-scenario-card').checked) || undefined, tools: $('#pe-tools-on').value === 'on' ? true : $('#pe-tools-on').value === 'off' ? false : undefined, toolset: toolsetFrom([...toolsetOn]), toolPicks: toolPicksNow() };
+  const p = { ...draft, name, prompt, description: $('#pe-desc').value.trim(), temperature: temp === '' ? undefined : Number(temp), model: $('#pe-model').value || undefined, card, lorebookId: $('#pe-lorebook').value || undefined, samplers: readSamplerBox('pes'), voice: readVoicePicker(), scenarioCard: (draft.cardMode && $('#pe-scenario-card').checked) || undefined, tools: $('#pe-tools-on').value === 'on' ? true : $('#pe-tools-on').value === 'off' ? false : undefined, toolset: toolsetFrom([...toolsetOn]), toolPicks: toolPicksNow(), noMemory: !$('#pe-memory').checked || undefined };
   if (!p.id) {
     p.id = newPersonaId();
     state.settings.personas.push(p);
@@ -1725,9 +1778,24 @@ function openLorebooks() {
   }
   $('#lb-main').hidden = false;
   $('#lb-edit').hidden = true;
-  ['#personas-sheet', '#chat-sheet', '#persona-editor'].forEach((x) => openSheet(x, false));
-  openSheet('#lore-sheet', true);
+  openSheet('#lore-sheet', true); // over whatever opened it (the persona list or editor, Settings, This chat): unsaved edits there stay
 }
+/** The "Lorebook" choice of the persona editor and the "me" sheet: None plus every lorebook, keeping `value` if it still exists. */
+function fillLoreSelect(sel, value) {
+  sel.innerHTML = '';
+  for (const [v, l] of [['', 'None'], ...state.settings.lorebooks.map((b) => [b.id, `📚 ${b.name} (${b.entries.length})`])]) {
+    const o = el('option', null, l);
+    o.value = v;
+    sel.append(o);
+  }
+  sel.value = value && lorebookById(value) ? value : '';
+}
+// a lorebook made, renamed or deleted in 📚 Lorebooks shows in the sheets under it at once
+$('#lore-sheet').addEventListener('sheet-close', () => {
+  if ($('#persona-editor').classList.contains('open')) fillLoreSelect($('#pe-lorebook'), $('#pe-lorebook').value);
+  if ($('#me-sheet').classList.contains('open')) fillLoreSelect($('#me-lorebook'), $('#me-lorebook').value);
+  if ($('#chat-sheet').classList.contains('open') && state.current) renderChatLore();
+});
 function editLorebook(b) {
   loreBook = b;
   $('#lb-name').value = b.name;
@@ -1863,6 +1931,8 @@ $('#lb-new').onclick = () => {
 };
 $('#lb-back').onclick = openLorebooks;
 $('#open-lorebooks').onclick = openLorebooks;
+$('#settings-lorebooks').onclick = openLorebooks;
+$('#pe-lore-edit').onclick = openLorebooks;
 
 function renderChatLore() {
   const box = $('#chat-lore');
@@ -1927,7 +1997,8 @@ $('#pe-delete').onclick = () => {
   openPersonaManager();
 };
 
-hooks.openChatSheet = () => openChatSheet();
+hooks.openChatSheet = () => openChatSheet({ settings: true }); // the chat menu's Settings: a group's settings too
+hooks.openPersonaPicker = () => openChatSheet(); // "Change persona": This chat with its persona; a group: its members
 hooks.openGroupEditor = () => openGroupEditor();
 hooks.openPersonaEditor = (id) => openPersonaEditor(id);
 

@@ -31,6 +31,22 @@ public class NotifActionReceiver extends BroadcastReceiver {
         String text = null;
         Bundle ri = RemoteInput.getResultsFromIntent(intent);
         if (ri != null && ri.getCharSequence(KEY_TEXT) != null) text = ri.getCharSequence(KEY_TEXT).toString();
+        if ("work".equals(kind)) {
+            // the ongoing notification's Stop (decision 283): the app stops its replies and the service; with no app
+            // running there is nothing to stop but the service – not queued, a later start must not stop new replies
+            JSONObject w = new JSONObject();
+            try {
+                w.put("id", "");
+                w.put("kind", "work");
+                w.put("action", action == null ? "stop" : action);
+                w.put("text", "");
+                w.put("at", System.currentTimeMillis());
+            } catch (Exception ignored) {
+            }
+            KeepAlivePlugin.deliver(w);
+            ctx.stopService(new Intent(ctx, GenerationService.class));
+            return;
+        }
         JSONObject o = new JSONObject();
         try {
             o.put("id", id == null ? "" : id);

@@ -103,7 +103,10 @@ describe('routing a chat by its model', () => {
   });
   it('a chat switched to Claude Code gives the new session the chat so far', () => {
     const t = withEarlierTurns([{ role: 'assistant', content: 'Hello', greeting: true }, { role: 'user', content: 'a' }, { role: 'assistant', content: 'b' }], 'now');
-    expect(t).toBe('Earlier in this chat (before you joined it, for context):\n\nUser: a\n\nAssistant: b\n\n---\n\nnow');
+    // the greeting is the story's opening and goes first (decision 281: without it Claude Code wrote an opening of its own)
+    expect(t).toBe("Earlier in this chat (before you joined it, for context):\n\nAssistant (the story's opening – already written, continue from it): Hello\n\nUser: a\n\nAssistant: b\n\n---\n\nnow");
+    const first = withEarlierTurns([{ role: 'assistant', content: 'Astra glances up and grins.', greeting: true }], 'A-Astra?! I brought a poster.', undefined, { userName: 'Alex', charName: 'Astra' });
+    expect(first).toMatch(/^Earlier in this chat \(before you joined it, for context\):\n\nAstra \(the story's opening – already written, continue from it\): Astra glances up and grins\.\n\n---\n\nA-Astra\?! I brought a poster\.$/);
     expect(withEarlierTurns([], 'now')).toBe('now');
     expect(withEarlierTurns([{ role: 'user', content: 'x'.repeat(50) }], 'q', 10)).toContain('…xxxxxxxxxx\n\n---\n\nq');
   });

@@ -23,23 +23,41 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
 
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 21
+          java-version: 25
           cache: gradle
 
       - name: Fetch proot (in-app Linux)
         run: scripts/fetch-proot.sh
+
+      - name: Fetch the image engine (local-dream, via Off Grid AI)
+        run: scripts/fetch-sd.sh
+
+      - name: Fetch Qualcomm's QNN headers (the Anima Turbo engine; never committed)
+        run: scripts/fetch-qnn.sh
+
+      - name: Fetch llama.cpp and the NDK (the GGUF engine)
+        run: |
+          scripts/fetch-llama.sh
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;30.0.16248370" "cmake;4.1.2" > /dev/null
 
       - name: Build web app
         run: |
           npm ci
           npx vite build
           npx cap sync android
+
+      # the Java that needs no phone: the model downloader's split ranges against a local server (decision 330)
+      - name: Java unit tests
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest
 
       - name: Build APK
         working-directory: android
@@ -60,6 +78,10 @@ jobs:
           echo "VC=$VC" >> "$GITHUB_ENV"
           ./gradlew assembleRelease -PversionCode=$VC
           cp app/build/outputs/apk/release/app-release.apk ../chronicle.apk
+
+      # the engine programs may need only what the phone has (decision 331)
+      - name: Check the engine programs' libraries
+        run: scripts/check-engines.sh chronicle.apk
 
       - uses: actions/upload-artifact@v4
         with:

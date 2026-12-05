@@ -2,9 +2,9 @@
 // button and app update checks.
 import { hideBrowserView } from '../browsercontrol.js';
 import { handleRedirect } from '../mcpauth.js';
-import { preloadLocal } from '../localllm.js';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { saveSettings, cache } from '../store.js';
+import { copyImageToClipboard } from '../clip.js';
 import { fmtBytes } from '../files.js';
 import { buildTree, filterFiles, sorter, ago } from '../filetree.js';
 import { applyTidy, memoryBlock, newMemory, pickLearnModel, shortenMemories, tidyMemories, undoTidy, clip, isStale, GLOBAL } from '../memory.js';
@@ -86,7 +86,7 @@ function renderToolsMenu() {
   const list = $('#tools-on-list');
   list.innerHTML = '';
   const groups = toolGroupsOn();
-  $('#tools-on-head').textContent = on && modelLacksTools() ? `On, but this model cannot use tools – another model gets these (${groups.length})` : on ? `On in this chat (${groups.length})` : `Off in this chat – when on (${groups.length})`;
+  $('#tools-on-head').textContent = on && modelLacksTools() ? `On, but this model cannot use tools – its replies are sent without them (${groups.length})` : on ? `On in this chat (${groups.length})` : `Off in this chat – when on (${groups.length})`;
   list.classList.toggle('off', !on);
   for (const [, label] of groups) list.append(el('li', null, label));
 }
@@ -441,6 +441,15 @@ $('#preview-share').onclick = async () => {
     if (!/cancel/i.test(e.message || '')) toast('Could not share: ' + e.message);
   }
 };
+$('#preview-copyimg').onclick = async () => {
+  if (!viewing) return;
+  try {
+    await copyImageToClipboard(viewing.bytes, viewing.name);
+    toast('Copied the picture');
+  } catch (e) {
+    toast('Could not copy the picture: ' + (e.message || e), 5000);
+  }
+};
 $('#preview-delete').onclick = async () => {
   if (!viewing?.path || !confirm(`Delete ${viewing.path}?`)) return;
   const w = await loadWs(viewing.convId || state.current.id);
@@ -456,8 +465,10 @@ $('#preview-copy').onclick = () => {
   toast('Copied the whole file');
 };
 hooks.openWsFile = (p) => loadWs(state.current?.id).then((w) => w.files[p] && openWsFile(p)).catch(() => {});
+const RASTER = /\.(png|jpe?g|gif|webp)$/i;
 function setPreviewButton(name) {
   $('#preview-copy').hidden = !viewing || IMG_EXT.test(name) || !looksText(viewing.bytes);
+  $('#preview-copyimg').hidden = !viewing || !RASTER.test(name); // decision 364
   // a file from Linux or the phone folder (Files): read-only, and it can be copied into this chat
   $('#preview-tochat').hidden = !viewing?.external;
   const kind = previewKind(name);
@@ -489,6 +500,18 @@ $('#preview-html').onclick = async () => {
 };
 
 /** View an image you sent (data URL) with Share / Save. */
+/** Text in the preview sheet, with Copy all, Download, Save as and Share (decision 321: the logs). */
+function openTextViewer(name, text, title = name) {
+  viewing = { name, bytes: new TextEncoder().encode(text) };
+  $('#preview-title').textContent = title;
+  $('#preview-img').hidden = true;
+  $('#preview-body').hidden = false;
+  $('#preview-actions').hidden = false;
+  $('#preview-delete').hidden = true;
+  setPreviewButton(name);
+  showPreviewText(name, text);
+  openSheet('#preview-sheet', true);
+}
 function openImageViewer(src, name = 'image.jpg') {
   const b64 = src.split(',')[1] || '';
   const bin = atob(b64);
@@ -503,6 +526,7 @@ function openImageViewer(src, name = 'image.jpg') {
   $('#preview-delete').hidden = true;
   $('#preview-html').hidden = true;
   $('#preview-copy').hidden = true;
+  $('#preview-copyimg').hidden = !RASTER.test(name);
   $('#preview-tochat').hidden = true;
   openSheet('#preview-sheet', true);
 }
@@ -582,24 +606,11 @@ function fillFallbackSelect() {
   $('#pref-lean-tools').value = ['on', 'off'].includes(pref('leanTools')) ? pref('leanTools') : 'auto';
   $('#pref-cache-hour').checked = pref('cacheHour') === true;
   $('#pref-create').checked = pref('toolCreate');
-  $('#pref-local').checked = pref('localModel');
-  $('#local-sum').textContent = pref('localModel') ? 'On – appears in the model picker as OFFLINE' : 'Off – experimental: a small model that works offline (~400 MB download)';
+  $('#pref-image-tool').checked = pref('toolImage') !== false;
   $('#pref-browser').checked = pref('toolBrowser');
   $('#pref-shell').checked = pref('toolShell');
   $('#pref-preview').checked = pref('toolPreview');
 }
-$('#pref-local').onchange = async (e) => {
-  const note = $('#local-status');
-  if (!e.target.checked) return (note.textContent = '');
-  note.textContent = 'Downloading the on-device model (~400 MB, once)… 0%';
-  try {
-    await preloadLocal((p) => (note.textContent = `Downloading the on-device model (~400 MB, once)… ${p}%`));
-    note.textContent = 'Ready. Save settings, then pick “On-device Qwen2.5 0.5B” in the model list.';
-  } catch (err) {
-    note.textContent = 'Download failed: ' + err.message;
-    e.target.checked = false;
-  }
-};
 function fillLearnModelSelect() {
   fillFallbackSelect();
   const sel = $('#pref-learn-model');
@@ -643,7 +654,6 @@ function openMemory(scope) {
   fillScopeSelect($('#mem-new-scope'), memFilter === 'all' ? GLOBAL : memFilter, false);
   renderMemoryList();
   openDrawer(false);
-  openSheet('#settings-sheet', false);
   openSheet('#memory-sheet', true);
 }
 $('#mem-filter').onchange = (e) => {
@@ -662,7 +672,8 @@ function renderMemoryList() {
   list.innerHTML = '';
   const all = state.settings.memories;
   const mems = memFilter === 'all' ? all : all.filter((m) => (m.scope || GLOBAL) === memFilter);
-  const perMsg = memFilter === 'all' || memFilter === GLOBAL ? '' : ` · ${personaById(memFilter)?.name} sees ~${Math.ceil(memoryBlock(all, memFilter, null, { limit: pref('memLimit') }).length / 4)} tokens per message`;
+  const fp = memFilter === 'all' || memFilter === GLOBAL ? null : personaById(memFilter);
+  const perMsg = !fp ? '' : fp.noMemory ? ` · memory is off for ${fp.name}: kept, not used or added to` : ` · ${fp.name} sees ~${Math.ceil(memoryBlock(all, memFilter, null, { limit: pref('memLimit') }).length / 4)} tokens per message`;
   $('#mem-count').textContent = mems.length ? `${mems.length} memor${mems.length === 1 ? 'y' : 'ies'}${perMsg}` : '';
   if (!mems.length) {
     list.append(el('p', 'hint pad', memFilter === GLOBAL ? 'No global memories yet. Add facts every persona should know, like your name or how you like answers.' : 'Nothing yet. Chat normally and each persona will remember things like your name, work, projects and preferences – or add one below.'));
@@ -1008,6 +1019,9 @@ if (Capacitor.isNativePlatform()) {
       if (!$('#find-bar').hidden) return closeFind();
       const sheet = anySheetOpen();
       if (sheet?.id === 'settings-sheet' && setPage) return showSettingsPage(null);
+      // a sheet with a list and an editor: back to the list first (decision 303)
+      const back = sheet && [...sheet.querySelectorAll('[data-back]')].find((b) => b.offsetParent);
+      if (back) return back.click();
       if (sheet) return openSheet('#' + sheet.id, false);
       if (document.body.classList.contains('drawer-open')) return openDrawer(false);
       if (state.stream) return stopStream();
@@ -1117,4 +1131,4 @@ document.addEventListener('visibilitychange', () => !document.hidden && checkFor
 setTimeout(() => pref('smartMemory') && loadEmbedder().catch(() => {}), 6000);
 
 export { openExternal };
-export { setPreviewButton, showPreviewText, appBuild, fillLearnModelSelect, loadWs, openFiles, openImageViewer, openMemory, openWsFile, setPref, setViewing, shareBytes, shareStream, updateFilesChip, updateShortcuts, updateToolsChip, viewing, wsCacheSync, wsMem };
+export { openTextViewer, setPreviewButton, showPreviewText, appBuild, fillLearnModelSelect, loadWs, openFiles, openImageViewer, openMemory, openWsFile, setPref, setViewing, shareBytes, shareStream, updateFilesChip, updateShortcuts, updateToolsChip, viewing, wsCacheSync, wsMem };

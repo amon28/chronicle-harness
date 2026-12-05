@@ -282,12 +282,13 @@ export function describeAnthropicError(e, A) {
   };
   // out of prepaid credits (decision 227): said plainly – the reply shows Open Billing and Another model under it
   if (/credit balance is too low/i.test(detail())) return `${CREDITS_OUT} Anthropic refused this request until you top up (platform.claude.com › Billing), or send it again with another model. (${detail()})`;
-  if (A && e instanceof A.AuthenticationError) return `HTTP 401 – Anthropic did not accept the API key. Check the key in Settings › Custom endpoints › Anthropic (Claude): it comes from platform.claude.com › API keys (a claude.ai subscription sign-in cannot be used here).`;
+  if (A && e instanceof A.AuthenticationError) return `HTTP 401 – Anthropic did not accept the API key. Check the key in Settings › Account & models › Custom endpoints › Anthropic (Claude): it comes from platform.claude.com › API keys (a claude.ai subscription sign-in cannot be used here).`;
   if (A && e instanceof A.PermissionDeniedError) return `HTTP 403 – this Anthropic key may not do that: ${detail()}`;
-  if (A && e instanceof A.NotFoundError) return `HTTP 404 – ${detail()} (is the model name right? Settings › Custom endpoints › Anthropic › Test lists the models your key has)`;
+  if (A && e instanceof A.NotFoundError) return `HTTP 404 – ${detail()} (is the model name right? Settings › Account & models › Custom endpoints › Anthropic › Test lists the models your key has)`;
   if (A && e instanceof A.RateLimitError) return `HTTP 429 – Anthropic rate limit reached: ${detail()}. Wait a moment, or check your limits at platform.claude.com.`;
   if (A && e instanceof A.OverloadedError) return `HTTP 529 – Anthropic is overloaded right now (${detail()}); retry shortly.`;
-  if (A && e instanceof A.APIConnectionError) return `Network error – could not reach Anthropic (${e.message}).`;
+  // SDK 1.17 wraps the network's own error (a dropped connection mid-reply, an SSL reset) as `cause`, with a fixed message
+  if (A && e instanceof A.APIConnectionError) return `Network error talking to Anthropic (${e.cause?.message || e.message}).`;
   if (A && e instanceof A.APIError && e.status) return `HTTP ${e.status} – ${detail()}`;
   if (A && e instanceof A.APIError) return detail() || 'Anthropic API error';
   return e?.message || String(e);

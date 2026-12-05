@@ -1,106 +1,628 @@
-// Offline mode: a small chat model that runs on the phone (see local.worker.js). It shows up in the model list as
-// "On-device" once switched on in Settings. Slow and small – good for short questions, rewriting and titles, not for tools.
+// Models that run on the phone (decision 292, 296): every text model downloaded in the Models sheet, on LiteRT-LM or –
+// a GGUF file – on llama.cpp. They show up in the model picker under "Local".
+import { Capacitor, registerPlugin } from '@capacitor/core';
+import { hasToolTurns, parseToolCalls, toolCallFilter, withTools } from './localtools.js';
+import { HELPERS, allTextModels, draftFor, fileName, setHelpersOnPhone, setModelInfo, llamaMessages, modelIdOf, nativeTurns, setCustomModels, setDraftChoices, setModelSettings, textModelById, tuned } from './ondevice.js';
+
 export const LOCAL_PREFIX = 'local:';
-export const LOCAL_ID = 'local:qwen2.5-0.5b';
 export const isLocalModel = (id) => String(id || '').startsWith(LOCAL_PREFIX);
+// minutes a phone model stays in memory after its last reply (0: until the phone needs the memory, or another loads)
+let keepFor = 0;
 
-export const localModels = (enabled) =>
-  enabled
-    ? [
-        {
-          id: LOCAL_ID,
-          name: 'On-device Qwen2.5 0.5B (offline)',
-          source: 'local',
-          description: 'Runs on this phone, works without internet after a one-time ~400 MB download. Small and slow – no tools, short context.',
-          limit: { context: 4096, output: 512 },
-          capabilities: { tools: { supported: false }, reasoning: { supported: false } },
-          modalities: { input: ['text'] },
-          type: 'chat',
-        },
-      ]
-    : [];
+/** GGUFs added from Hugging Face, the measured MTP choices and each model's settings live in settings: known before a list or a reply. */
+export const syncOnDevice = (od) => {
+  if (!od) return;
+  setCustomModels(od.custom);
+  setDraftChoices(od.draft);
+  setModelSettings(od.settings);
+  // decision 347: what the engine read from each GGUF, and the helper models on the phone
+  setModelInfo(od.info);
+  setHelpersOnPhone(HELPERS.filter((h) => od.installed?.[h.id]).map((h) => h.file));
+  const k = Number(od.keepLoaded) || 0;
+  if (k !== keepFor) {
+    keepFor = k;
+    armIdle(); // a new choice counts from now, and "until the phone needs it" stops a timer already running
+  }
+};
+/** The on-device models in the model picker: every text model downloaded in the Models sheet. */
+export const localModels = (installed = {}, od = null) => (syncOnDevice(od), nativeModels(installed));
+function nativeModels(installed) {
+  return allTextModels()
+    .filter((m) => installed?.[m.id])
+    .map(tuned)
+    .map((m) => ({
+      id: modelIdOf(m),
+      name: `${m.name} (on this phone)`,
+      source: 'local',
+      engine: m.engine,
+      size: m.size,
+      description: `${m.desc}. Runs on this phone with ${m.engine === 'llama' ? 'llama.cpp' : 'LiteRT-LM'} – works offline; a few simple tools.`,
+      limit: { context: m.ctx, output: m.maxOut || 2048 },
+      // a small tool set, in the prompt (decision 299)
+      // thinking: off unless the chat's 🧠 chip says on (decision 300)
+      capabilities: { tools: { supported: true }, reasoning: { supported: true, effort: ['on'] } },
+      modalities: { input: ['text'] },
+      type: 'chat',
+    }));
+}
 
-let worker = null;
-let seq = 0;
-const waiting = new Map();
-function call(msg, handlers) {
-  worker ||= (() => {
-    const w = new Worker(new URL('./local.worker.js', import.meta.url), { type: 'module' });
-    w.onmessage = (e) => {
-      const { id, token, progress, error } = e.data;
-      const h = waiting.get(id);
-      if (!h) return;
-      if (token != null) return h.onToken?.(token);
-      if (progress != null) return h.onProgress?.(progress);
-      waiting.delete(id);
-      if (error) h.reject(new Error(error));
-      else h.resolve();
-    };
-    w.onerror = (e) => {
-      for (const h of waiting.values()) h.reject(new Error(e.message || 'The on-device model stopped'));
-      waiting.clear();
-      worker = null;
-    };
-    return w;
-  })();
-  const id = ++seq;
+/**
+ * The samplers for a phone model: what the chat or its preset set wins; then the model's own settings (the Models
+ * sheet's ⚙); then the defaults.
+ */
+export function localSamplers(m, temperature, samplers) {
+  const num = (...xs) => xs.find((x) => typeof x === 'number' && Number.isFinite(x));
+  const s = m.samplers || {};
+  const ask = num(samplers?.max_tokens, m.maxOut || undefined);
   return {
-    id,
-    promise: new Promise((resolve, reject) => {
-      waiting.set(id, { resolve, reject, ...handlers });
-      worker.postMessage({ id, ...msg });
-    }),
+    temperature: num(temperature, s.temperature, 0.8),
+    topK: num(samplers?.top_k, s.topK, 40),
+    topP: num(samplers?.top_p, s.topP, 0.95),
+    minP: num(samplers?.min_p, s.minP, 0.05),
+    repeatPenalty: num(samplers?.repetition_penalty, s.repeatPenalty, 1.0),
+    maxOutput: ask,
   };
 }
 
-const LOCAL_BUDGET = 9000;
-const flat = (m) => ({ role: m.role === 'tool' ? 'user' : m.role, content: typeof m.content === 'string' ? m.content : (m.content || []).map((p) => p.text || '').join('\n') });
-
-/**
- * What the on-device model gets: small models choke on long prompts, so about 9,000 characters. The system message
- * (messages[0]) is always kept – cut to the budget if it alone is longer – and the rest is filled from the newest
- * turns back; the kept history never starts on an assistant turn. It used to walk newest-first and stop at the
- * budget before reaching the system message, so a long chat lost its persona and instructions (decision 275).
- */
-export function trimLocalMessages(messages) {
-  const all = (messages || []).map(flat);
-  const sys = all[0]?.role === 'system' ? { ...all[0] } : null;
-  if (sys && sys.content.length > LOCAL_BUDGET) sys.content = sys.content.slice(0, LOCAL_BUDGET);
-  const rest = sys ? all.slice(1) : all;
-  let size = sys ? sys.content.length : 0;
-  const kept = [];
-  for (let i = rest.length - 1; i >= 0; i--) {
-    const len = rest[i].content.length;
-    if (kept.length && size + len > LOCAL_BUDGET) break;
-    kept.unshift(rest[i]);
-    size += len;
-  }
-  while (kept.length > 1 && kept[0].role === 'assistant') kept.shift();
-  return sys ? [sys, ...kept] : kept;
+/** A phone model's samplers in the names a chat's sampler box uses – shown greyed there as what an empty field gives. */
+export function localSamplerHints(id) {
+  const found = textModelById(id);
+  const m = found && tuned(found); // with its ⚙ settings, as a reply runs it
+  if (!m) return {};
+  const l = localSamplers(m);
+  const out = { temperature: l.temperature, top_k: l.topK, top_p: l.topP };
+  if (m.engine === 'llama') Object.assign(out, { min_p: l.minP, repetition_penalty: l.repeatPenalty });
+  if (l.maxOutput) out.max_tokens = l.maxOutput;
+  return out;
 }
 
-/** Same shape as streamChat's handlers: onContent, onDone, onError. Returns { cancel }. */
-export function streamLocal({ messages, temperature }, handlers, onProgress) {
-  let cancelled = false;
-  const trimmed = trimLocalMessages(messages);
-  if (globalThis.__ocmLocalLLM) {
-    Promise.resolve(globalThis.__ocmLocalLLM(trimmed, (t) => !cancelled && handlers.onContent?.(t)))
-      .then(() => !cancelled && handlers.onDone?.('stop', {}))
-      .catch((e) => handlers.onError?.(e));
-    return { cancel: () => (cancelled = true) };
+const LocalLlm = globalThis.__ocmLocalLlm || (Capacitor.isNativePlatform() ? registerPlugin('LocalLlm') : null);
+let llmSeq = 0;
+const llmRuns = new Map();
+let llmListening = null;
+function listenLlm() {
+  llmListening ||= Promise.all([
+    LocalLlm.addListener('token', (e) => llmRuns.get(e.id)?.onContent?.(e.text)),
+    LocalLlm.addListener('thinking', (e) => llmRuns.get(e.id)?.onThought?.(e.text)), // decision 300
+    LocalLlm.addListener('done', (e) => {
+      const h = llmRuns.get(e.id);
+      llmRuns.delete(e.id);
+      // stopped before its end: by you (Stop), or by the model's limit – said as a cut reply, not as a finished one
+      h?.onDone?.(e.stopped ? (h.cancelled ? 'cancelled' : 'length') : 'stop', { backend: e.backend, tokens: e.tokens, prompt: e.prefillTokens, decodeTps: e.decodeTps, prefillTps: e.prefillTps, ttft: e.ttft });
+    }),
+    LocalLlm.addListener('error', (e) => {
+      const h = llmRuns.get(e.id);
+      llmRuns.delete(e.id);
+      const err = new Error(`On-device model: ${e.message}`);
+      if (e.load) err.load = true; // the model did not load (decision 307)
+      h?.onError?.(err);
+    }),
+  ]);
+  return llmListening;
+}
+/**
+ * A model downloaded in the Models sheet, run by LiteRT-LM on the phone (decision 292). The chat's key lets the
+ * native side keep the conversation loaded between turns and send only the new message.
+ */
+function streamNative(m, { messages, temperature, sessionId, samplers, thinking }, handlers) {
+  if (!LocalLlm) {
+    queueMicrotask(() => handlers.onError?.(new Error('On-device models run in the Android app')));
+    return { cancel() {} };
   }
-  const { id, promise } = call({ type: 'generate', messages: trimmed, temperature }, { onToken: (t) => !cancelled && handlers.onContent?.(t), onProgress });
-  promise.then(() => !cancelled && handlers.onDone?.('stop', {})).catch((e) => !cancelled && handlers.onError?.(e));
+  const id = `r${++llmSeq}`;
+  let done = false;
+  let release = () => {};
+  const wrap = {
+    cancelled: false,
+    onContent: (t) => !done && handlers.onContent?.(t),
+    onThought: (t) => !done && handlers.onReasoning?.(t),
+    onDone: (r, x) => (done || ((done = true), release(), handlers.onDone?.(r, x))),
+    onError: (e) => (done || ((done = true), release(), handlers.onError?.(e))),
+  };
+  llmRuns.set(id, wrap);
+  const { system, context, history, prompt } = nativeTurns(messages, m.ctx);
+  const sp = localSamplers(m, temperature, samplers);
+  // a one-off request (a title, a memory note, a side question) runs beside the chat's loaded conversation (decision 295)
+  const oneShot = isSideRequest(sessionId);
+  const own = textModelById(m.id)?.ctx || m.ctx;
+  listenLlm()
+    .then(() => beforeNative?.())
+    .then(() => useEngine('litert', m))
+    .then((r) => {
+      release = r;
+      if (done) return release();
+      return LocalLlm.chat({
+        id,
+        key: String(sessionId || ''),
+        oneShot,
+        context,
+        name: fileName(m),
+        maxTokens: m.ctx,
+        ...(m.ctx > own ? { ownTokens: own } : {}), // longer than its own: the GPU refusing is an error (decision 307)
+        draft: !!m.draft && m.mtpMode !== 'off',
+        backend: m.backend || 'auto',
+        thinking: !!thinking,
+        system,
+        history,
+        prompt,
+        temperature: sp.temperature,
+        topK: sp.topK,
+        topP: sp.topP,
+        ...(sp.maxOutput ? { maxOutput: sp.maxOutput } : {}),
+      });
+    })
+    .catch((e) => {
+      llmRuns.delete(id);
+      wrap.onError(e);
+    });
   return {
-    cancel: () => {
+    cancel() {
+      wrap.cancelled = true;
+      LocalLlm.cancel({ id }).catch(() => {});
+    },
+  };
+}
+// a one-off request (a title, a memory note, a side question) beside the chat (decision 295)
+const isSideRequest = (sessionId) => /-(title|memory|compact|group|tracker|story|episodes?|lore|livinglore|btw|helper|advisor|polish|learn|recall|summary|check|picture|correct)$/.test(String(sessionId || ''));
+
+const Llama = globalThis.__ocmLlama || (Capacitor.isNativePlatform() ? registerPlugin('Llama') : null);
+/*
+ * One engine holds a model at a time (decision 296). A request takes its engine for as long as it runs: the requests
+ * wait in line, and the one for the other engine lets go of the first only once that engine's requests are all done –
+ * so a title on LiteRT-LM never unloads a GGUF in the middle of its reply, nor do both models sit in memory at once.
+ * → a function that hands the engine back (safe to call twice).
+ */
+let loadedEngine = '';
+let engineLine = Promise.resolve();
+const inUse = { llama: 0, litert: 0 };
+let idle = [];
+let loaded = null; // { id, name } of the phone model in memory, as far as this app knows
+let idleTimer = null;
+/** The phone model in memory now (the Models sheet shows it, with a button to let it go), or null. */
+export const loadedLocal = () => loaded;
+/** Is a phone model working now (a reply, a title, a speed test)? */
+export const localBusy = () => inUse.llama + inUse.litert > 0;
+const watchers = new Set();
+/** fn() whenever the model in memory changes (the Models sheet's memory line). → unsubscribe */
+export const onLocalChange = (fn) => (watchers.add(fn), () => watchers.delete(fn));
+const changed = () => watchers.forEach((fn) => fn());
+/** After the chosen while with nothing running, the model lets go of its memory. */
+function armIdle() {
+  clearTimeout(idleTimer);
+  idleTimer = null;
+  if (keepFor > 0 && loaded && !localBusy()) idleTimer = setTimeout(() => !localBusy() && unloadLocal(), keepFor * 60000);
+}
+/**
+ * What the phone itself says is in memory (decision 298 review): a failed load, or Android taking the memory back,
+ * leaves this app's idea of it wrong. → the model, or null
+ */
+export async function checkLoaded() {
+  if (!loaded) return null;
+  const plugin = loaded.engine === 'llama' ? Llama : LocalLlm;
+  const s = await plugin?.status?.().catch(() => null);
+  if (s && !s.loaded && !localBusy()) {
+    loaded = null;
+    changed();
+  }
+  return loaded;
+}
+function useEngine(engine, m = null) {
+  const other = engine === 'llama' ? 'litert' : 'llama';
+  clearTimeout(idleTimer);
+  const turn = engineLine.then(async () => {
+    while (inUse[other] > 0) await new Promise((r) => idle.push(r));
+    if (loadedEngine !== engine) {
+      loadedEngine = '';
+      await (other === 'llama' ? Llama : LocalLlm)?.unload().catch(() => {});
+      loadedEngine = engine;
+    }
+    inUse[engine]++;
+    if (m && loaded?.id !== m.id) {
+      loaded = { id: m.id, name: m.name, engine };
+      changed();
+    }
+  });
+  engineLine = turn.catch(() => {});
+  return turn.then(() => {
+    let given = false;
+    return () => {
+      if (given) return;
+      given = true;
+      if (--inUse[engine] === 0) idle.splice(0).forEach((r) => r());
+      armIdle();
+      changed();
+    };
+  });
+}
+let llamaListening = null;
+const llamaRuns = new Map();
+function listenLlama() {
+  llamaListening ||= Promise.all([
+    Llama.addListener('token', (e) => llamaRuns.get(e.id)?.onContent?.(e.text)),
+    Llama.addListener('done', (e) => llamaRuns.get(e.id)?.finish(e)),
+    Llama.addListener('error', (e) => llamaRuns.get(e.id)?.fail(e)),
+  ]);
+  return llamaListening;
+}
+
+/**
+ * A GGUF model on llama.cpp (decision 296): the chat's messages as they are (the model's template makes the prompt,
+ * the engine reads only what changed). A chat too long for the model is sent again with less of its history.
+ */
+function streamLlama(m, { messages, temperature, sessionId, samplers, thinking }, handlers) {
+  if (!Llama) {
+    queueMicrotask(() => handlers.onError?.(new Error('On-device models run in the Android app')));
+    return { cancel() {} };
+  }
+  let done = false;
+  let cancelled = false;
+  let id = '';
+  let release = () => {};
+  const end = (fn) => {
+    if (done) return;
+    done = true;
+    if (id) llamaRuns.delete(id);
+    release();
+    fn();
+  };
+  const fail = (e) => end(() => handlers.onError?.(e));
+  const sp = localSamplers(m, temperature, samplers);
+  // thinking needs room for the thought as well as the answer (with a budget, the thought's and 1.5K more)
+  const maxOut = sp.maxOutput ? Math.max(16, Math.min(sp.maxOutput, m.ctx / 2)) : thinking ? Math.min(Math.max(3072, (m.thinkBudget || 0) + 1536), m.ctx / 2) : Math.min(1024, m.ctx / 4);
+  const send = (squeeze) => {
+    id = `l${++llmSeq}`;
+    llamaRuns.set(id, {
+      onContent: (t) => !done && !cancelled && handlers.onContent?.(t),
+      finish: (e) =>
+        end(() => {
+          // where it ran (decision 309): said on the Models sheet; a GPU asked for that could not take it is said once
+          noteBackend(m, e);
+          // the engine says why it stopped early: Stop, the answer's length, or something that went wrong
+          const why = !e.stopped ? 'stop' : cancelled || e.stopped === 'cancelled' ? 'cancelled' : e.stopped === 'length' ? 'length' : '';
+          if (!why) return handlers.onError?.(new Error(`On-device model stopped: ${e.stopped}`));
+          handlers.onDone?.(why, { backend: e.backend, tokens: e.generated, decodeTps: e.decodeTps, prefillTps: e.prefillTps, ttft: e.ttft, reused: e.reused, prompt: e.prompt, drafted: e.drafted, accepted: e.accepted, ...(e.thoughtCut ? { thoughtCut: true } : {}) });
+        }),
+      fail: (e) => {
+        if (done) return;
+        llamaRuns.delete(e.id);
+        if (cancelled) return end(() => handlers.onDone?.('cancelled', {}));
+        // too long even after the trim: once more with less of the chat
+        if (e.tooLong && squeeze > 0.4) return send(squeeze * 0.6);
+        fail(new Error(`On-device model: ${e.message}`));
+      },
+    });
+    Llama.chat({
+      id,
+      name: fileName(m),
+      ctx: m.ctx,
+      messages: llamaMessages(messages, m.ctx, maxOut, squeeze),
+      temperature: sp.temperature,
+      topK: sp.topK,
+      topP: sp.topP,
+      minP: sp.minP,
+      repeatPenalty: sp.repeatPenalty,
+      maxOutput: maxOut,
+      threads: m.threads || 0,
+      gpuThreads: m.gpuThreads || 0,
+      // decision 347: a helper model that guesses ahead – only when it guesses (347 review)
+      helper: draftFor(m) > 0 ? m.helper || '' : '',
+      backend: m.backend === 'gpu' ? 'gpu' : 'cpu', // decision 309: the Adreno GPU when set, else the CPU
+      draft: draftFor(m),
+      ngram: m.ngram || 0, // decision 349: guesses from the chat itself
+      thinking: !!thinking,
+      // the longest thought (decision 348): then the model is told to answer; -1, no limit. Never all of the reply's
+      // room – 512 tokens are kept for the closing line and the answer (348 review: 2K in a 4K chat left none)
+      thinkBudget: thinking && m.thinkBudget > 0 ? Math.max(64, Math.min(m.thinkBudget, maxOut - 512)) : -1,
+      side: isSideRequest(sessionId),
+    }).catch(fail);
+  };
+  listenLlama()
+    .then(() => beforeNative?.())
+    .then(() => useEngine('llama', m))
+    .then((r) => {
+      release = r;
+      if (done) return release();
+      if (cancelled) return end(() => handlers.onDone?.('cancelled', {}));
+      send(1);
+    })
+    .catch(fail);
+  return {
+    cancel() {
       cancelled = true;
-      worker?.postMessage({ id, type: 'stop' });
+      if (id) Llama.cancel({ id }).catch(() => {});
     },
   };
 }
 
-/** Download the model now (Settings). onProgress gets 0–100. */
-export function preloadLocal(onProgress) {
-  if (globalThis.__ocmLocalLLM) return Promise.resolve();
-  return call({ type: 'load' }, { onProgress }).promise;
+/** Measures replies with and without the MTP head on this phone (decision 296): → { plain, mtp, draft } in tokens/s. */
+export async function llamaSpeedTest(m) {
+  if (!Llama) throw new Error('On-device models run in the Android app');
+  await listenLlama();
+  await beforeNative?.();
+  const release = await useEngine('llama', m);
+  try {
+    return await measure(m);
+  } finally {
+    release();
+  }
+}
+/** Where the engine says the model ran (decision 309): kept on the loaded model, without " (llama.cpp)". */
+let onModelInfo = () => {};
+/** Told what the engine read from a GGUF when it loaded it – its kind and width (a helper is paired by them, decision 347). */
+export const setOnModelInfo = (fn) => (onModelInfo = typeof fn === 'function' ? fn : () => {});
+function noteBackend(m, e) {
+  if (e?.arch) onModelInfo(m, { arch: String(e.arch).slice(0, 40), nEmbd: Number(e.nEmbd) || 0, ...(typeof e.ownHead === 'boolean' ? { ownHead: e.ownHead } : {}) });
+  const b = e?.backend ? String(e.backend).replace(/ \(llama\.cpp\)$/, '') : '';
+  if (loaded?.id === m.id && b && loaded.backend !== b) {
+    loaded.backend = b;
+    changed();
+  }
+}
+/** The user chose the GPU for a model again: one the GPU closed the app with is tried there again (decision 309 review). */
+export const retryGpu = (m) => Llama?.retryGpu?.({ name: fileName(m) }).catch(() => {});
+// a chat of about 700 tokens, read once to measure how fast the model reads (decision 344): the short prompt is read
+// again from memory on the later runs, so it says nothing about reading
+const LONG_READ = Array.from({ length: 12 }, (_, i) => `Note ${i + 1}: a refrigerator moves heat out of its box with a refrigerant that evaporates in the coils inside, taking heat with it, and condenses in the coils outside, giving the heat to the room; a compressor keeps it circulating and a thermostat switches it on and off.`).join('\n');
+async function measure(m) {
+  const prompt = [{ role: 'user', content: 'Explain in a few paragraphs how a refrigerator keeps food cold.' }];
+  const reading = [{ role: 'user', content: `${LONG_READ}\n\nSum these notes up in one line.` }];
+  const run = (draft, more = {}) =>
+    new Promise((resolve, reject) => {
+      const id = `t${++llmSeq}`;
+      llamaRuns.set(id, { onContent() {}, finish: (e) => (llamaRuns.delete(id), noteBackend(m, e), resolve(e)), fail: (e) => (llamaRuns.delete(id), reject(new Error(e.message))) });
+      Llama.chat({ id, name: fileName(m), ctx: m.ctx, threads: m.threads || 0, gpuThreads: m.gpuThreads || 0, helper: m.helper || '', backend: m.backend === 'gpu' ? 'gpu' : 'cpu', messages: prompt, temperature: 0, topK: 1, maxOutput: 96, draft, side: true, ...more }).catch((e) => (llamaRuns.delete(id), reject(e)));
+    });
+  // the long chat only where it fits (a custom GGUF may have a short context)
+  const longRead = m.ctx >= 2048;
+  const readAt = async (more = {}) => (longRead ? (await run(0, { ...more, messages: reading, maxOutput: 4 })).prefillTps || 0 : 0);
+  // a model set to the GPU is measured on the CPU first (decision 344): the GPU is not always the faster one for
+  // writing. First, so the test ends with the model where it runs; a CPU that cannot take it only leaves that out.
+  let cpu = null;
+  if (m.backend === 'gpu') {
+    try {
+      const cpuOpts = { backend: 'cpu', threads: 0, gpuThreads: 0 };
+      await run(0, cpuOpts);
+      const cRead = await readAt(cpuOpts);
+      const c = await run(0, cpuOpts);
+      cpu = { tps: c.decodeTps || 0, read: cRead, threads: Number(c.threads) || 0 };
+    } catch {
+      cpu = null;
+    }
+  }
+  // each way is run twice and the second counted: the first loads the model (with or without its MTP head – the
+  // phone holds it only when it drafts) and reads the prompt, so the counted runs only decode
+  const first = await run(0);
+  const onGpu = /^gpu/.test(String(first.backend || ''));
+  const read = await readAt();
+  // how many threads write fastest here (decision 344): on the CPU 4, 6 and 8 where the phone has that many fast cores;
+  // on the GPU 1, 2 and 4 – the CPU only does small parts there, and idle threads spin and heat the phone (decision 346).
+  // Each is tried on the loaded model; a count is kept only when it is clearly faster than the one it runs with
+  const sweep = [];
+  const now = Number(first.threads) || (onGpu ? 2 : 4);
+  const fast = Math.max(now, Number(first.fastCores) || 4);
+  for (const n of [...new Set([...(onGpu ? [1, 2, 4] : [4, 6, 8]), now])].filter((x) => x <= fast).sort((a, b) => a - b)) {
+    const r = await run(0, { tryThreads: n });
+    sweep.push({ threads: n, tps: r.decodeTps || 0 });
+  }
+  const base = sweep.find((x) => x.threads === now)?.tps || 0;
+  const top = sweep.reduce((a, b) => (b.tps > a.tps ? b : a), { threads: now, tps: base });
+  const threads = top.tps > base * 1.05 ? top.threads : now;
+  const at = { tryThreads: threads };
+  const plain = await run(0, at);
+  // the MTP head, for a file that has one: 2, 3 and 4 tokens guessed ahead (decision 346 – which is best depends on
+  // the model and the phone); the fastest is kept when it is clearly faster than none
+  const drafts = [];
+  let mtp = plain;
+  if (m.mtp) {
+    await run(2, at); // loads the model with its head
+    for (const n of DRAFTS) {
+      const r = await run(n, at);
+      drafts.push({ draft: n, tps: r.decodeTps || 0, accepted: r.accepted || 0, drafted: r.drafted || 0 });
+      if (drafts.length === 1 || (r.decodeTps || 0) > (mtp.decodeTps || 0)) mtp = { ...r, draft: n };
+    }
+  }
+  // measured where it ran: a choice made on the CPU is not used on the GPU, nor the other way (decision 309 review)
+  const where = /^gpu/.test(String(plain.backend || '')) ? 'gpu' : 'cpu';
+  // the guesses only when they were measured there too (the model loads again with its head, perhaps elsewhere)
+  const sameWhere = !m.mtp || /^gpu/.test(String(mtp.backend || '')) === (where === 'gpu');
+  // a helper the engine did not take (or a file not there) guessed nothing: a faster run then is noise (347 review)
+  const guessed = !m.helper || mtp.helper === true;
+  const best = m.mtp && sameWhere && guessed && (mtp.decodeTps || 0) > (plain.decodeTps || 0) * 1.05 ? mtp.draft : 0;
+  // the count is kept when the test chose it or the model already ran with a measured one; the phone's default (no
+  // winner over it) is not written down, so the model does not load again for the same count
+  const ran = onGpu ? m.gpuThreads : m.threads;
+  const keep = where === (onGpu ? 'gpu' : 'cpu') && (threads !== Number(first.threads) || ran > 0);
+  // what the engine found (decision 347): flash attention, the splits, the helper and why it was not used
+  const found = {};
+  for (const k of ['kv', 'fa', 'splits', 'helperWhy']) if (typeof mtp[k] === 'string' && mtp[k]) found[k] = mtp[k].slice(0, 160);
+  if (m.helper) found.helper = mtp.helper === true;
+  return { ...found, plain: plain.decodeTps || 0, mtp: m.mtp ? mtp.decodeTps || 0 : 0, read, accepted: mtp.accepted || 0, drafted: mtp.drafted || 0, draft: best, backend: where, ...(sweep.length ? { sweep } : {}), ...(keep ? { threads } : {}), ...(drafts.length ? { drafts } : {}), ...(where === 'gpu' && cpu ? { cpu } : {}) };
+}
+// how many tokens ahead the speed test lets the MTP head guess (decision 346); the engine takes up to 4
+const DRAFTS = [2, 3, 4];
+
+export const unloadLocal = () => {
+  loadedEngine = '';
+  loaded = null;
+  clearTimeout(idleTimer);
+  changed();
+  return Promise.all([LocalLlm?.unload().catch(() => {}), Llama?.unload().catch(() => {})]).then(() => {});
+};
+let beforeNative = null;
+/** Called before a phone model runs (decision 293): the image engine lets go of its memory first. */
+export const setBeforeNative = (fn) => (beforeNative = fn);
+
+/**
+ * A reply's thought goes to the reasoning panel, the rest is the answer (decision 300): <think>…</think>, and Gemma 4's
+ * <|channel>thought…<channel|> (decision 341: it showed as text, markers and all). A tag split over two pieces is held
+ * until it is whole; the engine starts the reply with <think> when the template opened it.
+ */
+const THOUGHT_TAGS = [
+  ['<think>', '</think>'],
+  ['<|channel>thought', '<channel|>'],
+];
+const STRAY = '<channel|>';
+/** A reply's thoughts taken out, for text read whole (a chat's title, a picture's prompt). */
+export const withoutThoughts = (t) => String(t).replace(/<think>[\s\S]*?(<\/think>|$)|<\|channel>thought[\s\S]*?(<channel\|>|$)/gi, '').replace(/<channel\|>/g, '');
+export function thinkSplitter(onAnswer, onThought) {
+  let buf = '';
+  let close = ''; // the tag that ends the thought we are in ('' : not in one)
+  let after = false; // just closed: the blank lines after the thought are not the answer
+  let fresh = false; // just opened: the line break after the opening tag is not the thought
+  const out = (t) => {
+    if (!t) return;
+    if (close) {
+      if (fresh) {
+        if (/^[ \t]*$/.test(t)) return; // the line break may come in a piece of its own, after spaces
+        t = t.replace(/^[ \t]*\r?\n/, '');
+        fresh = false;
+        if (!t) return;
+      }
+      return onThought(t);
+    }
+    if (after) {
+      t = t.replace(/^\s+/, '');
+      if (!t) return;
+      after = false;
+    }
+    onAnswer(t);
+  };
+  return {
+    push(piece) {
+      buf += piece;
+      for (;;) {
+        // in a thought: its own closing tag; outside: whichever opening tag comes first – or a closing "<channel|>" with
+        // no opening, which llama.cpp's own Gemma 4 reader expects too: dropped (341 review)
+        const tags = close ? [close] : [...THOUGHT_TAGS.map(([o]) => o), STRAY];
+        let at = -1;
+        let tag = '';
+        for (const t of tags) {
+          const i = buf.indexOf(t);
+          if (i >= 0 && (at < 0 || i < at)) [at, tag] = [i, t];
+        }
+        if (at >= 0) {
+          out(buf.slice(0, at));
+          buf = buf.slice(at + tag.length);
+          if (close || tag === STRAY) {
+            close = '';
+            after = true;
+            fresh = false;
+          } else {
+            close = THOUGHT_TAGS.find(([o]) => o === tag)[1];
+            fresh = true;
+          }
+          continue;
+        }
+        // keep a tail that could be the start of a tag
+        let keep = 0;
+        for (const t of tags)
+          for (let k = Math.min(t.length - 1, buf.length); k > keep; k--)
+            if (t.startsWith(buf.slice(-k))) {
+              keep = k;
+              break;
+            }
+        out(buf.slice(0, buf.length - keep));
+        buf = buf.slice(buf.length - keep);
+        return;
+      }
+    },
+    flush() {
+      out(buf);
+      buf = '';
+    },
+  };
+}
+function thinkHandlers(h) {
+  const s = thinkSplitter(
+    (t) => h.onContent?.(t),
+    (t) => h.onReasoning?.(t),
+  );
+  return {
+    ...h,
+    onContent: (t) => s.push(t),
+    onReasoning: (t) => h.onReasoning?.(t), // LiteRT-LM gives its thought apart
+    onDone: (r, x) => (s.flush(), h.onDone?.(r, x)),
+  };
+}
+
+/** The reply's text streams without its tool call; at the end the call goes to onToolCalls, as from a server. */
+function toolHandlers(h, names) {
+  const f = toolCallFilter();
+  return {
+    ...h,
+    onContent: (t) => {
+      const show = f.push(t);
+      if (show) h.onContent?.(show);
+    },
+    onDone: (reason, extra) => {
+      // cut by its length inside a call: the call goes as it is, and the tool says its arguments were cut off
+      const { text, calls } = parseToolCalls(f.text, names, { cut: reason === 'length' });
+      if (calls.length && reason !== 'cancelled') {
+        h.onToolCalls?.(calls);
+        return h.onDone?.('tool_calls', extra);
+      }
+      const rest = f.rest(text);
+      if (rest) h.onContent?.(rest);
+      h.onDone?.(reason, extra);
+    },
+    onError: (e) => {
+      // what was held back (a reply that started like a call) is not lost with the error
+      const rest = f.rest(parseToolCalls(f.text, names).text);
+      if (rest) h.onContent?.(rest);
+      h.onError?.(e);
+    },
+  };
+}
+
+/** Told when a LiteRT-LM file would not load at the chat length set in its ⚙ (decision 307): the app goes back to its own. */
+let onLengthRefused = () => {};
+export const setOnLengthRefused = (fn) => (onLengthRefused = typeof fn === 'function' ? fn : () => {});
+
+/** Same shape as streamChat's handlers: onContent, onDone, onError. Returns { cancel }. */
+export function streamLocal(args, handlers, tried) {
+  const { model, temperature, sessionId, samplers, tools, reasoningEffort } = args;
+  let { messages } = args;
+  const found = textModelById(model);
+  const native = found && tuned(found);
+  // a longer chat than the LiteRT-LM file's own: tried, and if the model does not load at it, asked again at its own
+  // length – the setting goes back, and that length is not offered again (decision 307)
+  if (tried !== true && native && native.engine !== 'llama' && native.ctx > found.ctx) {
+    let said = false;
+    let cancelled = false;
+    let run = null;
+    const first = (fn) => (...a) => ((said = true), fn?.(...a));
+    const h = {
+      ...handlers,
+      onContent: first(handlers.onContent),
+      onReasoning: first(handlers.onReasoning),
+      onError: (e) => {
+        // only "it did not load" (the native side says so) – a missing file, the image engine busy or a failed turn
+        // are not about the length
+        if (said || cancelled || !e?.load) return handlers.onError?.(e);
+        onLengthRefused(found, native.ctx, e);
+        run = streamLocal(args, handlers, true);
+      },
+    };
+    run = streamLocal(args, h, true);
+    return {
+      cancel() {
+        cancelled = true;
+        run?.cancel();
+      },
+    };
+  }
+  // thinking (decision 300): only when the chat asks, never for a title or a note
+  const thinking = reasoningEffort === 'on' && !isSideRequest(sessionId);
+  // tools (decision 299): listed in the instructions, the calls read out of the reply
+  const offered = native && tools?.length && !isSideRequest(sessionId);
+  if (offered) handlers = toolHandlers(handlers, new Set(tools.map((d) => d.function.name)));
+  // the chat's tool steps go as text even when this request has no tools (a continuation, a title)
+  if (native && (offered || hasToolTurns(messages))) messages = withTools(messages, offered ? tools : null, native.ctx);
+  // a phone model's thought markers are never shown as text, also with thinking off (341 review)
+  if (thinking || native) handlers = thinkHandlers(handlers);
+  if (native?.engine === 'llama') return streamLlama(native, { messages, temperature, sessionId, samplers, thinking }, handlers);
+  if (native) return streamNative(native, { messages, temperature, sessionId, samplers, thinking }, handlers);
+  // a phone model this app no longer knows (removed, the old in-browser one, or its entry not read yet)
+  queueMicrotask(() => handlers.onError?.(new Error('This on-device model is not on this phone any more – pick another in the model list')));
+  return { cancel() {} };
 }

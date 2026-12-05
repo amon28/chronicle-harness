@@ -49,6 +49,7 @@ const NEVER = new Set([
   'manage_mod',
   'phone_folder',
   'show_image', // only the main reply is on screen
+  'make_image', // (the picture would go under a reply nobody sees)
   'phone_write',
   'phone_delete',
   'pc_write',

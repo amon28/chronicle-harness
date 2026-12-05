@@ -334,7 +334,7 @@ async function addTrigger(args, prompt, ctx) {
   if (ans !== yes) return { ok: false, result: `The user said no (${ans}).`, display: { error: 'declined', path: 'trigger' } };
   const t = { id: 'st_' + Math.random().toString(36).slice(2, 8), prompt: prompt.slice(0, 4000), when: w, quiet: true, created: Date.now() };
   s.add(t);
-  return { ok: true, result: `Set up ${describeTask(t)}. It runs as a quiet check each time (at most ${PER_HOUR} an hour)${w.place ? '. Android needs location "Allow all the time" for it; if that is not allowed yet, Settings › Tools › 🔒 Sensitive phone access shows how' : ''}.`, display: { path: describeTrigger(w) } };
+  return { ok: true, result: `Set up ${describeTask(t)}. It runs as a quiet check each time (at most ${PER_HOUR} an hour)${w.place ? '. Android needs location "Allow all the time" for it; if that is not allowed yet, Settings › Tools & agent › 🔒 Sensitive phone access shows how' : ''}.`, display: { path: describeTrigger(w) } };
 }
 
 /** The tasks due now, and the list after running them (repeating ones move on; finished ones go). A trigger task is due

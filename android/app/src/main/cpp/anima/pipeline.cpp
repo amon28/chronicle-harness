@@ -1,0 +1,614 @@
+// See pipeline.h (decision 324).
+#include <cstdio>
+#include "pipeline.h"
+
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+
+namespace anima {
+
+namespace {
+
+constexpr int ROWS = 256, WIDTH = 1024, DRAW = 2048, GUIDE = 32;
+constexpr int32_t QWEN_ROWS = 151936, QWEN_PAD = 151643, T5_ROWS = 32128, T5_END = 1;
+constexpr float MASKED = -30000.f; // a padding row's attention bias
+
+double now() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+uint64_t splitmix(uint64_t &s) {
+    uint64_t z = (s += 0x9E3779B97F4A7C15ull);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+
+} // namespace
+
+// ---------- the arithmetic ----------
+
+std::vector<float> guideInput(const std::vector<float> &grey, int w, int h, bool channelsLast) {
+    const size_t N = (size_t)w * h;
+    std::vector<float> img(3 * N);
+    for (size_t p = 0; p < N && p < grey.size(); p++) {
+        const float g = std::min(1.f, std::max(0.f, grey[p]));
+        if (channelsLast)
+            for (int c = 0; c < 3; c++) img[3 * p + c] = g;
+        else
+            for (int c = 0; c < 3; c++) img[c * N + p] = g;
+    }
+    return img;
+}
+
+float guideEndSigma(float endPercent) {
+    if (endPercent <= 0.f) return 1.f;
+    if (endPercent >= 1.f) return 0.f;
+    const double shift = 3.0, t = 1.0 - endPercent;
+    return (float)(shift * t / (1.0 + (shift - 1.0) * t));
+}
+
+bool guideAt(float s, float endSigma) {
+    return s >= endSigma - 1e-5f;
+}
+
+std::vector<float> sigmas(int steps) {
+    // ComfyUI's ModelSamplingDiscreteFlow (shift 3): 1000 levels; its "simple" scheduler takes every 1000/steps-th
+    // from the top
+    const double shift = 3.0;
+    std::vector<float> table(1000);
+    for (int i = 0; i < 1000; i++) {
+        double t = (i + 1) / 1000.0;
+        table[(size_t)i] = (float)(shift * t / (1.0 + (shift - 1.0) * t));
+    }
+    std::vector<float> out;
+    const double every = 1000.0 / steps;
+    for (int k = 0; k < steps; k++) out.push_back(table[(size_t)(999 - (int)(k * every))]);
+    out.push_back(0.f);
+    return out;
+}
+
+void timestepEmbedding(float sigma, float *out) {
+    const int half = DRAW / 2;
+    for (int i = 0; i < half; i++) {
+        float a = sigma * std::exp(-std::log(10000.f) * (float)i / (float)half);
+        out[i] = std::cos(a);
+        out[half + i] = std::sin(a);
+    }
+}
+
+void patchify(const float *lat, float *x, int hp, int wp) {
+    const int lh = 2 * hp, lw = 2 * wp;
+    for (int py = 0; py < hp; py++)
+        for (int px = 0; px < wp; px++) {
+            float *row = x + (size_t)(py * wp + px) * 68;
+            for (int c = 0; c < 17; c++)
+                for (int dy = 0; dy < 2; dy++)
+                    for (int dx = 0; dx < 2; dx++)
+                        row[c * 4 + dy * 2 + dx] = c < 16 ? lat[((size_t)c * lh + 2 * py + dy) * lw + 2 * px + dx] : 0.f;
+        }
+}
+
+void unpatchify(const float *o, float *lat, int hp, int wp) {
+    const int lh = 2 * hp, lw = 2 * wp;
+    for (int py = 0; py < hp; py++)
+        for (int px = 0; px < wp; px++) {
+            const float *row = o + (size_t)(py * wp + px) * 64;
+            for (int dy = 0; dy < 2; dy++)
+                for (int dx = 0; dx < 2; dx++)
+                    for (int c = 0; c < 16; c++) lat[((size_t)c * lh + 2 * py + dy) * lw + 2 * px + dx] = row[dy * 32 + dx * 16 + c];
+        }
+}
+
+float Noise::next() {
+    if (has) {
+        has = false;
+        return spare;
+    }
+    // Box–Muller on two uniforms in (0, 1]
+    double u1 = ((splitmix(s) >> 11) + 1) * (1.0 / 9007199254740992.0);
+    double u2 = (splitmix(s) >> 11) * (1.0 / 9007199254740992.0);
+    double r = std::sqrt(-2.0 * std::log(u1));
+    spare = (float)(r * std::sin(2 * M_PI * u2));
+    has = true;
+    return (float)(r * std::cos(2 * M_PI * u2));
+}
+
+void eulerStep(std::vector<float> &x, const std::vector<float> &v, float s, float sn) {
+    const float dt = sn - s;
+    for (size_t i = 0; i < x.size(); i++) x[i] += dt * v[i];
+}
+
+void denoised(const std::vector<float> &x, const std::vector<float> &v, float s, std::vector<float> &out) {
+    out.resize(x.size());
+    for (size_t i = 0; i < x.size(); i++) out[i] = x[i] - s * v[i];
+}
+
+void eulerAncestralStep(std::vector<float> &x, const std::vector<float> &v, float s, float sn, Noise &n) {
+    // ComfyUI's sample_euler_ancestral_RF with eta 1: down to sn²/s, then noise back up to sn
+    std::vector<float> d;
+    denoised(x, v, s, d);
+    if (sn <= 0.f) {
+        x = d;
+        return;
+    }
+    const double down = (double)sn * sn / s, aNext = 1.0 - sn, aDown = 1.0 - down;
+    const double renoise = std::sqrt(std::max(0.0, (double)sn * sn - down * down * aNext * aNext / (aDown * aDown)));
+    const float r = (float)(down / s), keep = (float)(aNext / aDown);
+    for (size_t i = 0; i < x.size(); i++) x[i] = keep * (r * x[i] + (1 - r) * d[i]) + (float)renoise * n.next();
+}
+
+Sampler samplerOf(const std::string &name) {
+    if (name == "euler_a") return Sampler::EulerA;
+    if (name == "dpm") return Sampler::Dpm2m;
+    if (name == "res_multistep") return Sampler::ResMultistep;
+    if (name == "er_sde") return Sampler::ErSde;
+    return Sampler::Euler;
+}
+
+namespace {
+// ER-SDE's noise scaler, as ComfyUI's default: λ·(e^(λ^0.3) + 10)
+double erScale(double l) { return l * (std::exp(std::pow(l, 0.3)) + 10.0); }
+} // namespace
+
+Stepper::Stepper(Sampler k, const std::vector<float> &schedule) : kind(k), sig(schedule) {
+    if (kind != Sampler::ErSde) return;
+    // σ = 1 has no log-SNR: start a hair below, where ComfyUI's percent_to_sigma(1e-4) puts it on shift 3
+    if (sig.size() > 1 && sig[0] >= 1.f) {
+        const double t = 1.0 - 1e-4;
+        sig[0] = (float)(3.0 * t / (1.0 + 2.0 * t));
+    }
+    lam.resize(sig.size());
+    for (size_t i = 0; i < sig.size(); i++) lam[i] = sig[i] <= 0.f ? 0.0 : (double)sig[i] / (1.0 - (double)sig[i]);
+}
+
+void Stepper::step(std::vector<float> &x, const std::vector<float> &v, int i, Noise &n) {
+    const float s = sig[(size_t)i], sn = sig[(size_t)i + 1];
+    if (kind == Sampler::Euler) return eulerStep(x, v, s, sn);
+    if (kind == Sampler::EulerA) return eulerAncestralStep(x, v, s, sn, n);
+    std::vector<float> d;
+    denoised(x, v, s, d);
+    const size_t N = x.size();
+    if (sn <= 0.f) {
+        x = d; // the last step lands on the picture
+    } else if (kind == Sampler::Dpm2m) {
+        const double t = -std::log((double)s), tn = -std::log((double)sn), h = tn - t;
+        const double keep = (double)sn / s, em = std::expm1(-h);
+        if (!hasOld) {
+            for (size_t k = 0; k < N; k++) x[k] = (float)(keep * x[k] - em * d[k]);
+        } else {
+            const double r = (t + std::log((double)sig[(size_t)i - 1])) / h; // the last step's size over this one's
+            const double a = 1.0 + 1.0 / (2.0 * r), b = 1.0 / (2.0 * r);
+            for (size_t k = 0; k < N; k++) x[k] = (float)(keep * x[k] - em * (a * d[k] - b * old[k]));
+        }
+    } else if (kind == Sampler::ResMultistep) {
+        if (!hasOld) {
+            eulerStep(x, v, s, sn); // the first step has nothing to look back on
+        } else {
+            const double t = -std::log((double)s), tn = -std::log((double)sn), tp = -std::log((double)sig[(size_t)i - 1]);
+            const double h = tn - t, c2 = (tp - t) / h, z = -h;
+            const double phi1 = std::expm1(z) / z, phi2 = (phi1 - 1.0) / z;
+            double b1 = phi1 - phi2 / c2, b2 = phi2 / c2;
+            if (!std::isfinite(b1)) b1 = 0;
+            if (!std::isfinite(b2)) b2 = 0;
+            const double e = std::exp(-h);
+            for (size_t k = 0; k < N; k++) x[k] = (float)(e * x[k] + h * (b1 * d[k] + b2 * old[k]));
+        }
+    } else { // ER-SDE-Solver-3
+        const double ls = lam[(size_t)i], lt = lam[(size_t)i + 1];
+        const double as = s / ls, at = sn / lt; // 1 − σ
+        const double r = erScale(lt) / erScale(ls), ra = at / as;
+        for (size_t k = 0; k < N; k++) x[k] = (float)(ra * r * x[k] + at * (1.0 - r) * d[k]);
+        if (hasOld) {
+            const double dt = lt - ls, stepL = -dt / 200.0;
+            double S = 0, Su = 0;
+            for (int k = 0; k < 200; k++) {
+                const double pos = lt + k * stepL, sc = erScale(pos);
+                S += 1.0 / sc;
+                Su += (pos - ls) / sc;
+            }
+            S *= stepL;
+            Su *= stepL;
+            const double c2 = at * (dt + S * erScale(lt)), dl = ls - lam[(size_t)i - 1];
+            std::vector<float> dd(N);
+            for (size_t k = 0; k < N; k++) dd[k] = (float)((d[k] - old[k]) / dl);
+            for (size_t k = 0; k < N; k++) x[k] += (float)(c2 * dd[k]);
+            if (hasOldD) {
+                const double c3 = at * (dt * dt / 2.0 + Su * erScale(lt)), du = (ls - lam[(size_t)i - 2]) / 2.0;
+                for (size_t k = 0; k < N; k++) x[k] += (float)(c3 * (dd[k] - oldD[k]) / du);
+            }
+            oldD = std::move(dd);
+            hasOldD = true;
+        }
+        const double q = lt * lt - ls * ls * r * r, amp = q > 0 ? at * std::sqrt(q) * noiseScale : 0.0;
+        if (amp > 0)
+            for (size_t k = 0; k < N; k++) x[k] += (float)(amp * n.next());
+    }
+    old = std::move(d);
+    hasOld = true;
+}
+
+const char *const DEFAULT_NEGATIVE = "worst quality, low quality";
+
+float cleanCfg(float cfg) { return std::isfinite(cfg) ? std::max(1.f, std::min(12.f, cfg)) : 1.f; }
+
+void cfgMix(std::vector<float> &v, const std::vector<float> &uncond, float cfg) {
+    if (cfg == 1.f || uncond.size() != v.size()) return;
+    for (size_t i = 0; i < v.size(); i++) v[i] = uncond[i] + cfg * (v[i] - uncond[i]);
+}
+
+bool textInputs(const std::vector<int32_t> &qwenIds, const std::vector<int32_t> &t5Ids, const Tables &tab, TextInputs *o, std::string *err) {
+    std::vector<int32_t> q = qwenIds, t = t5Ids;
+    if (q.empty() || t.size() < 2) {
+        *err = "the prompt is empty";
+        return false;
+    }
+    // what the model reads: 256 Qwen tokens; 255 T5 tokens with the end token last
+    if (q.size() > (size_t)ROWS) q.resize(ROWS), o->cut = true;
+    if (t.size() > (size_t)ROWS - 1) {
+        t.resize(ROWS - 2);
+        t.push_back(T5_END);
+        o->cut = true;
+    }
+    o->qwen.assign((size_t)ROWS * WIDTH, 0.f);
+    o->t5.assign((size_t)ROWS * WIDTH, 0.f);
+    o->srcBias.assign(ROWS, 0.f);
+    o->tgtBias.assign(ROWS, 0.f);
+    o->keep.assign(ROWS, 0.f);
+    for (int r = 0; r < ROWS; r++) {
+        int32_t id = r < (int)q.size() ? q[(size_t)r] : QWEN_PAD;
+        if (id < 0 || id >= QWEN_ROWS) {
+            *err = "a prompt token out of range";
+            return false;
+        }
+        float *row = &o->qwen[(size_t)r * WIDTH];
+        if (tab.qwenQ8) {
+            const int8_t *src = tab.qwenQ8 + (size_t)id * WIDTH;
+            const float sc = tab.qwenScale[id];
+            for (int k = 0; k < WIDTH; k++) row[k] = (float)src[k] * sc;
+        } else
+            for (int k = 0; k < WIDTH; k++) row[k] = fromHalf(tab.qwenF16[(size_t)id * WIDTH + k]);
+        o->srcBias[(size_t)r] = r < (int)q.size() ? 0.f : MASKED;
+    }
+    for (int r = 0; r < ROWS; r++) {
+        if (r < (int)t.size()) {
+            int32_t id = t[(size_t)r];
+            if (id < 0 || id >= T5_ROWS) {
+                *err = "a prompt token out of range";
+                return false;
+            }
+            for (int k = 0; k < WIDTH; k++) o->t5[(size_t)r * WIDTH + k] = fromHalf(tab.t5[(size_t)id * WIDTH + k]);
+        }
+        o->tgtBias[(size_t)r] = r < (int)t.size() ? 0.f : MASKED;
+        o->keep[(size_t)r] = r < (int)t.size() ? 1.f : 0.f; // rows past the prompt come out as zero
+    }
+    return true;
+}
+
+// ---------- the engine ----------
+
+Pipeline::~Pipeline() {
+    release();
+    for (auto &m : maps_) munmap(m.first, m.second);
+}
+
+bool Pipeline::init(const std::string &dir, const std::string &runtimeDir, bool keepText, std::string *err) {
+    dir_ = dir;
+    keepText_ = keepText;
+    if (!rt_.open(runtimeDir, err)) return false;
+    try {
+        if (!qwen_.load(dir + "/qwen_tokenizer.json", err) || !t5_.load(dir + "/t5_tokenizer.json", err)) return false;
+    } catch (const std::exception &e) {
+        // a file that is JSON but not the tokenizer it should be (types where others are expected)
+        *err = std::string("a tokenizer file is damaged: ") + e.what();
+        return false;
+    }
+    auto map = [&](const std::string &name, size_t want) -> const void * {
+        int fd = open((dir + "/" + name).c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return nullptr;
+        struct stat st {};
+        void *p = MAP_FAILED;
+        if (fstat(fd, &st) == 0 && (size_t)st.st_size == want) p = mmap(nullptr, want, PROT_READ, MAP_SHARED, fd, 0);
+        close(fd);
+        if (p == MAP_FAILED) return nullptr;
+        maps_.emplace_back(p, want);
+        return p;
+    };
+    const size_t q8 = (size_t)QWEN_ROWS * WIDTH + (size_t)QWEN_ROWS * 4;
+    if (const void *p = map("qwen_embed_q8.raw", q8)) {
+        tab_.qwenQ8 = static_cast<const int8_t *>(p);
+        tab_.qwenScale = reinterpret_cast<const float *>(tab_.qwenQ8 + (size_t)QWEN_ROWS * WIDTH);
+    } else if (const void *f = map("qwen_embed_f16.raw", (size_t)QWEN_ROWS * WIDTH * 2)) {
+        tab_.qwenF16 = static_cast<const uint16_t *>(f);
+    } else {
+        *err = "the Qwen word table is missing or damaged";
+        return false;
+    }
+    tab_.t5 = static_cast<const uint16_t *>(map("t5_embed_f16.raw", (size_t)T5_ROWS * WIDTH * 2));
+    if (!tab_.t5) {
+        *err = "the T5 word table is missing or damaged";
+        return false;
+    }
+    for (const auto &n : Graph::names(rt_, dir + "/part0.bin", err))
+        if (n.size() > 1 && n[0] == 's' && n.find('x') != std::string::npos) sizes_.push_back(n.substr(1));
+    if (sizes_.empty()) {
+        if (err->empty()) *err = "the drawing model has no picture sizes";
+        return false;
+    }
+    err->clear();
+    return true;
+}
+
+void Pipeline::release() {
+    text_.release();
+    for (auto &p : part_) p.release();
+    dec_.release();
+    w_ = h_ = 0;
+}
+
+bool Pipeline::useSize(int w, int h, const std::atomic<bool> &cancel, std::string *err) {
+    if (w == w_ && h == h_ && dec_.loaded()) return true;
+    std::string key = std::to_string(w) + "x" + std::to_string(h);
+    if (std::find(sizes_.begin(), sizes_.end(), key) == sizes_.end()) {
+        *err = "this model makes no " + key + " pictures";
+        return false;
+    }
+    for (auto &p : part_) p.release();
+    dec_.release();
+    w_ = h_ = 0;
+    auto drop = [&] {
+        for (auto &p : part_) p.release();
+        dec_.release();
+    };
+    if (!dec_.load(rt_, dir_ + "/dec.bin", "s" + key, err)) return false;
+    // the layout this engine writes and reads: lat (1, 16, h/8, w/8) in, rgb (1, 3, h, w) out
+    const auto &li = dec_.inputs(), &lo = dec_.outputs();
+    auto is = [](const Port &p, std::vector<uint32_t> d) { return p.dims == d; };
+    if (li.size() != 1 || lo.size() != 1 || !is(li[0], {1, 16, (uint32_t)h / 8, (uint32_t)w / 8}) || !is(lo[0], {1, 3, (uint32_t)h, (uint32_t)w})) {
+        *err = "the picture decoder is laid out differently from what this engine knows";
+        drop();
+        return false;
+    }
+    for (int k = 0; k < 4; k++) {
+        // Stop between the parts: each is close to a gigabyte to open
+        if (cancel) {
+            *err = "cancelled";
+            drop();
+            return false;
+        }
+        if (!part_[k].load(rt_, dir_ + "/part" + std::to_string(k) + ".bin", "s" + key, err)) {
+            drop();
+            return false;
+        }
+    }
+    w_ = w;
+    h_ = h;
+    return true;
+}
+
+// the prompt → the context (ctx_), through the text model; kept for the same prompt
+bool Pipeline::encode(const std::string &prompt, const std::string *negative, Result *res) {
+    std::string &err = res->error;
+    const bool needPos = ctx_.empty() || prompt != lastPrompt_;
+    const bool needNeg = negative && (ctxNeg_.empty() || *negative != lastNeg_);
+    if (!needPos) res->cut = lastCut_;
+    if (!needPos && !needNeg) return true;
+    TextInputs ti, tn;
+    if (needPos) {
+        lastPrompt_.clear();
+        ctx_.clear();
+        if (!textInputs(qwen_.encode(prompt), t5_.encode(prompt), tab_, &ti, &err)) return false;
+    }
+    if (needNeg) {
+        lastNeg_.clear();
+        ctxNeg_.clear();
+        if (!textInputs(qwen_.encode(*negative), t5_.encode(*negative), tab_, &tn, &err)) {
+            err = "what to leave out: " + err;
+            return false;
+        }
+    }
+    // the text model is not kept with the drawing model unless the phone has room for both
+    if (!keepText_ && dec_.loaded()) {
+        for (auto &p : part_) p.release();
+        dec_.release();
+        w_ = h_ = 0;
+    }
+    if (!text_.loaded() && !text_.load(rt_, dir_ + "/text.bin", "", &err)) {
+        if (!dec_.loaded()) return false;
+        // no room beside the drawing model: it goes, and the text model is let go after each use from now on
+        for (auto &p : part_) p.release();
+        dec_.release();
+        w_ = h_ = 0;
+        keepText_ = false;
+        err.clear();
+        if (!text_.load(rt_, dir_ + "/text.bin", "", &err)) return false;
+    }
+    auto run = [&](TextInputs &in, std::vector<float> *out) {
+        out->assign((size_t)ROWS * WIDTH, 0.f);
+        return text_.run({{"qwen_emb", &in.qwen}, {"t5_emb", &in.t5}, {"src_bias", &in.srcBias}, {"tgt_bias", &in.tgtBias}, {"keep", &in.keep}}, {{"ctx", out}}, &err);
+    };
+    std::vector<float> ctx, ctxN;
+    if (needPos && !run(ti, &ctx)) return false;
+    if (needNeg && !run(tn, &ctxN)) return false;
+    if (!keepText_) text_.release();
+    if (needPos) {
+        ctx_ = std::move(ctx);
+        lastPrompt_ = prompt;
+        lastCut_ = ti.cut;
+        res->cut = ti.cut;
+    }
+    if (needNeg) {
+        ctxNeg_ = std::move(ctxN);
+        lastNeg_ = *negative;
+    }
+    return true;
+}
+
+// decision 359: the guide picture → the guide embedding every drawing piece reads, through the guide reader for this size
+bool Pipeline::readGuide(const Request &req, int L, std::vector<float> *cemb, std::string *err) {
+    const std::string key = std::to_string(w_) + "x" + std::to_string(h_);
+    const size_t N = (size_t)w_ * h_;
+    std::vector<float> grey(N);
+    FILE *f = fopen(req.guidePath.c_str(), "rb");
+    const size_t got = f ? fread(grey.data(), sizeof(float), N, f) : 0;
+    if (f) fclose(f);
+    if (got != N) {
+        *err = "the guide picture could not be read";
+        return false;
+    }
+    Graph g;
+    if (!g.load(rt_, req.guideBin, "s" + key, err)) {
+        *err = "the guide reader has nothing for " + key + " pictures (" + *err + ")";
+        return false;
+    }
+    const auto &gi = g.inputs(), &go = g.outputs();
+    const std::vector<uint32_t> first = { 1, 3, (uint32_t)h_, (uint32_t)w_ }, last = { 1, (uint32_t)h_, (uint32_t)w_, 3 };
+    if (gi.size() != 1 || go.size() != 1 || (gi[0].dims != first && gi[0].dims != last) || go[0].dims != std::vector<uint32_t>{ 1, (uint32_t)L, (uint32_t)GUIDE }) {
+        *err = "the guide reader is laid out differently from what this engine knows";
+        return false;
+    }
+    std::vector<float> img = guideInput(grey, w_, h_, gi[0].dims == last);
+    std::vector<float> out((size_t)L * GUIDE);
+    if (!g.run({{gi[0].name, &img}}, {{go[0].name, &out}}, err)) return false;
+    *cemb = std::move(out);
+    return true;
+}
+
+bool Pipeline::decode(const std::vector<float> &lat, std::vector<uint8_t> *rgba, std::string *err) {
+    const size_t N = (size_t)w_ * h_;
+    std::vector<float> rgb(3 * N);
+    if (!dec_.run({{"lat", &lat}}, {{"rgb", &rgb}}, err)) return false;
+    rgba->resize(4 * N);
+    auto byte = [](float v) { return (uint8_t)std::lround(std::fmin(std::fmax(v, 0.f), 1.f) * 255.f); };
+    for (size_t p = 0; p < N; p++) {
+        (*rgba)[4 * p] = byte(rgb[p]);
+        (*rgba)[4 * p + 1] = byte(rgb[N + p]);
+        (*rgba)[4 * p + 2] = byte(rgb[2 * N + p]);
+        (*rgba)[4 * p + 3] = 255;
+    }
+    return true;
+}
+
+Result Pipeline::generate(const Request &req, const std::function<void(int, int)> &progress,
+                          const std::function<void(const std::vector<uint8_t> &, int, int, int)> &preview, const std::atomic<bool> &cancel) {
+    Result res;
+    std::string &err = res.error;
+    if (req.steps < 1 || req.steps > 50) {
+        err = "steps must be 1 to 50";
+        return res;
+    }
+    struct Burst {
+        Runtime &rt;
+        explicit Burst(Runtime &r) : rt(r) { rt.burst(true); }
+        ~Burst() {
+            // each stage after the last step says how long it took (decision 332): a picture that stops at "8 of 8" shows where
+            double t = now();
+            rt.burst(false);
+            fprintf(stderr, "anima: NPU back to normal power in %.0f ms\n", now() - t);
+            fflush(stderr);
+        }
+    } burst(rt_);
+
+    double t0 = now();
+    // decision 365: above CFG 1, the drawing model also runs with what to leave out, each step
+    const float cfg = cleanCfg(req.cfg);
+    const bool guidedByCfg = cfg > 1.f;
+    std::string neg = req.negative;
+    if (neg.find_first_not_of(" \t\r\n") == std::string::npos) neg = DEFAULT_NEGATIVE;
+    if (!encode(req.prompt, guidedByCfg ? &neg : nullptr, &res)) return res;
+    const std::vector<float> &ctx = ctx_;
+    const std::vector<float> &ctxN = ctxNeg_;
+    double t1 = now();
+    res.msText = t1 - t0;
+    if (cancel) {
+        err = "cancelled";
+        return res;
+    }
+    if (!useSize(req.width, req.height, cancel, &err)) {
+        // both models at once did not fit: the text model goes, and is let go after each use from now on
+        if (err == "cancelled" || !text_.loaded()) return res;
+        text_.release();
+        keepText_ = false;
+        err.clear();
+        if (!useSize(req.width, req.height, cancel, &err)) return res;
+    }
+    double t2 = now();
+    res.msLoad = t2 - t1;
+
+    const int hp = h_ / 16, wp = w_ / 16, L = hp * wp;
+    std::vector<float> sig = sigmas(req.steps);
+    std::vector<float> lat((size_t)16 * (h_ / 8) * (w_ / 8)), v(lat.size()), vU(guidedByCfg ? lat.size() : 0), d;
+    Noise noise(req.seed), fresh(req.seed ^ 0xA5A5A5A5DEADBEEFull);
+    for (auto &x : lat) x = noise.next() * sig[0];
+    std::vector<float> x((size_t)L * 68), emb(DRAW), embN(DRAW), lora(3 * DRAW), h((size_t)L * DRAW), h2((size_t)L * DRAW),
+        out((size_t)L * 64), cemb((size_t)L * GUIDE, 0.f), st(1, 0.f);
+    // decision 359: a guide picture is read once, then followed for the first part of the way (st 0 after: no guide)
+    const bool guided = !req.guidePath.empty();
+    if (guided) {
+        if (!readGuide(req, L, &cemb, &err)) return res;
+        fprintf(stderr, "anima: guide picture read in %.0f ms\n", now() - t2);
+        fflush(stderr);
+    }
+    const float endSigma = guideEndSigma(req.guideEnd);
+    Stepper stepper(samplerOf(req.sampler), sig); // decision 362
+    const std::vector<float> &lv = stepper.levels();
+    for (int i = 0; i < req.steps; i++) {
+        const float s = lv[(size_t)i];
+        st[0] = guided && guideAt(s, endSigma) ? req.guideStrength : 0.f;
+        timestepEmbedding(s, emb.data());
+        patchify(lat.data(), x.data(), hp, wp);
+        // the drawing model's velocity with a context (the prompt's, or what to leave out)
+        auto model = [&](const std::vector<float> &c, std::vector<float> *vel) {
+            if (!part_[0].run({{"x", &x}, {"emb", &emb}, {"ctx", &c}, {"cemb", &cemb}, {"st", &st}}, {{"x_out", &h}, {"emb_out", &embN}, {"lora_out", &lora}}, &err))
+                return false;
+            for (int k = 1; k <= 2; k++) {
+                if (!part_[k].run({{"x", &h}, {"emb", &embN}, {"lora", &lora}, {"ctx", &c}, {"cemb", &cemb}, {"st", &st}}, {{"x_out", &h2}}, &err))
+                    return false;
+                std::swap(h, h2);
+            }
+            if (!part_[3].run({{"x", &h}, {"emb", &embN}, {"lora", &lora}, {"ctx", &c}, {"cemb", &cemb}, {"st", &st}}, {{"out", &out}}, &err))
+                return false;
+            unpatchify(out.data(), vel->data(), hp, wp);
+            return true;
+        };
+        if (!model(ctx, &v)) return res;
+        if (guidedByCfg) {
+            if (cancel) {
+                err = "cancelled";
+                return res;
+            }
+            if (!model(ctxN, &vU)) return res;
+            cfgMix(v, vU, cfg);
+        }
+        if (cancel) {
+            err = "cancelled";
+            return res;
+        }
+        if (preview && req.previewEvery > 0 && (i + 1) % req.previewEvery == 0 && i + 1 < req.steps) {
+            denoised(lat, v, s, d);
+            std::vector<uint8_t> px;
+            if (decode(d, &px, &err)) preview(px, w_, h_, i + 1);
+            err.clear();
+        }
+        stepper.step(lat, v, i, fresh);
+        if (progress) progress(i + 1, req.steps);
+    }
+    double t3 = now();
+    res.msDraw = t3 - t2;
+    fprintf(stderr, "anima: %d steps in %.0f ms; decoding the picture\n", req.steps, res.msDraw);
+    fflush(stderr);
+    if (!decode(lat, &res.rgba, &err)) return res;
+    fprintf(stderr, "anima: decoded in %.0f ms\n", now() - t3);
+    fflush(stderr);
+    res.width = w_;
+    res.height = h_;
+    res.msDecode = now() - t3;
+    return res;
+}
+
+} // namespace anima

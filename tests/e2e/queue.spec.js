@@ -27,7 +27,7 @@ test('a queued message can be removed, and stopping the reply keeps the queue fr
   await app.fill('#input', 'never mind this');
   await app.click('#send-btn');
   await expect(app.locator('#queue-bar .queue-item')).toHaveCount(1);
-  await app.click('#queue-bar .queue-item button');
+  await app.click('#queue-bar .queue-item .queue-x');
   await expect(app.locator('#queue-bar')).toBeHidden();
   await app.fill('#input', 'second one');
   await app.click('#send-btn');
@@ -51,6 +51,21 @@ test('steer interrupts a plain reply and answers the new message right away', as
   await idle(app);
 });
 
+// decision 291: a queued message can be used to steer after all
+test('↪ on a queued message steers with it now: a plain reply is interrupted and it is answered', async ({ app }) => {
+  await app.fill('#input', 'LONGTHINK tell me a long story');
+  await app.click('#send-btn');
+  await expect(app.locator('body')).toHaveClass(/streaming/);
+  await app.fill('#input', 'actually, make it short');
+  await app.click('#send-btn'); // queued
+  await expect(app.locator('#queue-bar .queue-item')).toHaveCount(1);
+  await app.click('#queue-bar .queue-item .queue-steer');
+  await expect(app.locator('.msg.user')).toHaveCount(2, { timeout: 10000 });
+  await expect(app.locator('.msg.user').last()).toContainText('make it short');
+  await idle(app);
+  await expect(app.locator('#queue-bar')).toBeHidden();
+});
+
 test.describe('agent turn', () => {
   test.use({ appSettings: { prefs: { tools: true } } });
   test('steering during tool work reaches the model at its next step', async ({ app, request }) => {
@@ -65,5 +80,21 @@ test.describe('agent turn', () => {
     const iTool = last.findIndex((m) => m.role === 'tool');
     expect(iTool).toBeGreaterThan(0);
     expect(last[iTool + 1]).toMatchObject({ role: 'user', content: 'use blue' });
+  });
+  test('↪ on a queued message during tool work reaches the model at its next step', async ({ app, request }) => {
+    await app.fill('#input', 'SLOWTOOL write me a file');
+    await app.click('#send-btn');
+    await expect(app.locator('body')).toHaveClass(/streaming/);
+    await app.fill('#input', 'use green');
+    await app.click('#send-btn'); // queued
+    await expect(app.locator('#queue-bar .queue-item')).toHaveCount(1);
+    await app.click('#queue-bar .queue-item .queue-steer');
+    await expect(app.locator('#queue-bar')).toBeHidden();
+    await idle(app);
+    await expect(app.locator('.steer-note')).toContainText('use green');
+    await expect(app.locator('.msg.user')).toHaveCount(1); // it went into the turn, not after it
+    const last = (await requests(request)).at(-1).messages;
+    const iTool = last.findIndex((m) => m.role === 'tool');
+    expect(last[iTool + 1]).toMatchObject({ role: 'user', content: 'use green' });
   });
 });

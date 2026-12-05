@@ -129,9 +129,12 @@ export function routeToClaudeCode(conv, settings, opts = {}) {
 // a new session gets the chat so far: up to ~250,000 characters (~60K tokens), the newest kept – it was 12,000, which
 // left a long roleplay with a few pages of its story (decision 252). Roleplays name the speakers.
 export function withEarlierTurns(messages, text, max = 250000, { userName = 'User', charName = 'Assistant' } = {}) {
-  const earlier = (messages || []).filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.greeting && !(m.acpUnsent && m.role === 'assistant') && typeof m.content === 'string' && m.content.trim());
+  // the greeting (the roleplay's opening, the one picked among its alternates) is part of the story (decision 281): it
+  // was left out, so Claude Code answered the user's first line with an opening of its own
+  const earlier = (messages || []).filter((m) => (m.role === 'user' || m.role === 'assistant') && !(m.acpUnsent && m.role === 'assistant') && typeof m.content === 'string' && m.content.trim());
   if (!earlier.length) return text;
-  let body = earlier.map((m) => `${m.role === 'user' ? userName : charName}: ${m.content.trim()}`).join('\n\n');
+  const line = (m) => (m.greeting ? `${charName} (the story's opening – already written, continue from it): ${m.content.trim()}` : `${m.role === 'user' ? userName : charName}: ${m.content.trim()}`);
+  let body = earlier.map(line).join('\n\n');
   if (body.length > max) body = '…' + body.slice(-max);
   return `Earlier in this chat (before you joined it, for context):\n\n${body}\n\n---\n\n${text}`;
 }

@@ -1,0 +1,110 @@
+// The living lorebook (decision 290, owner: "is a dynamic lorebook for rp possible? when a character gets introduced
+// or an information gets updated the lorebook will get updated too"). After roleplay replies a helper model reads the
+// newest messages and adds entries for what the story introduced, or updates an entry whose facts changed. The entries
+// go into a lorebook of the chat's own (the character's shared one is never touched), they apply at once, and the
+// reply that caused them shows what changed, with Undo.
+import { newEntry, newLorebook } from './lore.js';
+
+export const LIVING_LORE_SYSTEM = `You keep a roleplay's lorebook (world info) up to date as the story goes on.
+A lorebook entry is a short fact sheet about ONE specific thing – a named person, a place, a group, an item, an ability, a rule of the world, or an event that will matter again. It is added to the prompt when its keywords come up.
+You get the story's own entries (which you may change), the names of the entries it already has elsewhere (never repeat those), and the newest messages.
+Do:
+- "add" an entry for someone or something the newest messages introduced that will matter again (a new character who got a name, a new place, an item, a rule).
+- "update" one of the story's own entries when the newest messages changed its facts (moved, got hurt, changed job or relationship, a secret came out). Give the whole new content – what still holds plus what changed.
+Never:
+- invent anything the messages do not establish;
+- add the main characters themselves (their cards describe them), or passing details;
+- change an entry that only came up again without new facts.
+Entry format: "name" (short title), "keys" (2–6 words people would write when it comes up, with nicknames), "content" (2–6 plain sentences, present tense, third person, concrete facts).
+At most 4 changes. If nothing needs to change – most of the time – return an empty list.
+Reply with ONLY JSON: {"changes": [{"op": "add" | "update", "name": "...", "keys": ["..."], "content": "..."}]}`;
+
+const norm = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+export function buildLivingRequest({ recent, own = [], elsewhere = [], charName, userName }) {
+  const mine = own.length ? own.map((e) => `- ${e.name} [keys: ${(e.keys || []).join(', ')}]: ${String(e.content || '').replace(/\s+/g, ' ').slice(0, 700)}`).join('\n') : '(none yet)';
+  const other = elsewhere.length ? elsewhere.map((n) => `- ${n}`).join('\n') : '(none)';
+  return `Roleplay between ${charName} and ${userName}.\n\nTHE STORY'S OWN ENTRIES (you may update these):\n${mine}\n\nENTRIES IT HAS ELSEWHERE (never add these again):\n${other}\n\nNEWEST MESSAGES:\n${recent}`;
+}
+
+/** Model text → at most 4 clean changes. An "update" of an entry the story does not own becomes nothing. */
+export function parseLivingChanges(text, { own = [], elsewhere = [], main = [] } = {}) {
+  let json;
+  try {
+    const m = String(text || '').match(/\{[\s\S]*\}/);
+    json = JSON.parse(m ? m[0] : text);
+  } catch {
+    return [];
+  }
+  const list = Array.isArray(json) ? json : json?.changes;
+  if (!Array.isArray(list)) return [];
+  const ownBy = new Map(own.map((e) => [norm(e.name), e]));
+  const taken = new Set([...elsewhere, ...main].map(norm));
+  const out = [];
+  for (const raw of list) {
+    const content = String(raw?.content || '').trim().slice(0, 1200);
+    const keys = [...new Set((Array.isArray(raw?.keys) ? raw.keys : String(raw?.keys || '').split(',')).map((k) => String(k).trim()).filter(Boolean))].slice(0, 6);
+    const name = String(raw?.name || keys[0] || '').trim().slice(0, 60);
+    if (!content || !name) continue;
+    const mine = ownBy.get(norm(name));
+    if (mine) {
+      // an "add" of something the story already has is an update of it; one with nothing new is left out
+      if (norm(mine.content) === norm(content) && (!keys.length || keys.every((k) => (mine.keys || []).some((x) => norm(x) === norm(k))))) continue;
+      out.push({ op: 'update', name: mine.name, keys: keys.length ? keys : mine.keys || [], content });
+    } else if (raw?.op !== 'update' || !taken.has(norm(name))) {
+      if (taken.has(norm(name)) || !keys.length) continue;
+      out.push({ op: 'add', name, keys, content });
+      taken.add(norm(name));
+      ownBy.set(norm(name), { name, keys, content });
+    }
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
+/** The chat's own lorebook: found by its chat id, or made (and put on the chat). → { book, made } */
+export function chatBook(lorebooks, conv, title) {
+  let book = lorebooks.find((b) => b.chatId === conv.id);
+  if (book) return { book, made: false };
+  book = { ...newLorebook(`${title || 'Story'} – living lore`), chatId: conv.id, living: true };
+  lorebooks.push(book);
+  conv.lorebookIds = [...new Set([...(conv.lorebookIds || []), book.id])];
+  return { book, made: true };
+}
+
+/** Apply the changes to the book. → what changed, to show and to undo: [{ op, id, name, before? }] */
+export function applyLivingChanges(book, changes, now = Date.now()) {
+  const done = [];
+  for (const c of changes) {
+    if (c.op === 'update') {
+      const e = book.entries.find((x) => norm(x.name) === norm(c.name));
+      if (!e) continue;
+      done.push({ op: 'update', id: e.id, name: e.name, before: { content: e.content, keys: [...(e.keys || [])] } });
+      e.content = c.content;
+      e.keys = c.keys;
+      e.updatedAt = now;
+    } else {
+      const e = { ...newEntry(), name: c.name, keys: c.keys, content: c.content, auto: true, addedAt: now };
+      book.entries.push(e);
+      done.push({ op: 'add', id: e.id, name: e.name });
+    }
+  }
+  return done;
+}
+
+/** Undo: an added entry goes, an updated one gets its words back (newest first). */
+export function undoLivingChanges(book, done) {
+  for (const c of [...done].reverse()) {
+    const i = book.entries.findIndex((x) => x.id === c.id);
+    if (i < 0) continue;
+    if (c.op === 'add') book.entries.splice(i, 1);
+    else Object.assign(book.entries[i], { content: c.before.content, keys: c.before.keys });
+  }
+}
+
+/** "📖 Lorebook: added Daniel, Patricia · updated Emily" */
+export function livingSummary(done) {
+  const add = done.filter((c) => c.op === 'add').map((c) => c.name);
+  const upd = done.filter((c) => c.op === 'update').map((c) => c.name);
+  return [add.length ? `added ${add.join(', ')}` : '', upd.length ? `updated ${upd.join(', ')}` : ''].filter(Boolean).join(' · ');
+}

@@ -44,7 +44,7 @@ export function skillMd(k) {
     `description: ${JSON.stringify(desc)}`,
     '---',
     '',
-    `<!-- Written by Chronicle from its skill "${k.name}" – edit it in Chronicle (Settings › Skills); changes here are replaced. Chronicle's own tools named below (browser, phone_read, memory…) are the mcp__chronicle__* tools in Claude Code. -->`,
+    `<!-- Written by Chronicle from its skill "${k.name}" – edit it in Chronicle (Settings › Tools & agent › Skills); changes here are replaced. Chronicle's own tools named below (browser, phone_read, memory…) are the mcp__chronicle__* tools in Claude Code. -->`,
     '',
     String(k.instructions || '').trim(),
     '',

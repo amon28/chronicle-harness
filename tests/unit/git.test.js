@@ -1,10 +1,20 @@
 import { describe, it, expect } from 'vitest';
-import { repo } from '../../src/git.js';
+import { repo, UNSAFE_PATH } from '../../src/git.js';
 
 const enc = (s) => new TextEncoder().encode(s);
 const dec = (b) => new TextDecoder().decode(b);
 
 describe('git in the workspace', () => {
+  it('a file name git refuses stays out of the commit instead of stopping it (decision 328 review)', async () => {
+    expect(['x/.GIT', '.Git/config', 'a/git~1', 'a/. ', '...', 'ok/.gitignore', 'b/..x'].map(UNSAFE_PATH)).toEqual([true, true, true, true, true, false, false]);
+    const w = { files: { 'app.py': { data: enc('print(1)\n') }, 'odd/.GIT': { data: enc('x') }, 'git~1': { data: enc('y') } } };
+    const store = {};
+    const r = repo(w, store);
+    const c = await r.commitAll('first');
+    expect(c).toMatch(/^[0-9a-f]{40}$/);
+    expect((await r.changes(c)).map((x) => x.path)).toEqual(['app.py']);
+  });
+
   it('commits changes, lists them, and restores an earlier version', async () => {
     const w = { files: { 'app.py': { data: enc('print(1)\n') }, 'docs/readme.md': { data: enc('# hi\n') } } };
     const store = {};

@@ -1,4 +1,4 @@
-import { test, expect, send, MOCK } from './helpers.js';
+import { test, expect, send, MOCK, lastRequest } from './helpers.js';
 
 test.use({ appSettings: { prefs: { tools: true } } });
 const requests = async (request) => (await (await request.get(MOCK + '/__requests')).json()).filter((r) => r.messages);
@@ -26,6 +26,13 @@ test('ask_user can be skipped, which tells the model to decide', async ({ app, r
 });
 
 test('todo_write shows a progress chip and the list', async ({ app }) => {
+  await app.route('**/chat/completions', async (route) => {
+    // this test looks at the list as the model left it: the app's to-do check (decision 280) is answered with plain text
+    const body = route.request().postDataJSON?.() || {};
+    const last = [...(body.messages || [])].reverse().find((m) => m.role === 'user');
+    if (/^\[To-do check/.test(String(last?.content || ''))) return route.fulfill({ status: 200, contentType: 'text/event-stream', body: 'data: {"choices":[{"delta":{"content":"Still going."}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n' });
+    return route.continue();
+  });
   await send(app, 'PLANME build a page');
   await expect(app.locator('#todo-btn')).toContainText('1/3');
   await expect(app.locator('#todo-btn')).toContainText('Write the page');
@@ -34,6 +41,18 @@ test('todo_write shows a progress chip and the list', async ({ app }) => {
   await expect(app.locator('#todo-items li')).toHaveText(['☑ Look at the site', '▶ Write the page', '☐ Test on a phone']);
   await app.click('#todo-clear');
   await expect(app.locator('#todo-btn')).toBeHidden();
+});
+
+// Decision 280: a model that finishes with items still open is sent back once to bring the list in line
+test('finishing with open to-do items: sent back once, the list is closed, and the chat says why', async ({ app, request }) => {
+  await send(app, 'PLANME build a page');
+  await expect(app.locator('.steer-note.check-note')).toContainText('📋 2 to-do items were still open – sent back once to update the list');
+  await expect(app.locator('#todo-btn')).toBeHidden(); // all done: the chip goes away
+  const req = await lastRequest(request);
+  const sent = JSON.stringify(req.messages);
+  expect(sent).toContain('[To-do check – from the app, not from the user] You are finishing, but your to-do list still has 2 open items');
+  // the list in the chat shows it closed
+  await expect(app.locator('.msg.assistant').last().locator('.tool-card .todo-list').last()).not.toContainText('▶');
 });
 
 test('several questions come as pages with back / next arrows, and one answer goes back', async ({ app, request }) => {

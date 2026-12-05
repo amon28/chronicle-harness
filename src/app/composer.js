@@ -16,6 +16,9 @@ import { $, appMode, chatPersona, convIsRp, currentModel, effortOptions, el, ena
 import { avatarEl } from '../personas.js';
 import { autoGrow, impersonate, input, send } from './engine.js';
 import { modHost } from './modhost.js';
+import { chooseOne } from './choose.js';
+import { openSettings } from './settings.js';
+import { fillPresetPage } from './rppresets-ui.js';
 import { setupFence } from './fence.js';
 import { loadWs, openFiles, openWsFile, setPreviewButton, setViewing, wsMem } from './extras.js';
 import { renderMessages, updateContextChip } from './render.js';
@@ -28,7 +31,7 @@ function slashMatches() {
   const m = v.match(/^\/([\w-]*)$/) || v.match(/^\/([\w-]*)\s/);
   if (!m || (v.includes(' ') && !v.match(/^\/[\w-]*$/))) return null;
   const q = m[1].toLowerCase();
-  const builtins = [{ id: 'b_imp', cmd: 'impersonate', title: `Write my next message (as ${userName()})`, text: '', builtin: 'impersonate' }, { id: 'b_compact', cmd: 'compact', title: 'Summarize older messages now (add what the summary must keep)', text: '', modCmd: true }, { id: 'b_voice', cmd: 'voice', title: 'Voice mode: talk and listen, hands-free (or hold the mic)', text: '', modCmd: true }, { id: 'b_polish', cmd: 'polish', title: 'Tidy my message (spelling, grammar, flow) before I send it', text: '', modCmd: true }, { id: 'b_guide', cmd: 'guide', title: 'Steer the next reply without saying anything (e.g. /guide she finally tells the truth)', text: '', modCmd: true }, { id: 'b_btw', cmd: 'btw', title: 'Ask a side question – answered beside the chat, not added to it (works while a reply runs)', text: '', modCmd: true }];
+  const builtins = [{ id: 'b_imp', cmd: 'impersonate', title: `Write my next message (as ${userName()})`, text: '', builtin: 'impersonate' }, { id: 'b_compact', cmd: 'compact', title: 'Summarize older messages now (add what the summary must keep)', text: '', modCmd: true }, { id: 'b_voice', cmd: 'voice', title: 'Voice mode: talk and listen, hands-free (or hold the mic)', text: '', modCmd: true }, { id: 'b_polish', cmd: 'polish', title: 'Tidy my message (spelling, grammar, flow) before I send it', text: '', modCmd: true }, { id: 'b_guide', cmd: 'guide', title: 'Steer the next reply without saying anything (e.g. /guide she finally tells the truth)', text: '', modCmd: true }, { id: 'b_imagine', cmd: 'imagine', title: 'Make an image on this phone (on-device model, offline)', text: '', modCmd: true }, { id: 'b_btw', cmd: 'btw', title: 'Ask a side question – answered beside the chat, not added to it (works while a reply runs)', text: '', modCmd: true }];
   if (toolsOn(state.current)) builtins.push({ id: 'b_plan', cmd: 'plan', title: state.current?.planMode ? 'Turn plan mode off' : 'Plan first: nothing changes until you approve', text: '', builtin: 'plan' });
   if (toolsOn(state.current)) builtins.push({ id: 'b_goal', cmd: 'goal', title: 'Keep working until this is done (/goal off to drop)', text: '', modCmd: true });
   const modCmds = modHost.commands().map((c) => ({ id: 'mod_' + c.mod + '_' + c.cmd, cmd: c.cmd, title: c.title, text: '', modCmd: true }));
@@ -231,7 +234,6 @@ function openSnippets() {
   $('#snip-editor').hidden = true;
   $('#snip-main').hidden = false;
   openDrawer(false);
-  openSheet('#settings-sheet', false);
   openSheet('#snippets-sheet', true);
 }
 function editSnippet(s) {
@@ -355,7 +357,7 @@ $('#cmp-video').onclick = async () => {
     if (why) toast(why, 4500);
   }
 };
-$('#cmp-persona').onclick = () => (closeCompose(), hooks.openChatSheet?.());
+$('#cmp-persona').onclick = () => (closeCompose(), hooks.openPersonaPicker?.()); // a group: its members
 $('#cmp-impersonate').onclick = () => (closeCompose(), impersonate());
 $('#file-input').onchange = async (e) => {
   const picked = [...e.target.files];
@@ -369,7 +371,7 @@ export async function attachFiles(picked) {
   for (const f of picked) {
     try {
       // a binary data file is refused only in a chat without tools: with them it goes to the workspace (decision 275)
-      state.pending.push(await readAttachment(f, { allowImages: supportsImages(currentModel()), tools: !state.current || toolsOn(state.current) }));
+      state.pending.push(await readAttachment(f, { allowImages: !!hooks.ccShown?.() || supportsImages(hooks.chatModel()), tools: !state.current || toolsOn(state.current) }));
     } catch (err) {
       errors.push(err.message || `Could not read ${f.name}`);
     }
@@ -481,31 +483,43 @@ function renderAttachments() {
   });
   if (attaching) a.append(el('div', 'file-chip loading', 'Reading…'));
   const tokens = state.pending.reduce((n, x) => n + (x.text && !(x.zip && toolsOn()) ? approxTokens(x.text) : 0), 0);
-  const ctx = currentModel()?.limit?.context;
-  if (ctx && tokens > ctx * 0.8) a.append(el('div', 'attach-warn', `Attachments (~${tokens.toLocaleString()} tokens) may not fit ${currentModel().name}'s context window.`));
+  const cm = hooks.chatModel();
+  const ctx = cm?.limit?.context;
+  if (ctx && tokens > ctx * 0.8) a.append(el('div', 'attach-warn', `Attachments (~${tokens.toLocaleString()} tokens) may not fit ${cm.name}'s context window.`));
 }
 
 // ---------- models ----------
-/** The model this chat uses: the selected one, the one its roleplay preset picks, or a Claude Code one (decision 165). */
-const shownModel = () => {
-  const cc = hooks.ccShown?.();
-  if (cc) return cc;
-  const here = hooks.presetHere?.();
-  return here?.decides ? state.models.find((x) => x.id === here.model) || currentModel() : currentModel();
+/** The model this chat uses (hooks.modelHere, decision 303) – or a Claude Code one (decision 165). */
+const shownModel = () => hooks.ccShown?.() || hooks.chatModel?.() || currentModel();
+const EFFORT_SUB = {
+  off: 'No thinking – fastest',
+  none: 'No thinking – fastest',
+  minimal: 'Barely thinks',
+  low: 'Thinks a little',
+  medium: 'Thinks a fair amount',
+  high: 'Thinks hard – slower, uses more of your allowance',
+  xhigh: 'Thinks very hard – slowest',
+  max: 'Thinks as long as it needs – slowest',
+  on: 'Thinks before answering – slower, often better',
 };
+const effortLabel = (o, m) => (o === 'default' ? (m?.source === 'local' ? 'Off' : 'Default') : o === 'on' ? 'On' : o[0].toUpperCase() + o.slice(1));
 function updateModelUI() {
-  const here = hooks.presetHere?.();
+  const cc = hooks.ccShown?.();
+  const here = cc ? null : hooks.modelHere?.();
   const m = shownModel();
   const label = m?.source === 'claudecode' && !m.name.startsWith('Claude Code') ? `Claude Code · ${m.name}` : m?.name;
-  $('#model-name').textContent = (m ? label : state.settings.model || 'Select model') + (here?.decides && !here.pinned ? ` · ${here.preset?.name || 'preset'}` : '');
-  $('#model-btn').title = here?.decides && !here.pinned ? `Picked by the roleplay preset “${here.preset?.name}”` : '';
+  $('#model-name').textContent = (m ? label : state.settings.model || 'Select model') + (here?.by === 'preset' ? ` · ${here.preset?.name || 'preset'}` : '');
+  $('#model-btn').title =
+    here?.by === 'preset' ? `Picked by the roleplay preset “${here.preset?.name}”` : here?.by === 'persona' ? `${here.persona?.name}’s own model` : here?.by === 'pin' ? 'Picked for this chat' : '';
   renderAttachments();
   updateContextChip();
   const opts = effortOptions(m);
   const eb = $('#effort-btn');
   eb.hidden = !opts.length;
-  const cur = here?.decides ? here.effort : state.settings.effort?.[m?.id];
-  eb.textContent = `🧠 ${opts.includes(cur) ? cur : 'default'}`;
+  const cur = here ? here.effort : state.settings.effort?.[m?.id];
+  // a phone model thinks only when asked (decision 300): its default is off
+  eb.textContent = `🧠 ${opts.includes(cur) ? effortLabel(cur, m).toLowerCase() : m?.source === 'local' ? 'off' : 'default'}`;
+  eb.title = `Thinking for ${m?.name || 'this model'}`;
   hooks.updatePresetChip?.();
   hooks.toolsChanged?.(); // the tools chip says when this model cannot use tools (decision 275)
 }
@@ -513,14 +527,32 @@ hooks.updateModelUI = () => updateModelUI();
 // the chat's start screen names the same model as the header (not the app-wide default a Claude Code or preset chat does not use)
 hooks.shownModelName = () => { const m = shownModel(); return m ? (m.source === 'claudecode' && !m.name.startsWith('Claude Code') ? `Claude Code · ${m.name}` : m.name) : ''; };
 
-$('#effort-btn').onclick = () => {
-  const here = hooks.presetHere?.();
-  if (here?.decides && !here.pinned && here.preset?.effort) return toast(`The effort is set in the preset “${here.preset.name}” (Settings › Roleplay prompts & preset)`);
+// 🧠 the model's thinking levels in one list (decision 303) – one tap to any level, saved for the model
+$('#effort-btn').onclick = async () => {
+  const cc = hooks.ccShown?.();
+  const here = cc ? null : hooks.modelHere?.();
   const m = shownModel();
-  const opts = ['default', ...effortOptions(m)];
+  if (!m) return;
+  // the preset's effort counts in its roleplays unless a model is picked for the chat (effortFor)
+  if (here?.preset?.effort && here.by !== 'pin') {
+    const v = await chooseOne(`🧠 Thinking – ${m.name}`, [{ label: 'Edit the preset…', sub: 'Settings › Roleplay presets', value: 'edit' }], `The roleplay preset “${here.preset.name}” sets it to ${here.preset.effort} in this chat. Pick another model for this chat to set it here.`);
+    if (v === 'edit') {
+      openSettings('rppreset');
+      fillPresetPage(here.preset.id); // the chat's preset, not the default one
+    }
+    return;
+  }
   const cur = state.settings.effort?.[m.id] || 'default';
-  const next = opts[(opts.indexOf(cur) + 1) % opts.length];
-  state.settings.effort = { ...state.settings.effort, [m.id]: next === 'default' ? undefined : next };
+  const local = m.source === 'local';
+  const opts = ['default', ...effortOptions(m)].map((o) => ({
+    label: effortLabel(o, m),
+    sub: o === 'default' ? (local ? 'Answers straight away' : 'As the model does by itself') : EFFORT_SUB[o] || '',
+    value: o,
+    current: o === cur,
+  }));
+  const v = await chooseOne(`🧠 Thinking – ${m.name}`, opts, 'Kept for this model in every chat.');
+  if (v == null || v === cur) return;
+  state.settings.effort = { ...state.settings.effort, [m.id]: v === 'default' ? undefined : v };
   saveSettings(state.settings);
   updateModelUI();
 };
@@ -618,6 +650,8 @@ const isClaudeModel = (m) => /(^|\/)claude[-.]/i.test(String(m?.apiModel || m?.i
 const MODEL_FILTERS = {
   all: ['All', () => true],
   fav: ['★ Favorites', (m) => isFav(m.id)],
+  // the models on this phone (decision 298), with the way to get more
+  local: ['📴 Local', (m) => m.source === 'local'],
   // every Claude: the user's own Claude Code in Linux (ccmodels-ui.js – its models are not in state.models) and Claude
   // models from a provider (an Anthropic key, OpenRouter…), so the chip is there in a roleplay too (decision 237)
   claude: ['Claude', (m) => isClaudeModel(m)],
@@ -633,8 +667,9 @@ function renderModelFilters() {
   for (const [key, [label, fn]] of Object.entries(MODEL_FILTERS)) {
     // Claude Code's models count under Claude, and under Reasoning and Vision (they all think and see pictures)
     const n = key === 'claude' ? (hooks.ccModelCount?.() || 0) + state.models.filter(fn).length : key === 'fav' ? state.models.filter(fn).length + (hooks.ccFavCount?.() || 0) : state.models.filter(fn).length + (CC_TOO.has(key) ? hooks.ccModelCount?.() || 0 : 0);
-    if (key !== 'all' && key !== 'fav' && !n) continue; // Favorites is always there: it says how to add one
-    const b = el('button', 'filter-chip' + (modelFilter === key ? ' active' : '') + (key === 'fav' ? ' fav' : ''), key === 'all' || (key === 'fav' && !n) ? label : `${label} ${n}`);
+    // Favorites is always there: it says how to add one; Local too where models can run on the phone (it says how to get one)
+    if (key !== 'all' && key !== 'fav' && !n && !(key === 'local' && hooks.onDevicePossible?.())) continue;
+    const b = el('button', 'filter-chip' + (modelFilter === key ? ' active' : '') + (key === 'fav' ? ' fav' : '') + (key === 'local' ? ' local' : ''), key === 'all' || (!n && (key === 'fav' || key === 'local')) ? label : `${label} ${n}`);
     b.onclick = () => {
       modelFilter = key;
       renderModelList();
@@ -647,8 +682,23 @@ function renderModelList() {
   const q = $('#model-search').value.trim().toLowerCase();
   const list = $('#model-list');
   list.innerHTML = '';
-  if (!MODEL_FILTERS[modelFilter] || (modelFilter === 'claude' ? !hooks.ccModelCount?.() && !state.models.some(isClaudeModel) : modelFilter !== 'all' && modelFilter !== 'fav' && !state.models.some(MODEL_FILTERS[modelFilter][1]) && !(CC_TOO.has(modelFilter) && hooks.ccModelCount?.()))) modelFilter = 'all';
+  if (!MODEL_FILTERS[modelFilter] || (modelFilter === 'claude' ? !hooks.ccModelCount?.() && !state.models.some(isClaudeModel) : modelFilter !== 'all' && modelFilter !== 'fav' && !(modelFilter === 'local' && hooks.onDevicePossible?.()) && !state.models.some(MODEL_FILTERS[modelFilter][1]) && !(CC_TOO.has(modelFilter) && hooks.ccModelCount?.()))) modelFilter = 'all';
   renderModelFilters();
+  // Local: the phone's models, and the way to download more or change their settings
+  if (modelFilter === 'local') {
+    const manage = el('button', 'ghost-btn btn-2line model-local-manage');
+    manage.id = 'model-local-manage';
+    manage.append(el('span', 'b-ico', '📴'));
+    const txt = el('span', 'b-txt');
+    txt.append(el('b', null, 'On-device models'), el('small', null, state.models.some((m) => m.source === 'local') ? 'Download more, or change a model’s settings (⚙)' : 'Download a model that runs on this phone – offline, private, free'));
+    manage.append(txt, el('span', 'chev', '›'));
+    manage.onclick = () => {
+      openSheet('#model-sheet', false);
+      hooks.openModelsSheet?.();
+    };
+    list.append(manage);
+    if (!state.models.some((m) => m.source === 'local')) return;
+  }
   // the Claude chip: the user's own Claude Code in Linux alone, under its heading (ccmodels-ui.js)
   if (modelFilter === 'claude') {
     hooks.renderCcModels?.(list, q, shownModel());
@@ -698,7 +748,8 @@ function renderModelList() {
     if (isFree(m)) badges.append(el('span', 'badge free', 'FREE'));
     if (m.source === 'zen') badges.append(el('span', 'badge zen', 'ZEN'));
     if (m.source === 'custom') badges.append(el('span', 'badge custom', m.providerName || 'custom'));
-    if (m.source === 'local') badges.append(el('span', 'badge zen', 'OFFLINE'));
+    if (m.source === 'local') badges.append(el('span', 'badge local', 'LOCAL'));
+    if (m.source === 'local' && m.engine) badges.append(el('span', 'badge', m.engine === 'llama' ? 'llama.cpp' : 'LiteRT'));
     if (isContributor(m)) badges.append(el('span', 'badge warn', 'trains on data'));
     if (m.limit?.context) badges.append(el('span', 'badge', fmtTokens(m.limit.context) + ' ctx'));
     if (m.capabilities?.reasoning?.supported) badges.append(el('span', 'badge', 'reasoning'));
@@ -712,18 +763,19 @@ function renderModelList() {
     if (isContributor(m)) b.append(el('div', 'model-desc warn', 'Needs “Allow paid endpoints that train on request data” in the OpenCode Console → Settings → Privacy.'));
     if (m.source === 'zen') b.append(el('div', 'model-desc', 'Free model from OpenCode Zen (not in the Go list). Often a limited-time or “stealth” preview; may log prompts for training.'));
     b.onclick = () => {
-      // a roleplay whose preset picks the model: this chat keeps the one picked here (the preset is not changed)
-      const here = hooks.presetHere?.();
+      hooks.ccLeave?.(); // a chat that had picked Claude Code is a normal chat again
+      // a chat whose preset or character picks the model: this chat keeps the one picked here (neither is changed)
+      const here = hooks.modelHere?.();
       if (here?.decides && state.current) {
-        if (m.id === here.presetModel) delete state.current.modelPin;
+        if (m.id === here.base) delete state.current.modelPin;
         else state.current.modelPin = m.id;
         if (state.current.messages.some((x) => !x.greeting)) persist();
-        if (m.id !== here.presetModel) toast(`${m.name} for this chat – its preset “${here.preset?.name}” picks ${modelNameOf(here.presetModel)} elsewhere`);
+        const who = here.baseBy === 'preset' ? `its preset “${here.preset?.name}”` : here.persona?.name || 'its character';
+        if (m.id !== here.base) toast(`${m.name} for this chat – ${who} picks ${modelNameOf(here.base)} elsewhere`);
         updateModelUI();
         openSheet('#model-sheet', false);
         return;
       }
-      hooks.ccLeave?.(); // a chat that had picked Claude Code is a normal chat again
       state.settings.model = m.id;
       saveSettings(state.settings);
       updateModelUI();

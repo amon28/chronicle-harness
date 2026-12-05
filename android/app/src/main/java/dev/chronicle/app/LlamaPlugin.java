@@ -1,0 +1,638 @@
+package dev.chronicle.app;
+
+import android.content.ComponentCallbacks2;
+import android.content.res.Configuration;
+
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+
+import org.json.JSONObject;
+
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadLocalRandom;
+
+/**
+ * GGUF models on the phone with llama.cpp (decision 296) – any model from Hugging Face in llama.cpp's format, on the
+ * CPU (llama.cpp's fastest kernels for the phone's chip are picked when it starts). The chat comes whole each turn,
+ * the model's own template turns it into a prompt, and the native side reads only what differs from what the model
+ * already holds (chronicle_llama.cpp).
+ *
+ * JS: Llama.load({ name, ctx, backend }) → {desc, ctxTrain, ctx, params, template, mtp, memory, backend, threads} · chat({ id, name, ctx, backend,
+ * messages: [{role, content}], temperature, topK, topP, minP, repeatPenalty, maxOutput, draft, side }) with events "token"
+ * {id, text}, "done" {id, text, prompt, reused, generated, prefillTps, decodeTps, ttft, drafted, accepted, stopped?},
+ * "error" {id, message, tooLong?} · cancel({ id }) · unload() · status()
+ */
+@CapacitorPlugin(name = "Llama")
+public class LlamaPlugin extends Plugin {
+    private static volatile boolean libLoaded = false;
+    private static String libError = "";
+
+    static native void nativeInit(String libDir, String stateDir);
+
+    static native long nativeLoad(String path, int nCtx, int nThreads, int nThreadsBatch, int draftMax, boolean gpu, String draftPath, int ngramMax);
+
+    /** The threads that write the reply, without loading again (decision 344). */
+    static native void nativeSetThreads(long h, int nThreads);
+
+    static native String nativeLastError();
+
+    static native void nativeFree(long h);
+
+    static native void nativeCancel(long h);
+
+    static native void nativeArm(long h);
+
+    static native String nativeGenerate(long h, String[] roles, byte[][] contents, float temp, int topK, float topP, float minP, float repeatPenalty, int seed, int maxOut, boolean thinking, int thinkBudget, int draft, int ngram, boolean side, Object callback);
+
+    static native String nativeInfo(long h);
+
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final Set<String> cancelled = ConcurrentHashMap.newKeySet();
+    private final Set<String> queued = ConcurrentHashMap.newKeySet(); // chat ids waiting for the worker or running
+    // the handle is freed and stopped only under this lock: a Stop never reaches an engine being freed
+    private final Object hLock = new Object();
+    private volatile long handle = 0;
+    private String loadedName = "";
+    private int loadedCtx = 0;
+    private boolean loadedMtp = false;
+    private int loadedThreads = 0;
+    private int loadedAsked = -1;
+    private int loadedGpuAsked = -1;
+    private String loadedHelper = "";
+    private int loadedNgram = 0; // the longest guess from the chat the engine was set up for (decision 349)
+    private JSONObject loadedInfo = new JSONObject();
+    private boolean loadedGpu = false;
+    private String loadedBackend = "cpu"; // where the model runs: "cpu", "gpu (<device>)", or the CPU and why
+    private volatile String activeId = "";
+    private volatile boolean busy = false;
+    private volatile boolean trimPending = false;
+    private ComponentCallbacks2 memWatch;
+
+    private synchronized boolean ensureLib() {
+        if (libLoaded) return true;
+        try {
+            System.loadLibrary("chronicle_llama");
+            // the GPU's compiled kernels kept between loads (decision 309 review): without it llama.cpp looks in
+            // /data/local/tmp, which an app cannot write, and compiles them all again on every load
+            try {
+                android.system.Os.setenv("GGML_OPENCL_KERNEL_CACHE_DIR", new File(getContext().getCacheDir(), "cl-kernels").getAbsolutePath(), true);
+            } catch (Exception ignored) {
+            }
+            nativeInit(getContext().getApplicationInfo().nativeLibraryDir, getContext().getFilesDir().getAbsolutePath());
+            libLoaded = true;
+        } catch (Throwable e) {
+            libError = String.valueOf(e.getMessage());
+        }
+        return libLoaded;
+    }
+
+    @Override
+    public void load() {
+        memWatch = new ComponentCallbacks2() {
+            @Override
+            public void onTrimMemory(int level) {
+                if (level < ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) return;
+                if (busy) trimPending = true;
+                else worker.execute(LlamaPlugin.this::release);
+            }
+
+            @Override
+            public void onConfigurationChanged(Configuration c) {}
+
+            @Override
+            public void onLowMemory() {
+                if (busy) trimPending = true;
+                else worker.execute(LlamaPlugin.this::release);
+            }
+        };
+        getContext().registerComponentCallbacks(memWatch);
+        worker.execute(this::noteGpuCrash);
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (memWatch != null) getContext().unregisterComponentCallbacks(memWatch);
+        // a reply being written stops at its next step; then the model goes, and the worker with it
+        synchronized (hLock) {
+            if (busy && handle != 0) nativeCancel(handle);
+        }
+        worker.execute(this::release);
+        worker.shutdown();
+        super.handleOnDestroy();
+    }
+
+    private void release() {
+        synchronized (hLock) {
+            long h = handle;
+            handle = 0;
+            loadedName = "";
+            loadedCtx = 0;
+            loadedThreads = 0;
+            loadedAsked = -1;
+            loadedGpuAsked = -1;
+            loadedHelper = "";
+            loadedNgram = 0;
+            loadedInfo = new JSONObject();
+            loadedGpu = false;
+            loadedBackend = "cpu";
+            if (h != 0) nativeFree(h);
+        }
+        clearGpuMarker(); // let go of normally: whatever was on the GPU did not end the app
+    }
+
+    /** The most tokens the MTP head guesses ahead; each request asks for 0 to this (decision 346). */
+    static final int DRAFT_MAX = 4;
+    /** The longest guess taken from the chat itself (decision 349): set up with every model; each request says its own. */
+    static final int NGRAM_MAX = 16;
+    /** CPU threads for a model on the GPU unless set (decision 346). */
+    static final int GPU_THREADS = 2;
+
+    /** The threads that write a reply by default: the fast cores, at most 4 (memory-bound – more seldom help). */
+    static int bigCores() {
+        return Math.max(2, Math.min(4, fastCores()));
+    }
+
+    /**
+     * The phone's fast cores, up to 8 (decision 344): reading the chat is compute-bound, so it uses all of them. The
+     * 8 Elite's eight cores are all fast (two at 4.3 GHz, six at 3.5); it was read with 4.
+     */
+    static int fastCores() {
+        long top = 0;
+        List<Long> freqs = new ArrayList<>();
+        int n = Runtime.getRuntime().availableProcessors();
+        for (int i = 0; i < n; i++) {
+            try {
+                long f = Long.parseLong(new String(Files.readAllBytes(new File("/sys/devices/system/cpu/cpu" + i + "/cpufreq/cpuinfo_max_freq").toPath()), StandardCharsets.US_ASCII).trim());
+                freqs.add(f);
+                top = Math.max(top, f);
+            } catch (Exception ignored) {
+            }
+        }
+        int big = 0;
+        for (long f : freqs) if (f >= top * 0.8) big++;
+        if (big == 0) big = n / 2;
+        return Math.max(2, Math.min(8, big));
+    }
+
+    /**
+     * The model loaded with this context – and with its MTP head (when the file has one) only when drafting is on: the
+     * head costs a second pass over every token even when it guesses nothing, so a phone where the speed test found it
+     * slower does not carry it. Changing that choice loads the model again.
+     */
+    /**
+     * A GPU load that ends the app (decision 309 review): llama.cpp's OpenCL backend aborts – it does not return an
+     * error – when the GPU runs out of memory part way, or the driver refuses a kernel. The model's name is written
+     * before it loads on the GPU and removed at its first token (decision 341; was its first reply), or a normal unload; found at the next start, that
+     * model stays on the CPU until the user chooses the GPU for it again (retryGpu).
+     */
+    private File gpuMarker() {
+        return new File(getContext().getFilesDir(), "llama-gpu-trying");
+    }
+    private File gpuCrashedFile() {
+        return new File(getContext().getFilesDir(), "llama-gpu-crashed");
+    }
+    /** Models whose helper the GPU closed the app with (decision 351): they run on the GPU without it. */
+    private File helperCrashedFile() {
+        return new File(getContext().getFilesDir(), "llama-gpu-helper-crashed");
+    }
+    private java.util.Set<String> gpuCrashed() {
+        return crashedIn(gpuCrashedFile());
+    }
+    private java.util.Set<String> crashedIn(File f) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        try {
+            if (f.exists()) for (String l : new String(java.nio.file.Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).split("\n")) if (!l.isEmpty()) out.add(l);
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+    private void saveCrashed(java.util.Set<String> set) {
+        saveCrashed(gpuCrashedFile(), set);
+    }
+    private void saveCrashed(File f, java.util.Set<String> set) {
+        try {
+            java.nio.file.Files.write(f.toPath(), String.join("\n", set).getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ignored) {
+        }
+    }
+    private File gpuWhyFile() {
+        return new File(getContext().getFilesDir(), "llama-gpu-crash-why");
+    }
+    /** What Android said ended the app, per model kept off the GPU (decision 345): "" when it said nothing. */
+    private String gpuWhy(String name) {
+        try {
+            File f = gpuWhyFile();
+            if (f.exists()) for (String l : new String(java.nio.file.Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).split("\n")) {
+                int t = l.indexOf('\t');
+                if (t > 0 && l.substring(0, t).equals(name)) return l.substring(t + 1);
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
+    }
+    private void saveGpuWhy(String name, String why) {
+        try {
+            StringBuilder b = new StringBuilder();
+            File f = gpuWhyFile();
+            if (f.exists()) for (String l : new String(java.nio.file.Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).split("\n")) if (!l.isEmpty() && !l.startsWith(name + "\t")) b.append(l).append('\n');
+            if (!why.isEmpty()) b.append(name).append('\t').append(why.replace('\n', ' ').replace('\t', ' ')).append('\n');
+            java.nio.file.Files.write(f.toPath(), b.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ignored) {
+        }
+    }
+    private String readSmall(String name) {
+        try {
+            File f = new File(getContext().getFilesDir(), name);
+            return f.exists() && f.length() < 8192 ? new String(java.nio.file.Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8) : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+    /** llama.cpp's last words of an earlier load (decision 345): gone before each GPU load, so what is read is its own. */
+    private void forgetLastWords() {
+        new File(getContext().getFilesDir(), "llama-abort").delete();
+        new File(getContext().getFilesDir(), "llama-last-error").delete();
+    }
+    private File unblamedFile() {
+        return new File(getContext().getFilesDir(), "llama-gpu-unblamed");
+    }
+    /** The GPU answered: an end of the app while loading there is no longer counted against it (decision 345). */
+    void gpuWorked() {
+        unblamedFile().delete();
+    }
+    /**
+     * At start: a marker left by the last run means the app ended while that model was loading onto the GPU.
+     * Android 11+ says why (decision 345): a native crash, the engine's own exit(1), a fatal signal that is not a kill or
+     * a hang keep the model off the GPU; Android closing the app for memory (an image model running next to it) or the
+     * user closing it do not – unless it happens twice in a row while that model loads there. What llama.cpp said last
+     * (its abort message, else its last error) goes with the mark.
+     */
+    private void noteGpuCrash() {
+        File m = gpuMarker();
+        if (!m.exists()) return;
+        try {
+            String[] lines = new String(java.nio.file.Files.readAllBytes(m.toPath()), StandardCharsets.UTF_8).split("\n");
+            String name = lines[0].trim();
+            int pid = 0;
+            try {
+                pid = lines.length > 1 ? Integer.parseInt(lines[1].trim()) : 0;
+            } catch (NumberFormatException ignored) {
+            }
+            Integer reason = null;
+            int status = 0;
+            if (android.os.Build.VERSION.SDK_INT >= 30 && pid > 0) {
+                android.app.ActivityManager am = (android.app.ActivityManager) getContext().getSystemService(android.content.Context.ACTIVITY_SERVICE);
+                java.util.List<android.app.ApplicationExitInfo> exits = am == null ? java.util.Collections.emptyList() : am.getHistoricalProcessExitReasons(getContext().getPackageName(), pid, 1);
+                if (!exits.isEmpty()) {
+                    reason = exits.get(0).getReason();
+                    status = exits.get(0).getStatus();
+                }
+            }
+            String abort = readSmall("llama-abort");
+            String last = GpuExit.lastWords(abort, readSmall("llama-last-error"));
+            String why = GpuExit.why(GpuExit.reasonWords(reason, status), last);
+            // a helper model loaded with it (347 review): it may be the helper the GPU could not take
+            String helperThen = lines.length > 2 ? lines[2].trim() : "";
+            // llama.cpp aborting is its own say-so, whatever Android called it
+            boolean blame = !name.isEmpty() && (GpuExit.blamesGpu(reason, status) || !abort.trim().isEmpty());
+            if (!blame && !name.isEmpty()) {
+                // twice in a row while this model loads on the GPU: its memory there may be what tips the phone over
+                String prev = readSmall("llama-gpu-unblamed").trim();
+                if (prev.equals(name)) {
+                    blame = true;
+                    why = why + ", twice in a row while it loaded on the GPU";
+                } else {
+                    java.nio.file.Files.write(unblamedFile().toPath(), name.getBytes(StandardCharsets.UTF_8));
+                    android.util.Log.i("ChronicleLlama", "the app ended while " + name + " loaded on the GPU – " + why + ": not put down to the GPU");
+                }
+            }
+            if (blame && !helperThen.isEmpty()) {
+                // with its helper loaded (decision 351): the helper is left out on the GPU from now on, and the model
+                // keeps the GPU – if it closes the app again without the helper, the model goes to the CPU as before
+                java.util.Set<String> set = crashedIn(helperCrashedFile());
+                set.add(name);
+                saveCrashed(helperCrashedFile(), set);
+                saveGpuWhy(HELPER_WHY + name, why);
+                unblamedFile().delete();
+            } else if (blame) {
+                java.util.Set<String> set = gpuCrashed();
+                set.add(name);
+                saveCrashed(set);
+                saveGpuWhy(name, why);
+                unblamedFile().delete();
+            }
+        } catch (Exception ignored) {
+        }
+        m.delete();
+        forgetLastWords();
+    }
+    private void clearGpuMarker() {
+        File m = gpuMarker();
+        if (m.exists()) m.delete();
+    }
+
+    @PluginMethod
+    public void retryGpu(PluginCall call) {
+        String name = call.getString("name", "");
+        worker.execute(() -> {
+            java.util.Set<String> set = gpuCrashed();
+            if (set.remove(name)) saveCrashed(set);
+            saveGpuWhy(name, "");
+            // and its helper with it (decision 351)
+            java.util.Set<String> hs = crashedIn(helperCrashedFile());
+            if (hs.remove(name)) saveCrashed(helperCrashedFile(), hs);
+            saveGpuWhy(HELPER_WHY + name, "");
+            gpuWorked();
+            call.resolve();
+        });
+    }
+
+    /** gpuWhy's key for the helper's end of the app (decision 351), beside the model's own. */
+    private static final String HELPER_WHY = "helper:";
+
+    /** Why a model set to the GPU runs on the CPU, with what Android said ended the app when it said (decision 345). */
+    private String crashedLine(String name) {
+        String why = gpuWhy(name);
+        return "cpu (the GPU closed the app the last time this model ran on it" + (why.isEmpty() ? "" : " (Android: " + why + ")") + " – Try the GPU again is in its settings)";
+    }
+
+    private void ensureModel(String name, int ctx, boolean mtp, int threadsAsked, boolean gpu, int gpuThreadsAsked, String helperAsked, boolean ngramOn) throws Exception {
+        if (!ensureLib()) throw new IllegalStateException("the llama.cpp engine is not part of this build (" + libError + ")");
+        // the CPU threads: the model's setting (1–8), else the phone's fast cores
+        // compared as asked (0 = the fast cores), so a core count read differently later never reloads mid-chat
+        int asked = Math.max(0, Math.min(8, threadsAsked));
+        // the count the speed test found on the GPU (decision 346 review): only for a model that runs there
+        int gpuAsked = Math.max(0, Math.min(8, gpuThreadsAsked));
+        // a helper model that guesses ahead (decision 347): a file in the models folder, loaded only while guessing is on
+        String helper = mtp && helperAsked != null && helperAsked.matches("[a-z0-9][a-z0-9.-]{0,80}\\.gguf") ? helperAsked : "";
+        // guesses from the chat (decision 349): without a head each request says whether it takes them; with one (a head or
+        // helper is asked first by llama.cpp's set) they are part of the set-up, so off means loaded without them
+        int ngramMax = !mtp || ngramOn ? NGRAM_MAX : 0;
+        if (handle != 0 && name.equals(loadedName) && ctx == loadedCtx && mtp == loadedMtp && asked == loadedAsked && gpu == loadedGpu && gpuAsked == loadedGpuAsked && helper.equals(loadedHelper) && ngramMax == loadedNgram) return;
+        release();
+        File f = ModelStorePlugin.inDir(getContext(), name);
+        if (!f.exists()) throw new IllegalStateException("the model is not downloaded");
+        boolean crashed = gpu && gpuCrashed().contains(name);
+        boolean onGpu = gpu && !crashed;
+        // the app closed while the helper ran on the GPU with this model (decision 351): on the GPU it goes without it
+        boolean helperLeftOut = onGpu && !helper.isEmpty() && crashedIn(helperCrashedFile()).contains(name);
+        File hf = helper.isEmpty() || helperLeftOut ? null : ModelStorePlugin.inDir(getContext(), helper);
+        boolean helperLoads = hf != null && hf.exists();
+        if (onGpu) {
+            try {
+                // the process too: Android's record of how this process ends is found by it (decision 345)
+                forgetLastWords();
+                // the helper only when it is loaded: one asked for but left out or missing cannot be what ends the app
+                java.nio.file.Files.write(gpuMarker().toPath(), (name + "\n" + android.os.Process.myPid() + "\n" + (helperLoads ? helper : "")).getBytes(StandardCharsets.UTF_8));
+            } catch (Exception ignored) {
+            }
+        }
+        // on the GPU the CPU only does small parts, so two threads by default (decision 346): more only spin and heat the
+        // phone; the speed test tries 1, 2 and 4 there
+        int threads = asked > 0 ? asked : onGpu ? (gpuAsked > 0 ? gpuAsked : GPU_THREADS) : bigCores();
+        // the MTP head may guess up to 4 ahead: each request says how many (the speed test finds the best, decision 346)
+        long h = nativeLoad(f.getAbsolutePath(), ctx, threads, Math.max(threads, fastCores()), mtp ? DRAFT_MAX : 0, onGpu, helperLoads ? hf.getAbsolutePath() : null, ngramMax);
+        if (h == 0) {
+            clearGpuMarker(); // an error, not a crash
+            throw new IllegalStateException(nativeLastError());
+        }
+        synchronized (hLock) {
+            handle = h;
+            loadedName = name;
+            loadedCtx = ctx;
+            loadedMtp = mtp;
+            loadedThreads = threads;
+            loadedAsked = asked;
+            loadedGpuAsked = gpuAsked;
+            loadedHelper = helper;
+            loadedNgram = ngramMax;
+            loadedGpu = gpu;
+            loadedInfo = new JSONObject(nativeInfo(h));
+            // asked for but not in the folder (deleted meanwhile, 347 review): said, so the speed test does not keep guessing
+            if (helperLeftOut) loadedInfo.put("helperWhy", "the app closed while it ran on the GPU with this model, so on the GPU the model runs without it (Try the GPU again in its settings tries it again)");
+            else if (!helper.isEmpty() && !helperLoads && loadedInfo.optString("helperWhy", "").isEmpty())
+                loadedInfo.put("helperWhy", "the helper file is not on the phone");
+            loadedBackend = crashed ? crashedLine(name) : loadedInfo.optString("backend", "cpu");
+            if (helperLeftOut && loadedBackend.startsWith("gpu")) loadedBackend = GpuExit.withoutHelper(loadedBackend, gpuWhy(HELPER_WHY + name));
+            // a helper the engine did not take (another model's, 347) is not what may close the app from here on (351
+            // review): the marker no longer names it
+            if (onGpu && helperLoads && !loadedInfo.optBoolean("helper", false) && gpuMarker().exists()) {
+                try {
+                    java.nio.file.Files.write(gpuMarker().toPath(), (name + "\n" + android.os.Process.myPid() + "\n").getBytes(StandardCharsets.UTF_8));
+                } catch (Exception ignored) {
+                }
+            }
+            // the GPU did not take it after all: the CPU's own default, not the GPU's two threads
+            if (asked == 0 && onGpu && !loadedBackend.startsWith("gpu")) {
+                loadedThreads = bigCores();
+                nativeSetThreads(h, loadedThreads);
+            }
+        }
+        if (onGpu && !loadedBackend.startsWith("gpu")) clearGpuMarker(); // it went to the CPU after all
+    }
+
+    @PluginMethod
+    public void load(PluginCall call) {
+        final String name = call.getString("name");
+        final int ctx = call.getInt("ctx", 4096);
+        worker.execute(() -> {
+            try {
+                ensureModel(name, ctx, call.getInt("draft", 0) > 0, call.getInt("threads", 0), "gpu".equals(call.getString("backend", "cpu")), call.getInt("gpuThreads", 0), call.getString("helper", ""), call.getInt("ngram", 0) > 0);
+                JSObject r = new JSObject(nativeInfo(handle));
+                r.put("threads", loadedThreads);
+                call.resolve(r);
+            } catch (Throwable e) {
+                call.reject(String.valueOf(e.getMessage()));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void unload(PluginCall call) {
+        worker.execute(() -> {
+            release();
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void status(PluginCall call) {
+        JSObject r = new JSObject();
+        r.put("loaded", loadedName);
+        r.put("threads", loadedThreads);
+        r.put("backend", loadedBackend);
+        r.put("bigCores", bigCores());
+        r.put("fastCores", fastCores());
+        r.put("busy", busy);
+        r.put("available", ensureLib());
+        if (!libLoaded) r.put("error", libError);
+        call.resolve(r);
+    }
+
+    @PluginMethod
+    public void cancel(PluginCall call) {
+        String id = call.getString("id", "");
+        synchronized (hLock) {
+            // only a request still waiting or running (an old id could come back after the page reloads)
+            if (!id.isEmpty() && queued.contains(id)) cancelled.add(id);
+            if (busy && handle != 0 && (id.isEmpty() || id.equals(activeId))) nativeCancel(handle);
+        }
+        call.resolve();
+    }
+
+    /** What the native side calls with each piece of the reply. */
+    public static class Sink {
+        final LlamaPlugin p;
+        final String id;
+        final StringBuilder out = new StringBuilder();
+        boolean first;
+        static final java.util.Set<String> THOUGHT_OPENERS = java.util.Set.of("<think>", "<|channel>thought");
+
+        Sink(LlamaPlugin p, String id) {
+            this.p = p;
+            this.id = id;
+        }
+
+        public void onToken(byte[] b) {
+            // the GPU read the whole prompt and made a token: its kernels and memory work, so a later end of the app
+            // (Android closing it for memory, an image engine, the user) is not put down to the GPU (decision 341)
+            String t = new String(b, StandardCharsets.UTF_8);
+            // …but not the opening tag the engine says itself before it reads the prompt (a template that opened the
+            // thought: llama_engine.cpp generate_inner) – that is no sign the GPU works (341 review)
+            if (!first && !THOUGHT_OPENERS.contains(t)) {
+                first = true;
+                if (p.gpuMarker().exists()) p.gpuWorked(); // it answered on the GPU: earlier ends there were not its doing
+                p.clearGpuMarker();
+            }
+            out.append(t);
+            JSObject e = new JSObject();
+            e.put("id", id);
+            e.put("text", t);
+            p.notifyListeners("token", e);
+        }
+    }
+
+    @PluginMethod
+    public void chat(PluginCall call) {
+        final String id = call.getString("id", "");
+        final String name = call.getString("name", loadedName);
+        final int ctx = call.getInt("ctx", 4096);
+        final float temp = (float) Math.max(0, Math.min(2, call.getDouble("temperature", 0.8)));
+        final int topK = Math.max(0, Math.min(1000, call.getInt("topK", 40)));
+        final float topP = (float) Math.max(0.01, Math.min(1, call.getDouble("topP", 0.95)));
+        final float minP = (float) Math.max(0, Math.min(1, call.getDouble("minP", 0.05)));
+        final float rep = (float) Math.max(0.5, Math.min(3, call.getDouble("repeatPenalty", 1.0)));
+        final int draft = Math.max(0, Math.min(DRAFT_MAX, call.getInt("draft", 0)));
+        // guesses from the chat (decision 349): up to this many at once, 0 = off
+        final int ngram = Math.max(0, Math.min(NGRAM_MAX, call.getInt("ngram", 0)));
+        final int threads = Math.max(0, Math.min(8, call.getInt("threads", 0)));
+        final int gpuThreads = Math.max(0, Math.min(8, call.getInt("gpuThreads", 0)));
+        final String helperName = call.getString("helper", "");
+        // the speed test: this many threads write this one reply, then the model's own again (decision 344)
+        final int tryThreads = Math.max(0, Math.min(8, call.getInt("tryThreads", 0)));
+        final boolean gpu = "gpu".equals(call.getString("backend", "cpu")); // decision 309
+        // a one-off request (a title…): the chat's memory is set aside and put back after it
+        final boolean side = Boolean.TRUE.equals(call.getBoolean("side", false));
+        final boolean thinking = !side && Boolean.TRUE.equals(call.getBoolean("thinking", false)); // decision 300
+        // the longest thought, in tokens (decision 348): -1, no limit
+        final int thinkBudget = thinking ? Math.max(-1, Math.min(32768, call.getInt("thinkBudget", -1))) : -1;
+        Integer mo = call.getInt("maxOutput");
+        final int maxOut = mo == null || mo <= 0 ? Math.min(2048, Math.max(256, ctx / 4)) : Math.min(mo, ctx - 64);
+        JSArray msgs = call.getArray("messages", new JSArray());
+        final String[] roles = new String[msgs.length()];
+        final byte[][] contents = new byte[msgs.length()][];
+        for (int i = 0; i < msgs.length(); i++) {
+            JSONObject o = msgs.optJSONObject(i);
+            roles[i] = o == null ? "user" : o.optString("role", "user");
+            contents[i] = (o == null ? "" : o.optString("content", "")).getBytes(StandardCharsets.UTF_8);
+        }
+        queued.add(id);
+        call.resolve();
+        worker.execute(() -> {
+            synchronized (hLock) {
+                busy = true;
+                activeId = id;
+            }
+            try {
+                if (cancelled.remove(id)) {
+                    done(id, "", "{\"stopped\":\"cancelled\"}");
+                    return;
+                }
+                ensureModel(name, ctx, draft > 0, threads, gpu, gpuThreads, helperName, ngram > 0);
+                // an earlier Stop is cleared now; one from here on reaches the engine (or the check just below)
+                synchronized (hLock) {
+                    nativeArm(handle);
+                }
+                if (cancelled.remove(id)) {
+                    done(id, "", "{\"stopped\":\"cancelled\"}");
+                    return;
+                }
+                Sink sink = new Sink(this, id);
+                final boolean trying = side && tryThreads > 0 && tryThreads != loadedThreads;
+                if (trying) nativeSetThreads(handle, tryThreads);
+                String figures;
+                try {
+                    figures = nativeGenerate(handle, roles, contents, temp, topK, topP, minP, rep, ThreadLocalRandom.current().nextInt(1, Integer.MAX_VALUE), maxOut, thinking, thinkBudget, draft, ngram, side, sink);
+                } finally {
+                    if (trying) nativeSetThreads(handle, loadedThreads);
+                }
+                JSONObject f = new JSONObject(figures);
+                if (!f.has("error")) {
+                    f.put("threads", trying ? tryThreads : loadedThreads);
+                    f.put("fastCores", fastCores());
+                    // what the engine found when it loaded (decisions 346–347): its memory type, flash attention, the
+                    // splits, the helper, the model's kind and width (the app pairs a helper by them)
+                    for (String k : new String[] { "kv", "fa", "splits", "helper", "helperWhy", "arch", "nEmbd", "ownHead", "ngram" })
+                        if (loadedInfo.has(k)) f.put(k, loadedInfo.get(k));
+                    figures = f.toString();
+                }
+                if (f.has("error")) {
+                    JSObject d = new JSObject();
+                    d.put("id", id);
+                    d.put("message", f.getString("error"));
+                    if (f.optBoolean("tooLong")) d.put("tooLong", true);
+                    notifyListeners("error", d);
+                    return;
+                }
+                done(id, sink.out.toString(), figures);
+            } catch (Throwable e) {
+                JSObject d = new JSObject();
+                d.put("id", id);
+                d.put("message", String.valueOf(e.getMessage()));
+                notifyListeners("error", d);
+            } finally {
+                synchronized (hLock) {
+                    queued.remove(id);
+                    cancelled.remove(id);
+                    busy = false;
+                    activeId = "";
+                }
+                if (trimPending) {
+                    trimPending = false;
+                    release();
+                }
+            }
+        });
+    }
+
+    private void done(String id, String text, String figures) throws Exception {
+        JSObject d = new JSObject(figures);
+        d.put("id", id);
+        d.put("text", text);
+        d.put("backend", loadedBackend + " (llama.cpp)");
+        if (!figures.contains("\"stopped\":\"cancelled\"")) clearGpuMarker(); // it answered on the GPU: not the GPU that ends the app
+        notifyListeners("done", d);
+    }
+}

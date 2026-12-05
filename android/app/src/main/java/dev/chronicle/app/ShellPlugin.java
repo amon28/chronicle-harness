@@ -157,7 +157,7 @@ public class ShellPlugin extends Plugin {
         final String url = call.getString("url", "");
         final String sha = call.getString("sha256", "");
         final String auth = call.getString("auth", "");
-        final long size = call.getLong("size", 0L);
+        final long size = Args.whole(call, "size", 0L);
         if (!url.startsWith("https://")) {
             call.reject("The Linux image must come from an https address");
             return;

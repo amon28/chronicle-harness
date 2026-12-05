@@ -1,0 +1,978 @@
+// Chronicle's llama.cpp engine (decision 296): GGUF models on the phone's CPU.
+//
+// Each request brings the whole chat; the model's own template (Jinja, from the GGUF) turns it into a prompt, and
+// only what differs from the tokens already in the model's memory is read – the longest shared start is kept, as
+// llama-server's prompt cache does. So a new message reads only that message, and an edit or a retry reads from the
+// first changed token on, with no matching rule on the app side.
+//
+// Models with layers whose memory cannot be cut at any point (Qwen 3.5's recurrent layers, Mamba…) keep a checkpoint
+// of that memory at the end of the last user message; the next turn rolls back to it instead of reading the whole
+// chat again. Sliding-window models (Gemma) get a full-size window cache, so any point can be cut.
+//
+// A GGUF that carries MTP layers (Qwen 3.5 from unsloth's -MTP builds, and others) drafts a few tokens ahead with
+// them; the model checks the guesses in one pass. That is faster only where checking a few tokens costs about what
+// one does – it depends on the chip and the model – so each request says whether to draft (the app measures it).
+#include "llama_engine.h"
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <mutex>
+#include <cstring>
+#include <sys/stat.h>
+#include <cstdio>
+
+#include "chat.h"
+#include "common.h"
+#include "ggml-backend.h"
+#include "gguf.h"
+#include "llama.h"
+#include "sampling.h"
+#include "speculative.h"
+
+#ifdef __ANDROID__
+#include <android/log.h>
+#include <android/set_abort_message.h>
+#define ELOG(...) __android_log_print(ANDROID_LOG_WARN, "chronicle_llama", __VA_ARGS__)
+#else
+#define ELOG(...) (fprintf(stderr, "[engine] " __VA_ARGS__), fputc('\n', stderr))
+#endif
+
+namespace chronicle {
+
+namespace {
+
+constexpr int MAX_CKPTS = 4;
+constexpr size_t STASH_MAX = (size_t) 192 << 20; // the most memory a side request sets aside (bytes)
+constexpr size_t SYSTEM_CKPT_MIN = 256; // a system prompt (a character card…) at least this long gets its own checkpoint
+
+std::string json_escape(const std::string &s) {
+    std::string o;
+    for (char c : s) {
+        if (c == '"' || c == '\\') o += '\\', o += c;
+        else if ((unsigned char) c < 0x20) o += ' ';
+        else o += c;
+    }
+    return o;
+}
+
+// how many bytes at the end of s are an unfinished UTF-8 character (held back until the rest arrives)
+size_t incomplete_utf8(const std::string &s) {
+    for (size_t i = 1; i <= 4 && i <= s.size(); i++) {
+        unsigned char c = (unsigned char) s[s.size() - i];
+        if ((c & 0xC0) == 0x80) continue; // a continuation byte
+        size_t need = (c & 0x80) == 0 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 1;
+        return need > i ? i : 0;
+    }
+    return 0;
+}
+
+const char *memory_name(common_context_seq_rm_type t) {
+    switch (t) {
+        case COMMON_CONTEXT_SEQ_RM_TYPE_PART: return "any";
+        case COMMON_CONTEXT_SEQ_RM_TYPE_FULL: return "checkpoints";
+        case COMMON_CONTEXT_SEQ_RM_TYPE_RS: return "checkpoints";
+        default: return "none";
+    }
+}
+
+} // namespace
+
+struct Engine {
+    common_params params;
+    llama_model *model = nullptr;
+    llama_context *ctx = nullptr;
+    const llama_vocab *vocab = nullptr;
+    common_chat_templates_ptr tmpls;
+    common_speculative_init_result_ptr spec_init; // the MTP context (shares the model's weights)
+    llama_context *ctx_dft = nullptr;
+    common_speculative *spec = nullptr;
+    common_context_seq_rm_type rm = COMMON_CONTEXT_SEQ_RM_TYPE_PART;
+    std::vector<llama_token> cached; // the tokens whose memory the model holds (sequence 0)
+    std::vector<std::unique_ptr<common_prompt_checkpoint>> ckpts;
+    std::atomic<bool> stop{false};
+    // the chat's memory set aside while a side request runs
+    struct Stash {
+        std::vector<uint8_t> tgt, dft, spec;
+        std::vector<llama_token> cached;
+        std::vector<std::unique_ptr<common_prompt_checkpoint>> ckpts;
+        bool held = false;
+    } stash;
+    int n_ctx = 4096;
+    int n_batch = 512;
+    std::string backend = "cpu"; // where it runs: "cpu", "gpu (<device>)", or the CPU with why the GPU was not used
+    std::string kv = "f16"; // the context memory's type (decision 346)
+    bool helper = false;    // guessing ahead with a separate helper model (decision 347)
+    bool own_head = false;  // the file carries its own MTP head (347 review: a name that says MTP may not)
+    int ngram = 0;          // the longest guess from the chat (decision 349), 0 when not set up
+    std::string helper_why; // why a helper given was not used
+    std::string fa = "";    // flash attention: "on", "off", or "off (…)" when the device did not take it
+    std::string splits = ""; // how many pieces each step is split into (more than 1: some of it on the CPU)
+
+    ~Engine() {
+        if (spec) common_speculative_free(spec);
+        spec_init.reset();
+        tmpls.reset();
+        if (ctx) llama_free(ctx);
+        if (model) llama_model_free(model);
+    }
+
+    llama_memory_t mem() const { return llama_get_memory(ctx); }
+
+    void forget() {
+        llama_memory_clear(mem(), true);
+        if (ctx_dft) llama_memory_clear(llama_get_memory(ctx_dft), true);
+        cached.clear();
+        ckpts.clear();
+    }
+
+    // keep the first n tokens' memory, drop the rest (in the MTP context too); false when the model refuses
+    bool cut(size_t n) {
+        if (n >= cached.size()) return true;
+        if (!llama_memory_seq_rm(mem(), 0, (llama_pos) n, -1)) return false;
+        if (ctx_dft) llama_memory_seq_rm(llama_get_memory(ctx_dft), 0, (llama_pos) n, -1);
+        cached.resize(n);
+        return true;
+    }
+
+    // the memory back in line with `cached` after a stop or a failure part-way through a batch. A recurrent layer
+    // that has read past `cached` cannot be cut back (llama.cpp leaves it as it is when a batch is stopped): the
+    // newest checkpoint before that point is put back instead of reading the whole chat again
+    void sync() {
+        llama_pos last = llama_memory_seq_pos_max(mem(), 0);
+        if ((size_t) (last + 1) == cached.size()) return;
+        if ((size_t) (last + 1) < cached.size()) {
+            cached.resize((size_t) std::max<llama_pos>(0, last + 1));
+        } else if (!llama_memory_seq_rm(mem(), 0, (llama_pos) cached.size(), -1)) {
+            if (from_checkpoint(cached.size()) == std::string::npos) forget();
+            return;
+        }
+        if (ctx_dft) llama_memory_seq_rm(llama_get_memory(ctx_dft), 0, (llama_pos) cached.size(), -1);
+    }
+
+    void set_aside() {
+        stash = {};
+        // a sliding-window model's saved memory leaves out what is outside the window (llama.cpp skips those cells),
+        // so it could not be put back whole: the side request just runs, and the chat is read again after it
+        if (cached.empty() || llama_model_n_swa(model) > 0) return;
+        size_t n = llama_state_seq_get_size_ext(ctx, 0, 0);
+        // a big model's long chat: copying its memory aside could cost more RAM than the phone has spare – the side
+        // request then just runs, and the chat is read again after it
+        if (n > STASH_MAX) return;
+        stash.tgt.resize(n);
+        if (llama_state_seq_get_data_ext(ctx, stash.tgt.data(), n, 0, 0) != n) return;
+        if (ctx_dft) {
+            size_t m = llama_state_seq_get_size_ext(ctx_dft, 0, 0);
+            if (n + m > STASH_MAX) {
+                stash = {};
+                return;
+            }
+            stash.dft.resize(m);
+            if (llama_state_seq_get_data_ext(ctx_dft, stash.dft.data(), m, 0, 0) != m) return;
+        }
+        if (spec) common_speculative_get_state(spec, 0, stash.spec);
+        stash.cached = cached;
+        stash.ckpts = std::move(ckpts);
+        ckpts.clear();
+        stash.held = true;
+    }
+
+    void put_back() {
+        if (!stash.held) {
+            stash = {};
+            return;
+        }
+        llama_memory_clear(mem(), true);
+        if (ctx_dft) llama_memory_clear(llama_get_memory(ctx_dft), true);
+        bool ok = llama_state_seq_set_data_ext(ctx, stash.tgt.data(), stash.tgt.size(), 0, 0) == stash.tgt.size();
+        if (ok && ctx_dft) ok = llama_state_seq_set_data_ext(ctx_dft, stash.dft.data(), stash.dft.size(), 0, 0) == stash.dft.size();
+        if (ok) {
+            cached = std::move(stash.cached);
+            ckpts = std::move(stash.ckpts);
+            if (spec) common_speculative_set_state(spec, 0, stash.spec);
+        } else {
+            forget();
+        }
+        stash = {};
+    }
+
+    void checkpoint() {
+        if (rm == COMMON_CONTEXT_SEQ_RM_TYPE_PART || cached.empty()) return;
+        for (auto &c : ckpts)
+            if (c->n_tokens == (int64_t) cached.size()) return;
+        auto c = std::make_unique<common_prompt_checkpoint>();
+        c->update_pos((int64_t) cached.size(), llama_memory_seq_pos_min(mem(), 0), llama_memory_seq_pos_max(mem(), 0));
+        c->update_tgt(ctx, 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+        c->update_dft(ctx_dft, 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+        if (spec) common_speculative_get_state(spec, 0, c->data_spec);
+        ckpts.push_back(std::move(c));
+        std::sort(ckpts.begin(), ckpts.end(), [](auto &a, auto &b) { return a->n_tokens < b->n_tokens; });
+        // the earliest (after the instructions) stays: an edit far back still starts from there
+        if ((int) ckpts.size() > MAX_CKPTS) ckpts.erase(ckpts.begin() + 1);
+    }
+
+    // the memory back to the newest checkpoint at or before n tokens; how many tokens are kept (npos: none fits)
+    size_t from_checkpoint(size_t n) {
+        common_prompt_checkpoint *best = nullptr;
+        for (auto &c : ckpts)
+            if (c->n_tokens <= (int64_t) n && (!best || c->n_tokens > best->n_tokens)) best = c.get();
+        if (best && best->load_tgt(ctx, 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) && best->load_dft(ctx_dft, 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY)) {
+            size_t k = (size_t) best->n_tokens;
+            // the attention layers are cut as usual; the recurrent ones now stand where the checkpoint was taken
+            llama_memory_seq_rm(mem(), 0, (llama_pos) k, -1);
+            if (ctx_dft) llama_memory_seq_rm(llama_get_memory(ctx_dft), 0, (llama_pos) k, -1);
+            if (spec) common_speculative_set_state(spec, 0, best->data_spec);
+            cached.resize(k);
+            return k;
+        }
+        return std::string::npos;
+    }
+
+    // the memory cut back to n tokens, or to the newest checkpoint before that; how many tokens are kept
+    size_t roll_back(size_t n) {
+        if (cut(n)) return n;
+        size_t k = from_checkpoint(n);
+        if (k != std::string::npos) return k;
+        forget();
+        return 0;
+    }
+};
+
+static std::string g_lib_dir; // the app's native libraries, where the GPU backend is loaded from when it is asked for
+static std::string g_state_dir; // where llama.cpp's last words are written (decision 345)
+
+// what llama.cpp says while a model's context is made (decision 347): whether flash attention stayed on, and how
+// many pieces the work is split into between the GPU and the CPU – said in its info lines, which are not kept otherwise
+static std::mutex g_cap_lock;
+static std::string *g_cap = nullptr;
+static void capture(const char *text) {
+    if (!text) return;
+    std::lock_guard<std::mutex> l(g_cap_lock);
+    if (g_cap && (strstr(text, "Flash Attention") || strstr(text, "splits =")) && g_cap->size() < 4096) *g_cap += text;
+}
+struct Capture {
+    std::string text;
+    Capture() {
+        std::lock_guard<std::mutex> l(g_cap_lock);
+        g_cap = &text;
+    }
+    ~Capture() {
+        std::lock_guard<std::mutex> l(g_cap_lock);
+        g_cap = nullptr;
+    }
+};
+
+/** A short note to a file in the state folder, replacing what was there (plain POSIX: also on the way to abort()). */
+static void last_words(const char *name, const char *text) {
+    if (g_state_dir.empty() || !text) return;
+    std::string path = g_state_dir + "/" + name;
+    FILE *f = fopen(path.c_str(), "w");
+    if (!f) return;
+    size_t n = strnlen(text, 600);
+    while (n > 0 && (text[n - 1] == '\n' || text[n - 1] == ' ')) n--;
+    fwrite(text, 1, n, f);
+    fclose(f);
+}
+
+void init_backends(const std::string &lib_dir, const std::string &state_dir) {
+    static std::atomic<bool> done{false};
+    if (done.exchange(true)) return;
+    g_lib_dir = lib_dir;
+    g_state_dir = state_dir;
+    // an abort (GGML_ASSERT, GGML_ABORT – the OpenCL backend's way out) says why where the next start can read it, and
+    // in Android's crash record; without this its message went to stderr, which an app does not keep
+    ggml_set_abort_callback([](const char *msg) {
+        last_words("llama-abort", msg);
+#ifdef __ANDROID__
+        android_set_abort_message(msg);
+#endif
+    });
+    // llama.cpp's warnings and errors to logcat (its info lines would flood it); the last error also to a file: the
+    // OpenCL backend ends the app with exit(1) after one when the driver refuses a kernel. The lines a load is
+    // measured by are kept for its info (decision 347).
+    llama_log_set([](ggml_log_level level, const char *text, void *) {
+        capture(text);
+#ifdef __ANDROID__
+        if (level >= GGML_LOG_LEVEL_WARN) __android_log_print(level == GGML_LOG_LEVEL_ERROR ? ANDROID_LOG_ERROR : ANDROID_LOG_WARN, "llama.cpp", "%s", text);
+        if (level == GGML_LOG_LEVEL_ERROR) last_words("llama-last-error", text);
+#else
+        (void) level;
+        fputs(text, stderr);
+#endif
+    }, nullptr);
+    llama_backend_init();
+    // the CPU backend in the variant this chip runs best (dotprod, i8mm, SVE…), from the app's own lib folder
+    if (!lib_dir.empty()) ggml_backend_load_all_from_path(lib_dir.c_str());
+    else ggml_backend_load_all();
+}
+
+static bool g_gpu_lib = false; // the GPU backend's library loaded (else: this build or this phone has none)
+
+/** The phone's GPU as llama.cpp sees it (the OpenCL backend's Adreno), or nullptr: none, or its library did not load. */
+static ggml_backend_dev_t gpu_device() {
+    // the OpenCL backend is a library of its own name (CMakeLists.txt), so the CPU-only start does not load it: it is
+    // loaded the first time a model asks for the GPU – a phone whose driver misbehaves is not touched otherwise
+    static std::once_flag once;
+    std::call_once(once, [] {
+        if (g_lib_dir.empty()) return;
+        std::string lib = g_lib_dir + "/libchronicle_gpu_opencl.so";
+        g_gpu_lib = ggml_backend_load(lib.c_str()) != nullptr;
+        if (!g_gpu_lib) ELOG("no GPU backend: %s did not load", lib.c_str());
+    });
+    for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+        ggml_backend_dev_t d = ggml_backend_dev_get(i);
+        auto t = ggml_backend_dev_type(d);
+        if (t == GGML_BACKEND_DEVICE_TYPE_GPU || t == GGML_BACKEND_DEVICE_TYPE_IGPU) return d;
+    }
+    return nullptr;
+}
+
+/** What the phone has free now (MemAvailable), in bytes, or 0 when it cannot be read. */
+static size_t mem_available() {
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (!f) return 0;
+    char line[256];
+    size_t kb = 0;
+    while (fgets(line, sizeof(line), f))
+        if (sscanf(line, "MemAvailable: %zu kB", &kb) == 1) break;
+    fclose(f);
+    return kb * 1024;
+}
+
+/**
+ * Why the GPU should not be tried for this file, or "" (decision 309 review): llama.cpp's OpenCL backend ends the app
+ * (an assert, not an error) when the GPU runs out of memory part way through a load, so a model that will not fit is
+ * kept on the CPU up front. The GPU shares the phone's memory: the weights plus room for the context and the copies
+ * made while loading must fit in both what the GPU reports and what the phone has free.
+ */
+static std::string gpu_wont_fit(const std::string &path, ggml_backend_dev_t gpu) {
+    struct stat st {};
+    if (stat(path.c_str(), &st) != 0) return "";
+    size_t dev_free = 0, dev_total = 0;
+    ggml_backend_dev_memory(gpu, &dev_free, &dev_total);
+    size_t avail = mem_available();
+    size_t room = dev_free;
+    if (avail && (!room || avail < room)) room = avail;
+    const double need = (double) st.st_size * 1.15 + 512.0 * 1024 * 1024;
+    if (!room || need <= (double) room) return "";
+    char why[160];
+    snprintf(why, sizeof(why), "it needs about %.1f GB and the GPU has about %.1f GB free", need / 1073741824.0, room / 1073741824.0);
+    return why;
+}
+
+/** An Adreno before the 8xx: its OpenCL attention does not take a Q8 memory, so the memory stays F16 there. */
+static bool gpu_takes_q8_kv(ggml_backend_dev_t gpu) {
+    const char *d = ggml_backend_dev_description(gpu);
+    return d && (strstr(d, "810") || strstr(d, "830") || strstr(d, "840") || strstr(d, "850") || strstr(d, "X2"));
+}
+
+// the recurrent states a hybrid model without an MTP head keeps for n-gram guesses (decision 350): the longest guess
+static const int NGRAM_RS = 4;
+
+static Engine *load_on(const std::string &path, const LoadOpts &o, ggml_backend_dev_t gpu, std::string &err);
+
+/**
+ * Whether this helper file can guess for this model (decision 347): a Gemma 4 assistant made for this model's width
+ * and vocabulary, read from the file's header before llama.cpp loads it – one made for another size would fail deep
+ * in llama.cpp. "" when it fits, else why not.
+ */
+static std::string helper_misfit(const std::string &path, const llama_model *target) {
+    char arch[64] = {0};
+    llama_model_meta_val_str(target, "general.architecture", arch, sizeof(arch));
+    if (std::string(arch) != "gemma4") return std::string("a helper is for Gemma 4 – this model is ") + (arch[0] ? arch : "another kind");
+    gguf_init_params gp = {/*.no_alloc =*/ true, /*.ctx =*/ nullptr};
+    gguf_context *g = gguf_init_from_file(path.c_str(), gp);
+    if (!g) return "the helper file could not be read";
+    std::string why;
+    int64_t k = gguf_find_key(g, "general.architecture");
+    std::string harch = k >= 0 && gguf_get_kv_type(g, k) == GGUF_TYPE_STRING ? gguf_get_val_str(g, k) : "";
+    if (harch != "gemma4-assistant") why = "the helper file is not a Gemma 4 assistant (" + harch + ")";
+    if (why.empty()) {
+        int64_t ko = gguf_find_key(g, (harch + ".embedding_length_out").c_str());
+        uint32_t out = ko >= 0 && gguf_get_kv_type(g, ko) == GGUF_TYPE_UINT32 ? gguf_get_val_u32(g, ko) : 0;
+        // the width llama.cpp asserts on (an abort, not an exception – 347 review): the target's output width
+        const int32_t want = llama_model_n_embd_out(target);
+        if ((int32_t) out != want) why = "the helper is made for another size of Gemma 4 (width " + std::to_string(out) + ", this model " + std::to_string(want) + ")";
+    }
+    if (why.empty()) {
+        int64_t kt = gguf_find_key(g, "tokenizer.ggml.tokens");
+        size_t n = kt >= 0 && gguf_get_kv_type(g, kt) == GGUF_TYPE_ARRAY ? gguf_get_arr_n(g, kt) : 0;
+        if ((int32_t) n != llama_vocab_n_tokens(llama_model_get_vocab(target))) why = "the helper has another vocabulary than this model";
+    }
+    gguf_free(g);
+    return why;
+}
+
+/** The flash attention and the splits llama.cpp said while the context was made (decision 347). */
+static void read_capture(Engine *e, const std::string &t) {
+    if (t.find("Flash Attention not supported") != std::string::npos) e->fa = "off (the GPU does not take it for this model)";
+    else if (t.find("Flash Attention enabled") != std::string::npos) e->fa = "on";
+    else e->fa = "off";
+    size_t at = t.find("splits = ");
+    if (at != std::string::npos) {
+        at += 9;
+        size_t end = t.find(',', at);
+        e->splits = t.substr(at, end == std::string::npos ? std::string::npos : end - at);
+    }
+}
+
+Engine *load(const std::string &path, const LoadOpts &o, std::string &err) {
+    ggml_backend_dev_t gpu = o.gpu ? gpu_device() : nullptr;
+    if (gpu) {
+        std::string skip = gpu_wont_fit(path, gpu);
+        if (!skip.empty()) {
+            ELOG("not on the GPU: %s", skip.c_str());
+            Engine *e = load_on(path, o, nullptr, err);
+            if (e) e->backend = "cpu (too big for the GPU: " + skip + ")";
+            return e;
+        }
+        Engine *e = load_on(path, o, gpu, err);
+        if (e) return e;
+        // the GPU could not take it (an unsupported type, a buffer it refused): the CPU, saying why
+        std::string why = err;
+        ELOG("GPU load failed, using the CPU: %s", why.c_str());
+        e = load_on(path, o, nullptr, err);
+        if (e) e->backend = "cpu (the GPU could not load it: " + why + ")";
+        return e;
+    }
+    Engine *e = load_on(path, o, nullptr, err);
+    if (e && o.gpu) e->backend = g_gpu_lib ? "cpu (no GPU llama.cpp can use on this phone)" : "cpu (the GPU part of the engine did not load on this phone)";
+    return e;
+}
+
+static Engine *load_on(const std::string &path, const LoadOpts &o, ggml_backend_dev_t gpu, std::string &err) {
+    auto e = std::make_unique<Engine>();
+    common_params &p = e->params;
+    p.model.path = path;
+    p.n_ctx = o.n_ctx > 0 ? o.n_ctx : 4096;
+    p.n_batch = p.n_ubatch = o.n_batch;
+    p.n_parallel = 1;
+    p.cpuparams.n_threads = o.n_threads;
+    p.cpuparams_batch.n_threads = o.n_threads_batch > 0 ? o.n_threads_batch : o.n_threads;
+    p.n_gpu_layers = gpu ? 999 : 0; // all of it on the GPU, or none
+    p.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+    p.swa_full = true; // a sliding-window model's memory can be cut anywhere, so an earlier turn is kept
+    p.load_mtp = true; // read only when the file has MTP layers
+
+    llama_model_params mp = common_model_params_to_llama(p);
+    // only the device asked for: on the CPU nothing is offloaded, not even a large batch's work
+    ggml_backend_dev_t devs[2] = {gpu, nullptr};
+    mp.devices = devs;
+    if (gpu) {
+        char d[160] = {0};
+        snprintf(d, sizeof(d), "gpu (%s)", ggml_backend_dev_description(gpu));
+        e->backend = d;
+    }
+    e->model = llama_model_load_from_file(path.c_str(), mp);
+    if (!e->model) {
+        err = "llama.cpp could not load this file (not a GGUF it knows, or too big for the memory free now)";
+        return nullptr;
+    }
+    e->vocab = llama_model_get_vocab(e->model);
+    int train = llama_model_n_ctx_train(e->model);
+    if (train > 0 && p.n_ctx > train) p.n_ctx = train;
+    e->n_ctx = p.n_ctx;
+    // the context's memory (decision 346): 16 bits up to kv_q8_above tokens, 8 bits for a longer one – where the GPU
+    // takes 8 bits (an Adreno before the 8xx does not). On the GPU 16 bits only up to 4096: gpu_wont_fit allows for
+    // the model and 512 MB, and the OpenCL backend ends the app when its memory runs out (346 review)
+    const bool q8_ok = !gpu || gpu_takes_q8_kv(gpu);
+    const int q8_above = gpu ? std::min(o.kv_q8_above, 4096) : o.kv_q8_above;
+    p.cache_type_k = p.cache_type_v = q8_ok && p.n_ctx > q8_above ? GGML_TYPE_Q8_0 : GGML_TYPE_F16;
+
+    // guessing ahead: the model's own MTP head, else a helper model that fits it (decision 347)
+    const bool own_head = llama_model_n_layer_nextn(e->model) > 0;
+    e->own_head = own_head;
+    bool helper = false;
+    if (o.draft > 0 && !own_head && !o.draft_path.empty()) {
+        e->helper_why = helper_misfit(o.draft_path, e->model);
+        helper = e->helper_why.empty();
+        if (!helper) ELOG("helper not used: %s", e->helper_why.c_str());
+    }
+    const bool mtp = o.draft > 0 && (own_head || helper);
+    if (helper) {
+        // on the same device as the model: all of it on the GPU, or none
+        p.speculative.draft.mparams.path = o.draft_path;
+        p.speculative.draft.n_gpu_layers = gpu ? 999 : 0;
+        p.speculative.draft.devices = {gpu, nullptr};
+    }
+    // guesses from the chat itself (decision 349): llama.cpp's n-gram map – the last 8 tokens looked up in the chat, and
+    // what followed them there guessed. A wrong guess is taken back from the memory. A recurrent or hybrid model's
+    // memory can go back only as far as the states it keeps (decision 350): with its MTP head, as many as the head
+    // guesses (an n-gram guess is then no longer than the head's – the room is the head's count); without one, it is
+    // made to keep NGRAM_RS of them, and a guess is at most that long
+    const bool cuttable = !llama_model_is_recurrent(e->model) && !llama_model_is_hybrid(e->model);
+    const int ngram = o.ngram <= 0 ? 0 : cuttable || mtp ? std::min(o.ngram, 32) : std::min(o.ngram, NGRAM_RS);
+    if (mtp || ngram) {
+        p.speculative.types.clear();
+        // llama.cpp asks them in its own order: an n-gram guess when the chat has one, else the head's
+        if (ngram) {
+            p.speculative.types.push_back(COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K);
+            p.speculative.ngram_map_k.size_n = 8;
+            p.speculative.ngram_map_k.size_m = (uint16_t) ngram;
+        }
+        if (mtp) p.speculative.types.push_back(COMMON_SPECULATIVE_TYPE_DRAFT_MTP);
+        p.speculative.draft.n_max = mtp ? o.draft : ngram;
+        auto lim = common_speculative_get_output_limits(p.n_batch, 1, std::max(mtp ? o.draft : 0, ngram));
+        p.n_outputs_max = lim.total;
+        p.n_outputs_max_per_seq = lim.per_seq;
+    }
+    Capture cap;
+    for (int attempt = 0; attempt < 2 && !e->ctx; attempt++) {
+        {
+            std::lock_guard<std::mutex> l(g_cap_lock);
+            cap.text.clear();
+        }
+        llama_context_params cp = common_context_params_to_llama(p);
+        if (ngram && !cuttable && !mtp) cp.n_rs_seq = (uint32_t) ngram; // the states a wrong n-gram guess goes back over
+        cp.abort_callback = [](void *d) { return static_cast<Engine *>(d)->stop.load(); };
+        cp.abort_callback_data = e.get();
+        e->ctx = llama_init_from_model(e->model, cp);
+        if (e->ctx) break;
+        // the other kind once: a model that refuses the 8-bit memory gets 16 bits; 16 bits that did not fit, half of it
+        if (p.cache_type_k == GGML_TYPE_Q8_0) p.cache_type_k = p.cache_type_v = GGML_TYPE_F16;
+        else if (q8_ok) p.cache_type_k = p.cache_type_v = GGML_TYPE_Q8_0;
+        else break;
+    }
+    if (!e->ctx) {
+        err = "not enough memory for this model's context – try a shorter context or a smaller model";
+        return nullptr;
+    }
+    e->n_batch = (int) llama_n_batch(e->ctx); // llama.cpp makes it no bigger than the context
+    e->kv = ggml_type_name(p.cache_type_k);
+    {
+        std::lock_guard<std::mutex> l(g_cap_lock);
+        read_capture(e.get(), cap.text);
+        cap.text.clear();
+    }
+    if (mtp) {
+        try {
+            common_params pd = common_base_params_to_speculative(p);
+            e->spec_init = common_speculative_init_from_params(pd, e->model, e->ctx);
+            p.speculative.draft.ctx_tgt = e->ctx;
+            p.speculative.draft.ctx_dft = e->spec_init->context();
+            e->ctx_dft = p.speculative.draft.ctx_dft;
+            if (e->ctx_dft) e->spec = common_speculative_init(p.speculative, 1);
+        } catch (const std::exception &x) {
+            ELOG("MTP: %s", x.what());
+        }
+        if (!e->spec) {
+            // replies without the draft head: still right, only slower
+            e->spec_init.reset();
+            e->ctx_dft = nullptr;
+            if (helper) e->helper_why = "llama.cpp could not load the helper";
+        }
+        e->helper = helper && e->spec;
+    }
+    if (ngram && !e->spec) {
+        // no head: the n-gram guesses alone (with a head they are part of its set-up above). After a head that could not
+        // be set up, nothing of it is kept (its context may be freed, 349 review)
+        p.speculative.types = {COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K};
+        p.speculative.draft.ctx_dft = p.speculative.draft.ctx_tgt = nullptr;
+        try {
+            e->spec = common_speculative_init(p.speculative, 1);
+        } catch (const std::exception &x) {
+            ELOG("n-gram guesses: %s", x.what());
+        }
+    }
+    if (ngram && e->spec) e->ngram = ngram;
+    e->rm = common_context_can_seq_rm(e->ctx); // (clears the memory: nothing is in it yet)
+    // the n-gram guesses need a memory a wrong guess can be cut from anywhere (349 review: by what the context can do,
+    // not only by the kind of model)
+    // a memory that keeps states can take back only as many as it keeps (350 review: a guess is then no longer than
+    // that, also when the head was meant to set the count but could not be set up)
+    if (e->ngram && e->rm != COMMON_CONTEXT_SEQ_RM_TYPE_PART) {
+        const int kept = e->rm == COMMON_CONTEXT_SEQ_RM_TYPE_RS ? (int) llama_n_rs_seq(e->ctx) : 0;
+        if (kept > 0) {
+            e->ngram = std::min(e->ngram, kept);
+        } else if (!e->ctx_dft) {
+            common_speculative_free(e->spec);
+            e->spec = nullptr;
+            e->ngram = 0;
+        } else {
+            e->ngram = 0; // (not reached: a head needs a memory that keeps states)
+        }
+    }
+    try {
+        e->tmpls = common_chat_templates_init(e->model, "");
+    } catch (const std::exception &x) {
+        ELOG("chat template: %s", x.what());
+    }
+    return e.release();
+}
+
+void free_engine(Engine *e) { delete e; }
+
+void cancel(Engine *e) {
+    if (e) e->stop = true;
+}
+
+void arm(Engine *e) {
+    if (e) e->stop = false;
+}
+
+/**
+ * The threads for what comes next (decision 344): reading the chat with every fast core, or writing the reply with the
+ * reply's count. llama.cpp takes the batch count for any step of more than one token – and a reply step with the MTP
+ * head's guesses is one – so while writing, both counts are the reply's.
+ */
+static void use_threads(Engine *e, bool reading) {
+    const int write = e->params.cpuparams.n_threads;
+    const int n = reading ? e->params.cpuparams_batch.n_threads : write;
+    llama_set_n_threads(e->ctx, write, n);
+    if (e->spec_init && e->spec_init->context()) llama_set_n_threads(e->spec_init->context(), write, n);
+}
+
+void set_threads(Engine *e, int n_threads) {
+    if (!e || !e->ctx || n_threads < 1) return;
+    e->params.cpuparams.n_threads = n_threads; // the next reply is written with it (generate sets the counts)
+    use_threads(e, false);
+}
+
+static std::string render(Engine *e, const std::vector<ChatMsg> &chat, bool gen, bool thinking, std::vector<std::string> *stops) {
+    std::vector<common_chat_msg> msgs;
+    for (auto &m : chat) {
+        common_chat_msg c;
+        c.role = m.role;
+        c.content = m.content;
+        msgs.push_back(std::move(c));
+    }
+    if (e->tmpls) {
+        common_chat_templates_inputs in;
+        in.messages = msgs;
+        // a reply already begun (continue, or a prefill): the model goes on inside that message
+        const bool cont = gen && !msgs.empty() && msgs.back().role == "assistant";
+        in.add_generation_prompt = gen && !cont;
+        in.continue_final_message = cont ? COMMON_CHAT_CONTINUATION_AUTO : COMMON_CHAT_CONTINUATION_NONE;
+        in.enable_thinking = thinking;
+        for (bool jinja : {true, false}) {
+            try {
+                in.use_jinja = jinja;
+                auto r = common_chat_templates_apply(e->tmpls.get(), in);
+                if (stops) *stops = r.additional_stops;
+                return r.prompt.str();
+            } catch (const std::exception &x) {
+                ELOG("template (jinja=%d): %s", jinja ? 1 : 0, x.what());
+            }
+        }
+    }
+    // no usable template: a plain transcript
+    std::string s;
+    for (auto &m : msgs) s += m.role + ": " + m.content + "\n";
+    return gen ? s + "assistant:" : s;
+}
+
+static std::vector<llama_token> tokens_of(Engine *e, const std::string &text) {
+    auto t = common_tokenize(e->vocab, text, false, true);
+    if (llama_vocab_get_add_bos(e->vocab) && (t.empty() || t[0] != llama_vocab_bos(e->vocab))) t.insert(t.begin(), llama_vocab_bos(e->vocab));
+    return t;
+}
+
+static std::string generate_inner(Engine *e, const std::vector<ChatMsg> &chat, const GenOpts &g, const std::function<void(const std::string &)> &on_text);
+
+// what is written for a model whose thought reached its budget (decision 348), in its own voice so it goes on to answer;
+// the mark finds it in the reply (the thought was cut)
+static const char *THINK_ENOUGH = "\n\nI have thought about this long enough; time to answer.\n";
+static const char *THINK_ENOUGH_MARK = "thought about this long enough; time to answer";
+
+std::string generate(Engine *e, const std::vector<ChatMsg> &chat, const GenOpts &g, const std::function<void(const std::string &)> &on_text) {
+    if (!e || !e->ctx) return "{\"error\":\"no model loaded\"}";
+    // a Stop that came before this started (after arm()) counts: the flag is cleared when the request is over
+    std::string out;
+    try {
+        if (g.side) e->set_aside();
+        out = generate_inner(e, chat, g, on_text);
+        if (g.side) e->put_back();
+    } catch (const std::exception &x) {
+        // (out of memory, a template that throws…) the memory may be anything now: start clean
+        e->stash = {};
+        e->forget();
+        out = std::string("{\"error\":\"") + json_escape(x.what()) + "\"}";
+    }
+    e->stop = false;
+    return out;
+}
+
+static std::string generate_inner(Engine *e, const std::vector<ChatMsg> &chat, const GenOpts &g, const std::function<void(const std::string &)> &on_text) {
+    std::vector<std::string> stops;
+    const std::string prompt = render(e, chat, true, g.thinking, &stops);
+    std::vector<llama_token> toks = tokens_of(e, prompt);
+    // thinking (decision 300): a template that opens the thought itself ("…assistant\n<think>\n") leaves the reply
+    // without its opening tag – it is said first, so the app can tell the thought from the answer
+    std::string opened;
+    if (g.thinking) {
+        size_t end = prompt.find_last_not_of(" \n\r\t");
+        if (end != std::string::npos && end + 1 >= 7 && prompt.compare(end + 1 - 7, 7, "<think>") == 0) opened = "<think>";
+        // Gemma 4's (decision 341 review): "<|channel>thought" – the reply is then the thought until "<channel|>"
+        else if (end != std::string::npos && end + 1 >= 17 && prompt.compare(end + 1 - 17, 17, "<|channel>thought") == 0) opened = "<|channel>thought";
+        if (!opened.empty()) on_text(opened);
+    }
+    // where the chat itself ends (before "assistant:"): the next turn shares at least this much
+    // and where the instructions end, when they are long: an edit further back starts from there, not from nothing
+    size_t chat_end = 0, sys_end = 0;
+    auto shared = [&](const std::vector<llama_token> &a) {
+        size_t n = 0;
+        while (n < a.size() && n < toks.size() && a[n] == toks[n]) n++;
+        return n;
+    };
+    if (e->rm != COMMON_CONTEXT_SEQ_RM_TYPE_PART) {
+        chat_end = shared(tokens_of(e, render(e, chat, false, g.thinking, nullptr)));
+        if (chat.size() >= 2 && chat[0].role == "system") {
+            // the chat with its first message after the instructions blanked parts from the real one right where
+            // that message starts (a template may refuse the instructions alone, so they are not rendered alone)
+            auto blank = chat;
+            blank[1].content = chat[1].content.empty() ? "x" : "";
+            sys_end = shared(tokens_of(e, render(e, blank, true, g.thinking, nullptr)));
+            if (sys_end < SYSTEM_CKPT_MIN || sys_end >= chat_end) sys_end = 0;
+        }
+    }
+    const int max_out = std::max(1, std::min(g.max_out, e->n_ctx - 16));
+    if (toks.size() < 2) return "{\"error\":\"nothing to answer\"}";
+    if ((int) toks.size() + max_out > e->n_ctx) {
+        return "{\"error\":\"the chat is " + std::to_string(toks.size()) + " tokens and the reply up to " + std::to_string(max_out) +
+               " – too long for this model's " + std::to_string(e->n_ctx) + "\",\"tooLong\":true}";
+    }
+
+    // the model reads everything but the last token now; that one starts the reply loop
+    const size_t n_pre = toks.size() - 1;
+    size_t lcp = 0;
+    const size_t was = e->cached.size();
+    while (lcp < e->cached.size() && lcp < n_pre && e->cached[lcp] == toks[lcp]) lcp++;
+    const size_t reused = lcp < e->cached.size() ? e->roll_back(lcp) : lcp;
+    for (size_t i = e->ckpts.size(); i-- > 0;)
+        if (e->ckpts[i]->n_tokens > (int64_t) reused) e->ckpts.erase(e->ckpts.begin() + (long) i);
+
+    use_threads(e, true);
+    auto t0 = std::chrono::steady_clock::now();
+    common_batch batch(e->ctx);
+    auto fail = [&](const char *why) {
+        e->sync(); // what was read before the failure stays usable
+        return std::string("{\"error\":\"") + why + "\"}";
+    };
+    for (size_t i = e->cached.size(); i < n_pre;) {
+        if (e->stop) break;
+        size_t end = std::min(n_pre, i + (size_t) e->n_batch);
+        if (chat_end > i && chat_end < end) end = chat_end; // stop at the chat's end for a checkpoint there
+        if (sys_end > i && sys_end < end) end = sys_end;
+        batch.clear();
+        for (size_t k = i; k < end; k++) batch.add(toks[k], (llama_pos) k, 0, false);
+        int rc = llama_process(e->ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+        if (rc == 2) break; // stopped
+        if (rc != 0) return fail("the model could not read the chat (out of memory?)");
+        if (e->spec && !common_speculative_process(e->spec, batch)) return fail("the MTP head could not read the chat");
+        e->cached.insert(e->cached.end(), toks.begin() + (long) i, toks.begin() + (long) end);
+        i = end;
+        if (i == chat_end || i == sys_end) e->checkpoint();
+    }
+    auto t1 = std::chrono::steady_clock::now();
+    use_threads(e, false);
+    if (e->stop) {
+        e->sync();
+        return "{\"stopped\":\"cancelled\",\"prompt\":" + std::to_string(toks.size()) + ",\"reused\":" + std::to_string(reused) + "}";
+    }
+
+    common_params_sampling sp;
+    sp.temp = g.temp;
+    sp.top_k = g.top_k;
+    sp.top_p = g.top_p;
+    sp.min_p = g.min_p;
+    sp.penalty_repeat = g.repeat_penalty;
+    sp.seed = g.seed;
+    // a thinking budget (decision 348): llama.cpp's budget sampler counts the thought's tokens from its opening tag –
+    // the one the template wrote (then it counts from the start), else the one the model writes – and when the budget
+    // is spent writes THINK_ENOUGH and the closing tag for the model, which then answers
+    std::string budget_close; // the closing tag the budget forces ("" without a budget)
+    if (g.thinking && g.think_budget >= 0) {
+        // a reply continued in the middle of its thought (Continue after the length ran out, 348 review): what was thought
+        // so far comes off the budget, and the sampler is given the opening tag, so it counts on instead of waiting for a
+        // tag already written (given the whole thought, a budget spent within it would eat the closing line)
+        std::string so_far;
+        if (opened.empty() && !chat.empty() && chat.back().role == "assistant") {
+            const std::string &c = chat.back().content;
+            size_t best = std::string::npos;
+            for (auto tags : {std::pair<const char *, const char *>{"<think>", "</think>"}, {"<|channel>thought", "<channel|>"}}) {
+                size_t at = c.rfind(tags.first);
+                if (at != std::string::npos && c.find(tags.second, at) == std::string::npos && (best == std::string::npos || at > best)) {
+                    best = at;
+                    opened = tags.first;
+                }
+            }
+            if (best != std::string::npos) so_far = c.substr(best);
+        }
+        const bool gemma = opened == "<|channel>thought" || (opened.empty() && common_tokenize(e->vocab, "<channel|>", false, true).size() == 1);
+        const std::string open = gemma ? "<|channel>thought" : "<think>", close = gemma ? "<channel|>" : "</think>";
+        budget_close = close;
+        sp.reasoning_budget_tokens = g.think_budget;
+        if (!so_far.empty()) {
+            const long n = (long) common_tokenize(e->vocab, so_far.substr(open.size()), false, true).size();
+            sp.reasoning_budget_tokens = (int) std::max(0L, (long) g.think_budget - n);
+        }
+        sp.reasoning_budget_start = common_tokenize(e->vocab, open, false, true);
+        // a tokenizer that puts a space before the first piece ("▁<", "think", ">" – a tag that is plain text): the
+        // sampler drops that piece from the prompt's end it is given, so it is dropped here too, or the two never match
+        if (sp.reasoning_budget_start.size() > 1) {
+            const std::string piece = common_token_to_piece(e->vocab, sp.reasoning_budget_start[0], true);
+            if (!piece.empty() && std::isspace((unsigned char) piece[0])) sp.reasoning_budget_start.erase(sp.reasoning_budget_start.begin());
+        }
+        sp.reasoning_budget_end = {common_tokenize(e->vocab, close, false, true)};
+        sp.reasoning_budget_forced = common_tokenize(e->vocab, THINK_ENOUGH, false, true);
+        sp.reasoning_budget_forced.insert(sp.reasoning_budget_forced.end(), sp.reasoning_budget_end[0].begin(), sp.reasoning_budget_end[0].end());
+        // read by the budget sampler: it starts counting at once
+        if (!opened.empty()) sp.generation_prompt = opened;
+    }
+    common_sampler_ptr smpl(common_sampler_init(e->model, sp));
+    if (!smpl) return "{\"error\":\"the sampler could not start\"}";
+    // the end of the chat counts for the repeat penalty
+    for (size_t i = n_pre > 64 ? n_pre - 64 : 0; i < n_pre; i++) common_sampler_accept(smpl.get(), toks[i], false);
+
+    llama_tokens prompt_tgt(e->cached.begin(), e->cached.end());
+    if (e->spec) {
+        // another chat, or one changed further back: the n-gram map forgets what came after the shared start first
+        // (it only starts over by itself when the chat got shorter – 349 review: a longer one kept a stale map)
+        if (e->ngram && lcp < was) common_speculative_begin(e->spec, 0, llama_tokens(toks.begin(), toks.begin() + (long) lcp));
+        common_speculative_begin(e->spec, 0, prompt_tgt);
+    }
+    llama_token id_last = toks.back();
+    llama_tokens draft;
+    std::string text, pending, held, stopped;
+    int generated = 0, drafted = 0, accepted = 0;
+    double ttft = -1;
+    bool end = false;
+    while (!end) {
+        if (e->stop) {
+            stopped = "cancelled";
+            break;
+        }
+        const int n_past = (int) prompt_tgt.size();
+        draft.clear();
+        bool asked = false; // a guess was asked for this step
+        if (e->spec) {
+            // with a head (or helper) loaded, every guess is up to the count the speed test chose for it (an n-gram
+            // guess first when the chat has one) – the room is the head's limit too; without one, an n-gram guess up
+            // to g.ngram (decision 349)
+            const int ng = e->ngram > 0 ? std::min(g.ngram, e->ngram) : 0;
+            int room = std::min({e->n_ctx - n_past - 2, max_out - generated - 1, e->ctx_dft ? g.draft : ng});
+            // never more than the memory can take back (350 review: whatever count is asked for)
+            if (e->rm == COMMON_CONTEXT_SEQ_RM_TYPE_RS) room = std::min(room, (int) llama_n_rs_seq(e->ctx));
+            if (room > 0) {
+                asked = true;
+                common_speculative_get_draft_params(e->spec, 0) = {true, room, n_past, id_last, &prompt_tgt, &draft};
+                common_speculative_draft(e->spec);
+            }
+            if (e->ctx_dft) llama_memory_seq_rm(llama_get_memory(e->ctx_dft), 0, n_past, -1);
+        }
+        batch.clear();
+        batch.add(id_last, n_past, 0, true);
+        for (size_t i = 0; i < draft.size(); i++) batch.add(draft[i], n_past + 1 + (llama_pos) i, 0, true);
+        int rc = llama_process(e->ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+        if (rc == 2) {
+            stopped = "cancelled";
+            break;
+        }
+        if (rc != 0) {
+            stopped = "the model ran out of room";
+            break;
+        }
+        if (e->spec && !common_speculative_process(e->spec, batch)) {
+            stopped = "the MTP head failed";
+            break;
+        }
+        auto ids = common_sampler_sample_and_accept_n(smpl.get(), e->ctx, draft);
+        drafted += (int) draft.size();
+        accepted += (int) ids.size() - 1;
+        if (ttft < 0) ttft = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        for (size_t i = 0; i < ids.size() && !end; i++) {
+            prompt_tgt.push_back(id_last);
+            id_last = ids[i];
+            if (llama_vocab_is_eog(e->vocab, id_last)) {
+                end = true;
+                break;
+            }
+            generated++;
+            pending += common_token_to_piece(e->ctx, id_last, false);
+            size_t hold = incomplete_utf8(pending);
+            held += pending.substr(0, pending.size() - hold);
+            pending = pending.substr(pending.size() - hold);
+            // a stop text of the template (some models end their turn with text, not a token): what could be its
+            // start is held back until it is clear, so no part of it is ever shown
+            size_t cut_at = std::string::npos, keep = 0;
+            for (auto &s : stops) {
+                if (s.empty()) continue;
+                size_t at = held.find(s);
+                if (at != std::string::npos) cut_at = std::min(cut_at, at);
+                for (size_t k = std::min(s.size() - 1, held.size()); k > keep; k--)
+                    if (held.compare(held.size() - k, k, s, 0, k) == 0) {
+                        keep = k;
+                        break;
+                    }
+            }
+            std::string ready;
+            if (cut_at != std::string::npos) {
+                ready = held.substr(0, cut_at);
+                held.clear();
+                end = true;
+            } else {
+                ready = held.substr(0, held.size() - keep);
+                held.erase(0, held.size() - keep);
+            }
+            if (!ready.empty()) {
+                text += ready;
+                on_text(ready);
+            }
+            if (!end && generated >= max_out) {
+                stopped = "length";
+                end = true;
+            }
+            if (!end && (int) prompt_tgt.size() + 2 >= e->n_ctx) {
+                stopped = "length";
+                end = true;
+            }
+        }
+        // the MTP head goes on from the last guess kept (fewer than were taken when the reply ended among them)
+        // only after a step that asked for a guess (the n-gram map would mark the last guess of an earlier reply), or
+        // with a head, which needs it every step (349 review)
+        if (e->spec && (asked || e->ctx_dft)) common_speculative_accept(e->spec, 0, (uint16_t) (prompt_tgt.size() - (size_t) n_past - 1));
+        // the memory holds exactly the tokens before id_last (a refused draft's tail goes)
+        if (!llama_memory_seq_rm(e->mem(), 0, (llama_pos) prompt_tgt.size(), -1)) {
+            // (350 review) it could not: the reply stops here, and sync() below puts back a checkpoint or reads the
+            // chat again, rather than going on from a memory that still holds the wrong guess
+            ELOG("the memory could not take back a wrong guess");
+            stopped = "the model's memory could not take back a guess";
+            break;
+        }
+        if (e->ctx_dft) llama_memory_seq_rm(llama_get_memory(e->ctx_dft), 0, (llama_pos) prompt_tgt.size(), -1);
+    }
+    // the end of the reply held back for a stop text that never came
+    if (!held.empty()) {
+        text += held;
+        on_text(held);
+    }
+    // what the model holds now, for the next turn (a stop part-way through a step: back in line, or to a checkpoint)
+    e->cached = std::move(prompt_tgt);
+    e->sync();
+
+    // the line the budget wrote, then its closing tag (348 review: not the same words quoted in a reply without a budget)
+    const size_t mark = budget_close.empty() ? std::string::npos : text.find(THINK_ENOUGH_MARK);
+    const bool thought_cut = mark != std::string::npos && text.find(budget_close, mark) != std::string::npos;
+    auto t2 = std::chrono::steady_clock::now();
+    double prefill_s = std::chrono::duration<double>(t1 - t0).count();
+    double decode_s = std::chrono::duration<double>(t2 - t1).count();
+    size_t read = n_pre - std::min(n_pre, reused);
+    std::string out = "{\"prompt\":" + std::to_string(toks.size()) + ",\"reused\":" + std::to_string(reused) + ",\"generated\":" + std::to_string(generated) +
+                      ",\"prefillTps\":" + std::to_string(prefill_s > 0 ? read / prefill_s : 0) + ",\"decodeTps\":" + std::to_string(decode_s > 0 ? generated / decode_s : 0) +
+                      ",\"ttft\":" + std::to_string(ttft < 0 ? prefill_s : ttft) + ",\"drafted\":" + std::to_string(drafted) + ",\"accepted\":" + std::to_string(accepted) +
+                      (thought_cut ? ",\"thoughtCut\":true" : "") +
+                      (stopped.empty() ? "" : ",\"stopped\":\"" + json_escape(stopped) + "\"") + "}";
+    return out;
+}
+
+std::string info(Engine *e) {
+    if (!e || !e->model) return "{}";
+    char desc[256] = {0}, arch[64] = {0};
+    llama_model_desc(e->model, desc, sizeof(desc));
+    llama_model_meta_val_str(e->model, "general.architecture", arch, sizeof(arch));
+    return "{\"desc\":\"" + json_escape(desc) + "\",\"ctxTrain\":" + std::to_string(llama_model_n_ctx_train(e->model)) + ",\"ctx\":" + std::to_string(e->n_ctx) +
+           ",\"params\":" + std::to_string(llama_model_n_params(e->model)) + ",\"template\":" + (e->tmpls && common_chat_templates_was_explicit(e->tmpls.get()) ? "true" : "false") +
+           ",\"mtp\":" + (e->ctx_dft ? "true" : "false") + ",\"ngram\":" + std::to_string(e->ngram) + ",\"swa\":" + (llama_model_n_swa(e->model) > 0 ? "true" : "false") + ",\"memory\":\"" + memory_name(e->rm) + "\",\"kv\":\"" + e->kv + "\",\"fa\":\"" + json_escape(e->fa) + "\",\"splits\":\"" + json_escape(e->splits) + "\",\"helper\":" + (e->helper ? "true" : "false") + ",\"ownHead\":" + (e->own_head ? "true" : "false") + ",\"helperWhy\":\"" + json_escape(e->helper_why) + "\",\"arch\":\"" + json_escape(arch) + "\",\"nEmbd\":" + std::to_string(llama_model_n_embd(e->model)) + ",\"backend\":\"" + json_escape(e->backend) + "\"}";
+}
+
+} // namespace chronicle

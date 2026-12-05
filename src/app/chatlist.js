@@ -1,4 +1,5 @@
 // The drawer: usage meters, chat list, search across chats, pins, chat menu and automatic chat names.
+import { withoutThoughts } from '../localllm.js';
 import { browserOpen, onBrowserChange, viewBrowser } from '../browsercontrol.js';
 import { streamChat, getUsage } from '../api.js';
 import { art, conversations, liveReplies, saveSettings, vectors } from '../store.js';
@@ -142,10 +143,31 @@ function openDrawer(open) {
   document.body.classList.toggle('drawer-open', open);
   $('#drawer').setAttribute('aria-hidden', String(!open));
 }
+/**
+ * Open or close a sheet. A sheet opened over another one sits on top of it whatever their order in index.html, so a
+ * sheet opened from Settings, the persona editor or This chat stacks over it and closing it shows what was under it
+ * (sheets that set their own layer – the pickers and dialogs – keep it).
+ */
+const layer = (x) => Number(getComputedStyle(x).zIndex) || 0;
 function openSheet(id, open) {
   const s = $(id);
+  const was = s.classList.contains('open');
+  if (open && !was) {
+    s.style.zIndex = '';
+    if (s.dataset.layered || getComputedStyle(s).zIndex === '40') {
+      s.dataset.layered = '1';
+      // one above the highest sheet open now (of those that take a layer): the depth stays as small as the stack, so a
+      // sheet never climbs over the toasts (60) however often sub-sheets are opened and closed
+      const under = [...document.querySelectorAll('.sheet.open[data-layered]')].map(layer);
+      s.style.zIndex = String(Math.min(Math.max(40, ...under) + 1, 59));
+    }
+  }
   s.classList.toggle('open', open);
   s.setAttribute('aria-hidden', String(!open));
+  if (was && !open) {
+    hooks.sheetClosed?.(id);
+    s.dispatchEvent(new Event('sheet-close'));
+  }
 }
 /**
  * A small menu anchored to a button (the 📎 and tools menus): placed now, and again whenever the screen size changes
@@ -179,8 +201,8 @@ function placeAbove(card, btn, width) {
   card.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left)) + 'px';
   card.style.top = Math.max(8, r.top - card.getBoundingClientRect().height - 8) + 'px';
 }
-// the top one: sheets opened over others (the text, choose and picker sheets) come later in the page
-const anySheetOpen = () => [...document.querySelectorAll('.sheet.open')].pop() || null;
+// the top one: the highest layer (a sheet opened over another is above it – decision 304), then the later in the page
+const anySheetOpen = () => [...document.querySelectorAll('.sheet.open')].reduce((top, x) => (!top || layer(x) >= layer(top) ? x : top), null);
 
 document.querySelectorAll('.sheet').forEach((s) => {
   s.addEventListener('click', (e) => {
@@ -714,7 +736,8 @@ function openChatMenu(c, anchor = null, opts = {}) {
   $('#cm-title').textContent = c.title || 'New chat';
   const label = (id, text) => ($(id).querySelector('.cm-label').textContent = text);
   label('#cm-archive', c.archived ? 'Unarchive' : 'Archive');
-  label('#cm-pin', c.pinned ? 'Unpin' : 'Pin to top');
+  label('#cm-pin', c.pinned ? 'Unpin' : 'Pin');
+  $('#cm-pin').title = c.pinned ? 'Unpin this chat' : 'Pin to the top of the list';
   $('#cm-pin').disabled = !saved || !!c.archived;
   $('#cm-archive').disabled = !saved;
   $('#cm-delete').disabled = !saved;
@@ -737,7 +760,7 @@ function openChatMenu(c, anchor = null, opts = {}) {
 /** The menu is a small popover under the button that opened it (or in the corner), not a full-width sheet. */
 function placeMenu(anchor) {
   const card = $('#chat-menu .sheet-card');
-  const W = Math.min(264, window.innerWidth - 16);
+  const W = Math.min(296, window.innerWidth - 16);
   card.style.width = W + 'px';
   const r = anchor?.getBoundingClientRect?.() || { right: window.innerWidth - 8, bottom: 56 };
   card.style.left = Math.max(8, Math.min(window.innerWidth - W - 8, r.right - W)) + 'px';
@@ -994,6 +1017,11 @@ $('#cm-delete').onclick = async () => {
   vectors.remove(c.id).catch(() => {}); // its search index goes with it
   deleteWorkspace(c.id);
   forgetChatMemories(c.id);
+  // its living lorebook (decision 290) is the chat's own: it goes with it
+  if (state.settings.lorebooks?.some((b) => b.chatId === c.id)) {
+    state.settings.lorebooks = state.settings.lorebooks.filter((b) => b.chatId !== c.id);
+    saveSettings(state.settings);
+  }
   if (state.current?.id === c.id) newChat();
   await loadConvs();
   toast('Chat deleted');
@@ -1040,8 +1068,7 @@ $('#ctx-compact').onclick = () => {
 
 // ---------- automatic chat names from the chat's model ----------
 function cleanTitle(t) {
-  return t
-    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+  return withoutThoughts(t) // <think> and Gemma 4's thought channel (decision 341 review)
     .split('\n')
     .map((l) => l.trim())
     .filter(Boolean)[0]
@@ -1098,6 +1125,7 @@ function newChat({ focus = false } = {}) {
   // ⚡ Bypass for new chats (Settings › Tools & agent) – agent chats only: a roleplay has no tools to run unasked
   if (pref('bypassDefault') === true && appMode !== 'rp') state.current.permMode = 'bypass';
   hooks.syncRuns?.();
+  openSheet('#settings-sheet', false);
   // roleplay: start on the character grid (like Chats); the greeting appears once you pick someone
   if (appMode !== 'rp') addGreeting(state.current);
   updateHeader();
@@ -1122,6 +1150,8 @@ function selectConv(id) {
   setEditing(null);
   const c = c0;
   if (!c) return;
+  // a chat opened from a sheet over Settings (a persona's "Chat", a memory's chat): the chat, not Settings, shows
+  openSheet('#settings-sheet', false);
   state.current = c;
   state.unseen.delete(c.id);
   listHeld++;
@@ -1134,8 +1164,9 @@ function selectConv(id) {
   updateHeader();
   updateToolsChip();
   getWorkspace(c.id).then(updateFilesChip);
-  // the chat's last model becomes the selected one – unless its roleplay preset picked it (that stays the preset's)
-  if (c.model && state.models.some((m) => m.id === c.model) && !hooks.presetHere?.(c)?.decides) {
+  // the chat's last model becomes the selected one – unless the chat picks its own (its preset, its character, a
+  // model picked for it), which is that chat's and not the app's (decision 303)
+  if (c.model && state.models.some((m) => m.id === c.model) && !hooks.modelHere?.(c)?.decides) {
     state.settings.model = c.model;
     saveSettings(state.settings);
   }

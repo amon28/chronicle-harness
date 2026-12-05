@@ -3,11 +3,11 @@
 // depends on the models the app has right now); a plain <button class="info-btn"> shows the hidden
 // <span class="info-text"> right after it (the longer explanations in index.html). A tap outside, Back or Escape closes it.
 import { learnCandidates } from '../memory.js';
-import { $, el, pref, state } from './core.js';
+import { $, el, hooks, pref, state } from './core.js';
 
 const modelName = (id) => state.models.find((m) => m.id === id)?.name || id;
 /** The model the background helpers (story memory, scene sheet) use now, in words. */
-export function fastModelText(chatModel = state.current?.model || state.settings.model) {
+export function fastModelText(chatModel = (state.current && hooks.modelHere?.()?.model) || state.settings.model) {
   if (pref('storyModel') === 'chat') return `the chat's own model (${modelName(chatModel) || 'the one selected in the chat'})`;
   const id = learnCandidates(state.models, 'auto', chatModel)[0];
   return id ? modelName(id) : "the chat's own model (no fast model in your list)";

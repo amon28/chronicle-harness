@@ -2,7 +2,7 @@
 // request with this chat's context and no tools; the answer is never added to the conversation, so later replies do
 // not see it, and a reply that is running goes on undisturbed (its own request, its own session id).
 import { streamChat } from '../api.js';
-import { $, currentModel, el, hooks, renderMarkdown, state, toast, toolsOn } from './core.js';
+import { $, el, hooks, renderMarkdown, state, toast, toolsOn } from './core.js';
 import { apiMessages } from './engine.js';
 import { wsMem } from './extras.js';
 import { btwMessages } from '../sidequestion.js';
@@ -23,7 +23,7 @@ export function sideQuestion(conv, question) {
   if (!q) return toast('Write your question after /btw, e.g. /btw what does that error mean?');
   if (!conv?.messages?.length) return toast('Nothing to ask about yet – /btw asks about this chat');
   close();
-  const model = conv.model || currentModel();
+  const model = hooks.modelHere?.(conv)?.model || conv.model || state.settings.model;
   const agent = toolsOn(conv) && state.models.find((x) => x.id === model)?.capabilities?.tools?.supported !== false;
   // building the prompt must not move anything the real reply keeps (the lore timers, the window)
   const keep = { lore: conv._loreTimersNext, win: conv.windowStart };

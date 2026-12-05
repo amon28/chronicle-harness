@@ -50,8 +50,18 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(NotifyPlugin.class);
         registerPlugin(MessagesPlugin.class);
         registerPlugin(GeofencePlugin.class);
+        registerPlugin(ModelStorePlugin.class);
+        registerPlugin(LocalLlmPlugin.class);
+        registerPlugin(LocalDreamPlugin.class);
+        registerPlugin(LanEnginePlugin.class);
+        registerPlugin(LlamaPlugin.class);
         Launch.watch(getApplication()); // before this screen starts: it is counted too
         super.onCreate(savedInstanceState);
+        // Capacitor 9 expects the window edge-to-edge (decision 329 review): its System Bars plugin hands the bars' real
+        // heights to the page as --safe-area-inset-*, which is right only when the page draws under them. Android 15+
+        // does that by itself at targetSdk 36; on Android 8–14 the insets would otherwise be added twice. The icon
+        // colours still follow the app's theme (SystemBars.setStyle in src/app/core.js).
+        androidx.activity.EdgeToEdge.enable(this);
         // every WebView of the app shares one renderer: when it crashes or is killed for memory (a heavy page in the
         // assistant's browser can do it), Android closes the whole app unless the app's own WebView says it handles it.
         // The assistant's browser pages handle theirs (BrowserPlugin); the app's screen is started again here.

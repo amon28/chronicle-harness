@@ -54,7 +54,24 @@ export async function pickFileToCache(onProgress = null) {
   } finally {
     h?.remove?.();
   }
-  if (!r?.path) return null;
+  return r?.path ? cachedBlob(r) : null;
+}
+/**
+ * A file in the linked folder f (the backups' folder) copied into the app's cache and read in pieces (decision 277) – a
+ * backup of any size, never whole in memory. → the same Blob-like as pickFileToCache, or null where not available.
+ */
+export const canCopyToCache = () => typeof impl()?.copyToCache === 'function';
+export async function phoneFileToCache(f, path, onProgress = null) {
+  const h = onProgress ? await impl().addListener?.('pickProgress', (e) => onProgress(e.done, e.total)) : null;
+  let r;
+  try {
+    r = await impl().copyToCache({ uri: f.uri, path });
+  } finally {
+    h?.remove?.();
+  }
+  return r?.path ? cachedBlob(r) : null;
+}
+function cachedBlob(r) {
   const readRange = async (a, b) => {
     const out = new Uint8Array(Math.max(0, b - a));
     for (let o = 0; o < out.length; ) {

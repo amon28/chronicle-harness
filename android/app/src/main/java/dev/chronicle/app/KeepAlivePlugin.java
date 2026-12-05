@@ -66,6 +66,8 @@ public class KeepAlivePlugin extends Plugin {
         Intent i = new Intent(getContext(), GenerationService.class);
         i.putExtra("title", call.getString("title", "Writing a reply…"));
         i.putExtra("text", call.getString("text", "Keeps going if you switch apps"));
+        i.putExtra("uri", call.getString("uri", "chronicle://open"));
+        i.putExtra("stop", Boolean.TRUE.equals(call.getBoolean("stop", false)));
         JSObject r = new JSObject();
         try {
             ContextCompat.startForegroundService(getContext(), i);
@@ -75,6 +77,22 @@ public class KeepAlivePlugin extends Plugin {
             GenerationService.ended("refused: " + GenerationService.why(e));
             r.put("started", false);
             r.put("reason", GenerationService.lastStop);
+        }
+        call.resolve(r);
+    }
+
+    /** What is running changed: the ongoing notification says so (no new start – only allowed in the foreground). */
+    @PluginMethod
+    public void update(PluginCall call) {
+        JSObject r = new JSObject();
+        r.put("updated", GenerationService.running);
+        if (GenerationService.running) {
+            try {
+                NotificationManager nm = (NotificationManager) getContext().getSystemService(android.content.Context.NOTIFICATION_SERVICE);
+                nm.notify(GenerationService.ID_WORK, GenerationService.work(getContext(), call.getString("title", "Writing a reply…"), call.getString("text", ""), call.getString("uri", "chronicle://open"), Boolean.TRUE.equals(call.getBoolean("stop", false))));
+            } catch (SecurityException e) {
+                r.put("updated", false);
+            }
         }
         call.resolve(r);
     }

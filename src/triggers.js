@@ -33,15 +33,15 @@ export function parseTrigger(when, ctx = {}) {
   const priv = privacyOf(ctx.settings);
   if (w.notification && w.place) throw new Error('when takes one of notification or place, not both');
   if (w.notification) {
-    if (!priv.notifications) throw new Error('Notification triggers are switched off – the user can turn on Notifications in Settings › Tools › 🔒 Sensitive phone access.');
+    if (!priv.notifications) throw new Error('Notification triggers are switched off – the user can turn on Notifications in Settings › Tools & agent › 🔒 Sensitive phone access.');
     const n = w.notification || {};
     const app = appAllowed(n.app, priv);
-    if (!app) throw new Error(`${n.app ? `"${n.app}" is not one of the apps the user allowed` : 'when.notification needs app'}${priv.apps.length ? ` (allowed: ${priv.apps.map((p) => priv.labels[p] || p).join(', ')})` : ' – no app is allowed yet (Settings › Tools › 🔒 Sensitive phone access)'}.`);
+    if (!app) throw new Error(`${n.app ? `"${n.app}" is not one of the apps the user allowed` : 'when.notification needs app'}${priv.apps.length ? ` (allowed: ${priv.apps.map((p) => priv.labels[p] || p).join(', ')})` : ' – no app is allowed yet (Settings › Tools & agent › 🔒 Sensitive phone access)'}.`);
     const contains = clip(n.contains, 100);
     return { notification: { app, label: clip(priv.labels[app] || app, 60), ...(contains ? { contains } : {}) } };
   }
   if (w.place) {
-    if (!priv.places) throw new Error('Place triggers are switched off – the user can turn on Place triggers in Settings › Tools › 🔒 Sensitive phone access.');
+    if (!priv.places) throw new Error('Place triggers are switched off – the user can turn on Place triggers in Settings › Tools & agent › 🔒 Sensitive phone access.');
     const p = w.place || {};
     const lat = Number(p.lat);
     const lon = Number(p.lon);
