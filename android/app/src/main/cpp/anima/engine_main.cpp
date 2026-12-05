@@ -1,16 +1,20 @@
 // libanima_engine.so: Anima Turbo as a program the app starts (decision 324), like local-dream's engine: a crash on
 // the NPU ends this process, not the app, and stopping it gives all its memory back. One JSON object per line:
-//   start:  libanima_engine.so --models <dir> --runtime <dir> [--keep-text]
-//   ← {"ev":"ready","sizes":["512x512",…]} or {"ev":"error","message":…} (then it exits)
+//   start:  libanima_engine.so --models <dir> --runtime <dir> [--keep-text] [--cache <dir>]   (decision 372: prompts and LoRA slots kept there)
+//   ← {"ev":"ready","sizes":["512x512",…],"loraSizes":[…]} or {"ev":"error","message":…} (then it exits)
 //   → {"op":"gen","id":…,"prompt":…,"width":512,"height":512,"steps":8,"seed":1,"sampler":"euler"|"euler_a",
 //      "previewEvery":0,"out":<file>,"previewOut":<file>
-//      [, "guide":<grey floats file>, "guideBin":<guide.bin>, "guideStrength":1, "guideEnd":0.5]}   (decision 359)
-//   ← {"ev":"progress","id","step","total"} · {"ev":"preview","id","step","w","h"} (RGBA in previewOut)
-//   ← {"ev":"done","id","w","h","cut","msText","msLoad","msDraw","msDecode"} (RGBA in out) · {"ev":"error","id","message"}
+//      [, "guide":<grey floats file>, "guideBin":<guide.bin>, "guideStrength":1, "guideEnd":0.5]   (decision 359)
+//      [, "loras":[{"path":<.safetensors>,"strength":1}, …]]   (decision 369: the size's slot graph)
+//      [, "cfg":3, "negative":…, "cfgSteps":0]}   (decisions 365, 372: CFG on the first cfgSteps steps only; 0: all)
+//   ← {"ev":"slots","id","done","total"} (decision 369: LoRA slots being filled) · {"ev":"progress","id","step","total"} · {"ev":"preview","id","step","w","h"} (RGBA in previewOut)
+//   ← {"ev":"done","id","w","h","cut","msText","msLoad","msDraw","msNpu","msDecode"[,"lora"]} (RGBA in out) · {"ev":"error","id","message"}
 //   → {"op":"cancel","id"} (that picture stops after its step, or never starts; no id: the one being made)
 //   → {"op":"quit"} or the end of stdin
 // Only these events go to stdout; the runtime's own messages go to stderr.
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <deque>
@@ -48,21 +52,22 @@ bool writeFile(const std::string &path, const std::vector<uint8_t> &data) {
 } // namespace
 
 int main(int argc, char **argv) {
-    std::string models, runtime;
+    std::string models, runtime, cache;
     bool keepText = false;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "--models" && i + 1 < argc) models = argv[++i];
         else if (a == "--runtime" && i + 1 < argc) runtime = argv[++i];
         else if (a == "--keep-text") keepText = true;
+        else if (a == "--cache" && i + 1 < argc) cache = argv[++i];
     }
     anima::Pipeline pipe;
     std::string err;
-    if (models.empty() || runtime.empty() || !pipe.init(models, runtime, keepText, &err)) {
+    if (models.empty() || runtime.empty() || !pipe.init(models, runtime, keepText, &err, cache)) {
         say({{"ev", "error"}, {"message", err.empty() ? "usage: --models <dir> --runtime <dir>" : err}});
         return 1;
     }
-    say({{"ev", "ready"}, {"sizes", pipe.sizes()}});
+    say({{"ev", "ready"}, {"sizes", pipe.sizes()}, {"loraSizes", pipe.loraSizes()}});
 
     std::atomic<bool> cancel{false};
     std::mutex m;
@@ -128,12 +133,24 @@ int main(int argc, char **argv) {
             r.sampler = job.value("sampler", "euler");
             r.cfg = job.value("cfg", 1.0f); // decision 365
             r.negative = job.value("negative", "");
+            r.cfgSteps = std::max(0, std::min(job.value("cfgSteps", 0), r.steps)); // decision 372
             r.previewEvery = job.value("previewEvery", 0);
             r.guidePath = job.value("guide", "");
             r.guideBin = job.value("guideBin", "");
             r.guideStrength = job.value("guideStrength", 1.0f);
             r.guideEnd = job.value("guideEnd", 0.5f);
             if (!r.guidePath.empty() && r.guideBin.empty()) throw std::runtime_error("a guide picture without its reader");
+            if (job.contains("loras")) {
+                const json &ls = job["loras"];
+                if (!ls.is_array() || ls.size() > 8) throw std::runtime_error("loras: a list of at most 8");
+                for (const auto &l : ls) {
+                    anima::LoraUse u;
+                    u.path = l.at("path").get<std::string>();
+                    u.strength = l.value("strength", 1.0f);
+                    if (u.path.empty() || !std::isfinite(u.strength) || std::fabs(u.strength) > 4.f) throw std::runtime_error("a LoRA without a file, or a strength past ±4");
+                    r.loras.push_back(u);
+                }
+            }
             out = job.value("out", "");
             previewOut = job.value("previewOut", "");
         } catch (const std::exception &e) {
@@ -144,7 +161,9 @@ int main(int argc, char **argv) {
         auto preview = [&](const std::vector<uint8_t> &px, int w, int h, int step) {
             if (!previewOut.empty() && writeFile(previewOut, px)) say({{"ev", "preview"}, {"id", id}, {"step", step}, {"w", w}, {"h", h}});
         };
+        pipe.slotsProgress = [&](int done, int total) { say({{"ev", "slots"}, {"id", id}, {"done", done}, {"total", total}}); };
         anima::Result res = pipe.generate(r, progress, preview, cancel);
+        pipe.slotsProgress = nullptr;
         if (res.error.empty() && cancel) res.error = "cancelled"; // Stop during the last step: no picture after a Stop
         if (!res.error.empty()) {
             say({{"ev", "error"}, {"id", id}, {"message", res.error}});
@@ -157,7 +176,7 @@ int main(int argc, char **argv) {
             continue;
         }
         say({{"ev", "done"}, {"id", id}, {"w", res.width}, {"h", res.height}, {"cut", res.cut}, {"msText", (long)res.msText},
-             {"msLoad", (long)res.msLoad}, {"msDraw", (long)res.msDraw}, {"msDecode", (long)res.msDecode}});
+             {"msLoad", (long)res.msLoad}, {"msDraw", (long)res.msDraw}, {"msNpu", (long)res.msNpu}, {"msDecode", (long)res.msDecode}, {"lora", res.loraNote}});
         fprintf(stderr, "anima: picture handed to the app\n");
         fflush(stderr);
     }

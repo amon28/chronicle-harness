@@ -297,6 +297,10 @@ final class AnimaTurbo {
                     case "progress":
                         if (askedStopAt == 0) ev.progress(e.optInt("step"), e.optInt("total"), null);
                         break;
+                    case "slots":
+                        // decision 369: the LoRAs being put in (heard above, so a long fill is not taken for a hang)
+                        if (e.optInt("done") == 1) ev.log("anima: putting the LoRAs in (" + e.optInt("total") + " slots)");
+                        break;
                     case "preview":
                         String jpg = null;
                         try {
@@ -325,6 +329,8 @@ final class AnimaTurbo {
                         res.put("msLoad", e.optLong("msLoad"));
                         res.put("msDraw", e.optLong("msDraw"));
                         res.put("msDecode", e.optLong("msDecode"));
+                        if (e.has("msNpu")) res.put("msNpu", e.optLong("msNpu")); // decision 372
+                        res.put("lora", e.optString("lora", "")); // decision 369: what the LoRAs changed
                         return res;
                     default:
                         break;

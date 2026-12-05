@@ -65,7 +65,7 @@ target_link_libraries(chronicle_llama llama llama-common ggml android log)
 # tokenizers' NFC and split pattern.
 set(QNN_INC ${CMAKE_CURRENT_LIST_DIR}/qnn-sdk/include/QNN)
 if (ANDROID AND EXISTS ${QNN_INC}/QnnInterface.h)
-    add_executable(anima_engine anima/engine_main.cpp anima/pipeline.cpp anima/qnn.cpp anima/tokenize.cpp
+    add_executable(anima_engine anima/engine_main.cpp anima/pipeline.cpp anima/lora.cpp anima/diskcache.cpp anima/qnn.cpp anima/tokenize.cpp
             llama.cpp/src/unicode.cpp llama.cpp/src/unicode-data.cpp)
     set_target_properties(anima_engine PROPERTIES PREFIX "lib" OUTPUT_NAME "anima_engine" SUFFIX ".so")
     target_include_directories(anima_engine PRIVATE ${QNN_INC} ${CMAKE_CURRENT_LIST_DIR}/llama.cpp/vendor)

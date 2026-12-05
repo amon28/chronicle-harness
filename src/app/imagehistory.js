@@ -65,7 +65,7 @@ function thumbFrom(src, side = 192) {
  */
 export const paramsOf = (r, { prompt = r.prompt, negative = r.negative } = {}) => {
   const k = r.upscaled ? 4 : 1;
-  return cleanParams({ prompt, negative, steps: r.steps, sampler: r.sampler || '', cfg: r.sampler ? r.cfg : undefined, seed: r.seed, width: r.width && Math.round(r.width / k), height: r.height && Math.round(r.height / k), model: r.model, modelId: r.modelId, strength: r.change ?? undefined });
+  return cleanParams({ prompt, negative, steps: r.steps, sampler: r.sampler || '', cfg: r.sampler ? r.cfg : undefined, seed: r.seed, width: r.width && Math.round(r.width / k), height: r.height && Math.round(r.height / k), model: r.model, modelId: r.modelId, strength: r.change ?? undefined, loras: r.loras, cfgPart: r.cfgSteps ? r.cfgPart : undefined });
 };
 
 // one trim after another, each with its own limit (a lowered Keep while one runs is not lost)

@@ -1,6 +1,8 @@
 // See qnn.h (decision 324). Built against QAIRT's headers, which scripts/fetch-qnn.sh puts outside git.
 #include "qnn.h"
 
+#include <chrono>
+
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -105,37 +107,53 @@ size_t bytesOf(int type) {
     }
 }
 
-void pack(Port &p, const float *src) {
-    p.raw.assign(p.count * bytesOf(p.dataType), 0);
-    if (!src) return;
-    auto q = [&](float v, float lo, float hi) { return std::fmin(std::fmax(std::nearbyint(v / p.scale) - (float)p.offset, lo), hi); };
-    for (size_t i = 0; i < p.count; i++) {
-        float v = src[i];
-        switch (p.dataType) {
-        case QNN_DATATYPE_FLOAT_16: reinterpret_cast<uint16_t *>(p.raw.data())[i] = toHalf(v); break;
-        case QNN_DATATYPE_FLOAT_32: reinterpret_cast<float *>(p.raw.data())[i] = v; break;
-        case QNN_DATATYPE_UFIXED_POINT_8: p.raw[i] = (uint8_t)q(v, 0, 255); break;
-        case QNN_DATATYPE_SFIXED_POINT_8: p.raw[i] = (uint8_t)(int8_t)q(v, -128, 127); break;
-        case QNN_DATATYPE_UFIXED_POINT_16: reinterpret_cast<uint16_t *>(p.raw.data())[i] = (uint16_t)q(v, 0, 65535); break;
-        case QNN_DATATYPE_SFIXED_POINT_16: reinterpret_cast<int16_t *>(p.raw.data())[i] = (int16_t)q(v, -32768, 32767); break;
-        }
+// floats → a tensor's type (every value written: no zeroing first)
+void packTo(int dataType, float scale, int32_t offset, size_t count, const float *src, std::vector<uint8_t> &raw) {
+    raw.resize(count * bytesOf(dataType));
+    if (!src) {
+        std::fill(raw.begin(), raw.end(), 0);
+        return;
+    }
+    auto q = [&](float v, float lo, float hi) { return std::fmin(std::fmax(std::nearbyint(v / scale) - (float)offset, lo), hi); };
+    uint8_t *d = raw.data();
+    switch (dataType) {
+    case QNN_DATATYPE_FLOAT_16:
+        for (size_t i = 0; i < count; i++) reinterpret_cast<uint16_t *>(d)[i] = toHalf(src[i]);
+        break;
+    case QNN_DATATYPE_FLOAT_32: memcpy(d, src, count * 4); break;
+    case QNN_DATATYPE_UFIXED_POINT_8:
+        for (size_t i = 0; i < count; i++) d[i] = (uint8_t)q(src[i], 0, 255);
+        break;
+    case QNN_DATATYPE_SFIXED_POINT_8:
+        for (size_t i = 0; i < count; i++) d[i] = (uint8_t)(int8_t)q(src[i], -128, 127);
+        break;
+    case QNN_DATATYPE_UFIXED_POINT_16:
+        for (size_t i = 0; i < count; i++) reinterpret_cast<uint16_t *>(d)[i] = (uint16_t)q(src[i], 0, 65535);
+        break;
+    case QNN_DATATYPE_SFIXED_POINT_16:
+        for (size_t i = 0; i < count; i++) reinterpret_cast<int16_t *>(d)[i] = (int16_t)q(src[i], -32768, 32767);
+        break;
     }
 }
 
-void unpack(const Port &p, float *dst) {
-    for (size_t i = 0; i < p.count; i++) {
+void unpackFrom(int dataType, float scale, int32_t offset, size_t count, const uint8_t *raw, float *dst) {
+    for (size_t i = 0; i < count; i++) {
         float v = 0;
-        switch (p.dataType) {
-        case QNN_DATATYPE_FLOAT_16: v = fromHalf(reinterpret_cast<const uint16_t *>(p.raw.data())[i]); break;
-        case QNN_DATATYPE_FLOAT_32: v = reinterpret_cast<const float *>(p.raw.data())[i]; break;
-        case QNN_DATATYPE_UFIXED_POINT_8: v = ((float)p.raw[i] + (float)p.offset) * p.scale; break;
-        case QNN_DATATYPE_SFIXED_POINT_8: v = ((float)(int8_t)p.raw[i] + (float)p.offset) * p.scale; break;
-        case QNN_DATATYPE_UFIXED_POINT_16: v = ((float)reinterpret_cast<const uint16_t *>(p.raw.data())[i] + (float)p.offset) * p.scale; break;
-        case QNN_DATATYPE_SFIXED_POINT_16: v = ((float)reinterpret_cast<const int16_t *>(p.raw.data())[i] + (float)p.offset) * p.scale; break;
+        switch (dataType) {
+        case QNN_DATATYPE_FLOAT_16: v = fromHalf(reinterpret_cast<const uint16_t *>(raw)[i]); break;
+        case QNN_DATATYPE_FLOAT_32: v = reinterpret_cast<const float *>(raw)[i]; break;
+        case QNN_DATATYPE_UFIXED_POINT_8: v = ((float)raw[i] + (float)offset) * scale; break;
+        case QNN_DATATYPE_SFIXED_POINT_8: v = ((float)(int8_t)raw[i] + (float)offset) * scale; break;
+        case QNN_DATATYPE_UFIXED_POINT_16: v = ((float)reinterpret_cast<const uint16_t *>(raw)[i] + (float)offset) * scale; break;
+        case QNN_DATATYPE_SFIXED_POINT_16: v = ((float)reinterpret_cast<const int16_t *>(raw)[i] + (float)offset) * scale; break;
         }
         dst[i] = v;
     }
 }
+
+void pack(Port &p, const float *src) { packTo(p.dataType, p.scale, p.offset, p.count, src, p.raw); }
+void unpack(const Port &p, float *dst) { unpackFrom(p.dataType, p.scale, p.offset, p.count, p.raw.data(), dst); }
+bool sameType(const Port &p, const Bytes &b) { return p.dataType == b.dataType && p.scale == b.scale && p.offset == b.offset && p.count == b.count && b.b.size() == p.count * bytesOf(p.dataType); }
 
 Qnn_Tensor_t tensorFor(Port &p, Qnn_TensorType_t type) {
     Qnn_Tensor_t t = QNN_TENSOR_INIT;
@@ -156,6 +174,14 @@ Qnn_Tensor_t tensorFor(Port &p, Qnn_TensorType_t type) {
     t.v1.memType = QNN_TENSORMEMTYPE_RAW;
     t.v1.clientBuf.data = p.raw.data();
     t.v1.clientBuf.dataSize = (uint32_t)p.raw.size();
+    return t;
+}
+
+// the same over a buffer the caller keeps (Bytes of the port's own type)
+Qnn_Tensor_t tensorOver(Port &p, Qnn_TensorType_t type, const std::vector<uint8_t> &buf) {
+    Qnn_Tensor_t t = tensorFor(p, type);
+    t.v1.clientBuf.data = const_cast<uint8_t *>(buf.data()); // read only, for an input
+    t.v1.clientBuf.dataSize = (uint32_t)buf.size();
     return t;
 }
 
@@ -378,23 +404,44 @@ void Graph::release() {
     out_.clear();
 }
 
-bool Graph::run(const std::map<std::string, const std::vector<float> *> &in, const std::map<std::string, std::vector<float> *> &out, std::string *err) {
+RunStats &runStats() {
+    static RunStats s;
+    return s;
+}
+
+bool Graph::run(const std::map<std::string, In> &in, const std::map<std::string, Out> &out, std::string *err) {
     if (!graph_) {
         *err = "a model part is not open";
         return false;
     }
+    const auto t0 = std::chrono::steady_clock::now();
     std::vector<Qnn_Tensor_t> ti, to;
+    std::vector<float> tmp;
     for (auto &p : in_) {
+        if (p.fixed) {
+            ti.push_back(tensorFor(p, QNN_TENSOR_TYPE_APP_WRITE));
+            continue;
+        }
         auto it = in.find(p.name);
         if (it == in.end()) {
             *err = "a model part needs " + p.name + ", which this engine does not give";
             return false;
         }
-        if (it->second->size() != p.count) {
-            *err = "a model part takes " + std::to_string(p.count) + " values for " + p.name + ", not " + std::to_string(it->second->size());
+        const In &v = it->second;
+        const size_t n = v.b ? v.b->count : v.f->size();
+        if (n != p.count) {
+            *err = "a model part takes " + std::to_string(p.count) + " values for " + p.name + ", not " + std::to_string(n);
             return false;
         }
-        pack(p, it->second->data());
+        if (v.b && sameType(p, *v.b)) {
+            ti.push_back(tensorOver(p, QNN_TENSOR_TYPE_APP_WRITE, v.b->b)); // as it is: no conversion, no copy
+            continue;
+        }
+        if (v.b) { // another type than this port's: through floats
+            tmp.resize(n);
+            unpackFrom(v.b->dataType, v.b->scale, v.b->offset, n, v.b->b.data(), tmp.data());
+            pack(p, tmp.data());
+        } else pack(p, v.f->data());
         ti.push_back(tensorFor(p, QNN_TENSOR_TYPE_APP_WRITE));
     }
     for (auto &p : out_) {
@@ -403,20 +450,98 @@ bool Graph::run(const std::map<std::string, const std::vector<float> *> &in, con
             *err = "a model part gives " + p.name + ", which this engine does not expect";
             return false;
         }
-        if (it->second->size() != p.count) {
-            *err = "a model part gives " + std::to_string(p.count) + " values for " + p.name + ", not " + std::to_string(it->second->size());
+        const Out &o = it->second;
+        if (o.f && o.f->size() != p.count) {
+            *err = "a model part gives " + std::to_string(p.count) + " values for " + p.name + ", not " + std::to_string(o.f->size());
             return false;
         }
-        p.raw.assign(p.count * bytesOf(p.dataType), 0);
-        to.push_back(tensorFor(p, QNN_TENSOR_TYPE_APP_READ));
+        if (o.b) {
+            Bytes &b = *o.b;
+            b.dataType = p.dataType, b.scale = p.scale, b.offset = p.offset, b.count = p.count;
+            b.b.resize(p.count * bytesOf(p.dataType)); // the graph writes every value
+            to.push_back(tensorOver(p, QNN_TENSOR_TYPE_APP_READ, b.b));
+        } else {
+            p.raw.resize(p.count * bytesOf(p.dataType));
+            to.push_back(tensorFor(p, QNN_TENSOR_TYPE_APP_READ));
+        }
     }
+    const auto t1 = std::chrono::steady_clock::now();
     Qnn_ErrorHandle_t r = rt_->impl()->qnn.graphExecute((Qnn_GraphHandle_t)graph_, ti.data(), (uint32_t)ti.size(), to.data(), (uint32_t)to.size(), nullptr, nullptr);
+    const auto t2 = std::chrono::steady_clock::now();
     if (r != QNN_SUCCESS) {
         *err = "the NPU stopped while drawing (error " + std::to_string((unsigned long)r) + ")";
         return false;
     }
-    for (auto &p : out_) unpack(p, out.at(p.name)->data());
+    for (auto &p : out_) {
+        const Out &o = out.at(p.name);
+        if (o.f) unpack(p, o.f->data());
+    }
+    const auto t3 = std::chrono::steady_clock::now();
+    RunStats &s = runStats();
+    s.execMs += std::chrono::duration<double, std::milli>(t2 - t1).count();
+    s.hostMs += std::chrono::duration<double, std::milli>((t1 - t0) + (t3 - t2)).count();
+    s.runs++;
     return true;
+}
+
+bool Graph::packInput(const std::string &name, const std::vector<float> &v, Bytes *out) const {
+    for (const auto &p : in_)
+        if (p.name == name && v.size() == p.count) {
+            out->dataType = p.dataType, out->scale = p.scale, out->offset = p.offset, out->count = p.count;
+            packTo(p.dataType, p.scale, p.offset, p.count, v.data(), out->b);
+            return true;
+        }
+    return false;
+}
+
+bool Graph::scaleFixed(const std::string &prefix, float f) {
+    for (const auto &p : in_)
+        if (p.fixed && p.name.compare(0, prefix.size(), prefix) == 0 && p.dataType != QNN_DATATYPE_FLOAT_16 && p.dataType != QNN_DATATYPE_FLOAT_32) return false;
+    for (auto &p : in_) {
+        if (!p.fixed || p.name.compare(0, prefix.size(), prefix) != 0) continue;
+        if (p.dataType == QNN_DATATYPE_FLOAT_32) {
+            float *d = reinterpret_cast<float *>(p.raw.data());
+            for (size_t i = 0; i < p.count; i++) d[i] *= f;
+        } else {
+            uint16_t *d = reinterpret_cast<uint16_t *>(p.raw.data());
+            for (size_t i = 0; i < p.count; i++)
+                if (d[i] & 0x7fff) d[i] = toHalf(fromHalf(d[i]) * f);
+        }
+    }
+    return true;
+}
+
+bool Graph::setFixedBytes(const std::string &name, int dataType, float scale, int32_t offset, size_t count, std::vector<uint8_t> &&bytes) {
+    for (auto &p : in_)
+        if (p.name == name) {
+            if (p.dataType != dataType || p.scale != scale || p.offset != offset || p.count != count || bytes.size() != count * bytesOf(dataType)) return false;
+            p.raw = std::move(bytes);
+            p.fixed = true;
+            return true;
+        }
+    return false;
+}
+
+std::vector<const Port *> Graph::fixedInputs() const {
+    std::vector<const Port *> v;
+    for (const auto &p : in_)
+        if (p.fixed) v.push_back(&p);
+    return v;
+}
+
+bool Graph::setFixed(const std::string &name, const std::vector<float> &v, std::string *err) {
+    for (auto &p : in_)
+        if (p.name == name) {
+            if (v.size() != p.count) {
+                *err = "a model part takes " + std::to_string(p.count) + " values for " + name + ", not " + std::to_string(v.size());
+                return false;
+            }
+            pack(p, v.data());
+            p.fixed = true;
+            return true;
+        }
+    *err = "a model part has no input " + name;
+    return false;
 }
 
 } // namespace anima

@@ -2198,11 +2198,20 @@
             <label class="sampler-f">Sampler
               <select id="od-sampler" class="field"><option value="dpm">DPM++ 2M (sharp, the default)</option><option value="euler_a">Euler a (softer, more varied)</option></select>
             </label>
+            <label id="od-cfg-part-f" class="sampler-f" hidden>CFG on
+              <select id="od-cfg-part" class="field"><option value="1">all the steps</option><option value="0.75">the first ¾ (faster)</option><option value="0.5">the first half (fastest)</option></select>
+            </label>
             <p id="od-cfg-note" class="hint od-cfg-note" hidden></p>
             <label class="sampler-f">Seed <span class="dim">(empty: a new one each time)</span>
               <span class="row gap-sm"><input id="od-seed" class="field" type="number" min="0" max="2147483647" step="1" inputmode="numeric" placeholder="random" /><button id="od-seed-clear" type="button" class="ghost-btn small" title="A new seed each time">🎲</button></span>
             </label>
           </div>
+          </section>
+          <section class="studio-sec" id="od-lora-sec" hidden>
+          <div class="studio-h"><span>🧩 LoRAs</span></div>
+          <div id="od-lora-list" class="od-lora-list"></div>
+          <button id="od-lora-add" type="button" class="ghost-btn small">＋ Add a LoRA</button>
+          <p id="od-lora-note" class="hint"></p>
           </section>
           <section class="studio-sec">
           <div class="studio-h"><span>🖼 From a picture</span></div>
@@ -2272,6 +2281,22 @@
         <p id="od-tpl-count" class="hint"></p>
         <div id="od-tpl-empty" class="studio-empty tpl-empty" hidden><div class="studio-empty-art">⭐</div><p>Nothing saved yet. Write a prompt, set it up the way you like, and save it here.</p></div>
         <div id="od-tpl-list" class="tpl-list"></div>
+      </div>
+    </div>
+    <div id="od-lora-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2>🧩 LoRAs on this phone</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div class="row gap-sm">
+          <button id="od-lora-import" type="button" class="primary-btn">＋ Add a LoRA file</button>
+          <button id="od-lora-cancel" type="button" class="ghost-btn small" hidden>Stop</button>
+        </div>
+        <p id="od-lora-status" class="hint" aria-live="polite"></p>
+        <p class="hint">LoRAs made for Anima (kohya’s or diffusion-pipe’s .safetensors). Up to 4 at once; ranks above 32 are fitted into 32, and parts for the prompt reader are left out.</p>
+        <div id="od-lora-empty" class="studio-empty" hidden><div class="studio-empty-art">🧩</div><p>No LoRAs on this phone yet.</p></div>
+        <div id="od-lora-lib" class="od-lora-lib"></div>
       </div>
     </div>
     <div id="od-history-sheet" class="sheet" aria-hidden="true">

@@ -23,6 +23,16 @@ This file is a snapshot of what exists (November 2026). It is meant as input for
 - Custom providers: each model's own abilities (pictures, tools, reasoning, context) are read from the provider's model list; the provider's switches apply only when it says nothing.
 - A reply refused because the chat is too long for the model is rebuilt to fit and sent again; the model's real limit is remembered and kept to from then on.
 
+### Pictures on the phone (the Image Studio)
+
+- A page of its own (Settings › App › 🎨 Image Studio): the model, the prompt and what to leave out, the size, steps, CFG, the sampler and the seed, with a picture history, saved prompts with their settings, settings pasted as text, and tag suggestions.
+- local-dream's engines (SD 1.5, SDXL, Z-Image Turbo, FLUX Klein, Qwen Image, Krea) on the NPU, GPU or CPU: start from a picture, paint what to change, 4× upscaling and UltraFix, your own SD 1.5 models with LoRAs and embeddings.
+- Anima Turbo on the app's own engine for the Snapdragon 8 Elite's NPU, with zips built on a PC (NovaAnime, JANIMA; scripts in `scripts/novaanime/`):
+  - 4 to 24 steps; CFG with what to leave out, on all the steps or only the first ones; Euler, Euler a, DPM++ 2M, ER-SDE and Res multistep; a guide picture whose layout is followed;
+  - LoRAs on the phone, for builds made with LoRA slots: up to four at once, each at its own strength, fitted into the slots on the phone; their trigger words are read from the file and put in the prompt with a tap;
+  - the LoRAs filled and the prompts read are kept for next time; the line under each picture says where the time went (the prompt, loading, drawing and the NPU's share, decoding).
+- Another phone's image engine over the Wi-Fi, and any chat model can make and inpaint pictures.
+
 ## 2. Chat basics
 - Streaming Markdown with syntax-highlighted code boxes (copy, wrap, collapse), KaTeX math, Mermaid diagrams, and ▶ Preview for HTML/SVG in a sandbox.
 - Swipes and versions: Retry keeps the alternatives, editing a message makes a new version, plus "retry with guidance" and "retry with another model".

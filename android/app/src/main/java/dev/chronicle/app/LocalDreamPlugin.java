@@ -945,9 +945,13 @@ public class LocalDreamPlugin extends Plugin {
                     p.put("folder", folder);
                     p.put("checking", true);
                     notifyListeners("importProgress", p);
-                    JSArray sz = new JSArray();
-                    for (String s : TurboSizes.of(() -> importCancelled.contains(folder), turbo)) sz.put(s);
+                    JSArray sz = new JSArray(), lz = new JSArray();
+                    // decision 369: and the sizes whose pieces also hold a LoRA slot graph
+                    TurboSizes.Scan scan = TurboSizes.scan(() -> importCancelled.contains(folder), java.util.Arrays.copyOf(turbo, 4), turbo[4]);
+                    for (String s : scan.sizes) sz.put(s);
+                    for (String s : scan.loraSizes) lz.put(s);
                     r.put("sizes", sz);
+                    r.put("loraSizes", lz);
                 }
                 if (importCancelled.remove(folder)) throw new InterruptedException("cancelled");
                 call.resolve(r);
@@ -1476,13 +1480,209 @@ public class LocalDreamPlugin extends Plugin {
      * (its own default when that is empty), so each step takes about twice as long.
      */
     static JSONObject withCfg(JSONObject req, Double cfg, String negative) throws Exception {
+        return withCfg(req, cfg, negative, null);
+    }
+
+    /**
+     * Decision 372: CFG on the first cfgSteps steps only (the rest drawn once, so they take half as long); 0, none, or as
+     * many as the steps or more: all of them. Only sent with CFG above 1.
+     */
+    static JSONObject withCfg(JSONObject req, Double cfg, String negative, Integer cfgSteps) throws Exception {
         double c = cfg == null || cfg.isNaN() || cfg.isInfinite() ? 1 : Math.max(1, Math.min(12, cfg));
         req.put("cfg", c);
         if (c > 1) req.put("negative", negative == null ? "" : negative.length() > 4000 ? negative.substring(0, 4000) : negative);
+        int steps = req.optInt("steps", 0);
+        if (c > 1 && cfgSteps != null && cfgSteps > 0 && cfgSteps < steps) req.put("cfgSteps", (int) cfgSteps);
         return req;
     }
 
     private static final String[] TURBO_FILES = { "part0.bin", "part1.bin", "part2.bin", "part3.bin", "text.bin", "dec.bin", "qwen_embed_q8.raw", "t5_embed_f16.raw", "qwen_tokenizer.json", "t5_tokenizer.json" };
+
+    // ---------- LoRAs for Anima Turbo (decision 369) ----------
+
+    /** Where LoRA files are kept: a folder of the models folder, one file each, by a plain name. */
+    private File loraDir() {
+        return ModelStorePlugin.inDir(getContext(), "anima-loras");
+    }
+
+    /** A LoRA's file name: a plain name ending in .safetensors (as loraFileName in src/loras.js makes it). */
+    static boolean loraName(String n) {
+        return n != null && n.matches("[A-Za-z0-9._-]{1,100}\\.safetensors") && !n.startsWith(".");
+    }
+
+    private static JSArray jsArray(java.util.List<String> l) {
+        JSArray a = new JSArray();
+        for (String x : l) a.put(x);
+        return a;
+    }
+
+    private static JSObject loraEntry(File f) {
+        LoraInfo i = LoraInfo.read(f);
+        JSObject o = new JSObject();
+        o.put("file", f.getName());
+        o.put("bytes", f.length());
+        o.put("layers", i.layers);
+        o.put("rank", i.rank);
+        o.put("format", i.format);
+        if (!i.why.isEmpty()) o.put("why", i.why);
+        if (!i.triggers.isEmpty()) o.put("triggers", jsArray(i.triggers));
+        if (!i.tags.isEmpty()) o.put("tags", jsArray(i.tags));
+        return o;
+    }
+
+    /** The LoRA files on this phone: [{ file, bytes, layers, rank, format, why? }]. */
+    @PluginMethod
+    public void listLoras(PluginCall call) {
+        JSArray a = new JSArray();
+        File[] fs = loraDir().listFiles();
+        if (fs != null) {
+            java.util.Arrays.sort(fs, (x, y) -> x.getName().compareToIgnoreCase(y.getName()));
+            for (File f : fs) {
+                // a copy the app was closed during: not a LoRA, and never finished
+                if (!loraImporting && f.isFile() && f.getName().endsWith(".safetensors.part")) f.delete();
+                else if (f.isFile() && loraName(f.getName())) a.put(loraEntry(f));
+            }
+        }
+        JSObject r = new JSObject();
+        r.put("loras", a);
+        call.resolve(r);
+    }
+
+    /** Deletes one: { file }. */
+    @PluginMethod
+    public void deleteLora(PluginCall call) {
+        String n = call.getString("file", "");
+        if (!loraName(n)) {
+            call.reject("bad file name");
+            return;
+        }
+        new File(loraDir(), n).delete();
+        call.resolve();
+    }
+
+    /**
+     * The user picks a .safetensors, copied in as { as } (a plain name the app made from the file's own). Progress:
+     * "importProgress" { folder: "anima-loras", done, total }. Cancel: cancelImport { folder: "anima-loras" }.
+     * → the entry as listLoras gives it, or {} when nothing was picked. A file Anima Turbo cannot use is not kept.
+     */
+    private volatile boolean loraImporting;
+
+    @PluginMethod
+    public void importLora(PluginCall call) {
+        if (loraImporting) {
+            call.reject("a LoRA is being added already");
+            return;
+        }
+        importCancelled.remove("anima-loras");
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        startActivityForResult(call, i, "onLoraPicked");
+    }
+
+    @ActivityCallback
+    private void onLoraPicked(final PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+            call.resolve(new JSObject());
+            return;
+        }
+        final Uri uri = result.getData().getData();
+        loraImporting = true;
+        new Thread(() -> {
+            File part = null;
+            try {
+                ContentResolver cr = getContext().getContentResolver();
+                long[] total = { -1 };
+                String name = displayName(cr, uri, total);
+                if (!name.toLowerCase(java.util.Locale.ROOT).endsWith(".safetensors")) throw new Exception("pick a .safetensors file (this is " + name + ")");
+                File dir = loraDir();
+                if (!dir.isDirectory() && !dir.mkdirs()) throw new Exception("no room in the models folder");
+                File out = loraTarget(dir, loraFileNameOf(name), total[0]);
+                part = new File(dir, out.getName() + ".part");
+                long done;
+                try (InputStream in = cr.openInputStream(uri)) {
+                    if (in == null) throw new Exception("could not open the file");
+                    // the header first: a file that is not a LoRA for Anima is refused before gigabytes are copied
+                    byte[] head;
+                    try {
+                        head = LoraInfo.head(in, total[0]);
+                    } catch (java.io.IOException e) {
+                        throw new Exception("it is not a .safetensors file");
+                    }
+                    LoraInfo first = LoraInfo.ofHead(head);
+                    if (!first.why.isEmpty()) throw new Exception(first.why);
+                    try (OutputStream o = new FileOutputStream(part)) {
+                        o.write(head);
+                        done = copy(in, o, "anima-loras", total[0], head.length);
+                    }
+                }
+                if (total[0] > 0 && done != total[0]) throw new Exception("only " + done + " of " + total[0] + " bytes could be read");
+                LoraInfo info = LoraInfo.read(part);
+                if (!info.why.isEmpty()) throw new Exception(info.why);
+                if (importCancelled.remove("anima-loras")) throw new InterruptedException("cancelled");
+                if (out.exists()) out.delete();
+                if (!part.renameTo(out)) throw new Exception("could not keep the file");
+                JSObject r = loraEntry(out);
+                r.put("name", name);
+                call.resolve(r);
+            } catch (Throwable e) {
+                boolean stopped = importCancelled.remove("anima-loras");
+                if (part != null) part.delete();
+                call.reject(stopped ? "cancelled" : "Could not add it: " + (e instanceof OutOfMemoryError ? "too big to read" : e.getMessage()));
+            } finally {
+                loraImporting = false;
+            }
+        }, "anima-lora-import").start();
+    }
+
+    /**
+     * Where a picked LoRA is kept: its plain name, or, when another file already has that name (two names made plain
+     * alike), the same with _2, _3 … – so a pick saved with a picture keeps meaning the same weights. A file of the same
+     * name and size is taken for the same LoRA picked again, and replaced.
+     */
+    static File loraTarget(File dir, String as, long size) {
+        File f = new File(dir, as);
+        String stem = as.substring(0, as.length() - ".safetensors".length());
+        for (int k = 2; f.exists() && !(size > 0 && f.length() == size) && k < 1000; k++) f = new File(dir, stem + "_" + k + ".safetensors");
+        return f;
+    }
+
+    /** "My LoRA (v2).safetensors" → "My_LoRA_v2_.safetensors": the name kept on the phone. */
+    static String loraFileNameOf(String display) {
+        String base = display.substring(0, display.length() - ".safetensors".length()).replaceAll("[^A-Za-z0-9._-]+", "_").replaceAll("^[._]+", "");
+        if (base.isEmpty()) base = "lora";
+        if (base.length() > 80) base = base.substring(0, 80);
+        return base + ".safetensors";
+    }
+
+    /**
+     * The LoRAs a picture uses, as the engine takes them: [{ file, strength }] → [{ path, strength }] of files in the
+     * LoRA folder, at most 4, strength −2..2 (0: left out).
+     */
+    static JSONArray turboLoras(File dir, JSONArray picks) throws Exception {
+        JSONArray out = new JSONArray();
+        if (picks == null) return out;
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (int i = 0; i < picks.length(); i++) {
+            JSONObject p = picks.optJSONObject(i);
+            if (p == null) continue;
+            String f = p.optString("file", "");
+            if (!loraName(f)) throw new IllegalArgumentException("a LoRA with a bad file name");
+            double st = p.optDouble("strength", 1);
+            if (Double.isNaN(st) || Double.isInfinite(st)) st = 1;
+            st = Math.max(-2, Math.min(2, st));
+            if (st == 0 || !seen.add(f)) continue;
+            File file = new File(dir, f);
+            if (!file.isFile()) throw new IllegalStateException("the LoRA " + f + " is not on this phone any more");
+            if (out.length() >= 4) throw new IllegalArgumentException("at most 4 LoRAs at once");
+            JSONObject o = new JSONObject();
+            o.put("path", file.getAbsolutePath());
+            o.put("strength", st);
+            out.put(o);
+        }
+        return out;
+    }
 
     private void generateTurbo(PluginCall call, String id, String name) {
         final String prompt = call.getString("prompt", "");
@@ -1494,10 +1694,13 @@ public class LocalDreamPlugin extends Plugin {
         final int stride = call.getInt("stride", 0);
         final Double cfg = call.getDouble("cfg");
         final String negative = call.getString("negative", "");
+        final Integer cfgSteps = call.getInt("cfgSteps"); // decision 372
         // decision 359: a guide picture (its layout and pose followed), the guide reader's file and how strongly
         final String guideImage = call.getString("image", "");
         final String guideFile = call.getString("guideFile", "");
         final double guideStrength = GuideInput.strength(call.getDouble("guide"));
+        // decision 369: LoRAs through the size's slot graph
+        final JSONArray loraPicks = call.getData().optJSONArray("loras");
         cancelled = false;
         worker.execute(() -> {
             File guideRaw = new File(getContext().getCacheDir(), "anima-turbo-guide.raw");
@@ -1520,6 +1723,7 @@ public class LocalDreamPlugin extends Plugin {
                     bm.recycle();
                     java.nio.file.Files.write(guideRaw.toPath(), GuideInput.grey(px));
                 }
+                final JSONArray loras = turboLoras(loraDir(), loraPicks);
                 File dir = modelDir(name, "part0.bin");
                 if (dir == null) throw new IllegalStateException("the model is not completely downloaded");
                 for (String f : TURBO_FILES)
@@ -1537,6 +1741,9 @@ public class LocalDreamPlugin extends Plugin {
                 cmd.add(dir.getAbsolutePath());
                 cmd.add("--runtime");
                 cmd.add(rt.getAbsolutePath());
+                // decision 372: prompts read and LoRA slots filled are kept here for next time (Android may clear it)
+                cmd.add("--cache");
+                cmd.add(new File(getContext().getCacheDir(), "anima-cache").getAbsolutePath());
                 // the prompt reader kept loaded beside the drawing model: a 16 GB phone, or a smaller one with the room
                 // free now (decision 346); not after Android closed the app for memory mid-picture while it was kept
                 String key = "animaturbo:" + name;
@@ -1579,8 +1786,9 @@ public class LocalDreamPlugin extends Plugin {
                 if (turboKeepsText) java.nio.file.Files.write(keptTextDrawing().toPath(), String.valueOf(android.os.Process.myPid()).getBytes(StandardCharsets.UTF_8));
                 JSONObject res;
                 try {
-                    JSONObject req = withCfg(turboRequest(prompt, w, h, steps, seed, scheduler, preview, stride), cfg, negative);
+                    JSONObject req = withCfg(turboRequest(prompt, w, h, steps, seed, scheduler, preview, stride), cfg, negative, cfgSteps);
                     if (guideReader != null) GuideInput.add(req, guideRaw.getAbsolutePath(), guideReader.getAbsolutePath(), guideStrength);
+                    if (loras.length() > 0) req.put("loras", loras);
                     res = turbo.generate(req, getContext().getCacheDir(), () -> cancelled, ev);
                 } catch (IllegalStateException e) {
                     // the engine itself was killed (the low-memory killer) while it kept the reader: the same
@@ -1598,10 +1806,12 @@ public class LocalDreamPlugin extends Plugin {
                 // where the time went (decision 346): the prompt, loading the drawing model, the steps, the decoder
                 JSObject parts = new JSObject();
                 for (String k : new String[] { "msText", "msLoad", "msDraw", "msDecode" }) parts.put(k, res.optLong(k));
+                if (res.has("msNpu")) parts.put("msNpu", res.optLong("msNpu")); // decision 372: of msDraw, the NPU's own
                 r.put("parts", parts);
                 r.put("backend", "npu");
                 if (res.optBoolean("cut")) r.put("promptCut", true);
                 if (guideReader != null) r.put("guided", guideStrength);
+                if (loras.length() > 0) r.put("lora", res.optString("lora", ""));
                 call.resolve(r);
             } catch (InterruptedException e) {
                 call.reject("cancelled");

@@ -7,8 +7,10 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "lora.h"
 #include "qnn.h"
 #include "tokenize.h"
 
@@ -52,6 +54,11 @@ struct Stepper {
     const std::vector<float> &levels() const { return sig; }
     /** Step i: x from levels()[i] to levels()[i+1], with the model's velocity v there. */
     void step(std::vector<float> &x, const std::vector<float> &v, int i, Noise &n);
+    /**
+     * Decision 372 review: forget the steps before (the next step is first-order). Used where CFG stops: the guided
+     * estimates' difference from the unguided one is not a change over time to extrapolate.
+     */
+    void restart() { hasOld = hasOldD = false; }
     Sampler kind;
     std::vector<float> sig;
     std::vector<double> lam; // ER-SDE: σ/(1−σ)
@@ -98,12 +105,16 @@ struct Request {
     // decision 365: guidance; above 1 the drawing model also runs with `negative` (DEFAULT_NEGATIVE when empty) each step
     float cfg = 1.f;
     std::string negative;
+    // decision 372: with cfg above 1, how many of the first steps are guided (0: all); the rest use the prompt alone
+    int cfgSteps = 0;
     int previewEvery = 0; // 0: none
     // decision 359: a guide picture (kohya's Anima-LLLite any-test-like-v2, built into the drawing model) – a file of
     // width × height grey floats 0..1, the guide reader's file, how strongly it is followed, and the share of the way
     // (ComfyUI's end_percent) it is followed for. No guidePath: none.
     std::string guidePath, guideBin;
     float guideStrength = 1.f, guideEnd = 0.5f;
+    // decision 369: LoRA files and their strengths; any: the size's slot graph l<W>x<H> instead of s<W>x<H>
+    std::vector<LoraUse> loras;
 };
 
 struct Result {
@@ -111,18 +122,27 @@ struct Result {
     int width = 0, height = 0;
     bool cut = false;
     double msText = 0, msLoad = 0, msDraw = 0, msDecode = 0;
+    double msNpu = 0; // decision 372: of msDraw, the time in the NPU's calls (the rest is this engine's own work)
     std::string error;
+    std::string loraNote; // decision 369: what the LoRAs changed ("224 layers"), for the picture's details
 };
 
 class Pipeline {
   public:
     ~Pipeline();
-    /** The model folder (its files) and the runtime folder; keepText: the text model stays loaded between pictures. */
-    bool init(const std::string &modelDir, const std::string &runtimeDir, bool keepText, std::string *err);
+    /**
+     * The model folder (its files) and the runtime folder; keepText: the text model stays loaded between pictures;
+     * cacheDir (decision 372, may be empty): where prompts read and LoRA slots filled are kept for next time.
+     */
+    bool init(const std::string &modelDir, const std::string &runtimeDir, bool keepText, std::string *err, const std::string &cacheDir = "");
     const std::vector<std::string> &sizes() const { return sizes_; }
+    /** Decision 369: the sizes that also have a slot graph, so take LoRAs. */
+    const std::vector<std::string> &loraSizes() const { return loraSizes_; }
     Result generate(const Request &r, const std::function<void(int, int)> &progress,
                     const std::function<void(const std::vector<uint8_t> &, int, int, int)> &preview, const std::atomic<bool> &cancel);
     void release();
+    /** Decision 369: said after each slot target is filled (done, total), while a picture's LoRAs are put in. */
+    std::function<void(int, int)> slotsProgress;
 
   private:
     std::string dir_;
@@ -131,8 +151,14 @@ class Pipeline {
     T5Tokenizer t5_;
     Tables tab_;
     std::vector<std::pair<void *, size_t>> maps_;
-    std::vector<std::string> sizes_;
+    std::vector<std::string> sizes_, loraSizes_;
     bool keepText_ = false;
+    // decision 372: the cache folder, the stamp of the files a prompt's context comes from, and the slot cache's writer
+    std::string cache_, textStamp_;
+    std::thread saver_;
+    bool slotted_ = false; // the drawing pieces open are the slot graphs
+    std::string loraKey_; // the LoRAs their slots hold now (empty: none yet)
+    std::string loraNote_;
     Graph text_, dec_, part_[4];
     int w_ = 0, h_ = 0;
     // the last prompt's context: the same prompt again (a new seed, another size) skips the text model
@@ -142,11 +168,22 @@ class Pipeline {
     // decision 365: the same for what to leave out (cfg above 1)
     std::string lastNeg_;
     std::vector<float> ctxNeg_;
-    bool useSize(int w, int h, const std::atomic<bool> &cancel, std::string *err);
+    bool useSize(int w, int h, bool slots, const std::atomic<bool> &cancel, std::string *err);
+    /** Decision 369: the slot inputs of every piece from the request's LoRAs (kept while the pieces stay open). */
+    bool canMake(int w, int h, bool slots, std::string *err) const;
+    bool fillSlots(const std::vector<LoraUse> &loras, const std::atomic<bool> &cancel, std::string *note, std::string *err);
     /** The prompt's context (ctx_), and with a negative also its own (ctxNeg_), in one load of the text model. */
     bool encode(const std::string &prompt, const std::string *negative, Result *res);
     bool decode(const std::vector<float> &lat, std::vector<uint8_t> *rgba, std::string *err);
     bool readGuide(const Request &req, int L, std::vector<float> *cemb, std::string *err);
+    // decision 372: the caches
+    std::string promptFile(const std::string &text) const;
+    bool loadPrompt(const std::string &text, std::vector<float> *ctx, bool *cut) const;
+    void savePrompt(const std::string &text, const std::vector<float> &ctx, bool cut) const;
+    std::string slotKey(const std::vector<LoraUse> &loras, bool single) const;
+    bool loadSlots(const std::string &key, float *strength, std::string *note);
+    void saveSlots(const std::string &key, float strength, const std::string &note);
+    void waitSaver();
 };
 
 } // namespace anima

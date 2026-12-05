@@ -4731,3 +4731,386 @@ Tests: unit tests for checking, replacing, the limit and the summary line; e2e f
 prompt picked first), make, replace by name with a thumbnail, kept after a restart, and delete.
 
 Not tested on the phone.
+
+## 367 – LoRA slots for Anima Turbo, phase 1: the PC prototype
+
+Owner: "next how do we deal with loras?", then "for now let's push our current one to public repo. Then option B."
+
+Option B: LoRAs that the phone switches on and off, without making pictures that use none slower. The NPU file of each
+drawing piece holds a fixed graph, so a LoRA cannot be merged into its weights on the phone. Instead each piece gets a
+second graph that shares the first one's weights:
+- `s<size>` – the plain graph, as today; pictures without a LoRA keep using it.
+- `l<size>` – the same plus a **slot** on each layer a LoRA trains: the 10 of each block that kohya's
+  `networks.lora_anima` trains (self-attention q, k, v, out; cross-attention q, k, v, out; MLP layer1, layer2) and the 6
+  modulation layers diffusion-pipe also trains. A slot is two inputs per layer and piece, `a_<t>` (blocks × in × 32) and
+  `b_<t>` (blocks × 32 × out); the layer's output gets `+ (x · a[j]) · b[j]`, added through forward hooks so the weights
+  keep their names.
+
+**The phone's conversion** (next phase): `a = downᵀ` padded with zeros to rank 32, `b = (up · strength · alpha / r)ᵀ`,
+and for the three layers that write into the residual (attention outs and layer2) also divided by 256, the build's
+residual scale. Both formats seen so far map onto it: kohya (`lora_unet_blocks_N_<layer>.lora_down/up/alpha`) and
+diffusion-pipe / PEFT (`diffusion_model.blocks.N.<path>.lora_A/B`). Empty slots give exactly the plain graph's output.
+Slot inputs are about 5 MB per block in fp16, so about 35 MB per piece.
+
+**This phase (scripts only, our own code):**
+- `scripts/novaanime/export_lora_slots.py` exports each piece twice, plain and with slots, using the published build's
+  module at run time on the PC (imported, never copied). With `--check` it first runs a random rank-8 LoRA through the
+  slot model and through a copy with the LoRA merged in, in fp32, and stops unless empty slots match the plain model
+  exactly, the slotted and merged outputs agree within 1e-4, and the LoRA moved the output. The ONNX exporter names
+  weights differently in the two graphs, so the slot graph's weights are renamed by content to the plain graph's names
+  (`align_names`) – the context builder can share only weights with the same name.
+- `scripts/novaanime/build_lora_slots.sh` converts both graphs to 8-bit DLCs as the build does and builds each piece
+  twice: both graphs in one weight-shared file, and the plain graph alone, to show what the second graph costs.
+- `docs/lora-slots-handoff.md`: what to run on the PC (768 × 768, Standard) and what to report.
+
+Tested here on a 2-block model made from the published module's classes: empty slots vs plain 0, slots vs merged
+8.8e-07, the LoRA moved the output by 0.42; all 23 weights named as the plain graph's (19 renamed); ONNX Runtime gives
+the same output for both graphs with empty slots. The build script was run with stand-in QAIRT tools (flow, skips and
+graph names only).
+
+Not tested: the real model's export, the QAIRT conversion of the slot graph, whether the two graphs really share their
+weights in the context file, and the slot graph's speed on the phone. Those decide whether phase 2 (the engine running
+`l<size>`, a LoRA converter in C++, the Studio's LoRA picker) is built.
+
+## 368 – The GGUF engine's host test makes its build folder
+
+The public repo's first Tests run (2c0922f) failed in the llama-engine job: `scripts/test-llama-host.sh` wrote its log
+to `.cache/llama-host.log` before anything had made `.cache`, which a fresh checkout does not have. Here the folder
+was always there, and this branch's pushes do not run the Tests workflow (main and PRs only), so it never showed. The
+script now makes the folder first. Checked with a build folder that did not exist: failed the same way before, built and
+passed all checks with SmolLM2 after.
+
+## 369 – LoRA slots for Anima Turbo, phase 2: the phone
+
+The PC ran phase 1 on NovaAnime at 768 × 768. The checks passed: empty slots vs plain 0, slots vs merged ≤ 1.2e-6, and
+the LoRA moved the output by 0.13–0.64. The two graphs share their weights in each piece: 195/191/191/194 shared. A
+piece with both graphs is about 52 MB (10 %) larger than the plain one (≈ 560/544/544/546 MB vs 510/494/494/497 MB).
+The extra is the slot graph's own program, its spill-fill and its io. So the phone side is built.
+
+**The engine** (`anima/lora.cpp`, `pipeline.cpp`, `qnn.cpp`):
+- **Graph choice:**
+  - `loraSizes()` lists the sizes whose part0 has an `l<W>x<H>` graph beside the plain one.
+  - A picture with LoRAs runs the `l` graph of its size, and one without runs the `s` graph.
+  - Switching between them at the same size reopens only the four drawing pieces; the decoder stays.
+  - A size or a LoRA request the model cannot take is refused up front (`canMake`), with its own words. It is no
+    longer taken for a lack of memory, which had let the text model go for the rest of the engine's life. "Makes no
+    W×H pictures" had the same problem.
+- **Fixed inputs:** the slot inputs are filled once and packed into the graph's input buffers (`Graph::setFixed`). Each
+  step then pushes only the inputs that change. They are filled again only when the LoRAs, their strengths, the size,
+  or a file's size or time change. Every reopening of the pieces clears that key.
+- **Filling the slots** (`fillSlots`):
+  - Each piece's `a_<t>`/`b_<t>` pair is filled from its blocks. The residual scale comes from `lora_slots.json`
+    beside the pieces, 256 if absent.
+  - The note under the picture says how many layers were used, how many have no slot in this build, how many were
+    reduced, and how many tensors (the prompt adapter's, the text model's) were skipped.
+  - A slots event goes to the app after each target. This shows the engine is alive during a long fill, so the
+    six-minute silence watchdog does not stop it.
+  - Stop is heard between blocks.
+- **The reader** (`lora.cpp`):
+  - `.safetensors` is mapped, not copied. F32, F16, BF16 and F64 are read. Header, offsets and element counts are
+    checked, and a count that overflows is a damaged header.
+  - Names: kohya's (`lora_unet_blocks_N_<layer>`) and diffusion-pipe/PEFT's (`diffusion_model.blocks.N.<path>`, with
+    the usual prefixes stripped), as lora_down/up, lora_A/B and alpha.
+  - 2-D and (…, 1, 1) shapes are taken. A layer of another shape is refused as "a LoRA for another model?".
+  - DoRA, LoHa/LoKr and files with nothing for the drawing layers are refused, each with its own reason.
+- **Several LoRAs:** their ranks are put side by side. Above the slot's rank of 32, the sum is reduced to its best
+  rank-32 form: a QR of each side, then a one-sided Jacobi SVD of the small middle, in double precision. The blocks are
+  reduced on up to four threads.
+- **The engine protocol:** `loras` (at most 8, strength −4..4) goes in, and `lora` (the note) comes out with the
+  picture.
+
+**The app:**
+- **The library** (`LoraInfo.java`, `LocalDreamPlugin`):
+  - LoRA files are kept in `anima-loras` in the models folder: `listLoras`, `importLora`, `deleteLora`.
+  - At import the header is read from the picked stream first. A file that is not a LoRA for Anima is refused before
+    the rest is copied: another model's, a DoRA or LoHa, another width (sa_q ≠ 2048 wide) or more than 28 blocks.
+  - The header is capped at 16 MB. Running out of memory is caught.
+  - Two names made plain alike are kept apart (`_2`, `_3`, …). The same file picked again replaces itself.
+  - A `.part` file left by a closed app is removed at the next listing.
+  - Each request is checked again: plain names only, files in the folder, at most 4, strength −2..2, 0 left out.
+  - Import reads `loraSizes` with the model's sizes (`TurboSizes.scan`).
+- **The Studio:** a 🧩 LoRAs section for Anima Turbo builds, and a library sheet to add, use and delete LoRAs.
+  - Up to 4 LoRAs, each with a strength from −1 to 2.
+  - At a size without slots, or with a build without them, this is said, and a picture is not made with the LoRAs
+    quietly left out. The same applies to a picture made on another phone: the files are on this one.
+  - The line under a picture names the LoRAs and the engine's note.
+- **Saved prompts and picture settings** keep the LoRAs. An Anima Turbo picture made with none keeps an empty list, so
+  "Use these settings" takes the picks off. Settings from before LoRAs (no list) leave the picks as they are.
+- **The packer** (`pack_for_phone.py`) says which sizes take LoRAs, and packs `lora_slots.json` with slotted pieces.
+- `docs/lora-slots-phone-test.md`: the test model to build on the PC from `both/`, the six pictures to make, and what
+  to report.
+
+**Review:** a review found:
+- the fill could run for minutes with no sign or Stop;
+- the size refusal was taken for a lack of memory;
+- an element count could overflow;
+- "made with none" could not be told from "from before";
+- LoRAs were left out silently on another phone;
+- the import had several details: names made plain alike, the whole file copied before its header was read, a header
+  length able to run the app out of memory, and `.part` files left behind.
+
+All of these are fixed as described above.
+
+**Tests:**
+- **Host** (`anima_test`): names in both formats; reading in each type; damaged and overflowing headers; slots as
+  up·down·strength·alpha/r, padded, with writers divided by s; two LoRAs side by side; refusals; the reduction's error
+  equal to the discarded singular values; blocks reduced on threads equal to each alone; Stop.
+- **JVM** (`LoraTest`): names; counts in both formats; refusals; the header read from a stream with the rest left;
+  name collisions; what reaches the engine; sizes with slots.
+- **Unit:** picks, strengths, and why a model or size cannot take LoRAs.
+- **e2e:** add, use at 0.8, the size refusal, taken off, put back from a saved prompt, and taken off again by a prompt
+  saved without them.
+
+**Not tested:** on the phone. Not known: whether the `l` graph runs there, its speed against the plain graph, the
+memory with both graphs, the fill time with real LoRAs (above all with ranks over 32), and whether the pictures look
+right.
+
+## 370 – LoRA trigger words
+
+The first LoRA run on the phone worked: NovaAnime with a kohya-trained character LoRA, 280 layers, 768 × 768 in 23 s
+on the NPU. The user asked whether the LoRA could give the words that trigger it.
+
+**Where the words are:** the trigger words shown on a LoRA's download page are not always in the file. But kohya's
+sd-scripts write their training metadata into it:
+- `ss_dataset_dirs`: the training folders, with the number of images in each;
+- `ss_tag_frequency`: how often each caption tag was used, by folder, in the order first seen;
+- sometimes `modelspec.trigger_phrase`.
+
+In the user's file, each of the four folders' first tag is in every one of its images, and those four are exactly the
+four trigger words the download page lists. Other tags are in every image too (pink hair, white dress), so being in
+all images is not enough; being first is what tells the trigger apart, since it leads every caption.
+
+**The rule** (`LoraInfo.words`):
+- the trigger phrase's words come first;
+- then, for each folder, its first tag when every image in it has that tag. Without folder counts, the folder's
+  largest count stands in for "every image";
+- older folders named `<repeats>_<words>` give those words instead.
+- The tags used most over all folders, except the triggers, are kept as "trained with" tags: at most 12.
+- The order matters, and org.json's JSONObject keeps none off the phone (and promises none on it), so the tag counts
+  are read with an order-keeping scan (`orderedCounts`, through JSONTokener).
+- A file with no such metadata (diffusion-pipe writes none) gives no words.
+- Words are checked as shown: one line, no control or direction characters, at most 60 characters.
+
+**In the app:**
+- Each LoRA in use in the Studio shows its trigger words as chips, with the "trained with" tags folded under them.
+  Tapping a chip adds that word at the end of the prompt, once.
+- The words can be typed, with ✎, as the download page lists them. Typed words take the file's place, emptying them
+  brings the file's back, and they are kept per file in the settings.
+- The library and the import status name the trigger words, or say that the file names none.
+
+**Tests:**
+- JVM: the rule on kohya-shaped metadata, the trigger phrase, old-style folders, no folder counts, the 12-tag cap, no
+  or broken metadata, and cleaning.
+- The rule was also run on the user's own file. It found the four trigger words its download page lists. The file
+  itself is not in the repo.
+- Unit: cleaning, typed words over the file's, adding to a prompt once.
+- e2e: the words named at import and in the library, chips added to the prompt once, a tag, typed words, and emptying
+  them.
+
+## 371 – LoRA slots filled about 4× faster
+
+**What the phone showed.** NovaAnime at 768 × 768, CFG 3, ER-SDE, 8 steps:
+
+| LoRAs | Loading | Drawing |
+| --- | --- | --- |
+| a rank-64 LoRA on all 448 layers (diffusion-pipe) | 9.8 s | 34.4 s |
+| the same plus a rank-8 kohya LoRA | 23.2 s | 34.0 s |
+| none | 2.6 s (back to the plain graph) | 29.0 s |
+
+- The slot graph draws about 18 % slower, however many LoRAs it holds.
+- The loading was almost all the fitting of ranks above 32 into the slots. It happens whenever the LoRAs or their
+  strengths change.
+- The pictures came out clean, and the character LoRA's details held through the fitting.
+- The user asked for generation to be faster, so the fitting was the part to cut.
+
+**The rank fitting** (`reduceRank`):
+- It no longer makes both sides orthonormal at full length with Gram–Schmidt twice. Each side is summed into its small
+  Gram matrix instead (upᵀ·up and down·downᵀ, r × r).
+- A pivoted Cholesky of each gives the triangle a QR would. The r × r middle is split by the same one-sided Jacobi SVD,
+  now keeping its column norms up to date.
+- The R strongest parts are rebuilt as up·Tu and Td·down.
+- Every pass over the long sides runs along their rows in memory order. The old rebuild wrote up's columns with a
+  stride, which made the wide MLP layer slow.
+- Directions a side does not really have (a pivot below 1e-12 of its largest) are dropped. This happens for dead or
+  repeated directions, as trained LoRAs and stacked ones have.
+- Per layer on this machine, at rank 72: 2048 × 2048 went from 35 to 16 ms, and the 8192-wide MLP layers from 150 and
+  81 to 37 and 39 ms.
+- The error against the full product is the same as before to 12 digits: random sides, decaying ones, dead columns, a
+  repeated direction. The host test still checks that the error equals the discarded singular values.
+
+**Sharing the work:**
+- A piece's slot pairs are filled together (`LoraSet::fill`). All their layers, biggest first, are shared among up to 8
+  cores. Before, one target's 7 blocks were spread over 4 threads at a time.
+- Tensor reads switch on a type read once, instead of comparing type names for each number.
+
+**Measured here** (4 cores), the user's pair as shapes, all 4 pieces: one rank-64 LoRA went from 6.4 to 1.8 s, and with
+the rank-8 one from 6.9 to 1.9 s. The phone took 23 s for what took 6.9 s here, and it has 8 cores for this. So the
+expected fill is a few seconds; this is not measured on the phone.
+
+**Not changed:**
+- The 18 % the slot graph costs while drawing: that is the build's.
+- The ~2.6 s to switch between the plain and the slot graph. Keeping both graphs open at once would remove it, but each
+  holds its own spill-fill memory (about 110–130 MB a piece), which is too much to add untested.
+
+**Tests:** the host tests pass, with a new one: a piece's slot pairs filled together give the same as each alone.
+
+## 372 – Faster Anima Turbo pictures: caches, less copying, CFG on the first steps
+
+**Why:** the user asked for faster generation and for Fable's ideas. Fable's review of the engine named five changes the
+app can make without a new build from the PC. Three others need the phone's numbers first (below).
+
+**1. Where the drawing time goes** (`RunStats`):
+- Every call into the NPU (`graphExecute`) is timed. The rest of a piece's run is this engine's own work: packing
+  inputs and unpacking outputs.
+- The engine's log says, for each picture: the steps, the piece runs, the NPU's time and the packing time.
+- The `done` event carries `msNpu`. The line under the picture says `drawing 34.4 s, NPU 26.1 s`.
+- This shows whether the 18 % the slot graph costs is the NPU or the extra inputs. That decides whether a cheaper slot
+  layout in the PC build is worth it.
+
+**2. Less copying between the four pieces:**
+- `Graph::run` takes inputs and outputs as float lists or as `Bytes`: already in a port's encoding (fp16, or 8/16-bit
+  with scale and offset).
+- `Bytes` with the same encoding as the port are handed to the NPU as they are. Others go through floats, as before.
+- The hidden state now goes part0 → part1 → part2 → part3 in the NPU's own encoding. Before, it was unpacked to floats
+  after each piece and packed again for the next: 3 × 2 conversions of a large tensor per pass.
+- The prompt contexts (with and without the prompt) and the prompt's pooled embedding are packed once per picture, not
+  once per piece run. Part0's other outputs (the step's embeddings) go to the other pieces in the same way as the
+  hidden state.
+- Only part3's output (the velocity) is unpacked, since the sampler needs floats.
+
+**3. A disk cache of prompts** (`<app cache>/anima-cache/prompts`):
+- The text model's output for a prompt (256 × 1024 floats, 1 MB) is kept. The same prompt again skips the text model
+  (about 0.6 s, or more when it has to be loaded).
+- The file holds the stamp of the files it came from (text.bin, the word tables, the tokenizers: size and time) and the
+  whole prompt text. It is used only if both match and every value is a finite number.
+- The 32 most recently used are kept.
+
+**4. A disk cache of LoRA slots** (`…/anima-cache/slots`):
+- After the slots are filled, all four pieces' slot inputs are written to one file in the background, while the
+  picture is drawn. The next picture waits for it before anything changes those buffers.
+- The key: the size, the four pieces' and `lora_slots.json`'s stamps, and each LoRA file with its stamp.
+- With **one LoRA**, the strength is not in the key. A new strength scales the stored `b_` sides by new ÷ old, which
+  is exact for a single LoRA. It works on fp16 and fp32 slots; any other encoding is filled again.
+- With two or more, their strengths are in the key: fitting them into the slots depends on the ratios.
+- Coming back to a LoRA set (or one LoRA at the same or a lower strength) used before skips the fill: 9.8 s and 23.2 s on the phone.
+- Only kept when there is room: the file's size plus 512 MB free. The 3 most recently used are kept (about 60 MB a
+  piece, so a few hundred MB). Android may clear the app's cache, and then they are filled again.
+- Files are written under a temporary name and renamed when complete. Every length is checked on reading, so a file
+  cut short or from another version is not used.
+
+**5. CFG on the first steps only** (a Studio choice, off by default):
+- Under CFG, for an Anima Turbo build with CFG above 1: **CFG on** all the steps (the default), the first ¾, or the
+  first half.
+- The steps after that are drawn once, without what to leave out, so they take half as long. At 8 steps and CFG 3:
+  6 guided steps are 14 piece passes instead of 16 (about an eighth less drawing), 4 are 12 (a quarter less). An earlier
+  version of this entry said a quarter and three-eighths; that was wrong (see 373).
+- The early steps set the layout and the colours, which is where CFG matters most. The later ones mostly add detail.
+- The engine takes `cfgSteps` (0 = all, clamped to the step count). The line under the picture says
+  `CFG 3 on the first 6`. The choice is kept for each model, in saved prompts, and in the picture history.
+
+**Review (Fable), fixed:**
+- **Strength:** a cached LoRA is only scaled *down*. Scaling fp16 values up would carry the rounding of a weaker fill,
+  so a stronger strength is filled again and kept instead. Strength 0 is never rescaled (it is the fill's error, as
+  before), and a file that says 0 is refused.
+- **Where CFG stops,** the multistep samplers (DPM++ 2M, Res multistep, ER-SDE) take one first-order step. Their
+  history would otherwise read the jump from a guided to an unguided estimate as a change over time.
+- **A slots file** must hold each of a piece's slot inputs exactly once and nothing else. Files are synced to the disk
+  before they are renamed into place.
+- **Stamps** use the file's time to the nanosecond and its inode, so a retrained LoRA of the same size is told apart.
+  Every key carries a cache version, so an app update that changes the text model's use or the fill does not match
+  old files.
+- **Cleanup:** temporary files an engine left when stopped mid-write are removed at its start.
+- **Timing:** the NPU time no longer counts the previews' decoder.
+
+**Not done yet:**
+- **Keeping both graphs open** (no 2.6 s switch), and one spill-fill memory shared by the pieces. QNN can share it
+  across contexts, but how much the phone gains and what memory it costs need measuring there first.
+- **Shared buffers (rpcmem)** for the pieces' inputs and outputs, so the NPU reads them without a copy. Worth it only if
+  the timings from 1 show the packing is a real part of the drawing.
+- **A cheaper slot layout** in the PC build, if the timings show the slot graph's 18 % is in the NPU.
+
+**Tests:**
+- **Host:** the cache files read back what was written. They are refused for another stamp, another prompt, another
+  size, a file cut short, a NaN, or a strength of 0. Only the newest are kept.
+- **JVM:** `cfgSteps` is sent only with CFG above 1, and only for fewer than all the steps.
+- **Unit:** the steps from a part, and the NPU time in the timing line.
+- **e2e:** the choice is shown only for an Anima Turbo model with CFG above 1, reaches the engine as 6 and then 4 of 8,
+  is said under the picture, and is kept for the model.
+- **Not tested on the phone:** all of it. That covers the timings, the speed of the caches, the pass-through between
+  the pieces, the rescaled strength, and how pictures look with CFG on part of the steps.
+
+## 373 – The phone's numbers for 372, and LoRAs in any order
+
+**The phone's test** (768², ER-SDE, 8 steps, the same two LoRAs: one rank-32-or-less, one reduced to rank 32):
+
+| picture | prompt | loading | drawing | NPU |
+| --- | --- | --- | --- | --- |
+| 1: both LoRAs, CFG 1 | 0.9 s | 5.0 s | 17.1 s | 16.8 s |
+| 2: the same again | – | – | 17.1 s | 16.8 s |
+| 3: one LoRA taken off | – | 0.4 s | 17.0 s | 16.8 s |
+| 4: both again (other order), CFG 3 on the first 6 | 0.9 s | 5.9 s | 29.3 s | 29.0 s |
+| 5: the same, CFG 3 on all 8 | – | – | 33.8 s | 33.5 s |
+
+**What they show:**
+- **This engine's own work is about 2 % of the drawing** (0.3 s of 17). Nearly all of it is the NPU's. So:
+  - the pass-through between the pieces (372) could not save much;
+  - the slot graph's extra cost is inside the NPU's calls. That time also covers handing the NPU the slot inputs on
+    every run (see 374), so it is not only the build's.
+- **The slot fill is now seconds:** 5.0 s for picture 1 (with the switch from the plain graph), 0.4 s for one LoRA of
+  rank 32 or less. Before 371 it was 23.2 s for a pair.
+- **CFG on the first 6 of 8:** 4.5 s less drawing (13 %), as 14 passes instead of 16 predicts. The pictures (4 and 5,
+  seed 123) look nearly the same. The first half would save about a quarter.
+- **The slot cache was not used for picture 4.** The two LoRAs were picked in the other order, and the key followed the
+  order, so they were filled again (5.9 s).
+
+**The fix:** the LoRAs are put in one order (by file, then strength) before the key is made and the slots are filled.
+The same set picked in any order now matches the slots in memory and the cache. A sum of LoRAs does not depend on the
+order, so the slots are the same either way.
+
+**Not tested on the phone:** a cache hit itself (the same LoRA set after another set, or after the engine restarts),
+and the rescale of a single LoRA to a lower strength.
+
+## 374 – A handoff for a cheaper LoRA slot layout
+
+**Why:** the user asked for the PC's part of the next step. The slot graph draws about 18 % slower than the plain
+graph: about 2.6 s a picture at CFG 1, about 80 ms for each of the 32 piece runs. A rank-32 slot adds only about 3 % to
+a layer's arithmetic, so the cost is elsewhere. It is either the 448 small operations the slots add, or handing the
+NPU tens of MB of slot inputs on every run.
+
+**The handoff** (`docs/lora-slots-speed-handoff.md`):
+- **Two variants** of the 768 × 768 slot build, packed as test models:
+  - `nomods`: no slots on the 6 modulation layers (280 pairs instead of 448). Kohya's LoRAs do not train those layers.
+  - `r16`: every slot is rank 16.
+- **An optional per-operation profile** of today's piece on the phone, with the QAIRT SDK's runner over adb.
+- **A phone test:** with and without a LoRA, on each layout.
+- The app needs no update for either variant: the engine reads each slot's rank and layers from the graph's inputs.
+
+**The build script:** `build_lora_slots.sh` takes `VARIANT` and `SLOT_ARGS`, which are passed to the export (for
+example `--no-mods` or `--rank 16`). A variant is built into folders of its own (`<size>-<variant>`), so today's build
+is not touched. Its plain graph is the same as today's, so the plain graph alone is not built again. `SLOT_ARGS` without
+a `VARIANT` is refused, so two layouts never share a folder.
+
+**Correction to 373:** the NPU time includes the transfer of the slot inputs on each run. So keeping them in memory the
+NPU shares (registered once) is still worth trying on the phone side. It needs no new build.
+
+**Tests:** `bash -n` on the script. The variants themselves can only be built on the PC.
+
+
+## 375 – Pictures on the phone in the README, with a picture made there
+
+**Why:** the user asked to publish the work since the last public update, with the README covering image generation
+and one of their pictures as an example.
+
+**The README** gains:
+- **Models on the phone:** GGUF and LiteRT-LM chat models.
+- **Pictures on the phone:** local-dream's engines, Anima Turbo on the 8 Elite's NPU, LoRAs added on the phone, and
+  the Image Studio's prompts and history.
+- **A picture made on the phone:** the user's picture with a character LoRA, at 768 × 768, with the times from the line
+  under it. The note says Anima's weights are under a non-commercial licence.
+
+**The PNG** (`docs/screenshots/anima-turbo-lora.png`) keeps the settings the app wrote into it, so the Image Studio can
+read them back. Those are the prompt, what to leave out, the steps, sampler, CFG, seed, size and model name. They were
+read before publishing: no personal details, nothing beyond the picture's own tags.
+
+**`docs/FEATURES.md`** had one line for on-device models. It now has a part for the Image Studio, local-dream's
+engines and Anima Turbo with its LoRAs, caches and timings.

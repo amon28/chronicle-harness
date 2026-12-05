@@ -1821,3 +1821,22 @@ textarea.od-prompt-box { resize: vertical; min-height: 4.5em; line-height: 1.4; 
 /* the prompt's three ways in (Paste, Saved, History) side by side under its heading – in the heading they wrapped */
 .studio-tools { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .studio-tools .chip-btn { display: flex; align-items: center; justify-content: center; gap: 4px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* decision 369: LoRAs in the Image Studio */
+.od-lora-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+.od-lora { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+.od-lora.missing .od-lora-name { color: var(--danger); }
+.od-lora-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.od-lora-name { font-weight: 600; overflow-wrap: anywhere; }
+.od-lora-f { margin: 4px 0 0; }
+#od-lora-note.warn { color: var(--danger); }
+.od-lora-lib { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.od-lora-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+.od-lora-info { display: flex; flex-direction: column; min-width: 0; }
+.od-lora-meta { font-size: 0.85em; overflow-wrap: anywhere; }
+.od-lora-words { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+.od-lora-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.od-lora-wlabel { font-size: 0.85em; }
+.od-lora-word { border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; font-size: 0.85em; background: none; color: inherit; overflow-wrap: anywhere; max-width: 100%; }
+.od-lora-word.trig { font-weight: 600; }
+.od-lora-tags summary { font-size: 0.85em; cursor: pointer; margin-bottom: 4px; }

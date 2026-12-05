@@ -33,6 +33,14 @@ You don't need Claude at all: any OpenAI-compatible provider works, and the app 
 - helper agents on cheaper models
 - plan mode, hooks, `AGENTS.md`/`CLAUDE.md` project instructions, undo and rewind
 
+**Models on the phone.** Chat models that run offline: any GGUF from Hugging Face on llama.cpp (on the CPU or the Adreno GPU) and LiteRT-LM models, with tools, thinking and a speed line under each reply.
+
+**Pictures on the phone.** The Image Studio makes pictures with no server and no account:
+
+- local-dream's engines (SD 1.5, SDXL, Z-Image Turbo, FLUX Klein, Qwen Image and others) on the NPU, GPU or CPU: start from a picture, paint what to change, 4× upscaling, your own SD 1.5 models with LoRAs;
+- Anima Turbo (anime) on the app's own engine for the Snapdragon 8 Elite's NPU, with models you build on a PC (NovaAnime, JANIMA): CFG, ER-SDE and other samplers, a picture's layout to follow, and **LoRAs added on the phone** – up to four at once, at the strength you choose, with their trigger words read from the file;
+- saved prompts, a picture history, settings pasted as text, and any chat model can ask for a picture.
+
 **Your data.** Everything stays on your phone. API keys are kept in the Android Keystore. Backup and restore make one zip, and "Export everything" also carries keys, git histories and the Linux home folder, so you can move to another phone.
 
 The full feature list is in [`docs/FEATURES.md`](docs/FEATURES.md).
@@ -48,6 +56,12 @@ The full feature list is in [`docs/FEATURES.md`](docs/FEATURES.md).
 | <img src="docs/screenshots/chats.png" width="250" alt="The side list of chats with roleplay tab and usage meters"> | <img src="docs/screenshots/models.png" width="250" alt="The model picker with prices, context sizes and filters"> | <img src="docs/screenshots/settings.png" width="250" alt="The Settings page"> |
 
 The pictures are made from the app itself with made-up chats (`SCREENSHOTS=1 npx playwright test tests/e2e/screenshots.spec.js`).
+
+### A picture made on the phone
+
+<img src="docs/screenshots/anima-turbo-lora.png" width="384" alt="An anime girl with pink hair, white feathered wings, a white dress and white thighhighs, sitting on a dark floor">
+
+Made in the Image Studio on a Snapdragon 8 Elite phone's NPU: a NovaAnime build of Anima Turbo, with a character LoRA from Civitai added on the phone. 768 × 768, 8 steps, Euler, CFG 1. It took 0.9 s to read the prompt, 4.7 s to load the LoRA and 17.1 s to draw. The PNG carries its prompt and settings, so the Image Studio can take them back in. Anima's weights are under a non-commercial licence.
 
 ## Install
 

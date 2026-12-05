@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { stepsFor, timingLine, GGUF_MODELS, IMAGE_MODELS, TEXT_MODELS, UPSCALERS, clampCfg, clampSteps, clampStrength, cleanSampler, cleanSeed, ctxChoices, draftFor, imageDims, npuBuild, npuCanMake, setDraftChoices, setModelSettings, shapeOf, tuned, upscalerBuild, upscalerFor } from '../../src/ondevice.js';
+import { cfgStepsFor, cleanCfgPart, stepsFor, timingLine, GGUF_MODELS, IMAGE_MODELS, TEXT_MODELS, UPSCALERS, clampCfg, clampSteps, clampStrength, cleanSampler, cleanSeed, ctxChoices, draftFor, imageDims, npuBuild, npuCanMake, setDraftChoices, setModelSettings, shapeOf, tuned, upscalerBuild, upscalerFor } from '../../src/ondevice.js';
 import { localSamplers } from '../../src/localllm.js';
 import { runTool, toolDefs, toolsSystemPrompt } from '../../src/tools.js';
 
@@ -213,6 +213,10 @@ describe('image extras (decision 310)', () => {
     expect(timingLine({ msText: 613, msLoad: 4112, msDraw: 14883, msDecode: 54 }, 40000)).toBe(' (prompt 0.6 s · loading 4.1 s · drawing 14.9 s · decoding 0.1 s · starting the engine and saving 20.3 s)');
     expect(timingLine({ msText: 613, msLoad: 0, msDraw: 14883, msDecode: 54 }, 16000)).toBe(' (prompt 0.6 s · drawing 14.9 s · decoding 0.1 s)');
     expect(timingLine(undefined)).toBe('');
+    // decision 372: the NPU's own share of the drawing; a number past the drawing is not believed
+    expect(timingLine({ msText: 0, msLoad: 0, msDraw: 34400, msNpu: 26100, msDecode: 600 })).toBe(' (drawing 34.4 s, NPU 26.1 s · decoding 0.6 s)');
+    expect(timingLine({ msDraw: 3000, msNpu: 9000 })).toBe(' (drawing 3.0 s)');
+    expect(timingLine({ msDraw: 3000, msNpu: 0 })).toBe(' (drawing 3.0 s)');
     expect(timingLine({ msDraw: 0 })).toBe('');
     // decision 354: local-dream's engine, timed by the app from its steps
     expect(timingLine({ msStart: 9200, msReady: 3100, msDraw: 60500, msDecode: 4200 }, 78000)).toBe(' (starting the engine 9.2 s · getting ready 3.1 s · drawing 60.5 s · decoding 4.2 s)');
@@ -223,5 +227,24 @@ describe('image extras (decision 310)', () => {
     expect(timingLine({ msStart: 0, msReady: 2900, msLoad: 0, msDraw: 60000, msDecode: 3300, msFinish: 200 }, 70000)).toBe(' (getting ready 2.9 s · drawing 60.0 s · decoding 3.3 s · the rest 3.6 s)');
     // the engine was already running: what is left is not its start (354 review)
     expect(timingLine({ msStart: 12, msReady: 900, msDraw: 60500, msDecode: 4200 }, 70000)).toBe(' (getting ready 0.9 s · drawing 60.5 s · decoding 4.2 s · saving and the rest 4.4 s)');
+  });
+});
+
+describe('CFG on part of the steps (decision 372)', () => {
+  it('turns a part into the steps drawn with CFG', () => {
+    expect(cfgStepsFor(8, 0.75, 3)).toBe(6);
+    expect(cfgStepsFor(8, 0.5, 3)).toBe(4);
+    expect(cfgStepsFor(10, 0.75, 2)).toBe(8); // 7.5 up
+    expect(cfgStepsFor(4, 0.5, 2)).toBe(2);
+    expect(cfgStepsFor(2, 0.5, 2)).toBe(1);
+    expect(cfgStepsFor(8, 1, 3)).toBe(0); // all: not sent
+    expect(cfgStepsFor(8, 0.75, 1)).toBe(0); // no CFG: nothing to cut
+    expect(cfgStepsFor(1, 0.5, 3)).toBe(0);
+    expect(cfgStepsFor(8, 0.3, 3)).toBe(0); // not a part offered: all
+  });
+  it('keeps only the parts offered', () => {
+    expect(cleanCfgPart('0.75')).toBe(0.75);
+    expect(cleanCfgPart(0.5)).toBe(0.5);
+    for (const v of [undefined, null, '', 'x', 0, 0.3, 2]) expect(cleanCfgPart(v)).toBe(1);
   });
 });

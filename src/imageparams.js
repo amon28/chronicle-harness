@@ -9,6 +9,7 @@
 
 import { Unzlib } from 'fflate';
 import { crc32 } from './zipread.js';
+import { cleanLoraPicks } from './loras.js';
 
 /** Our sampler ids and the names the web UIs write. */
 const SAMPLER_TEXT = [
@@ -395,7 +396,10 @@ export function pictureSize(b) {
 export function cleanParams(p = {}) {
   const s = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
   const n = (v, lo, hi) => (typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi ? v : undefined);
-  const out = { prompt: s(p.prompt, 8000), negative: s(p.negative, 4000), steps: n(p.steps, 1, 150), sampler: s(p.sampler, 20), cfg: n(p.cfg, 0, 30), seed: n(p.seed, 0, 2 ** 32), width: n(p.width, 16, 16384), height: n(p.height, 16, 16384), model: s(p.model, 120), modelId: s(p.modelId, 120), strength: n(p.strength, 0, 1) };
+  const out = { prompt: s(p.prompt, 8000), negative: s(p.negative, 4000), steps: n(p.steps, 1, 150), sampler: s(p.sampler, 20), cfg: n(p.cfg, 0, 30), seed: n(p.seed, 0, 2 ** 32), width: n(p.width, 16, 16384), height: n(p.height, 16, 16384), model: s(p.model, 120), modelId: s(p.modelId, 120), strength: n(p.strength, 0, 1), cfgPart: n(p.cfgPart, 0.25, 1) };
+  // decision 369: the LoRAs an Anima Turbo picture was made with (files kept on the phone, and their strengths); an
+  // empty list is kept – made with none, so "Use these settings" takes the picks off – while no list is a picture from before
+  if (Array.isArray(p.loras)) out.loras = cleanLoraPicks(p.loras);
   for (const k of Object.keys(out)) if (out[k] === undefined || out[k] === '') delete out[k];
   if (!out.prompt) out.prompt = '';
   return out;

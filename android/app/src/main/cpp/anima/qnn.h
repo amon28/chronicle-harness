@@ -20,8 +20,44 @@ struct Port {
     int32_t offset = 0;
     uint32_t id = 0;
     bool unknownQuant = false; // a fixed-point encoding other than scale/offset
+    bool fixed = false; // decision 369: set once with Graph::setFixed and kept for every run (a LoRA's slots)
     std::vector<uint8_t> raw; // the tensor's buffer, kept between runs
 };
+
+/**
+ * Decision 372: a tensor already in a port's own type (fp16, fixed point …), so it is handed to the next graph as it is
+ * instead of being turned to floats and back: the hidden state between the drawing pieces, and the prompt's context
+ * packed once a picture.
+ */
+struct Bytes {
+    std::vector<uint8_t> b;
+    int dataType = 0;
+    float scale = 1.f;
+    int32_t offset = 0;
+    size_t count = 0;
+};
+
+/** A graph input: floats (converted) or Bytes (used as they are when their type is the port's). */
+struct In {
+    const std::vector<float> *f = nullptr;
+    const Bytes *b = nullptr;
+    In(const std::vector<float> *v) : f(v) {}
+    In(const Bytes *v) : b(v) {}
+};
+/** A graph output: floats (converted) or Bytes (the tensor as the graph wrote it). */
+struct Out {
+    std::vector<float> *f = nullptr;
+    Bytes *b = nullptr;
+    Out(std::vector<float> *v) : f(v) {}
+    Out(Bytes *v) : b(v) {}
+};
+
+/** Decision 372: where the time of graph runs goes, summed since the last reset: the NPU call, and the rest (packing). */
+struct RunStats {
+    double execMs = 0, hostMs = 0;
+    int runs = 0;
+};
+RunStats &runStats();
 
 class Runtime {
   public:
@@ -55,7 +91,23 @@ class Graph {
      * Runs with every input and output by name. A missing one, or one whose size is not its tensor's, is an error
      * (the files may be another version): nothing is read or written past a buffer.
      */
-    bool run(const std::map<std::string, const std::vector<float> *> &in, const std::map<std::string, std::vector<float> *> &out, std::string *err);
+    bool run(const std::map<std::string, In> &in, const std::map<std::string, Out> &out, std::string *err);
+    /** Decision 372: v in input `name`'s own type, to be given to run() as Bytes; false when the graph has no such input. */
+    bool packInput(const std::string &name, const std::vector<float> &v, Bytes *out) const;
+    /**
+     * Decision 372: multiplies the fixed inputs whose names start with `prefix` by f (a LoRA's strength changed: its
+     * slots' b). False, nothing changed, when one is in a fixed-point type (its range would not hold the new values).
+     */
+    bool scaleFixed(const std::string &prefix, float f);
+    /**
+     * Decision 369: an input given once and kept until the graph is let go (a LoRA's slot inputs, tens of MB a piece:
+     * converted once, not every step). run() needs no value for it after this.
+     */
+    bool setFixed(const std::string &name, const std::vector<float> &v, std::string *err);
+    /** Decision 372: the same from bytes in the input's own type (slots kept on disk); false when type or size differ. */
+    bool setFixedBytes(const std::string &name, int dataType, float scale, int32_t offset, size_t count, std::vector<uint8_t> &&bytes);
+    /** The fixed inputs, as they are packed (to keep them on disk). */
+    std::vector<const Port *> fixedInputs() const;
 
   private:
     Runtime *rt_ = nullptr;

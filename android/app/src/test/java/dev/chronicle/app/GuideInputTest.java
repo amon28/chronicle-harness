@@ -59,4 +59,23 @@ public class GuideInputTest {
         assertEquals(1.0, LocalDreamPlugin.withCfg(new JSONObject(), Double.NaN, "").getDouble("cfg"), 0);
         assertEquals("", LocalDreamPlugin.withCfg(new JSONObject(), 2.0, null).getString("negative"));
     }
+
+    @Test
+    public void cfgOnPartOfTheSteps() throws Exception { // decision 372
+        java.util.function.BiFunction<Double, Integer, JSONObject> req = (cfg, part) -> {
+            try {
+                return LocalDreamPlugin.withCfg(LocalDreamPlugin.turboRequest("1girl", 768, 768, 8, 3, "euler", false, 0), cfg, "", part);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        };
+        assertEquals(6, req.apply(3.0, 6).getInt("cfgSteps"));
+        assertEquals(1, req.apply(3.0, 1).getInt("cfgSteps"));
+        assertEquals(false, req.apply(3.0, 8).has("cfgSteps")); // all the steps: not sent
+        assertEquals(false, req.apply(3.0, 20).has("cfgSteps"));
+        assertEquals(false, req.apply(3.0, 0).has("cfgSteps"));
+        assertEquals(false, req.apply(3.0, -2).has("cfgSteps"));
+        assertEquals(false, req.apply(3.0, null).has("cfgSteps"));
+        assertEquals(false, req.apply(1.0, 4).has("cfgSteps")); // no CFG: nothing to cut
+    }
 }

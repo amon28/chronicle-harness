@@ -7,6 +7,8 @@ usage: python3 -I pack_for_phone.py <folder with the files> <out.zip>
 
 The folder must hold: part0.bin part1.bin part2.bin part3.bin (the drawing model, every size inside), text.bin,
 dec.bin, qwen_embed_q8.raw (or qwen_embed_f16.raw), t5_embed_f16.raw, qwen_tokenizer.json, t5_tokenizer.json.
+Decision 369: pieces built with LoRA slots (scripts/novaanime/build_lora_slots.sh) also name l<W>x<H>; their
+lora_slots.json, when it is in the folder, goes in too (the engine reads the build's residual scale from it).
 Only standard-library Python.
 """
 import os
@@ -18,6 +20,7 @@ import zipfile
 SIX = ["512x512", "384x672", "672x384", "768x768", "576x1024", "1024x576"]
 # a graph name standing alone: s<W>x<H>, as the app reads it at import (TurboSizes.java)
 GRAPH = re.compile(rb"(?<![A-Za-z0-9_])s([0-9]{3,4})x([0-9]{3,4})(?![A-Za-z0-9_])")
+SLOTS = re.compile(rb"(?<![A-Za-z0-9_])l([0-9]{3,4})x([0-9]{3,4})(?![A-Za-z0-9_])")
 QWEN_ROWS, T5_ROWS, WIDTH = 151936, 32128, 1024
 NEED = ["part0.bin", "part1.bin", "part2.bin", "part3.bin", "text.bin", "dec.bin", "t5_embed_f16.raw", "qwen_tokenizer.json", "t5_tokenizer.json"]
 
@@ -38,14 +41,14 @@ def has_text(path, words):
     return found
 
 
-def sizes_in(path):
+def sizes_in(path, graph=GRAPH):
     """The picture sizes a context binary names as graphs (s768x768 -> "768x768"), as the app finds them."""
     found, tail = set(), b""
     with open(path, "rb") as f:
         while True:
             chunk = f.read(1 << 24)
             data = tail + chunk
-            for m in GRAPH.finditer(data):
+            for m in graph.finditer(data):
                 # the tail's first 32 bytes were decided in the last read, with the byte before them (357 review)
                 if tail and m.start() < 32:
                     continue
@@ -115,10 +118,16 @@ def main():
         print("  (only the sizes in every piece and the decoder are offered; a missing tensor name is an error at the first picture)")
     sizes = sorted(every, key=area)
     print("sizes the app will offer: " + (", ".join(sizes) or "none"))
+    slotted = set.intersection(*[sizes_in(os.path.join(d, f"part{k}.bin"), SLOTS) for k in range(4)]) & every
+    print("sizes that take LoRAs: " + (", ".join(sorted(slotted, key=area)) or "none (built without LoRA slots)"))
     new = [x for x in sizes if x not in SIX]
     if new:
         print("  beyond the published six: " + ", ".join(new))
     files = NEED + [os.path.basename(qwen)]
+    if slotted and os.path.isfile(os.path.join(d, "lora_slots.json")):
+        files.append("lora_slots.json")
+    elif slotted:
+        print("note: no lora_slots.json here – the engine takes the build's usual scale (256)")
     total = sum(os.path.getsize(os.path.join(d, f)) for f in files)
     tmp = out + ".tmp"
     # stored, not compressed: the files are already dense, and the phone unpacks it faster

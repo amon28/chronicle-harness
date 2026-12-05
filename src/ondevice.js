@@ -817,7 +817,9 @@ export function timingLine(parts, totalMs = 0) {
   if (Number(parts.msStart) >= 50) out.push(`starting the engine ${s(parts.msStart)}`);
   if (Number(parts.msReady) >= 50) out.push(`getting ready ${s(parts.msReady)}`);
   if (Number(parts.msLoad) >= 50) out.push(`loading ${s(parts.msLoad)}`);
-  out.push(`drawing ${s(parts.msDraw)}`);
+  // decision 372: of the drawing, the NPU's own time (the rest is the engine passing the pieces their inputs)
+  const npu = Number(parts.msNpu);
+  out.push(npu > 0 && npu <= Number(parts.msDraw) ? `drawing ${s(parts.msDraw)}, NPU ${s(npu)}` : `drawing ${s(parts.msDraw)}`);
   if (Number(parts.msDecode) > 0) out.push(`decoding ${s(parts.msDecode)}`);
   // decision 355: after the decoder (the picture sent over and made a PNG), and kept in the chat's files
   if (Number(parts.msFinish) >= 500) out.push(`finishing the picture ${s(parts.msFinish)}`);
@@ -825,6 +827,23 @@ export function timingLine(parts, totalMs = 0) {
   const rest = (Number(totalMs) || 0) - ['msStart', 'msReady', 'msText', 'msLoad', 'msDraw', 'msDecode', 'msFinish', 'msSave'].reduce((n, k) => n + (Number(parts[k]) || 0), 0);
   if (rest > 2000) out.push(`${parts.msFinish != null ? 'the rest' : parts.msReady != null ? 'saving and the rest' : 'starting the engine and saving'} ${s(rest)}`);
   return ` (${out.join(' · ')})`;
+}
+/**
+ * Decision 372: CFG on part of an Anima Turbo picture's steps – all of them (1), the first three quarters or the first
+ * half; the steps after are drawn once, so they take half as long. The early steps set the layout, where CFG matters most.
+ */
+export const CFG_PARTS = [1, 0.75, 0.5];
+export function cleanCfgPart(v) {
+  const n = Number(v);
+  return CFG_PARTS.includes(n) ? n : 1;
+}
+/** How many of the steps are drawn with CFG for a part of them: 0 for all (and with no CFG, nothing to cut). */
+export function cfgStepsFor(steps, part, cfg) {
+  const p = cleanCfgPart(part);
+  const n = Math.round(Number(steps) || 0);
+  if (!(Number(cfg) > 1) || p >= 1 || n < 2) return 0;
+  const k = Math.max(1, Math.ceil(n * p));
+  return k < n ? k : 0;
 }
 /** For a model made for a few counts, the one nearest to n (the larger on a tie); any other model takes n (355 review). */
 export function nearestSteps(m, n) {
@@ -1176,7 +1195,7 @@ export const ownId = (name, now = Date.now()) => `own-${String(name || 'model').
  * What a converted or unpacked model is, from the files in it (local-dream's markers and parts): → { family, native,
  * sides, npuOnly } or { why } when it is nothing the engine runs. native: the engine's type for it.
  */
-export function ownKind(files = [], sizes = []) {
+export function ownKind(files = [], sizes = [], loraSizes = []) {
   const has = (f) => files.includes(f);
   // the parts local-dream's engine will not start without (decision 318 review): a zip short of one is refused now,
   // not at its first picture
@@ -1192,7 +1211,9 @@ export function ownKind(files = [], sizes = []) {
   // decision 357: its sizes are the graphs found in all four pieces and dec.bin at import (sizes); none read → the six
   if (has('part0.bin') && (has('text.bin') || has('part1.bin'))) {
     const held = (Array.isArray(sizes) ? sizes : []).filter((x) => /^[0-9]{3,4}x[0-9]{3,4}$/.test(x));
-    return missing(['text.bin', 'part1.bin', 'part2.bin', 'part3.bin', 'dec.bin', ['qwen_embed_q8.raw', 'qwen_embed_f16.raw'], 't5_embed_f16.raw', 'qwen_tokenizer.json', 't5_tokenizer.json'], 'Anima Turbo') || { family: 'animaturbo', native: 'animaturbo', sides: turboSides(held.length ? held : TURBO_SIZES), npuOnly: true, ...(held.length ? { sizes: held } : {}) };
+    // decision 369: the sizes whose pieces also hold a LoRA slot graph (always among the sizes held)
+    const slots = (Array.isArray(loraSizes) ? loraSizes : []).filter((x) => held.includes(x));
+    return missing(['text.bin', 'part1.bin', 'part2.bin', 'part3.bin', 'dec.bin', ['qwen_embed_q8.raw', 'qwen_embed_f16.raw'], 't5_embed_f16.raw', 'qwen_tokenizer.json', 't5_tokenizer.json'], 'Anima Turbo') || { family: 'animaturbo', native: 'animaturbo', sides: turboSides(held.length ? held : TURBO_SIZES), npuOnly: true, ...(held.length ? { sizes: held } : {}), ...(slots.length ? { loraSizes: slots } : {}) };
   }
   const dit = [['ZIMAGE', 'zimage'], ['KLEIN', 'klein'], ['QWEN_IMAGE_2_1', 'qwen21'], ['KREA_2_TURBO', 'krea2turbo']].find(([k]) => has(k));
   if (dit) {
@@ -1242,7 +1263,7 @@ export function ownModel(e) {
     ...(isDitFamily(fam) ? { defaults: { cfg: 1 } } : {}),
     ...(fam === 'anima' ? { lowram: e.lowram !== false, seqDit: !!e.seqDit } : {}),
     // as the listed Anima Turbo models (decision 352)
-    ...(fam === 'animaturbo' ? { defaults: { steps: 8, cfg: 1, sampler: 'euler' }, stepChoices: TURBO_STEPS, ...(Array.isArray(e.sizes) && e.sizes.length ? { sizes: e.sizes } : {}) } : {}),
+    ...(fam === 'animaturbo' ? { defaults: { steps: 8, cfg: 1, sampler: 'euler' }, stepChoices: TURBO_STEPS, ...(Array.isArray(e.sizes) && e.sizes.length ? { sizes: e.sizes } : {}), ...(Array.isArray(e.loraSizes) && e.loraSizes.length ? { loraSizes: e.loraSizes } : {}) } : {}),
   };
 }
 

@@ -8,6 +8,14 @@
 #include <fstream>
 #include <sstream>
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cstring>
+#include <map>
+
+#include "../diskcache.h"
 #include "../pipeline.h"
 #include "nlohmann/json.hpp"
 
@@ -213,6 +221,361 @@ static void guidance() {
     printf("guidance checked\n");
 }
 
+// ---- decision 369: LoRA files → slot inputs ----
+
+namespace {
+struct Ten {
+    std::string dtype;
+    std::vector<int64_t> shape;
+    std::vector<float> v;
+};
+// a .safetensors file of these tensors (F32, F16 or BF16)
+std::vector<uint8_t> stFile(const std::map<std::string, Ten> &ts) {
+    nlohmann::json h = nlohmann::json::object();
+    std::vector<uint8_t> data;
+    for (const auto &kv : ts) {
+        const Ten &t = kv.second;
+        size_t b = data.size();
+        for (float f : t.v) {
+            if (t.dtype == "F32") {
+                uint8_t x[4];
+                memcpy(x, &f, 4);
+                data.insert(data.end(), x, x + 4);
+            } else if (t.dtype == "F16") {
+                uint16_t u = anima::toHalf(f);
+                data.push_back(u & 0xff), data.push_back(u >> 8);
+            } else {
+                uint32_t u;
+                memcpy(&u, &f, 4);
+                u >>= 16;
+                data.push_back(u & 0xff), data.push_back((u >> 8) & 0xff);
+            }
+        }
+        h[kv.first] = {{"dtype", t.dtype}, {"shape", t.shape}, {"data_offsets", {b, data.size()}}};
+    }
+    h["__metadata__"] = {{"ss_network_module", "networks.lora_anima"}};
+    std::string hs = h.dump();
+    std::vector<uint8_t> out(8);
+    uint64_t n = hs.size();
+    for (int i = 0; i < 8; i++) out[(size_t)i] = (uint8_t)(n >> (8 * i));
+    out.insert(out.end(), hs.begin(), hs.end());
+    out.insert(out.end(), data.begin(), data.end());
+    return out;
+}
+std::string writeSt(const std::string &name, const std::map<std::string, Ten> &ts) {
+    std::string path = "/tmp/anima_test_" + std::to_string(getpid()) + "_" + name;
+    std::vector<uint8_t> b = stFile(ts);
+    FILE *f = fopen(path.c_str(), "wb");
+    fwrite(b.data(), 1, b.size(), f);
+    fclose(f);
+    return path;
+}
+std::vector<float> rnd(size_t n, uint64_t seed, float scale = 1.f) {
+    anima::Noise z(seed);
+    std::vector<float> v(n);
+    for (auto &x : v) x = z.next() * scale;
+    return v;
+}
+// what a slot adds for block j: Σ_c a[i][c] · b[c][o], as out × in
+std::vector<double> slotDelta(const std::vector<float> &a, const std::vector<float> &b, int j, int in, int out, int R) {
+    std::vector<double> d((size_t)out * in, 0.0);
+    for (int o = 0; o < out; o++)
+        for (int i = 0; i < in; i++)
+            for (int c = 0; c < R; c++) d[(size_t)o * in + i] += (double)a[((size_t)j * in + i) * R + c] * b[((size_t)j * R + c) * out + o];
+    return d;
+}
+// scale · up (out × r) · down (r × in)
+std::vector<double> loraDelta(const std::vector<float> &up, const std::vector<float> &down, int out, int in, int r, double scale) {
+    std::vector<double> d((size_t)out * in, 0.0);
+    for (int o = 0; o < out; o++)
+        for (int i = 0; i < in; i++)
+            for (int c = 0; c < r; c++) d[(size_t)o * in + i] += scale * up[(size_t)o * r + c] * down[(size_t)c * in + i];
+    return d;
+}
+double maxDiff(const std::vector<double> &x, const std::vector<double> &y) {
+    double m = 0;
+    for (size_t i = 0; i < x.size(); i++) m = std::max(m, std::fabs(x[i] - y[i]));
+    return m;
+}
+} // namespace
+
+static void loras() {
+    using anima::loraKey;
+    using K = anima::LoraKey;
+    // names: kohya and diffusion-pipe / PEFT come out the same; other parts of the model are not ours
+    auto k = loraKey("lora_unet_blocks_12_self_attn_q_proj.lora_down.weight");
+    CHECK(k.block == 12 && k.target == "sa_q" && k.kind == K::Down, "kohya q down: %d %s", k.block, k.target.c_str());
+    k = loraKey("lora_unet_blocks_0_mlp_layer2.lora_up.weight");
+    CHECK(k.block == 0 && k.target == "mlp2" && k.kind == K::Up, "kohya mlp2 up");
+    k = loraKey("lora_unet_blocks_27_cross_attn_output_proj.alpha");
+    CHECK(k.block == 27 && k.target == "ca_o" && k.kind == K::Alpha, "kohya alpha");
+    k = loraKey("diffusion_model.blocks.3.cross_attn.k_proj.lora_A.weight");
+    CHECK(k.block == 3 && k.target == "ca_k" && k.kind == K::Down, "peft A");
+    k = loraKey("diffusion_model.blocks.3.adaln_modulation_mlp.2.lora_B.weight");
+    CHECK(k.block == 3 && k.target == "mml2" && k.kind == K::Up, "peft modulation B");
+    k = loraKey("base_model.model.net.blocks.5.mlp.layer1.lora_A.weight");
+    CHECK(k.block == 5 && k.target == "mlp1", "prefixed peft");
+    CHECK(loraKey("diffusion_model.llm_adapter.blocks.0.self_attn.q_proj.lora_A.weight").block < 0, "the prompt adapter's blocks are not the drawing model's");
+    CHECK(loraKey("lora_unet_llm_adapter_blocks_0_self_attn_q_proj.lora_down.weight").block < 0, "kohya adapter");
+    CHECK(loraKey("lora_te_layers_0_self_attn_q_proj.lora_down.weight").block < 0, "text model");
+    CHECK(loraKey("lora_unet_blocks_0_self_attn_q_norm.lora_down.weight").block < 0, "a layer with no slot");
+    CHECK(loraKey("lora_unet_blocks_0_self_attn_q_proj.weight").block < 0, "not a LoRA tensor");
+    CHECK(anima::slotWriter("sa_o") && anima::slotWriter("ca_o") && anima::slotWriter("mlp2") && !anima::slotWriter("sa_q") && !anima::slotWriter("mlp1"), "writers");
+
+    // a file in each type reads back its numbers
+    {
+        auto v = rnd(6, 11);
+        for (const char *dt : {"F32", "F16", "BF16"}) {
+            std::string p = writeSt(std::string("t") + dt, {{"x", {dt, {2, 3}, v}}});
+            anima::SafeTensors st;
+            std::string err;
+            CHECK(st.open(p, &err), "%s: %s", dt, err.c_str());
+            const auto &x = st.tensors().at("x");
+            CHECK(x.count == 6 && x.shape == std::vector<int64_t>({2, 3}), "%s shape", dt);
+            const float tol = std::string(dt) == "F32" ? 0.f : std::string(dt) == "F16" ? 2e-3f : 2e-2f;
+            for (int i = 0; i < 6; i++) CHECK(std::fabs(x.at((size_t)i) - v[(size_t)i]) <= tol * std::max(1.f, std::fabs(v[(size_t)i])), "%s value %d", dt, i);
+            remove(p.c_str());
+        }
+        anima::SafeTensors bad;
+        std::string err;
+        std::vector<uint8_t> junk = {200, 0, 0, 0, 0, 0, 0, 0, '{', '}'};
+        CHECK(!bad.parse(junk.data(), junk.size(), &err), "a header longer than the file");
+        auto b = stFile({{"x", {"F32", {4}, {1, 2, 3, 4}}}});
+        b.resize(b.size() - 4);
+        CHECK(!bad.parse(b.data(), b.size(), &err) && err.find("damaged") != std::string::npos, "data past the end: %s", err.c_str());
+        // a shape whose element count overflows (2^31 · 2^31 · 2 · 8 bytes wraps to 0) is a damaged header, not a read past the file
+        std::string h = R"({"x":{"dtype":"F64","shape":[2147483648,2147483648,2],"data_offsets":[0,0]}})";
+        std::vector<uint8_t> ov(8 + h.size());
+        for (int i = 0; i < 8; i++) ov[(size_t)i] = (uint8_t)((uint64_t)h.size() >> (8 * i));
+        memcpy(ov.data() + 8, h.data(), h.size());
+        CHECK(!bad.parse(ov.data(), ov.size(), &err) && err.find("damaged") != std::string::npos, "an overflowing shape: %s", err.c_str());
+    }
+
+    const int in = 6, out = 5, R = 8;
+    const float s = 256.f;
+    // kohya: blocks 1 and 2 of q (not a writer) and o (a writer), rank 3, alpha 1.5, strength 0.8
+    auto dq1 = rnd(3 * in, 1), uq1 = rnd(out * 3, 2), do2 = rnd(3 * in, 3), uo2 = rnd(out * 3, 4);
+    std::string kp = writeSt("kohya.safetensors", {
+        {"lora_unet_blocks_1_self_attn_q_proj.lora_down.weight", {"F32", {3, in}, dq1}},
+        {"lora_unet_blocks_1_self_attn_q_proj.lora_up.weight", {"F32", {out, 3}, uq1}},
+        {"lora_unet_blocks_1_self_attn_q_proj.alpha", {"F32", {}, {1.5f}}},
+        {"lora_unet_blocks_2_self_attn_output_proj.lora_down.weight", {"F32", {3, in}, do2}},
+        {"lora_unet_blocks_2_self_attn_output_proj.lora_up.weight", {"F32", {out, 3}, uo2}},
+        {"lora_unet_blocks_2_self_attn_output_proj.alpha", {"F32", {}, {1.5f}}},
+        {"lora_te_layers_0_mlp.lora_down.weight", {"F32", {1, 2}, {1, 2}}},
+    });
+    {
+        anima::LoraSet set;
+        std::string err;
+        CHECK(set.load({{kp, 0.8f}}, &err), "kohya load: %s", err.c_str());
+        CHECK(set.layers() == 2 && set.ignored == 1, "layers %d ignored %d", set.layers(), set.ignored);
+        std::vector<float> a, b;
+        // a piece holding blocks 1..2 (first 1)
+        CHECK(set.slots("sa_q", 1, 2, in, out, R, s, &a, &b, &err), "q slots: %s", err.c_str());
+        CHECK(a.size() == (size_t)2 * in * R && b.size() == (size_t)2 * R * out, "slot sizes");
+        CHECK(maxDiff(slotDelta(a, b, 0, in, out, R), loraDelta(uq1, dq1, out, in, 3, 0.8 * 1.5 / 3)) < 1e-6, "q: up·down·strength·alpha/r");
+        CHECK(maxDiff(slotDelta(a, b, 1, in, out, R), std::vector<double>((size_t)out * in, 0.0)) == 0, "q of block 2: empty");
+        CHECK(a[(size_t)in * R - 1] == 0.f && a[3] == 0.f, "padded with zeros past rank 3");
+        CHECK(set.slots("sa_o", 1, 2, in, out, R, s, &a, &b, &err), "o slots: %s", err.c_str());
+        CHECK(maxDiff(slotDelta(a, b, 1, in, out, R), loraDelta(uo2, do2, out, in, 3, 0.8 * 1.5 / 3 / s)) < 1e-8, "a writer is divided by s");
+        CHECK(set.slots("mlp1", 0, 7, 4, 4, R, s, &a, &b, &err), "a target the LoRA lacks");
+        CHECK(*std::max_element(a.begin(), a.end()) == 0.f && *std::max_element(b.begin(), b.end()) == 0.f, "all zeros");
+        CHECK(!set.slots("sa_q", 1, 1, in + 1, out, R, s, &a, &b, &err) && err.find("another model") != std::string::npos, "another shape: %s", err.c_str());
+        std::vector<std::string> only = {"sa_q"};
+        CHECK(set.unused(only, 28) == 1 && set.unused(only, 1) == 2, "unused layers");
+    }
+    // diffusion-pipe / PEFT in bf16, no alpha (alpha = r), beside the kohya one: their changes add up
+    auto dq1b = rnd(2 * in, 5), uq1b = rnd(out * 2, 6);
+    std::string pp = writeSt("peft.safetensors", {
+        {"diffusion_model.blocks.1.self_attn.q_proj.lora_A.weight", {"BF16", {2, in}, dq1b}},
+        {"diffusion_model.blocks.1.self_attn.q_proj.lora_B.weight", {"BF16", {out, 2}, uq1b}},
+    });
+    {
+        anima::LoraSet set;
+        std::string err;
+        CHECK(set.load({{kp, 1.f}, {pp, -0.5f}}, &err), "two: %s", err.c_str());
+        std::vector<float> a, b;
+        CHECK(set.slots("sa_q", 1, 1, in, out, R, s, &a, &b, &err), "two slots: %s", err.c_str());
+        // the bf16 numbers as the file holds them
+        anima::SafeTensors st;
+        st.open(pp, &err);
+        std::vector<float> dq(dq1b.size()), uq(uq1b.size());
+        for (size_t i = 0; i < dq.size(); i++) dq[i] = st.tensors().at("diffusion_model.blocks.1.self_attn.q_proj.lora_A.weight").at(i);
+        for (size_t i = 0; i < uq.size(); i++) uq[i] = st.tensors().at("diffusion_model.blocks.1.self_attn.q_proj.lora_B.weight").at(i);
+        auto want = loraDelta(uq1, dq1, out, in, 3, 1.5 / 3);
+        auto second = loraDelta(uq, dq, out, in, 2, -0.5);
+        for (size_t i = 0; i < want.size(); i++) want[i] += second[i];
+        CHECK(maxDiff(slotDelta(a, b, 0, in, out, R), want) < 1e-6, "ranks 3 + 2 side by side");
+        CHECK(set.reduced == 0, "nothing reduced");
+        // rank 5 into a slot of 4: reduced
+        set.reduced = 0;
+        CHECK(set.slots("sa_q", 1, 1, in, out, 4, s, &a, &b, &err) && set.reduced == 1, "reduced to 4");
+    }
+    // many blocks reduced at once (on several threads) come out as each block reduced alone; a Stop is heard between blocks
+    {
+        const int nb = 9;
+        std::map<std::string, Ten> spec;
+        for (int j = 0; j < nb; j++) {
+            spec["lora_unet_blocks_" + std::to_string(j) + "_mlp_layer1.lora_down.weight"] = {"F32", {6, in}, rnd(6 * in, 100 + (uint64_t)j)};
+            spec["lora_unet_blocks_" + std::to_string(j) + "_mlp_layer1.lora_up.weight"] = {"F32", {out, 6}, rnd(out * 6, 200 + (uint64_t)j)};
+        }
+        std::string mp = writeSt("many.safetensors", spec);
+        anima::LoraSet set;
+        std::string err;
+        CHECK(set.load({{mp, 1.f}}, &err), "many: %s", err.c_str());
+        std::vector<float> a, b, a1, b1;
+        CHECK(set.slots("mlp1", 0, nb, in, out, 4, s, &a, &b, &err) && set.reduced == nb, "%d blocks reduced: %d", nb, set.reduced.load());
+        for (int j = 0; j < nb; j++) {
+            CHECK(set.slots("mlp1", j, 1, in, out, 4, s, &a1, &b1, &err), "block %d alone", j);
+            CHECK(maxDiff(slotDelta(a, b, j, in, out, 4), slotDelta(a1, b1, 0, in, out, 4)) < 1e-6, "block %d the same on threads", j);
+        }
+        // a piece's slot pairs at once (fill): each the same as filled alone
+        std::vector<anima::LoraSet::Job> jobs(2);
+        jobs[0].target = "mlp1", jobs[0].first = 2, jobs[0].blocks = 5, jobs[0].in = in, jobs[0].out = out, jobs[0].R = 4;
+        jobs[1].target = "sa_q", jobs[1].first = 2, jobs[1].blocks = 5, jobs[1].in = in, jobs[1].out = out, jobs[1].R = 4;
+        CHECK(set.fill(jobs, s, &err), "fill: %s", err.c_str());
+        CHECK(set.slots("mlp1", 2, 5, in, out, 4, s, &a1, &b1, &err), "mlp1 alone");
+        CHECK(jobs[0].a == a1 && jobs[0].b == b1, "a job filled with others is the same as alone");
+        CHECK(*std::max_element(jobs[1].a.begin(), jobs[1].a.end()) == 0.f && jobs[1].b.size() == (size_t)5 * 4 * out, "a target the LoRA lacks: zeros");
+        std::atomic<bool> stop{true};
+        CHECK(!set.slots("mlp1", 0, nb, in, out, 4, s, &a, &b, &err, &stop) && err == "cancelled", "a Stop: %s", err.c_str());
+        remove(mp.c_str());
+    }
+    // refused: another model's LoRA, a DoRA, a LoHa, a missing file
+    {
+        std::string err;
+        anima::LoraSet set;
+        std::string sd = writeSt("sdxl.safetensors", {{"lora_unet_down_blocks_0_attentions_0_proj_in.lora_down.weight", {"F32", {1, 2}, {1, 2}}}});
+        CHECK(!set.load({{sd, 1.f}}, &err) && err.find("another model") != std::string::npos, "sdxl: %s", err.c_str());
+        std::string dora = writeSt("dora.safetensors", {{"lora_unet_blocks_0_mlp_layer1.dora_scale", {"F32", {1, 2}, {1, 2}}}});
+        CHECK(!anima::LoraSet().load({{dora, 1.f}}, &err) && err.find("DoRA") != std::string::npos, "dora: %s", err.c_str());
+        std::string loha = writeSt("loha.safetensors", {{"lora_unet_blocks_0_mlp_layer1.hada_w1_a", {"F32", {1, 2}, {1, 2}}}});
+        CHECK(!anima::LoraSet().load({{loha, 1.f}}, &err) && err.find("LoHa") != std::string::npos, "loha: %s", err.c_str());
+        CHECK(!anima::LoraSet().load({{"/nonexistent/x.safetensors", 1.f}}, &err), "missing file");
+        remove(sd.c_str()), remove(dora.c_str()), remove(loha.c_str());
+    }
+    remove(kp.c_str());
+    remove(pp.c_str());
+
+    // the rank reduction: a change with known singular values 40 … 1 (orthonormal sides), rank 40 → 32 keeps the
+    // largest 32 exactly and loses the rest: the error is √(Σ of the 8 smallest σ²)
+    {
+        const int o = 70, i = 50, r = 40, Rk = 32;
+        auto orth = [](int m, int n, uint64_t seed) { // n orthonormal columns of length m
+            std::vector<std::vector<double>> c((size_t)n, std::vector<double>((size_t)m));
+            auto v = rnd((size_t)m * n, seed);
+            for (int j = 0; j < n; j++) {
+                for (int k2 = 0; k2 < m; k2++) c[(size_t)j][(size_t)k2] = v[(size_t)j * m + k2];
+                for (int p2 = 0; p2 < j; p2++) {
+                    double d = 0;
+                    for (int k2 = 0; k2 < m; k2++) d += c[(size_t)p2][(size_t)k2] * c[(size_t)j][(size_t)k2];
+                    for (int k2 = 0; k2 < m; k2++) c[(size_t)j][(size_t)k2] -= d * c[(size_t)p2][(size_t)k2];
+                }
+                double n2 = 0;
+                for (double x : c[(size_t)j]) n2 += x * x;
+                for (double &x : c[(size_t)j]) x /= std::sqrt(n2);
+            }
+            return c;
+        };
+        auto Uc = orth(o, r, 21), Vc = orth(i, r, 22);
+        // up = U · diag(σ) shuffled into a non-diagonal form: up = U·Σ·Q, down = Qᵀ·Vᵀ for an orthogonal Q
+        auto Q = orth(r, r, 23);
+        std::vector<double> up((size_t)o * r, 0.0), down((size_t)r * i, 0.0), full((size_t)o * i, 0.0);
+        for (int a2 = 0; a2 < o; a2++)
+            for (int c = 0; c < r; c++)
+                for (int j = 0; j < r; j++) up[(size_t)a2 * r + c] += Uc[(size_t)j][(size_t)a2] * (double)(r - j) * Q[(size_t)c][(size_t)j];
+        for (int c = 0; c < r; c++)
+            for (int x = 0; x < i; x++)
+                for (int j = 0; j < r; j++) down[(size_t)c * i + x] += Q[(size_t)c][(size_t)j] * Vc[(size_t)j][(size_t)x];
+        for (int a2 = 0; a2 < o; a2++)
+            for (int x = 0; x < i; x++)
+                for (int c = 0; c < r; c++) full[(size_t)a2 * i + x] += up[(size_t)a2 * r + c] * down[(size_t)c * i + x];
+        anima::reduceRank(up, down, o, i, r, Rk);
+        CHECK(up.size() == (size_t)o * Rk && down.size() == (size_t)Rk * i, "reduced sizes");
+        double e2 = 0;
+        for (int a2 = 0; a2 < o; a2++)
+            for (int x = 0; x < i; x++) {
+                double d = 0;
+                for (int c = 0; c < Rk; c++) d += up[(size_t)a2 * Rk + c] * down[(size_t)c * i + x];
+                e2 += (d - full[(size_t)a2 * i + x]) * (d - full[(size_t)a2 * i + x]);
+            }
+        double want = 0;
+        for (int j = Rk; j < r; j++) want += (double)(r - j) * (r - j);
+        CHECK(std::fabs(std::sqrt(e2) - std::sqrt(want)) < 1e-6 * std::sqrt(want), "best rank 32: error %.9f, best %.9f", std::sqrt(e2), std::sqrt(want));
+        // a change whose true rank fits: two copies of one rank-20 LoRA side by side (rank 40, really 20) → exact
+        std::vector<double> u2((size_t)o * 40), d2((size_t)40 * i), f2((size_t)o * i, 0.0);
+        auto ur = rnd((size_t)o * 20, 31), dr = rnd((size_t)20 * i, 32);
+        for (int a2 = 0; a2 < o; a2++)
+            for (int c = 0; c < 40; c++) u2[(size_t)a2 * 40 + c] = ur[(size_t)a2 * 20 + c % 20] * (c < 20 ? 0.25 : 0.75);
+        for (int c = 0; c < 40; c++)
+            for (int x = 0; x < i; x++) d2[(size_t)c * i + x] = dr[(size_t)(c % 20) * i + x];
+        for (int a2 = 0; a2 < o; a2++)
+            for (int x = 0; x < i; x++)
+                for (int c = 0; c < 40; c++) f2[(size_t)a2 * i + x] += u2[(size_t)a2 * 40 + c] * d2[(size_t)c * i + x];
+        anima::reduceRank(u2, d2, o, i, 40, Rk);
+        double m2 = 0, big = 0;
+        for (int a2 = 0; a2 < o; a2++)
+            for (int x = 0; x < i; x++) {
+                double d = 0;
+                for (int c = 0; c < Rk; c++) d += u2[(size_t)a2 * Rk + c] * d2[(size_t)c * i + x];
+                m2 = std::max(m2, std::fabs(d - f2[(size_t)a2 * i + x]));
+                big = std::max(big, std::fabs(f2[(size_t)a2 * i + x]));
+            }
+        CHECK(m2 < 1e-9 * big, "a rank that fits comes through whole: %.3g of %.3g", m2, big);
+    }
+}
+
+// decision 372: the cache files read back what was written, and nothing else
+static void caches() {
+    char tmpl[] = "/tmp/anima_cacheXXXXXX";
+    const std::string dir = mkdtemp(tmpl);
+    const std::string pp = dir + "/p.ctx";
+    std::vector<float> ctx(1000);
+    for (size_t i = 0; i < ctx.size(); i++) ctx[i] = (float)i * 0.25f - 7.f;
+    CHECK(anima::writePromptFile(pp, "stamp1", "a cat, sitting", ctx, true), "prompt write");
+    std::vector<float> back;
+    bool cut = false;
+    CHECK(anima::readPromptFile(pp, "stamp1", "a cat, sitting", ctx.size(), &back, &cut) && back == ctx && cut, "prompt read back");
+    CHECK(!anima::readPromptFile(pp, "stamp2", "a cat, sitting", ctx.size(), &back, &cut), "another model's prompt");
+    CHECK(!anima::readPromptFile(pp, "stamp1", "a cat, standing", ctx.size(), &back, &cut), "another prompt");
+    CHECK(!anima::readPromptFile(pp, "stamp1", "a cat, sitting", ctx.size() + 1, &back, &cut), "another size");
+    // cut short: refused
+    { std::ifstream f(pp, std::ios::binary); std::string all((std::istreambuf_iterator<char>(f)), {}); std::ofstream(pp, std::ios::binary).write(all.data(), (std::streamsize)all.size() - 3); }
+    CHECK(!anima::readPromptFile(pp, "stamp1", "a cat, sitting", ctx.size(), &back, &cut), "a cut-short file");
+    ctx[5] = NAN;
+    CHECK(anima::writePromptFile(pp, "stamp1", "x", ctx, false), "prompt write 2");
+    CHECK(!anima::readPromptFile(pp, "stamp1", "x", ctx.size(), &back, &cut), "a file with NaN");
+
+    const std::string sp = dir + "/s.slots";
+    anima::Port a, b;
+    a.name = "a_x"; a.dataType = 0x0216; a.count = 6; a.raw = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    b.name = "b_x"; b.dataType = 0x0408; b.scale = 0.5f; b.offset = -128; b.count = 3; b.raw = {9, 8, 7};
+    std::vector<std::vector<const anima::Port *>> pieces = {{&a, &b}, {}, {&b}, {&a}};
+    CHECK(anima::writeSlotsFile(sp, "key1", 0.75f, "LoRA one", pieces), "slots write");
+    float was = 0;
+    std::string note;
+    std::vector<std::vector<anima::Port>> got;
+    CHECK(anima::readSlotsFile(sp, "key1", &was, &note, &got), "slots read back");
+    CHECK(was == 0.75f && note == "LoRA one" && got.size() == 4 && got[0].size() == 2 && got[1].empty(), "slots shape");
+    if (got.size() == 4 && got[0].size() == 2)
+        CHECK(got[0][1].name == "b_x" && got[0][1].raw == b.raw && got[0][1].scale == 0.5f && got[0][1].offset == -128 && got[0][1].count == 3 &&
+                  got[3][0].raw == a.raw && got[3][0].dataType == 0x0216, "slots ports");
+    CHECK(!anima::readSlotsFile(sp, "key2", &was, &note, &got), "another key");
+    CHECK(anima::writeSlotsFile(dir + "/z.slots", "key1", 0.f, "", pieces) && !anima::readSlotsFile(dir + "/z.slots", "key1", &was, &note, &got), "strength 0 refused");
+    unlink((dir + "/z.slots").c_str());
+    // the newest kept, the rest gone
+    for (int i = 0; i < 4; i++) {
+        CHECK(anima::writeSlotsFile(dir + "/e" + std::to_string(i) + ".slots", "k", 1, "", pieces), "write %d", i);
+        struct timespec ts[2] = {{1000000 + i, 0}, {1000000 + i, 0}};
+        utimensat(AT_FDCWD, (dir + "/e" + std::to_string(i) + ".slots").c_str(), ts, 0);
+    }
+    anima::evictOld(dir, ".slots", 2); // s.slots is newest (now), then e3
+    CHECK(access(sp.c_str(), F_OK) == 0 && access((dir + "/e3.slots").c_str(), F_OK) == 0 && access((dir + "/e2.slots").c_str(), F_OK) != 0 &&
+              access((dir + "/e0.slots").c_str(), F_OK) != 0 && access(pp.c_str(), F_OK) == 0, "evictOld keeps the newest");
+    for (const char *n : {"/p.ctx", "/s.slots", "/e3.slots"}) unlink((dir + n).c_str());
+    rmdir(dir.c_str());
+}
+
 int main(int argc, char **argv) {
     if (argc < 4) {
         printf("usage: anima_test <qwen_tokenizer.json> <t5_tokenizer.json> <fixture.json>\n");
@@ -222,6 +585,8 @@ int main(int argc, char **argv) {
     arithmetic();
     prompts();
     guidance();
+    loras();
+    caches();
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return fails ? 1 : 0;
 }

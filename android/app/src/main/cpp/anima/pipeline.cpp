@@ -10,7 +10,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <set>
 #include <cstring>
+
+#include "diskcache.h"
+#include "nlohmann/json.hpp"
 
 namespace anima {
 
@@ -297,9 +301,19 @@ Pipeline::~Pipeline() {
     for (auto &m : maps_) munmap(m.first, m.second);
 }
 
-bool Pipeline::init(const std::string &dir, const std::string &runtimeDir, bool keepText, std::string *err) {
+bool Pipeline::init(const std::string &dir, const std::string &runtimeDir, bool keepText, std::string *err, const std::string &cacheDir) {
     dir_ = dir;
     keepText_ = keepText;
+    // decision 372: the caches, when there is a folder for them (none is fine: everything is made each time)
+    if (!cacheDir.empty() && makeDirs(cacheDir + "/prompts") && makeDirs(cacheDir + "/slots")) {
+        cache_ = cacheDir;
+        // what an engine stopped mid-write left (review): a slots .tmp can be hundreds of MB
+        evictOld(cache_ + "/slots", ".slots", KEEP_SLOTS);
+        evictOld(cache_ + "/prompts", ".ctx", KEEP_PROMPTS);
+    }
+    textStamp_ = std::string("p1|") + CACHE_VERSION + "|" + dir;
+    for (const char *f : {"text.bin", "qwen_embed_q8.raw", "qwen_embed_f16.raw", "t5_embed_f16.raw", "qwen_tokenizer.json", "t5_tokenizer.json"})
+        textStamp_ += std::string("|") + f + "=" + fileStamp(dir + "/" + f);
     if (!rt_.open(runtimeDir, err)) return false;
     try {
         if (!qwen_.load(dir + "/qwen_tokenizer.json", err) || !t5_.load(dir + "/t5_tokenizer.json", err)) return false;
@@ -335,7 +349,10 @@ bool Pipeline::init(const std::string &dir, const std::string &runtimeDir, bool 
         return false;
     }
     for (const auto &n : Graph::names(rt_, dir + "/part0.bin", err))
-        if (n.size() > 1 && n[0] == 's' && n.find('x') != std::string::npos) sizes_.push_back(n.substr(1));
+        if (n.size() > 1 && (n[0] == 's' || n[0] == 'l') && n.find('x') != std::string::npos) (n[0] == 's' ? sizes_ : loraSizes_).push_back(n.substr(1));
+    // decision 369: a slot graph counts only beside its plain one (the decoder is the plain size's)
+    loraSizes_.erase(std::remove_if(loraSizes_.begin(), loraSizes_.end(), [&](const std::string &k) { return std::find(sizes_.begin(), sizes_.end(), k) == sizes_.end(); }),
+                     loraSizes_.end());
     if (sizes_.empty()) {
         if (err->empty()) *err = "the drawing model has no picture sizes";
         return false;
@@ -345,34 +362,55 @@ bool Pipeline::init(const std::string &dir, const std::string &runtimeDir, bool 
 }
 
 void Pipeline::release() {
+    waitSaver();
     text_.release();
     for (auto &p : part_) p.release();
     dec_.release();
     w_ = h_ = 0;
+    slotted_ = false;
+    loraKey_.clear();
 }
 
-bool Pipeline::useSize(int w, int h, const std::atomic<bool> &cancel, std::string *err) {
-    if (w == w_ && h == h_ && dec_.loaded()) return true;
-    std::string key = std::to_string(w) + "x" + std::to_string(h);
+bool Pipeline::canMake(int w, int h, bool slots, std::string *err) const {
+    const std::string key = std::to_string(w) + "x" + std::to_string(h);
     if (std::find(sizes_.begin(), sizes_.end(), key) == sizes_.end()) {
         *err = "this model makes no " + key + " pictures";
         return false;
     }
+    if (slots && std::find(loraSizes_.begin(), loraSizes_.end(), key) == loraSizes_.end()) {
+        *err = loraSizes_.empty() ? "this model was built without LoRA slots" : "this model takes LoRAs only at another size";
+        return false;
+    }
+    return true;
+}
+
+bool Pipeline::useSize(int w, int h, bool slots, const std::atomic<bool> &cancel, std::string *err) {
+    const bool sameSize = w == w_ && h == h_ && dec_.loaded();
+    if (sameSize && slots == slotted_ && part_[3].loaded()) return true;
+    if (!canMake(w, h, slots, err)) return false;
+    const std::string key = std::to_string(w) + "x" + std::to_string(h);
+    // decision 369: the same size with or without LoRAs keeps its decoder; only the drawing pieces change graph
     for (auto &p : part_) p.release();
-    dec_.release();
-    w_ = h_ = 0;
+    loraKey_.clear();
+    if (!sameSize) {
+        dec_.release();
+        w_ = h_ = 0;
+    }
     auto drop = [&] {
         for (auto &p : part_) p.release();
         dec_.release();
+        w_ = h_ = 0;
     };
-    if (!dec_.load(rt_, dir_ + "/dec.bin", "s" + key, err)) return false;
-    // the layout this engine writes and reads: lat (1, 16, h/8, w/8) in, rgb (1, 3, h, w) out
-    const auto &li = dec_.inputs(), &lo = dec_.outputs();
-    auto is = [](const Port &p, std::vector<uint32_t> d) { return p.dims == d; };
-    if (li.size() != 1 || lo.size() != 1 || !is(li[0], {1, 16, (uint32_t)h / 8, (uint32_t)w / 8}) || !is(lo[0], {1, 3, (uint32_t)h, (uint32_t)w})) {
-        *err = "the picture decoder is laid out differently from what this engine knows";
-        drop();
-        return false;
+    if (!sameSize) {
+        if (!dec_.load(rt_, dir_ + "/dec.bin", "s" + key, err)) return false;
+        // the layout this engine writes and reads: lat (1, 16, h/8, w/8) in, rgb (1, 3, h, w) out
+        const auto &li = dec_.inputs(), &lo = dec_.outputs();
+        auto is = [](const Port &p, std::vector<uint32_t> d) { return p.dims == d; };
+        if (li.size() != 1 || lo.size() != 1 || !is(li[0], {1, 16, (uint32_t)h / 8, (uint32_t)w / 8}) || !is(lo[0], {1, 3, (uint32_t)h, (uint32_t)w})) {
+            *err = "the picture decoder is laid out differently from what this engine knows";
+            drop();
+            return false;
+        }
     }
     for (int k = 0; k < 4; k++) {
         // Stop between the parts: each is close to a gigabyte to open
@@ -381,21 +419,118 @@ bool Pipeline::useSize(int w, int h, const std::atomic<bool> &cancel, std::strin
             drop();
             return false;
         }
-        if (!part_[k].load(rt_, dir_ + "/part" + std::to_string(k) + ".bin", "s" + key, err)) {
+        if (!part_[k].load(rt_, dir_ + "/part" + std::to_string(k) + ".bin", (slots ? "l" : "s") + key, err)) {
             drop();
             return false;
         }
     }
     w_ = w;
     h_ = h;
+    slotted_ = slots;
+    return true;
+}
+
+bool Pipeline::fillSlots(const std::vector<LoraUse> &loras, const std::atomic<bool> &cancel, std::string *note, std::string *err) {
+    LoraSet set;
+    if (!set.load(loras, err)) return false;
+    // the residual scale the build divided its writers' weights by: lora_slots.json beside the pieces, else the build's 256
+    float s = 256.f;
+    if (FILE *f = fopen((dir_ + "/lora_slots.json").c_str(), "rb")) {
+        std::string text;
+        char buf[4096];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof buf, f)) > 0 && text.size() < (1u << 20)) text.append(buf, n);
+        fclose(f);
+        nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
+        if (j.is_object() && j.contains("s") && j["s"].is_number() && j["s"].get<double>() > 0) s = j["s"].get<float>();
+    }
+    std::vector<std::string> targets;
+    int first = 0, rank = 0, done = 0, total = 0;
+    for (int k = 0; k < 4; k++)
+        for (const Port &a : part_[k].inputs()) total += a.name.compare(0, 2, "a_") == 0;
+    for (int k = 0; k < 4; k++) {
+        int blocks = -1;
+        const std::vector<Port> &ins = part_[k].inputs();
+        // the piece's slot pairs, filled together (their layers shared out among the cores), then handed to the graph
+        std::vector<LoraSet::Job> jobs;
+        std::vector<std::pair<std::string, std::string>> names; // the a and b input of each job
+        for (const Port &a : ins) {
+            if (a.name.compare(0, 2, "a_") != 0) continue;
+            const std::string t = a.name.substr(2);
+            const Port *b = nullptr;
+            for (const Port &p : ins)
+                if (p.name == "b_" + t) b = &p;
+            if (!b || a.dims.size() != 3 || b->dims.size() != 3 || a.dims[0] != b->dims[0] || a.dims[2] != b->dims[1] || (blocks >= 0 && (int)a.dims[0] != blocks)) {
+                *err = "the LoRA graph's slots for " + t + " are laid out differently from what this engine knows";
+                return false;
+            }
+            blocks = (int)a.dims[0];
+            rank = (int)a.dims[2];
+            LoraSet::Job J;
+            J.target = t;
+            J.first = first;
+            J.blocks = blocks;
+            J.in = (int)a.dims[1];
+            J.out = (int)b->dims[2];
+            J.R = (int)a.dims[2];
+            jobs.push_back(std::move(J));
+            names.push_back({a.name, b->name});
+            if (std::find(targets.begin(), targets.end(), t) == targets.end()) targets.push_back(t);
+        }
+        if (blocks < 0) {
+            *err = "piece " + std::to_string(k) + " of the LoRA graph has no slots";
+            return false;
+        }
+        if (!set.fill(jobs, s, err, &cancel)) return false;
+        for (size_t i = 0; i < jobs.size(); i++) {
+            if (!part_[k].setFixed(names[i].first, jobs[i].a, err) || !part_[k].setFixed(names[i].second, jobs[i].b, err)) return false;
+            std::vector<float>().swap(jobs[i].a); // given back as each is packed
+            std::vector<float>().swap(jobs[i].b);
+            // said as it goes (the app hears the engine is alive while a fill with ranks above the slots' takes a while)
+            if (slotsProgress) slotsProgress(++done, total);
+        }
+        first += blocks;
+    }
+    const int unused = set.unused(targets, first);
+    *note = std::to_string(set.layers() - unused) + " layers";
+    if (unused) *note += ", " + std::to_string(unused) + " with no slot in this build";
+    if (set.reduced) *note += ", " + std::to_string(set.reduced) + " reduced to rank " + std::to_string(rank);
+    if (set.ignored) *note += ", " + std::to_string(set.ignored) + " tensors for other parts skipped";
+    if (set.layers() == unused) {
+        *err = "none of the LoRA's layers has a slot in this model";
+        return false;
+    }
     return true;
 }
 
 // the prompt → the context (ctx_), through the text model; kept for the same prompt
 bool Pipeline::encode(const std::string &prompt, const std::string *negative, Result *res) {
     std::string &err = res->error;
-    const bool needPos = ctx_.empty() || prompt != lastPrompt_;
-    const bool needNeg = negative && (ctxNeg_.empty() || *negative != lastNeg_);
+    bool needPos = ctx_.empty() || prompt != lastPrompt_;
+    bool needNeg = negative && (ctxNeg_.empty() || *negative != lastNeg_);
+    // decision 372: a prompt read before (since the app started, or the default of what to leave out) from the cache
+    // folder, without the text model: on a phone that cannot keep it, also without dropping the drawing model
+    if (needPos && !cache_.empty()) {
+        std::vector<float> c;
+        bool cut = false;
+        if (loadPrompt(prompt, &c, &cut)) {
+            ctx_ = std::move(c);
+            lastPrompt_ = prompt;
+            lastCut_ = cut;
+            needPos = false;
+            fprintf(stderr, "anima: the prompt was read before: from the cache\n");
+        }
+    }
+    if (needNeg && !cache_.empty()) {
+        std::vector<float> c;
+        bool cut = false;
+        if (loadPrompt(*negative, &c, &cut)) {
+            ctxNeg_ = std::move(c);
+            lastNeg_ = *negative;
+            needNeg = false;
+            fprintf(stderr, "anima: what to leave out was read before: from the cache\n");
+        }
+    }
     if (!needPos) res->cut = lastCut_;
     if (!needPos && !needNeg) return true;
     TextInputs ti, tn;
@@ -441,10 +576,12 @@ bool Pipeline::encode(const std::string &prompt, const std::string *negative, Re
         lastPrompt_ = prompt;
         lastCut_ = ti.cut;
         res->cut = ti.cut;
+        if (!cache_.empty()) savePrompt(prompt, ctx_, ti.cut);
     }
     if (needNeg) {
         ctxNeg_ = std::move(ctxN);
         lastNeg_ = *negative;
+        if (!cache_.empty()) savePrompt(*negative, ctxNeg_, tn.cut);
     }
     return true;
 }
@@ -502,6 +639,7 @@ Result Pipeline::generate(const Request &req, const std::function<void(int, int)
         err = "steps must be 1 to 50";
         return res;
     }
+    waitSaver(); // the last picture's slots are written before the pieces may change
     struct Burst {
         Runtime &rt;
         explicit Burst(Runtime &r) : rt(r) { rt.burst(true); }
@@ -529,13 +667,65 @@ Result Pipeline::generate(const Request &req, const std::function<void(int, int)
         err = "cancelled";
         return res;
     }
-    if (!useSize(req.width, req.height, cancel, &err)) {
+    const bool slots = !req.loras.empty();
+    // a size or LoRAs this model cannot take is said as it is, not taken for a lack of memory below
+    if (!canMake(req.width, req.height, slots, &err)) {
+        if (slots && err.find("LoRA") != std::string::npos) err = "LoRA: " + err;
+        return res;
+    }
+    if (!useSize(req.width, req.height, slots, cancel, &err)) {
         // both models at once did not fit: the text model goes, and is let go after each use from now on
         if (err == "cancelled" || !text_.loaded()) return res;
         text_.release();
         keepText_ = false;
         err.clear();
-        if (!useSize(req.width, req.height, cancel, &err)) return res;
+        if (!useSize(req.width, req.height, slots, cancel, &err)) return res;
+    }
+    if (slots) {
+        // decision 369: the slots are filled when the LoRAs (or their strengths, or the files) change; in one order
+        // whatever order they were picked in (decision 373: the same set is the same slots, kept and cached as one)
+        std::vector<LoraUse> loras = req.loras;
+        std::sort(loras.begin(), loras.end(), [](const LoraUse &x, const LoraUse &y) { return x.path != y.path ? x.path < y.path : x.strength < y.strength; });
+        std::string key;
+        for (const auto &l : loras) {
+            struct stat st {};
+            stat(l.path.c_str(), &st);
+            char buf[96];
+            snprintf(buf, sizeof buf, "|%.4f|%lld|%lld\n", (double)l.strength, (long long)st.st_size, (long long)st.st_mtime);
+            key += l.path + buf;
+        }
+        if (key != loraKey_) {
+            const double tl = now();
+            loraKey_.clear();
+            // decision 372: slots filled before for these LoRAs come from the cache folder; one LoRA alone is kept
+            // whatever its strength, and only its b side is scaled when the strength changes
+            const bool single = loras.size() == 1;
+            const std::string ck = cache_.empty() ? "" : slotKey(loras, single);
+            float was = 0;
+            bool hit = !ck.empty() && loadSlots(ck, &was, &loraNote_);
+            if (hit && single && was != loras[0].strength) {
+                // scaled down only (or its sign turned): the stored fp16 values scaled up would carry the rounding of a
+                // weaker fill, so a stronger one is filled again and kept instead; strength 0 is the fill's (an error)
+                const float s1 = loras[0].strength;
+                if (s1 == 0.f || std::fabs(s1) > std::fabs(was)) hit = false;
+                for (auto &p : part_) {
+                    if (!hit) break;
+                    if (!p.scaleFixed("b_", s1 / was)) hit = false;
+                }
+            }
+            if (hit) fprintf(stderr, "anima: LoRA slots from the cache in %.0f ms (%s)\n", now() - tl, loraNote_.c_str());
+            else {
+                if (!fillSlots(loras, cancel, &loraNote_, &err)) {
+                    if (err != "cancelled") err = "LoRA: " + err;
+                    return res;
+                }
+                fprintf(stderr, "anima: LoRA slots filled in %.0f ms (%s)\n", now() - tl, loraNote_.c_str());
+                if (!ck.empty()) saveSlots(ck, single ? loras[0].strength : 0.f, loraNote_); // written while drawing
+            }
+            loraKey_ = key;
+            fflush(stderr);
+        }
+        res.loraNote = loraNote_;
     }
     double t2 = now();
     res.msLoad = t2 - t1;
@@ -545,8 +735,7 @@ Result Pipeline::generate(const Request &req, const std::function<void(int, int)
     std::vector<float> lat((size_t)16 * (h_ / 8) * (w_ / 8)), v(lat.size()), vU(guidedByCfg ? lat.size() : 0), d;
     Noise noise(req.seed), fresh(req.seed ^ 0xA5A5A5A5DEADBEEFull);
     for (auto &x : lat) x = noise.next() * sig[0];
-    std::vector<float> x((size_t)L * 68), emb(DRAW), embN(DRAW), lora(3 * DRAW), h((size_t)L * DRAW), h2((size_t)L * DRAW),
-        out((size_t)L * 64), cemb((size_t)L * GUIDE, 0.f), st(1, 0.f);
+    std::vector<float> x((size_t)L * 68), emb(DRAW), out((size_t)L * 64), cemb((size_t)L * GUIDE, 0.f), st(1, 0.f);
     // decision 359: a guide picture is read once, then followed for the first part of the way (st 0 after: no guide)
     const bool guided = !req.guidePath.empty();
     if (guided) {
@@ -557,32 +746,47 @@ Result Pipeline::generate(const Request &req, const std::function<void(int, int)
     const float endSigma = guideEndSigma(req.guideEnd);
     Stepper stepper(samplerOf(req.sampler), sig); // decision 362
     const std::vector<float> &lv = stepper.levels();
+    // decision 372: what every run of a piece reads unchanged (the contexts, the guide embedding) is put in its own type
+    // once a picture, and the hidden state goes from piece to piece as the pieces write it
+    Bytes ctxB[4], ctxNB[4], cembB[4], hA, hB, embB, loraB;
+    for (int k = 0; k < 4; k++) {
+        part_[k].packInput("ctx", ctx, &ctxB[k]);
+        if (guidedByCfg) part_[k].packInput("ctx", ctxN, &ctxNB[k]);
+        part_[k].packInput("cemb", cemb, &cembB[k]);
+    }
+    const int guidedSteps = !guidedByCfg ? 0 : req.cfgSteps > 0 && req.cfgSteps < req.steps ? req.cfgSteps : req.steps;
+    runStats() = RunStats();
     for (int i = 0; i < req.steps; i++) {
         const float s = lv[(size_t)i];
         st[0] = guided && guideAt(s, endSigma) ? req.guideStrength : 0.f;
         timestepEmbedding(s, emb.data());
         patchify(lat.data(), x.data(), hp, wp);
         // the drawing model's velocity with a context (the prompt's, or what to leave out)
-        auto model = [&](const std::vector<float> &c, std::vector<float> *vel) {
-            if (!part_[0].run({{"x", &x}, {"emb", &emb}, {"ctx", &c}, {"cemb", &cemb}, {"st", &st}}, {{"x_out", &h}, {"emb_out", &embN}, {"lora_out", &lora}}, &err))
+        auto model = [&](bool neg, std::vector<float> *vel) {
+            const Bytes *c[4];
+            for (int k = 0; k < 4; k++) c[k] = neg ? &ctxNB[k] : &ctxB[k];
+            if (!part_[0].run({{"x", &x}, {"emb", &emb}, {"ctx", c[0]}, {"cemb", &cembB[0]}, {"st", &st}}, {{"x_out", &hA}, {"emb_out", &embB}, {"lora_out", &loraB}}, &err))
                 return false;
             for (int k = 1; k <= 2; k++) {
-                if (!part_[k].run({{"x", &h}, {"emb", &embN}, {"lora", &lora}, {"ctx", &c}, {"cemb", &cemb}, {"st", &st}}, {{"x_out", &h2}}, &err))
+                if (!part_[k].run({{"x", &hA}, {"emb", &embB}, {"lora", &loraB}, {"ctx", c[k]}, {"cemb", &cembB[k]}, {"st", &st}}, {{"x_out", &hB}}, &err))
                     return false;
-                std::swap(h, h2);
+                std::swap(hA, hB);
             }
-            if (!part_[3].run({{"x", &h}, {"emb", &embN}, {"lora", &lora}, {"ctx", &c}, {"cemb", &cemb}, {"st", &st}}, {{"out", &out}}, &err))
+            if (!part_[3].run({{"x", &hA}, {"emb", &embB}, {"lora", &loraB}, {"ctx", c[3]}, {"cemb", &cembB[3]}, {"st", &st}}, {{"out", &out}}, &err))
                 return false;
             unpatchify(out.data(), vel->data(), hp, wp);
             return true;
         };
-        if (!model(ctx, &v)) return res;
-        if (guidedByCfg) {
+        // decision 372: guidance on the first steps only when asked (the late steps add detail, not layout); where it
+        // stops, the multistep samplers start afresh (review)
+        if (i == guidedSteps && i > 0 && guidedByCfg) stepper.restart();
+        if (!model(false, &v)) return res;
+        if (i < guidedSteps) {
             if (cancel) {
                 err = "cancelled";
                 return res;
             }
-            if (!model(ctxN, &vU)) return res;
+            if (!model(true, &vU)) return res;
             cfgMix(v, vU, cfg);
         }
         if (cancel) {
@@ -592,15 +796,20 @@ Result Pipeline::generate(const Request &req, const std::function<void(int, int)
         if (preview && req.previewEvery > 0 && (i + 1) % req.previewEvery == 0 && i + 1 < req.steps) {
             denoised(lat, v, s, d);
             std::vector<uint8_t> px;
+            const RunStats before = runStats(); // the preview's decoder is not the drawing's NPU time (review)
             if (decode(d, &px, &err)) preview(px, w_, h_, i + 1);
             err.clear();
+            runStats() = before;
         }
         stepper.step(lat, v, i, fresh);
         if (progress) progress(i + 1, req.steps);
     }
     double t3 = now();
     res.msDraw = t3 - t2;
-    fprintf(stderr, "anima: %d steps in %.0f ms; decoding the picture\n", req.steps, res.msDraw);
+    const RunStats rs = runStats();
+    res.msNpu = rs.execMs;
+    fprintf(stderr, "anima: %d steps in %.0f ms (%d piece runs: in the NPU %.0f ms, this engine's packing %.0f ms)%s; decoding the picture\n", req.steps, res.msDraw, rs.runs, rs.execMs, rs.hostMs,
+            guidedByCfg && guidedSteps < req.steps ? (", guided " + std::to_string(guidedSteps) + " of " + std::to_string(req.steps) + " steps").c_str() : "");
     fflush(stderr);
     if (!decode(lat, &res.rgba, &err)) return res;
     fprintf(stderr, "anima: decoded in %.0f ms\n", now() - t3);
@@ -609,6 +818,85 @@ Result Pipeline::generate(const Request &req, const std::function<void(int, int)
     res.height = h_;
     res.msDecode = now() - t3;
     return res;
+}
+
+// ---------- decision 372: the caches ----------
+
+std::string Pipeline::promptFile(const std::string &text) const { return cache_ + "/prompts/" + hex64(fnv64(text, fnv64(textStamp_))) + ".ctx"; }
+
+bool Pipeline::loadPrompt(const std::string &text, std::vector<float> *ctx, bool *cut) const {
+    const std::string path = promptFile(text);
+    if (!readPromptFile(path, textStamp_, text, (size_t)ROWS * WIDTH, ctx, cut)) return false;
+    touchFile(path);
+    return true;
+}
+
+void Pipeline::savePrompt(const std::string &text, const std::vector<float> &ctx, bool cut) const {
+    if (writePromptFile(promptFile(text), textStamp_, text, ctx, cut)) evictOld(cache_ + "/prompts", ".ctx", KEEP_PROMPTS);
+}
+
+std::string Pipeline::slotKey(const std::vector<LoraUse> &loras, bool single) const {
+    // the pieces (their files and the size open), the build's residual scale, and each LoRA file as it is now; the
+    // strengths too, unless one LoRA alone (then the slots are scaled to its strength when read)
+    std::string k = std::string("slots1|") + CACHE_VERSION + "|" + dir_ + "|" + std::to_string(w_) + "x" + std::to_string(h_);
+    for (int i = 0; i < 4; i++) k += "|" + fileStamp(dir_ + "/part" + std::to_string(i) + ".bin");
+    k += "|" + fileStamp(dir_ + "/lora_slots.json");
+    for (const auto &l : loras) {
+        k += "|" + l.path + "=" + fileStamp(l.path);
+        if (!single) {
+            char b[32];
+            snprintf(b, sizeof b, "@%.4f", (double)l.strength);
+            k += b;
+        }
+    }
+    return k;
+}
+
+bool Pipeline::loadSlots(const std::string &key, float *strength, std::string *note) {
+    const std::string path = cache_ + "/slots/" + hex64(fnv64(key)) + ".slots";
+    float was = 0;
+    std::string n;
+    std::vector<std::vector<Port>> pieces;
+    if (!readSlotsFile(path, key, &was, &n, &pieces) || pieces.size() != 4) return false;
+    const auto isSlot = [](const std::string &n) { return n.compare(0, 2, "a_") == 0 || n.compare(0, 2, "b_") == 0; };
+    for (int k = 0; k < 4; k++) {
+        // every slot input of the piece once, and nothing else (review: a damaged file never pins another input)
+        std::set<std::string> want, got;
+        for (const Port &p : part_[k].inputs())
+            if (isSlot(p.name)) want.insert(p.name);
+        for (const Port &p : pieces[(size_t)k]) got.insert(p.name);
+        if (want.empty() || got != want || pieces[(size_t)k].size() != want.size()) return false;
+    }
+    for (int k = 0; k < 4; k++) {
+        // each in its type and size, or none of this is used (the caller fills them all again)
+        for (Port &p : pieces[(size_t)k])
+            if (!part_[k].setFixedBytes(p.name, p.dataType, p.scale, p.offset, p.count, std::move(p.raw))) return false;
+    }
+    *strength = was;
+    *note = n;
+    touchFile(path);
+    return true;
+}
+
+void Pipeline::saveSlots(const std::string &key, float strength, const std::string &note) {
+    waitSaver();
+    std::vector<std::vector<const Port *>> ports(4);
+    uint64_t total = 0;
+    for (int k = 0; k < 4; k++) {
+        ports[(size_t)k] = part_[k].fixedInputs();
+        for (const Port *p : ports[(size_t)k]) total += p->raw.size();
+    }
+    const std::string dir = cache_ + "/slots";
+    if (total == 0 || freeBytes(dir) < total + (512ull << 20)) return; // room for it and then some, or not kept
+    const std::string path = dir + "/" + hex64(fnv64(key)) + ".slots";
+    // written beside the drawing (it only reads these buffers); waited for before anything changes them
+    saver_ = std::thread([path, dir, key, strength, note, ports] {
+        if (writeSlotsFile(path, key, strength, note, ports)) evictOld(dir, ".slots", KEEP_SLOTS);
+    });
+}
+
+void Pipeline::waitSaver() {
+    if (saver_.joinable()) saver_.join();
 }
 
 } // namespace anima

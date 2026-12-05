@@ -110,7 +110,7 @@ const fakes = () => {
       // UltraFix (decision 317) answers with a JPEG, as the engine is asked to
       if (o.ultrafix) return { jpg: '/9j/FIXED', width: o.width, height: o.height, seed: o.seed ?? 42, ms: 1000, backend: 'npu' };
       // Anima Turbo's engine says where the time went (decision 346)
-      const parts = o.kind === 'animaturbo' ? { parts: { msText: 613, msLoad: globalThis.__dreamLoaded ? 0 : 4112, msDraw: 14883, msDecode: 54 } } : {};
+      const parts = o.kind === 'animaturbo' ? { parts: { msText: 613, msLoad: globalThis.__dreamLoaded ? 0 : 4112, msDraw: 14883, msDecode: 54 }, ...(o.loras ? { lora: '280 layers' } : {}) } : {};
       if (o.kind === 'animaturbo') globalThis.__dreamLoaded = true;
       return { png, width: o.width, height: o.height, seed: o.seed ?? 42, ms: 1000, backend: o.npuName || ['sdxl', 'zimage', 'klein', 'qwen21', 'krea2turbo', 'animaturbo'].includes(o.kind) ? 'npu' : 'cpu', ...parts };
     },
@@ -131,8 +131,20 @@ const fakes = () => {
       const dir = files.find((f) => f.name === o.folder);
       if (dir) dir.bytes += p.bytes;
       else files.push({ name: o.folder, bytes: p.bytes, folder: true });
-      return { name: p.name, bytes: p.bytes, files: p.files || [o.as], ...(p.sizes ? { sizes: p.sizes } : {}) };
+      return { name: p.name, bytes: p.bytes, files: p.files || [o.as], ...(p.sizes ? { sizes: p.sizes } : {}), ...(p.loraSizes ? { loraSizes: p.loraSizes } : {}) };
     },
+    // decision 369: LoRA files for Anima Turbo, kept on the phone; the picker hands over what the test queued (__loraPicks)
+    listLoras: async () => ({ loras: (globalThis.__loras ||= []).slice() }),
+    importLora: async () => {
+      const p = (globalThis.__loraPicks || []).shift();
+      if (!p) return {};
+      emit(subs.dream, 'importProgress', { folder: 'anima-loras', done: p.bytes / 2, total: p.bytes });
+      if (p.why) throw new Error(`Could not add it: ${p.why}`);
+      const e = { file: p.file, bytes: p.bytes, layers: p.layers || 280, rank: p.rank || 8, format: 'kohya', ...(p.triggers ? { triggers: p.triggers } : {}), ...(p.tags ? { tags: p.tags } : {}) };
+      (globalThis.__loras ||= []).push(e);
+      return { ...e, name: p.file };
+    },
+    deleteLora: async (o) => (globalThis.__loras = (globalThis.__loras || []).filter((e) => e.file !== o.file)),
     dropImportFile: async (o) => (globalThis.__calls.drops ||= []).push(o),
     convert: async (o) => {
       (globalThis.__calls.converts ||= []).push(o);
@@ -2049,10 +2061,26 @@ test('Anima Turbo: its sizes, its samplers, its CFG, no start picture, and the e
   await app.click('#od-generate');
   await expect(app.locator('#od-gen-status')).toContainText('CFG 2.5');
   expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ kind: 'animaturbo', cfg: 2.5, negative: 'blurry, extra fingers' });
+  expect(await app.evaluate(() => 'cfgSteps' in globalThis.__calls.gens.at(-1))).toBe(false); // all the steps: the default
+  // decision 372: CFG on the first steps only – 6 of 8, then 4 of 8, kept for this model
+  await expect(app.locator('#od-cfg-part-f')).toBeVisible();
+  await app.selectOption('#od-cfg-part', '0.75');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('CFG 2.5 on the first 6 ·');
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ kind: 'animaturbo', cfg: 2.5, steps: 8, cfgSteps: 6 });
+  await app.selectOption('#od-cfg-part', '0.5');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('CFG 2.5 on the first 4 ·');
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1).cfgSteps)).toBe(4);
   await app.selectOption('#od-img-model', 'anima-wai-turbo');
   await expect(app.locator('#od-cfg-note')).toBeHidden();
+  await expect(app.locator('#od-cfg-part-f')).toBeHidden();
   await app.selectOption('#od-img-model', 'anima-turbo-11');
   await expect(app.locator('#od-cfg-val')).toHaveText('2.5');
+  await expect(app.locator('#od-cfg-part')).toHaveValue('0.5');
+  // CFG 1: nothing to cut, and the choice is not shown
+  await app.locator('#od-cfg').fill('1');
+  await expect(app.locator('#od-cfg-part-f')).toBeHidden();
 });
 
 // decision 361: making pictures has a page of its own, away from the list of models
@@ -2172,4 +2200,118 @@ test('saved prompts: save the prompt and settings, put them back, replace by nam
   await app.locator('#choose-list .menu-item', { hasText: 'Delete' }).click();
   await expect(app.locator('#od-tpl-list .tpl-row')).toHaveCount(0);
   await expect(app.locator('#od-tpl-empty')).toBeVisible();
+});
+
+// decision 369: LoRAs for an Anima Turbo build with slot graphs – added from the phone, used at a strength, only at its sizes
+test('Anima Turbo LoRAs: added to the phone, used at a strength at the size with slots, taken off, kept with saved settings', async ({ app }) => {
+  await app.addInitScript(() => {
+    globalThis.__picks = [{
+      name: 'nova-lora.zip', bytes: 2.4e9,
+      files: ['part0.bin', 'part1.bin', 'part2.bin', 'part3.bin', 'text.bin', 'dec.bin', 'qwen_embed_q8.raw', 't5_embed_f16.raw', 'qwen_tokenizer.json', 't5_tokenizer.json'],
+      sizes: ['512x512', '768x768'], loraSizes: ['768x768'],
+    }];
+    globalThis.__loraPicks = [{ file: 'wuklamat.safetensors', bytes: 22e6, layers: 280, rank: 8, triggers: ['zzzwuk', 'zzzwukalt'], tags: ['dark skin', 'cat ears'] }, { file: 'sdxl-style.safetensors', bytes: 9e6, why: 'it has nothing for Anima’s drawing layers – a LoRA for another model?' }];
+    globalThis.__keepFiles = true;
+  });
+  await app.addInitScript(fakes);
+  await app.addInitScript(() => (globalThis.__ramGb = 11.2));
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await app.click('#od-own-zip');
+  const form = app.locator('#od-own-form');
+  await form.locator('.od-own-name').fill('Nova LoRA');
+  await form.locator('.od-own-pick').click();
+  await expect(app.locator('#toast')).toContainText('Nova LoRA is on this phone');
+  const id = await app.locator('#od-own-list .od-row', { hasText: 'Nova LoRA' }).getAttribute('data-id');
+  await toStudio(app);
+  await studioSettings(app);
+  await app.selectOption('#od-img-model', id);
+  await app.selectOption('#od-shape', 'square');
+  await app.selectOption('#od-size', '768');
+  const sec = app.locator('#od-lora-sec');
+  await expect(sec).toBeVisible();
+  await expect(app.locator('#od-lora-note')).toContainText('Add a LoRA file');
+  // the library: empty, then one added (and put in use), then one the phone cannot use
+  await app.click('#od-lora-add');
+  await expect(app.locator('#od-lora-empty')).toBeVisible();
+  await app.click('#od-lora-import');
+  await expect(app.locator('#od-lora-status')).toContainText('wuklamat added: rank 8, 280 layers. Trigger words: zzzwuk, zzzwukalt');
+  await expect(app.locator('#od-lora-lib .od-lora-meta')).toContainText('triggers: zzzwuk, zzzwukalt');
+  await expect(app.locator('#od-lora-lib .od-lora-item')).toHaveCount(1);
+  await expect(app.locator('#od-lora-lib .od-lora-use')).toHaveText('✓ In use');
+  await app.click('#od-lora-import');
+  await expect(app.locator('#od-lora-status')).toContainText('a LoRA for another model');
+  await expect(app.locator('#od-lora-lib .od-lora-item')).toHaveCount(1);
+  await app.evaluate(() => document.querySelector('#od-lora-sheet.open [data-close]')?.click());
+  // in use at 0.8
+  await expect(app.locator('#od-lora-list .od-lora')).toHaveCount(1);
+  await expect(app.locator('#od-lora-list .od-lora-name')).toHaveText('wuklamat');
+  await app.locator('#od-lora-list input[type=range]').evaluate((r) => {
+    r.value = '0.8';
+    r.dispatchEvent(new Event('input'));
+    r.dispatchEvent(new Event('change'));
+  });
+  await expect(app.locator('#od-lora-list .od-lora-val')).toHaveText('0.8');
+  // decision 370: its trigger words (and, folded, the tags it was trained with) go into the prompt with a tap, once
+  await app.fill('#od-prompt', '1girl');
+  await expect(app.locator('#od-lora-list .od-lora-word.trig')).toHaveText(['zzzwuk', 'zzzwukalt']);
+  await app.locator('#od-lora-list .od-lora-word.trig', { hasText: 'zzzwukalt' }).click();
+  await expect(app.locator('#od-prompt')).toHaveValue('1girl, zzzwukalt');
+  await app.locator('#od-lora-list .od-lora-word.trig', { hasText: 'zzzwukalt' }).click();
+  await expect(app.locator('#toast')).toContainText('in the prompt already');
+  await app.locator('#od-lora-list .od-lora-tags summary').click();
+  await app.locator('#od-lora-list .od-lora-word.tag', { hasText: 'cat ears' }).click();
+  await expect(app.locator('#od-prompt')).toHaveValue('1girl, zzzwukalt, cat ears');
+  // typed words take the file's place; emptied, the file's come back
+  await app.click('#od-lora-list .od-lora-edit');
+  await app.fill('#text-input', 'wuk desert, , wuk desert, sand');
+  await app.click('#text-ok');
+  await expect(app.locator('#od-lora-list .od-lora-word.trig')).toHaveText(['wuk desert', 'sand']);
+  await expect(app.locator('#od-lora-list .od-lora-wlabel').first()).toHaveText('Your words:');
+  await app.click('#od-lora-list .od-lora-edit');
+  await expect(app.locator('#text-input')).toHaveValue('wuk desert, sand');
+  await app.fill('#text-input', '');
+  await app.click('#text-ok');
+  await expect(app.locator('#od-lora-list .od-lora-word.trig')).toHaveText(['zzzwuk', 'zzzwukalt']);
+  await app.fill('#od-prompt', 'wuklamat, 1girl, desert city');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 768 × 768');
+  await expect(app.locator('#od-gen-status')).toContainText('LoRA wuklamat 0.8 (280 layers)');
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ kind: 'animaturbo', width: 768, height: 768, loras: [{ file: 'wuklamat.safetensors', strength: 0.8 }] });
+  // 512 has no slot graph in this build: said, and a picture is not made with the LoRA quietly left out
+  await app.selectOption('#od-size', '512');
+  await expect(app.locator('#od-lora-note')).toContainText('Nova LoRA takes LoRAs at 768 × 768 only');
+  const before = await app.evaluate(() => globalThis.__calls.gens.length);
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('LoRAs: Nova LoRA takes LoRAs at 768 × 768 only');
+  expect(await app.evaluate(() => globalThis.__calls.gens.length)).toBe(before);
+  // saved with the prompt, taken off, put back from the saved prompt
+  await app.selectOption('#od-size', '768');
+  await app.click('#od-tpl-open');
+  await app.click('#od-tpl-save');
+  await app.fill('#text-input', 'Wuk desert');
+  await app.click('#text-ok');
+  await expect(app.locator('#od-tpl-list .tpl-name')).toHaveText(['Wuk desert']);
+  await app.evaluate(() => document.querySelector('#od-tpl-sheet.open [data-close]')?.click());
+  await app.click('#od-lora-list .od-lora-off');
+  await expect(app.locator('#od-lora-list .od-lora')).toHaveCount(0);
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 768 × 768');
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1).loras)).toBeUndefined();
+  // a prompt saved with none: putting it back takes the picks off (made with none is not the same as from before LoRAs)
+  await app.click('#od-tpl-open');
+  await app.click('#od-tpl-save');
+  await app.fill('#text-input', 'Plain desert');
+  await app.click('#text-ok');
+  await expect(app.locator('#od-tpl-list .tpl-name', { hasText: 'Plain desert' })).toHaveCount(1);
+  await app.evaluate(() => document.querySelector('#od-tpl-sheet.open [data-close]')?.click());
+  await app.click('#od-tpl-open');
+  await app.locator('#od-tpl-list .tpl-use', { hasText: 'Wuk desert' }).click();
+  await expect(app.locator('#od-lora-list .od-lora-name')).toHaveText('wuklamat');
+  await expect(app.locator('#od-lora-list .od-lora-val')).toHaveText('0.8');
+  await app.click('#od-tpl-open');
+  await app.locator('#od-tpl-list .tpl-use', { hasText: 'Plain desert' }).click();
+  await expect(app.locator('#od-lora-list .od-lora')).toHaveCount(0);
 });

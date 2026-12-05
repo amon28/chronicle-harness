@@ -14,6 +14,8 @@ import java.util.TreeSet;
  * scripts/novaanime/pack_for_phone.py checks them. A size counts when all four pieces and dec.bin name it: the engine
  * loads that graph from each for a picture (pipeline.cpp useSize). The published build holds six; one made at home may
  * hold 1024 × 1024.
+ * Decision 369: a build with LoRA slots also holds l<W>x<H> beside a size's plain graph (scripts/novaanime/
+ * build_lora_slots.sh) – that size takes LoRAs when all four drawing pieces name it (the decoder is the plain one).
  */
 final class TurboSizes {
     private TurboSizes() {}
@@ -46,7 +48,53 @@ final class TurboSizes {
         return Integer.parseInt(s.substring(0, x)) * Integer.parseInt(s.substring(x + 1));
     }
 
+    /** Decision 369: the sizes, and those of them with LoRA slots in all four drawing pieces. */
+    static final class Scan {
+        final List<String> sizes, loraSizes;
+
+        Scan(List<String> sizes, List<String> loraSizes) {
+            this.sizes = sizes;
+            this.loraSizes = loraSizes;
+        }
+    }
+
+    /** The pieces' and the decoder's sizes, and the pieces' LoRA sizes, in one read of each file. */
+    static Scan scan(java.util.function.BooleanSupplier stop, File[] pieces, File dec) throws InterruptedException {
+        try {
+            TreeSet<String> all = null, slots = null;
+            for (File f : pieces) {
+                Finder fd = finder(f, stop);
+                if (all == null) {
+                    all = fd.found;
+                    slots = fd.slots;
+                } else {
+                    all.retainAll(fd.found);
+                    slots.retainAll(fd.slots);
+                }
+            }
+            if (all == null) return new Scan(new ArrayList<>(), new ArrayList<>());
+            all.retainAll(finder(dec, stop).found);
+            slots.retainAll(all);
+            return new Scan(sorted(all), sorted(slots));
+        } catch (IOException e) {
+            return new Scan(new ArrayList<>(), new ArrayList<>());
+        }
+    }
+
+    private static List<String> sorted(TreeSet<String> a) {
+        List<String> out = new ArrayList<>(a);
+        out.sort((x, y) -> {
+            int ax = area(x), ay = area(y);
+            return ax != ay ? Integer.compare(ax, ay) : x.compareTo(y);
+        });
+        return out;
+    }
+
     static TreeSet<String> in(File f, java.util.function.BooleanSupplier stop) throws IOException, InterruptedException {
+        return finder(f, stop).found;
+    }
+
+    private static Finder finder(File f, java.util.function.BooleanSupplier stop) throws IOException, InterruptedException {
         Finder fd = new Finder();
         try (InputStream in = new FileInputStream(f)) {
             byte[] buf = new byte[1 << 22];
@@ -57,17 +105,18 @@ final class TurboSizes {
             }
         }
         fd.end();
-        return fd.found;
+        return fd;
     }
 
     /**
-     * Finds s<W>x<H> standing alone (no letter, digit or _ either side) with 3–4 digits a side, each side a multiple of
+     * Finds s<W>x<H> (and l<W>x<H>, decision 369) standing alone (no letter, digit or _ either side) with 3–4 digits a side, each side a multiple of
      * 16 (the drawing model's patch) from 256 to 2048. Fed in pieces: a name split across two of them is still found.
      */
     static final class Finder {
-        final TreeSet<String> found = new TreeSet<>();
-        // 0 waiting for 's', 1 width digits, 2 height digits
+        final TreeSet<String> found = new TreeSet<>(), slots = new TreeSet<>();
+        // 0 waiting for 's' or 'l', 1 width digits, 2 height digits
         private int state = 0, w = 0, h = 0, wd = 0, hd = 0;
+        private boolean slot = false;
         private boolean prevWord = false;
 
         void feed(byte[] b, int off, int len) {
@@ -104,11 +153,12 @@ final class TurboSizes {
                     prevWord = true;
                     return;
                 }
-                if (hd >= 3 && !word(c) && ok(w) && ok(h)) found.add(w + "x" + h);
+                if (hd >= 3 && !word(c) && ok(w) && ok(h)) (slot ? slots : found).add(w + "x" + h);
                 state = 0;
             }
-            if (c == 's' && !prevWord) {
+            if ((c == 's' || c == 'l') && !prevWord) {
                 state = 1;
+                slot = c == 'l';
                 w = h = wd = hd = 0;
             }
             prevWord = word(c);
