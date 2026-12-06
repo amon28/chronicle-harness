@@ -141,3 +141,69 @@ cost in each layout.
 - Other sizes, and the Low memory (4-bit) version: built once a layout is chosen.
 - Fused slots (q, k, v sharing one `a`): only if `nomods` shows the number of operations is the cost. That needs a
   change in the phone's fill too.
+
+## Round 2 (after the profile, decision 376)
+
+The profile (step 3) answered the main question. Its summary:
+
+- **Moving the slot inputs costs nothing.** Shared memory on the phone would not help, so the phone side is not doing it.
+- **The extra 13 % of NPU cycles** (+21 % in time) is in three places:
+  - the slot adds, about 38 %;
+  - **the slot on `mlp.layer1`**, about a third: it splits the layer's product from the activation after it, which the
+    plain graph fuses into one operation;
+  - the slot products, the smallest part.
+- The modulation slots are almost free in cycles. `r16` would only halve the products, so **`r16` is dropped.**
+  `nomods` stays optional, only to test whether the remaining 8 % (time beyond the cycles) is the number of operations.
+
+**The next layout to try is `nol1`: no slot on `mlp.layer1`.** There is no way to keep that layer's LoRA change
+without splitting the fusion. The add has to sit between the product and the activation. So the question is how much
+of a real LoRA's effect is lost without it.
+
+### 2a. Measure it first (no build, about 30 minutes)
+
+The export can now merge a real LoRA file into each piece in fp32, once on every layer and once on only the layers a
+layout has slots for. It prints how much of the LoRA's change the slots keep. Copy two or three of the owner's LoRAs
+from the phone first, for example to `~/nova/loras/`: BunnySlop, glass_mf and the Remielle one (kohya, rank 32 or
+less).
+
+```bash
+cd ~/chronicle-harness && git pull   # the export has --skip and --lora
+L=~/nova/loras
+for SK in "" "mlp1"; do
+  $PYX -I scripts/novaanime/export_lora_slots.py --build "$B" --model "$MODELS/anima-turbo-v1.1.safetensors" \
+    --ll "$MODELS/anima-lllite-any-test-like-v2.safetensors" --work "$WORK" --size 768x768 --out /tmp/lora-measure \
+    --no-export --skip "$SK" --lora $L/<bunnyslop>.safetensors --lora $L/<glass>.safetensors --lora $L/<remielle>.safetensors \
+    2>&1 | grep "keep" | tee -a ~/nova/lora-keep-${SK:-all}.log
+done
+```
+
+(`$PYX` comes from the build's `common/settings.sh`, as in `build_lora_slots.sh`; source it first, or use `$PY`.)
+
+- With no skip, every line must say **100.0 %**: the check of the measurement itself.
+- With `mlp1` skipped, it says how much each piece keeps of each LoRA.
+- Report the lines from both runs.
+
+### 2b. Build `nol1` (about 1–1½ hours)
+
+Build it whatever 2a shows, unless 2a keeps under about 70 % in every piece:
+
+```bash
+VARIANT=nol1 SLOT_ARGS="--skip mlp1" SIZE=768x768 bash scripts/novaanime/build_lora_slots.sh 2>&1 | tee ~/nova/lora-nol1.log
+```
+
+Then pack it as in step 2, with `V=nol1`. If adb still reaches the phone, profile part1 of `nol1` as in step 3. Its
+cycles against today's slot graph show how much of the extra is gone.
+
+Optional, after that: `nomods`, as in step 1, only if `nol1` leaves a clear gap between time and cycles.
+
+### 2c. The phone test
+
+As in "The phone test" above, with `Nova LoRA test` and `Nova LoRA nol1`:
+- the same seed and the same LoRA;
+- report the drawing times, and **put the two pictures side by side**.
+
+The line under the `nol1` picture will say how many of the LoRA's layers have no slot in this build.
+
+**Note on the profile's absolute times:** `qnn-net-run` took about 2 s per piece run, against about 0.5 s in the app.
+That is probably its own performance settings. Only its ratios are used here.
+

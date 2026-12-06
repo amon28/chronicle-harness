@@ -80,10 +80,12 @@ def module_at(block, path):
     return m
 
 
-def slot_spec(A, part, rank, mods):
-    """[(name, path, writer, in, out)] for this piece, in input order."""
+def slot_spec(A, part, rank, mods, skip=()):
+    """[(name, path, writer, in, out)] for this piece, in input order (decision 376: without the targets in skip)."""
     out = []
     for name, path, writer in TARGETS + (MOD_TARGETS if mods else []):
+        if name in skip:
+            continue
         w = module_at(part.blocks[0], path).weight
         out.append((name, path, writer, w.shape[1], w.shape[0]))
     return out
@@ -153,6 +155,35 @@ def lora_to_slots(tensors, block_range, spec, rank, s, strength=1.0):
                 break
         out[name] = (a, b)
     return out, found
+
+
+def lora_pair(tensors, i, name):
+    """(down, up, alpha) of a LoRA file's target in block i, kohya's or diffusion-pipe's names, or None."""
+    for down_k, up_k, alpha_k in (
+        (f"lora_unet_blocks_{i}_{KOHYA[name]}.lora_down.weight", f"lora_unet_blocks_{i}_{KOHYA[name]}.lora_up.weight", f"lora_unet_blocks_{i}_{KOHYA[name]}.alpha"),
+        (f"diffusion_model.blocks.{i}.{PEFT[name]}.lora_A.weight", f"diffusion_model.blocks.{i}.{PEFT[name]}.lora_B.weight", f"diffusion_model.blocks.{i}.{PEFT[name]}.alpha"),
+    ):
+        if down_k in tensors and up_k in tensors:
+            down, up = tensors[down_k].float(), tensors[up_k].float()
+            alpha = float(tensors[alpha_k]) if alpha_k in tensors else float(down.shape[0])
+            return down, up, alpha
+    return None
+
+
+def merged_real(load, tensors, block_range, s, keep):
+    """Decision 376: the piece with a real LoRA file merged in, only on the targets in keep (all it has if keep is None)."""
+    m = load()
+    for name, path, writer in TARGETS + MOD_TARGETS:
+        if keep is not None and name not in keep:
+            continue
+        for j, i in enumerate(range(*block_range)):
+            pr = lora_pair(tensors, i, name)
+            if pr is None:
+                continue
+            down, up, alpha = pr
+            lin = module_at(m.blocks[j], path)
+            lin.weight.data += (up @ down) * (alpha / down.shape[0]) / (s if writer else 1.0)
+    return m
 
 
 def random_lora(spec, block_range, r, gen):
@@ -227,6 +258,8 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--rank", type=int, default=32)
     ap.add_argument("--no-mods", action="store_true", help="no slots on the modulation layers")
+    ap.add_argument("--skip", default="", help="decision 376: targets with no slot, e.g. 'mlp1' (names as in TARGETS)")
+    ap.add_argument("--lora", action="append", default=[], help="decision 376: a real LoRA file; prints how much of its change the slots keep (repeatable)")
     ap.add_argument("--cuts", default="0 7 14 21 28")
     ap.add_argument("--parts", default="0 1 2 3")
     ap.add_argument("--s", type=float, default=256.0)
@@ -235,6 +268,10 @@ def main():
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--no-export", action="store_true", help="only the checks")
     args = ap.parse_args()
+    skip = set(args.skip.replace(",", " ").split())
+    known = {n for n, _p, _w in TARGETS + MOD_TARGETS}
+    if skip - known:
+        sys.exit(f"--skip: unknown targets {sorted(skip - known)} (known: {sorted(known)})")
 
     sys.path[:0] = [args.build, os.path.join(args.build, "..", "common")]
     A = importlib.import_module("anima_qnn")
@@ -262,7 +299,8 @@ def main():
     cuts = [int(c) for c in args.cuts.split()]
     todo = [int(k) for k in args.parts.split()]
     os.makedirs(args.out, exist_ok=True)
-    report = {"size": args.size, "rank": args.rank, "s": args.s, "mods": not args.no_mods, "parts": []}
+    report = {"size": args.size, "rank": args.rank, "s": args.s, "mods": not args.no_mods, "skip": sorted(skip), "parts": []}
+    real = [(os.path.basename(f), load_file(f)) for f in args.lora]
     lora_in = None
     for k, (lo, hi) in enumerate(zip(cuts, cuts[1:])):
         def load():
@@ -272,7 +310,7 @@ def main():
             return p
         part = load()
         first, last = part.first, part.last
-        spec = slot_spec(A, part, args.rank, not args.no_mods)
+        spec = slot_spec(A, part, args.rank, not args.no_mods, skip)
         if first:
             base_args, names_in = (x, emb, ctx, *extra), ["x", "emb", "ctx"] + extra_names
             names_out = ["x_out", "emb_out", "lora_out"]
@@ -306,6 +344,19 @@ def main():
             del m, mw
             if not ok:
                 sys.exit(f"part{k}: the check failed – nothing exported")
+        # decision 376: how much of a real LoRA's change survives this layout (the layers with no slot are left out)
+        for lname, tensors in real:
+            outs = {}
+            for tag, keep in (("all", None), ("kept", {n for n, *_ in spec})):
+                m = merged_real(load, tensors, (lo, hi), args.s, keep)
+                with torch.no_grad():
+                    o = Slotted(m, [], len(base_args)).eval()(*base_args)
+                outs[tag] = (o if isinstance(o, tuple) else (o,))[0]
+                del m
+            full = (outs["all"] - plain[0]).norm().item()
+            lost = (outs["all"] - outs["kept"]).norm().item()
+            kept = 100.0 * (1.0 - lost / full) if full > 0 else 100.0
+            print(f"part{k} blocks {lo}-{hi}: {lname}: the slots keep {kept:.1f} % of its change (lost {lost:.3e} of {full:.3e})", flush=True)
         if not args.no_export and k in todo:
             d = f"{args.out}/part{k}"
             os.makedirs(f"{d}/plain", exist_ok=True)

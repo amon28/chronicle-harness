@@ -102,6 +102,8 @@ test('Retry on a Claude Code roleplay reply forks the session before the message
   const sid = /Echo from (s\d+)/.exec(await done())[1];
   await app.fill('#input', 'echo two');
   await app.click('#send-btn');
+  // wait for this message's own reply: until it is on screen, the last reply is still the one to "echo one"
+  await expect(reply).toContainText('echo two |', { timeout: 30000 });
   expect(await done()).toContain(`Echo from ${sid}`);
   await reply.locator('button[aria-label="Retry"]').click();
   await expect(reply).not.toContainText('echo two |', { timeout: 15000 }); // the new attempt replaced it on screen

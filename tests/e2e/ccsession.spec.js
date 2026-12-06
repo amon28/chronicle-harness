@@ -55,10 +55,11 @@ test('an edited and resent message in a Claude Code chat goes on in a copy of th
   await app.locator('.msg.user').last().locator('button[aria-label="Edit"]').click();
   await app.fill('#input', 'echo second, edited');
   await app.click('#send-btn');
-  await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 30000 });
+  // wait for the new reply itself: right after the click the old reply is still the last one (and "streaming" may not
+  // be set yet), so reading the session then gave the old one
+  await expect(reply(app)).toContainText(`forked from ${first} with 1 earlier turns`, { timeout: 30000 }); // the first exchange, as a real turn
   const edited = await sid(app);
   expect(edited).not.toBe(first);
-  await expect(reply(app)).toContainText(`forked from ${first} with 1 earlier turns`); // the first exchange, as a real turn
   await expect(reply(app)).not.toContainText('A new Claude Code session');
   await send(app, 'echo third');
   expect(await sid(app)).toBe(edited); // …and the new session carries on

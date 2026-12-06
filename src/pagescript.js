@@ -181,7 +181,10 @@ if(!window.__ocmHooks){window.__ocmHooks=1;window.__ocmLog=window.__ocmLog||[];w
  window.__ocmDownloads=[];
  var grab=function(a){var h=a.href||'',nm=a.getAttribute('download');if(!h||(nm==null&&!/^(blob|data):/.test(h)))return false;
   var d={name:nm||decodeURIComponent((h.split(/[?#]/)[0].split('/').pop())||'download'),href:h.slice(0,200),state:'fetching'};window.__ocmDownloads.push(d);
-  fetch(h).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.arrayBuffer()}).then(function(b){var u=new Uint8Array(b),s='',i;if(u.length>15e6)throw new Error('over 15 MB');for(i=0;i<u.length;i+=32768)s+=String.fromCharCode.apply(null,u.subarray(i,i+32768));d.b64=btoa(s);d.size=u.length;d.state='done'}).catch(function(e){d.state='failed';d.error=String(e&&e.message||e)});return true;};
+  /* a script revokes its blob: address right after the click (decision 379): its revoke waits until the bytes are read */
+  if(/^blob:/.test(h)){window.__ocmHold[h]=1;var un=function(){delete window.__ocmHold[h];};}else{var un=function(){};}
+  fetch(h).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.arrayBuffer()}).then(function(b){var u=new Uint8Array(b),s='',i;if(u.length>15e6)throw new Error('over 15 MB');for(i=0;i<u.length;i+=32768)s+=String.fromCharCode.apply(null,u.subarray(i,i+32768));d.b64=btoa(s);d.size=u.length;d.state='done';un()}).catch(function(e){d.state='failed';d.error=String(e&&e.message||e);un()});return true;};
+ window.__ocmHold={};var rv=URL.revokeObjectURL;if(rv)URL.revokeObjectURL=function(u){if(window.__ocmHold[u]){setTimeout(function(){rv.call(URL,u)},15000);return;}return rv.call(URL,u)};
  document.addEventListener('click',function(e){var a=e.target&&e.target.closest&&e.target.closest('a[href]');if(a&&!e.defaultPrevented&&grab(a))e.preventDefault();},false);
  var ac=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(!this.isConnected&&grab(this))return;return ac.apply(this,arguments)};
  var hdr=function(){var h=window.__ocmHdr||{},k,n=0;for(k in h)n++;return n?h:null;};

@@ -5114,3 +5114,190 @@ read before publishing: no personal details, nothing beyond the picture's own ta
 
 **`docs/FEATURES.md`** had one line for on-device models. It now has a part for the Image Studio, local-dream's
 engines and Anima Turbo with its LoRAs, caches and timings.
+
+## 376 – What the slot graph's time is, and the next layout
+
+**The PC's profile** (step 3 of the speed handoff) of piece 1, both graphs, run by `qnn-net-run` on the phone:
+- **Time:** +21 % per run, which matches the app's +18 %.
+- **NPU cycles:** +13 %, that is +285 M cycles.
+- **What the extra cycles are:**
+  - **The slot adds: +109 M.** 112 adds of a slot's output onto a full activation, memory-bound.
+  - **The slot on `mlp.layer1`: about 90–100 M.** The plain graph fuses that layer's product with the activation after
+    it. The slot's add splits them, so the product costs 12–14 M per block, and the fused operations grow too.
+  - **The slot products themselves: about 50 M.**
+  - **The modulation slots: about 1 M.**
+- **Moving the 45 MB of slot inputs costs nothing measurable.** The input operation is about 0, and RPC time is within
+  2 ms of the accelerator's own time. This corrects 374's correction: shared memory would not help, and is not done.
+- **Not explained:** the time grows 8 points more than the cycles. That is probably the 560 extra operations' own
+  overhead.
+
+**So:**
+- `r16` is dropped: it halves only the smallest part.
+- The next layout is **`nol1`**: no slot on `mlp.layer1`. It removes the broken fusion, that layer's add and its
+  product, about a third of the extra or more.
+- **The cost:** a LoRA's change to that layer is lost. There is no way to keep it without the split, because the
+  change must be added before the activation.
+- So it is measured before it is judged. `export_lora_slots.py --lora <file>` merges a real LoRA into each piece in
+  fp32, on all its layers and on only those with slots, and prints how much of the LoRA's change on the piece's output
+  is kept. It is measured on the owner's LoRAs.
+
+**The export:**
+- `--skip <targets>` leaves those targets without a slot. They are written to `lora_slots.json` as `skip`.
+- `--lora <file>` (repeatable) takes kohya and diffusion-pipe names.
+- The phone needs no change: it reads the slots from the graph, and the line under a picture already counts a LoRA's
+  layers "with no slot in this build".
+
+**Tests:** on a toy model (CPU torch here), the merge adds up·down·alpha/r on exactly the layers asked. It handles
+kohya and PEFT names, a missing layer, and bf16 files. The real measurement runs on the PC.
+
+
+## 377 – Round 2: leaving out the `mlp.layer1` slot is fast, but loses much of a LoRA
+
+**The PC's report:** on JANIMA, at the owner's request. Piece 1's three layouts against the plain graph, from
+`qnn-net-run` on the phone:
+
+| layout | time per run | NPU cycles |
+| --- | --- | --- |
+| full slots | +31 % | +11.0 % |
+| `nomods` | +29 % | +9.7 % |
+| `nol1` (no slot on `mlp.layer1`) | **+10 %** | **+1.5 %** |
+
+- `nol1` fuses `layer1`'s product with its activation again, which removes about 70 % of the slots' extra time. What is
+  left is mostly the slot adds, plus time the cycle counters do not show.
+- `nomods` has 210 fewer operations but saves only 2 % in time. So the gap between time and cycles is **not** mainly the
+  number of operations.
+- **The cost of `nol1`, measured on the owner's three kohya LoRAs** (`--lora`, in fp32): without the `layer1` slot,
+  each piece keeps only **21–71 %** of a LoRA's change, mostly 30–70 %. That layer carries a large share of what these
+  LoRAs learned. With nothing skipped, every line said 100.0 %, which checks the measurement.
+
+**So:**
+- `layer1` is both the most expensive slot and among the most important. There is no layout that keeps its change and
+  its fusion: the change must be added before the activation, and that add is what splits them.
+- **The full layout stays the default.** `nol1` (`janima-lora-nol1.zip`) goes to the phone for a side-by-side
+  picture, but a LoRA kept at a third to two-thirds is expected to show clearly weaker.
+- **If the owner still wants the speed for some LoRAs:** one piece can hold three graphs that share their weights
+  (plain, full slots, `nol1`), at about 16 MB more per piece. The app would then offer "faster LoRAs (weaker)" as a
+  choice. Only once the phone test shows the difference is worth it.
+- `r16` and `nomods` are not pursued.
+
+**The owner's choice (after 377):** stronger LoRAs over the speed. The full layout stays. `nol1` is not offered, and
+neither is a three-graph file; the slot layout work ends here. The `nomods` and `nol1` builds on the PC can be
+deleted.
+
+## 378 – NovaAnime with LoRAs at every size, ready to share
+
+**Why:**
+- The owner wants to share their own NovaAnime build for the 8 Elite with LoRAs (the full layout, 377).
+- LoRAs worked only at 768 × 768, the one size built with slots.
+
+**Who allows sharing** (read from the sources, 2026-12-06):
+- **Anima** (CircleStone Labs Non-Commercial License v1.2): a modified version may be shared for non-commercial use,
+  if it comes with:
+  - the licence;
+  - its attribution notice;
+  - a statement of what was modified;
+  - no suggestion that it is official.
+
+  Individuals may even sell what they made, but only the weights.
+- **Nova Anime AM** (Crody, Civitai 2604424): derivatives and another licence are allowed, and credit is not required.
+  Selling is not among its permissions, so it is shared free. Its written rules are about pictures: no commercial use
+  of unedited ones.
+- **JANIMA** (janxd, Civitai 2642932): derivatives are **not** allowed. Its builds stay private.
+- **sebekblessing's build** (the prompt reader and word tables used here): published under the CircleStone licence.
+  Its NOTICE names the other parts' licences: Qwen3 and the tokenizers Apache 2.0, the decoder MIT.
+- **Not checked:** Qualcomm's terms for compiled context binaries. Others, sebekblessing among them, publish the same
+  kind of files.
+
+**The build** (`scripts/novaanime/build_lora_sizes.sh`):
+- every size of the 1024 rebuild gets both graphs, `s<size>` and `l<size>`, exported and checked by
+  `export_lora_slots.py`;
+- the DLCs `build_lora_slots.sh` made are reused;
+- each piece is then packed once, with all 14 graphs sharing their weights, one piece at a time. The published
+  build's note gives about 45 GB for 15 graphs, so the handoff checks memory and swap first.
+- The phone needs no change: it reads which sizes take LoRAs from the graph names.
+
+**Sharing** (`scripts/novaanime/share/`):
+- **`NOTICE.txt`:**
+  - CircleStone's attribution notice;
+  - what was modified (the merge with Turbo, 8-bit, compiled for the 8 Elite, LoRA slots);
+  - that it is not official and is shared free;
+  - Anima's NVIDIA Open Model License note;
+  - the LLLite adapter, sebekblessing's files and their Apache-licensed parts;
+  - the decoder's MIT licence in full.
+- **`README.md`:** the model card, with the licence tags, the phones and app it runs on, the sizes, the settings, the
+  licence terms and the credits.
+- **The handoff** (`docs/novaanime-share-handoff.md`):
+  - build, pack, then a phone test;
+  - only after that, and the owner's go: a folder with the zip, `LICENSE.md` (fetched from CircleStone), `NOTICE`, the
+    Apache licence, the model card and `SHA256SUMS`;
+  - an upload to a private Hugging Face repository, which the owner makes public;
+  - the owner signs in themselves; the PC session never sees the token.
+
+**Tests:** `bash -n` on the script. The build, the phone test and the upload happen on the PC and the phone.
+
+## 379 – Files a page script makes can be kept
+
+**The report** (from building a skill that exports chord data): a file a page script made could not be saved to the
+workspace.
+- `eval` that clicked an `<a download>` for a `Blob` gave no file and no note, with or without `gesture`. A person's
+  click on the same kind of link was caught.
+- `download` refused the `blob:` address the script returned ("not a web page").
+- `eval`'s result was cut at 20000 characters, and so was the `.out/` copy of the result, while the note pointed at it
+  as the full output.
+
+**Why:** the page script did catch the click, but only the actions that end in a page snapshot reported caught
+downloads. `eval` returns its value without one, so the file stayed in the page, unsaid. The `.out/` copy is of the
+result text, which `eval` had already cut.
+
+**What changed** (`src/browsercontrol.js`, `src/pagescript.js`):
+- **`eval` reports downloads.** After the script, the files the page script caught are saved to
+  `/workspace/downloads/` and named in the result, as after a click (`pageDownloads`, shared with the snapshot path).
+  A download the phone's browser reports while the script ran (a script that set `location` to a file) is fetched too.
+- **`download` takes a page-made file.** A `blob:` address of the open page is read inside the page and saved under
+  `name`; a `data:` address is decoded here. Without a `name`, the name comes from the type (`download.json`). A
+  `blob:` address of another origin is refused: it only works in the page that made it.
+- **A `blob:` download the browser itself reports** (the page navigated to one) is read the same way instead of
+  being passed back as "get it with download".
+- **`eval` `save_to`:** the whole return value goes into a workspace file: a string as it is, anything else as JSON
+  with two-space indents. It is read from the page in parts of a million characters (up to 50 million) and checked
+  for length. The result says where and shows the first 600 characters, so an agent does not pay for the data twice.
+  Paths outside `/workspace`, with `.` or `..`, or into `.out/` or `.git/` are refused before the script runs.
+- **The cut note is honest:** without `save_to`, a cut result now says the rest is not kept anywhere, and to run the
+  script again with `save_to`.
+- **A guard:** a script usually revokes its `blob:` address right after the click. While the page script is still
+  reading those bytes, the revoke waits (15 s); any other revoke works at once.
+
+**Tests:**
+- `tests/unit/browserpagefiles.test.js` (a fake page):
+  - downloads from `eval`, including a failed one and one the browser reported;
+  - `blob:` and `data:` downloads, another origin's `blob:`, a `blob:` that is gone;
+  - `save_to` past 20000 and past a million characters, refused paths, the cut note.
+- `tests/e2e/pagescript-blobdownload.spec.js` (real Chromium): the report's exact script (append, click, remove,
+  revoke) and a click on an anchor never put in the document are caught whole. A revoke nobody waits on still works.
+
+**Not tested on the phone:** the Android WebView's own download listener with a `blob:` address. Playwright's
+Chromium is not the WebView.
+
+**Two flaky tests fixed on the way** (they failed in this gate, and 2 of 5 times on the code before it):
+- `ccsession.spec.js` (an edited message forks the session) and `ccunsent.spec.js` (Retry forks the session) read the
+  "last reply" right after Send. Until the new reply is on screen, that is still the previous one, so they sometimes
+  read its session or clicked Retry on it. Each now waits for its own reply's text first.
+
+## 380 – The NovaAnime build stays 8 Elite only; others can build their own
+
+**Asked:** whether the build runs on other Snapdragon chips. It does not: its pieces are packed for the 8 Elite's NPU
+(SM8750, Hexagon V79), and the app carries only that chip's NPU runtime. The newer 8 Elite Gen 5 would need the pieces
+packed again (the DLCs are the same) and its runtime in the app. The owner chose to keep the build 8 Elite only (it
+took about 7 hours) and let others build their own.
+
+**What changed:**
+- **The model card** (`scripts/novaanime/share/README.md`) says plainly that only the 8 Elite runs it, the Galaxy S25's
+  "8 Elite for Galaxy" included, and not the 8 Gen 3 or the 8 Elite Gen 5. It warns to check the chip before the
+  2.5 GB download.
+- **A "Build it yourself" section:** where the scripts and guides are; what it takes (QAIRT, about 80 GB of disk, about
+  48 GB of memory and swap, about 7 hours); and what another chip needs: the packing step, the prompt reader and
+  decoder compiled for it, and an app with its runtime. Builds for other chips are untested.
+- **`build_lora_sizes.sh`:** the chip is a setting, `SOC` and `ARCH` (the 8 Elite's `69` and `v79` by default),
+  instead of being written into the packing config.
+
+**Tests:** `bash -n`, and the packing config made with the defaults is valid JSON with the 8 Elite's values.

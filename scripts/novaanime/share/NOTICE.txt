@@ -1,0 +1,47 @@
+The CircleStone Model is licensed by CircleStone Labs LLC under the CircleStone Non-Commercial License. Copyright CircleStone Labs LLC.
+IN NO EVENT SHALL CIRCLESTONE LABS LLC BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.
+
+This repository contains a modified version of the CircleStone Model. It is Nova Anime AM v3.0 A (by Crody), a
+fine-tune of Anima, merged with Anima Turbo v1.1 (NovaAnime + (Anima Turbo v1.1 - Anima base v1.0)). Its weights were
+converted to 8-bit and compiled for the Qualcomm Snapdragon 8 Elite neural processing unit. Each picture size is in two
+versions: the plain one, and one with LoRA "slots" that a phone app fills from a LoRA file. It is not an official
+product of CircleStone Labs LLC, and it is not endorsed, approved or validated by CircleStone Labs LLC. Nor is it an
+official release of Nova Anime.
+
+The rights to use the CircleStone Model and this Derivative are granted by CircleStone Labs LLC to you directly, under
+the CircleStone Labs Non-Commercial License (LICENSE.md). Use it only for non-commercial purposes. It is shared free of
+charge.
+
+Anima is a Derivative Model of NVIDIA Cosmos-Predict2-2B-Text2Image. It is subject to the NVIDIA Open Model License
+Agreement insofar as it applies to Derivative Models:
+https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/
+
+Other parts:
+- part0-3.bin (the drawing model) also contain the guide adapter compiled from kohya-ss/Anima-LLLite
+  (anima-lllite-any-test-like-v2). It is under the CircleStone Labs Non-Commercial License as a derivative of Anima.
+- text.bin, qwen_embed_q8.raw (or qwen_embed_f16.raw), t5_embed_f16.raw and the tokenizers come from
+  sebekblessing/anima-qnn-8elite. That build is under the CircleStone Labs Non-Commercial License, and the parts listed
+  below keep their own licences:
+  - text.bin contains Qwen3-0.6B-Base (Copyright Alibaba Cloud, Apache License 2.0) together with Anima's adapter.
+  - qwen_tokenizer.json is the Qwen2 tokenizer (Apache License 2.0).
+  - t5_tokenizer.json is the T5 tokenizer (Google, Apache License 2.0).
+  The Apache License 2.0 is in LICENSE-Apache-2.0.txt.
+- dec.bin is compiled from taew2_1 by Ollin Boer Bohan (madebyollin/taehv), under the MIT License:
+
+  Copyright (c) 2025 Ollin Boer Bohan
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+  documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+  rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+  persons to whom the Software is furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+  Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+  WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+  COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+  OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+The build used sebekblessing's published build scripts and Chronicle's own LoRA-slot export
+(github.com/amon28/chronicle-harness, scripts/novaanime).
