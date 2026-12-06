@@ -184,6 +184,7 @@ test.describe('going back further in a Claude Code roleplay', () => {
   const turn = async (app, t) => {
     await app.fill('#input', t);
     await app.click('#send-btn');
+    await expect(reply(app)).toContainText(`${t} |`, { timeout: 30000 }); // this message's own reply, not the one before it
     return done(app);
   };
   const threeTurns = async (app) => {

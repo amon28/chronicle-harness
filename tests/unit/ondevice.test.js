@@ -12,8 +12,9 @@ describe('the catalogue', () => {
     for (const m of files) {
       expect(urlOf(m)).toMatch(/^https:\/\/huggingface\.co\/[\w.-]+\/[\w.-]+\/resolve\/[0-9a-f]{40}\/[\w./-]+$/);
       expect(m.sha256).toMatch(/^[0-9a-f]{64}$/);
-      // the small parts: tokenizers, and Anima Turbo's picture decoder and T5 word table (decision 324)
-      expect(m.size).toBeGreaterThan(/tokenizer\.json$/.test(m.local) ? 1e6 : /^(dec\.bin|t5_embed_f16\.raw)$/.test(m.local) ? 20e6 : 100e6);
+      // the small parts: tokenizers, Anima Turbo's picture decoder and T5 word table (decision 324), and a LoRA slot
+      // build's layout file (decision 382)
+      expect(m.size).toBeGreaterThan(m.local === 'lora_slots.json' ? 1000 : /tokenizer\.json$/.test(m.local) ? 1e6 : /^(dec\.bin|t5_embed_f16\.raw)$/.test(m.local) ? 20e6 : 100e6);
     }
     for (const m of [...TEXT_MODELS, ...IMAGE_MODELS]) {
       expect(m.files || m.sha256).toBeTruthy();
@@ -162,6 +163,7 @@ describe('the NPU', () => {
     expect(IMAGE_MODELS.filter((m) => m.files).map((m) => [m.id, familyOf(m), m.license])).toEqual([
       ['anima-turbo-11', 'animaturbo', 'CircleStone Labs Non-Commercial License'],
       ['anima-turbo-11-low', 'animaturbo', 'CircleStone Labs Non-Commercial License'],
+      ['novaanime-v3-turbo-lora', 'animaturbo', 'CircleStone Labs Non-Commercial License'],
       ['dit-zimage-turbo', 'zimage', 'Apache-2.0'],
       ['dit-flux2-klein-4b', 'klein', 'Apache-2.0'],
       ['dit-flux2-klein-9b', 'klein', 'FLUX Non-Commercial License'],
@@ -530,7 +532,7 @@ describe('the download mirror (decision 321)', () => {
 
 import { imageDims as dimsFor, startsFromPictures } from '../../src/ondevice.js';
 describe('Anima Turbo v1.1 (decision 324)', () => {
-  const turbo = IMAGE_MODELS.filter((m) => m.family === 'animaturbo');
+  const turbo = IMAGE_MODELS.filter((m) => m.family === 'animaturbo' && m.id.startsWith('anima-turbo-'));
   it('lists the standard and the low-memory build, pinned and NPU-only', () => {
     expect(turbo.map((m) => m.id)).toEqual(['anima-turbo-11', 'anima-turbo-11-low']);
     for (const m of turbo) {
@@ -659,5 +661,57 @@ describe('steps of the listed Anima models', () => {
     expect(stepsFor(turbo, 24)).toBe(24);
     expect(stepsFor(turbo, 30)).toBe(8);
     expect([30, 18, 14].map((n) => nearestSteps(turbo, n))).toEqual([24, 20, 16]);
+  });
+});
+
+import { turboMemNote, turboSizes, turboSides as sidesOfTurbo } from '../../src/ondevice.js';
+import { loraWhyNot } from '../../src/loras.js';
+describe('NovaAnime v3 with LoRA slots, from the owner\'s Hugging Face repository (decision 382)', () => {
+  const m = IMAGE_MODELS.find((x) => x.id === 'novaanime-v3-turbo-lora');
+  it('is pinned: every file of phone/ at one commit, with its size and SHA-256, the same files as the zip', () => {
+    expect(m.family).toBe('animaturbo');
+    expect(m.npuOnly).toBe(true);
+    expect(m.license).toMatch(/CircleStone/);
+    for (const f of m.files) {
+      expect(urlOf(f)).toContain('Amon28/novaanime-v3-turbo-8elite-lora/resolve/0902517a5d28f7d2916cbc07c7f0d10f0ee177f5/phone/');
+      expect(f.sha256).toMatch(/^[0-9a-f]{64}$/);
+    }
+    expect(m.files.map((f) => f.local).sort()).toEqual(['dec.bin', 'lora_slots.json', 'part0.bin', 'part1.bin', 'part2.bin', 'part3.bin', 'qwen_embed_q8.raw', 'qwen_tokenizer.json', 't5_embed_f16.raw', 't5_tokenizer.json', 'text.bin']);
+    expect(m.size).toBe(4958714382); // the zip is 4958715946: these files and its own few bytes
+  });
+  it('the word table and tokenizers are the same bytes as sebekblessing\'s', () => {
+    const at = IMAGE_MODELS.find((x) => x.id === 'anima-turbo-11');
+    for (const n of ['qwen_embed_q8.raw', 'qwen_tokenizer.json', 't5_tokenizer.json']) expect(m.files.find((f) => f.local === n).sha256).toBe(at.files.find((f) => f.local === n).sha256);
+  });
+  it('offers its seven sizes, LoRAs at every one, as its own build was read at import', () => {
+    expect(turboSizes(m)).toEqual(['512x512', '384x672', '672x384', '768x768', '576x1024', '1024x576', '1024x1024']);
+    expect(m.loraSizes).toEqual(turboSizes(m));
+    expect(m.sides).toEqual(sidesOfTurbo(turboSizes(m)));
+    expect(loraWhyNot(m, { width: 1024, height: 1024 })).toBe('');
+    expect(loraWhyNot(m, { width: 576, height: 1024 })).toBe('');
+    expect(m.defaults).toEqual({ steps: 8, cfg: 1, sampler: 'er_sde' });
+    expect(m.desc).toMatch(/12 GB phone use 768 and smaller/);
+  });
+  it('a 1024 picture on a phone under 16 GB says it may lag; 768 and smaller, and bigger phones, say nothing', () => {
+    const gb = (n) => ({ totalMem: n * 2 ** 30 });
+    expect(turboMemNote(m, { width: 1024, height: 1024 }, gb(11.2))).toMatch(/may lag while it draws \(768 runs smoothly\)/);
+    expect(turboMemNote(m, { width: 768, height: 768 }, gb(11.2))).toBe('');
+    expect(turboMemNote(m, { width: 576, height: 1024 }, gb(11.2))).toBe('');
+    expect(turboMemNote(m, { width: 1024, height: 1024 }, gb(15.3))).toBe('');
+    expect(turboMemNote(m, { width: 1024, height: 1024 }, null)).toBe('');
+    expect(turboMemNote(IMAGE_MODELS.find((x) => x.id === 'sdxl-illustrious'), { width: 1024, height: 1024 }, gb(11.2))).toBe('');
+  });
+});
+
+import { chroniclePick } from '../../src/ondevice.js';
+describe("Chronicle's pick (decision 383)", () => {
+  const nova = IMAGE_MODELS.find((x) => x.id === 'novaanime-v3-turbo-lora');
+  const gb = (n, soc = 'SM8750') => ({ totalMem: n * 2 ** 30, soc, abi: 'arm64-v8a' });
+  it('is NovaAnime, on an 8 Elite with the memory it needs only', () => {
+    expect(IMAGE_MODELS.filter((m) => chroniclePick(m, gb(11.5))).map((m) => m.id)).toEqual(['novaanime-v3-turbo-lora']);
+    expect(chroniclePick(nova, gb(7.6))).toBe(false); // too little memory
+    expect(chroniclePick(nova, gb(11.5, 'SM8650'))).toBe(false); // an 8 Gen 3: not the chip it was made for
+    expect(chroniclePick(nova, null)).toBe(false);
+    expect(chroniclePick(IMAGE_MODELS.find((x) => x.id === 'anima-turbo-11'), gb(11.5))).toBe(false); // not Chronicle's build
   });
 });

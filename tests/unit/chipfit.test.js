@@ -6,9 +6,9 @@ const elite = { soc: 'SM8750', abi: 'arm64-v8a' };
 const by = (id) => IMAGE_MODELS.find((m) => m.id === id);
 
 describe('chipFit', () => {
-  it('only Anima Turbo is made for the 8 Elite itself', () => {
+  it('only the Anima Turbo builds are made for the 8 Elite itself', () => {
     const exact = IMAGE_MODELS.filter((m) => chipFit(m, elite)?.exact).map((m) => m.id);
-    expect(exact).toEqual(['anima-turbo-11', 'anima-turbo-11-low']);
+    expect(exact).toEqual(['anima-turbo-11', 'anima-turbo-11-low', 'novaanime-v3-turbo-lora']);
     expect(chipFit(by('anima-turbo-11'), elite)).toMatchObject({ label: 'Made for your 8 Elite' });
   });
   it("local-dream's builds say their chip, and every image model says something on an 8 Elite", () => {

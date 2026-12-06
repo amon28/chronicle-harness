@@ -9,7 +9,7 @@
 
 The model card now says this.
 
-**First:** `cd ~/chronicle-harness && git pull`. The card is
+**Get the files:** `cd ~/chronicle-harness && git pull`. The card is
 `scripts/novaanime/share/README.md`. It says:
 - 8 Elite only;
 - use 768 and smaller on 12 GB phones;
@@ -31,7 +31,7 @@ ls -la $S
 
 | file | what it is |
 | --- | --- |
-| `novaanime-v3-turbo-8elite-lora.zip` | the model (about 2.5 GB) |
+| `novaanime-v3-turbo-8elite-lora.zip` | the model (about 5 GB) |
 | `README.md` | the model card: the page people see |
 | `NOTICE` | the attribution notice and what was changed (the licence requires it) |
 | `LICENSE.md` | the CircleStone Labs Non-Commercial License (the licence requires it) |
@@ -106,6 +106,25 @@ On `https://huggingface.co/<account>/novaanime-v3-turbo-8elite-lora`:
 
 With those, the app can list the build as a download: the address, size and hash pinned, as it does for
 sebekblessing's builds.
+
+## 7. The files for the app's download list (after 6)
+
+The app downloads a model file by file: each one is checked against its size and SHA-256, a broken download resumes
+at that file, and the phone never needs room for a 5 GB zip plus its unpacked copy. So the repository also gets the
+zip's files unpacked, in a folder `phone/`. The zip stays, for people who import it by hand.
+
+```bash
+P=~/nova/share-phone && rm -rf $P && mkdir -p $P
+unzip -q ~/nova/share/novaanime-v3-turbo-8elite-lora.zip -d $P
+ls -la $P/anima-turbo/                 # part0–3.bin, lora_slots.json, text.bin, dec.bin, the word tables, the tokenizers
+(cd $P/anima-turbo && sha256sum * > ../phone-SHA256SUMS && cat ../phone-SHA256SUMS)
+hf upload <account>/novaanime-v3-turbo-8elite-lora $P/anima-turbo phone --repo-type model
+```
+
+- Same files as in the zip, nothing added: check `ls` against the zip's `unzip -l`.
+- **Report back:** the `phone-SHA256SUMS` lines, and the commit the upload made (`hf` prints it, or the repository's
+  "Files" › history on huggingface.co).
+- The app side reads the sizes and hashes from Hugging Face once the repository is public, and pins that commit.
 
 ## Not part of this
 

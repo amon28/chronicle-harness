@@ -15,7 +15,7 @@ import { loraLine, lorasInUse, loraWhyNot } from '../loras.js';
 import { upkeepShown, wireUpkeep } from './upkeep-ui.js';
 import { cancelOther, lanEngineNow, lanOffered, makeOnOther, paintEngineChoice, wireLanEngine } from './lanengine-ui.js';
 import { cleanPath, getWorkspace, shotName, wsPut } from '../sandbox.js';
-import { mirrorUrl, chipFit, IMAGE_MODELS, samplersFor, samplerFor, cutFrom1024, ownId, ownKind, ownModel, speedLines, MAX_REFS, ULTRAFIX_PROMPT, ultrafixSettings, ultrafixStrength, ultrafixable, ultrafixWhyNot, isDitFamily, customDims, editsWithPictures, startsFromPictures, guidesWithPictures, TURBO_GUIDE, guideWhyNot, clampGuide, strideFor, OUT_STEPS, THINK_STEPS, UPSCALERS, clampCfg, cleanCfgPart, cfgStepsFor, clampSteps, clampStrength, cleanSampler, cleanSeed, imageDims, npuVariant, shapeOf, upscalerBuild, upscalerFor, npuCanMake, SAMPLERS, familyOf, samplerName, sidesFor, TEXT_MODELS, allTextModels, ctxChoices, customFromHf, deviceLine, fileName, fmtBytes, ggufFiles, memoryWarning, modelIdOf, npuBuild, picksFor, ramFor, ramGb, searchGguf, settingsOf, HELPERS, helperFor, helperOn, nearestSteps, stepName, stepsFor, stepsForHeat, suggestedFile, timingLine, tuned, urlOf, whyNot } from '../ondevice.js';
+import { mirrorUrl, chipFit, chroniclePick, turboMemNote, IMAGE_MODELS, samplersFor, samplerFor, cutFrom1024, ownId, ownKind, ownModel, speedLines, MAX_REFS, ULTRAFIX_PROMPT, ultrafixSettings, ultrafixStrength, ultrafixable, ultrafixWhyNot, isDitFamily, customDims, editsWithPictures, startsFromPictures, guidesWithPictures, TURBO_GUIDE, guideWhyNot, clampGuide, strideFor, OUT_STEPS, THINK_STEPS, UPSCALERS, clampCfg, cleanCfgPart, cfgStepsFor, clampSteps, clampStrength, cleanSampler, cleanSeed, imageDims, npuVariant, shapeOf, upscalerBuild, upscalerFor, npuCanMake, SAMPLERS, familyOf, samplerName, sidesFor, TEXT_MODELS, allTextModels, ctxChoices, customFromHf, deviceLine, fileName, fmtBytes, ggufFiles, memoryWarning, modelIdOf, npuBuild, picksFor, ramFor, ramGb, searchGguf, settingsOf, HELPERS, helperFor, helperOn, nearestSteps, stepName, stepsFor, stepsForHeat, suggestedFile, timingLine, tuned, urlOf, whyNot } from '../ondevice.js';
 import { checkLoaded, llamaSpeedTest, loadedLocal, localBusy, onLocalChange, retryGpu, setBeforeNative, setOnLengthRefused, setOnModelInfo, syncOnDevice, unloadLocal } from '../localllm.js';
 
 const native = Capacitor.isNativePlatform();
@@ -331,10 +331,12 @@ function whereBadge(m, b = el('span', 'od-badge od-where')) {
   return b;
 }
 function row(m) {
-  const r = el('div', 'od-row');
+  const rec = IMAGE_MODELS.includes(m) && chroniclePick(m, device);
+  const r = el('div', rec ? 'od-row od-rec' : 'od-row');
   r.dataset.id = m.id;
   const head = el('div', 'od-row-head');
   head.append(el('b', null, m.name));
+  if (rec) head.append(Object.assign(el('span', 'od-badge od-rec-badge', "★ Chronicle's pick"), { title: "Built for Chronicle and this phone's chip: LoRAs at every size, up to 1024 × 1024" }));
   if (m.gpu) head.append(el('span', 'od-badge', 'GPU'));
   if (m.engine === 'llama') head.append(whereBadge(m));
   if (m.mtp && !helperFor(m)) head.append(Object.assign(el('span', 'od-badge', 'MTP'), { title: 'Carries a multi-token-prediction head that can guess tokens ahead – on only if a speed test shows it is faster on this phone' }));
@@ -765,9 +767,12 @@ function render() {
     .forEach((m) => gl.append(row(m)));
   const il = $('#od-image-list');
   il.innerHTML = '';
-  // the ones on this phone first (decision 335), each group in the list's own order
+  // Chronicle's picks for this phone first (decision 383), then the ones on this phone (decision 335), each group in
+  // the list's own order
+  const pick = (m) => chroniclePick(m, device);
   const here = (m) => installed(m) || npuInstalled(m);
-  [...IMAGE_MODELS.filter(here), ...IMAGE_MODELS.filter((m) => !here(m))].forEach((m) => il.append(row(m)));
+  const rest = IMAGE_MODELS.filter((m) => !pick(m));
+  [...IMAGE_MODELS.filter(pick), ...rest.filter(here), ...rest.filter((m) => !here(m))].forEach((m) => il.append(row(m)));
   // the upscalers: on a Snapdragon (their NPU builds), once the phone is read
   const ups = $('#od-up-list');
   ups.innerHTML = '';
@@ -1116,7 +1121,7 @@ function sizeNote() {
           : (cutFrom1024(f) || dit || ownNpu) && m?.own !== 'sdxlmnn'
             ? ' · on the NPU'
             : '';
-  $('#od-size-note').textContent = `${d.width} × ${d.height} pixels${note}`;
+  $('#od-size-note').textContent = `${d.width} × ${d.height} pixels${note}${turboMemNote(m, d, device)}`;
 }
 // NPU builds this phone can no longer run (decision 312 review): their space back in one tap
 $('#od-orphans-del').onclick = async () => {

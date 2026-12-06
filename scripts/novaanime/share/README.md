@@ -10,17 +10,51 @@ tags:
   - qnn
   - snapdragon
   - android
-  - not-for-all-audiences
 ---
 
 # NovaAnime v3 Turbo for the Snapdragon 8 Elite NPU, with LoRA slots
+
+### LoRAs from Civitai, on the phone's NPU, no PC needed
+
+Download an Anima LoRA (kohya or diffusion-pipe format), pick it in Chronicle and draw: up to four at once, each at the
+strength you choose. No conversion and no new build.
+
+<table>
+  <tr>
+    <td><img src="sample-768-yukata.png" width="256" alt="A girl in a white yukata with red flowers"></td>
+    <td><img src="sample-768-rooftop.png" width="256" alt="A girl on a rooftop at dusk"></td>
+    <td><img src="sample-768-mountains.png" width="256" alt="Mountains above a green valley"></td>
+  </tr>
+  <tr>
+    <td>768 × 768, CFG 1.5 on the first 6 steps, 29 s</td>
+    <td>768 × 768, CFG 3 on the first 6 steps, 30 s</td>
+    <td>768 × 768, CFG 3 on the first 6 steps, 30 s</td>
+  </tr>
+  <tr>
+    <td><img src="sample-768-lora-fiaruud.png" width="256" alt="A red-haired girl in a blue uniform"></td>
+    <td><img src="sample-768-lora-remielle.png" width="256" alt="A pink-haired girl with white wings"></td>
+    <td><img src="sample-1024-lora-remielle.png" width="256" alt="A pink-haired girl with dark wings, reaching out"></td>
+  </tr>
+  <tr>
+    <td>768 × 768, one LoRA (FiaRuud), CFG 1, 25 s</td>
+    <td>768 × 768, two LoRAs (Remielle and ANIFR), CFG 1, 25 s</td>
+    <td>1024 × 1024, one LoRA (Remielle), CFG 3, 108 s</td>
+  </tr>
+</table>
+
+Made on a 12 GB Snapdragon 8 Elite phone in Chronicle: 8 steps, ER-SDE. The top row has no LoRA; the bottom row uses
+LoRAs at strength 1, loaded by the app with no new build. The times are for the whole picture.
 
 An **unofficial** phone build of [Nova Anime AM](https://civitai.com/models/2604424) v3.0 A by Crody. That is a
 fine-tune of CircleStone Labs' [Anima](https://huggingface.co/circlestone-labs/Anima), merged here with Anima Turbo
 v1.1. It is compiled for the **Snapdragon 8 Elite's NPU** (Hexagon v79) with Qualcomm's QAIRT 2.50.40. It makes a
 picture in about 8 steps with CFG 1.
 
-**LoRAs:** every picture size is in two versions: the plain one, and one with LoRA "slots". An app fills the slots from
+> **For now it works only in the [Chronicle](https://github.com/amon28/chronicle-harness) app** (Android). The zip is
+> in Chronicle's own format: the drawing model is split into four pieces, and the LoRA slots follow Chronicle's own
+> layout (`lora_slots.json`). Other apps cannot load it, and it does not run on a PC.
+
+**LoRAs:** every picture size is in two versions: the plain one, and one with LoRA "slots". Chronicle fills the slots from
 a LoRA file (kohya or diffusion-pipe, made for Anima), at the strength you choose, with no new build. Pictures with no
 LoRA use the plain version. Drawing with LoRAs takes about 18 % longer.
 
@@ -30,9 +64,10 @@ LoRA use the plain version. Drawing with LoRAs takes about 18 % longer.
 
 - **Phones: a Snapdragon 8 Elite (SM8750) only.** That includes the Galaxy S25's "8 Elite for Galaxy". The files are
   compiled for that NPU and will not load on any other chip: not the older 8 Gen 3, and not the newer 8 Elite Gen 5.
-  Check your phone's chip before downloading about 2.5 GB.
-- **The app:** [Chronicle](https://github.com/amon28/chronicle-harness): Image Studio › Models › Image › **＋ Add a
-  converted model (.zip)**, then pick the zip. Its own engine runs the files. Its NPU runtime must be 2.51 or newer.
+  Check your phone's chip before downloading about 5 GB.
+- **The app: [Chronicle](https://github.com/amon28/chronicle-harness) only.** In Chronicle: Image Studio › Models ›
+  Image › **＋ Add a converted model (.zip)**, then pick the zip. Its own engine runs the files. Its NPU runtime must be
+  2.51 or newer.
 - **Sizes:** 512 × 512, 768 × 768 and 1024 × 1024; 384 × 672 and 672 × 384; 576 × 1024 and 1024 × 576. LoRAs work at
   all of them.
 - **Settings:** about 8 steps, CFG 1 (up to 3 with what to leave out), Euler or ER-SDE.

@@ -609,6 +609,32 @@ test('/imagine opens the Image Studio with the prompt', async ({ app }) => {
   await expect(app.locator('#od-prompt')).toHaveValue('a castle');
 });
 
+// decision 383: a build made for Chronicle comes first, labelled, only on a phone it was made for with the memory it needs
+for (const [what, soc, ram, first] of [
+  ['an 8 Elite with 12 GB', 'SM8750', 11.5, true],
+  ['an 8 Elite with 8 GB', 'SM8750', 7.6, false],
+  ['an 8 Gen 3 with 12 GB', 'SM8650', 11.5, false],
+]) {
+  test(`Chronicle's pick in the Image list: ${what}`, async ({ app }) => {
+    await app.addInitScript(([s, r]) => { globalThis.__soc = s; globalThis.__ramGb = r; }, [soc, ram]);
+    await app.addInitScript(fakes);
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    await openOnDevice(app);
+    await app.click('#models-sheet .od-tab[data-tab="image"]');
+    await expect(app.locator('#od-image-list .od-row').first()).toBeVisible();
+    const row = app.locator('#od-image-list .od-row[data-id="novaanime-v3-turbo-lora"]');
+    if (first) {
+      await expect(app.locator('#od-image-list .od-row').first()).toHaveAttribute('data-id', 'novaanime-v3-turbo-lora');
+      await expect(row.locator('.od-rec-badge')).toHaveText("★ Chronicle's pick");
+      await expect(row).toHaveClass(/od-rec/);
+    } else {
+      await expect(app.locator('#od-image-list .od-row').first()).not.toHaveAttribute('data-id', 'novaanime-v3-turbo-lora');
+      await expect(app.locator('#od-image-list .od-rec-badge')).toHaveCount(0);
+    }
+  });
+}
+
 // decision 293: the NPU build for this chip (decision 312: Qualcomm's runtime ships in the app – nothing else to download)
 test('a Snapdragon phone gets the NPU build of an image model, and images are made on the NPU', async ({ app }) => {
   await app.addInitScript(fakes);
@@ -623,7 +649,8 @@ test('a Snapdragon phone gets the NPU build of an image model, and images are ma
   await expect(app.locator('.od-row[data-id="anima-novaanime3-turbo"] .od-chip')).toHaveAttribute('title', /not made for it/);
   await expect(app.locator('.od-row[data-id="sd-qteamix"] .od-chip')).toHaveText('8 Gen 2+ build');
   await expect(app.locator('.od-row[data-id="dit-zimage-turbo"] .od-chip')).toHaveText('Not chip-specific');
-  await expect(app.locator('#od-image-list .od-chip.ok')).toHaveCount(2);
+  await expect(app.locator('#od-image-list .od-chip.ok')).toHaveCount(3); // Anima Turbo, its Low memory build, NovaAnime with LoRAs (decision 382)
+  await expect(app.locator('.od-row[data-id="novaanime-v3-turbo-lora"] .od-chip')).toHaveText('Made for your 8 Elite');
   await app.locator('.od-row[data-id="sd-qteamix"] .od-acts .ghost-btn').click();
   await toStudio(app);
   await expect(app.locator('#od-imagine')).toBeVisible({ timeout: 5000 });
@@ -1455,8 +1482,10 @@ test('Anima on a 12 GB phone: Low RAM on by default, may be switched off, and a 
   const an = app.locator('.od-row[data-id="anima-wai-turbo"]');
   await expect(an).toContainText('on this phone', { timeout: 10000 });
   // decision 335: the one on the phone comes first in the list (it is eleventh in the list's own order)
-  await expect(app.locator('#od-image-list > .od-row').first()).toHaveAttribute('data-id', 'anima-wai-turbo');
-  await expect(app.locator('#od-image-list > .od-row').nth(1)).toHaveAttribute('data-id', 'sd-absolutereality');
+  // Chronicle's pick for this phone first (decision 383), then the ones on the phone (decision 335)
+  await expect(app.locator('#od-image-list > .od-row').first()).toHaveAttribute('data-id', 'novaanime-v3-turbo-lora');
+  await expect(app.locator('#od-image-list > .od-row').nth(1)).toHaveAttribute('data-id', 'anima-wai-turbo');
+  await expect(app.locator('#od-image-list > .od-row').nth(2)).toHaveAttribute('data-id', 'sd-absolutereality');
   const low = an.locator('.od-anima label', { hasText: 'Low RAM' });
   await expect(low.locator('input')).toBeChecked();
   await expect(low.locator('input')).toBeEnabled();

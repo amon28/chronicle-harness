@@ -7,7 +7,10 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 src="$here/android/app/src/main/cpp/host-test"
 out="${LLAMA_HOST_BUILD:-$here/.cache/llama-host}"
 mkdir -p "$(dirname "$out")"
-cmake -S "$src" -B "$out" -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON > "$out.log" 2>&1 || { tail -30 "$out.log"; exit 1; }
+# one fixed CPU target (AVX2, FMA, F16C – no AVX-512), not this machine's own (decision 381): the checks compare a warm
+# engine's greedy reply with a cold one's word for word, and a tiny model's near-ties fall either way with each CPU's
+# rounding, so a build for the CI runner's CPU passed or failed by which machine it got. LLAMA_HOST_NATIVE=ON for speed.
+cmake -S "$src" -B "$out" -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE="${LLAMA_HOST_NATIVE:-OFF}" > "$out.log" 2>&1 || { tail -30 "$out.log"; exit 1; }
 cmake --build "$out" --target engine_test -j"$(nproc)" >> "$out.log" 2>&1 || { grep -E "error|Error" "$out.log" | head -30; exit 1; }
 rc=0
 for m in "$@"; do

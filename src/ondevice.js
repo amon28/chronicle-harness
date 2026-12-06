@@ -545,8 +545,51 @@ const ANIMA_TURBO_MODELS = [
   },
 ].map((m) => ({ style: 'anime', ...m, file: m.id, size: m.files.reduce((n, f) => n + f.size, 0), license: 'CircleStone Labs Non-Commercial License', defaults: { steps: 8, cfg: 1, sampler: 'euler' }, minRam: 8, params: 'Anima 2B', family: 'animaturbo', npuOnly: true, sides: [768, 512], stepChoices: TURBO_STEPS }));
 
+// NovaAnime v3 Turbo with LoRA slots (decision 382): Crody's Nova Anime merged with Anima Turbo v1.1, built on the owner's
+// PC with the scripts in scripts/novaanime/ (decisions 357, 378) and shared on Hugging Face under CircleStone's licence.
+// Seven sizes up to 1024 × 1024, every one with LoRA slots. Pinned commit, every file checked; its prompt reader word
+// table and tokenizers are the same bytes as sebekblessing's.
+const NA = (path, local, size, sha256) => dit('Amon28/novaanime-v3-turbo-8elite-lora', '0902517a5d28f7d2916cbc07c7f0d10f0ee177f5', path, local, size, sha256);
+const NOVA_SIZES = ['512x512', '384x672', '672x384', '768x768', '576x1024', '1024x576', '1024x1024'];
+const NOVA_ANIME_MODELS = [
+  {
+    id: 'novaanime-v3-turbo-lora',
+    name: 'NovaAnime v3 · 8 Elite · LoRA',
+    pick: true, // made for Chronicle (decision 383)
+    desc: 'Nova Anime (by Crody) as an 8-step Anima Turbo, with LoRAs at every size up to 1024 × 1024. On a 12 GB phone use 768 and smaller: 1024 works, but the phone lags while it draws',
+    files: [
+      NA('phone/text.bin', 'text.bin', 585802136, '633923221c78b2a2d3819990f09cf6fc70e9660fc39a15996f30c69ba4ab1458'),
+      NA('phone/qwen_embed_q8.raw', 'qwen_embed_q8.raw', 156190208, 'fb6245ef25bb7ec7da86f34b43cbd0d268893374983c47d4a15bf0c42f8e327a'),
+      NA('phone/part0.bin', 'part0.bin', 1036279808, 'f84d9c9386be04709e5b81c5e3058c7743b52090dce82e1cad3dd0ae327ab7f2'),
+      NA('phone/part1.bin', 'part1.bin', 1020862464, '8eaa742c77d1fdaa3e21696160a26999f77ba5a3edb97654e860c6e281e44273'),
+      NA('phone/part2.bin', 'part2.bin', 1020825600, '75dfdba37a447f72044a84ea975ceec852651e7507d9e028061b0c1c300ec17b'),
+      NA('phone/part3.bin', 'part3.bin', 1026936832, '92a706ef87c3fa3a82bbaa9175a9838b910a9ab34eb3c0cf2a74ed9a776755db'),
+      NA('phone/lora_slots.json', 'lora_slots.json', 6122, '2d4989b6cac22fde4f53246ef452631e2716788f5fcf26acf1f9c21731afdd80'),
+      NA('phone/dec.bin', 'dec.bin', 32165888, '1cc863baddf61c2518974f3d865baa40467b4314459af7759ae0029f6459458b'),
+      NA('phone/t5_embed_f16.raw', 't5_embed_f16.raw', 65798144, 'a4a644639a6998e5c3be447b6f6d2677921ece857e196794224e295e184264be'),
+      NA('phone/qwen_tokenizer.json', 'qwen_tokenizer.json', 11422924, '476870a1f2fb6f6a2759a6ede2383bf9d5d738f17844563b65c91965b722ae09'),
+      NA('phone/t5_tokenizer.json', 't5_tokenizer.json', 2424256, '6cd1badb7467cdab971403bbeb1945070ca385652385a2b6549f672b08089dfc'),
+    ],
+  },
+].map((m) => ({ style: 'anime', ...m, file: m.id, size: m.files.reduce((n, f) => n + f.size, 0), license: 'CircleStone Labs Non-Commercial License', defaults: { steps: 8, cfg: 1, sampler: 'er_sde' }, minRam: 10, params: 'Anima 2B', family: 'animaturbo', npuOnly: true, sizes: NOVA_SIZES, loraSizes: NOVA_SIZES, sides: [1024, 768, 512], stepChoices: TURBO_STEPS }));
+
+/**
+ * Decision 383: a build made for Chronicle (its own LoRA slots, its engine), shown first with a label – only on a phone it
+ * was compiled for (chipFit exact: the 8 Elite with the app's NPU runtime) and with the memory it needs.
+ */
+export const chroniclePick = (m, device) => !!m?.pick && !!chipFit(m, device)?.exact && fits(m, device);
+
+/**
+ * Decision 382: a picture larger than 768 × 768 (the 1024 class) nearly fills a 12 GB phone with an Anima Turbo model –
+ * the owner's NovaAnime test drew 1024 × 1024 on 12 GB, but the phone lagged while it did; 768 ran smoothly.
+ */
+export function turboMemNote(m, dims, device) {
+  if (familyOf(m) !== 'animaturbo' || !device?.totalMem || ramGb(device) >= 14 || !dims) return '';
+  return dims.width * dims.height > 768 * 768 ? ' · on a phone with less than 16 GB this size nearly fills the memory: it works, but the phone may lag while it draws (768 runs smoothly)' : '';
+}
+
 /** Every image model: SD 1.5 (CPU/GPU, and the NPU builds below), then SDXL and the DiT models (the NPU only). */
-export const IMAGE_MODELS = [...SD15_MODELS, ...SDXL_MODELS, ...ANIMA_MODELS, ...ANIMA_TURBO_MODELS, ...DIT_MODELS];
+export const IMAGE_MODELS = [...SD15_MODELS, ...SDXL_MODELS, ...ANIMA_MODELS, ...ANIMA_TURBO_MODELS, ...NOVA_ANIME_MODELS, ...DIT_MODELS];
 /** The engine a model runs on: sd15 · sdxl · zimage · klein · qwen21 · krea2turbo (decision 316). */
 export const familyOf = (m) => m?.family || 'sd15';
 /** The DiT models (local-dream's DiT engine): their own sampler and guidance, any size 512–2048. */

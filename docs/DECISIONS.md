@@ -5293,7 +5293,7 @@ took about 7 hours) and let others build their own.
 **What changed:**
 - **The model card** (`scripts/novaanime/share/README.md`) says plainly that only the 8 Elite runs it, the Galaxy S25's
   "8 Elite for Galaxy" included, and not the 8 Gen 3 or the 8 Elite Gen 5. It warns to check the chip before the
-  2.5 GB download.
+  5 GB download.
 - **A "Build it yourself" section:** where the scripts and guides are; what it takes (QAIRT, about 80 GB of disk, about
   48 GB of memory and swap, about 7 hours); and what another chip needs: the packing step, the prompt reader and
   decoder compiled for it, and an app with its runtime. Builds for other chips are untested.
@@ -5301,3 +5301,102 @@ took about 7 hours) and let others build their own.
   instead of being written into the packing config.
 
 **Tests:** `bash -n`, and the packing config made with the defaults is valid JSON with the 8 Elite's values.
+
+## 381 – The GGUF engine's CI test gives the same result on every runner
+
+**What happened:** the public repository's `llama-engine` job failed after a push that did not touch the engine: 5 checks
+the first time, 2 on a rerun, none on the push before. Every failure was a warm engine (which keeps its memory of the
+chat) answering differently from a cold one on the same chat.
+
+**Why:**
+- The checks compare greedy replies word for word, with the tiny SmolLM2 135M.
+- The test built the engine for the runner's own CPU (`GGML_NATIVE=ON`). A warm engine reads the chat in two pieces
+  and a cold one at once, so their 16-bit memories round a little differently.
+- On some CPUs a near-tie tipped: "the cat's paws" warm, "the cat's body" cold. The same happened when only the start
+  of a reply was compared.
+- So the outcome depended on which machine the job got.
+- **Reproduced here:**
+  - built for AVX2 (no AVX-512), the same 5 checks fail as in the first CI run;
+  - built for this machine's AVX-512, all pass.
+- Not a bug in the kept memory: Qwen3.5 0.8B matches exactly in every case.
+
+**What changed:**
+- **`scripts/test-llama-host.sh`** builds for one fixed CPU target: AVX2, FMA, F16C, no AVX-512. Every x86 runner
+  computes the same numbers, so what passes here passes in CI. `LLAMA_HOST_NATIVE=ON` builds for the machine instead.
+- **`engine_test.cpp`:** a model under 300M parameters runs its warm/cold checks with 8-bit memory, which rounds
+  these differences away. It is exact on both builds. The larger model keeps the app's 16-bit memory and stays exact.
+
+**Tests:** the engine's checks with both models, built for the fixed target and for this machine: 68 ok, none failed.
+
+## 382 – NovaAnime with LoRAs in the app's download list
+
+**Shared:** the owner published the build of decision 378 on Hugging Face,
+[`Amon28/novaanime-v3-turbo-8elite-lora`](https://huggingface.co/Amon28/novaanime-v3-turbo-8elite-lora):
+- the zip, for importing by hand;
+- `phone/`, the same files unpacked, for the app (step 7 of `docs/novaanime-hf-upload.md`);
+- the model card, NOTICE and licences.
+
+The card the owner's session published is now `scripts/novaanime/share/README.md`. It has a gallery and says it works
+only in Chronicle.
+
+**The download list:** "NovaAnime v3 · 8 Elite · LoRA" (`novaanime-v3-turbo-lora`).
+- **Pinned:**
+  - the eleven files of `phone/` at commit `0902517a`, each with its size and SHA-256 as Hugging Face reports them
+    (`lora_slots.json` and `t5_tokenizer.json` are not in LFS: hashed here);
+  - they match the `phone-SHA256SUMS` the owner's session made;
+  - 4,958,714,382 bytes in all, the zip's size less its own few bytes;
+  - its Qwen word table and both tokenizers are the same bytes as sebekblessing's.
+- **Sizes:** the seven of the 1024 rebuild, LoRAs at each one (`sizes` and `loraSizes`, as an import reads them from
+  the files), so 1024, 768 and 512 are offered.
+- **Other settings:**
+  - ER-SDE by default (the owner's choice in every test), 8 steps, CFG 1;
+  - RAM 10 GB or more;
+  - made for the 8 Elite (`chipFit` says so).
+- **Its name** sets it apart from local-dream's "NovaAnime v3 · Turbo" (an 8 Gen 3 build without LoRAs).
+- **The engine** finds `lora_slots.json` beside the pieces, as for an imported build.
+
+**Memory at 1024:** the owner's test on a 12 GB phone drew 1024 × 1024 but the phone lagged; 768 ran smoothly.
+- The description says so.
+- A new note under the size (`turboMemNote`): on a phone under 14 GiB (16 GB phones report about 15), an Anima Turbo
+  picture larger than 768 × 768 adds "on a phone with less than 16 GB this size nearly fills the memory: it works, but
+  the phone may lag while it draws (768 runs smoothly)". The same holds for an imported 1024 build.
+
+**Tests:**
+- unit:
+  - the pins, the files against the zip's, the shared bytes;
+  - the sizes and LoRA sizes, the defaults;
+  - the note: at 1024 under 16 GB only, not at 768, 576 × 1024, on a 16 GB phone, or for another family.
+- The catalogue's own checks: every file pinned; the small layout file allowed.
+
+**Not tested on the phone:** downloading it from the list. The owner's import of the same files worked (decision 378).
+
+**In the gate:**
+- **`ondevice.spec.js`** counted two models made for the 8 Elite; it is three now, and NovaAnime's chip label is
+  checked too.
+- **A flaky test fixed:** `ccunsent.spec.js` "editing an older message forks the session" read the last reply before
+  the new one was on screen, the race of decision 379. Its `turn` now waits for its own message's echo. Three runs of
+  the file pass.
+- `ccswitchtools.spec.js` failed once and passed in every rerun since.
+
+## 383 – Chronicle's pick: the build made for Chronicle comes first
+
+**Asked:** put NovaAnime at the top of the list with a label, since it was made for Chronicle, but only on the phones
+it is right for.
+
+**What changed:**
+- **The mark:** a model can be marked as made for Chronicle (`pick: true`); NovaAnime v3 · 8 Elite · LoRA is.
+- **`chroniclePick(m, device)`:** true only on a phone it was compiled for (`chipFit` exact: an 8 Elite, with the app's
+  NPU runtime) and with the memory it needs (`fits`: 10 GB).
+- **On such a phone:**
+  - it comes first in the Image list, before the models already on the phone;
+  - it gets a "★ Chronicle's pick" label in the accent colour and an accent border. The label's tooltip says why:
+    built for Chronicle and this chip, LoRAs at every size up to 1024 × 1024.
+- **On any other phone** (another chip, or less memory) the list is as before, with no label.
+
+**Tests:**
+- unit: the pick is NovaAnime on an 8 Elite with 11.5 GB; not with 7.6 GB, not on an 8 Gen 3, not with no phone read,
+  never for sebekblessing's Anima Turbo.
+- e2e: the Image list on an 8 Elite with 12 GB (first, labelled), with 8 GB, and on an 8 Gen 3 with 12 GB (neither).
+- The decision-335 test (Anima on a 12 GB 8 Elite phone, installed model first) now expects the pick first, then the
+  installed model, then the rest. Gate: lint 0, unit 1946 passed, e2e 35/35 in ondevice.spec.js after the fix; the
+  perf.spec.js:276 history poll failed once in the full run and passed alone (unrelated timing).

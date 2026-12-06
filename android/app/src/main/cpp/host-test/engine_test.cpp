@@ -364,6 +364,19 @@ int main(int argc, char **argv) {
     std::string inf = info(e);
     printf("model: %s\n", inf.c_str());
     CHECK(inf.find("\"kv\":\"f16\"") != std::string::npos, "the context memory in 16 bits at 2048 tokens (decision 346)");
+    // decision 381: a tiny model (SmolLM2 135M) has near-ties a 16-bit memory's rounding tips either way by how the chat
+    // was read in pieces (warm: in two, cold: at once), so its greedy reply could part from a cold engine's a sentence
+    // in – on some CPUs, not others. Its warm/cold checks below use 8-bit memory, which is exact here; the larger model
+    // keeps the app's 16-bit memory, exactly.
+    const bool tiny = num(inf, "params") > 0 && num(inf, "params") < 300000000;
+    if (tiny) {
+        free_engine(e);
+        o.kv_q8_above = 0;
+        e = load(path, o, err);
+        if (!e) { printf("load failed: %s\n", err.c_str()); return 1; }
+        inf = info(e);
+        CHECK(inf.find("\"kv\":\"q8_0\"") != std::string::npos, "a tiny model's checks run with 8-bit memory (decision 381)");
+    }
     const bool mtp = inf.find("\"mtp\":true") != std::string::npos;
     const bool swa = inf.find("\"swa\":true") != std::string::npos; // side requests do not keep its memory (by design)
 

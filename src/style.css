@@ -1275,6 +1275,9 @@ html, body { overflow-x: hidden; }
 .od-row-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .od-badge { font-size: 0.6875rem; padding: 1px 6px; border-radius: 6px; border: 1px solid var(--line); color: var(--text-3); }
 .od-badge.ok { color: var(--accent, var(--text)); border-color: currentColor; }
+/* decision 383: a build made for Chronicle, first in the list on the phones it was made for */
+.od-row.od-rec { border-color: var(--accent, var(--line)); }
+.od-badge.od-rec-badge { color: var(--accent, var(--text)); border-color: currentColor; font-weight: 600; }
 .od-mtp { font-size: 0.8125rem; margin-top: 4px; }
 /* a text model's settings (decision 298) */
 .od-tuned { font-size: 0.8125rem; margin-top: 4px; }
