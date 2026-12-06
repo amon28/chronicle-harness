@@ -5400,3 +5400,19 @@ it is right for.
 - The decision-335 test (Anima on a 12 GB 8 Elite phone, installed model first) now expects the pick first, then the
   installed model, then the rest. Gate: lint 0, unit 1946 passed, e2e 35/35 in ondevice.spec.js after the fix; the
   perf.spec.js:276 history poll failed once in the full run and passed alone (unrelated timing).
+
+## 384 – README: why Chronicle exists, the Image Studio pictures, the Hugging Face build
+
+**Asked:** update the public README: the owner's note on why they made Chronicle, the two Image Studio screenshots, and
+the link to the NovaAnime build on Hugging Face. Use as few CI runs as possible.
+
+- A "Why I made it" section after the opening lines. It is the owner's own words, with the spelling tidied.
+- "Pictures made on the phone": the two screenshots (with a LoRA, 25 s; without, 30 s), shrunk to 540 px JPEGs with
+  no metadata. Under them: the Hugging Face link, and that the build works only in Chronicle and only on the 8 Elite,
+  is about 5 GB, and makes a 12 GB phone lag at 1024 × 1024. The Image Studio bullet links the build too.
+- The licence section is unchanged: no licence has been chosen, so all rights are reserved.
+- HANDOFF.md: where the on-device model and Image Studio code is, and when CI runs. The tests run on pushes to main and
+  on PRs, and the APK only on main or with `[apk]`. A commit that changes only `.md` files runs nothing, but pictures
+  are not `.md`, so this commit says `[skip ci]`. Pushes to the work branch run no CI at all.
+
+**Tests:** docs only; no code changed, so no gate.

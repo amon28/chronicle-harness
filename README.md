@@ -4,6 +4,11 @@ Chronicle is an Android app for chatting with AI models, roleplaying with charac
 
 It is a personal, unofficial project. It is not affiliated with Anthropic, OpenCode or any model provider.
 
+## Why I made it
+
+Chronicle is a personal project of mine: a harness I can use far away from my PC. I have already done a lot with it:
+modding my router, building a web page for the router, and using an agent to reach my PC remotely.
+
 ## Built with Claude
 
 Almost all of this code was written by **Claude** (Anthropic's AI model), working through **Claude Code**, with a person deciding what to build, testing it on a real phone and reporting what broke. The design notes in [`docs/DECISIONS.md`](docs/DECISIONS.md) are the record of that work. Expect the strengths and weaknesses that come with it: a lot was built quickly and is covered by automated tests, but not every feature has been tried on every phone.
@@ -38,7 +43,7 @@ You don't need Claude at all: any OpenAI-compatible provider works, and the app 
 **Pictures on the phone.** The Image Studio makes pictures with no server and no account:
 
 - local-dream's engines (SD 1.5, SDXL, Z-Image Turbo, FLUX Klein, Qwen Image and others) on the NPU, GPU or CPU: start from a picture, paint what to change, 4× upscaling, your own SD 1.5 models with LoRAs;
-- Anima Turbo (anime) on the app's own engine for the Snapdragon 8 Elite's NPU, with models you build on a PC (NovaAnime, JANIMA): CFG, ER-SDE and other samplers, a picture's layout to follow, and **LoRAs added on the phone** – up to four at once, at the strength you choose, with their trigger words read from the file;
+- Anima Turbo (anime) on the app's own engine for the Snapdragon 8 Elite's NPU, with models you build on a PC (NovaAnime, JANIMA): CFG, ER-SDE and other samplers, a picture's layout to follow, and **LoRAs added on the phone** – up to four at once, at the strength you choose, with their trigger words read from the file. A ready-made NovaAnime build is [on Hugging Face](https://huggingface.co/Amon28/novaanime-v3-turbo-8elite-lora) and in the app's download list;
 - saved prompts, a picture history, settings pasted as text, and any chat model can ask for a picture.
 
 **Your data.** Everything stays on your phone. API keys are kept in the Android Keystore. Backup and restore make one zip, and "Export everything" also carries keys, git histories and the Linux home folder, so you can move to another phone.
@@ -57,7 +62,18 @@ The full feature list is in [`docs/FEATURES.md`](docs/FEATURES.md).
 
 The pictures are made from the app itself with made-up chats (`SCREENSHOTS=1 npx playwright test tests/e2e/screenshots.spec.js`).
 
-### A picture made on the phone
+### Pictures made on the phone
+
+| With a LoRA added on the phone | Without a LoRA |
+| --- | --- |
+| <img src="docs/screenshots/studio-lora.jpg" width="270" alt="The Image Studio showing a red-haired anime girl in a blue uniform, with the time each step took and the LoRA used"> | <img src="docs/screenshots/studio-rooftop.jpg" width="270" alt="The Image Studio showing an anime girl on a rooftop at dusk, with the time each step took"> |
+| 768 × 768 in 25 s: 8 steps, CFG 1, one character LoRA (FiaRuud) | 768 × 768 in 30 s: 8 steps, CFG 3 on the first 6 |
+
+Both are the Image Studio on a 12 GB Snapdragon 8 Elite phone's NPU, with the
+[NovaAnime v3 Turbo build](https://huggingface.co/Amon28/novaanime-v3-turbo-8elite-lora) from Hugging Face. That build
+works only in Chronicle and only on the Snapdragon 8 Elite. Other chips need their own build, which takes hours on a PC,
+and the model card says how to make one. It is about 5 GB. On a phone with 12 GB of memory, 768 × 768 runs smoothly;
+1024 × 1024 works, but the phone may lag while it draws.
 
 <img src="docs/screenshots/anima-turbo-lora.png" width="384" alt="An anime girl with pink hair, white feathered wings, a white dress and white thighhighs, sitting on a dark floor">
 
