@@ -83,10 +83,13 @@ jobs:
       - name: Check the engine programs' libraries
         run: scripts/check-engines.sh chronicle.apk
 
+      # kept one day only: the same APK is in the "latest" release, and every kept copy (about 77 MB) counts against the
+      # account's Actions storage (0.5 GB on the free plan, billed by GB-hours: an old copy costs until it expires)
       - uses: actions/upload-artifact@v4
         with:
           name: chronicle-apk
           path: chronicle.apk
+          retention-days: 1
 
       - name: Publish to the "latest" release
         uses: softprops/action-gh-release@v2

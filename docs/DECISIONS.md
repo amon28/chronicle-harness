@@ -5416,3 +5416,25 @@ the link to the NovaAnime build on Hugging Face. Use as few CI runs as possible.
   are not `.md`, so this commit says `[skip ci]`. Pushes to the work branch run no CI at all.
 
 **Tests:** docs only; no code changed, so no gate.
+
+## 385 – The APK artifact is kept one day
+
+**Asked:** GitHub warned that the account had used 90 % of its 0.5 GB of Actions storage.
+
+- Every APK build kept its APK as an artifact for GitHub's default of 90 days. The same APK is in the "latest" release,
+  so that copy was only taking up space. In the private repo that was 222 artifacts (about 1.35 GB in the newest 100
+  still live); in the public repo, 15 (about 470 MB, the newest at 77 MB each).
+- Storage is billed in GB-hours over the month, so each copy costs until it expires. GitHub's docs say compute is free
+  in public repos but do not say the same for storage, so the public repo's artifacts may count too.
+- `retention-days: 1` on the APK upload. The test report on failure was already 7 days.
+- The artifacts already kept stay until they expire (February–March) unless they are deleted.
+
+## 386 – README: a friendlier sample picture
+
+**Asked:** replace the Remielle picture at the end of "Pictures made on the phone". It could look suggestive and put
+people off.
+
+- It is now the owner's 1024 × 576 NovaAnime picture: a smiling, winking girl on a sofa by a window. The PNG is kept as
+  the app saved it, so its prompt and settings still go back into the Image Studio. The caption gives only what the
+  file says: 1024 × 576, 8 steps, CFG 1. The file has no timings, so the old caption's times are gone.
+- The old file is removed from the tree (it stays in git history).
