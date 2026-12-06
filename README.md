@@ -75,9 +75,9 @@ works only in Chronicle and only on the Snapdragon 8 Elite. Other chips need the
 and the model card says how to make one. It is about 5 GB. On a phone with 12 GB of memory, 768 × 768 runs smoothly;
 1024 × 1024 works, but the phone may lag while it draws.
 
-<img src="docs/screenshots/anima-turbo-lora.png" width="384" alt="An anime girl with pink hair, white feathered wings, a white dress and white thighhighs, sitting on a dark floor">
+<img src="docs/screenshots/novaanime-1024x576.png" width="540" alt="A pink-haired anime girl in a white jacket and blue skirt, winking and smiling, sitting on a sofa by a sunny window">
 
-Made in the Image Studio on a Snapdragon 8 Elite phone's NPU: a NovaAnime build of Anima Turbo, with a character LoRA from Civitai added on the phone. 768 × 768, 8 steps, Euler, CFG 1. It took 0.9 s to read the prompt, 4.7 s to load the LoRA and 17.1 s to draw. The PNG carries its prompt and settings, so the Image Studio can take them back in. Anima's weights are under a non-commercial licence.
+Made in the Image Studio on a Snapdragon 8 Elite phone's NPU with the NovaAnime build: 1024 × 576, 8 steps, CFG 1. The PNG carries its prompt and settings, so the Image Studio can take them back in. Anima's weights are under a non-commercial licence.
 
 ## Install
 
