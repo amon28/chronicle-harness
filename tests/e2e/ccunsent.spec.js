@@ -209,6 +209,48 @@ test.describe('going back further in a Claude Code roleplay', () => {
     expect(again).not.toContain('Earlier in this chat');
   });
 
+  // Decision 389: a retry made another version in a copied session; swiped back to the first one, the next message goes
+  // on from a copy of the session that version ended in – not a new session told "the chat changed"
+  test('a reply swiped back to after a retry: the next message goes on from that version\'s session', async ({ app }) => {
+    await open(app, 41805);
+    const sid = /Echo from (s\d+)/.exec(await turn(app, 'echo one'))[1];
+    expect(await turn(app, 'echo two')).toContain(`Echo from ${sid}`);
+    await reply(app).locator('button[aria-label="Retry"]').click();
+    await expect(reply(app).locator('.pager')).toContainText('2/2', { timeout: 15000 });
+    const again = await done(app);
+    expect(again).toMatch(new RegExp(`forked from ${sid} with 1 earlier turns`));
+    await reply(app).locator('.pager-btn >> nth=0').click(); // ‹ back to the first version
+    await expect(reply(app).locator('.pager')).toContainText('1/2');
+    await expect(reply(app)).toContainText(`Echo from ${sid}`);
+    const next = await turn(app, 'echo three');
+    expect(next).not.toContain('A new Claude Code session');
+    expect(next).not.toContain('Earlier in this chat');
+    expect(next).toMatch(new RegExp(`forked from ${sid} with 2 earlier turns`)); // "echo one" and the first "echo two", as real turns
+    const forkSid = /Echo from (s\d+)/.exec(next)[1];
+    expect(forkSid).not.toBe(sid);
+    expect(forkSid).not.toBe(/Echo from (s\d+)/.exec(again)[1]);
+    // and it goes on in that copy
+    expect(await turn(app, 'echo four')).toContain(`Echo from ${forkSid}`);
+  });
+
+  // …but not when turns after that reply were deleted: its session still has them, so it is not copied whole
+  test('turns deleted after a reply: the session is not copied whole with them in it', async ({ app }) => {
+    await open(app, 41806);
+    const sid = /Echo from (s\d+)/.exec(await turn(app, 'echo one'))[1];
+    expect(await turn(app, 'echo two')).toContain(`Echo from ${sid}`);
+    app.on('dialog', (d) => d.accept());
+    await app.locator('.msg.user').nth(1).locator('button[aria-label="More"]').click();
+    await app.click('#mm-delete-after');
+    await expect(app.locator('.msg.user')).toHaveCount(1);
+    await app.fill('#input', 'echo three');
+    await app.click('#send-btn');
+    await expect(app.locator('.msg.user')).toHaveCount(2);
+    await expect(reply(app)).toContainText('A new Claude Code session', { timeout: 30000 });
+    const next = await done(app);
+    expect(next).not.toMatch(/forked from/); // a copy would have the deleted "echo two" in it
+    expect(next).toContain('A new Claude Code session');
+  });
+
   test('editing an older message of yours forks the session before it, and the story goes on from there', async ({ app }) => {
     await open(app, 41804);
     const sid = await threeTurns(app);

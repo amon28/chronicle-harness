@@ -10,13 +10,15 @@ import { openImageViewer } from './extras.js';
 import { liveImageNode } from './imagelive.js';
 import { copySettings, initImageHistory, paramsOf, remember, wireImageHistory } from './imagehistory.js';
 import { initImageTemplates, wireImageTemplates } from './templates-ui.js';
-import { applyLoras, initLoras, lorasPicked, showLoras, wireLoras } from './loras-ui.js';
+import { applyLoras, initLoras, loraLibrary, lorasPicked, refreshLoraLibrary, showLoras, wireLoras } from './loras-ui.js';
+import { pickImageModel, parseLoraArgs, pickLoras, takesLoras, withTriggers } from '../imagechoices.js';
 import { loraLine, lorasInUse, loraWhyNot } from '../loras.js';
 import { upkeepShown, wireUpkeep } from './upkeep-ui.js';
 import { cancelOther, lanEngineNow, lanOffered, makeOnOther, paintEngineChoice, wireLanEngine } from './lanengine-ui.js';
 import { cleanPath, getWorkspace, shotName, wsPut } from '../sandbox.js';
-import { mirrorUrl, chipFit, chroniclePick, turboMemNote, IMAGE_MODELS, samplersFor, samplerFor, cutFrom1024, ownId, ownKind, ownModel, speedLines, MAX_REFS, ULTRAFIX_PROMPT, ultrafixSettings, ultrafixStrength, ultrafixable, ultrafixWhyNot, isDitFamily, customDims, editsWithPictures, startsFromPictures, guidesWithPictures, TURBO_GUIDE, guideWhyNot, clampGuide, strideFor, OUT_STEPS, THINK_STEPS, UPSCALERS, clampCfg, cleanCfgPart, cfgStepsFor, clampSteps, clampStrength, cleanSampler, cleanSeed, imageDims, npuVariant, shapeOf, upscalerBuild, upscalerFor, npuCanMake, SAMPLERS, familyOf, samplerName, sidesFor, TEXT_MODELS, allTextModels, ctxChoices, customFromHf, deviceLine, fileName, fmtBytes, ggufFiles, memoryWarning, modelIdOf, npuBuild, picksFor, ramFor, ramGb, searchGguf, settingsOf, HELPERS, helperFor, helperOn, nearestSteps, stepName, stepsFor, stepsForHeat, suggestedFile, timingLine, tuned, urlOf, whyNot } from '../ondevice.js';
-import { checkLoaded, llamaSpeedTest, loadedLocal, localBusy, onLocalChange, retryGpu, setBeforeNative, setOnLengthRefused, setOnModelInfo, syncOnDevice, unloadLocal } from '../localllm.js';
+import { ASR_MODELS, asrBroken } from '../asr.js';
+import { chatImageAsk, turboSizes, mirrorUrl, engineOf, chipFit, chroniclePick, turboMemNote, IMAGE_MODELS, samplersFor, samplerFor, cutFrom1024, ownId, ownKind, ownModel, speedLines, MAX_REFS, ULTRAFIX_PROMPT, ultrafixSettings, ultrafixStrength, ultrafixable, ultrafixWhyNot, isDitFamily, customDims, editsWithPictures, startsFromPictures, guidesWithPictures, TURBO_GUIDE, guideWhyNot, clampGuide, strideFor, OUT_STEPS, THINK_STEPS, UPSCALERS, clampCfg, cleanCfgPart, cfgStepsFor, clampSteps, clampStrength, cleanSampler, cleanSeed, imageDims, npuVariant, shapeOf, upscalerBuild, upscalerFor, npuCanMake, SAMPLERS, familyOf, samplerName, sidesFor, TEXT_MODELS, allTextModels, ctxChoices, customFromHf, deviceLine, fileName, fmtBytes, ggufFiles, isHelperGguf, customHelpers, memoryWarning, modelIdOf, moeShare, streamsHere, npuBuild, picksFor, ramFor, ramGb, searchGguf, settingsOf, HELPERS, helperFor, helperOn, nearestSteps, stepName, stepsFor, stepsForHeat, suggestedFile, timingLine, tuned, urlOf, whyNot } from '../ondevice.js';
+import { checkLoaded, llamaSpeedTest, loadedLocal, localBusy, npuMathInUse, onLocalChange, retryGpu, setBeforeNative, setOnLengthRefused, setOnModelInfo, syncOnDevice, unloadLocal } from '../localllm.js';
 
 const native = Capacitor.isNativePlatform();
 const Store = globalThis.__ocmModelStore || (native ? registerPlugin('ModelStore') : null);
@@ -50,7 +52,7 @@ function listen() {
   ]);
   return listening;
 }
-const all = () => [...allTextModels(), ...imageModels(), ...HELPERS]; // decision 347: the helper models too
+const all = () => [...allTextModels(), ...imageModels(), ...HELPERS, ...customHelpers(), ...ASR_MODELS]; // decision 347: the helper models too; 421: speech to text
 const isText = (m) => allTextModels().some((x) => x.id === m.id);
 /** GGUFs added from Hugging Face, the measured MTP choices and each model's settings, from settings into the catalogue. */
 const syncCustom = () => syncOnDevice(od());
@@ -72,7 +74,7 @@ function finished(e) {
   if (e.ok) {
     od().installed[m.id] = { at: Date.now(), bytes: m.size };
     saveSettings(state.settings);
-    toast(`${m.name} is ready – ${m.engine === 'helper' ? 'run the ⚡ Speed test on the model to see whether guessing ahead is faster on this phone' : isText(m) ? 'pick it in the model list' : 'make pictures in the 🎨 Image Studio'}`, 6000);
+    toast(`${m.name} is ready – ${m.engine === 'asr' ? 'transcribe recordings in 🎙 Transcribe audio' : m.engine === 'helper' ? 'run the ⚡ Speed test on the model to see whether guessing ahead is faster on this phone' : isText(m) ? 'pick it in the model list' : 'make pictures in the 🎨 Image Studio'}`, 6000);
     if (m.engine === 'helper') syncCustom();
     if (isText(m)) refreshModels(true);
   } else if (!e.cancelled) toast(`${m.name}: ${e.error}`, 6000);
@@ -231,7 +233,7 @@ function upRow(u) {
   const r = el('div', 'od-row');
   r.dataset.id = u.id;
   const head = el('div', 'od-row-head');
-  head.append(el('b', null, u.name), el('span', 'od-badge', 'NPU'));
+  head.append(el('b', null, u.name), engineBadge(u), el('span', 'od-badge', 'NPU'));
   if (upInstalled(u)) head.append(el('span', 'od-badge ok', 'on this phone'));
   const p = progress.get(`up:${u.id}`);
   r.append(head, el('div', 'od-desc', u.desc), el('div', 'dim od-size', p ? `${Math.floor((p.done / (p.total || 1)) * 100)}%` : [fmtBytes(b.size), u.license].filter(Boolean).join(' · ')));
@@ -253,10 +255,12 @@ function upRow(u) {
 
 async function remove(m) {
   // a helper serves every Gemma 4 model of its size (347 review): said before it goes
-  if (!confirm(`Delete ${m.name} from this phone (${fmtBytes(m.size)})?${m.engine === 'helper' ? ' Every Gemma 4 model of its size then writes without it.' : ''}`)) return;
+  if (!confirm(`Delete ${m.name} from this phone (${fmtBytes(m.size)})?${m.engine === 'helper' ? (m.custom ? ` The models from ${m.repo} then write without it.` : ' Every Gemma 4 model of its size then writes without it.') : ''}`)) return;
   const nb = IMAGE_MODELS.includes(m) && device ? npuBuild(m, device) : null;
   if (nb && progress.has(nb.id)) await Store?.cancel({ id: nb.id }).catch(() => {}); // its NPU build, half-way
-  if (isText(m) || m.engine === 'helper') await unloadLocal();
+  if (m.engine === 'asr') {
+    if (hooks.asrBusyWith?.(m)) return toast('It is transcribing – stop that first.', 4000);
+  } else if (isText(m) || m.engine === 'helper') await unloadLocal();
   else await Dream?.stop().catch(() => {});
   await Store?.remove({ name: fileName(m) }).catch(() => {});
   delete od().installed[m.id];
@@ -323,11 +327,19 @@ function sizeLine(m) {
   return [fmtBytes(m.size), m.params, m.license].filter(Boolean).join(' · ');
 }
 
-/** A GGUF's CPU or GPU, as set in its ⚙ (decision 337): it was always "CPU", even with the GPU chosen. */
+/** A GGUF's CPU, GPU or NPU, as set in its ⚙ (decision 337; the NPU, 427): it was always "CPU", even with the GPU chosen. */
 function whereBadge(m, b = el('span', 'od-badge od-where')) {
-  const gpu = tuned(m).backend === 'gpu';
-  b.textContent = gpu ? 'GPU' : 'CPU';
-  b.title = gpu ? "Set to the GPU (Snapdragon Adreno), else the CPU – ⚙ › Runs on" : "Runs on the phone's CPU with llama.cpp – a Snapdragon's GPU can be chosen in ⚙ › Runs on";
+  const where = tuned(m).backend;
+  b.textContent = where === 'gpu' ? 'GPU' : where === 'npu' ? 'NPU' : 'CPU';
+  b.title = { gpu: 'Set to the GPU (Snapdragon Adreno), else the CPU – ⚙ › Runs on', npu: "Set to the Snapdragon's NPU (experimental), else the CPU – ⚙ › Runs on" }[where] || "Runs on the phone's CPU with llama.cpp – a Snapdragon's GPU or NPU can be chosen in ⚙ › Runs on";
+  return b;
+}
+/** The engine that runs it (decision 424): LiteRT-LM, llama.cpp, local-dream… */
+function engineBadge(m) {
+  const e = engineOf(m);
+  if (!e) return null;
+  const b = el('span', `od-badge od-engine od-engine-${e.id}`, e.name);
+  b.title = e.title;
   return b;
 }
 function row(m) {
@@ -336,11 +348,14 @@ function row(m) {
   r.dataset.id = m.id;
   const head = el('div', 'od-row-head');
   head.append(el('b', null, m.name));
+  const eng = engineBadge(m);
+  if (eng) head.append(eng);
   if (rec) head.append(Object.assign(el('span', 'od-badge od-rec-badge', "★ Chronicle's pick"), { title: "Built for Chronicle and this phone's chip: LoRAs at every size, up to 1024 × 1024" }));
   if (m.gpu) head.append(el('span', 'od-badge', 'GPU'));
   if (m.engine === 'llama') head.append(whereBadge(m));
   if (m.mtp && !helperFor(m)) head.append(Object.assign(el('span', 'od-badge', 'MTP'), { title: 'Carries a multi-token-prediction head that can guess tokens ahead – on only if a speed test shows it is faster on this phone' }));
   if (m.custom) head.append(Object.assign(el('span', 'od-badge', 'from Hugging Face'), { title: `${m.repo} · ${m.path}` }));
+  if (m.moe) head.append(Object.assign(el('span', 'od-badge', 'experts'), { title: 'A mixture of experts: each word uses only part of its weights, so it can run from a file bigger than the RAM (on the CPU, slower)' }));
   if (m.draft) head.append(Object.assign(el('span', 'od-badge', 'draft head'), { title: 'Guesses a few tokens ahead and checks them in one pass – about 1.3–1.8× faster replies on the GPU' }));
   // which chip its NPU build was made for, against this phone's (decision 338)
   const fit = IMAGE_MODELS.includes(m) ? chipFit(m, device) : null;
@@ -361,8 +376,10 @@ function row(m) {
     }
     r.append(line);
   }
+  if (asrBroken(m)) r.append(el('div', 'hint od-broken', `Not working: ${asrBroken(m)}.`)); // decision 461
   const why = !installed(m) && device && whyNot(m, device);
   if (why) r.append(el('div', 'hint od-why', `Not for this phone: ${why}`));
+  else if (streamsHere(m, device)) r.append(el('div', 'hint od-streams', STREAMS_NOTE));
   const bar = el('div', 'od-bar');
   const p = progress.get(m.id);
   bar.hidden = !p;
@@ -398,6 +415,11 @@ function row(m) {
       acts.append(g);
     }
     if (m.family === 'anima') acts.append(animaOptions(m));
+    if (m.engine === 'asr' && !asrBroken(m)) {
+      const t = el('button', 'primary-btn small', '🎙 Transcribe');
+      t.onclick = () => hooks.openTranscribe?.();
+      acts.append(t);
+    }
     const del = el('button', 'ghost-btn small', '🗑 Delete');
     del.disabled = speedBusy === m.id; // not while it is being measured
     del.onclick = () => remove(m);
@@ -441,7 +463,8 @@ const fmtK = (n) => (n >= 1024 ? `${n / 1024}K` : String(n));
 /** "8K chat · replies up to 1K · 4 threads · MTP auto" – what the model runs with, under its name. */
 function summaryLine(m, t) {
   const parts = [`${fmtK(t.ctx)}-token chat`, t.maxOut ? `replies up to ${fmtK(t.maxOut)}` : 'replies as the chat asks'];
-  if (m.engine === 'llama') parts.push(t.backend === 'gpu' ? (t.threads || t.gpuThreads ? `GPU, ${t.threads || t.gpuThreads} CPU thread${(t.threads || t.gpuThreads) === 1 ? '' : 's'}` : 'GPU') : t.threads ? `${t.threads} threads` : 'fast cores');
+  const dev = t.backend === 'npu' ? 'NPU' : 'GPU';
+  if (m.engine === 'llama') parts.push(t.backend === 'gpu' || t.backend === 'npu' ? (t.threads || t.gpuThreads ? `${dev}, ${t.threads || t.gpuThreads} CPU thread${(t.threads || t.gpuThreads) === 1 ? '' : 's'}` : dev) : t.threads ? `${t.threads} threads` : 'fast cores');
   else parts.push({ auto: 'GPU when it can', gpu: 'GPU', cpu: 'CPU' }[t.backend]);
   const sp = Object.entries(t.samplers).filter(([, v]) => v != null).length;
   if (t.thinkBudget) parts.push(`thinking up to ${fmtK(t.thinkBudget)} tokens`); // decision 348
@@ -463,6 +486,14 @@ function saveModelSettings(m, patch, { keepLoaded = false } = {}) {
   syncCustom();
   saveSettings(state.settings);
   // the GPU chosen again: a model the GPU once closed the app with is tried there again (decision 309 review)
+  // the NPU chosen again (decision 427): its own record, the same way
+  if (m.engine === 'llama' && patch.backend === 'npu') {
+    retryGpu(m, 'npu');
+    if (od().npuCrashed?.[m.id]) {
+      delete od().npuCrashed[m.id];
+      saveSettings(state.settings);
+    }
+  }
   if (m.engine === 'llama' && patch.backend === 'gpu') {
     retryGpu(m);
     // and its helper with it (decision 351), kept (351 review: it was deleted after the save)
@@ -511,7 +542,7 @@ function helperRow(m, pick) {
     const b = el('button', 'ghost-btn small', p ? 'Downloading the helper…' : `Download the ${h.name} (${fmtBytes(h.size)})`);
     b.disabled = !!p;
     b.onclick = () => download(h);
-    box.append(el('span', null, 'Helper model'), b, el('small', 'dim', `A small model from Google (${h.repo}, ${h.license}) that guesses the next words for this one to check a few at a time – the reply stays the same, it can only come faster, mostly on the GPU. The ⚡ Speed test then finds whether it is faster here.`));
+    box.append(el('span', null, 'Helper model'), b, el('small', 'dim', `A small model ${h.custom ? `from the same repo (${h.repo}, ${h.license})` : `from Google (${h.repo}, ${h.license})`} that guesses the next words for this one to check a few at a time – the reply stays the same, it can only come faster, mostly on the GPU. The ⚡ Speed test then finds whether it is faster here.`));
     return box;
   }
   box.append(pick('Helper model', 'mtp', [['', 'As the speed test found (default)'], ['on', 'On'], ['off', 'Off']], `${h.name} is on the phone (${fmtBytes(h.size)}): it guesses the next words for this model to check a few at a time. The ⚡ Speed test tries it.`));
@@ -561,7 +592,24 @@ function settingsPanel(m) {
   }
   box.append(pick('Longest reply', 'maxOut', [['', 'As the chat asks (default)'], ...OUT_STEPS.map((n) => [n, `${fmtK(n)} tokens`])], ''));
   if (m.engine === 'llama') {
-    box.append(pick('Runs on', 'backend', [['', 'CPU (default)'], ['gpu', 'GPU (Snapdragon Adreno), else the CPU']], 'The GPU reads a long chat faster and keeps the CPU cooler. Made for Adreno 7xx/8xx (Snapdragon 8 Gen 3, 8 Elite…); a phone it cannot use stays on the CPU. Q4_0 files run fastest there.'));
+    box.append(pick('Runs on', 'backend', [['', 'CPU (default)'], ['gpu', 'GPU (Snapdragon Adreno), else the CPU'], ['npu', 'NPU (Snapdragon, experimental), else the CPU']], "The GPU reads a long chat faster and keeps the CPU cooler. Made for Adreno 7xx/8xx (Snapdragon 8 Gen 3, 8 Elite…); a phone it cannot use stays on the CPU. Q4_0 files run fastest there. The NPU (Snapdragon 8 Gen 2 and newer, llama.cpp's Hexagon backend – experimental) mostly reads a long chat faster and runs cooler; writing may be no faster than the CPU. Q4_0 files run fastest there too; Q8_0 and K-quant (Q4_K_M…) files run as well. A big model is split across the NPU's sessions. No helper model on it. ⚡ Speed test compares it with the CPU."));
+    // set to the NPU, kept on the CPU because the NPU once closed the app with it (decision 427)
+    if (s.backend === 'npu' && od().npuCrashed?.[m.id]) {
+      const said = od().npuCrashed[m.id];
+      const note = el('p', 'hint od-gpu-crashed', `It runs on the CPU: the NPU closed the app the last time this model ran on it.${typeof said === 'string' ? ` Android said: ${said}.` : ''} `);
+      const again = el('button', 'link-btn od-gpu-again', 'Try the NPU again');
+      again.onclick = async () => {
+        if (localBusy()) return toast('Wait for the reply to finish, then try again.', 4000);
+        await retryGpu(m, 'npu');
+        if (loadedLocal()?.id === m.id) await unloadLocal();
+        delete od().npuCrashed[m.id];
+        saveSettings(state.settings);
+        toast(`${m.name} tries the NPU with the next reply. If the app closes, it goes back to the CPU.`, 6000);
+        render();
+      };
+      note.append(again);
+      box.append(note);
+    }
     // set to the GPU, kept on the CPU because the GPU once closed the app with it (decision 341): choosing the GPU
     // again could not be done – it was chosen already
     // remembered per model, so it shows also when the model is not in memory (341 review)
@@ -636,8 +684,10 @@ function renderNow() {
   const l = loadedLocal();
   const line = el('div', 'od-now-line');
   // decision 309: "gpu (QUALCOMM Adreno(TM) 830)"; 351: the helper's note after it is said elsewhere, not here
-  const gpu = /^gpu(?: \((.+?)\))?(?: \(without its helper model: .*)?$/.exec(l?.backend || '');
-  const where = !l?.backend ? '' : gpu ? ` · on the GPU${gpu[1] ? ` (${gpu[1]})` : ''}` : ' · on the CPU';
+  const gpu = /^gpu(?: \((.+?)\))?(?: \(without (?:its helper model|flash attention): .*)?$/.exec(l?.backend || '');
+  // decision 427: "npu (HTP0)"
+  const npu = /^npu(?: \((.+?)\))?$/.exec(l?.backend || '');
+  const where = !l?.backend ? '' : gpu ? ` · on the GPU${gpu[1] ? ` (${gpu[1]})` : ''}` : npu ? ` · on the NPU${npu[1] ? ` (${npu[1]})` : ''}` : ' · on the CPU';
   line.append(el('span', null, l ? `In memory: ${l.name}${where}` : 'No text model in memory'));
   if (l) {
     const b = el('button', 'ghost-btn small', localBusy() ? 'Let it go after this reply' : 'Let it go');
@@ -662,6 +712,27 @@ function renderNow() {
   };
   f.append(sel, el('small', 'dim', 'A loaded model answers at once; letting it go sooner gives the memory back to other apps.'));
   box.append(f);
+  // how the NPU does its sums (decision 429): shown once a text or speech model is set to the NPU
+  if (Object.values(od().settings || {}).some((s) => s?.backend === 'npu') || od().npuMath) {
+    const n = el('label', 'od-set-row');
+    n.id = 'od-npu-math';
+    n.append(el('span', null, 'The NPU’s sums (experimental)'));
+    const ns = el('select', 'field');
+    for (const [v, t] of [['fast', 'Standard – llama.cpp’s own (default)'], ['exact', 'Most exact – 16-bit throughout, slowest']]) ns.append(Object.assign(el('option', null, t), { value: v }));
+    const chosen = od().npuMath === 'exact' ? 'exact' : 'fast'; // decision 433: 'careful' is gone
+    ns.value = chosen;
+    ns.onchange = () => {
+      od().npuMath = ns.value;
+      syncCustom();
+      saveSettings(state.settings);
+      renderNow();
+    };
+    const used = npuMathInUse();
+    const why = 'If a model on the NPU writes nonsense or stops after a word (Gemma thinking), try Most exact. ⚡ Speed test shows what each costs. A change counts from the next start of the app.';
+    const named = { fast: 'Standard', exact: 'Most exact', careful: 'Careful (no longer offered)' };
+    n.append(ns, el('small', 'dim', used && used !== chosen ? `${why} The NPU is using ${named[used] || used} until the app is started again.` : why));
+    box.append(n);
+  }
   // what the phone says: a failed load, or Android taking the memory back, is shown as it is
   if (l) checkLoaded().then((now) => now !== l && renderNow());
 }
@@ -675,13 +746,14 @@ onLocalChange(() => {
   if (!l) gpuNoted = ''; // let go of: the next load says it again
   // a model kept off the GPU because the GPU once closed the app (decision 341 review): remembered, so its ⚙ offers to
   // try again also after the model is let go of or the app starts again; forgotten once it runs on the GPU
-  if (l?.backend) {
-    const crashed = /GPU closed the app/.test(l.backend);
+  // the NPU's the same way, in its own record (decision 427)
+  if (l?.backend) for (const [dev, rec] of [['GPU', 'gpuCrashed'], ['NPU', 'npuCrashed']]) {
+    const crashed = new RegExp(`${dev} closed the app`).test(l.backend);
     // with what Android said ended the app, when it said (decision 345)
-    const mark = crashed ? /\(Android: (.+)\) – Try the GPU again/.exec(l.backend)?.[1]?.slice(0, 240) || true : undefined;
-    if (crashed ? od().gpuCrashed?.[l.id] !== mark : !!od().gpuCrashed?.[l.id] && /^gpu/.test(l.backend)) {
-      if (crashed) (od().gpuCrashed ||= {})[l.id] = mark;
-      else delete od().gpuCrashed[l.id];
+    const mark = crashed ? new RegExp(`\\(Android: (.+)\\) – Try the ${dev} again`).exec(l.backend)?.[1]?.slice(0, 240) || true : undefined;
+    if (crashed ? od()[rec]?.[l.id] !== mark : !!od()[rec]?.[l.id] && l.backend.startsWith(dev.toLowerCase())) {
+      if (crashed) (od()[rec] ||= {})[l.id] = mark;
+      else delete od()[rec][l.id];
       saveSettings(state.settings);
       if (shownNow()) render(); // an open ⚙ shows it now
     }
@@ -701,9 +773,12 @@ onLocalChange(() => {
       if (shownNow()) render();
     }
   }
-  if ((!l?.backend?.startsWith('cpu (') && !helperOut) || gpuNoted === key) return;
+  // decision 434: on the GPU without flash attention after the app closed there with it
+  const faOut = /without flash attention: the app closed/.test(l?.backend || '');
+  if ((!l?.backend?.startsWith('cpu (') && !helperOut && !faOut) || gpuNoted === key) return;
   gpuNoted = key;
-  if (helperOut) toast(`${l.name} runs on the GPU without its helper model: the app closed the last time the helper ran there with it.`, 7000);
+  if (faOut) toast(`${l.name} runs on the GPU without flash attention: the app closed the last time it ran there with it. If it closes again, it goes to the CPU.`, 7000);
+  else if (helperOut) toast(`${l.name} runs on the GPU without its helper model: the app closed the last time the helper ran there with it.`, 7000);
   else toast(`${l.name} runs on the CPU: ${l.backend.slice(5, -1)}`, 7000);
 });
 
@@ -730,19 +805,21 @@ function paintRow(id) {
     return;
   }
   const m = byId(id);
-  const old = document.querySelector(`#models-sheet .od-row[data-id="${id}"]`);
-  if (!m || !old) return;
-  // only the numbers and the bar move while a file comes in: the row is not drawn again
+  if (!m) return;
+  // only the numbers and the bar move while a file comes in: the row is not drawn again (in the Models sheet, and
+  // the speech models' rows in 🎙 Transcribe audio – decision 421)
   const p = progress.get(id);
-  const size = old.querySelector('.od-size');
-  if (size) size.textContent = sizeLine(m);
-  const bar = old.querySelector('.od-bar i');
-  if (bar && p) bar.style.width = `${Math.floor(((p.done || 0) / (p.total || m.size)) * 100)}%`;
+  for (const old of document.querySelectorAll(`#models-sheet .od-row[data-id="${id}"], #asr-sheet .od-row[data-id="${id}"]`)) {
+    const size = old.querySelector('.od-size');
+    if (size) size.textContent = sizeLine(m);
+    const bar = old.querySelector('.od-bar i');
+    if (bar && p) bar.style.width = `${Math.floor(((p.done || 0) / (p.total || m.size)) * 100)}%`;
+  }
 }
 
 /** The models sheet or the Image Studio (decision 361) is showing: both are drawn by render(). */
 const studioShown = () => !!$('#studio-sheet')?.classList.contains('open');
-const shownNow = () => !!$('#models-sheet')?.classList.contains('open') || studioShown();
+const shownNow = () => !!$('#models-sheet')?.classList.contains('open') || studioShown() || !!$('#asr-sheet')?.classList.contains('open');
 function render() {
   paintAccountSum();
   if (!shownNow()) return;
@@ -760,6 +837,16 @@ function render() {
   const tl = $('#od-text-list');
   tl.innerHTML = '';
   TEXT_MODELS.forEach((m) => tl.append(row(m)));
+  // speech to text (decision 421) on its own tab (423): Qwen's own, then the ones tuned for one language; Qwen's own in
+  // 🎙 Transcribe audio too, until one is on the phone
+  for (const [sel, group] of [['#od-asr-list', 'main'], ['#od-asr-lang-list', 'lang'], ['#asr-model-list', 'main']]) {
+    const box = $(sel);
+    if (!box) continue;
+    box.innerHTML = '';
+    // a build known to write wrong text only while it is on the phone, to be deleted (decision 461)
+    ASR_MODELS.filter((m) => m.group === group && (!asrBroken(m) || installed(m))).forEach((m) => box.append(row(m)));
+  }
+  hooks.asrModelsChanged?.();
   const gl = $('#od-gguf-list');
   gl.innerHTML = '';
   allTextModels()
@@ -1212,8 +1299,28 @@ export async function openStudio() {
   openSheet('#studio-sheet', true);
   render();
   await Promise.all([readDevice(), listen()]);
+  warmUp();
 }
 hooks.openStudio = openStudio;
+// decision 439: tapping into the prompt is the sign a picture is coming (the Studio may have been open a while)
+$('#od-prompt')?.addEventListener('focus', () => studioShown() && warmUp());
+/** Draws the on-device model rows again (🎙 Transcribe audio's speech models, decision 421). */
+hooks.renderLocalModels = () => render();
+// the model picker's Local list (decision 429): the model in memory, and letting it go
+hooks.localInMemory = () => {
+  const l = loadedLocal();
+  return l ? { name: l.name, busy: localBusy() } : null;
+};
+hooks.letGoLocal = async () => {
+  const l = loadedLocal();
+  if (!l) return;
+  await unloadLocal();
+  toast(`${l.name} let go of its memory`);
+};
+// the picker follows the model in memory (a reply loading one, the idle timer letting it go)
+onLocalChange(() => $('#model-sheet')?.classList.contains('open') && hooks.renderModelList?.());
+hooks.localInstalled = (m) => installed(m);
+hooks.reconcileLocal = () => reconcile().then(render);
 // from the studio to the models and back: one sheet at a time (the models sheet is under the studio's)
 const studioToModels = () => {
   openSheet('#studio-sheet', false);
@@ -1230,9 +1337,15 @@ function showTab(tab) {
   document.querySelectorAll('#models-sheet .od-tab').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   $('#od-text').hidden = tab !== 'text';
   $('#od-image').hidden = tab !== 'image';
+  $('#od-speech').hidden = tab !== 'speech';
 }
 document.querySelectorAll('#models-sheet .od-tab').forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
 $('#open-models-2').onclick = () => openModelsSheet();
+// the Speech tab → 🎙 Transcribe audio: one sheet at a time, as with the studio
+$('#od-asr-open').onclick = () => {
+  openSheet('#models-sheet', false);
+  hooks.openTranscribe?.();
+};
 
 // ---------- GGUF: the MTP speed test and Hugging Face (decision 296) ----------
 let speedBusy = '';
@@ -1296,6 +1409,8 @@ async function hfSearch() {
     out.append(el('p', 'hint', `Could not search: ${err.message}`));
   }
 }
+// a mixture of experts bigger than the phone's RAM (decision 436)
+const STREAMS_NOTE = "Bigger than this phone's memory: it runs on the CPU and reads the experts each word needs from storage – slower replies, and the first load reads the whole file once.";
 /** A repo's files under its name: each quant with its size, the one suggested for this phone first in line. */
 async function hfRepo(repo, anchor) {
   if (anchor.nextElementSibling?.classList.contains('od-hf-files')) return anchor.nextElementSibling.remove();
@@ -1307,12 +1422,14 @@ async function hfRepo(repo, anchor) {
     box.innerHTML = '';
     if (info.gated) return box.append(el('p', 'hint', 'This model needs a Hugging Face sign-in (gated) – not supported.'));
     if (!info.files.length) return box.append(el('p', 'hint', 'No single-file GGUF here (split models are not supported).'));
-    const pick = suggestedFile(info.files, device);
+    const pick = suggestedFile(info.files, device, info);
     box.append(el('p', 'dim', [info.arch, info.license && `licence: ${info.license}`].filter(Boolean).join(' · ') || repo));
     for (const f of info.files) {
       const line = el('div', 'od-hf-file');
-      const fits = !device?.totalMem || ramFor(f.size) <= ramGb(device);
-      line.append(el('span', fits ? null : 'dim', `${f.quant || f.path} · ${fmtBytes(f.size)}${f === pick && fits ? ' · suggested' : ''}${fits ? '' : ' · too big for this phone'}`));
+      const fits = !device?.totalMem || ramFor(f.size, moeShare(info, f.path)) <= ramGb(device);
+      const streams = fits && !!device?.totalMem && ramFor(f.size) > ramGb(device); // an MoE from storage (decision 436)
+      const helper = isHelperGguf(f); // decision 459: a helper for this repo's models, not one to chat with
+      line.append(el('span', fits ? null : 'dim', `${helper ? `${f.path.split('/').pop()} · helper: guesses ahead for the models here` : f.quant || f.path} · ${fmtBytes(f.size)}${f === pick && fits ? ' · suggested' : ''}${streams ? ' · runs from storage (slower)' : ''}${fits ? '' : ' · too big for this phone'}`));
       const add = el('button', f === pick ? 'primary-btn small' : 'ghost-btn small', '⬇ Add');
       add.onclick = () => addHf(info, f);
       line.append(add);
@@ -1330,7 +1447,7 @@ function addHf(info, f) {
   syncCustom();
   saveSettings(state.settings);
   render();
-  download(allTextModels().find((x) => x.id === m.id) || m);
+  download(byId(m.id) || m);
 }
 $('#od-hf-go').onclick = () => hfSearch();
 // a listener, not onkeydown = … && …: a handler property that returns false cancels the key, and every key but Enter
@@ -1395,6 +1512,34 @@ function onEngineStart(say) {
   });
 }
 /**
+ * Decision 439: the Image Studio's model started – and Anima Turbo's drawing model loaded for its size – while the
+ * prompt is typed, so the first picture does not wait for it (9–47 s measured, decisions 354–355). Not beside a text
+ * model in memory (decision 295), not while a picture is made or a model converted, not for another phone.
+ */
+let warming = null;
+async function warmUp() {
+  if (!Dream?.start || warming || generating || convertingNow || loadedLocal() || (od().image?.engine === 'lan' && od().lanUse)) return;
+  const have = imageModels().filter(installed);
+  const m = have.find((x) => x.id === od().image?.model) || have[0];
+  if (!m) return;
+  const pref = imagePrefsFor(m);
+  const kind = familyOf(m);
+  const want = pref.shape || 'square';
+  const dims = want === 'custom' ? customDims(m, pref.cw, pref.ch) : imageDims(want, pref.size, m);
+  const ownNpu = m.own === 'sd15npu';
+  const npuName = ownNpu ? fileName(m) : kind === 'sd15' && npuInstalled(m) && npuCanMake(dims) ? fileName(npuOf(m)) : '';
+  const slots = kind === 'animaturbo' && lorasInUse(lorasPicked()).length > 0;
+  clearIdleStop();
+  warming = Dream.start({ kind, name: ownNpu ? '' : fileName(m), npuName, ...(kind === 'anima' ? animaOf(m) : {}), ...dims, ...(slots ? { slots } : {}) })
+    .catch(() => {}) // a picture asked for later starts it and says why it could not
+    .finally(() => {
+      warming = null;
+      if (!generating) armIdleStop(); // let go after a while if no picture comes, as after a picture
+    });
+}
+hooks.warmImageEngine = warmUp;
+
+/**
  * One picture on the phone (decision 295; decision 298 lets chat models ask for one): the image model chosen in the
  * Image tab (or the first on the phone), its steps and size unless asked otherwise. The text model lets go of its
  * memory first. → { url, seed, width, height, backend, model, seconds }
@@ -1445,7 +1590,7 @@ async function makeRemote(use, { prompt, negative = '', modelId = '', steps = 0,
     onProgress?.(null);
   }
 }
-async function makeHere({ prompt, negative = '', modelId = '', steps = 0, size = 0, shape = '', width = 0, height = 0, cfg = null, cfgPart = null, seed, sampler = '', start = null, startFrom = '', maskFrom = '', maskAreas = [], strength = null, guide = null, references = [], loras = [], convId = '', workspace = null, onStatus = () => {}, onProgress = null, signal = null, chat = false, forOther = false } = {}) {
+async function makeHere({ prompt, negative = '', modelId = '', steps = 0, quality = 0, size = 0, shape = '', width = 0, height = 0, cfg = null, cfgPart = null, seed, sampler = '', start = null, startFrom = '', maskFrom = '', maskAreas = [], strength = null, guide = null, references = [], loras = [], convId = '', workspace = null, onStatus = () => {}, onProgress = null, signal = null, chat = false, forOther = false } = {}) {
   if (!Dream) throw new Error('Image making runs in the Android app');
   if (generating) throw new Error('a picture is being made on this phone already – wait for it');
   if (convertingNow) throw new Error('a model is being converted on this phone – wait for it'); // decision 318 review
@@ -1471,12 +1616,11 @@ async function makeHere({ prompt, negative = '', modelId = '', steps = 0, size =
   // decision 359: Anima Turbo follows a whole picture's layout and pose – nothing of it is kept as it is
   const guided = !!start && guidesWithPictures(m);
   if (guided && start.mask) throw new Error(`${m.name} cannot change only a part of a picture: it follows a whole picture's layout and pose, and draws it anew. Leave out the mask, or pick another model`);
-  // a chat model's quality, CFG and sampler are for the usual models: a fast one (DMD2, Z-Image, FLUX) keeps its own
-  if (chat && m.defaults) {
-    steps = 0;
-    if (m.defaults.cfg != null) cfg = null;
-    if (m.defaults.sampler) sampler = '';
-  }
+  // a chat model's steps, CFG, sampler and size as this model takes them (decision 435): what it cannot take is the
+  // Studio's, and said in the tool's result
+  let notUsed = [];
+  let askedDims = null;
+  if (chat) ({ steps, cfg, sampler, size, notUsed, dims: askedDims = null } = chatImageAsk(m, { steps, quality, cfg, sampler, size, shape: shape || pref.shape || 'square' }, sidesFor(m, npuInstalled(m))));
   if (signal?.aborted) throw new Error('cancelled');
   generating = true;
   hooks.localWork?.('image', 1);
@@ -1490,14 +1634,16 @@ async function makeHere({ prompt, negative = '', modelId = '', steps = 0, size =
     const sides = sidesFor(m, npuInstalled(m));
     const want = shape || pref.shape || 'square';
     // a size of one's own (decision 315): the Image tab's, else the model's kept one
-    const dims = want === 'custom' ? customDims(m, width || pref.cw, height || pref.ch) : imageDims(want, sides.includes(Number(size)) ? Number(size) : pref.size, m);
+    const dims = want === 'custom' ? customDims(m, width || pref.cw, height || pref.ch) : askedDims || imageDims(want, sides.includes(Number(size)) ? Number(size) : pref.size, m);
     device = (await Store?.device().catch(() => null)) || device; // how hot the phone is now
     if (guided && guideWhyNot(dims)) throw new Error(`${m.name}: ${guideWhyNot(dims)}`);
     // decision 369: LoRAs through the size's slot graph – only a build that has one for this size
     const useLoras = kind === 'animaturbo' ? lorasInUse(loras) : [];
     if (useLoras.length && loraWhyNot(m, dims)) throw new Error(`LoRAs: ${loraWhyNot(m, dims)}`);
-    const heat = stepsForHeat(stepsFor(m, steps || Number(pref.steps) || 20), device, isDitFamily(kind) ? m.defaults?.steps || 0 : 0);
+    const wantSteps = stepsFor(m, steps || Number(pref.steps) || 20);
+    const heat = stepsForHeat(wantSteps, device, isDitFamily(kind) ? m.defaults?.steps || 0 : 0);
     if (heat.note) toast(heat.note, 4000);
+    if (chat && heat.steps < wantSteps) notUsed.push(`${wantSteps} steps (the phone is hot: ${heat.steps} used)`); // decision 458
     // one big model in memory at a time: the text model goes while an image is made
     const stillWanted = () => {
       if (signal?.aborted) throw new Error('cancelled'); // Stop while it was getting ready: nothing is drawn
@@ -1538,7 +1684,13 @@ async function makeHere({ prompt, negative = '', modelId = '', steps = 0, size =
     stillWanted();
     const t0 = Date.now();
     const s = cleanSeed(seed);
-    const useCfg = clampCfg(Number.isFinite(Number(cfg)) && cfg !== '' && cfg != null ? cfg : pref.cfg);
+    let useCfg = clampCfg(Number.isFinite(Number(cfg)) && cfg !== '' && cfg != null ? cfg : pref.cfg);
+    // decision 458: Anima Turbo's engine goes up to CFG 12, and takes a negative prompt only above 1 – said, not hidden
+    if (kind === 'animaturbo' && useCfg > 12) {
+      if (chat) notUsed.push(`CFG ${useCfg} (${m.name} goes up to 12: 12 used)`);
+      useCfg = 12;
+    }
+    if (chat && kind === 'animaturbo' && useCfg <= 1 && String(negative || '').trim()) notUsed.push(`negative (${m.name} uses one only with CFG above 1; give cfg 1.5–3 for it)`);
     const useSampler = samplerFor(kind, sampler || pref.sampler);
     // decision 372: CFG on the first steps only (an Anima Turbo build's engine)
     const usePart = cleanCfgPart(cfgPart ?? pref.cfgPart);
@@ -1550,8 +1702,11 @@ async function makeHere({ prompt, negative = '', modelId = '', steps = 0, size =
     const follow = guided ? clampGuide(guide) : null;
     const refs = edits ? references.filter(Boolean).slice(0, MAX_REFS) : [];
     const stride = od().image?.stride || (od().image?.preview === false ? 'off' : 'q');
+    // decision 439: at 1024 and up a look on local-dream's engines is a decoder run of about 3 s (decision 355): by
+    // default two in a picture, not four (Anima Turbo's are about 0.1 s and stay as they are)
+    const looks = stride === 'q' && kind !== 'animaturbo' && dims.width * dims.height >= 1024 * 1024 ? Math.max(1, Math.ceil(heat.steps / 2)) : 0;
     const anima = kind === 'anima' ? animaOf(m) : null;
-    const r = await Dream.generate({ id, kind, name: ownNpu ? '' : fileName(m), npuName, ...(anima || {}), prompt, negative, steps: heat.steps, cfg: useCfg, scheduler: useSampler, ...(s === undefined ? {} : { seed: s }), ...dims, gpu: !!device?.opencl, preview: !!onProgress && stride !== 'off', stride: stride === 'q' ? 0 : strideFor(stride, heat.steps), ...(refs.length ? { references: refs } : {}), ...(useLoras.length ? { loras: useLoras } : {}), ...(cfgSteps ? { cfgSteps } : {}), ...(guided ? { image: from.image, guide: follow, guideFile: TURBO_GUIDE.file } : from ? { image: from.image, ...(from.mask ? { mask: from.mask } : {}), denoise: change } : {}) }).catch((err) => {
+    const r = await Dream.generate({ id, kind, name: ownNpu ? '' : fileName(m), npuName, ...(anima || {}), prompt, negative, steps: heat.steps, cfg: useCfg, scheduler: useSampler, ...(s === undefined ? {} : { seed: s }), ...dims, gpu: !!device?.opencl, preview: !!onProgress && stride !== 'off', stride: stride === 'q' ? looks : strideFor(stride, heat.steps), ...(refs.length ? { references: refs } : {}), ...(useLoras.length ? { loras: useLoras } : {}), ...(cfgSteps ? { cfgSteps } : {}), ...(guided ? { image: from.image, guide: follow, guideFile: TURBO_GUIDE.file } : from ? { image: from.image, ...(from.mask ? { mask: from.mask } : {}), denoise: change } : {}) }).catch((err) => {
       // the guide reader deleted since (decision 359): fetched again next time
       if (guided && /guide reader is not on this phone/.test(err?.message || '')) {
         delete od().installed[TURBO_GUIDE.id];
@@ -1568,7 +1723,9 @@ async function makeHere({ prompt, negative = '', modelId = '', steps = 0, size =
     const saved = convId ? await keepInWorkspace(convId, r.png, r.seed, workspace).catch(() => '') : '';
     if (saved && r.parts) r.parts.msSave = Date.now() - tGot; // said under the picture (decision 355)
     const dit = isDitFamily(kind);
-    const out = { ...r, saved, convId: saved ? convId : '', b64: r.png, url: `data:image/png;base64,${r.png}`, png: undefined, model: m.name, modelId: m.id, style: m.style, steps: heat.steps, cfg: dit ? 1 : useCfg, ...(cfgSteps ? { cfgSteps, cfgPart: usePart } : {}), sampler: dit ? '' : useSampler, samplerName: dit ? 'its own sampler' : samplerName(useSampler), change, guide: follow, painted: !!from?.mask, references: refs.length, ...(kind === 'animaturbo' ? { loras: useLoras, ...(useLoras.length ? { loraNote: r.lora || '' } : {}) } : {}), seconds: Math.round((Date.now() - t0) / 1000), where: r.backend === 'npu' ? 'on the NPU' : device?.opencl ? 'on the GPU' : 'on the CPU', npuName };
+    // decision 458: an NPU build that refused, so the picture was made on the GPU/CPU (and at its sizes) – said
+    if (chat && npuName && r.backend !== 'npu') notUsed.push(`the NPU (it refused: ${String(r.npuError || 'no reason given').slice(0, 120)}; made ${device?.opencl ? 'on the GPU' : 'on the CPU'} at ${r.width}×${r.height})`);
+    const out = { ...r, saved, convId: saved ? convId : '', b64: r.png, url: `data:image/png;base64,${r.png}`, png: undefined, model: m.name, modelId: m.id, style: m.style, steps: heat.steps, cfg: dit ? 1 : useCfg, ...(cfgSteps ? { cfgSteps, cfgPart: usePart } : {}), sampler: dit ? '' : useSampler, samplerName: dit ? 'its own sampler' : samplerName(useSampler), change, guide: follow, painted: !!from?.mask, references: refs.length, ...(kind === 'animaturbo' ? { loras: useLoras, ...(useLoras.length ? { loraNote: r.lora || '' } : {}) } : {}), seconds: Math.round((Date.now() - t0) / 1000), where: r.backend === 'npu' ? 'on the NPU' : device?.opencl ? 'on the GPU' : 'on the CPU', npuName, ...(notUsed.length ? { notUsed } : {}) };
     // kept in the picture history (decision 320); waited for, so a batch does not pile up copies in memory
     // – not a picture made for another phone (decision 322): its prompt is that person's
     if (!forOther) await remember(out, { prompt, negative });
@@ -2010,21 +2167,67 @@ function chatCopy(url) {
   });
 }
 
-/** For chat models (make_image): a picture, made 4× sharper too when asked and the upscaler is on the phone. */
+/**
+ * For chat models (make_image): a picture, made 4× sharper too when asked and the upscaler is on the phone. Decision
+ * 412: the model and LoRAs it names (o.model, o.loras: [{ name, weight }]) matched to the phone's; the LoRAs' trigger
+ * words go into the prompt.
+ */
 hooks.makeImage = async (o) => {
-  const r = await makeImage({ ...o, chat: true });
+  const { model: wantModel, loras: wantLoras, ...rest } = o;
+  const have = imageModels().filter(installed);
+  const m = wantModel ? pickImageModel(have, wantModel) : have.find((x) => x.id === od().image?.model) || have[0];
+  const asked = parseLoraArgs(wantLoras);
+  let prompt = o.prompt;
+  let loras = [];
+  let triggersAdded = [];
+  if (asked.length) {
+    if (!m || !takesLoras(m)) throw new Error(`LoRAs: ${loraWhyNot(m)} – ${m?.name || 'this model'} cannot use them. Pick a model that takes LoRAs, or leave loras out`);
+    const lib = await refreshLoraLibrary().catch(() => loraLibrary());
+    const r = pickLoras(lib, asked, od().loraWords || {});
+    loras = r.picks;
+    ({ prompt, added: triggersAdded } = withTriggers(prompt, r.triggers));
+  }
+  const r = { ...(await makeImage({ ...rest, prompt, modelId: m?.id || '', loras, chat: true })), ...(triggersAdded.length ? { triggersAdded } : {}) };
   if (!o.upscale) return r;
   try {
     const u = await upscalePicture({ b64: r.b64, style: r.style, ask: false, onStatus: o.onStatus, signal: o.signal });
-    const saved = r.convId ? await keepInWorkspace(r.convId, u.b64, r.seed, o.workspace, { suffix: '-4x', ext: 'jpg' }).catch(() => '') : '';
+    // decision 458: a 4× copy that could not be saved is said – the file named is the 1× one then
+    let saveErr = '';
+    const saved = r.convId ? await keepInWorkspace(r.convId, u.b64, r.seed, o.workspace, { suffix: '-4x', ext: 'jpg' }).catch((e) => ((saveErr = e?.message || 'it could not be written'), '')) : '';
     await remember({ ...r, b64: u.b64, width: u.width, height: u.height }, { kind: '4x', prompt: o.prompt, negative: o.negative });
-    return { ...r, url: await chatCopy(u.url), b64: u.b64, width: u.width, height: u.height, upscaled: true, saved: saved || r.saved };
+    return { ...r, url: await chatCopy(u.url), b64: u.b64, width: u.width, height: u.height, upscaled: true, saved: saved || r.saved, ...(saveErr ? { upscaleNote: `The 4× picture could not be saved in the workspace (${saveErr}); the file named is the picture before it was made sharper (${r.width}×${r.height}).` } : {}) };
   } catch (err) {
     return { ...r, upscaleNote: `It was not made 4× sharper: ${err.message}.` };
   }
 };
 /** Whether a chat model may be offered make_image: an image model is on this phone. */
 hooks.canMakeImage = () => !!Dream && imageModels().some(installed);
+/**
+ * What a model is set to in the Image Studio, for make_image's description (decision 435): what a chat's picture gets
+ * for what it leaves out, and the steps and samplers it takes. → "8 steps (takes 24, 20, …), CFG 1, Euler (has …)"
+ */
+function settingsLine(m) {
+  const p = imagePrefsFor(m);
+  const kind = familyOf(m);
+  const steps = stepsFor(m, Number(p.steps) || 20);
+  const bits = [`${steps} steps${m.stepChoices?.length ? ` (takes ${m.stepChoices.join(', ')})` : ''}`];
+  if (isDitFamily(kind)) bits.push('its own CFG and sampler');
+  else bits.push(`CFG ${clampCfg(p.cfg)}`, `sampler ${samplerFor(kind, p.sampler)} (has ${samplersFor(kind).join(', ')})`);
+  // decision 458: an Anima Turbo build's own sizes, width × height – its size choices are classes (768 makes 576×1024),
+  // not long sides, so "sizes 512, 768" told a chat model it could not have the 1024 it can
+  if (kind === 'animaturbo') bits.push(`sizes ${turboSizes(m).map((x) => x.replace('x', '×')).join(', ')} (size is the long side)`);
+  else bits.push(`sizes ${[...sidesFor(m, npuInstalled(m))].sort((a, b) => a - b).join(', ')}`);
+  return bits.join(', ');
+}
+/** What make_image's description lists (decision 412): the image models on this phone, and the LoRAs. */
+hooks.imageChoices = () => {
+  const have = imageModels().filter(installed);
+  if (!Dream || !have.length) return null;
+  const def = (have.find((x) => x.id === od().image?.model) || have[0]).id;
+  return { models: have.map((m) => ({ id: m.id, name: m.name, style: m.style || '', family: familyOf(m), loraSizes: Array.isArray(m.loraSizes) ? m.loraSizes : [], picked: m.id === def, set: settingsLine(m) })), loras: loraLibrary().map(({ file, triggers, tags, why }) => ({ file, triggers, tags, why })), words: od().loraWords || {} };
+};
+// the LoRA files are listed once at start for it (the Studio reads them again when opened, and after an import)
+if (Dream) setTimeout(() => refreshLoraLibrary().catch(() => {}), 3000);
 
 async function generate() {
   if (!Dream) return toast('Image making runs in the Android app');

@@ -82,3 +82,76 @@ test('a pasted pairing link connects the PC; one with full control says so and t
   expect(shell.function.description).toContain('Windows cmd');
   expect(JSON.stringify(req.messages[0])).toContain('FULL CONTROL, Windows 11');
 });
+
+test('a link with the Tailscale address: away from home the Tailscale one answers and is kept; both are shown (decision 407)', async ({ app }) => {
+  await app.addInitScript(() => {
+    globalThis.__pcCalls = [];
+    globalThis.__home = false;
+    globalThis.__ocmPcHttp = async (url, o) => {
+      globalThis.__pcCalls.push(url);
+      if (url.startsWith('http://192.168.') && !globalThis.__home) throw new Error('Network error');
+      if (o.headers.Authorization !== 'Bearer k3y') return { status: 401, body: '{"error":"wrong secret"}' };
+      if (url.endsWith('/health')) return { status: 200, body: JSON.stringify({ app: 'pc-files', version: 6, write: false, os: 'Windows 11', host: 'desk', folders: [{ name: 'Desktop' }] }) };
+      return { status: 404, body: '{}' };
+    };
+  });
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openCard(app);
+  await app.fill('#pcf-url', 'chronicle://pc?u=http%3A%2F%2F192.168.1.5%3A8766&s=k3y&n=DESK&t=100.101.102.103');
+  await app.click('#pcf-add');
+  await expect(app.locator('#pcf-status')).toContainText('✓ DESK (desk) shares Desktop');
+  await expect(app.locator('#pcf-list .pcf-item')).toContainText('http://100.101.102.103:8766 (in use) · also http://192.168.1.5:8766 · shares Desktop');
+  // kept as it is: after a restart the Tailscale address is still the one in use
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openCard(app);
+  await expect(app.locator('#pcf-list .pcf-item')).toContainText('http://100.101.102.103:8766 (in use) · also http://192.168.1.5:8766');
+});
+
+test('a picture of the QR code from the gallery pairs the PC – a whole-screen screenshot of a dark terminal too (decision 409)', async ({ app }) => {
+  const { execFileSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const script = fileURLToPath(new URL('../../scripts/pc-files.py', import.meta.url));
+  const link = 'chronicle://pc?u=http%3A%2F%2F192.168.1.5%3A8766&s=k3y&n=DESK&t=100.101.102.103';
+  const rows = execFileSync('python3', [script, '--qr-matrix', link], { encoding: 'utf8' }).trim().split('\n');
+  await app.addInitScript(() => {
+    globalThis.__ocmPcHttp = async (url, o) => {
+      if (o.headers.Authorization !== 'Bearer k3y') return { status: 401, body: '{"error":"wrong secret"}' };
+      if (url.endsWith('/health')) return { status: 200, body: JSON.stringify({ app: 'pc-files', version: 6, write: false, host: 'desk', folders: [{ name: 'Desktop' }] }) };
+      return { status: 404, body: '{}' };
+    };
+  });
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openCard(app);
+  await expect(app.locator('#pcf-pick')).toBeVisible();
+  // like a screenshot of the whole PC screen: 2400×1350, dark, the terminal's QR small in a corner, light on dark
+  const png = await app.evaluate((rows) => {
+    const c = document.createElement('canvas');
+    c.width = 2400;
+    c.height = 1350;
+    const g = c.getContext('2d');
+    g.fillStyle = '#101010';
+    g.fillRect(0, 0, c.width, c.height);
+    const s = 3;
+    const x0 = 160;
+    const y0 = 200;
+    g.fillStyle = '#e8e8e8';
+    rows.forEach((r, y) => [...r].forEach((v, x) => v === '0' && g.fillRect(x0 + x * s, y0 + y * s, s, s)));
+    // the quiet zone around it is light too (the terminal draws it with full blocks)
+    const n = rows.length;
+    g.fillRect(x0 - 4 * s, y0 - 4 * s, (n + 8) * s, 4 * s);
+    g.fillRect(x0 - 4 * s, y0 + n * s, (n + 8) * s, 4 * s);
+    g.fillRect(x0 - 4 * s, y0, 4 * s, n * s);
+    g.fillRect(x0 + n * s, y0, 4 * s, n * s);
+    return c.toDataURL('image/png').split(',')[1];
+  }, rows);
+  await app.setInputFiles('#pcf-pick-input', { name: 'Screenshot.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+  await expect(app.locator('#pcf-status')).toContainText('✓ DESK (desk) shares Desktop');
+  await expect(app.locator('#pcf-list .pcf-item')).toContainText('also');
+  // a picture with no QR code in it says so
+  const blank = await app.evaluate(() => { const c = document.createElement('canvas'); c.width = 300; c.height = 200; c.getContext('2d').fillRect(0, 0, 300, 200); return c.toDataURL('image/png').split(',')[1]; });
+  await app.setInputFiles('#pcf-pick-input', { name: 'cat.png', mimeType: 'image/png', buffer: Buffer.from(blank, 'base64') });
+  await expect(app.locator('#pcf-status')).toContainText('No QR code found in that picture');
+});

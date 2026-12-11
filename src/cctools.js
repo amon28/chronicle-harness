@@ -11,10 +11,10 @@ export const SERVER = 'chronicle';
 /**
  * The phone and app tools Claude Code does not have itself. Not here: Chronicle's file, shell and Python tools
  * (Claude Code has Bash/Read/Edit/Write in the same Linux), fetch_url (it has WebFetch), delegate and ask_user (it has
- * its own subagents and questions), schedules (a scheduled run of a Claude Code chat would go to the chat's normal
- * model, not to Claude Code), goals, scripts, plans, mods, manage_mcp (Claude Code's server list is part of its
+ * its own subagents and questions), goals, scripts, plans, mods, manage_mcp (Claude Code's server list is part of its
  * session: changing it from inside would start a new one). The creator tools are here since decision 250: making
- * personas, characters and lorebooks, each save shown to the user for approval as for any model.
+ * personas, characters and lorebooks, each save shown to the user for approval as for any model. schedule_task since
+ * decision 390: a scheduled run of a Claude Code chat goes to Claude Code (decision 287), so it can set its own.
  */
 export const CC_TOOLS = new Set([
   'web_search',
@@ -43,6 +43,7 @@ export const CC_TOOLS = new Set([
   'phone_status',
   'phone_control',
   'take_photo',
+  'usb_storage',
   'notifications',
   'messages',
   'browser',
@@ -50,10 +51,13 @@ export const CC_TOOLS = new Set([
   'memory',
   'search_chats',
   'read_chat',
+  'schedule_task', // decision 390: the run comes back to this chat, answered by Claude Code
   // the creator tools (decision 250): personas, roleplay characters, lorebooks, snippets/recipes
   'list_personas',
   'roleplay_presets',
+  'test_roleplay_reply',
   'read_persona',
+  'picture_settings',
   'save_persona',
   'save_character',
   'edit_persona',

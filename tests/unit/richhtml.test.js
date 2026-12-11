@@ -27,3 +27,29 @@ describe('HTML-styled text', () => {
     expect(out).not.toMatch(/(^|\})\s*body/); // "body" is not allowed to restyle the page
   });
 });
+
+// decision 419: a designed card page pasted inside an html code fence is the page, not code
+describe('unfenceHtml', () => {
+  it('a page wrapped whole in ```html … ``` (or with the HTML on the fence line) gives its HTML', async () => {
+    const { unfenceHtml } = await import('../../src/richhtml.js');
+    const page = '<div><style>@import url("//fonts.googleapis.com/x"); .a{color:red}</style>\n\n  <div style="color: #8FB8FF">Hi</div>\n</div>';
+    expect(unfenceHtml('```html\n' + page + '\n```')).toBe(page);
+    expect(unfenceHtml('```html ' + page + '\n```\n')).toBe(page);
+    expect(unfenceHtml('~~~HTML\n' + page)).toBe(page); // not closed: to the end
+  });
+  it('anything else stays as it is: real code, text around the fence, another language, plain text', async () => {
+    const { unfenceHtml } = await import('../../src/richhtml.js');
+    const page = '<div><p>Hi</p></div>';
+    expect(unfenceHtml('```html\n<b>bold</b> is how you write bold\n```')).toBe('```html\n<b>bold</b> is how you write bold\n```');
+    expect(unfenceHtml('```html\n' + page + '\n```\nMore text after.')).toBe('```html\n' + page + '\n```\nMore text after.');
+    expect(unfenceHtml('Intro\n```html\n' + page + '\n```')).toBe('Intro\n```html\n' + page + '\n```');
+    expect(unfenceHtml('```js\n' + page + '\n```')).toBe('```js\n' + page + '\n```');
+    expect(unfenceHtml('Just a card.')).toBe('Just a card.');
+  });
+});
+
+describe('scopeCss and @import', () => {
+  it('an @import statement goes, and the rule after it stays', () => {
+    expect(scopeCss('@import url("//fonts.googleapis.com/css2?family=Inter"); .a { color: red }', '[x]')).toBe('[x] .a{ color: red }');
+  });
+});

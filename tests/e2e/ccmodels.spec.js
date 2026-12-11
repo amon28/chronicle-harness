@@ -57,7 +57,14 @@ test('Claude Code in the model picker: pick, send, switch model and effort, usag
   await expect(app.locator('#ctx-total')).toHaveText('31,500 tokens used · 3.2%');
   await expect(app.locator('#ctx-source')).toContainText('As Claude Code reported it after its last reply');
   await expect(app.locator('#ctx-rows')).toContainText("Chronicle's context cap, sliding window and auto-compact");
-  await expect(app.locator('#ctx-inspect')).toBeHidden();
+  // Inspect prompt (decision 394): what Chronicle gave Claude Code – the session's prompt and the message
+  await app.click('#ctx-inspect');
+  await expect(app.locator('#inspect-sheet')).toHaveClass(/open/);
+  await expect(app.locator('#insp-meta')).toContainText('Claude Code');
+  await expect(app.locator('#insp-list')).toContainText('echo hello there'); // the last message it was sent
+  await app.click('#inspect-sheet [data-close]');
+  await app.click('#ctx-btn');
+  await expect(app.locator('#ctx-sheet')).toHaveClass(/open/);
   // Compact: Claude Code's own /compact goes to Claude Code (not Chronicle's summary)
   await expect(app.locator('#ctx-compact')).toHaveText('📝 Compact now – Claude Code’s /compact');
   await app.click('#ctx-compact');

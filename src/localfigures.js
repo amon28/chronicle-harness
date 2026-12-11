@@ -26,7 +26,7 @@ export function withLocalFigures(u = {}, info = {}) {
       ttft: lo.ttft ?? (num(info.ttft) || undefined),
       drafted: (lo.drafted || 0) + num(info.drafted),
       accepted: (lo.accepted || 0) + num(info.accepted),
-      where: /^gpu/i.test(info.backend || '') ? 'GPU' : info.backend ? 'CPU' : lo.where,
+      where: /^gpu/i.test(info.backend || '') ? 'GPU' : /^npu/i.test(info.backend || '') ? 'NPU' : info.backend ? 'CPU' : lo.where,
     },
   };
 }

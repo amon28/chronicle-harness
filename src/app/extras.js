@@ -15,7 +15,7 @@ import { highlightFile } from '../filehl.js';
 import { closeInfo } from './info.js';
 import { TOOL_GROUPS } from '../toolset.js';
 import { sandbox, getWorkspace, saveWorkspace, wsPut, wsDelete, wsList, deleteWorkspace, looksText, bytesToText, cleanPath, onWorkspaceDropped, setWorkspaceBusy } from '../sandbox.js';
-import { anchorPopover, anySheetOpen, newChat, openDrawer, openSheet, persist, placeAbove, selectConv } from './chatlist.js';
+import { anchorPopover, anySheetOpen, closeSheetAsked, newChat, openDrawer, openSheet, persist, placeAbove, selectConv } from './chatlist.js';
 import { CC_MODEL, isCcModel } from '../api.js';
 import { $, copyText, hooks, renderMarkdown, currentModel, defaultPersona, el, enabledTools, isGroup, personaById, personas, pref, state, toast, toolsOn } from './core.js';
 import { KeepAlive, stopStream } from './engine.js';
@@ -65,6 +65,7 @@ function toolGroupsOn() {
  * "🛠 N tools" (decision 275).
  */
 function modelLacksTools() {
+  if (hooks.ccShown?.() || state.current?.acp) return false; // Claude Code (or a PC agent) has its own tools
   const id = hooks.modelFor?.() ?? state.settings.model;
   return state.models.find((x) => x.id === id)?.capabilities?.tools?.supported === false;
 }
@@ -109,8 +110,10 @@ $('#tools-settings').onclick = () => {
 
 $('#ctx-btn').onclick = openContextSheet; // a Claude Code chat gets the same sheet with Claude Code's own numbers
 async function updateFilesChip() {
-  if (!state.current) return;
-  const w = await loadWs(state.current.id);
+  const conv = state.current;
+  if (!conv) return;
+  const w = await loadWs(conv.id);
+  if (state.current !== conv) return; // another chat was opened meanwhile: its own call paints the chip
   const n = Object.keys(w.files).length;
   const b = $('#files-btn');
   b.hidden = !n && !state.current.phoneFolder && !(enabledTools().phone && toolsOn());
@@ -464,7 +467,11 @@ $('#preview-copy').onclick = () => {
   copyText(bytesToText(viewing.bytes)); // the whole file, not just the part shown (the view is cut at 60,000 characters)
   toast('Copied the whole file');
 };
-hooks.openWsFile = (p) => loadWs(state.current?.id).then((w) => w.files[p] && openWsFile(p)).catch(() => {});
+// → true when the file is there and opened (a link to a missing file is said, decision 407)
+hooks.openWsFile = (p) =>
+  loadWs(state.current?.id)
+    .then((w) => (w.files[p] ? (openWsFile(p), true) : false))
+    .catch(() => false);
 const RASTER = /\.(png|jpe?g|gif|webp)$/i;
 function setPreviewButton(name) {
   $('#preview-copy').hidden = !viewing || IMG_EXT.test(name) || !looksText(viewing.bytes);
@@ -1022,13 +1029,18 @@ if (Capacitor.isNativePlatform()) {
       // a sheet with a list and an editor: back to the list first (decision 303)
       const back = sheet && [...sheet.querySelectorAll('[data-back]')].find((b) => b.offsetParent);
       if (back) return back.click();
-      if (sheet) return openSheet('#' + sheet.id, false);
+      if (sheet) return closeSheetAsked(sheet);
+      const gallery = document.querySelector('.pic-gallery'); // the pictures in a chat (decision 416), under a picture opened from it
+      if (gallery) return gallery.remove();
       if (document.body.classList.contains('drawer-open')) return openDrawer(false);
       if (state.stream) return stopStream();
       App.minimizeApp();
     });
     App.addListener('appUrlOpen', (e) => handleDeepLink(e.url));
-    App.getLaunchUrl?.().then((r) => r?.url && setTimeout(() => handleDeepLink(r.url), 400)).catch(() => {});
+    // the link the app was started with waits for the boot (the chats loaded, its own new chat made): before, a reply
+    // notification found no chat and a persona shortcut's chat was replaced by the boot's
+    const whenReady = (fn, n = 0) => (document.body.dataset.ready || n > 300 ? fn() : setTimeout(() => whenReady(fn, n + 1), 100));
+    App.getLaunchUrl?.().then((r) => r?.url && whenReady(() => handleDeepLink(r.url))).catch(() => {});
   });
 } else if ('serviceWorker' in navigator && import.meta.env.PROD) {
   navigator.serviceWorker.register('sw.js').catch(() => {});

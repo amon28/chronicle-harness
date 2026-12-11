@@ -42,6 +42,35 @@ describe('ACP client', () => {
     expect(seen).toEqual(['Hi ']);
     c.close();
   });
+  it('an answer that comes back before the post returns still counts as taken, once (decision 403)', async () => {
+    const events = [];
+    let release;
+    const slowPost = new Promise((r) => (release = r));
+    const http = async (url, { method, body }) => {
+      if (method === 'POST') {
+        const m = JSON.parse(body);
+        if (m.method === 'initialize') events.push({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+        if (m.method === 'session/prompt') {
+          events.push({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } }); // answered at once…
+          await slowPost; // …while the post itself is slow to come back
+        }
+        return { status: 202, body: '{}' };
+      }
+      const since = Number(/since=(\d+)/.exec(url)[1]);
+      if (events.length <= since) await new Promise((r) => setTimeout(r, 10));
+      return { status: 200, body: JSON.stringify({ next: events.length, events: events.slice(since) }) };
+    };
+    const c = new AcpClient({ url: 'http://pc:8765/', secret: 's', http, retryMs: 10 });
+    await c.start();
+    let taken = 0;
+    const r = await c.prompt('s1', 'hi', { onSent: () => taken++ });
+    expect(r.stopReason).toBe('end_turn');
+    expect(taken).toBe(1); // before the post returned
+    release();
+    await new Promise((res) => setTimeout(res, 20));
+    expect(taken).toBe(1); // and not twice
+    c.close();
+  });
   it('reads tool calls and plans', () => {
     expect(readUpdate({ sessionUpdate: 'tool_call', toolCallId: 't', title: 'Edit a.py', status: 'pending' })).toEqual({ tool: { id: 't', title: 'Edit a.py', status: 'pending', kind: '' } });
     expect(readUpdate({ sessionUpdate: 'plan', entries: [{ content: 'a', status: 'completed' }, { content: 'b' }] }).plan).toBe('☑ a\n☐ b');

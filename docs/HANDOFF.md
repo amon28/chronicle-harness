@@ -15,7 +15,7 @@ Chronicle is an installable Android app: Capacitor 9 + Vite, vanilla JS. Package
 - Tests: `tests/unit` (Vitest, no DOM) and `tests/e2e` (Playwright against a mock server, `tests/e2e/mock-server.js`).
 
 ## Working on it
-- Work branch: `ccr-3600dcaa-tmuwka`. PR #1 to `main` exists. Push only to the work branch.
+- Work on a branch and open a pull request to `main`.
 - **Before adding or changing any UI, read `docs/UI.md`.** It lists every control, sheet and entry point, the helpers to reuse (sheets, `chooseOne`/`askText`/`confirmSheet`, the sampler box, `modelFor`/`effortFor`, the 🧠 chip), and the rules. Extend what exists rather than adding a second copy, and keep the catalogue current.
 - Gate before every push: lint (`src` and `tests`), unit tests, all e2e. The author's script runs these and then commits and pushes; a change is not "done" until all three pass.
 - CI runs the tests on pushes to main and on PRs, and builds the APK on main, and on another branch only when the commit message has `[apk]` (Actions minutes are limited). A commit that changes only `.md` files runs nothing; add `[skip ci]` to the message for other changes that need no run (pictures, for example); otherwise build locally with the release key (`scripts/build-local.sh`). The signing keystore is never committed (secrets `OCM_KEYSTORE_BASE64`, `OCM_KEYSTORE_PASSWORD`).

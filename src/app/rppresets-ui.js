@@ -4,6 +4,7 @@ import { saveSettings } from '../store.js';
 import { PRESET_FIELDS, STARTERS, activePreset, exportPreset, importPreset, makePreset, presetById, presets } from '../rppresets.js';
 import { persist } from './chatlist.js';
 import { $, effortOptions, hooks, pref, state, toast } from './core.js';
+import { CC_MODEL, isCcModel } from '../api.js';
 import { fillSamplerBox, isRpConv } from './engine.js';
 import { shareBytes } from './extras.js';
 import { askText, chooseOne, confirmSheet } from './choose.js';
@@ -26,8 +27,16 @@ function fillModelSelects(v) {
   sel.innerHTML = '';
   sel.append(new Option(editing ? 'The chat’s model (as selected)' : 'The chat’s model (as selected) – Standard always uses it', ''));
   for (const m of state.models) sel.append(new Option(m.name, m.id));
-  // a model that is not in the list now (another provider, offline): kept, and said
-  if (v.model && !state.models.some((m) => m.id === v.model)) sel.append(new Option(`${v.model} (not available now)`, v.model));
+  // Claude Code's models (your subscription): a new roleplay with this preset starts on Claude Code (decision 388)
+  const cc = hooks.ccJobModels?.() || [];
+  if (cc.length) {
+    const g = document.createElement('optgroup');
+    g.label = 'Claude Code (your subscription)';
+    for (const [id, name] of cc) g.append(new Option(name, id));
+    sel.append(g);
+  }
+  // a model that is not in the list now (another provider, offline, Claude Code not set up): kept, and said
+  if (v.model && !state.models.some((m) => m.id === v.model) && !cc.some(([id]) => id === v.model)) sel.append(new Option(`${modelName(v.model)} (not available now)`, v.model));
   sel.value = v.model || '';
   sel.disabled = !editing;
   fillEffort(v);
@@ -100,7 +109,7 @@ export function capturePreset(prefsBefore, samplersBefore) {
 hooks.presetTool = {
   settings: () => S(),
   standard: () => valuesOf(''),
-  models: () => state.models || [],
+  models: () => [...(state.models || []), ...(hooks.ccJobModels?.() || []).map(([id, name]) => ({ id, name }))],
   save: (list, defaultId) => {
     hooks.flushSettings?.();
     S().rpPresets = list;
@@ -222,7 +231,7 @@ export function fillChatPreset(conv = state.current) {
   const def = presetById(S(), S().rpPresetId || '');
   sel.append(new Option(`Default (${def?.name || 'Standard'})`, '__default'));
   sel.append(new Option('Standard', ''));
-  for (const p of presets(S())) sel.append(new Option(p.name + (p.model ? ` – ${state.models.find((m) => m.id === p.model)?.name || p.model}` : ''), p.id));
+  for (const p of presets(S())) sel.append(new Option(p.name + (p.model ? ` – ${modelName(p.model)}` : ''), p.id));
   sel.value = conv.rpPreset === undefined || (conv.rpPreset && !presetById(S(), conv.rpPreset)) ? '__default' : conv.rpPreset;
 }
 /** This chat uses preset `value` ('__default' = the default one, '' = Standard, else a preset id). */
@@ -234,13 +243,16 @@ function setChatPreset(value, conv = state.current) {
   if (conv.messages.some((m) => !m.greeting)) persist();
   hooks.updateModelUI?.();
   const p = activePreset(S(), conv);
-  toast(`This chat uses ${p ? `“${p.name}”` : 'Standard'}${p?.model ? ` with ${state.models.find((m) => m.id === p.model)?.name || p.model}` : ''}`);
+  toast(`This chat uses ${p ? `“${p.name}”` : 'Standard'}${p?.model ? ` with ${modelName(p.model)}` : ''}`);
 }
 $('#chat-preset').onchange = (e) => setChatPreset(e.target.value);
 hooks.fillChatPreset = fillChatPreset;
 
 // ---------- one tap from a roleplay chat: the preset chip by the message box ----------
-const modelName = (id) => state.models.find((m) => m.id === id)?.name || id;
+function modelName(id) {
+  if (isCcModel(id)) return (hooks.ccJobModels?.() || []).find(([x]) => x === id)?.[1] || `Claude Code · ${hooks.ccModelName?.(id.slice(CC_MODEL.length)) || id.slice(CC_MODEL.length)}`;
+  return state.models.find((m) => m.id === id)?.name || id;
+}
 /** Show the chip in roleplays only, with the preset this chat uses. */
 export function updatePresetChip(conv = state.current) {
   const b = $('#preset-btn');

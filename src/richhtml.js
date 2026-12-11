@@ -13,6 +13,21 @@ export function isRichHtml(text) {
   return /^<[a-z]/i.test(bare.trim()) && /<(div|table|center|section|article|font|h[1-6]|p)\b[^>]*>/i.test(bare);
 }
 
+/**
+ * A designed card page wrapped whole in an html code fence (```html … ```, as some creators write their notes – the
+ * fence is how it was pasted, not code to show): the HTML inside, to be shown as the page it is (decision 419).
+ * Anything else – a fence with more text around it, a fence of real code – is given back as it is.
+ */
+export function unfenceHtml(text) {
+  const s = String(text || '').trim();
+  const m = /^(`{3,}|~{3,})[ \t]*html\b[ \t]*\n?([\s\S]*?)(?:\n[ \t]*\1[`~]*|\1[`~]*)?\s*$/i.exec(s);
+  if (!m) return text;
+  const inner = m[2].trim();
+  // a closing fence in the middle: more than one block, or text after it – not a page wrapped whole
+  if (new RegExp(`(^|\\n)[ \\t]*${m[1][0] === '`' ? '`{3,}' : '~{3,}'}`).test(inner)) return text;
+  return isRichHtml(inner) ? inner : text;
+}
+
 /** Remove @media/@keyframes/@font-face/@supports blocks (brace-aware) – only plain rules are kept. */
 function stripAtBlocks(css) {
   let out = '';
@@ -25,6 +40,13 @@ function stripAtBlocks(css) {
     }
     out += css.slice(i, at);
     const open = css.indexOf('{', at);
+    // a statement (@import url(…); @charset …;) ends at its ";": it has no block, and taking the next "{" as its own
+    // dropped the first real rule after it (decision 419)
+    const semi = css.indexOf(';', at);
+    if (semi >= 0 && (open < 0 || semi < open)) {
+      i = semi + 1;
+      continue;
+    }
     if (open < 0) break;
     let depth = 1;
     let j = open + 1;

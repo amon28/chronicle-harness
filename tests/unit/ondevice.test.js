@@ -217,7 +217,7 @@ describe('the NPU', () => {
 });
 
 // decision 296: GGUF models on llama.cpp
-import { GGUF_MODELS, allTextModels, customFromHf, ggufFiles, llamaMessages, quantOf, ramFor, searchGguf, setCustomModels, suggestedFile } from '../../src/ondevice.js';
+import { GGUF_MODELS, allTextModels, customFromHf, ggufFiles, llamaMessages, moeShare, quantOf, ramFor, searchGguf, setCustomModels, streamsHere, suggestedFile, whyNot } from '../../src/ondevice.js';
 describe('GGUF models', () => {
   it('each catalogue entry is pinned: a commit, a size and a SHA-256, a .gguf file of its own name', () => {
     for (const m of GGUF_MODELS) {
@@ -236,6 +236,12 @@ describe('GGUF models', () => {
     expect(quantOf('K2-Horizon-4B-Q4_K_M.gguf')).toBe('Q4_K_M');
     expect(quantOf('Qwen3.5-9B-UD-Q4_K_XL.gguf')).toBe('UD-Q4_K_XL');
     expect(quantOf('model-IQ4_NL.gguf')).toBe('IQ4_NL');
+    // decision 429: the file's own (the last), not a Q4_0 in the model's name
+    expect(quantOf('Huihui-gemma-4-E2B-it-qat-q4_0-unquantized-abliterated-Q4_K.gguf')).toBe('Q4_K');
+    // one added before says its own too
+    setCustomModels([{ id: 'hf-0123456789ab', engine: 'llama', name: 'Huihui', repo: 'huihui-ai/x-GGUF', path: 'x-qat-q4_0-abliterated-Q4_K.gguf', desc: 'huihui-ai/x-GGUF · Q4_0', params: 'Q4_0', size: 3e9, sha256: '0123456789ab' + 'a'.repeat(52), commit: 'e'.repeat(40) }]);
+    expect(allTextModels().find((m) => m.id === 'hf-0123456789ab')).toMatchObject({ params: 'Q4_K', desc: 'huihui-ai/x-GGUF · Q4_K' });
+    setCustomModels([]);
     expect(quantOf('model.gguf')).toBe('');
   });
   it('searches Hugging Face for GGUF repos, and refuses odd names', async () => {
@@ -280,6 +286,36 @@ describe('GGUF models', () => {
     setCustomModels([m, { id: '../bad', engine: 'llama', sha256: sha, size: 1 }]);
     expect(allTextModels().filter((x) => x.custom).map((x) => x.id)).toEqual(['hf-cccccccccccc']);
     expect(textModelById('local:hf-cccccccccccc')?.path).toBe('m-Q4_0.gguf');
+    setCustomModels([]);
+  });
+  it('a mixture of experts bigger than the RAM runs from storage (decision 436)', () => {
+    const GB = 1024 ** 3;
+    expect(moeShare({ repo: 'unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF' }, 'Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf')).toBeCloseTo(0.1);
+    expect(moeShare({ repo: 'x/Qwen3.5-35B-A3B-GGUF' })).toBeCloseTo(3 / 35);
+    expect(moeShare({ repo: 'allenai/OLMoE-1B-7B-0125-Instruct-GGUF', arch: 'olmoe' })).toBe(0.25); // active first: by its architecture
+    expect(moeShare({ repo: 'x/gpt-oss-20b-GGUF', arch: 'gpt-oss' })).toBe(0.25);
+    expect(moeShare({ repo: 'unsloth/Qwen3-8B-GGUF', arch: 'qwen3' })).toBe(0);
+    expect(moeShare({ repo: 'x/Model-3B-A30B-GGUF' })).toBe(0); // "active" above the total: not a name of that kind
+    // an 18.6 GB Qwen3-30B-A3B: 24 GB of RAM read whole, 10 GB from storage (7 for it, 3 for Android – decision 437)
+    const size = 18.6 * GB;
+    expect(ramFor(size)).toBe(24);
+    expect(ramFor(size, 0.1)).toBe(10);
+    expect(ramFor(1e9, 0.5)).toBe(ramFor(1e9)); // never more than the file read whole
+    const sha = 'e'.repeat(64);
+    const info = { repo: 'unsloth/Qwen3-30B-A3B-GGUF', commit: 'b'.repeat(40), arch: 'qwen3moe', files: [] };
+    const f = { path: 'Qwen3-30B-A3B-Q4_K_M.gguf', size, sha256: sha, quant: 'Q4_K_M' };
+    const m = customFromHf(info, f);
+    expect(m).toMatchObject({ moe: true, minRam: 10 });
+    const phone = { totalMem: 11.2 * GB, abi: 'arm64-v8a', freeBytes: 100 * GB };
+    expect(whyNot(m, phone)).toBe('');
+    expect(streamsHere(m, phone)).toBe(true);
+    expect(streamsHere(m, { ...phone, totalMem: 8 * GB })).toBe(false); // too small even so: whyNot says it
+    expect(whyNot(m, { ...phone, totalMem: 8 * GB })).toMatch(/needs about 10 GB/);
+    expect(streamsHere(m, { ...phone, totalMem: 32 * GB })).toBe(false); // it fits whole
+    expect(suggestedFile([f], phone, info)).toBe(f);
+    // one added before decision 436 (minRam from its whole size, no mark): worked out again from its name
+    setCustomModels([{ ...m, minRam: 24, moe: undefined }]);
+    expect(allTextModels().find((x) => x.id === m.id)).toMatchObject({ moe: true, minRam: 10 });
     setCustomModels([]);
   });
   it('a gated repo says so', async () => {

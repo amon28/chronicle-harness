@@ -67,6 +67,9 @@ android {
             useLegacyPackaging = true // proot ships as lib*.so and must exist on disk to be executed
             // Khronos' OpenCL loader is only linked against (decision 309): the phone's own libOpenCL.so is used
             excludes += ['**/libOpenCL.so']
+            // the NPU's own side of llama.cpp's Hexagon backend (decision 425) is a Hexagon program, not an ARM one: packed
+            // as the Hexagon toolchain made it, not run through the ARM strip
+            keepDebugSymbols += ['**/libggml-htp-*.so']
         }
     }
     buildTypes {
@@ -86,6 +89,9 @@ dependencies {
     implementation "androidx.documentfile:documentfile:1.1.0"
     implementation "androidx.webkit:webkit:$androidxWebkitVersion"
     implementation "com.google.ai.edge.litertlm:litertlm-android:0.20.1"
+    // LiteRT's Qualcomm NPU dispatch (decision 426): libasr_npu.so runs a graph built for the 8 Elite's NPU with it,
+    // on the libLiteRt.so that LiteRT-LM already brings and Qualcomm's runtime in assets/ldrt
+    implementation "com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1"
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
     // the real org.json for JVM tests (Android's own is only a stub off the phone)

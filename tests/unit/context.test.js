@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { spillText, oldSpills, trimResult, roundsToTrim, pruneBoundary, searchChats, chatTranscript, SPILL_AT, SPILL_FILES } from '../../src/context.js';
+import { spillText, oldSpills, trimResult, roundsToTrim, pruneBoundary, searchChats, chatTranscript, SPILL_AT, SPILL_FILES, toolTurnsRefused, flatToolsFor, FLAT_TOOLS_MS, flattenToolTurns, textToolCalls, reasoningEchoRefused, reasoningBackRefused, withoutReasoning } from '../../src/context.js';
 
 describe('spilling a huge tool result', () => {
   it('keeps the start and the end and says where the rest is', () => {
@@ -89,5 +89,61 @@ describe('spill through runTool', async () => {
     expect(spill).toBeTruthy();
     expect(r.result).toMatch(new RegExp(`saved in ${spill.replace(/[.]/g, '\\.')}`));
     expect(new TextDecoder().decode(w.files[spill].data)).toMatch(/needle 499/);
+  });
+});
+
+describe('a provider that refuses the tool turns (decision 408)', () => {
+  it("knows SubQ's refusal, and not other 400s", () => {
+    expect(toolTurnsRefused(new Error('HTTP 400 – server_error: Upstream request failed: [validation_error] Validation failed: input/4/output: must be string; input/4/output: must be array; input/4/output: must match a schema in anyOf'))).toBe(true);
+    expect(toolTurnsRefused('HTTP 400 – messages/3/tool_call_id: required')).toBe(true);
+    expect(toolTurnsRefused('HTTP 400 – Upstream request failed: [unsupported_parameter] Unrecognized request argument supplied: min_p.')).toBe(false);
+    expect(toolTurnsRefused('HTTP 429 – overloaded')).toBe(false);
+  });
+  it('a model that refused gets text tool turns for a week', () => {
+    const now = 1_000_000_000_000;
+    expect(flatToolsFor({ flatToolTurns: { a: now - 1000 } }, 'a', now)).toBe(true);
+    expect(flatToolsFor({ flatToolTurns: { a: now - FLAT_TOOLS_MS - 1 } }, 'a', now)).toBe(false);
+    expect(flatToolsFor({}, 'a', now)).toBe(false);
+  });
+  // decision 445: SubQ Savant wrote "→ make_image({…})" as text once a chat held many of them
+  it("as text, the model's own turns keep only its words; each call goes with its result", () => {
+    const out = flattenToolTurns([
+      { role: 'user', content: 'draw it' },
+      { role: 'assistant', content: '', tool_calls: [{ id: 'a', type: 'function', function: { name: 'make_image', arguments: '{"prompt":"a cat"}' } }] },
+      { role: 'tool', tool_call_id: 'a', content: 'Saved output/cat.png' },
+      { role: 'assistant', content: 'Now the dog.', tool_calls: [{ id: 'b', type: 'function', function: { name: 'list_files', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'b', content: 'cat.png' },
+    ]);
+    expect(out).toEqual([
+      { role: 'user', content: 'draw it' },
+      { role: 'user', content: '[Result of your make_image call with {"prompt":"a cat"}]\nSaved output/cat.png' },
+      { role: 'assistant', content: 'Now the dog.' },
+      { role: 'user', content: '[Result of your list_files call]\ncat.png' },
+    ]);
+    expect(JSON.stringify(out)).not.toContain('→');
+  });
+  it('a call written out as text is read back – only for a tool offered, with valid JSON', () => {
+    const said = 'Drawing it now.\n→ make_image({"prompt": "a cat (tabby) {fluffy}", "size": 512})\n→ rm_rf({"path":"/"})\n-> list_files({})';
+    const r = textToolCalls(said, ['make_image', 'list_files']);
+    expect(r.calls).toEqual([
+      { name: 'make_image', arguments: '{"prompt":"a cat (tabby) {fluffy}","size":512}' },
+      { name: 'list_files', arguments: '{}' },
+    ]);
+    expect(r.rest).toBe('Drawing it now.\n\n→ rm_rf({"path":"/"})');
+    expect(textToolCalls('→ make_image({"prompt": broken})', ['make_image']).calls).toEqual([]);
+    expect(textToolCalls('I would call make_image next.', ['make_image']).calls).toEqual([]);
+  });
+});
+
+// decision 444: a thinking model's reasoning back within a reply
+describe('reasoning sent back', () => {
+  it("a provider's refusal of it is known; then it is not sent for a week", () => {
+    expect(reasoningEchoRefused("HTTP 400 – 'messages.2' : property 'reasoning' is unsupported")).toBe(true);
+    expect(reasoningEchoRefused('HTTP 400 – Extra inputs are not permitted: messages.1.reasoning_content')).toBe(true);
+    expect(reasoningEchoRefused('HTTP 400 – messages/3/tool_call_id: required')).toBe(false);
+    const now = 1_000_000_000_000;
+    expect(reasoningBackRefused({ noReasoningBack: { m: now - 5 } }, 'm', now)).toBe(true);
+    expect(reasoningBackRefused({}, 'm', now)).toBe(false);
+    expect(withoutReasoning([{ role: 'assistant', content: 'x', reasoning_content: 'r', tool_calls: [] }, { role: 'user', content: 'y' }])).toEqual([{ role: 'assistant', content: 'x', tool_calls: [] }, { role: 'user', content: 'y' }]);
   });
 });

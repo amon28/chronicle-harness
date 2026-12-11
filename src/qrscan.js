@@ -13,15 +13,20 @@ export async function decodeQr(blob) {
         /* not supported here: jsQR below */
       }
     }
-    // jsQR on a copy at most 1200 px wide (bigger is slow and no more readable)
-    const k = Math.min(1, 1200 / Math.max(bmp.width, bmp.height));
-    const c = document.createElement('canvas');
-    c.width = Math.max(1, Math.round(bmp.width * k));
-    c.height = Math.max(1, Math.round(bmp.height * k));
-    const g = c.getContext('2d', { willReadFrequently: true });
-    g.drawImage(bmp, 0, 0, c.width, c.height);
-    const img = g.getImageData(0, 0, c.width, c.height);
-    return jsQR(img.data, c.width, c.height, { inversionAttempts: 'attemptBoth' })?.data || '';
+    // jsQR on a copy at most 1200 px wide (bigger is slow and no more readable for a photo); a screenshot of a whole
+    // screen with a small QR code in it is tried again at up to 2400 px (decision 409)
+    const read = (most) => {
+      const k = Math.min(1, most / Math.max(bmp.width, bmp.height));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(bmp.width * k));
+      c.height = Math.max(1, Math.round(bmp.height * k));
+      const g = c.getContext('2d', { willReadFrequently: true });
+      g.drawImage(bmp, 0, 0, c.width, c.height);
+      const img = g.getImageData(0, 0, c.width, c.height);
+      return { text: jsQR(img.data, c.width, c.height, { inversionAttempts: 'attemptBoth' })?.data || '', cut: k < 1 };
+    };
+    const first = read(1200);
+    return first.text || (first.cut ? read(2400).text : '');
   } finally {
     bmp.close?.();
   }

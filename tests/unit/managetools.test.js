@@ -56,6 +56,24 @@ describe('managing what the user saved', () => {
     const f = await runManageTool('memory', { action: 'add', text: 'Fixed the black screen by updating router firmware', force: true }, ctx);
     expect(f.result).toMatch(/^Remembered/);
   });
+  // decision 458: "already there" only for a memory that reaches where the new one would
+  it('memory add: another persona\'s own memory is not "already there"', async () => {
+    const { ctx } = mk();
+    ctx.settings.memories.push({ id: 'm5', text: 'Drinks tea every morning', scope: 'p2' });
+    const r = await runManageTool('memory', { action: 'add', text: 'Drinks tea every morning' }, ctx);
+    expect(r.result).toMatch(/^Remembered/);
+    expect(ctx.settings.memories.at(-1)).toMatchObject({ text: 'Drinks tea every morning', scope: 'global' });
+    // this persona's own one does not make a memory for everyone "already there" either; a shared one does for it
+    expect((await runManageTool('memory', { action: 'add', text: 'likes short answers' }, ctx)).result).toMatch(/^Remembered/);
+    expect((await runManageTool('memory', { action: 'add', text: 'has a cat called mochi', scope: 'this_persona' }, ctx)).result).toMatch(/already/);
+  });
+  it('read_lorebook gives a long lorebook whole (decision 458)', async () => {
+    const { ctx } = mk();
+    ctx.settings.lorebooks[0].entries = Array.from({ length: 120 }, (_, i) => ({ name: `Place ${i}`, keys: [`p${i}`], content: 'x'.repeat(500) }));
+    const r = (await runManageTool('read_lorebook', { name: 'World' }, ctx)).result;
+    expect(r.length).toBeGreaterThan(40000);
+    expect(r).toContain('Place 119');
+  });
   it('saved tools: read, disable, delete', async () => {
     const { ctx } = mk();
     expect((await runManageTool('saved_tools', { action: 'read', name: 'tool_csv_sum' }, ctx)).result).toContain('def run()');

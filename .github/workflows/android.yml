@@ -41,6 +41,12 @@ jobs:
       - name: Fetch Qualcomm's QNN headers (the Anima Turbo engine; never committed)
         run: scripts/fetch-qnn.sh
 
+      - name: Fetch Qualcomm's QNN 2.52 runtime (the speech engine on the NPU; never committed)
+        run: scripts/fetch-qnn-speech.sh
+
+      - name: Fetch Qualcomm's Hexagon SDK (llama.cpp's Snapdragon NPU backend; never committed)
+        run: scripts/fetch-hexagon.sh
+
       - name: Fetch llama.cpp and the NDK (the GGUF engine)
         run: |
           scripts/fetch-llama.sh

@@ -56,6 +56,8 @@ public class GpuExitTest {
         assertEquals("ggml-opencl.cpp:9: GGML_ASSERT(x) failed", GpuExit.lastWords("llama.cpp/ggml/src/ggml-opencl/ggml-opencl.cpp:9: GGML_ASSERT(x) failed", ""));
         assertEquals("gpu (Adreno 830) (without its helper model: the app closed while it ran on the GPU with it (Android: a crash in the engine) – Try the GPU again is in its settings)", GpuExit.withoutHelper("gpu (Adreno 830)", "a crash in the engine"));
         assertEquals("gpu (without its helper model: the app closed while it ran on the GPU with it – Try the GPU again is in its settings)", GpuExit.withoutHelper("gpu", ""));
+        // decision 434: without flash attention
+        assertEquals("gpu (Adreno 830) (without flash attention: the app closed while it ran on the GPU with it (Android: a crash in the engine) – Try the GPU again is in its settings)", GpuExit.withoutFa("gpu (Adreno 830)", "a crash in the engine"));
         assertEquals("a crash in the engine: GGML_ASSERT(x) failed", GpuExit.why("a crash in the engine", "GGML_ASSERT(x) failed"));
         assertEquals("out of memory", GpuExit.why("out of memory", ""));
         assertEquals("GGML_ASSERT(x) failed", GpuExit.why("", "GGML_ASSERT(x) failed"));

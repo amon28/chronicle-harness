@@ -5,7 +5,8 @@ import { logError } from '../errorlog.js';
 import { $, hooks, state, toast } from './core.js';
 import { saveSettings } from '../store.js';
 import { openSheet } from './chatlist.js';
-import { canPty, canUseShell, LOGIN_SHELL, plain, shellStatus } from '../shell.js';
+import { canPty, canUseShell, LOGIN_SHELL, plain, runShell, shellStatus } from '../shell.js';
+import { MEM_SCRIPT, memText, parseMem } from '../memreport.js';
 import { AGENT_ID, DIR, NODE_MIN, agentEntry, authLabel, bridgeHealthy, bridgeState, ccExec, diagnoseBridge, cleanCwd, pollInstall, readStatus, setChatsMount, startBridge, startInstall, stopBridge } from '../claudecode.js';
 import { ccSkills, syncCcSkills } from '../ccskills.js';
 import { hostPath } from '../shellfs.js';
@@ -254,6 +255,27 @@ hooks.claudeCodeEnsure = async () => {
 
 $('#cc-install').onclick = install;
 $('#cc-recheck').onclick = () => refresh();
+// what Claude Code and the app's other programs in Linux hold now (decision 404): one look at /proc, on a tap
+$('#cc-mem').onclick = async () => {
+  const out = $('#cc-mem-out');
+  const btn = $('#cc-mem');
+  if (!canUseShell()) {
+    out.hidden = false;
+    out.textContent = 'This needs the Android app with the built-in Linux.';
+    return;
+  }
+  btn.disabled = true;
+  out.hidden = false;
+  out.textContent = 'Looking…';
+  try {
+    const r = await runShell(MEM_SCRIPT, { id: 'mem', timeoutMs: 20000 });
+    out.textContent = memText(parseMem(r?.output), hooks.ccOpenChats?.() || []);
+  } catch (e) {
+    out.textContent = `Linux did not answer: ${e.message || e}`;
+  } finally {
+    btn.disabled = false;
+  }
+};
 $('#cc-terminal').onclick = async () => {
   openSheet('#settings-sheet', false);
   // the user's own terminal with `claude` typed at the prompt: the user presses Enter and does the sign-in there

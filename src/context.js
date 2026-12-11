@@ -171,23 +171,100 @@ export function chatTranscript(c, { from = 0, maxChars = 12000, upto = null, det
 
 /**
  * Tool turns written out as text, for a request sent without tools (the wrap-up at the step limit): some providers
- * refuse assistant tool_calls and role:'tool' messages when no tools are offered.
+ * refuse assistant tool_calls and role:'tool' messages when no tools are offered. Also for a provider that refuses
+ * them (decision 408). The model's own turns keep only what it said (decision 445): a call written out in them – as
+ * "→ make_image({…})" was – is what a model then copies, a long chat full of them ends with its calls written as text
+ * instead of made. The call goes with its result, in the note after it; a turn that said nothing is left out.
  */
 export function flattenToolTurns(messages = []) {
-  const names = new Map();
+  const calls = new Map();
   const text = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((p) => (p.type === 'text' ? p.text : '')).join('\n') : '');
   const out = [];
   for (const m of messages) {
     if (m.role === 'assistant' && m.tool_calls?.length) {
-      m.tool_calls.forEach((c) => names.set(c.id, c.function?.name));
-      const calls = m.tool_calls.map((c) => `→ ${c.function?.name}(${String(c.function?.arguments || '').slice(0, 400)})`).join('\n');
+      m.tool_calls.forEach((c) => calls.set(c.id, c.function || {}));
       const { tool_calls: _t, ...rest } = m;
-      out.push({ ...rest, content: [text(m.content), calls].filter((x) => x.trim()).join('\n') });
-    } else if (m.role === 'tool') out.push({ role: 'user', content: `[Result of ${names.get(m.tool_call_id) || 'a tool'}]\n${text(m.content)}` });
-    else out.push(m);
+      const said = text(m.content).trim();
+      if (said && said !== '(working)') out.push({ ...rest, content: said });
+    } else if (m.role === 'tool') {
+      const c = calls.get(m.tool_call_id);
+      const args = String(c?.arguments || '').trim();
+      const how = c ? `your ${c.name} call${args && args !== '{}' ? ` with ${args.length > 400 ? args.slice(0, 400) + '…' : args}` : ''}` : 'a tool';
+      out.push({ role: 'user', content: `[Result of ${how}]\n${text(m.content)}` });
+    } else out.push(m);
   }
   return out;
 }
+
+/**
+ * Calls a model wrote out as text in its reply – "→ name({json})", the form tool turns were once written in (decision
+ * 445) – for tools it was offered. → { calls: [{ name, arguments }], rest: the text without them }
+ */
+export function textToolCalls(content, names = []) {
+  const s = String(content || '');
+  const calls = [];
+  const cut = [];
+  const re = /(?:→|->)\s*([A-Za-z_][\w.-]{0,63})\(\s*\{/g;
+  let m;
+  while ((m = re.exec(s))) {
+    if (!names.includes(m[1])) continue;
+    const open = m.index + m[0].length - 1;
+    let depth = 0;
+    let str = false;
+    let end = -1;
+    for (let i = open; i < s.length; i++) {
+      const ch = s[i];
+      if (str) {
+        if (ch === '\\') i++;
+        else if (ch === '"') str = false;
+      } else if (ch === '"') str = true;
+      else if (ch === '{') depth++;
+      else if (ch === '}' && --depth === 0) {
+        end = i;
+        break;
+      }
+    }
+    if (end < 0) break;
+    const close = /^\s*\)/.exec(s.slice(end + 1));
+    if (!close) continue;
+    let args;
+    try {
+      args = JSON.parse(s.slice(open, end + 1));
+    } catch {
+      continue;
+    }
+    calls.push({ name: m[1], arguments: JSON.stringify(args) });
+    cut.push([m.index, end + 1 + close[0].length]);
+    re.lastIndex = end + 1;
+  }
+  let rest = s;
+  for (const [a, b] of cut.reverse()) rest = rest.slice(0, a) + rest.slice(b);
+  return { calls, rest: rest.replace(/\n{3,}/g, '\n\n').trim() };
+}
+
+/**
+ * A provider that refused the tool turns themselves (decision 408): SubQ Savant through a gateway answered "HTTP 400 –
+ * Upstream request failed: [validation_error] Validation failed: input/4/output: must be string; … must be array" to a
+ * role:'tool' message whose content was a string. The request is sent again with the tool turns written out as text
+ * (flattenToolTurns), and the model is remembered for a week (FLAT_TOOLS_MS) so the next steps do not hit it again.
+ */
+export const toolTurnsRefused = (err) => {
+  const t = String(err?.message || err || '');
+  return /\b400\b|validation/i.test(t) && /\b(input|messages)\/\d+\/(output|tool_call_id|call_id|tool_calls)\b|function_call_output/i.test(t);
+};
+export const FLAT_TOOLS_MS = 7 * 24 * 3600 * 1000;
+
+/** A provider that refused the reasoning sent back on an assistant turn (decision 444): a 400 that names it. */
+export const reasoningEchoRefused = (err) => {
+  const t = String(err?.message || err || '');
+  return /\b(400|422)\b|invalid|unsupported|unrecognized|not permitted|extra (inputs|fields)/i.test(t) && /reasoning/i.test(t);
+};
+/** Whether this model refused its reasoning back less than a week ago. */
+export const reasoningBackRefused = (settings, model, now = Date.now()) => now - (settings?.noReasoningBack?.[model] || 0) < FLAT_TOOLS_MS;
+/** The messages without reasoning on the assistant turns. */
+export const withoutReasoning = (messages = []) => messages.map((m) => (m.role === 'assistant' && (m.reasoning_content != null || m.reasoning != null) ? (({ reasoning_content: _a, reasoning: _b, ...rest }) => rest)(m) : m));
+/** Whether this model's tool turns go as text: it refused them less than a week ago. */
+export const flatToolsFor = (settings, model, now = Date.now()) => now - (settings?.flatToolTurns?.[model] || 0) < FLAT_TOOLS_MS;
 
 /** The note for the last request at the step limit: say where things stand, no more tools. */
 export const wrapUpNote = (steps, goal = false) =>

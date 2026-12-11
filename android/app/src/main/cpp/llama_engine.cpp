@@ -18,8 +18,11 @@
 #include <cctype>
 #include <chrono>
 #include <mutex>
+#include <cmath>
 #include <cstring>
+#include <sys/mman.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <cstdio>
 
 #include "chat.h"
@@ -78,6 +81,8 @@ const char *memory_name(common_context_seq_rm_type t) {
 
 } // namespace
 
+static size_t mem_available(); // what the phone has free now (below)
+
 struct Engine {
     common_params params;
     llama_model *model = nullptr;
@@ -108,6 +113,12 @@ struct Engine {
     std::string helper_why; // why a helper given was not used
     std::string fa = "";    // flash attention: "on", "off", or "off (…)" when the device did not take it
     std::string splits = ""; // how many pieces each step is split into (more than 1: some of it on the CPU)
+    std::string cpu_parts = ""; // on the NPU (decision 429): what its CPU pieces take and give back, by tensor name
+    std::string stream = ""; // run from storage (decision 436): why, "" when it is in memory
+    // run from storage (decision 440): each layer's expert weights, by layer, seen in the step before – when a layer's
+    // router has picked its experts, the kernel is asked to read those experts' slices of them all at once
+    std::vector<std::vector<const ggml_tensor *>> experts;
+    long prefetched = 0; // the expert slices asked for
 
     ~Engine() {
         if (spec) common_speculative_free(spec);
@@ -150,25 +161,32 @@ struct Engine {
         if (ctx_dft) llama_memory_seq_rm(llama_get_memory(ctx_dft), 0, (llama_pos) cached.size(), -1);
     }
 
+    // which memory a side request sets aside (decision 438): the chat's sequence – or, for a sliding-window model
+    // (Gemma), the whole context. Saved by sequence, llama.cpp leaves out the cells outside the window, so it could not
+    // be put back whole and the chat was read again after every title, memory or tracker request; the whole context
+    // keeps them (with swa_full they are all still there). The app uses one sequence, so the two hold the same chat
+    llama_seq_id stash_seq(llama_context *c) const { return llama_model_n_swa(llama_get_model(c)) > 0 ? -1 : 0; }
+
     void set_aside() {
         stash = {};
-        // a sliding-window model's saved memory leaves out what is outside the window (llama.cpp skips those cells),
-        // so it could not be put back whole: the side request just runs, and the chat is read again after it
-        if (cached.empty() || llama_model_n_swa(model) > 0) return;
-        size_t n = llama_state_seq_get_size_ext(ctx, 0, 0);
+        if (cached.empty()) return;
+        // the most it may copy (decision 438): 192 MB, or a quarter of what the phone has free when that is more – at
+        // 16 bits an 8B model's chat passes 192 MB at about 1.5K tokens
+        const size_t cap = std::max(STASH_MAX, mem_available() / 4);
+        size_t n = llama_state_seq_get_size_ext(ctx, stash_seq(ctx), 0);
         // a big model's long chat: copying its memory aside could cost more RAM than the phone has spare – the side
         // request then just runs, and the chat is read again after it
-        if (n > STASH_MAX) return;
+        if (n == 0 || n > cap) return;
         stash.tgt.resize(n);
-        if (llama_state_seq_get_data_ext(ctx, stash.tgt.data(), n, 0, 0) != n) return;
+        if (llama_state_seq_get_data_ext(ctx, stash.tgt.data(), n, stash_seq(ctx), 0) != n) return;
         if (ctx_dft) {
-            size_t m = llama_state_seq_get_size_ext(ctx_dft, 0, 0);
-            if (n + m > STASH_MAX) {
+            size_t m = llama_state_seq_get_size_ext(ctx_dft, stash_seq(ctx_dft), 0);
+            if (n + m > cap) {
                 stash = {};
                 return;
             }
             stash.dft.resize(m);
-            if (llama_state_seq_get_data_ext(ctx_dft, stash.dft.data(), m, 0, 0) != m) return;
+            if (llama_state_seq_get_data_ext(ctx_dft, stash.dft.data(), m, stash_seq(ctx_dft), 0) != m) return;
         }
         if (spec) common_speculative_get_state(spec, 0, stash.spec);
         stash.cached = cached;
@@ -184,8 +202,8 @@ struct Engine {
         }
         llama_memory_clear(mem(), true);
         if (ctx_dft) llama_memory_clear(llama_get_memory(ctx_dft), true);
-        bool ok = llama_state_seq_set_data_ext(ctx, stash.tgt.data(), stash.tgt.size(), 0, 0) == stash.tgt.size();
-        if (ok && ctx_dft) ok = llama_state_seq_set_data_ext(ctx_dft, stash.dft.data(), stash.dft.size(), 0, 0) == stash.dft.size();
+        bool ok = llama_state_seq_set_data_ext(ctx, stash.tgt.data(), stash.tgt.size(), stash_seq(ctx), 0) == stash.tgt.size();
+        if (ok && ctx_dft) ok = llama_state_seq_set_data_ext(ctx_dft, stash.dft.data(), stash.dft.size(), stash_seq(ctx_dft), 0) == stash.dft.size();
         if (ok) {
             cached = std::move(stash.cached);
             ckpts = std::move(stash.ckpts);
@@ -245,22 +263,80 @@ static std::string g_state_dir; // where llama.cpp's last words are written (dec
 // many pieces the work is split into between the GPU and the CPU – said in its info lines, which are not kept otherwise
 static std::mutex g_cap_lock;
 static std::string *g_cap = nullptr;
+// the scheduler's own account of the pieces (decision 429, GGML_SCHED_DEBUG=1 while an NPU model's context is made):
+// "## SPLIT #3: CPU # 2 inputs: [name (size)] …", one line in several log calls
+static std::string *g_split_cap = nullptr;
+static bool g_in_split = false;
 static void capture(const char *text) {
     if (!text) return;
     std::lock_guard<std::mutex> l(g_cap_lock);
     if (g_cap && (strstr(text, "Flash Attention") || strstr(text, "splits =")) && g_cap->size() < 4096) *g_cap += text;
+    if (!g_split_cap) return;
+    if (strstr(text, "## SPLIT #")) g_in_split = true;
+    if (g_in_split && g_split_cap->size() < 65536) *g_split_cap += text;
+    if (g_in_split && strcmp(text, "\n") == 0) g_in_split = false;
 }
 struct Capture {
-    std::string text;
+    std::string text, splits;
     Capture() {
         std::lock_guard<std::mutex> l(g_cap_lock);
         g_cap = &text;
+        g_split_cap = &splits;
+        g_in_split = false;
     }
     ~Capture() {
         std::lock_guard<std::mutex> l(g_cap_lock);
         g_cap = nullptr;
+        g_split_cap = nullptr;
     }
 };
+
+std::string split_summary(const std::string &log) {
+    // each piece: where it runs and the tensors it takes from another piece
+    struct Piece {
+        std::string where;
+        std::vector<std::string> inputs;
+    };
+    std::vector<Piece> pieces;
+    size_t at = 0;
+    while ((at = log.find("## SPLIT #", at)) != std::string::npos) {
+        size_t colon = log.find(": ", at), end = log.find("\n", at + 1);
+        if (colon == std::string::npos || (end != std::string::npos && colon > end)) break;
+        size_t hash = log.find(" #", colon);
+        Piece p;
+        p.where = log.substr(colon + 2, hash == std::string::npos || (end != std::string::npos && hash > end) ? 0 : hash - colon - 2);
+        for (size_t b = log.find('[', colon); b != std::string::npos && (end == std::string::npos || b < end); b = log.find('[', b + 1)) {
+            size_t sp = log.find(" (", b);
+            if (sp == std::string::npos || (end != std::string::npos && sp > end)) break;
+            std::string n = log.substr(b + 1, sp - b - 1);
+            // one name for every layer's copy: "ffn_inp-12" → "ffn_inp"
+            size_t dash = n.find_last_of('-');
+            if (dash != std::string::npos && dash + 1 < n.size() && n.find_first_not_of("0123456789", dash + 1) == std::string::npos) n.resize(dash);
+            p.inputs.push_back(n);
+        }
+        pieces.push_back(p);
+        at = end == std::string::npos ? log.size() : end;
+    }
+    std::vector<std::string> takes, gives;
+    auto add = [](std::vector<std::string> &v, const std::string &n) {
+        if (!n.empty() && std::find(v.begin(), v.end(), n) == v.end() && v.size() < 6) v.push_back(n);
+    };
+    int on_cpu = 0;
+    for (size_t i = 0; i < pieces.size(); i++) {
+        if (pieces[i].where.rfind("CPU", 0) != 0) continue;
+        on_cpu++;
+        for (auto &n : pieces[i].inputs) add(takes, n);
+        if (i + 1 < pieces.size())
+            for (auto &n : pieces[i + 1].inputs) add(gives, n);
+    }
+    if (!on_cpu) return "";
+    std::string s;
+    for (auto &n : takes) s += (s.empty() ? "takes " : ", ") + n;
+    std::string g;
+    for (auto &n : gives) g += (g.empty() ? "gives back " : ", ") + n;
+    if (!g.empty()) s += (s.empty() ? "" : "; ") + g;
+    return s.size() > 220 ? s.substr(0, 220) : s;
+}
 
 /** A short note to a file in the state folder, replacing what was there (plain POSIX: also on the way to abort()). */
 static void last_words(const char *name, const char *text) {
@@ -306,6 +382,13 @@ void init_backends(const std::string &lib_dir, const std::string &state_dir) {
     else ggml_backend_load_all();
 }
 
+/** One of the Hexagon backend's NPU sessions ("HTP0"…). */
+static bool is_npu(ggml_backend_dev_t d) {
+    ggml_backend_reg_t r = ggml_backend_dev_backend_reg(d);
+    const char *n = r ? ggml_backend_reg_name(r) : "";
+    return n && std::string(n) == "HTP";
+}
+
 static bool g_gpu_lib = false; // the GPU backend's library loaded (else: this build or this phone has none)
 
 /** The phone's GPU as llama.cpp sees it (the OpenCL backend's Adreno), or nullptr: none, or its library did not load. */
@@ -316,14 +399,67 @@ static ggml_backend_dev_t gpu_device() {
     std::call_once(once, [] {
         if (g_lib_dir.empty()) return;
         std::string lib = g_lib_dir + "/libchronicle_gpu_opencl.so";
+        // decision 437: the attention kernel for 512-wide heads (Gemma 4) that reads a step of about 5–31 tokens at
+        // once is launched 512 threads to a work-group – the one attention kernel the backend does not check against
+        // what the GPU allows, and the likely source of its CL_INVALID_WORK_GROUP_SIZE (-54) crash. Its plain form
+        // (work-groups of 8) is used instead; the other step sizes take other kernels. Read when the backend starts
+        setenv("GGML_OPENCL_FA_TUNE", "512:512:8:16:1:0", 0);
         g_gpu_lib = ggml_backend_load(lib.c_str()) != nullptr;
         if (!g_gpu_lib) ELOG("no GPU backend: %s did not load", lib.c_str());
     });
     for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
         ggml_backend_dev_t d = ggml_backend_dev_get(i);
         auto t = ggml_backend_dev_type(d);
+        if (is_npu(d)) continue; // the NPU calls itself a GPU too (decision 425): a chat set to the GPU gets the Adreno
         if (t == GGML_BACKEND_DEVICE_TYPE_GPU || t == GGML_BACKEND_DEVICE_TYPE_IGPU) return d;
     }
+    return nullptr;
+}
+
+static std::string g_npu_why;
+static const int NPU_SESSIONS = 4;
+// the weights one NPU session is given (decision 428): its window is about 3.5 GB, less room for the context's memory
+// and the work buffers
+static const double NPU_SESSION_BYTES = 2.5 * 1073741824.0;
+
+/** The NPU sessions a model of this file's size is split across (decision 428): 1 up to 2.5 GB, then one per 2.5 GB. */
+int npu_sessions_for(size_t bytes, int have) {
+    const int n = (int) std::ceil((double) bytes / NPU_SESSION_BYTES);
+    return std::max(1, std::min(n, have));
+}
+
+void *npu_device(std::string &why) {
+    // a library of its own name (CMakeLists.txt), loaded only when a speech model is set to run on the NPU
+    static std::once_flag once;
+    std::call_once(once, [] {
+        if (g_lib_dir.empty()) {
+            g_npu_why = "no app library folder";
+            return;
+        }
+        std::string lib = g_lib_dir + "/libchronicle_npu_hexagon.so";
+        if (access(lib.c_str(), R_OK) != 0) {
+            g_npu_why = "this build has no NPU part";
+            return;
+        }
+        // decision 428: room for NPU_SESSIONS sessions on the one NPU (each maps about 3.5 GB of weights). A session
+        // opens only when a model is put on it, so a small model still uses one; a big one is split by layers across
+        // several, so its weights are not mapped and unmapped while it runs. Read once, when the backend loads
+        // (ggml-hexagon.cpp); a value set from outside is kept
+        setenv("GGML_HEXAGON_DEVICES", std::to_string(NPU_SESSIONS).c_str(), 0);
+        ggml_backend_reg_t r = nullptr;
+        try {
+            r = ggml_backend_load(lib.c_str());
+        } catch (const std::exception &x) {
+            g_npu_why = std::string("the NPU did not start: ") + x.what();
+            return;
+        }
+        if (!r) g_npu_why = "the NPU did not answer (not a Snapdragon with one llama.cpp knows, or its driver refused)";
+    });
+    for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+        ggml_backend_dev_t d = ggml_backend_dev_get(i);
+        if (is_npu(d)) return d;
+    }
+    why = g_npu_why.empty() ? "the NPU has no device llama.cpp can use" : g_npu_why;
     return nullptr;
 }
 
@@ -343,20 +479,59 @@ static size_t mem_available() {
  * Why the GPU should not be tried for this file, or "" (decision 309 review): llama.cpp's OpenCL backend ends the app
  * (an assert, not an error) when the GPU runs out of memory part way through a load, so a model that will not fit is
  * kept on the CPU up front. The GPU shares the phone's memory: the weights plus room for the context and the copies
- * made while loading must fit in both what the GPU reports and what the phone has free.
+ * made while loading must fit in both what the GPU reports and what the phone has free. Not counted (decision 434): the
+ * tables llama.cpp keeps on the CPU and reads from the file as needed – Gemma 4's per-layer embeddings are 1.8 of the
+ * 3.2 GB of a Q4_K E2B.
  */
+size_t cpu_kept_bytes(const std::string &path) {
+    gguf_init_params gp = {/*.no_alloc =*/ true, /*.ctx =*/ nullptr};
+    gguf_context *g = gguf_init_from_file(path.c_str(), gp);
+    if (!g) return 0;
+    size_t n = 0;
+    const int64_t ple = gguf_find_tensor(g, "per_layer_token_embd.weight");
+    if (ple >= 0) n += gguf_get_tensor_size(g, ple);
+    // the token table too when the model has its own output table – else that is a copy of it, on the device
+    const int64_t te = gguf_find_tensor(g, "token_embd.weight");
+    if (te >= 0 && gguf_find_tensor(g, "output.weight") >= 0) n += gguf_get_tensor_size(g, te);
+    gguf_free(g);
+    return n;
+}
+
+bool runs_from_storage(uint64_t file_bytes, uint64_t ram_bytes) {
+    const double gb = 1024.0 * 1024.0 * 1024.0;
+    return ram_bytes > 0 && file_bytes * 1.2 + 1.2 * gb > (double) ram_bytes;
+}
+
+/*
+ * Decision 460: the GPU's sum let a 4.9 GB Gemma 4 E4B (Q4_K, about 2.7 GB of it on the NPU) through on a 12 GB phone,
+ * and Android closed the app for memory while it loaded there – twice. The 3.2 GB E2B (about 1.4 GB there) runs. The
+ * NPU takes more than its weights: they are laid out again for it in memory shared with the NPU while the file is read
+ * through the app's own mapping, with up to four sessions and their work buffers beside. Twice what goes there and
+ * 1 GB keeps the one that ran and stops the one that did not – measured on that one phone only.
+ */
+double device_need_bytes(size_t on_dev, bool npu) {
+    const double gb = 1024.0 * 1024.0 * 1024.0;
+    return npu ? (double) on_dev * 2.0 + gb : (double) on_dev * 1.15 + gb / 2;
+}
+
 static std::string gpu_wont_fit(const std::string &path, ggml_backend_dev_t gpu) {
     struct stat st {};
     if (stat(path.c_str(), &st) != 0) return "";
+    // what stays on the CPU, read from the file as it is needed (decision 434): not on the GPU or the NPU
+    const size_t kept = cpu_kept_bytes(path);
+    const size_t on_dev = (size_t) st.st_size > kept ? (size_t) st.st_size - kept : (size_t) st.st_size;
     size_t dev_free = 0, dev_total = 0;
     ggml_backend_dev_memory(gpu, &dev_free, &dev_total);
     size_t avail = mem_available();
     size_t room = dev_free;
     if (avail && (!room || avail < room)) room = avail;
-    const double need = (double) st.st_size * 1.15 + 512.0 * 1024 * 1024;
+    const double need = device_need_bytes(on_dev, is_npu(gpu));
     if (!room || need <= (double) room) return "";
-    char why[160];
-    snprintf(why, sizeof(why), "it needs about %.1f GB and the GPU has about %.1f GB free", need / 1073741824.0, room / 1073741824.0);
+    char why[200];
+    // the phone's free memory or the device's own, whichever was less (434: the NPU's said "the GPU")
+    const bool phone = avail && avail <= dev_free;
+    snprintf(why, sizeof(why), "it needs about %.1f GB and %s has about %.1f GB free now – closing other apps or an image model frees some", need / 1073741824.0,
+             phone ? "the phone" : is_npu(gpu) ? "the NPU" : "the GPU", room / 1073741824.0);
     return why;
 }
 
@@ -369,7 +544,7 @@ static bool gpu_takes_q8_kv(ggml_backend_dev_t gpu) {
 // the recurrent states a hybrid model without an MTP head keeps for n-gram guesses (decision 350): the longest guess
 static const int NGRAM_RS = 4;
 
-static Engine *load_on(const std::string &path, const LoadOpts &o, ggml_backend_dev_t gpu, std::string &err);
+static Engine *load_on(const std::string &path, const LoadOpts &o, ggml_backend_dev_t gpu, std::string &err, int sessions = 1);
 
 /**
  * Whether this helper file can guess for this model (decision 347): a Gemma 4 assistant made for this model's width
@@ -405,7 +580,7 @@ static std::string helper_misfit(const std::string &path, const llama_model *tar
 
 /** The flash attention and the splits llama.cpp said while the context was made (decision 347). */
 static void read_capture(Engine *e, const std::string &t) {
-    if (t.find("Flash Attention not supported") != std::string::npos) e->fa = "off (the GPU does not take it for this model)";
+    if (t.find("Flash Attention not supported") != std::string::npos) e->fa = e->backend.rfind("npu", 0) == 0 ? "off (the NPU does not take it for this model)" : "off (the GPU does not take it for this model)";
     else if (t.find("Flash Attention enabled") != std::string::npos) e->fa = "on";
     else e->fa = "off";
     size_t at = t.find("splits = ");
@@ -417,6 +592,41 @@ static void read_capture(Engine *e, const std::string &t) {
 }
 
 Engine *load(const std::string &path, const LoadOpts &o, std::string &err) {
+    // the NPU (decision 427): as the GPU, with its own words – too big, would not take it, or none here
+    if (o.npu) {
+        std::string why;
+        auto npu = (ggml_backend_dev_t) npu_device(why);
+        if (!npu) {
+            Engine *e = load_on(path, o, nullptr, err);
+            if (e) e->backend = "cpu (" + why + ")";
+            return e;
+        }
+        std::string skip = gpu_wont_fit(path, npu);
+        if (!skip.empty()) {
+            Engine *e = load_on(path, o, nullptr, err);
+            if (e) e->backend = "cpu (too big for the NPU: " + skip + ")";
+            return e;
+        }
+        // a big model split across sessions (decision 428): the ones after npu, in the order the backend made them
+        struct stat st {};
+        int have = 0;
+        for (size_t i = 0; i < ggml_backend_dev_count(); i++) have += is_npu(ggml_backend_dev_get(i)) ? 1 : 0;
+        // what stays on the CPU (Gemma 4's per-layer table, decision 434) is not on the NPU: not counted (decision 437)
+        const size_t on_npu = stat(path.c_str(), &st) == 0 ? (size_t) st.st_size - std::min((size_t) st.st_size, cpu_kept_bytes(path)) : 0;
+        const int sessions = on_npu ? npu_sessions_for(on_npu, have) : 1;
+        Engine *e = load_on(path, o, npu, err, sessions);
+        // a phone whose NPU will not open more than one session: one, the backend mapping the weights as it goes
+        if (!e && sessions > 1) {
+            ELOG("NPU load across %d sessions failed (%s), trying one", sessions, err.c_str());
+            e = load_on(path, o, npu, err, 1);
+        }
+        if (e) return e;
+        why = err;
+        ELOG("NPU load failed, using the CPU: %s", why.c_str());
+        e = load_on(path, o, nullptr, err);
+        if (e) e->backend = "cpu (the NPU could not load it: " + why + ")";
+        return e;
+    }
     ggml_backend_dev_t gpu = o.gpu ? gpu_device() : nullptr;
     if (gpu) {
         std::string skip = gpu_wont_fit(path, gpu);
@@ -440,7 +650,51 @@ Engine *load(const std::string &path, const LoadOpts &o, std::string &err) {
     return e;
 }
 
-static Engine *load_on(const std::string &path, const LoadOpts &o, ggml_backend_dev_t gpu, std::string &err) {
+// decision 440: a model run from storage reads each token's experts from the file. The router picks them a layer at a
+// time, and the threads then fault their weights in one page-sized read after another; asked for all at once
+// (MADV_WILLNEED), the storage reads them in parallel. The scheduler stops after each layer's choice ("ffn_moe_topk")
+// to show it; the weights are the expert matrices (MUL_MAT_ID) seen while it walks the graph, by their "blk.N." name
+static int blk_of(const char *name) {
+    if (strncmp(name, "blk.", 4) != 0) return -1;
+    return atoi(name + 4);
+}
+
+static bool prefetch_experts(ggml_tensor *t, bool ask, void *d) {
+    Engine *e = static_cast<Engine *>(d);
+    const bool topk = strncmp(t->name, "ffn_moe_topk-", 13) == 0;
+    if (ask) {
+        if (t->op == GGML_OP_MUL_MAT_ID && t->src[0] && t->src[0]->data) {
+            const int il = blk_of(t->src[0]->name);
+            if (il >= 0 && il < 4096) {
+                if ((int) e->experts.size() <= il) e->experts.resize(il + 1);
+                auto &v = e->experts[il];
+                if (std::find(v.begin(), v.end(), t->src[0]) == v.end()) v.push_back(t->src[0]);
+            }
+        }
+        return topk && t->type == GGML_TYPE_I32;
+    }
+    const int il = atoi(t->name + 13);
+    if (il < 0 || il >= (int) e->experts.size() || !t->data) return true;
+    static const size_t page = (size_t) sysconf(_SC_PAGE_SIZE);
+    std::vector<bool> picked;
+    for (int64_t r = 0; r < t->ne[1]; r++)
+        for (int64_t k = 0; k < t->ne[0]; k++) {
+            const int32_t x = *(const int32_t *) ((const char *) t->data + r * t->nb[1] + k * t->nb[0]);
+            if (x < 0) continue;
+            if ((size_t) x >= picked.size()) picked.resize(x + 1, false);
+            picked[x] = true;
+        }
+    for (const ggml_tensor *w : e->experts[il])
+        for (size_t x = 0; x < picked.size(); x++) {
+            if (!picked[x] || (int64_t) x >= w->ne[2]) continue;
+            const uintptr_t a = (uintptr_t) w->data + x * w->nb[2], from = a & ~(uintptr_t) (page - 1);
+            madvise((void *) from, a + w->nb[2] - from, MADV_WILLNEED);
+            e->prefetched++;
+        }
+    return true;
+}
+
+static Engine *load_on(const std::string &path, const LoadOpts &o, ggml_backend_dev_t gpu, std::string &err, int sessions) {
     auto e = std::make_unique<Engine>();
     common_params &p = e->params;
     p.model.path = path;
@@ -448,19 +702,49 @@ static Engine *load_on(const std::string &path, const LoadOpts &o, ggml_backend_
     p.n_batch = p.n_ubatch = o.n_batch;
     p.n_parallel = 1;
     p.cpuparams.n_threads = o.n_threads;
-    p.cpuparams_batch.n_threads = o.n_threads_batch > 0 ? o.n_threads_batch : o.n_threads;
+    // on the NPU the chat is read with the reply's count (decision 428): the NPU reads it, and the CPU's few parts in
+    // between are small – eight threads woken for each only spin. On the CPU (also after the NPU fell back) every fast core
+    p.cpuparams_batch.n_threads = gpu && is_npu(gpu) ? o.n_threads : o.n_threads_batch > 0 ? o.n_threads_batch : o.n_threads;
     p.n_gpu_layers = gpu ? 999 : 0; // all of it on the GPU, or none
-    p.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+    p.flash_attn_type = gpu && !is_npu(gpu) && o.no_fa ? LLAMA_FLASH_ATTN_TYPE_DISABLED : LLAMA_FLASH_ATTN_TYPE_AUTO; // decision 434
     p.swa_full = true; // a sliding-window model's memory can be cut anywhere, so an earlier turn is kept
     p.load_mtp = true; // read only when the file has MTP layers
 
     llama_model_params mp = common_model_params_to_llama(p);
     // only the device asked for: on the CPU nothing is offloaded, not even a large batch's work
-    ggml_backend_dev_t devs[2] = {gpu, nullptr};
-    mp.devices = devs;
+    // the NPU (decision 428): as many of its sessions as asked, from the first; llama.cpp splits the layers evenly
+    // between them (they report no memory of their own, so each counts the same)
+    std::vector<ggml_backend_dev_t> devs = {gpu};
+    if (gpu && is_npu(gpu))
+        for (size_t i = 0; i < ggml_backend_dev_count() && (int) devs.size() < sessions; i++) {
+            ggml_backend_dev_t d = ggml_backend_dev_get(i);
+            if (d != gpu && is_npu(d)) devs.push_back(d);
+        }
+    devs.push_back(nullptr);
+    mp.devices = devs.data();
+    // a file bigger than the RAM holds (decision 436), on the CPU: a mixture of experts uses only part of its weights
+    // for each token, so the kernel reads them from the mapped file as they are needed. llama.cpp's repacking for the
+    // ARM CPU's faster sums copies every weight it can into memory – also the experts – so it is left off
+    if (!gpu) {
+        struct stat st;
+        const long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGE_SIZE);
+        const uint64_t ram = o.ram ? o.ram : pages > 0 && page > 0 ? (uint64_t) pages * (uint64_t) page : 0;
+        if (stat(path.c_str(), &st) == 0 && runs_from_storage((uint64_t) st.st_size, ram)) {
+            mp.use_extra_bufts = false;
+            char d[200];
+            snprintf(d, sizeof(d), "the %.1f GB file is more than the %.1f GB of RAM holds – read from storage as needed, without llama.cpp's faster CPU layout", st.st_size / 1073741824.0, ram / 1073741824.0);
+            e->stream = d;
+            ELOG("runs from storage: %s", d);
+            if (!getenv("CHRONICLE_NO_PREFETCH")) {
+                p.cb_eval = prefetch_experts;
+                p.cb_eval_user_data = e.get();
+            }
+        }
+    }
     if (gpu) {
         char d[160] = {0};
-        snprintf(d, sizeof(d), "gpu (%s)", ggml_backend_dev_description(gpu));
+        if (devs.size() > 2) snprintf(d, sizeof(d), "npu (%s, %zu sessions)", ggml_backend_dev_description(gpu), devs.size() - 1);
+        else snprintf(d, sizeof(d), "%s (%s)", is_npu(gpu) ? "npu" : "gpu", ggml_backend_dev_description(gpu));
         e->backend = d;
     }
     e->model = llama_model_load_from_file(path.c_str(), mp);
@@ -475,8 +759,11 @@ static Engine *load_on(const std::string &path, const LoadOpts &o, ggml_backend_
     // the context's memory (decision 346): 16 bits up to kv_q8_above tokens, 8 bits for a longer one – where the GPU
     // takes 8 bits (an Adreno before the 8xx does not). On the GPU 16 bits only up to 4096: gpu_wont_fit allows for
     // the model and 512 MB, and the OpenCL backend ends the app when its memory runs out (346 review)
-    const bool q8_ok = !gpu || gpu_takes_q8_kv(gpu);
-    const int q8_above = gpu ? std::min(o.kv_q8_above, 4096) : o.kv_q8_above;
+    // the NPU (decision 427): what it cannot do with an 8-bit memory, the CPU does
+    const bool q8_ok = !gpu || is_npu(gpu) || (gpu_takes_q8_kv(gpu) && !o.no_fa); // 8 bits need flash attention (434)
+    // on the NPU 8 bits always (decision 428): its fast attention (8-bit HMX, htp-kparams.cpp) takes only an 8-bit
+    // memory, and the memory is half the size; a model that will not take it gets 16 bits below, as anywhere
+    const int q8_above = gpu && is_npu(gpu) ? 0 : gpu ? std::min(o.kv_q8_above, 4096) : o.kv_q8_above;
     p.cache_type_k = p.cache_type_v = q8_ok && p.n_ctx > q8_above ? GGML_TYPE_Q8_0 : GGML_TYPE_F16;
 
     // guessing ahead: the model's own MTP head, else a helper model that fits it (decision 347)
@@ -526,7 +813,11 @@ static Engine *load_on(const std::string &path, const LoadOpts &o, ggml_backend_
         if (ngram && !cuttable && !mtp) cp.n_rs_seq = (uint32_t) ngram; // the states a wrong n-gram guess goes back over
         cp.abort_callback = [](void *d) { return static_cast<Engine *>(d)->stop.load(); };
         cp.abort_callback_data = e.get();
+        // on the NPU the scheduler says what it puts on the CPU (decision 429): read once, when the context is made
+        const bool tell = gpu && is_npu(gpu) && !getenv("GGML_SCHED_DEBUG");
+        if (tell) setenv("GGML_SCHED_DEBUG", "1", 1);
         e->ctx = llama_init_from_model(e->model, cp);
+        if (tell) unsetenv("GGML_SCHED_DEBUG");
         if (e->ctx) break;
         // the other kind once: a model that refuses the 8-bit memory gets 16 bits; 16 bits that did not fit, half of it
         if (p.cache_type_k == GGML_TYPE_Q8_0) p.cache_type_k = p.cache_type_v = GGML_TYPE_F16;
@@ -542,6 +833,8 @@ static Engine *load_on(const std::string &path, const LoadOpts &o, ggml_backend_
     {
         std::lock_guard<std::mutex> l(g_cap_lock);
         read_capture(e.get(), cap.text);
+        if (gpu && !is_npu(gpu) && o.no_fa) e->fa = "off (the app closed the last time this model ran on the GPU with it)";
+        if (gpu && is_npu(gpu)) e->cpu_parts = split_summary(cap.splits);
         cap.text.clear();
     }
     if (mtp) {
@@ -575,6 +868,8 @@ static Engine *load_on(const std::string &path, const LoadOpts &o, ggml_backend_
         }
     }
     if (ngram && e->spec) e->ngram = ngram;
+    // (decision 428: no warm-up of its own for the NPU – the check below runs two tokens through the model at load, which
+    // sets up the NPU's graph; the backend lays the weights out for it already when the context is made)
     e->rm = common_context_can_seq_rm(e->ctx); // (clears the memory: nothing is in it yet)
     // the n-gram guesses need a memory a wrong guess can be cut from anywhere (349 review: by what the context can do,
     // not only by the kind of model)
@@ -869,7 +1164,10 @@ static std::string generate_inner(Engine *e, const std::vector<ChatMsg> &chat, c
             break;
         }
         if (rc != 0) {
-            stopped = "the model ran out of room";
+            // 1: no room in its memory; anything else (decision 437): the device failed the step – said as such, not
+            // as "out of room" (a GPU or NPU that cannot run a step looked like a full memory)
+            const std::string dev = e->backend.rfind("gpu", 0) == 0 ? "GPU" : e->backend.rfind("npu", 0) == 0 ? "NPU" : "CPU";
+            stopped = rc == 1 ? "the model ran out of room" : "the " + dev + " could not work out the next word (llama.cpp error " + std::to_string(rc) + ")";
             break;
         }
         if (e->spec && !common_speculative_process(e->spec, batch)) {
@@ -972,7 +1270,7 @@ std::string info(Engine *e) {
     llama_model_meta_val_str(e->model, "general.architecture", arch, sizeof(arch));
     return "{\"desc\":\"" + json_escape(desc) + "\",\"ctxTrain\":" + std::to_string(llama_model_n_ctx_train(e->model)) + ",\"ctx\":" + std::to_string(e->n_ctx) +
            ",\"params\":" + std::to_string(llama_model_n_params(e->model)) + ",\"template\":" + (e->tmpls && common_chat_templates_was_explicit(e->tmpls.get()) ? "true" : "false") +
-           ",\"mtp\":" + (e->ctx_dft ? "true" : "false") + ",\"ngram\":" + std::to_string(e->ngram) + ",\"swa\":" + (llama_model_n_swa(e->model) > 0 ? "true" : "false") + ",\"memory\":\"" + memory_name(e->rm) + "\",\"kv\":\"" + e->kv + "\",\"fa\":\"" + json_escape(e->fa) + "\",\"splits\":\"" + json_escape(e->splits) + "\",\"helper\":" + (e->helper ? "true" : "false") + ",\"ownHead\":" + (e->own_head ? "true" : "false") + ",\"helperWhy\":\"" + json_escape(e->helper_why) + "\",\"arch\":\"" + json_escape(arch) + "\",\"nEmbd\":" + std::to_string(llama_model_n_embd(e->model)) + ",\"backend\":\"" + json_escape(e->backend) + "\"}";
+           ",\"mtp\":" + (e->ctx_dft ? "true" : "false") + ",\"ngram\":" + std::to_string(e->ngram) + ",\"swa\":" + (llama_model_n_swa(e->model) > 0 ? "true" : "false") + ",\"memory\":\"" + memory_name(e->rm) + "\",\"kv\":\"" + e->kv + "\",\"fa\":\"" + json_escape(e->fa) + "\",\"splits\":\"" + json_escape(e->splits) + "\",\"cpuParts\":\"" + json_escape(e->cpu_parts) + "\",\"stream\":\"" + json_escape(e->stream) + "\",\"prefetched\":" + std::to_string(e->prefetched) + ",\"helper\":" + (e->helper ? "true" : "false") + ",\"ownHead\":" + (e->own_head ? "true" : "false") + ",\"helperWhy\":\"" + json_escape(e->helper_why) + "\",\"arch\":\"" + json_escape(arch) + "\",\"nEmbd\":" + std::to_string(llama_model_n_embd(e->model)) + ",\"backend\":\"" + json_escape(e->backend) + "\"}";
 }
 
 } // namespace chronicle

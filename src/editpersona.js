@@ -50,8 +50,8 @@ export function planPersonaEdit(cur, args) {
     if (add.length) changed.push(`+${add.length} greeting${add.length === 1 ? '' : 's'}`);
     if (rm.size) changed.push(`−${rm.size} greeting${rm.size === 1 ? '' : 's'}`);
   }
-  if (!changed.length && args.image == null && args.tools == null && !Array.isArray(args.toolset) && !Array.isArray(args.add_tools) && !Array.isArray(args.remove_tools))
-    throw new Error('Nothing to change: give set, edits, add_greetings/remove_greetings, image, tools, toolset, add_tools or remove_tools');
+  if (!changed.length && args.image == null && !String(args.image_path || '').trim() && args.look == null && args.tools == null && !Array.isArray(args.toolset) && !Array.isArray(args.add_tools) && !Array.isArray(args.remove_tools) && !Array.isArray(args.tool_kits) && !(Array.isArray(args.draw_portraits) && args.draw_portraits.length))
+    throw new Error('Nothing to change: give set, edits, add_greetings/remove_greetings, image, image_path, look, tools, toolset, add_tools, remove_tools or draw_portraits');
   if (isChar) {
     const text = target.depth_prompt;
     if (text.trim() || depth) target.depth_prompt = { depth: depth?.depth ?? 4, role: depth?.role || 'system', ...(depth || {}), prompt: text };

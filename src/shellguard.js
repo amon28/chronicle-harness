@@ -702,3 +702,110 @@ export function shellChecks(cmd) {
     return !ONLY_FILES.has(c.name);
   });
 }
+
+// ---------- read-only commands (plan mode, 🛡 Ask first, reads side by side) ----------
+// Strict on purpose (decision 401, then a review that found ways around a looser first version): a command line counts
+// as only looking when nothing in it could be read two ways. Anything else is a change, as it was before.
+// commands that only look, when their options pass the checks below
+const LOOKS = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'grep', 'egrep', 'fgrep', 'rg', 'file', 'stat', 'du', 'df', 'pwd', 'echo', 'printf', 'true', 'false', 'test', '[', 'which', 'type', 'whoami', 'id', 'uname', 'printenv', 'basename', 'dirname', 'realpath', 'readlink', 'cut', 'tr', 'nl', 'column', 'diff', 'cmp', 'comm', 'md5sum', 'sha1sum', 'sha256sum', 'sha512sum', 'jq', 'xxd', 'hexdump', 'od', 'strings', 'ps', 'free', 'uptime', 'nproc', 'cd', 'pushd', 'popd', 'date', 'sort', 'uniq', 'find', 'sed', 'git', 'fold', 'rev', 'tac', 'expand', 'paste', 'seq', 'sleep', 'getconf', 'locale', 'zcat', 'bzcat', 'xzcat', 'lsblk', 'mount']);
+// what the parser could misread (ANSI-C quotes, ${…}, arithmetic, backticks, heredocs) or what runs or connects:
+// such a line is never called read-only
+const UNSURE = /\$'|\$"|\$\{|\$\(|\(\(|`|<<|\/dev\/(tcp|udp)\//;
+// a long option given as any prefix of one of these (GNU tools take --out for --output)
+const longHit = (args, names) =>
+  args.some((a) => {
+    if (!a.v.startsWith('--') || a.v === '--') return false;
+    const n = a.v.split('=')[0];
+    return names.some((x) => x.startsWith(n));
+  });
+// a short option letter anywhere in a cluster (-ao, -s2020-01-01)
+const shortHit = (args, letters) => args.some((a) => /^-[^-]/.test(a.v) && [...a.v.slice(1)].some((ch) => letters.includes(ch)));
+const operandsOf = (args) => args.filter((a) => !a.v.startsWith('-') || a.v === '-');
+const FIND_ACTS = /^-(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/;
+// git subcommands that only read (no network, no pager, nothing that expires or prunes)
+const GIT_READS = new Set(['status', 'log', 'diff', 'show', 'rev-parse', 'ls-files', 'ls-tree', 'blame', 'grep', 'describe', 'shortlog', 'cat-file', 'rev-list', 'whatchanged', 'name-rev', 'merge-base', 'count-objects', 'version']);
+// sed scripts that only print, delete from the output or substitute in the output (no w, W, r, R, e – those write or run)
+const SED_PIECE = /^\s*(?:(?:\d+|\$|\/(?:[^/\\]|\\.)*\/)(?:\s*,\s*(?:\d+|\$|\/(?:[^/\\]|\\.)*\/|[+~]\d+))?)?\s*!?\s*(?:[pdqnN=]|s(.)(?:(?!\1)[^\\]|\\.)*\1(?:(?!\1)[^\\]|\\.)*\1[gpiI0-9]*)?\s*$/;
+const SED_LONG = new Set(['--quiet', '--silent', '--regexp-extended', '--null-data', '--separate', '--unbuffered', '--posix', '--debug']);
+function sedLooks(args) {
+  const scripts = [];
+  const files = [];
+  for (let k = 0; k < args.length; k++) {
+    const v = args[k].v;
+    if (v === '-e' || /^-[nErszu]+e$/.test(v)) scripts.push(args[++k]?.v ?? '');
+    else if (v.startsWith('--expression=')) scripts.push(v.slice(13));
+    else if (/^-[nErszu]+$/.test(v) || SED_LONG.has(v)) continue;
+    else if (v.startsWith('-') && v !== '-') return false; // -i, -f, -l, --in, --e=…: only the options above
+    else files.push(v);
+  }
+  if (!scripts.length) scripts.push(files.shift() ?? '');
+  return scripts.every((s) => s.split(/[;\n]/).every((piece) => SED_PIECE.test(piece)));
+}
+function gitLooks(args) {
+  if (args.some((a) => /^-c$|^-c./.test(a.v)) || longHit(args, ['--config-env', '--exec-path', '--output', '--ext-diff', '--open-files-in-pager', '--textconv', '--paginate'])) return false;
+  if (args.some((a) => /^-[A-Za-z]*[Op]/.test(a.v) && !/^-p$/.test(a.v))) return false; // -O: grep's pager; -p before the subcommand pages
+  const { sub, rest } = gitSub(args);
+  const words = rest.filter((a) => !a.v.startsWith('-'));
+  const flags = rest.filter((a) => a.v.startsWith('-')).map((a) => a.v);
+  if (GIT_READS.has(sub)) return true;
+  if (sub === 'reflog') return !words.length || words[0].v === 'show';
+  if (sub === 'branch') {
+    if (shortHit(rest, ['d', 'D', 'm', 'M', 'c', 'C', 'f', 'u']) || longHit(rest, ['--delete', '--move', '--copy', '--force', '--set-upstream-to', '--unset-upstream', '--edit-description', '--track', '--no-track', '--create-reflog', '--recurse-submodules'])) return false;
+    return !words.length || flags.some((f) => /^(-l|--list|--contains|--merged|--no-merged|--points-at)$/.test(f));
+  }
+  if (sub === 'tag') {
+    if (shortHit(rest, ['d', 'f', 'a', 's', 'u', 'm', 'F', 'e']) || longHit(rest, ['--delete', '--force', '--annotate', '--sign', '--local-user', '--message', '--file', '--create-reflog', '--edit', '--cleanup', '--trailer'])) return false;
+    return !words.length || flags.some((f) => /^(-l|--list|--contains|--merged|--no-merged|--points-at)$/.test(f));
+  }
+  if (sub === 'remote') return !words.length || words[0].v === 'get-url'; // remote show asks the server
+  if (sub === 'stash') return words[0]?.v === 'list';
+  if (sub === 'config') return flags.length > 0 && flags.every((f) => /^(--get|--get-all|--get-regexp|-l|--list|--local|--global|--show-origin)$/.test(f));
+  if (sub === 'worktree') return words[0]?.v === 'list';
+  return false;
+}
+// commands whose options decide whether they write or run something
+const OPTION_CHECKS = {
+  sed: sedLooks,
+  git: gitLooks,
+  find: (args) => !args.some((a) => FIND_ACTS.test(a.v)),
+  rg: (args) => !longHit(args, ['--pre', '--pre-glob', '--hostname-bin']),
+  sort: (args) => !shortHit(args, ['o']) && !longHit(args, ['--output', '--compress-program']),
+  date: (args) => !shortHit(args, ['s']) && !longHit(args, ['--set']) && operandsOf(args).every((a) => a.v.startsWith('+')), // date MMDDhhmm sets the clock
+  tail: (args) => !shortHit(args, ['f', 'F']) && !longHit(args, ['--follow', '--retry']), // never ends
+  uniq: (args) => operandsOf(args).length <= 1, // uniq IN OUT writes OUT
+  xxd: (args) => operandsOf(args).length <= 1 && !shortHit(args, ['r']) && !longHit(args, ['--revert']),
+  file: (args) => !shortHit(args, ['C']) && !longHit(args, ['--compile']), // -C writes a .mgc
+  printf: (args) => !shortHit(args, ['v']), // printf -v PATH … sets a variable in the chat's shell
+  mount: (args) => !args.length,
+};
+/**
+ * Does this command line only look at things (ls, cat, grep, find without -delete, sed -n '1,20p', git status / log /
+ * diff…)? Every command in it – also in pipes and sh -c – must be one that cannot write a file or run something else,
+ * with no output redirected into a file (> /dev/null and 2>&1 are fine), no VAR=value, no wrapper (sudo, env, xargs…),
+ * no $variable or unquoted * in a command whose options matter, and nothing the parser could read two ways. Anything it
+ * is not sure of counts as changing something, as before (decision 401).
+ */
+export function shellReadOnly(cmd) {
+  const src = String(cmd || '').trim();
+  if (!src || UNSURE.test(src)) return false;
+  let tokens;
+  let list;
+  try {
+    ({ tokens } = lex(src));
+    list = commands(src);
+  } catch {
+    return false;
+  }
+  if (!list.length) return false;
+  // VAR=value anywhere (PATH=., LD_PRELOAD=, GIT_EXTERNAL_DIFF=): it changes what runs, or stays set in the shell
+  if (tokens.some((t) => t.t === 'w' && /^[A-Za-z_][A-Za-z0-9_]*=/.test(t.v))) return false;
+  return list.every((c) => {
+    if (c.remote || c.via.length || c.name in WRAPPERS) return false;
+    if (c.redirects.some((r) => r.dyn || !(/^\d*<$/.test(r.v) || (r.target === '/dev/null' && /^\d*>>?$|^&>>?$/.test(r.v))))) return false;
+    if (c.name === '') return true; // only a redirect such as < file
+    if (!LOOKS.has(c.name)) return false;
+    const check = OPTION_CHECKS[c.name];
+    if (check && c.args.some((a) => a.dyn || a.glob)) return false; // $X or * could turn into -delete
+    return !check || check(c.args);
+  });
+}

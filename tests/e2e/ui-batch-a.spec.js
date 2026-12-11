@@ -78,7 +78,8 @@ test('the chat menu is a short popover with a More section, and the message-box 
   // the paperclip menu
   await app.click('#attach-btn');
   await expect(app.locator('#compose-menu')).toHaveClass(/open/);
-  // attach, change persona, write my next message – the prompt test and inspector are in the chat's ⋮ (decision 262)
+  // attach, write my next message – the prompt test and inspector are in the chat's ⋮ (decision 262) –
+  // and transcribe an audio file (decision 421); no "change persona", the name at the top does it (decision 447)
   await expect(app.locator('#compose-menu .cm-item:visible')).toHaveCount(3);
 });
 

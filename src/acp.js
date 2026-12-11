@@ -43,10 +43,18 @@ export class AcpClient {
   /** onPosted: the bridge took the request (it is the agent's now) – long before a prompt's answer, which ends the turn. */
   request(method, params, { onPosted = null } = {}) {
     const id = this.id++;
+    // its answer is proof it was taken too: a fast answer can come back through the event loop before the post itself
+    // returns, and the turn then ended as "never reached the agent" (decision 403)
+    let posted = false;
+    const took = () => {
+      if (posted) return;
+      posted = true;
+      onPosted?.();
+    };
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      this.pending.set(id, { resolve: (v) => (took(), resolve(v)), reject });
       this.post({ jsonrpc: '2.0', id, method, params }).then(
-        () => onPosted?.(),
+        () => took(),
         (e) => (this.pending.delete(id), reject(e)),
       );
     });
@@ -239,11 +247,12 @@ export class AcpClient {
   }
   /**
    * A new session with the history of sessionId before the cursor cursorId: a reply asked again, or the last message
-   * edited, goes on from there instead of starting over with a copy of the chat as text. → the new session's id.
+   * edited, goes on from there instead of starting over with a copy of the chat as text. With no cursorId, a copy
+   * of the whole session (a reply version swiped back to: decision 389). → the new session's id.
    */
   async forkSession(sessionId, cursorId, cwd = '.', { systemPrompt = '', mcpServers = [], meta = null } = {}) {
     const extra = systemPrompt && this.takesSystemPrompt ? { systemPrompt: { mode: 'append', content: [{ type: 'text', text: systemPrompt }] } } : {};
-    const r = await this.request('session/fork', { sessionId, cursorId, cwd, mcpServers, ...extra, ...(meta ? { _meta: meta } : {}) });
+    const r = await this.request('session/fork', { sessionId, ...(cursorId != null ? { cursorId } : {}), cwd, mcpServers, ...extra, ...(meta ? { _meta: meta } : {}) });
     if (!r?.sessionId) throw new Error('the agent did not make the copy');
     if (Array.isArray(r?.configOptions)) this.configs.set(r.sessionId, r.configOptions);
     return r.sessionId;

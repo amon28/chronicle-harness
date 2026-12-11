@@ -7,6 +7,9 @@ describe('# to remember', () => {
     expect(rememberText('## Heading')).toBeNull();
     expect(rememberText('#hashtag')).toBeNull();
     expect(rememberText('hello')).toBeNull();
+    // a pasted README that starts with a heading is sent, not remembered
+    expect(rememberText('# My project\n\nIt does things.\n\n## Install\nnpm i')).toBeNull();
+    expect(rememberText('# ' + 'x'.repeat(400))).toBeNull();
   });
   it('adds to the Notes section of AGENTS.md, creating it when needed', () => {
     expect(addToAgentsMd('', 'use tabs')).toBe('# Project instructions\n\n## Notes\n- use tabs\n');

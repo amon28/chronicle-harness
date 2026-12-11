@@ -9,9 +9,10 @@ Python 3.8+, nothing to install.
     python3 pc-files.py ~/Projects --write --autostart  # remember these settings and start at every log-in
 
 It prints a QR code: in Chronicle, Settings › Connections › Files on my PC › Scan the QR (or type the address and the
-secret it prints). Every request needs "Authorization: Bearer <secret>". Use it on your own network, or over
-Tailscale/WireGuard from elsewhere (--host 100.x.y.z listens only there): anyone with the address and the secret can
-use what you share.
+secret it prints). When Tailscale is on here, the QR code holds both addresses – the home network's and Tailscale's –
+and the phone uses whichever answers (at home the first, away the second). Every request needs "Authorization: Bearer
+<secret>". Use it on your own network, or over Tailscale/WireGuard from elsewhere (--host 100.x.y.z listens only
+there): anyone with the address and the secret can use what you share.
 
 Only the folders you name are reachable – nothing above them, and no link inside them that points out of them. Each
 folder gets a short name (its folder name, or the one you give as name=path); the phone sees paths like
@@ -41,7 +42,7 @@ each command unless that chat is in Auto or Bypass mode. Only use it with a phon
 import base64, fnmatch, json, os, platform, re, secrets, shutil, socket, stat, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = 5
+VERSION = 6
 MAX_READ = 8 * 1024 * 1024
 MAX_WRITE = 32 * 1024 * 1024
 MAX_LIST = 2000
@@ -319,6 +320,49 @@ def not_a_folder(path):
     return msg + "\n\n" + USAGE
 
 
+def is_tailscale(a):
+    # Tailscale gives every device an address in 100.64.0.0/10
+    p = a.split(".")
+    return len(p) == 4 and all(x.isdigit() for x in p) and p[0] == "100" and 64 <= int(p[1]) <= 127
+
+
+def tailscale_address():
+    """This computer's Tailscale address (100.x.y.z), or "" when Tailscale is not on here."""
+    if os.environ.get("PC_FILES_TAILSCALE") is not None:  # for tests, and to name it by hand ("" turns it off)
+        return os.environ["PC_FILES_TAILSCALE"].strip()
+    tools = ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale", r"C:\Program Files\Tailscale\tailscale.exe"]
+    for t in tools:
+        try:
+            out = subprocess.run([t, "ip", "-4"], capture_output=True, text=True, timeout=4, **({"creationflags": 0x08000000} if IS_WIN else {})).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        for a in out.split():
+            if is_tailscale(a):
+                return a
+    try:  # no tailscale command: the address the system would use to reach Tailscale's own 100.100.100.100
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("100.100.100.100", 1))
+        a = s.getsockname()[0]
+        s.close()
+        return a if is_tailscale(a) else ""
+    except OSError:
+        return ""
+
+
+def pairing_link(addr, sec, ts=""):
+    from urllib.parse import quote
+
+    name = socket.gethostname()[:24]
+    for _ in range(25):  # the QR code holds 134 characters: a long computer name is cut
+        link = f"chronicle://pc?u={quote(addr, safe='')}&s={quote(sec, safe='')}&n={quote(name, safe='')}" + (f"&t={quote(ts, safe='')}" if ts else "")
+        if len(link) <= 134 or not name:
+            return link
+        name = name[:-1]
+    return link
+
+
+if sys.argv[1:2] == ["--pairing-link"]:  # for tests: the link of an address, a secret and a Tailscale address
+    sys.exit(print(pairing_link(*sys.argv[2:5])) or 0)
 if sys.argv[1:2] == ["--qr-matrix"]:  # for tests: the QR code of a text as rows of 0/1
     m = qr_matrix(sys.argv[2] if len(sys.argv) > 2 else "")
     sys.exit(print("\n".join("".join("1" if v else "0" for v in row) for row in m)) if m else "too long")
@@ -392,23 +436,31 @@ def lan_address():
         return "127.0.0.1"
 
 
-def pairing_link(addr, sec):
-    from urllib.parse import quote
+def addresses(host, port):
+    """(the home-network address, the Tailscale address – "" when it is not on here) the phone can use."""
+    if host not in ("0.0.0.0", ""):
+        return f"http://{host}:{port}", None  # listening on one address only: Tailscale is not looked for
+    lan, ts = lan_address(), tailscale_address()
+    if ts == lan:
+        return f"http://{ts}:{port}", ""
+    return f"http://{lan}:{port}", (f"http://{ts}:{port}" if ts else "")
 
-    return f"chronicle://pc?u={quote(addr, safe='')}&s={quote(sec, safe='')}&n={quote(socket.gethostname()[:24], safe='')}"
 
-
-def print_pairing(addr, sec, show_secret=True):
-    print(f"Address: {addr}")
+def print_pairing(addr, sec, show_secret=True, ts=None):
+    print(f"Address (home network): {addr}")
+    if ts:
+        print(f"Address (Tailscale):    {ts}   – works from anywhere while Tailscale is on, on this computer and the phone")
+    elif ts == "":
+        print("Tailscale: not found on this computer (with it, the phone reaches this computer from anywhere)")
     if show_secret:
         print(f"Secret:  {sec}")
     if show_qr:
-        q = qr_text(pairing_link(addr, sec), qr_invert)
+        q = qr_text(pairing_link(addr, sec, ts.split("//")[-1].rsplit(":", 1)[0] if ts else ""), qr_invert)
         if q:
             print("\nScan this in Chronicle (Settings › Connections › Files on my PC › Scan the QR):\n")
             print(q)
             print("\n(No QR on a light terminal? Add --qr-invert.)")
-    print("Or enter the address and the secret by hand.", flush=True)
+    print("The QR code holds both addresses: the phone uses whichever answers." if ts and show_qr else "Or enter the address and the secret by hand.", flush=True)
 
 
 def stop_background():
@@ -520,8 +572,8 @@ if action == "--no-autostart":
 if action == "--show-qr":
     if not cfg:
         sys.exit("Nothing is saved yet – start it once with --autostart (and your folders).")
-    h = cfg.get("host", "0.0.0.0")
-    print_pairing(f"http://{lan_address() if h in ('0.0.0.0', '') else h}:{cfg.get('port', 8766)}", cfg["secret"])
+    lan, ts = addresses(cfg.get("host", "0.0.0.0"), cfg.get("port", 8766))
+    print_pairing(lan, cfg["secret"], ts=ts)
     sys.exit(0)
 
 if from_config or (not roots and not full and cfg and action != "--autostart"):
@@ -547,7 +599,8 @@ if action == "--autostart":
     how = install_autostart()
     print(f"Saved in {CONFIG} and set to start at log-in ({how}); it is running in the background now.")
     print(f"Log: {LOGFILE}.  Undo: --no-autostart.  QR again: --show-qr.\n")
-    print_pairing(f"http://{lan_address() if host in ('0.0.0.0', '') else host}:{port}", secret)
+    lan, ts = addresses(host, port)
+    print_pairing(lan, secret, ts=ts)
     sys.exit(0)
 
 
@@ -1242,12 +1295,12 @@ if from_config:
     os.makedirs(config_dir(), exist_ok=True)
     with open(PIDFILE, "w") as f:
         f.write(str(os.getpid()))
-where = lan_address() if host in ("0.0.0.0", "") else host
 print(f"Sharing {', '.join(f'{n} ({r})' for n, r in roots.items())} – {'read and save' if allow_write else 'read-only'}")
 if full:
     print("FULL CONTROL is on: the phone can reach every file and run commands on this computer as you.")
 if not from_config:
-    print_pairing(f"http://{where}:{real_port}", secret, show_secret=not given)
+    lan, ts = addresses(host, real_port)
+    print_pairing(lan, secret, show_secret=not given, ts=ts)
     print("Ctrl+C stops sharing.", flush=True)
 # served from a thread: on Windows Ctrl+C does not reach a server waiting for requests in the main thread
 threading.Thread(target=server.serve_forever, daemon=True).start()

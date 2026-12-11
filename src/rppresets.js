@@ -116,7 +116,7 @@ export function importPreset(text, fallbackName = 'Imported preset') {
 /** The fields a preset has, with what each one is, for the tool's description and its answers. */
 export const PRESET_FIELD_HELP = {
   name: 'its name',
-  model: 'the model id it picks for the chat ("" = the chat’s own model)',
+  model: 'the model id it picks for the chat ("" = the chat’s own model; "claude-code:<model>" = a Claude Code model, the new roleplay starts on Claude Code)',
   effort: 'reasoning effort for that model ("" = the model’s default)',
   samplers: 'temperature, max_tokens, top_p, min_p, top_k, frequency_penalty, presence_penalty, repetition_penalty (numbers; leave one out for the model default)',
   rpMain: 'the main roleplay prompt',

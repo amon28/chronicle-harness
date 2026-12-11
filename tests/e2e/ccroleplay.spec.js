@@ -91,3 +91,57 @@ test('a one-on-one roleplay on Claude Code: the card with the session, world inf
   await expect(app.locator('#insp-meta')).toContainText('already running');
   await expect(app.locator('.insp-msg').last()).toContainText('(your next message)');
 });
+
+// Decision 388: a preset can name a Claude Code model; a new roleplay with it starts on Claude Code
+test.describe('a preset on Claude Code', () => {
+  test.use({
+    appSettings: {
+      personas: [...BUILTIN_PERSONAS.map((p) => ({ ...p, builtin: true })), MIRA],
+      rpPresets: [{ id: 'rpp_cc', name: 'On Claude', model: 'claude-code:default', effort: '', rpMain: 'PRESETMAIN Write vivid scenes.' }],
+      rpPresetId: 'rpp_cc',
+    },
+  });
+  test('a new roleplay starts on Claude Code without picking it; a normal model picked in one still wins', async ({ app }) => {
+    await app.addInitScript(shell, 41796);
+    // roleplays with only their greeting, as a new one is
+    for (const [id, title] of [['rpn', 'Night shift'], ['rpd', 'Day shift']]) {
+      await app.evaluate(
+        ([id, title]) => new Promise((res) => { const q = indexedDB.open('chronicle'); q.onsuccess = () => { const t = q.result.transaction('conversations', 'readwrite'); t.objectStore('conversations').put({ id, title, personaId: 'p_mira', createdAt: Date.now(), updatedAt: Date.now(), messages: [{ role: 'assistant', personaId: 'p_mira', greeting: true, content: '*looks up* We are closed.', at: Date.now() }] }); t.oncomplete = res; }; }),
+        [id, title],
+      );
+    }
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    // Claude Code's status is read once (the picker asks Linux), as on a phone where it is set up
+    await app.evaluate(() => document.querySelector('#model-btn').click());
+    await expect(app.locator('#model-list .cc-model').first()).toBeVisible({ timeout: 15000 });
+    await app.click('#model-sheet [data-close]');
+    // the preset page offers Claude Code's models, and shows the preset's
+    await app.click('#menu-btn');
+    await app.click('#open-settings');
+    await app.click('.set-item[data-page="rppreset"]');
+    await expect(app.locator('#rp-preset-sel')).toHaveValue('rpp_cc');
+    await expect(app.locator('#rp-preset-model')).toHaveValue('claude-code:default');
+    await expect(app.locator('#rp-preset-model optgroup[label="Claude Code (your subscription)"] option').first()).toHaveText(/^Claude Code · /);
+    await app.evaluate(() => document.querySelectorAll('.sheet.open [data-close]').forEach((x) => x.click()));
+    const open = async (title) => {
+      await app.evaluate(() => document.querySelector('#menu-btn').click());
+      await app.evaluate(() => document.querySelector('.mode-tab[data-mode="rp"]').click());
+      await app.evaluate((t) => [...document.querySelectorAll('.conv-item')].find((x) => x.textContent.includes(t))?.querySelector('.conv-title')?.click(), title);
+      await app.evaluate(() => document.body.classList.contains('drawer-open') && document.getElementById('scrim').click());
+    };
+    await open('Night shift');
+    await expect(app.locator('#model-name')).toContainText('Claude Code');
+    await app.fill('#input', 'Please, one minute. show-prompt');
+    await app.click('#send-btn');
+    const reply = app.locator('.msg.assistant').last();
+    await expect(reply).toContainText('SESSION<<', { timeout: 30000 });
+    expect(await reply.innerText()).toContain('PRESETMAIN Write vivid scenes.');
+    // a normal model picked in a new roleplay beats the preset's Claude Code, as it beats a preset's normal model
+    await open('Day shift');
+    await expect(app.locator('#model-name')).toContainText('Claude Code');
+    await app.evaluate(() => document.querySelector('#model-btn').click());
+    await app.click('#model-list .model-item:not(.cc-model) >> nth=0');
+    await expect(app.locator('#model-name')).not.toContainText('Claude Code');
+  });
+});

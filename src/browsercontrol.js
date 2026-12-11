@@ -1326,7 +1326,7 @@ async function runAction(args, ctx, S, api, N) {
     } else if (action === 'content') {
       const html = String(await pg(api, 'document.documentElement.outerHTML'));
       const o = Number(args.offset) | 0;
-      const m = Math.max(50, Math.min(20000, Number(args.max_chars) | 0 || 8000));
+      const m = Math.max(50, Math.min(20000, Number(args.max_chars) | 0 || 6000)); // decision 458: the default the tool states
       return data(`HTML characters ${o}–${Math.min(html.length, o + m)} of ${html.length}`, html.slice(o, o + m), true);
     } else if (action === 'console') {
       const v = await pg(api, 'JSON.stringify(window.__ocmLog||[])');

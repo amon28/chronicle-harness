@@ -298,7 +298,11 @@ describe('a GGUF model on llama.cpp', () => {
     expect(ondevice.speedLines(m, r).join(' ')).toContain('MTP head: on, guessing 3 ahead – 15.0 tokens/s with it, 10.0 without (30 of 45 guesses taken). Guesses tried: 2 ahead → 13.0, 3 ahead → 15.0, 4 ahead → 14.0.');
     expect(runs[1].messages[0].content.length).toBeGreaterThan(2000);
     expect(runs[1].maxOutput).toBe(4);
-    expect(runs.every((x) => x.side && x.temperature === 0)).toBe(true);
+    expect(runs.every((x) => x.side)).toBe(true);
+    // the threads greedy; without and with guesses, the model's own samplers (decision 440)
+    expect(runs.slice(0, 3).every((x) => x.temperature === 0 && x.topK === 1)).toBe(true);
+    expect(runs.slice(3).map((x) => [x.temperature, x.topK])).toEqual(Array(5).fill([mod.localSamplers(m).temperature, mod.localSamplers(m).topK]));
+    expect(mod.localSamplers(m).temperature).toBeGreaterThan(0);
     // none clearly faster than without (10.4 is not 5 % over 10): off
     replies.push({ decodeTps: 9 }, {}, { decodeTps: 10 }, { decodeTps: 10 }, { decodeTps: 9 }, { decodeTps: 9.5 }, { decodeTps: 10.4 }, { decodeTps: 9 });
     expect((await mod.llamaSpeedTest(m)).draft).toBe(0);
@@ -387,6 +391,80 @@ describe('a GGUF model on llama.cpp', () => {
     ondevice.setModelSettings({});
     ondevice.setDraftChoices({});
   });
+  // decision 427: the Snapdragon NPU (llama.cpp's Hexagon backend) for a GGUF chat model, measured against the CPU
+  it('a model set to the NPU is sent there, measured against the CPU, and its counts are its own', async () => {
+    globalThis.__ocmLlama.chat = async (o) => {
+      calls.push(o);
+      const onNpu = o.backend === 'npu';
+      const own = o.threads || (onNpu ? o.gpuThreads || 2 : 4);
+      const t = o.tryThreads || own;
+      const decodeTps = onNpu ? { 1: 9, 2: 9, 4: 11 }[t] || 9 : 10;
+      setTimeout(() => emit('done', { id: o.id, decodeTps, prefillTps: onNpu ? 600 : 120, backend: onNpu ? 'npu (HTP0)' : 'cpu', threads: own, fastCores: 8 }), 1);
+    };
+    const m = { ...ondevice.textModelById('qwen3.5-2b-mtp'), mtp: false, backend: 'npu' };
+    const before = calls.length;
+    const r = await mod.llamaSpeedTest(m);
+    expect(r).toMatchObject({ backend: 'npu', plain: 11, read: 600, threads: 4, cpu: { tps: 10, read: 120 } });
+    // the GPU's counts are tried there (decision 428): the CPU mostly waits for the NPU
+    expect(r.sweep.map((x) => x.threads)).toEqual([1, 2, 4]);
+    const runs = calls.slice(before).filter((x) => x.id?.startsWith('t'));
+    expect(runs.slice(0, 3).every((x) => x.backend === 'cpu')).toBe(true);
+    expect(runs.slice(3).every((x) => x.backend === 'npu')).toBe(true);
+    const lines = ondevice.speedLines(m, r).join(' ');
+    expect(lines).toContain('On the NPU with 4 CPU threads: 11.0 tokens/s writing, 600 reading the chat.');
+    expect(lines).toContain('On the CPU: 10.0 tokens/s writing, 120 reading.');
+    expect(lines).toContain('The NPU reads a long chat 5.0× as fast as the CPU.');
+    // decision 429: the NPU's sums it was measured with
+    expect(ondevice.speedLines(m, { ...r, npuMath: 'careful' }).join(' ')).toContain('On the NPU (careful sums) with 4 CPU threads: 11.0 tokens/s writing');
+    expect(ondevice.speedLines(m, { ...r, npuMath: 'fast' }).join(' ')).toContain('On the NPU (standard sums) with 4 CPU threads'); // decision 433
+    // what the CPU's pieces take and give back, as the engine's scheduler said (decision 429)
+    expect(ondevice.speedLines(m, { ...r, splits: '3/36', cpuParts: 'takes attn_out; gives back ffn_inp' }).join(' ')).toContain('Each word is written in 36 pieces between the NPU and the CPU (2 is usual) – some of this model runs on the CPU (the CPU’s part takes attn_out; gives back ffn_inp).'.replace('’', "'"));
+    // slower writing on the NPU: said, with its faster reading
+    const slow = ondevice.speedLines(m, { ...r, plain: 6 }).join(' ');
+    expect(slow).toContain('The CPU writes faster here – choose it in ⚙ Settings › Runs on (the NPU still reads a long chat faster).');
+    // kept for the NPU only; sent as the NPU's count, the CPU's own untouched
+    ondevice.setDraftChoices({ [m.id]: r });
+    ondevice.setModelSettings({ [m.id]: { backend: 'npu' } });
+    expect(ondevice.llamaWhere({ backend: 'npu' })).toBe('npu');
+    expect(ondevice.llamaWhere({ backend: 'tpu' })).toBe('cpu');
+    expect(ondevice.tuned(m)).toMatchObject({ backend: 'npu', threads: 0, gpuThreads: 4 });
+    await run({ sessionId: 'c8', messages: [{ role: 'user', content: 'x' }] });
+    expect(calls.filter((x) => x.id && !x.id.startsWith('t')).at(-1)).toMatchObject({ backend: 'npu', threads: 0, gpuThreads: 4 });
+    ondevice.setModelSettings({ [m.id]: { backend: 'gpu' } });
+    expect(ondevice.tuned(m)).toMatchObject({ backend: 'gpu', gpuThreads: 0 }); // measured on the NPU: not for the GPU
+    ondevice.setModelSettings({});
+    ondevice.setDraftChoices({});
+  });
+  // decision 460: a model too big for the NPU's memory runs on the CPU, and the speed test says so with the reason
+  it('a model set to the NPU that ran on the CPU: the speed test says why', async () => {
+    const why = 'too big for the NPU: it needs about 6.4 GB and the phone has about 5.1 GB free now – closing other apps or an image model frees some';
+    globalThis.__ocmLlama.chat = async (o) => {
+      calls.push(o);
+      setTimeout(() => emit('done', { id: o.id, decodeTps: 6, prefillTps: 40, backend: o.backend === 'npu' ? `cpu (${why})` : 'cpu', threads: 4, fastCores: 8 }), 1);
+    };
+    const m = { ...ondevice.textModelById('qwen3.5-2b-mtp'), mtp: false, backend: 'npu' };
+    const r = await mod.llamaSpeedTest(m);
+    expect(r.backend).toBe('cpu');
+    expect(r.fellBack).toEqual({ from: 'npu', why });
+    expect(r.cpu).toBeUndefined(); // the same numbers twice: not said as a comparison
+    const lines = ondevice.speedLines(m, r);
+    expect(lines[0]).toBe(`Set to the NPU, it ran on the CPU: ${why}.`);
+    expect(lines[1]).toMatch(/^With the default threads: 6\.0 tokens\/s writing/);
+    // run where it was asked: nothing said
+    expect(ondevice.speedLines(m, { ...r, fellBack: undefined })[0]).toMatch(/^With the default threads/);
+    // no reason given: said plainly
+    expect(ondevice.speedLines(m, { ...r, fellBack: { from: 'gpu', why: '' } })[0]).toBe('Set to the GPU, it ran on the CPU.');
+  });
+  it('no helper model on the NPU (decision 427)', () => {
+    const g = { id: 'gguf-gemma-4-e2b', engine: 'llama', name: 'gemma-4-E2B-it-Q4_K_M', path: 'gemma-4-E2B-it-Q4_K_M.gguf', repo: 'x/gemma-4-E2B-it-GGUF', ctx: 4096 };
+    ondevice.setHelpersOnPhone(['helper-gemma4-e2b.gguf']);
+    expect(ondevice.tuned(g).helper).toBe('helper-gemma4-e2b.gguf');
+    ondevice.setModelSettings({ [g.id]: { backend: 'npu' } });
+    expect(ondevice.tuned(g).helper).toBeUndefined();
+    expect(ondevice.tuned(g).mtp).toBeFalsy();
+    ondevice.setModelSettings({});
+    ondevice.setHelpersOnPhone([]);
+  });
   it('guesses measured after the model moved to the CPU are not kept for the GPU (346 review)', async () => {
     fakeSpeeds();
     const chat = globalThis.__ocmLlama.chat;
@@ -409,6 +487,29 @@ describe('a GGUF model on llama.cpp', () => {
     expect(ondevice.tuned(m).threads).toBe(0); // measured on the CPU: not for the GPU
     ondevice.setModelSettings({});
     ondevice.setDraftChoices({});
+  });
+  // decision 459: a small "mtp-…" GGUF from a repo is that repo's helper, not a model of its own
+  it('an mtp- helper added from Hugging Face pairs with the models of its repo and is not listed as a model', () => {
+    const repo = 'huihui-ai/Huihui-gemma-4-E4B-it-qat-q4_0-unquantized-abliterated-GGUF';
+    const commit = 'a'.repeat(40);
+    const main = { id: 'hf-aaaaaaaaaaaa', engine: 'llama', repo, commit, path: 'Huihui-gemma-4-E4B-it-qat-q4_0-unquantized-abliterated-Q4_K.gguf', size: 4.9e9, sha256: 'a'.repeat(64), name: 'Huihui-gemma-4-E4B-Q4_K' };
+    const head = { id: 'hf-bbbbbbbbbbbb', engine: 'llama', repo, commit, path: 'mtp-ggml-model-bf16.gguf', size: 164e6, sha256: 'b'.repeat(64), name: 'mtp-ggml-model-bf16' };
+    expect(ondevice.isHelperGguf(head)).toBe(true);
+    expect(ondevice.isHelperGguf(main)).toBe(false);
+    expect(ondevice.isHelperGguf({ path: 'Qwen3.5-9B-MTP-Q4_K_M.gguf', size: 5e9 })).toBe(false); // a model with its own head
+    ondevice.setCustomModels([main, head]);
+    expect(ondevice.allTextModels().map((m) => m.id)).toContain(main.id);
+    expect(ondevice.allTextModels().map((m) => m.id)).not.toContain(head.id);
+    expect(ondevice.customHelpers().map((m) => m.id)).toEqual([head.id]);
+    const m = ondevice.textModelById(main.id);
+    expect(ondevice.helperFor(m)?.id).toBe(head.id); // its own repo's, before Google's E4B helper
+    expect(ondevice.helperOn(m)).toBeNull(); // not on the phone yet
+    ondevice.setHelpersOnPhone([`${head.id}.gguf`]);
+    expect(ondevice.helperOn(m)?.file).toBe(`${head.id}.gguf`);
+    // search never suggests it
+    expect(ondevice.suggestedFile([{ path: head.path, size: head.size, quant: 'BF16' }, { path: main.path, size: main.size, quant: 'Q4_K' }], null, {}).path).toBe(main.path);
+    ondevice.setHelpersOnPhone([]);
+    ondevice.setCustomModels([]);
   });
   // decision 347: a helper model for a Gemma 4 GGUF without its own MTP head
   it('a Gemma 4 GGUF is paired with its helper by what the engine read, else by its name; the speed test says what fell back', () => {
@@ -454,6 +555,9 @@ describe('a GGUF model on llama.cpp', () => {
     expect(lines({ splits: '5 / 2' })).not.toContain('pieces');
     expect(lines({ fa: 'on', splits: '1' })).not.toMatch(/Flash|pieces/);
     expect(lines({})).not.toContain('Helper');
+    // decision 436: a file bigger than the RAM holds, run from storage – said with the engine's words
+    expect(lines({ backend: 'cpu', stream: 'the 18.6 GB file is more than the 11.2 GB of RAM holds' })).toContain('Runs from storage: the 18.6 GB file is more than the 11.2 GB of RAM holds.');
+    expect(lines({ stream: '' })).not.toContain('storage');
   });
   it('the speed test does not keep guessing when the engine did not take the helper (347 review)', async () => {
     globalThis.__ocmLlama.chat = async (o) => {

@@ -86,6 +86,22 @@ describe('routing a chat by its model', () => {
     // the card's "Claude Code (phone)" chat: its own default model
     expect(ccModelFor({ messages: [], acp: { agentId: 'acp_claude_phone' } }, {}, ready)).toBe('default');
   });
+  it('a new roleplay whose preset names a Claude Code model starts on it (decision 388)', () => {
+    const conv = { messages: [{ role: 'assistant', content: 'Hi', greeting: true }] };
+    const rp = { ...ready, follow: false, preset: 'opus' };
+    expect(ccModelFor(conv, {}, rp)).toBe('opus');
+    expect(ccModelFor(conv, { ccPick: 'haiku' }, rp)).toBe('opus'); // the preset's, not the last pick of other chats
+    // a model picked by hand in the chat beats the preset's, as it does for normal models (decision 303)
+    expect(ccModelFor({ ...conv, modelPin: 'glm-5.3' }, {}, rp)).toBeNull();
+    // a chat that already went on with a normal model stays with it; a group never goes; not before Claude Code is set up
+    expect(ccModelFor({ messages: [...conv.messages, { role: 'user', content: 'x' }] }, {}, rp)).toBeNull();
+    expect(ccModelFor(conv, {}, { ...rp, rp: true })).toBeNull();
+    expect(ccModelFor(conv, {}, { ...rp, ready: false })).toBeNull();
+    // one picked in the chat (its acp) wins over the preset
+    expect(ccModelFor({ ...conv, acp: { agentId: 'acp_claude_phone', cc: true, model: 'sonnet' } }, {}, rp)).toBe('sonnet');
+    expect(routeToClaudeCode(conv, {}, rp)).toBe(true);
+    expect(conv.acp).toEqual({ agentId: 'acp_claude_phone', cc: true, model: 'opus' });
+  });
   it('a new chat follows the last pick, only while Claude Code is set up and not in roleplay', () => {
     const conv = { messages: [{ role: 'assistant', content: 'Hi', greeting: true }] };
     expect(ccModelFor(conv, { ccPick: 'haiku' }, ready)).toBe('haiku');

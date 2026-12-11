@@ -45,3 +45,19 @@ test.describe('at the largest text size', () => {
     }
   });
 });
+
+// decision 419: a card whose creator notes are a designed page pasted inside an html code fence
+test.describe('creator notes inside an html code fence', () => {
+  const notes = '```html\n<div><style> @import url("//fonts.googleapis.com/css2?family=Inter"); .aoi-title { color: rgb(143, 184, 255); }</style>\n\n  <div style="background: linear-gradient(135deg, #1a1a2e, #16213e); padding: 12px">\n    <h2 class="aoi-title">SLUT-FREE NOTES</h2>\n    <p style="color: #DCDCE4">Real-time updates on the one you love.</p>\n  </div>\n</div>\n```';
+  test.use({ appSettings: { prefs: { mode: 'rp' }, personas: [{ id: 'p_aoi', name: 'Aoi', rp: true, cardMode: true, prompt: '', avatar: { emoji: '🎭', bg: '#333' }, card: { name: 'Aoi', description: 'A girl.', personality: '', scenario: '', first_mes: 'Hi.', creator_notes: notes } }] } });
+  test('show as the page they are, not as code', async ({ app }) => {
+    await app.click('.persona-pick:has-text("Aoi")');
+    await expect(app.locator('#char-sheet')).toHaveClass(/open/);
+    const sum = app.locator('.cv-summary');
+    await expect(sum.locator('.code-wrap')).toHaveCount(0);
+    await expect(sum.locator('.rich-html h2')).toHaveText('SLUT-FREE NOTES');
+    // the card's own style is used (the rule after its @import too), and nothing is loaded from outside
+    await expect(sum.locator('.rich-html h2')).toHaveCSS('color', 'rgb(143, 184, 255)');
+    expect(await sum.locator('.rich-html style').evaluate((s) => s.textContent)).not.toContain('googleapis');
+  });
+});

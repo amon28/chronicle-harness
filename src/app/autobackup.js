@@ -1,10 +1,11 @@
 // Automatic backups into a phone folder you picked: a backup zip now and then, keeping only the newest few.
-import { applyBackup, readBackup, readBackupFile, streamBackup } from '../backup.js';
+import { applyBackup, readBackup, readBackupFile, streamBackupOffThread } from '../backup.js';
 import { canCopyToCache, canUsePhoneFolder, listFolder, openPhoneWriter, phoneFileToCache, pickFolder, readPhoneFile, removePhoneFile } from '../phonefolder.js';
 import { ensurePersonas } from '../personas.js';
 import { fmtBytes } from '../files.js';
 import { saveSettings } from '../store.js';
 import { $, state, toast } from './core.js';
+import { typingPause } from '../typing.js';
 
 const EVERY = { daily: 24 * 3600e3, weekly: 7 * 24 * 3600e3 };
 const NAME_RX = /^chronicle-backup-\d{4}-\d{2}-\d{2}-\d{4}\.zip$/;
@@ -26,7 +27,7 @@ export async function backupNow({ quiet = false } = {}) {
     let size;
     let stats;
     try {
-      ({ size, stats } = await streamBackup(state.settings, { includeKeys: false, onProgress: (t) => !quiet && ($('#ab-status').textContent = '⏳ ' + t) }, (chunk) => writer.write(chunk)));
+      ({ size, stats } = await streamBackupOffThread(state.settings, { includeKeys: false, pause: typingPause, onProgress: (t) => !quiet && ($('#ab-status').textContent = '⏳ ' + t) }, (chunk) => writer.write(chunk)));
     } catch (e) {
       await writer.abort(); // never leave a half-written zip behind
       throw e;

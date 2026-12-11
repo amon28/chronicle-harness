@@ -59,6 +59,22 @@ Downloaded by you from Hugging Face, pinned to a commit and checked by SHA-256; 
 - Qwen 3.5 2B and 9B with MTP – Alibaba (Qwen), Apache 2.0; GGUF builds by unsloth – https://huggingface.co/unsloth/Qwen3.5-2B-MTP-GGUF
 - K2 Horizon 3.7B – IFM, Apache 2.0 – https://huggingface.co/IFM/K2-Horizon-3.7B-GGUF
 - Spark X2.6 4B – XHToken, Apache 2.0 – https://huggingface.co/XHToken/Spark-X2.6-4B-GGUF
+- Qwen3-ASR 0.6B and 1.7B (speech to text, decision 421) – Alibaba (Qwen), Apache 2.0; GGUF builds by ggml-org – https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF, https://huggingface.co/ggml-org/Qwen3-ASR-1.7B-GGUF. Run by llama.cpp's mtmd library (MIT), linked with the engine.
+- Qwen3-ASR 1.7B in LiteRT-LM's format (decision 424) – Alibaba (Qwen), Apache 2.0; converted by litert-community – https://huggingface.co/litert-community/Qwen3-ASR-1.7B (`Qwen3-ASR-1.7B.litertlm`, commit `cb8ee0db6220e082b71cd685172de0b1a1e9ba1c`, SHA-256 `a10efff25e2c…`). Run by LiteRT-LM (below). How a piece is handed to it (a 16-bit wav per message, greedy sampling, the language started for it) follows its model card and its Android sample (Daisuke Majima, MIT): ideas only, no code taken.
+- Qwen3-ASR 0.6B as LiteRT graphs built for the Snapdragon 8 Elite's NPU (decision 426) – Alibaba (Qwen), Apache 2.0; converted and compiled by litert-community – https://huggingface.co/litert-community/Qwen3-ASR-0.6B (`qwen3_asr_0.6b_5s_f32_Qualcomm_SM8750.tflite`, commit `5028edc410addd0f9cf0b35a58a38aeb8bea4604`, SHA-256 `dd2f2d2debc6…`), with Qwen's `vocab.json` from https://huggingface.co/Qwen/Qwen3-ASR-0.6B (commit `5eb144179a02acc5e5ba31e748d22b0cf3e303b0`) to turn its tokens back into text. The log-mel (Whisper's), the prompt and the mask the graph takes were worked out from its model card and checked against its CPU graph.
+- Speech models tuned for one language from Qwen3-ASR (decision 423), each by its maker, under its own licence; GGUF builds by mradermacher unless named:
+  - Japanese – neosophie/Qwen3-ASR-1.7B-JA, Apache 2.0 (GGUF by minimalcorp)
+  - Japanese anime and game voices – jaykwok/Qwen3-ASR-0.6B-JA-Anime-Galgame, licence "other": its card asks users to follow the training data's terms (litagin/Galgame_Speech_ASR_16kHz)
+  - Korean – TeamUNIVA/qwen3_asr_1.7b_ko, Apache 2.0 (GGUF by Hamster)
+  - Cantonese (Hong Kong) – koelony/Qwen3-ASR-0.6B-Cantonese-HK, Apache 2.0
+  - Arabic dialects – lemuralabs/lemura-arabic-asr-qwen3, Apache 2.0
+  - Vietnamese songs – sunbv56/Qwen3-ASR-0.6B-Lyrics-Viet-v3, Apache 2.0
+  - Urdu – zaltahir/qwen3-asr-0.6b-urdu, Apache 2.0
+  - Khmer – seanghay/Qwen3-ASR-0.6B-Khmer, Apache 2.0
+  - Tamil – lemuralabs/tamil-asr-qwen3, Apache 2.0
+  - Uzbek – azni-uz/qwen3-asr-uzbek, Apache 2.0
+  - Somali – chrullis/Qwen3-ASR-1.7B-Somali, Apache 2.0
+  - Kazakh – ai4kazakh/qwen3-asr-0.6b-kazakh, CC BY-NC 4.0 (non-commercial use only)
 - The list follows Off Grid AI's catalogue (`catalog/models.json`, below). A model you add from a Hugging Face search keeps its own licence, which the app shows before the download.
 
 ### Off Grid AI – the model screen this one follows, and the build of local-dream used before decision 312
@@ -89,9 +105,25 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+### llama.cpp's Snapdragon NPU backend (ggml-hexagon) – decision 425
+- Part of llama.cpp (MIT, the ggml authors; the backend written by Qualcomm), in the vendored source
+  `android/app/src/main/cpp/llama.cpp/ggml/src/ggml-hexagon/`, built as `libchronicle_npu_hexagon.so` (the ARM side) and
+  `libggml-htp-v73/v75/v79/v81/v85.so` (the NPU side, one per Hexagon version).
+- Built with Qualcomm's **Hexagon SDK 6.7** (Qualcomm's licence), copied out of Qualcomm's public build image
+  `ghcr.io/snapdragon-toolchain/arm64-android` (pinned by digest) by `scripts/fetch-hexagon.sh`. The SDK is not committed
+  and not shipped; only the libraries built with it are.
+
 ### Google LiteRT-LM – the on-device text engine
 - `com.google.ai.edge.litertlm:litertlm-android` 0.20.1 (Google Maven) – https://github.com/google-ai-edge/LiteRT-LM
 - Licence: Apache License 2.0
+
+### Google LiteRT and its Qualcomm NPU dispatch – decision 426
+- `libLiteRt.so` comes with LiteRT-LM (`com.google.ai.edge.litert:litert` 2.4.1, which it depends on);
+  `com.google.ai.edge.litert:litert-npu-runtime-qualcomm` 2.4.1 (Google Maven) adds `libLiteRtDispatch_Qualcomm.so` and
+  `libLiteRtCompilerPlugin_Qualcomm.so` – https://github.com/google-ai-edge/LiteRT – Apache License 2.0.
+- `android/app/src/main/cpp/asr_npu/engine_main.cpp` declares the few LiteRT C functions and types it calls as LiteRT
+  2.4.1's `litert/c` headers declare them (Apache 2.0), and opens the library at run time. They run with Qualcomm's QNN
+  runtime 2.52 in `assets/qnn252` (see the Qualcomm QNN runtime below; decision 456).
 
 ### Models (downloaded on demand, not shipped in the app)
 - Text: Qwen 3 / Qwen 3.5 (Alibaba) and Gemma 4 (Google), `.litertlm` builds from https://huggingface.co/litert-community – Apache 2.0.
@@ -137,6 +169,11 @@ SOFTWARE.
   with Qualcomm's licence and notices next to them (`assets/ldrt/licenses/QNN_LICENSE.pdf`, `QNN_NOTICE.txt`). They are
   Qualcomm's, under Qualcomm's terms for the QNN SDK runtime; they are copied to the app's private storage and used only
   by the image engine. (Before decision 312 an older runtime was downloaded on demand from Off Grid AI's repository.)
+- For the speech engine on the NPU (decision 456): QNN runtime 2.52.0.261104 – `libQnnHtp.so`, `libQnnSystem.so`,
+  `libQnnHtpV79Skel.so`, `libQnnHtpV79Stub.so` – read out of Qualcomm's public Qualcomm AI Runtime SDK download by
+  `scripts/fetch-qnn-speech.sh` (pinned by SHA-256, not in git), unchanged, with the same licence and notices
+  (`assets/qnn252/licenses/`). LiteRT 2.4.1's Qualcomm dispatch is built against 2.52 and refuses 2.51's System
+  library; they are copied to the app's private storage and used only by the speech engine on the NPU.
 - NPU model builds: https://huggingface.co/xororz/sd-qnn (SD 1.5, local-dream's, the `8gen2` builds) and
   https://huggingface.co/xororz/sdxl-qnn (SDXL).
 - 4× upscalers: https://huggingface.co/xororz/upscaler (local-dream's NPU builds) – Real-ESRGAN x4plus anime 6B (Xintao Wang et al., BSD-3-Clause, https://github.com/xinntao/Real-ESRGAN) and 4x-UltraSharp V2 Lite (Kim2091, CC BY-NC-SA 4.0).

@@ -73,13 +73,26 @@ export const textKey = (s) => {
   return (h >>> 0).toString(36) + t.length.toString(36);
 };
 
-export function selectMemories(facts, query, limit, sim = null) {
-  if (!limit || facts.length <= limit) return facts;
-  const scored = scoreByQuery(facts, query, sim).map((s, i) => ({ m: facts[i], s, pin: !!facts[i].pinned }));
+export function selectMemories(facts, query, limit, sim = null, { relevantOnly = false, base = 0 } = {}) {
+  if (!limit || (facts.length <= limit && !relevantOnly)) return facts;
+  const rel = relevantOnly ? relevance(facts, query, sim) : null;
+  const scored = scoreByQuery(facts, query, sim).map((s, i) => ({ m: facts[i], s, pin: !!facts[i].pinned, rel: rel?.[i] }));
   const pinned = scored.filter((x) => x.pin);
   const rest = scored.filter((x) => !x.pin).sort((a, b) => b.s - a.s);
-  const keep = new Set([...pinned, ...rest.slice(0, Math.max(0, limit - pinned.length))].map((x) => x.m));
+  // only what fits the conversation (decision 446): the best `base` of the rest go anyway, the others only when they
+  // share a word with it or its meaning – twelve facts about the user in every message, most beside the point, cost
+  // tokens and pull the reply towards them
+  const room = Math.max(0, limit - pinned.length);
+  const picked = relevantOnly ? rest.filter((x, i) => i < base || x.rel).slice(0, room) : rest.slice(0, room);
+  const keep = new Set([...pinned, ...picked].map((x) => x.m));
   return facts.filter((m) => keep.has(m));
+}
+
+/** Whether each item ({ id, text }) fits the query: a word in common, or close in meaning (sim ≥ SIM_RELEVANT). */
+export const SIM_RELEVANT = 0.3;
+export function relevance(facts, query, sim = null) {
+  const q = new Set(tokenize(query));
+  return facts.map((m) => tokenize(m.text).some((w) => q.has(w)) || (sim?.has(m.id) && sim.get(m.id) >= SIM_RELEVANT));
 }
 
 /**
@@ -131,7 +144,8 @@ export const episodesFor = (memories, personaId, convId = null, rp = false, trim
 
 export function memoryBlock(memories, personaId, convId = null, { rp = false, trimmed = false, query = '', limit = 0, sim = null, bulletSim = null } = {}) {
   const bs = bulletSim ?? bulletSimCache;
-  const vis = selectMemories(visibleMemories(memories, personaId, convId, rp), query, limit, sim ?? simCache);
+  // with a conversation to go by: the facts that fit it, and the three best of the others (decision 446)
+  const vis = selectMemories(visibleMemories(memories, personaId, convId, rp), query, limit, sim ?? simCache, { relevantOnly: !!String(query || '').trim(), base: 3 });
   const episodes = episodesFor(memories, personaId, convId, rp, trimmed);
   if (!vis.length && !episodes.length) return '';
   if (!vis.length) return episodesBlock(episodes, rp, query, bs);
@@ -142,7 +156,8 @@ export function memoryBlock(memories, personaId, convId = null, { rp = false, tr
   ];
   if (global.length) parts.push(`About the user:\n${global.map(withAge).join('\n')}`);
   if (own.length) parts.push(`${rp ? 'Learned in this roleplay' : 'Learned in your earlier chats with the user'}:\n${own.map(withAge).join('\n')}`);
-  if (episodes.length) parts.push(episodesBlock(episodes, rp, query, bs));
+  const eb = episodes.length ? episodesBlock(episodes, rp, query, bs) : '';
+  if (eb) parts.push(eb);
   return parts.join('\n\n');
 }
 
@@ -159,12 +174,12 @@ export const bulletsOf = (text) =>
  * bulletSim: Map(textKey(bullet) → cosine to the query) from the on-device embeddings (smart memory), blended with
  * the word overlap the same way facts are; without it, words only.
  */
-export function pickEpisodeBullets(episodes, query = '', max = 8, chars = 1200, bulletSim = null) {
+export function pickEpisodeBullets(episodes, query = '', max = 8, chars = 1200, bulletSim = null, { relevantOnly = false, base = 0 } = {}) {
   const pseudo = [];
   episodes.forEach((e, ei) => bulletsOf(e.text).forEach((text, bi) => pseudo.push({ id: `${e.id}#${bi}`, text, ei, bi, updatedAt: e.updatedAt || e.createdAt || 0 })));
   const sim = new Map();
   if (bulletSim?.size) for (const p of pseudo) if (bulletSim.has(textKey(p.text))) sim.set(p.id, bulletSim.get(textKey(p.text)));
-  const chosen = new Set(selectMemories(pseudo, query, max, sim).map((m) => m.id));
+  const chosen = new Set(selectMemories(pseudo, query, max, sim, { relevantOnly, base }).map((m) => m.id));
   let used = 0;
   const out = [];
   for (const p of pseudo) {
@@ -178,7 +193,10 @@ export function pickEpisodeBullets(episodes, query = '', max = 8, chars = 1200, 
 
 function episodesBlock(episodes, rp = false, query = '', bulletSim = null) {
   const parts = [P(rp ? 'memory_episodes_rp_head' : 'memory_episodes_head')];
-  for (const g of pickEpisodeBullets(episodes, query, 8, 1200, bulletSim)) parts.push(`From "${g.title || 'an earlier chat'}":\n${g.bullets.map((b) => `- ${b}`).join('\n')}`);
+  // notes from other chats: the ones that fit what is talked about now, and the two best of the rest (decision 446)
+  const groups = pickEpisodeBullets(episodes, query, 8, 1200, bulletSim, { relevantOnly: !!String(query || '').trim(), base: 2 });
+  if (!groups.length) return '';
+  for (const g of groups) parts.push(`From "${g.title || 'an earlier chat'}":\n${g.bullets.map((b) => `- ${b}`).join('\n')}`);
   return parts.join('\n\n');
 }
 

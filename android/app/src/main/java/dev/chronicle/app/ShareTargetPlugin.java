@@ -71,6 +71,16 @@ public class ShareTargetPlugin extends Plugin {
                     }
                     String mime = getContext().getContentResolver().getType(u);
                     if (!foreignContent(getContext(), u)) continue; // another app pointing at this app's private files
+                    // a recording or a video (decision 421): not read here – it can be an hour long; the page is given its
+                    // address and the speech-to-text engine decodes it from there
+                    if (mime != null && (mime.startsWith("audio/") || mime.startsWith("video/"))) {
+                        JSObject o = new JSObject();
+                        o.put("name", name);
+                        o.put("mime", mime);
+                        o.put("uri", u.toString());
+                        files.put(o);
+                        continue;
+                    }
                     try (InputStream in = getContext().getContentResolver().openInputStream(u)) {
                         ByteArrayOutputStream bo = new ByteArrayOutputStream();
                         byte[] buf = new byte[65536];

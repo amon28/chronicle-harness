@@ -20,6 +20,8 @@ import androidx.core.app.NotificationCompat;
 public class GenerationService extends Service {
     static final String CH_WORK = "generating";
     static final String CH_DONE = "replies";
+    // a scheduled task switched to "no vibration" in the app (decision 408): the same notice, on a channel that does not vibrate
+    static final String CH_DONE_QUIET = "replies_novib";
     static final int ID_WORK = 4101;
 
     static void channels(Context ctx) {
@@ -32,6 +34,11 @@ public class GenerationService extends Service {
         NotificationChannel done = new NotificationChannel(CH_DONE, "Finished replies", NotificationManager.IMPORTANCE_DEFAULT);
         done.setDescription("A reply finished while the app was in the background");
         nm.createNotificationChannel(done);
+        NotificationChannel still = new NotificationChannel(CH_DONE_QUIET, "Scheduled tasks without vibration", NotificationManager.IMPORTANCE_DEFAULT);
+        still.setDescription("A scheduled task you set to not vibrate (⏰ Scheduled in the app)");
+        still.enableVibration(false);
+        still.setVibrationPattern(new long[] { 0 });
+        nm.createNotificationChannel(still);
     }
 
     static PendingIntent openApp(Context ctx, String uri, int req) {

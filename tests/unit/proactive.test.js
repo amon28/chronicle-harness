@@ -49,3 +49,15 @@ describe('wake plan', () => {
     expect(planKey(p)).toBe(planKey(wakePlan(convs, { proactiveOn: true, now: now + 1000 })));
   });
 });
+
+describe('a task set to not vibrate (decision 408)', () => {
+  it("its notice when the app could not run it is a quiet one, and switching it changes the plan's key", () => {
+    const now = 1_700_000_000_000;
+    const conv = (buzz) => [{ id: 'c', title: 'Build', schedules: [{ id: 'st_1', prompt: 'look', next: now + 3600000, every: 15, ...(buzz === false ? { buzz } : {}) }] }];
+    const still = wakePlan(conv(false), { now });
+    expect(still[0]).toMatchObject({ kind: 'task', quiet: true });
+    const loud = wakePlan(conv(true), { now });
+    expect(loud[0].quiet).toBeUndefined();
+    expect(planKey(still)).not.toBe(planKey(loud));
+  });
+});

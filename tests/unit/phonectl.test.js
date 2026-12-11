@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { downscaleJpeg, formatStatus, formatWifi, jpegOrientation, phoneCtlDefs, runPhoneCtlTool, sendFileToApp, wifiBand } from '../../src/phonectl.js';
+import { downscaleJpeg, formatStatus, formatUsbInspect, formatWifi, hexDump, jpegOrientation, phoneCtlDefs, runPhoneCtlTool, sendFileToApp, wifiBand } from '../../src/phonectl.js';
 import { forgetDeviceOks } from '../../src/device.js';
 import { runIntentTool, MAX_SHARE_BYTES } from '../../src/intents.js';
 import { isWriteCall } from '../../src/planmode.js';
@@ -37,7 +37,7 @@ describe('phone status & controls', () => {
   beforeEach(() => forgetDeviceOks());
 
   it('is its own tool group, on by default, with labels and plan-mode classes', () => {
-    expect(phoneCtlDefs().map((d) => d.function.name)).toEqual(['phone_status', 'phone_control', 'take_photo']);
+    expect(phoneCtlDefs().map((d) => d.function.name)).toEqual(['phone_status', 'phone_control', 'take_photo', 'usb_storage']);
     expect(TOOL_GROUPS.some(([k]) => k === 'phonectl')).toBe(true);
     expect(TOOLSET_PRESETS.all).toContain('phonectl');
     expect(TOOLSET_PRESETS.roleplay).not.toContain('phonectl');
@@ -47,7 +47,7 @@ describe('phone status & controls', () => {
     expect(names({ device: true })).not.toContain('phone_status');
     expect(toolsSystemPrompt({ phonectl: true }, 0)).toMatch(/phone_status tells you battery/);
     expect(toolsSystemPrompt({}, 0)).not.toMatch(/phone_status/);
-    for (const n of ['phone_status', 'phone_control', 'take_photo']) expect(TOOL_LABELS[n]).toBeTruthy();
+    for (const n of ['phone_status', 'phone_control', 'take_photo', 'usb_storage']) expect(TOOL_LABELS[n]).toBeTruthy();
     // plan mode: switching things is a change, looking is not
     for (const action of ['flashlight', 'volume', 'media', 'vibrate', 'clipboard_set']) expect(isWriteCall('phone_control', { action })).toBe(true);
     expect(isWriteCall('phone_control', {})).toBe(true);
@@ -215,6 +215,103 @@ describe('phone status & controls', () => {
     expect((await quiet.run('phone_control', { action: 'media', command: 'next' })).result).toMatch(/nothing is playing now/);
     expect((await quiet.run('phone_control', { action: 'vibrate' })).result).toBe('This device has no vibration motor.');
     expect((await quiet.run('phone_control', { action: 'clipboard_get' })).result).toMatch(/clipboard is empty/);
+  });
+
+  // decision 462: a USB card reader read as raw storage, read only
+  const READER = { device: '/dev/bus/usb/001/004', vendorId: '05e3', productId: '0751', manufacturer: 'Generic', product: 'USB3.0 Card Reader', allowed: false };
+  const INSPECT = {
+    reader: { ...READER, allowed: true },
+    slots: [
+      {
+        lun: 0,
+        inquiry: { vendor: 'Generic', product: 'STORAGE DEVICE', revision: '1.00', removable: true },
+        card: true,
+        capacity: { sectors: 500137984, sectorSize: 512, bytes: 500137984 * 512 },
+        table: {
+          partitions: [{ index: 1, type: 7, typeName: 'exFAT or NTFS', start: 32768, sectors: 500105216, fileSystem: { fs: 'exFAT', bytesPerSector: 512, sectorsPerCluster: 256, clusterSize: 131072, serial: '45BD-0DF3', revision: '1.0', dirty: false, mediaFailure: false, fats: 1, fatSectors: 15360, fatOffset: 16384, clusterHeapOffset: 32768, clusters: 1953408, rootCluster: 4, percentInUse: 37, label: 'X3' } }],
+        },
+      },
+      { lun: 1, inquiry: { vendor: 'Generic', product: 'MS/MS-PRO' }, card: false, why: 'no card in the reader' },
+    ],
+  };
+  const usbPhone = (over = {}) => ({
+    usbReaders: async () => ({ readers: [READER], host: true }),
+    usbInspect: async (o) => (usbCalls.push(['inspect', o]), INSPECT),
+    usbRead: async (o) => (usbCalls.push(['read', o]), { base64: btoa(String.fromCharCode(...Array.from({ length: 512 * o.count }, (_, i) => (i === 3 ? 0x45 : i === 4 ? 0x58 : i % 251)))), sectorSize: 512, lba: o.lba, count: o.count }),
+    ...over,
+  });
+  let usbCalls = [];
+
+  it('usb_storage: list needs no question; inspect and read ask every time and say it is read only', async () => {
+    usbCalls = [];
+    const { asked, run } = setup({ over: usbPhone() });
+    const l = await run('usb_storage', { action: 'list' });
+    expect(l.ok).toBe(true);
+    expect(l.result).toContain('Generic USB3.0 Card Reader – device /dev/bus/usb/001/004 (USB 05e3:0751) – Android will ask once');
+    expect(asked).toHaveLength(0);
+    const r = await run('usb_storage', { action: 'inspect' });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatch(/Read only: nothing on the card can be written, formatted or erased/);
+    expect(asked[0]).toMatch(/unplug the reader and plug it in again/);
+    expect(r.ok).toBe(true);
+    expect(r.result).toContain('Slot 0 (Generic STORAGE DEVICE 1.00): 256.1 GB – 500137984 sectors of 512 bytes.');
+    expect(r.result).toContain('exFAT, cluster size 128 KB (256 × 512-byte sectors), volume serial 45BD-0DF3, label "X3", revision 1.0.');
+    expect(r.result).toContain('37 % in use');
+    expect(r.result).toContain('Slot 1 (Generic MS/MS-PRO): no card in the reader.');
+    expect(r.result).toContain('Nothing was written.');
+    expect(r.display.path).toBe('exFAT · 128 KB clusters · 45BD-0DF3');
+    // the OK is asked again for the next read (it takes the card from Android each time)
+    const h = await run('usb_storage', { action: 'read_sectors', lba: 32768, count: 2 });
+    expect(asked).toHaveLength(2);
+    expect(h.ok).toBe(true);
+    expect(usbCalls.at(-1)).toEqual(['read', { device: '', lba: 32768, count: 2, lun: 0 }]);
+    expect(h.result).toContain('Sectors 32768–32769 (512 bytes each)');
+    expect(h.result).toContain('01000000  00 01 02 45 58'); // the offset is the byte on the card: 32768 × 512
+    expect(h.result.split('\n').filter((x) => /^[0-9a-f]{8} {2}/.test(x))).toHaveLength(64);
+  });
+
+  it('usb_storage: no, no user, no reader, two readers, a bad sector number, Android said no', async () => {
+    usbCalls = [];
+    let s = setup({ ask: async () => 'Not now', over: usbPhone() });
+    expect((await s.run('usb_storage', { action: 'inspect' })).result).toMatch(/said no/);
+    expect(usbCalls).toHaveLength(0);
+    s = setup({ ask: null, over: usbPhone() });
+    expect((await s.run('usb_storage', { action: 'inspect' })).result).toMatch(/needs the user's OK/);
+    s = setup({ over: usbPhone({ usbReaders: async () => ({ readers: [], host: true }) }) });
+    expect((await s.run('usb_storage', { action: 'list' })).result).toMatch(/No USB card reader or USB drive is plugged in\. \(/);
+    expect((await s.run('usb_storage', { action: 'inspect' })).ok).toBe(false);
+    s = setup({ over: usbPhone({ usbReaders: async () => ({ readers: [READER, { ...READER, device: '/dev/bus/usb/001/005' }] }) }) });
+    const two = await s.run('usb_storage', { action: 'inspect' });
+    expect(two.result).toContain('say which with device: /dev/bus/usb/001/004, /dev/bus/usb/001/005');
+    expect(s.asked).toHaveLength(0); // checked before anyone is asked
+    s = setup({ over: usbPhone() });
+    expect((await s.run('usb_storage', { action: 'read_sectors', lba: -1 })).result).toMatch(/needs lba/);
+    expect((await s.run('usb_storage', { action: 'read_sectors' })).result).toMatch(/needs lba/);
+    expect((await s.run('usb_storage', { action: 'format' })).result).toMatch(/needs action: list, inspect, read_sectors/);
+    expect(s.asked).toHaveLength(0);
+    // at most 8 sectors at a time
+    await s.run('usb_storage', { action: 'read_sectors', lba: 0, count: 500 });
+    expect(usbCalls.at(-1)[1].count).toBe(8);
+    s = setup({ over: usbPhone({ usbInspect: async () => Promise.reject(Object.assign(new Error('x'), { code: 'DENIED' })) }) });
+    expect((await s.run('usb_storage', { action: 'inspect' })).result).toMatch(/not answered with Allow, so nothing was read/);
+    // without the native side (an old app): said
+    s = setup();
+    expect((await s.run('usb_storage', { action: 'list' })).result).toMatch(/only be read in the Android app/);
+  });
+
+  it('usb_storage: a card without a table, a dirty volume, a file system it does not read, and the hex dump', () => {
+    const t = formatUsbInspect({
+      reader: READER,
+      slots: [{ lun: 0, inquiry: {}, card: true, capacity: { sectors: 1000, sectorSize: 512, bytes: 512000 }, table: { whole: true, partitions: [{ index: 0, start: 0, sectors: 1000, fileSystem: { fs: 'FAT32', clusterSize: 4096, bytesPerSector: 512, sectorsPerCluster: 8, serial: '1234-ABCD', dirty: true } }] } }],
+    });
+    expect(t).toContain('Card: 1 MB – 1000 sectors of 512 bytes.');
+    expect(t).toContain('No partition table: the file system starts at sector 0.');
+    expect(t).toContain('FAT32, cluster size 4 KB (8 × 512-byte sectors), volume serial 1234-ABCD, no label.');
+    expect(t).toContain('Marked dirty');
+    const u = formatUsbInspect({ reader: READER, slots: [{ lun: 0, card: true, capacity: { sectors: -1, sectorSize: 512 }, table: { partitions: [{ index: 1, typeName: 'Linux', start: 2048, sectors: 10, fileSystem: { fs: '' } }] } }] });
+    expect(u).toContain('over 2 TB');
+    expect(u).toContain('no file system Chronicle reads');
+    expect(hexDump(Uint8Array.from([0x41, 0x00, 0x7f]), 16)).toBe('00000010  41 00 7f' + ' '.repeat(47 - 8) + '  A..');
   });
 
   it('take_photo asks every time, saves a smaller copy and shows it to a model that can see', async () => {

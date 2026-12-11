@@ -121,7 +121,6 @@ NovaAnime Turbo = NovaAnime + (Anima Turbo v1.1 − the Anima NovaAnime was trai
 
 ```bash
 # the export venv's Python (it has torch and safetensors), and this repository's scripts
-# (amon28/chronicle-harness)
 PY=~/venvs/anima/bin/python S=~/chronicle-harness/scripts/novaanime
 mkdir -p ~/nova/models
 $PY -I $S/merge_turbo.py --finetune ~/nova/dl/novaanime_v3.safetensors \

@@ -27,7 +27,7 @@ const summary = (d) => {
  * read_chat stay loaded: the model has to think of them unasked ("as we said last week"), and repo_map is a coding
  * chat's first look at a project.
  */
-export const ON_DEMAND = new Set(['screenshot_page', 'roleplay_presets', 'doctor', 'deep_research', 'claude_code', 'goal', 'schedule_task', 'ralph_loop', 'reload_tools', 'edit_persona', 'edit_lorebook', 'list_personas', 'read_persona', 'save_character', 'save_lorebook', 'save_persona', 'shortcuts', 'manage_mcp', 'saved_tools', 'manage_mod', 'read_lorebook', 'android_intent', 'calendar', 'contacts', 'location', 'places', 'phone_status', 'phone_control', 'take_photo', 'save_skill', 'save_tool', 'local_network']);
+export const ON_DEMAND = new Set(['screenshot_page', 'roleplay_presets', 'test_roleplay_reply', 'doctor', 'deep_research', 'claude_code', 'goal', 'schedule_task', 'ralph_loop', 'reload_tools', 'edit_persona', 'edit_lorebook', 'list_personas', 'read_persona', 'picture_settings', 'save_character', 'save_lorebook', 'save_persona', 'shortcuts', 'manage_mcp', 'saved_tools', 'manage_mod', 'read_lorebook', 'android_intent', 'calendar', 'contacts', 'location', 'places', 'phone_status', 'phone_control', 'take_photo', 'usb_storage', 'save_skill', 'save_tool', 'local_network']);
 
 /**
  * A small model's lighter tool set (decision 201): fewer tools make small models call the right one more often and

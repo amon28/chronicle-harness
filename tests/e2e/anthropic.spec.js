@@ -55,6 +55,19 @@ test.describe('agent mode', () => {
     },
   });
 
+  test("the model picker has a chip for the user's own provider (decision 447)", async ({ app }) => {
+    await app.click('#model-btn');
+    const chip = app.locator('#model-filters .filter-chip', { hasText: 'Anthropic (Claude)' });
+    await expect(chip).toHaveText(/^Anthropic \(Claude\) \d+$/);
+    const n = Number((await chip.innerText()).match(/\d+$/)[0]);
+    const all = await app.locator('#model-list .model-item').count();
+    await chip.click();
+    await expect(chip).toHaveClass(/active/);
+    await expect(app.locator('#model-list .model-item')).toHaveCount(n);
+    expect(n).toBeLessThan(all);
+    await expect(app.locator('#model-list .model-item', { hasText: 'Claude Opus 5.5' })).toHaveCount(1);
+  });
+
   test('a tool call round-trip: tool_use runs, its tool_result goes back in one user message with the thinking block kept', async ({ app, request }) => {
     await expect(app.locator('#model-name')).toHaveText('Claude Opus 5.5');
     await send(app, 'ANTHTOOL write a file');

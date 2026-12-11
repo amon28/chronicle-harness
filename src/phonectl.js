@@ -18,6 +18,7 @@ const fn = (name, description, properties, required = []) => ({ type: 'function'
 export const STATUS_WHAT = ['all', 'battery', 'storage', 'network', 'sound', 'device', 'wifi', 'wifi_scan'];
 export const CONTROL_ACTIONS = ['flashlight', 'volume', 'media', 'vibrate', 'clipboard_set', 'clipboard_get'];
 const STREAMS = ['media', 'ring', 'alarm', 'call'];
+export const USB_ACTIONS = ['list', 'inspect', 'read_sectors'];
 const MEDIA = ['play_pause', 'next', 'previous', 'stop'];
 
 export const phoneCtlDefs = () => [
@@ -46,10 +47,22 @@ export const phoneCtlDefs = () => [
     { reason: { type: 'string', description: 'What to photograph, shown to the user – e.g. "the label on the back of the router"' }, question: { type: 'string', description: 'What you want to find out from the photo' } },
     ['reason'],
   ),
+  fn(
+    'usb_storage',
+    "A USB card reader or USB drive plugged into the phone, read as raw storage – read only: it can never write, format or erase anything. action list: the readers plugged in (no question). action inspect: what the reader and the card say about themselves – the reader's make, the card's size, its partition table, and each file system's own figures from its boot sector (exFAT/FAT32/NTFS: cluster size, volume serial – the name of the card's folder under /storage –, label, revision, whether it was unmounted cleanly, how full). action read_sectors: raw sectors as a hex dump (lba, count up to 8). The user is asked every time: while Chronicle reads it, Android lets go of the card, which leaves the phone's storage until the reader is plugged in again; Android also asks once to let Chronicle use the reader. For the card's files use the shell at /storage/<serial> instead – that needs none of this.",
+    {
+      action: { type: 'string', enum: USB_ACTIONS },
+      device: { type: 'string', description: 'Which reader (its device from action list) – only when more than one is plugged in' },
+      lun: { type: 'integer', description: 'read_sectors: which slot of a reader with several (from inspect; default 0)' },
+      lba: { type: 'integer', description: 'read_sectors: the first sector (0 = the partition table)' },
+      count: { type: 'integer', description: 'read_sectors: how many sectors, 1-8 (default 1)' },
+    },
+    ['action'],
+  ),
 ];
 
 export const phoneCtlPrompt = () =>
-  "- This runs on the user's phone. phone_status tells you battery, heat, free storage, network and sound mode – check it before long or heavy work (a big download, a build in the shell) and when the user asks about their phone; what wifi / wifi_scan shows the Wi-Fi networks. phone_control does small things at once (flashlight, volume, media play/pause, vibration, clipboard). take_photo asks the user for a picture when seeing something would help. Apps cannot switch Wi-Fi, Bluetooth, mobile data or airplane mode: open the settings page with android_intent and tell the user what to tap.";
+  "- This runs on the user's phone. phone_status tells you battery, heat, free storage, network and sound mode – check it before long or heavy work (a big download, a build in the shell) and when the user asks about their phone; what wifi / wifi_scan shows the Wi-Fi networks. phone_control does small things at once (flashlight, volume, media play/pause, vibration, clipboard). take_photo asks the user for a picture when seeing something would help. Apps cannot switch Wi-Fi, Bluetooth, mobile data or airplane mode: open the settings page with android_intent and tell the user what to tap. usb_storage reads a USB card reader or drive as raw storage, read only (the card's cluster size, serial, partitions, raw sectors) – for its files use the shell at /storage/<serial>.";
 
 /** phone_control changes something – except reading the clipboard. (plan mode) */
 export const phoneControlWrites = (args) => String(args?.action || '') !== 'clipboard_get';
@@ -342,6 +355,8 @@ export async function runPhoneCtlTool(name, args = {}, ctx = {}, deps = {}) {
     }
   }
 
+  if (name === 'usb_storage') return runUsbStorage(args, ctx, ph);
+
   if (name === 'take_photo') {
     const reason = String(args.reason || '').replace(/\s+/g, ' ').trim().slice(0, 300);
     if (!ph.capture) return unavailable('The camera is not available here.');
@@ -412,4 +427,122 @@ export async function sendFileToApp(ph, { name, mime, mode, title, bytes }) {
   const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   for (let i = 0, first = true; first || i < bytes.length; i += CHUNK, first = false) await ph.sharePut({ id, name, base64: b64(bytes.subarray(i, i + CHUNK)), first });
   return ph.shareFile({ id, name, mime, mode, title });
+}
+
+// ---------- usb_storage: a USB card reader, read only (decision 462) ----------
+
+const usbFail = (e, what) => {
+  const msg = String(e?.message || e);
+  return { ok: false, result: `FAILED: ${msg}`, display: { error: msg.slice(0, 80), path: what } };
+};
+const readerName = (r) => [r.manufacturer, r.product].filter(Boolean).join(' ') || `USB ${r.vendorId}:${r.productId}`;
+const fmtBytes = (b) => (b >= 1e12 ? `${(b / 1e12).toFixed(2)} TB` : b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`);
+const fmtKb = (b) => (b >= 1048576 ? `${b / 1048576} MB` : b >= 1024 ? `${b / 1024} KB` : `${b} bytes`);
+
+/** inspect's answer → lines the model and the user can read. */
+export function formatUsbInspect(r) {
+  const lines = [];
+  const rd = r?.reader || {};
+  lines.push(`Reader: ${readerName(rd)} (USB ${rd.vendorId || '?'}:${rd.productId || '?'}, ${rd.device || ''})`);
+  for (const slot of r?.slots || []) {
+    const inq = slot.inquiry || {};
+    const who = [inq.vendor, inq.product, inq.revision].filter(Boolean).join(' ');
+    const tag = (r.slots.length > 1 ? `Slot ${slot.lun}` : 'Card') + (who ? ` (${who})` : '');
+    if (!slot.card) {
+      lines.push(`${tag}: ${slot.why || 'no card'}.`);
+      continue;
+    }
+    const cap = slot.capacity || {};
+    lines.push(`${tag}: ${cap.bytes ? `${fmtBytes(cap.bytes)} – ${cap.sectors} sectors of ${cap.sectorSize} bytes` : cap.sectors === -1 ? 'over 2 TB (its exact size needs a command this tool does not send)' : 'size unknown'}${slot.why ? ` – ${slot.why}` : ''}.`);
+    const t = slot.table || {};
+    lines.push(t.whole ? '  No partition table: the file system starts at sector 0.' : t.gpt ? '  Partition table: GPT.' : t.none ? '  No partition table and no file system Chronicle knows at sector 0.' : '  Partition table: MBR.');
+    for (const p of (t.partitions || [])) {
+      const fs = p.fileSystem || {};
+      const head = t.whole ? '  Volume' : `  Partition ${p.index}${p.name ? ` "${p.name}"` : ''}${p.typeName ? ` (${p.typeName})` : ''}: starts at sector ${p.start}, ${p.sectors} sectors${cap.sectorSize ? ` (${fmtBytes(p.sectors * cap.sectorSize)})` : ''}`;
+      if (fs.error) {
+        lines.push(`${head} – its boot sector could not be read: ${fs.error}`);
+        continue;
+      }
+      if (!fs.fs) {
+        lines.push(`${head} – no file system Chronicle reads (not exFAT, FAT or NTFS).`);
+        continue;
+      }
+      const bits = [`${fs.fs}`, fs.clusterSize ? `cluster size ${fmtKb(fs.clusterSize)}${fs.sectorsPerCluster ? ` (${fs.sectorsPerCluster} × ${fs.bytesPerSector}-byte sectors)` : ''}` : '', fs.serial ? `volume serial ${fs.serial}` : '', fs.label ? `label "${fs.label}"` : 'no label', fs.revision ? `revision ${fs.revision}` : ''];
+      lines.push(`${head}`);
+      lines.push(`    ${bits.filter(Boolean).join(', ')}.`);
+      const more = [];
+      if (fs.clusters) more.push(`${fs.clusters} clusters`);
+      if (Number.isFinite(fs.percentInUse)) more.push(`${fs.percentInUse} % in use`);
+      if (fs.fats) more.push(`${fs.fats} FAT${fs.fats === 1 ? '' : 's'}${fs.fatSectors ? ` of ${fs.fatSectors} sectors` : ''}${fs.fatOffset ? ` at sector ${fs.fatOffset}` : ''}`);
+      if (fs.clusterHeapOffset) more.push(`data from sector ${fs.clusterHeapOffset}`);
+      if (fs.rootCluster) more.push(`root folder at cluster ${fs.rootCluster}`);
+      if (more.length) lines.push(`    ${more.join(', ')}.`);
+      if (fs.dirty) lines.push('    Marked dirty: it was not unmounted cleanly last time (a check on a computer, or the camera, clears it).');
+      if (fs.mediaFailure) lines.push('    Marked with a media failure by whatever wrote it last.');
+    }
+  }
+  lines.push('Nothing was written. Android let go of the card while Chronicle read it: it is back in the phone\'s storage once the reader is unplugged and plugged in again.');
+  return lines.join('\n');
+}
+
+/** Bytes → a hex dump, 16 a line, with the offset from the first sector and the printable characters. */
+export function hexDump(bytes, base = 0) {
+  const out = [];
+  for (let at = 0; at < bytes.length; at += 16) {
+    const row = Array.from(bytes.slice(at, at + 16));
+    const hex = row.map((b) => b.toString(16).padStart(2, '0')).join(' ');
+    const txt = row.map((b) => (b >= 0x20 && b < 0x7f ? String.fromCharCode(b) : '.')).join('');
+    out.push(`${(base + at).toString(16).padStart(8, '0')}  ${hex.padEnd(47)}  ${txt}`);
+  }
+  return out.join('\n');
+}
+
+const USB_ASK =
+  'Let the assistant read the card in the USB reader?\n\nRead only: nothing on the card can be written, formatted or erased. While Chronicle reads it, Android lets go of the card – it leaves the phone\'s storage until you unplug the reader and plug it in again. Do not do this while an app is copying files to the card.';
+
+async function runUsbStorage(args, ctx, ph) {
+  const action = String(args.action || '');
+  if (!USB_ACTIONS.includes(action)) return { ok: false, result: `usb_storage needs action: ${USB_ACTIONS.join(', ')}.`, display: { error: 'unknown action' } };
+  if (!ph.usbReaders) return unavailable('USB card readers can only be read in the Android app.');
+  let list;
+  try {
+    list = (await ph.usbReaders()) || {};
+  } catch (e) {
+    return usbFail(e, 'USB');
+  }
+  const readers = Array.isArray(list.readers) ? list.readers : [];
+  if (action === 'list') {
+    if (!readers.length) return { ok: true, result: `No USB card reader or USB drive is plugged in${list.host === false ? ' – and this phone does not say it can host USB devices' : ''}. (A reader shows up here once Android sees it as USB storage.)`, display: { path: 'no USB readers' } };
+    const lines = readers.map((r) => `- ${readerName(r)} – device ${r.device} (USB ${r.vendorId}:${r.productId})${r.allowed ? '' : ' – Android will ask once to let Chronicle use it'}`);
+    return { ok: true, result: `USB card readers and drives plugged in:\n${lines.join('\n')}`, display: { path: `${readers.length} USB reader${readers.length === 1 ? '' : 's'}`, count: readers.length } };
+  }
+  if (!readers.length) return { ok: false, result: 'No USB card reader or USB drive is plugged in.', display: { error: 'no reader', path: action } };
+  const device = typeof args.device === 'string' ? args.device : '';
+  if (!device && readers.length > 1) return { ok: false, result: `More than one reader is plugged in – say which with device: ${readers.map((r) => r.device).join(', ')}.`, display: { error: 'which reader?', path: action } };
+  let req = { device };
+  if (action === 'read_sectors') {
+    const lba = Number(args.lba);
+    if (!Number.isInteger(lba) || lba < 0 || lba > 0xffffffff) return { ok: false, result: 'read_sectors needs lba: a sector number from 0 (0 is the partition table; inspect says where each partition starts).', display: { error: 'lba', path: action } };
+    req = { ...req, lba, count: clamp(args.count, 1, 8, 1), lun: clamp(args.lun, 0, 7, 0) };
+  }
+  if (!ctx.ask) return unavailable("Reading the USB card needs the user's OK, which is not available here.");
+  ctx.onStatus?.('waiting for your OK…');
+  const yes = 'Read it';
+  const ans = await ctx.ask(USB_ASK, [yes, 'Not now'], ctx.signal);
+  if (ans !== yes) return declined(ans, action);
+  try {
+    ctx.onStatus?.('reading the card (Android may ask to allow the reader)…');
+    if (action === 'inspect') {
+      const r = await ph.usbInspect(req);
+      const fs = (r?.slots || []).flatMap((s) => s.table?.partitions || []).map((p) => p.fileSystem).find((f) => f?.fs);
+      return { ok: true, result: formatUsbInspect(r), display: { path: fs ? `${fs.fs}${fs.clusterSize ? ` · ${fmtKb(fs.clusterSize)} clusters` : ''}${fs.serial ? ` · ${fs.serial}` : ''}` : 'USB card' } };
+    }
+    const r = await ph.usbRead(req);
+    const bytes = await bridgeBytes(r || {});
+    const ss = Number(r?.sectorSize) || 512;
+    return { ok: true, result: `Sectors ${req.lba}–${req.lba + req.count - 1} (${ss} bytes each), read only:\n${hexDump(bytes, req.lba * ss)}\n\nAndroid let go of the card while Chronicle read it: it is back in the phone's storage once the reader is unplugged and plugged in again.`, display: { path: `sector${req.count > 1 ? 's' : ''} ${req.lba}${req.count > 1 ? `–${req.lba + req.count - 1}` : ''}` } };
+  } catch (e) {
+    if (e?.code === 'DENIED') return { ok: false, result: "Android's question to let Chronicle use the reader was not answered with Allow, so nothing was read. Ask the user to allow it next time.", display: { error: 'not allowed', path: action } };
+    return usbFail(e, action);
+  }
 }

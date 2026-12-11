@@ -53,6 +53,15 @@ test('hooks: a pre-tool hook blocks a call with its reason; a post-tool hook add
   // the post hook ran after repo_map and its output is part of that result
   expect(tools.at(-1).content).toContain('[hook "lint"]');
   expect(tools.at(-1).content).toContain('lint: 0 problems');
+  // the reads next to each other run at the same time also with hooks set (decision 397): each read's own result has
+  // its hook's output, each hook was told its own call, and the results keep the calls' order
+  expect(tools.slice(2).map((t) => t.content.includes('[hook "lint"]'))).toEqual([true, true, true]);
+  expect(tools[2].content).toContain('app.py'); // (not found: the guard blocked writing it)
+  expect(tools[3].content).toContain('notes.md');
+  const lint = runs.filter((r) => r.includes('LINT-AFTER'));
+  expect(lint.filter((r) => r.includes("\"path\":\"app.py\"")).length).toBe(1);
+  expect(lint.filter((r) => r.includes("\"path\":\"notes.md\"")).length).toBe(1);
+  expect(lint.filter((r) => r.includes("export TOOL_NAME='repo_map'")).length).toBe(1);
 });
 
 test.describe('stop hook', () => {

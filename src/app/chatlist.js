@@ -2,15 +2,18 @@
 import { withoutThoughts } from '../localllm.js';
 import { browserOpen, onBrowserChange, viewBrowser } from '../browsercontrol.js';
 import { streamChat, getUsage } from '../api.js';
+import { canCallModel } from '../models.js';
 import { art, conversations, liveReplies, saveSettings, vectors } from '../store.js';
 import { getWorkspace, deleteWorkspace } from '../sandbox.js';
 import { expandMapBlocks } from '../mapblock.js';
 import { avatarEl, newPersonaId, AVATAR_COLORS } from '../personas.js';
 import { parseStChat, toStChat, toReadable } from '../stchat.js';
+import { chatHtml } from '../chathtml.js';
 import { convTime, groupConvs, shortTime } from '../convgroups.js';
 import { buildChatExport, chatPersonaIds, detectChatFile, parseChatExport, planChatImport } from '../chatexport.js';
 import { updateModelUI } from './composer.js';
 import { $, appMode, chatPersona, convIsRp, defaultPersona, el, groupMembers, hooks, isGroup, personaById, pref, setAppMode, state, toast, uid } from './core.js';
+import { confirmSheet } from './choose.js';
 import { compactChat, impersonate, openInspector, setEditing } from './engine.js';
 import { setPref, shareBytes, updateFilesChip, updateShortcuts, updateToolsChip } from './extras.js';
 import { addGreeting, groupAvatar, openFind, renderMessages, updateHeader } from './render.js';
@@ -164,6 +167,7 @@ function openSheet(id, open) {
   }
   s.classList.toggle('open', open);
   s.setAttribute('aria-hidden', String(!open));
+  if (open && !was && s.hasAttribute('data-guard')) guardForm(s);
   if (was && !open) {
     hooks.sheetClosed?.(id);
     s.dispatchEvent(new Event('sheet-close'));
@@ -204,9 +208,31 @@ function placeAbove(card, btn, width) {
 // the top one: the highest layer (a sheet opened over another is above it – decision 304), then the later in the page
 const anySheetOpen = () => [...document.querySelectorAll('.sheet.open')].reduce((top, x) => (!top || layer(x) >= layer(top) ? x : top), null);
 
+// ---------- editors with a Save button (data-guard): Back or a tap outside asks before throwing away what you typed ----------
+const formOf = (s) => JSON.stringify([...s.querySelectorAll('input:not([type=file]), textarea, select')].map((e) => (e.type === 'checkbox' || e.type === 'radio' ? e.checked : e.value)));
+const cleanForm = new Map();
+function guardForm(s) {
+  cleanForm.set(s.id, formOf(s));
+  // what an editor fills in a moment later (a picture, a list read from storage) is not a change of yours
+  let typed = false;
+  const mark = () => (typed = true);
+  s.addEventListener('input', mark, { once: true });
+  setTimeout(() => {
+    s.removeEventListener('input', mark);
+    if (!typed && s.classList.contains('open')) cleanForm.set(s.id, formOf(s));
+  }, 400);
+}
+/** Close a sheet the way Back and a tap outside do: an editor with unsaved changes asks first. */
+async function closeSheetAsked(s) {
+  if (s.hasAttribute('data-guard') && cleanForm.has(s.id) && cleanForm.get(s.id) !== formOf(s)) {
+    if (!(await confirmSheet('Discard your changes?', 'What you changed here is not saved yet.', 'Discard', 'Keep editing'))) return;
+  }
+  openSheet('#' + s.id, false);
+}
 document.querySelectorAll('.sheet').forEach((s) => {
   s.addEventListener('click', (e) => {
-    if ((e.target === s && !s.classList.contains('modal')) || e.target.closest('[data-close]')) openSheet('#' + s.id, false);
+    if (e.target === s && !s.classList.contains('modal')) return closeSheetAsked(s);
+    if (e.target.closest('[data-close]')) openSheet('#' + s.id, false);
   });
 });
 $('#menu-btn').onclick = () => openDrawer(true);
@@ -744,6 +770,8 @@ function openChatMenu(c, anchor = null, opts = {}) {
   $('#cm-autoname').disabled = !c.messages?.some((m) => m.role === 'assistant' && m.content);
   $('#cm-compact').disabled = (c.messages?.length || 0) - (c.summary?.upto || 0) < 6;
   $('#cm-to-persona').hidden = !convIsRp(c) || isGroup(c);
+  // the pictures drawn in replies (decision 451): a roleplay's, or a chat that has some – not every agent chat
+  $('#cm-gallery').hidden = !convIsRp(c) && !c.messages?.some((m) => m.pics && Object.keys(m.pics).length);
   label('#cm-to-persona', `Make a chat persona from ${chatPersona(c).name}`);
   $('#cm-rename-box').hidden = true;
   $('#cm-folder-box').hidden = true;
@@ -878,6 +906,17 @@ async function exportChat(kind) {
     }
     return;
   }
+  if (kind === 'html') {
+    // an illustrated page (decision 416): the pictures drawn in the chat in place, inside the one file
+    openSheet('#chat-menu', false);
+    await loadMessages(c)?.catch?.(() => {});
+    try {
+      await shareBytes(`${base}.html`, new TextEncoder().encode(chatHtml(c, { title: c.title || n.character, user: n.user, nameOf: n.nameOf })));
+    } catch (e) {
+      if (!/cancel/i.test(e?.message || '')) toast('Export failed: ' + e.message);
+    }
+    return;
+  }
   let text = kind === 'st' ? toStChat(c, n) : toReadable(c, { title: c.title || n.character, user: n.user, nameOf: n.nameOf, markdown: kind === 'md' });
   if (kind !== 'st' && text.includes('```map')) {
     // a map is a path into the chat's files: outside the app it is written out as the list of its places
@@ -892,6 +931,12 @@ async function exportChat(kind) {
   }
 }
 $('#cm-export-md').onclick = () => exportChat('md');
+$('#cm-export-html').onclick = () => exportChat('html');
+$('#cm-gallery').onclick = () => {
+  const c = menuConv;
+  openSheet('#chat-menu', false);
+  hooks.openGallery?.(c);
+};
 $('#cm-export-txt').onclick = () => exportChat('txt');
 $('#cm-export-st').onclick = () => exportChat('st');
 $('#cm-export-json').onclick = () => exportChat('json');
@@ -1043,7 +1088,7 @@ $('#cm-to-persona').onclick = () => {
 $('#cm-compact').onclick = () => {
   openSheet('#chat-menu', false);
   if (menuConv !== state.current) selectConv(menuConv.id);
-  compactChat(state.current, { keep: 4 });
+  compactNow();
 };
 $('#cm-find').onclick = () => {
   openSheet('#chat-menu', false);
@@ -1061,10 +1106,13 @@ $('#ctx-inspect').onclick = () => {
 };
 $('#ctx-compact').onclick = () => {
   openSheet('#ctx-sheet', false);
-  // a Claude Code chat: Claude Code compacts its own context (its /compact, sent as a message)
-  if (hooks.agentContext?.()) return hooks.sendClaudeCommand?.('compact');
-  compactChat(state.current, { keep: 4 });
+  compactNow();
 };
+/** Compact the open chat: a Claude Code or PC-agent chat compacts its own context (its /compact, sent as a message). */
+function compactNow() {
+  if (hooks.agentContext?.()) return hooks.sendClaudeCommand?.('compact');
+  return compactChat(state.current, { keep: 4 });
+}
 
 // ---------- automatic chat names from the chat's model ----------
 function cleanTitle(t) {
@@ -1082,8 +1130,9 @@ function autoTitle(conv, force = false) {
   if (!force && (conv.titleSource === 'user' || conv.titleSource === 'auto')) return Promise.resolve(false);
   const user = conv.messages.find((m) => m.role === 'user');
   const reply = conv.messages.find((m) => m.role === 'assistant' && m.content);
-  if (!user || !reply || !state.settings.apiKey) return Promise.resolve(false);
-  const model = conv.model || state.settings.model;
+  // a Claude Code chat names itself with Claude Code (decision 400)
+  const model = hooks.ccJobModel?.(conv) || conv.model || state.settings.model;
+  if (!user || !reply || !canCallModel(state.settings, state.models, model)) return Promise.resolve(false); // decision 391
   const userText = [user.content, ...(user.files || []).map((f) => `[file: ${f.name}]`), user.images?.length ? '[image]' : ''].filter(Boolean).join('\n');
   return new Promise((resolve) => {
     let out = '';
@@ -1198,7 +1247,9 @@ async function persist(conv = state.current) {
   c.updatedAt = Date.now();
   if (!c.title && messagesLoaded(c)) {
     const first = c.messages.find((m) => m.role === 'user');
-    c.title = (first?.content || first?.files?.[0]?.name || 'Image').replace(/\s+/g, ' ').slice(0, 60);
+    // no message of yours (the character wrote first, or ▶▶ carry on after the greeting): the character's or group's name
+    const who = isGroup(c) ? c.group.name || groupMembers(c).map((p) => p.name).join(', ') : chatPersona(c)?.name;
+    c.title = (first ? first.content || first.files?.[0]?.name || 'Image' : who || 'Chat').replace(/\s+/g, ' ').slice(0, 60);
   }
   try {
     await conversations.put(c);
@@ -1220,4 +1271,4 @@ async function persist(conv = state.current) {
   if (c === state.current) updateShortcuts();
 }
 
-export { anchorPopover, placeAbove, anySheetOpen, autoTitle, chatDeleted, convListChanged, loadConvs, markDeleted, newChat, openDrawer, openSheet, persist, refreshUsage, renderConvList, resetUsageAt, selectConv, setMode, usageAt };
+export { anchorPopover, placeAbove, anySheetOpen, closeSheetAsked, autoTitle, chatDeleted, convListChanged, loadConvs, markDeleted, newChat, openDrawer, openSheet, persist, refreshUsage, renderConvList, resetUsageAt, selectConv, setMode, usageAt };

@@ -98,7 +98,7 @@ int main(int argc, char **argv) {
                         break;
                     }
             } else if (op == "quit") break;
-            else if (op == "gen") {
+            else if (op == "gen" || op == "warm") { // decision 439: warm loads the drawing model for a size, in turn
                 std::lock_guard<std::mutex> g(m);
                 jobs.push_back(j);
                 cv.notify_one();
@@ -122,6 +122,15 @@ int main(int argc, char **argv) {
             cancel = false;
         }
         const std::string id = idOf(job);
+        if (job.value("op", "") == "warm") {
+            std::string err;
+            const int w = job.value("width", 512), h = job.value("height", 512);
+            const bool ok = pipe.warm(w, h, job.value("slots", false), cancel, &err);
+            fprintf(stderr, "anima: warmed up for %dx%d: %s\n", w, h, ok ? "ready" : err.c_str());
+            fflush(stderr);
+            say({{"ev", "warm"}, {"id", id}, {"ok", ok}, {"message", err}});
+            continue;
+        }
         anima::Request r;
         std::string out, previewOut;
         try {

@@ -61,6 +61,11 @@ public class LocalLlmPlugin extends Plugin {
     private Engine engine;
     private String loadedName = "";
     private String loadedBackend = "";
+    // what was asked for, and the note on where it went (decision 437): a model asked for the GPU that runs on the CPU
+    // (the GPU crashed it before) is the same load the next turn – compared with "cpu" it was released and loaded again
+    // every turn, and the whole conversation read again
+    private String askedBackend = "";
+    private String loadedNote = "";
     private int loadedTokens = 0;
     private boolean loadedDraft = false;
     private boolean askedDraft = false;
@@ -129,6 +134,8 @@ public class LocalLlmPlugin extends Plugin {
         engine = null;
         loadedName = "";
         loadedBackend = "";
+        askedBackend = "";
+        loadedNote = "";
         loadedTokens = 0;
         loadedDraft = false;
     }
@@ -167,8 +174,8 @@ public class LocalLlmPlugin extends Plugin {
     private String loadEngine(String name, String backend, int maxTokens, boolean draft, int ownTokens) throws Exception {
         File f = ModelStorePlugin.inDir(getContext(), name);
         if (!f.exists()) throw new IllegalStateException("the model is not downloaded");
-        boolean sameBackend = backend.equals(loadedBackend) || "auto".equals(backend);
-        if (engine != null && name.equals(loadedName) && sameBackend && maxTokens == loadedTokens && draft == askedDraft) return loadedBackend;
+        boolean sameBackend = backend.equals(loadedBackend) || backend.equals(askedBackend) || "auto".equals(backend);
+        if (engine != null && name.equals(loadedName) && sameBackend && maxTokens == loadedTokens && draft == askedDraft) return loadedBackend + loadedNote;
         release();
         File cache = new File(getContext().getCacheDir(), "litertlm");
         cache.mkdirs();
@@ -216,7 +223,9 @@ public class LocalLlmPlugin extends Plugin {
         loadedName = name;
         loadedTokens = maxTokens;
         askedDraft = draft;
-        return loadedBackend + (gpuCrashed ? " (the GPU stopped the app last time – on the CPU)" : gpuError != null ? " (the GPU refused: " + gpuError.getMessage() + ")" : "");
+        askedBackend = backend;
+        loadedNote = "cpu".equals(backend) || "gpu".equals(loadedBackend) ? "" : gpuCrashed ? " (the GPU stopped the app last time – on the CPU)" : gpuError != null ? " (the GPU refused: " + gpuError.getMessage() + ")" : "";
+        return loadedBackend + loadedNote;
     }
 
     @PluginMethod

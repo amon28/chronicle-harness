@@ -2,7 +2,7 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { filesFromBase64 } from '../clip.js';
 import { newChat, openSheet, setMode } from './chatlist.js';
-import { $, el, state, toast } from './core.js';
+import { $, el, hooks, state, toast } from './core.js';
 import { attachFiles } from './composer.js';
 import { updateToolsChip } from './extras.js';
 
@@ -70,8 +70,12 @@ async function run(prompt, send, tools) {
 }
 
 export function handleShare(payload) {
-  const files = filesFromBase64((payload.files || []).map((f) => ({ mime: f.mime, base64: f.base64 }))).map((f, i) => {
-    const name = payload.files[i].name || f.name;
+  // a recording or a video (decision 421): its address only – it goes to 🎙 Transcribe audio
+  const media = (payload.files || []).filter((f) => f.uri && !f.base64);
+  if (media.length && hooks.openTranscribe) return hooks.openTranscribe({ uri: media[0].uri, name: media[0].name, mime: media[0].mime });
+  const sent = (payload.files || []).filter((f) => f.base64);
+  const files = filesFromBase64(sent.map((f) => ({ mime: f.mime, base64: f.base64 }))).map((f, i) => {
+    const name = sent[i].name || f.name;
     return new File([f], name, { type: f.type });
   });
   if (!payload.text && !files.length) return toast('Nothing to share');

@@ -121,7 +121,17 @@ function openScheduled() {
         openSheet('#sched-sheet', false);
         selectConv(c.id);
       };
-      acts.append(run, cancel, ...(c === state.current ? [] : [open]));
+      // its notification vibrates, or comes without vibrating (decision 408)
+      const buzz = el('button', 'ghost-btn small sched-buzz', t.buzz === false ? '🔕 No vibration' : '📳 Vibrates');
+      buzz.title = 'Whether the phone vibrates for this task\'s notification';
+      buzz.onclick = () => {
+        if (t.buzz === false) delete t.buzz;
+        else t.buzz = false;
+        persist(c);
+        hooks.syncWakePlan?.(); // the notice Android shows when the app could not run it
+        openScheduled();
+      };
+      acts.append(run, buzz, cancel, ...(c === state.current ? [] : [open]));
       row.append(acts);
       box.append(row);
     }

@@ -10,8 +10,9 @@ const CHECK_TOOLS = new Set(['run_python', 'preview_page', 'shell_job']);
 // documents and archives (decision 343: a picture make_image saved was "sent back once to check")
 const NOT_CODE = /(^|\/)\.out\/|^output\/screenshots\/|^downloads\/|\.(md|markdown|txt|rst|log|png|jpe?g|gif|webp|bmp|heic|heif|avif|ico|tiff?|mp3|wav|ogg|oga|opus|m4a|aac|flac|mp4|m4v|webm|mov|mkv|avi|pdf|epub|docx?|xlsx?|pptx?|odt|zip|gz|tgz|tar|7z|rar|ttf|otf|woff2?|gguf|safetensors|onnx|tflite)$/i;
 // tools whose files are what they make or fetch (a picture, a capture, a page), not code someone runs
-// (fetch_url, web_search and view_images never get here: they run as reads, with no file snapshot)
-const MAKER_TOOLS = new Set(['make_image', 'screenshot_page', 'take_photo', 'deep_research', 'show_image']);
+// (fetch_url, web_search and view_images never get here: they run as reads, with no file snapshot). The browser since
+// decision 395: what it saves (a page's download, a capture, `state save`) is fetched data, not code the agent wrote
+const MAKER_TOOLS = new Set(['make_image', 'screenshot_page', 'take_photo', 'deep_research', 'show_image', 'browser']);
 const SERVED = /^(https?:\/\/)?(127\.0\.0\.1|localhost|0\.0\.0\.0|[\w-]+\.workspace\.localhost)([:/]|$)|^\/?workspace\//i;
 
 const argsOf = (raw) => {

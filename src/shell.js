@@ -15,6 +15,8 @@ import { ensureToolkit, toolkitSummary } from './toolkit.js';
 import { mountSpec, prepareShell, collectShell } from './bridge.js';
 import { syncSkillScripts } from './skills.js';
 import { NONINTERACTIVE_ENV, killedHint, promptHint } from './shellhints.js';
+import { shellReadOnly } from './shellguard.js';
+import { placesScript, parsePlaces, placesDelta, outsideNote } from './outside.js';
 
 const native = Capacitor.isNativePlatform() ? registerPlugin('Shell') : null;
 /** Tests can install globalThis.__ocmShell = { status(), install({url,sha256}), exec({id,cmd,timeoutMs,mounts}), kill({id}), uninstall(), addListener() } */
@@ -362,6 +364,22 @@ export function rememberPlace(w, cmd = '', out = '') {
   w.shellPlaces = [...(w.shellPlaces || []).filter((x) => x !== into), into].slice(-10);
 }
 
+/**
+ * The files a command changed in the clones this chat keeps outside /workspace (decision 402): git is asked after the
+ * command, in a subshell of the same shell, and what is new or different since the last look is returned. Nothing when
+ * there is no such clone; a failed look changes nothing.
+ */
+async function outsideChanges(shellId, w, mounts) {
+  const places = (w.shellPlaces || []).slice(-4);
+  if (!places.length) return [];
+  const r = await runShell(placesScript(places), { id: shellId, timeoutMs: 30000, mounts }).catch(() => null);
+  if (!r || r.timedOut || r.killed) return [];
+  const now = parsePlaces(r.output);
+  const changed = placesDelta(w.placeState || {}, now);
+  w.placeState = Object.fromEntries(Object.entries({ ...(w.placeState || {}), ...now }).filter(([p]) => (w.shellPlaces || []).includes(p)));
+  return changed;
+}
+
 export function cloneNote(cmd = '', out = '') {
   if (!/\bgit\b[^\n;&|]*\bclone\b/.test(String(cmd))) return '';
   const into = /Cloning into (?:bare repository )?'([^']+)'/.exec(String(out))?.[1] || '';
@@ -555,8 +573,11 @@ export async function runShellTool(args, ctx) {
     // an explicit short timeout: the command and what it started are stopped, and the shell is restarted
     if (r.timedOut) r = { ...r, reaped: await killShell(shellId, { since: began }).catch(() => null), kept: takeKept(shellId), limitS: Math.round(hardMs / 1000) };
     const post = ctx.workspace ? await collectShell({ w: ctx.workspace, ctx, convId, mode: prep.mode, mounted: !!mount.workHost }) : { note: '' };
+    const outside = ctx.workspace && !shellReadOnly(asked) ? await outsideChanges(shellId, ctx.workspace, mount.mounts) : [];
     rememberPlace(ctx.workspace, cmd, r.output);
-    return finishedResult(r, { notes, prep, post: forJob(post, ctx) });
+    const res = finishedResult(r, { notes: outside.length ? [...notes, outsideNote(outside)] : notes, prep, post: forJob(post, ctx) });
+    if (outside.length) res.meta.outside = outside;
+    return res;
   }
 
   const job = startJob({
@@ -573,6 +594,9 @@ export async function runShellTool(args, ctx) {
     },
     onFinish: async () => {
       if (ctx.workspace) job.collected = await collectShell({ w: ctx.workspace, ctx, convId, mode: prep.mode, mounted: !!mount.workHost });
+      // what it changed in a clone outside /workspace (decision 402); a job that outlived the reply says so in its status
+      job.outside = ctx.workspace && !shellReadOnly(asked) ? await outsideChanges(shellId, ctx.workspace, mount.mounts).catch(() => []) : [];
+      if (job.background && job.outside.length) job.note = [job.note, outsideNote(job.outside)].filter(Boolean).join('\n');
     },
   });
   if ((await Promise.race([settle(job, softMs), ...(stopped ? [stopped] : [])])) === 'stop' && isRunning(job)) {
@@ -583,6 +607,7 @@ export async function runShellTool(args, ctx) {
     return finishedResult({ output: job.output, exit: job.exit, killed: true, cmd }, { notes, prep, post: forJob(job.collected, ctx), job });
   }
   if (isRunning(job)) {
+    job.background = true;
     // the chat is told when it finishes (decision 199): no need to poll it in a loop of waits
     const tells = !ctx.shellKey && typeof ctx.onJobDone === 'function';
     if (tells) ctx.onJobDone(job);
@@ -603,7 +628,10 @@ export async function runShellTool(args, ctx) {
     };
   }
   rememberPlace(ctx.workspace, cmd, job.output);
-  return finishedResult({ output: job.output, exit: job.exit, timedOut: job.timedOut, ended: job.ended, reaped: job.reaped, kept: job.kept, limitS: job.timedOut ? Math.round(hardMs / 1000) : 0, cmd }, { notes, prep, post: forJob(job.collected, ctx), job });
+  const outside = job.outside || [];
+  const res = finishedResult({ output: job.output, exit: job.exit, timedOut: job.timedOut, ended: job.ended, reaped: job.reaped, kept: job.kept, limitS: job.timedOut ? Math.round(hardMs / 1000) : 0, cmd }, { notes: outside.length ? [...notes, outsideNote(outside)] : notes, prep, post: forJob(job.collected, ctx), job });
+  if (outside.length) res.meta.outside = outside;
+  return res;
 }
 
 /** A helper job's command: the sync's count covers the whole chat folder (other jobs too) – said, so it is not read as this command's. */

@@ -5,12 +5,16 @@ import { isLocalModel } from '../localllm.js';
 import { mcpDestructive } from '../mcphints.js';
 import { fmtResume } from '../autoresume.js';
 import { parseChoices, stripChoices } from '../choices.js';
+import { picStreamText, withPicSlots } from '../rppics.js';
+import { fillPics, latestScene, showPortrait } from './rppics-ui.js';
+import { unfenceHtml } from '../richhtml.js';
 import { art, saveSettings } from '../store.js';
 import { cleanPath } from '../sandbox.js';
 import { wsPathIn as wsPath } from './wspath.js';
 import { liveByMsg, liveImageNode } from './imagelive.js';
 import { fileToPrompt } from '../files.js';
-import { renderUserText, previewDoc, hydrateRich } from '../markdown.js';
+import { renderUserText, previewDoc, hydrateRich, richBlocks } from '../markdown.js';
+import { cardPicKey } from '../cardpics.js';
 import { memoryBlock } from '../memory.js';
 import { groupBlock } from '../group.js';
 import { toolDefs, toolsSystemPrompt, TOOL_LABELS, skillDefs } from '../tools.js';
@@ -322,7 +326,10 @@ function charCard(x, active) {
 }
 
 function setChatPersona(id) {
-  if (state.current.personaId !== id) delete state.current.modelPin; // picked over the old persona's model (decision 303)
+  if (state.current.personaId !== id) {
+    delete state.current.modelPin; // picked over the old persona's model (decision 303)
+    delete state.current.cardOverride; // "customized in this chat" was the old character's card, not this one's
+  }
   state.current.personaId = id;
   state.current.systemPrompt = null;
   const onlyGreeting = state.current.messages.every((m) => m.greeting);
@@ -399,7 +406,7 @@ function applyChatArt() {
   const kind = state.current && convIsRp(state.current) ? pref('rpBg') : pref('chatBg');
   m.classList.remove('bg-dots', 'bg-grid', 'bg-gradient');
   if (['dots', 'grid', 'gradient'].includes(kind)) m.classList.add('bg-' + kind);
-  const p = (kind === 'card' || kind === 'avatar') && state.current && !isGroup() ? chatPersona() : null;
+  const p = (kind === 'card' || kind === 'avatar' || kind === 'scene') && state.current && !isGroup() ? chatPersona() : null;
   const t = ++artToken;
   const show = (url) => {
     m.classList.toggle('bg-image', !!url);
@@ -419,9 +426,12 @@ function applyChatArt() {
     const small = await screenSized(k, url);
     if (t === artToken) show(small);
   };
+  // "Scene" (decision 414): the newest place drawn in the story; before the first, the character's art
+  const scene = kind === 'scene' && state.current ? latestScene(state.current) : null;
+  if (scene) return set(scene, 'scene:' + state.current.id);
   if (!p) return kind === 'image' && state.settings.bgImage ? set(state.settings.bgImage, 'photo') : set(null);
   // "Character avatar": the picture you gave the character; "Character art": its full card picture if it has one
-  if (kind === 'card' && p.hasArt) {
+  if ((kind === 'card' || kind === 'scene') && p.hasArt) {
     show(p.avatar?.image || null); // until the card art has loaded
     art.get(p.id).then((u) => set(u || p.avatar?.image || null)).catch(() => set(p.avatar?.image || null));
   } else set(p.avatar?.image || null);
@@ -447,7 +457,8 @@ async function openArt(p) {
   box.append(cap);
   if (desc) {
     const d = el('div', 'art-desc md');
-    d.innerHTML = renderMarkdown(desc.slice(0, 12000), mdOpts(false));
+    d.innerHTML = renderMarkdown(unfenceHtml(desc.slice(0, 12000)), mdOpts(false)); // decision 419
+    hydrateRich(d).catch(() => {}); // its pictures (decision 430)
     d.onclick = (e) => e.stopPropagation();
     box.append(d);
   }
@@ -635,6 +646,8 @@ function messageNode(msg, index, reuse = null) {
     if (msg.model) who.append(document.createTextNode(' · ' + modelName(msg.model) + (msg.fallbackFrom ? ` (instead of ${modelName(msg.fallbackFrom)})` : '')));
     if (msg.at && !msg.streaming) who.append(timeEl(msg.at));
     col.append(who);
+    // the portrait for the reply's mood (decision 414), once it is written
+    if (!msg.streaming && msg.content && state.current && convIsRp(state.current)) showPortrait(p, msg.content, av, who);
     const thinking = pref('thinking');
     if (msg.reasoning && thinking !== 'hidden') {
       const det = el('details', 'reasoning');
@@ -677,8 +690,12 @@ function messageNode(msg, index, reuse = null) {
     const body = el('div', 'md');
     if (msg.streaming) streamInto(body, msg, reuse);
     else {
-      body.innerHTML = renderMarkdown(rxShow(stripChoices(msg.content), 'ai', msg.personaId));
+      // a picture tag (decision 413) becomes a card: the picture, or its Draw button
+      const nonce = Math.random().toString(36).slice(2, 8);
+      const slots = withPicSlots(rxShow(stripChoices(msg.content), 'ai', msg.personaId), nonce);
+      setReplyHtml(body, renderMarkdown(slots.text));
       markWsPaths(body);
+      if (slots.tags.length) fillPics(body, msg, slots.tags, nonce);
     }
     const busyTool = (msg.rounds || []).some((r) => r.calls.some((c) => c.status === 'running')) || msg.live?.length;
     if (msg.streaming && !msg.content && !busyTool && (!msg.reasoning || thinking === 'hidden'))
@@ -772,6 +789,7 @@ function messageNode(msg, index, reuse = null) {
       col.append(note);
     }
     if (!msg.streaming && msg.checkpoint?.files?.length && !msg.checkpoint.undone) col.append(changesCard(msg.checkpoint.files));
+    if (!msg.streaming && msg.outside?.length) col.append(outsideCard(msg.outside));
     // 📖 what this reply changed in the chat's living lorebook (decision 290)
     if (!msg.streaming && msg.loreChanges?.length) {
       const lore = el('div', 'lore-note');
@@ -786,7 +804,7 @@ function messageNode(msg, index, reuse = null) {
       actions.append(iconAct('copy', 'Copy', () => copyText(msg.content || '')));
       const here = () => state.current.messages.indexOf(msg); // by message, not by the position it had when drawn
       actions.append(iconAct('edit', 'Edit', () => editReply(here(), node)));
-      if (index === state.current.messages.length - 1 && msg.content && !msg.error && !state.current.acp) actions.append(iconAct('next', 'Continue', continueReply)); // an agent's reply: ask it to go on
+      if (index === state.current.messages.length - 1 && msg.content && !msg.error) actions.append(iconAct('next', 'Continue', continueReply)); // an agent's reply goes on in its session (decision 396)
       if (msg.checkpoint && !msg.checkpoint.undone && !msg.streaming) {
         const undo = iconAct('undo', `Undo ${msg.checkpoint.count} file change${msg.checkpoint.count === 1 ? '' : 's'}`, () => undoFileChanges(msg), 'with-count');
         undo.append(el('span', 'act-count', String(msg.checkpoint.count)));
@@ -895,7 +913,7 @@ function callArgs(c) {
 function toolSubject(c) {
   const a = callArgs(c);
   if (c.name === 'web_search') return a.query || '';
-  if (c.name === 'places' || c.name === 'phone_status' || c.name === 'phone_control' || c.name === 'take_photo' || c.name === 'notifications' || c.name === 'messages') return c.display?.path || a.category || a.name || a.action || a.what || '';
+  if (c.name === 'places' || c.name === 'phone_status' || c.name === 'phone_control' || c.name === 'take_photo' || c.name === 'usb_storage' || c.name === 'notifications' || c.name === 'messages') return c.display?.path || a.category || a.name || a.action || a.what || '';
   if (c.name === 'save_tool') return 'tool_' + (a.name || '');
   if (c.name === 'claude_code') return String(a.task || '').replace(/\s+/g, ' ').slice(0, 80);
   if (c.name.startsWith('mcp_') && mcpDestructive(c.name)) return '⚠ its server says this can delete or overwrite · ' + Object.values(a).map((v) => (typeof v === 'string' ? v : JSON.stringify(v))).join(', ').slice(0, 70);
@@ -932,6 +950,15 @@ function changesCard(files) {
     else fd.append(el('div', 'hint', f.binary ? 'Binary file' : 'No text changes'));
     det.append(fd);
   }
+  return det;
+}
+
+/** Files the shell changed in a clone outside /workspace (decision 402): names only, and why there is no undo. */
+function outsideCard(paths) {
+  const det = el('details', 'changes-card outside-card');
+  det.append(el('summary', null, `🐧 ${paths.length} file${paths.length === 1 ? '' : 's'} changed outside /workspace`));
+  det.append(el('div', 'hint', 'In the Linux shell only: Undo does not bring these back. git diff in that folder shows the changes, git checkout puts a file back.'));
+  for (const p of paths) det.append(el('div', 'ch-file ch-outside', p));
   return det;
 }
 
@@ -1312,6 +1339,41 @@ function fillParts(done, parts) {
     }),
   );
 }
+/**
+ * A finished reply's HTML into its block. Pictures from the web (![](https://…), as Chub cards use) show as they are;
+ * with "tap to load" (decision 413) they wait for a tap – loading one tells that site your address. Built in a
+ * <template> first: an <img> there loads nothing.
+ */
+function setReplyHtml(body, html) {
+  if (pref('webPics') !== 'tap' || !/<img/i.test(html)) {
+    body.innerHTML = html;
+    return;
+  }
+  const t = document.createElement('template');
+  t.innerHTML = html;
+  for (const img of t.content.querySelectorAll('img')) {
+    const src = img.getAttribute('src') || '';
+    if (!/^https?:/i.test(src)) continue;
+    let host = '';
+    try {
+      host = new URL(src).hostname;
+    } catch {
+      continue;
+    }
+    const b = el('button', 'ghost-btn small web-pic-load', `🖼 Load picture from ${host}`);
+    b.type = 'button';
+    b.title = img.getAttribute('alt') || src;
+    b.onclick = () => {
+      const i = el('img');
+      i.src = src;
+      i.alt = img.getAttribute('alt') || '';
+      b.replaceWith(i);
+    };
+    img.replaceWith(b);
+  }
+  body.replaceChildren(t.content);
+}
+
 function streamingHtml(msg) {
   const p = streamingParts(msg);
   return p.parts.join('') + p.tail;
@@ -1336,10 +1398,10 @@ function streamingParts(msg) {
   }
   if (cut > c.prefix.length + 400 || (cut > c.prefix.length && !c.prefix)) {
     const seg = text.slice(c.prefix.length, cut);
-    c = { prefix: text.slice(0, cut), parts: [...c.parts, renderMarkdown(stripChoices(seg), false)], ends: [...c.ends, cut] };
+    c = { prefix: text.slice(0, cut), parts: [...c.parts, renderMarkdown(picStreamText(stripChoices(seg)), false)], ends: [...c.ends, cut] };
     streamMd.set(msg, c);
   }
-  return { parts: c.parts, ends: c.ends, key: c.prefix.length, tail: renderMarkdown(stripChoices(text.slice(c.prefix.length)), true) };
+  return { parts: c.parts, ends: c.ends, key: c.prefix.length, tail: renderMarkdown(picStreamText(stripChoices(text.slice(c.prefix.length))), true) };
 }
 
 // the device self-test (src/perfsim.js) times these on the phone
@@ -1615,6 +1677,22 @@ function toggleBtn(key, isOff) {
  * The context sheet of a Claude Code (or PC agent) chat (decision 173): the same sheet, with what the agent reported –
  * its own context, which Chronicle's limits, breakdown and prompt do not describe.
  */
+// a roleplay on Claude Code: how big the context that goes with a message is, and that it is not repeated (decision 403)
+function rpTurnRow(ag) {
+  if (ag.name !== 'Claude Code') return [];
+  let t = null;
+  try {
+    t = hooks.rpTurnContext?.(state.current);
+  } catch {
+    return [];
+  }
+  const n = t ? (String(t.before || '').length + String(t.after || '').length) / 3.6 : 0;
+  // how often it goes again unchanged: Settings › Roleplay (decision 417)
+  const v = pref('ccRpRepeat');
+  const how = v === 'always' ? 'Sent in full with every message (Settings › Roleplay)' : v === 'never' ? 'Sent again only when it changes (Settings › Roleplay)' : `Sent again only when it changes, and in full every ${Number(v) || 10} messages (Settings › Roleplay)`;
+  return n > 0 ? [[`Roleplay context with a message (world info, notes, how to write). ${how}`, '~' + fmtTokens(Math.round(n))]] : [];
+}
+
 function openAgentContextSheet(ag) {
   const pct = ag.size && ag.used != null ? ag.used / ag.size : 0;
   const model = hooks.ccShown?.()?.name;
@@ -1633,6 +1711,7 @@ function openAgentContextSheet(ag) {
   for (const [label, num] of [
     [`Kept by ${ag.name}: its own instructions and tools, this chat's messages and what its tools returned`, ag.used == null ? '–' : fmtTokens(ag.used)],
     ["Chronicle's context cap, sliding window and auto-compact", "don't apply"],
+    ...rpTurnRow(ag),
   ]) {
     const row = el('div', 'ctx-row');
     row.append(el('span', 'ctx-label', label), el('span', 'ctx-num', num));
@@ -1644,7 +1723,8 @@ function openAgentContextSheet(ag) {
   compact.hidden = !cc;
   compact.textContent = '📝 Compact now – Claude Code’s /compact';
   compact.disabled = !!state.stream || ag.used == null;
-  $('#ctx-inspect').hidden = true; // no Chronicle prompt to inspect: Claude Code builds its own
+  // the inspector shows what Chronicle gives the agent: the session's prompt and what goes with the next message (decision 394)
+  $('#ctx-inspect').hidden = !hooks.agentPreview;
   openSheet('#ctx-sheet', true);
 }
 
@@ -1977,6 +2057,8 @@ function paintMessage(i) {
   }
   messagesEl.append(node);
 }
+// a picture kept from a character's text (decision 430)
+richBlocks.cardPic = (hash) => art.get(cardPicKey(hash));
 // render math & diagrams in whatever gets added to the chat (lazy-loads KaTeX / Mermaid only when needed)
 let hydrateTimer = null;
 new MutationObserver(() => {
@@ -2009,6 +2091,16 @@ messagesEl.addEventListener(
   (e) => {
     if (!e.target.matches?.('details')) return;
     e.target.dataset.touched = '1';
+  },
+  true,
+);
+// a tap that opens or closes a card (a tool call, the thinking, the files changed) is reading, not waiting for the end:
+// the chat stops following the end, or the card's content pushed it down 0.7 s after the tap (endTouch caught up with
+// "the end" that the opened card had moved). The ↓ button brings it back.
+messagesEl.addEventListener(
+  'click',
+  (e) => {
+    if (e.target.closest?.('summary') && messagesEl.contains(e.target)) setStick(false);
   },
   true,
 );
@@ -2068,6 +2160,20 @@ messagesEl.addEventListener('click', (e) => {
   if (b) copyText(b.closest('.code-wrap').querySelector('pre').innerText);
   const pv = e.target.closest('[data-preview]');
   if (pv) openHtmlPreview(pv.dataset.preview, pv.closest('.code-wrap').querySelector('pre').innerText);
+  // a link to a file (Claude Code writes [pc-files.py](send/pc-files.py)): the chat's file, never the app's own page –
+  // the WebView made https://localhost/send/pc-files.py of it and showed "could not be loaded" (decision 407)
+  const a = e.target.closest('a[href]');
+  if (a && messagesEl.contains(a)) {
+    const p = fileLink(a);
+    if (p != null) {
+      e.preventDefault();
+      const ws = p && wsPathIn(p, { any: true });
+      const missing = () => toast(`${p || 'That link'} is not one of this chat's files`);
+      if (!ws || !hooks.openWsFile) missing();
+      else hooks.openWsFile(ws).then((ok) => ok || missing());
+      return;
+    }
+  }
   // a file path written in the reply opens that file – however it is written (see wsPathIn); only a file that is there
   const code = e.target.closest('code');
   if (code && !code.closest('pre')) {
@@ -2075,6 +2181,28 @@ messagesEl.addEventListener('click', (e) => {
     if (p) hooks.openWsFile?.(p);
   }
 });
+
+/**
+ * A link in a reply that is not another site's: its path, decoded (a relative href, or one the WebView resolved to the
+ * app's own address). null: another site, a mail link, a #footnote – left to the browser as before.
+ */
+export function fileLink(a, origin = location.origin) {
+  const raw = (a.getAttribute('href') || '').trim();
+  if (!raw || raw.startsWith('#')) return null;
+  let path;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) {
+    if (/^file:/i.test(raw)) path = raw.replace(/^file:\/\/[^/]*/i, '');
+    else if (a.origin === origin) path = a.pathname;
+    else return null;
+  } else path = raw;
+  path = path.split('#')[0].split('?')[0];
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    /* as written */
+  }
+  return path;
+}
 
 // a path in a reply → the chat's file it names, however it is written (wspath.js)
 const wsPathIn = (text, { any = false } = {}) => wsPath(text, { convId: state.current?.id || '', files: wsCacheSync(state.current?.id)?.files || null, any });

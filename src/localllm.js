@@ -2,12 +2,17 @@
 // a GGUF file – on llama.cpp. They show up in the model picker under "Local".
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { hasToolTurns, parseToolCalls, toolCallFilter, withTools } from './localtools.js';
-import { HELPERS, allTextModels, draftFor, fileName, setHelpersOnPhone, setModelInfo, llamaMessages, modelIdOf, nativeTurns, setCustomModels, setDraftChoices, setModelSettings, textModelById, tuned } from './ondevice.js';
+import { HELPERS, customHelpers, allTextModels, draftFor, fileName, setHelpersOnPhone, setModelInfo, llamaMessages, modelIdOf, nativeTurns, setCustomModels, setDraftChoices, setModelSettings, textModelById, tuned } from './ondevice.js';
 
 export const LOCAL_PREFIX = 'local:';
 export const isLocalModel = (id) => String(id || '').startsWith(LOCAL_PREFIX);
 // minutes a phone model stays in memory after its last reply (0: until the phone needs the memory, or another loads)
 let keepFor = 0;
+// how the NPU does its sums (decision 429): chosen in the Models sheet, read by the engine when the NPU first loads
+let npuMath = 'fast';
+let npuMathUsed = '';
+/** The NPU's sums as the engine took them ("" before the NPU ran): a change counts from the next app start. */
+export const npuMathInUse = () => npuMathUsed;
 
 /** GGUFs added from Hugging Face, the measured MTP choices and each model's settings live in settings: known before a list or a reply. */
 export const syncOnDevice = (od) => {
@@ -17,7 +22,8 @@ export const syncOnDevice = (od) => {
   setModelSettings(od.settings);
   // decision 347: what the engine read from each GGUF, and the helper models on the phone
   setModelInfo(od.info);
-  setHelpersOnPhone(HELPERS.filter((h) => od.installed?.[h.id]).map((h) => h.file));
+  setHelpersOnPhone([...HELPERS, ...customHelpers()].filter((h) => od.installed?.[h.id]).map((h) => h.file)); // 459: and those added from Hugging Face
+  npuMath = od.npuMath === 'exact' ? 'exact' : 'fast'; // decision 433: a saved 'careful' is the default again
   const k = Number(od.keepLoaded) || 0;
   if (k !== keepFor) {
     keepFor = k;
@@ -306,7 +312,8 @@ function streamLlama(m, { messages, temperature, sessionId, samplers, thinking }
       gpuThreads: m.gpuThreads || 0,
       // decision 347: a helper model that guesses ahead – only when it guesses (347 review)
       helper: draftFor(m) > 0 ? m.helper || '' : '',
-      backend: m.backend === 'gpu' ? 'gpu' : 'cpu', // decision 309: the Adreno GPU when set, else the CPU
+      backend: accelOf(m), // decision 309: the Adreno GPU when set; 427: the NPU; else the CPU
+      npuMath, // decision 429
       draft: draftFor(m),
       ngram: m.ngram || 0, // decision 349: guesses from the chat itself
       thinking: !!thinking,
@@ -353,13 +360,18 @@ export const setOnModelInfo = (fn) => (onModelInfo = typeof fn === 'function' ? 
 function noteBackend(m, e) {
   if (e?.arch) onModelInfo(m, { arch: String(e.arch).slice(0, 40), nEmbd: Number(e.nEmbd) || 0, ...(typeof e.ownHead === 'boolean' ? { ownHead: e.ownHead } : {}) });
   const b = e?.backend ? String(e.backend).replace(/ \(llama\.cpp\)$/, '') : '';
+  if (e?.npuMath && /^npu/.test(b)) npuMathUsed = String(e.npuMath);
   if (loaded?.id === m.id && b && loaded.backend !== b) {
     loaded.backend = b;
     changed();
   }
 }
 /** The user chose the GPU for a model again: one the GPU closed the app with is tried there again (decision 309 review). */
-export const retryGpu = (m) => Llama?.retryGpu?.({ name: fileName(m) }).catch(() => {});
+export const retryGpu = (m, where = 'gpu') => Llama?.retryGpu?.({ name: fileName(m), backend: where }).catch(() => {});
+/** Where a GGUF asks to run: "gpu", "npu" (decision 427), else "cpu". */
+const accelOf = (m) => (m.backend === 'gpu' || m.backend === 'npu' ? m.backend : 'cpu');
+/** Where the engine says it ran: "gpu (…)", "npu (…)" or the CPU. */
+const ranOn = (b) => (/^gpu/.test(String(b || '')) ? 'gpu' : /^npu/.test(String(b || '')) ? 'npu' : 'cpu');
 // a chat of about 700 tokens, read once to measure how fast the model reads (decision 344): the short prompt is read
 // again from memory on the later runs, so it says nothing about reading
 const LONG_READ = Array.from({ length: 12 }, (_, i) => `Note ${i + 1}: a refrigerator moves heat out of its box with a refrigerant that evaporates in the coils inside, taking heat with it, and condenses in the coils outside, giving the heat to the room; a compressor keeps it circulating and a thermostat switches it on and off.`).join('\n');
@@ -370,7 +382,7 @@ async function measure(m) {
     new Promise((resolve, reject) => {
       const id = `t${++llmSeq}`;
       llamaRuns.set(id, { onContent() {}, finish: (e) => (llamaRuns.delete(id), noteBackend(m, e), resolve(e)), fail: (e) => (llamaRuns.delete(id), reject(new Error(e.message))) });
-      Llama.chat({ id, name: fileName(m), ctx: m.ctx, threads: m.threads || 0, gpuThreads: m.gpuThreads || 0, helper: m.helper || '', backend: m.backend === 'gpu' ? 'gpu' : 'cpu', messages: prompt, temperature: 0, topK: 1, maxOutput: 96, draft, side: true, ...more }).catch((e) => (llamaRuns.delete(id), reject(e)));
+      Llama.chat({ id, name: fileName(m), ctx: m.ctx, threads: m.threads || 0, gpuThreads: m.gpuThreads || 0, helper: m.helper || '', backend: accelOf(m), npuMath, messages: prompt, temperature: 0, topK: 1, maxOutput: 96, draft, side: true, ...more }).catch((e) => (llamaRuns.delete(id), reject(e)));
     });
   // the long chat only where it fits (a custom GGUF may have a short context)
   const longRead = m.ctx >= 2048;
@@ -378,7 +390,7 @@ async function measure(m) {
   // a model set to the GPU is measured on the CPU first (decision 344): the GPU is not always the faster one for
   // writing. First, so the test ends with the model where it runs; a CPU that cannot take it only leaves that out.
   let cpu = null;
-  if (m.backend === 'gpu') {
+  if (accelOf(m) !== 'cpu') {
     try {
       const cpuOpts = { backend: 'cpu', threads: 0, gpuThreads: 0 };
       await run(0, cpuOpts);
@@ -392,10 +404,14 @@ async function measure(m) {
   // each way is run twice and the second counted: the first loads the model (with or without its MTP head – the
   // phone holds it only when it drafts) and reads the prompt, so the counted runs only decode
   const first = await run(0);
-  const onGpu = /^gpu/.test(String(first.backend || ''));
+  // on the GPU or the NPU (decision 427): the NPU leaves to the CPU what it cannot do, so its counts are the CPU's
+  const firstOn = ranOn(first.backend);
+  // the GPU's thread counts on the NPU too (decision 428): the CPU mostly waits for it
+  const onGpu = firstOn !== 'cpu';
   const read = await readAt();
   // how many threads write fastest here (decision 344): on the CPU 4, 6 and 8 where the phone has that many fast cores;
-  // on the GPU 1, 2 and 4 – the CPU only does small parts there, and idle threads spin and heat the phone (decision 346).
+  // on the GPU (and the NPU, 428) 1, 2 and 4 – the CPU only does small parts there, and idle threads spin and heat the
+  // phone (decision 346).
   // Each is tried on the loaded model; a count is kept only when it is clearly faster than the one it runs with
   const sweep = [];
   const now = Number(first.threads) || (onGpu ? 2 : 4);
@@ -407,7 +423,11 @@ async function measure(m) {
   const base = sweep.find((x) => x.threads === now)?.tps || 0;
   const top = sweep.reduce((a, b) => (b.tps > a.tps ? b : a), { threads: now, tps: base });
   const threads = top.tps > base * 1.05 ? top.threads : now;
-  const at = { tryThreads: threads };
+  // without and with guesses, with the model's own samplers (decision 440): at temperature 0 the head's guesses are
+  // taken more often than in a chat, so a count chosen there can be slower in use. The threads above stay greedy –
+  // the same words each time, so only the count differs
+  const sp = localSamplers(m);
+  const at = { tryThreads: threads, temperature: sp.temperature, topK: sp.topK, topP: sp.topP, minP: sp.minP, repeatPenalty: sp.repeatPenalty };
   const plain = await run(0, at);
   // the MTP head, for a file that has one: 2, 3 and 4 tokens guessed ahead (decision 346 – which is best depends on
   // the model and the phone); the fastest is kept when it is clearly faster than none
@@ -422,21 +442,27 @@ async function measure(m) {
     }
   }
   // measured where it ran: a choice made on the CPU is not used on the GPU, nor the other way (decision 309 review)
-  const where = /^gpu/.test(String(plain.backend || '')) ? 'gpu' : 'cpu';
+  const where = ranOn(plain.backend);
   // the guesses only when they were measured there too (the model loads again with its head, perhaps elsewhere)
-  const sameWhere = !m.mtp || /^gpu/.test(String(mtp.backend || '')) === (where === 'gpu');
+  const sameWhere = !m.mtp || ranOn(mtp.backend) === where;
   // a helper the engine did not take (or a file not there) guessed nothing: a faster run then is noise (347 review)
   const guessed = !m.helper || mtp.helper === true;
   const best = m.mtp && sameWhere && guessed && (mtp.decodeTps || 0) > (plain.decodeTps || 0) * 1.05 ? mtp.draft : 0;
   // the count is kept when the test chose it or the model already ran with a measured one; the phone's default (no
   // winner over it) is not written down, so the model does not load again for the same count
-  const ran = onGpu ? m.gpuThreads : m.threads;
-  const keep = where === (onGpu ? 'gpu' : 'cpu') && (threads !== Number(first.threads) || ran > 0);
+  const ran = firstOn !== 'cpu' ? m.gpuThreads : m.threads;
+  const keep = where === firstOn && (threads !== Number(first.threads) || ran > 0);
   // what the engine found (decision 347): flash attention, the splits, the helper and why it was not used
   const found = {};
-  for (const k of ['kv', 'fa', 'splits', 'helperWhy']) if (typeof mtp[k] === 'string' && mtp[k]) found[k] = mtp[k].slice(0, 160);
+  for (const k of ['kv', 'fa', 'splits', 'helperWhy', 'cpuParts']) if (typeof mtp[k] === 'string' && mtp[k]) found[k] = mtp[k].slice(0, 160);
+  // the NPU's sums it was measured with (decision 429)
+  if (where === 'npu' && ['fast', 'exact'].includes(plain.npuMath)) found.npuMath = plain.npuMath;
   if (m.helper) found.helper = mtp.helper === true;
-  return { ...found, plain: plain.decodeTps || 0, mtp: m.mtp ? mtp.decodeTps || 0 : 0, read, accepted: mtp.accepted || 0, drafted: mtp.drafted || 0, draft: best, backend: where, ...(sweep.length ? { sweep } : {}), ...(keep ? { threads } : {}), ...(drafts.length ? { drafts } : {}), ...(where === 'gpu' && cpu ? { cpu } : {}) };
+  // set to the GPU or the NPU, it ran on the CPU (decision 460): the engine's reason – too big for the memory free now,
+  // or the device closed the app before – said with the numbers, not left to the badge
+  const asked = accelOf(m);
+  if (asked !== 'cpu' && where === 'cpu') found.fellBack = { from: asked, why: String(plain.backend || '').replace(/^cpu\s*\(([\s\S]*)\)$/, '$1').replace(/^cpu$/, '').slice(0, 300) };
+  return { ...found, plain: plain.decodeTps || 0, mtp: m.mtp ? mtp.decodeTps || 0 : 0, read, accepted: mtp.accepted || 0, drafted: mtp.drafted || 0, draft: best, backend: where, ...(sweep.length ? { sweep } : {}), ...(keep ? { threads } : {}), ...(drafts.length ? { drafts } : {}), ...(where !== 'cpu' && cpu ? { cpu } : {}) };
 }
 // how many tokens ahead the speed test lets the MTP head guess (decision 346); the engine takes up to 4
 const DRAFTS = [2, 3, 4];

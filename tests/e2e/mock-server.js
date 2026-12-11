@@ -238,6 +238,10 @@ http
       // resume (decision 199): a tool step, then the next request fails once; a resumed reply goes on from the step
       const userTextR = (jb.messages || []).filter((m) => m.role === 'user').map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join(' ');
       if (/RESUMEME/.test(userTextR) && (jb.messages || []).some((m) => m.role === 'tool') && nth('resume') === 1) return json(400, { error: { message: 'Bad request: the test provider refused this one' } });
+      // SubQ Savant through a gateway (decision 408): a role:'tool' message is refused with a validation error
+      if (/NOTOOLROLE/.test(userTextR) && (jb.messages || []).some((m) => m.role === 'tool')) return json(400, { error: { type: 'server_error', message: 'Upstream request failed: [validation_error] Validation failed: input/4/output: must be string; input/4/output: must be array; input/4/output: must match a schema in anyOf' } });
+      // a provider that refuses reasoning sent back on an assistant turn (decision 444), as Groq does
+      if (/NOREASONBACK/.test(userTextR) && (jb.messages || []).some((m) => m.role === 'assistant' && ('reasoning_content' in m || 'reasoning' in m))) return json(400, { error: { type: 'invalid_request_error', message: "'messages.2' : for 'role:assistant' the following must be satisfied[('messages.2' : property 'reasoning_content' is unsupported)]" } });
       // a provider that does not know min_p (decision 286): it refuses the whole request
       if (/NOMINP/.test(lt) && 'min_p' in jb) return json(400, { error: { type: 'invalid_request_error', message: 'Upstream request failed: [unsupported_parameter] Unrecognized request argument supplied: min_p.' } });
       if (/LIMITME/.test(lt) && nth('limit') === 1) {
@@ -272,6 +276,15 @@ http
       const last = msgs.at(-1) || {};
       const sys = typeof msgs[0]?.content === 'string' ? msgs[0].content : '';
       const lastText = typeof last.content === 'string' ? last.content : (last.content || []).map((p) => p.text || '').join(' ');
+      // a summary written slowly (decision 398: leaving the chat while it compacts)
+      if (/summar/i.test(sys) && /SLOWSUM/.test(lastText)) return void setTimeout(() => say('Summary: they talked about SLOWSUM things.'), 2500);
+      // a roleplay test reply (decision 387): long and cut at the max length, and it says what it was sent
+      if (msgs.some((x) => x.role === 'user' && /RPTESTLINE/.test(JSON.stringify(x.content || ''))) && !(jb.tools || []).length) {
+        const saw = [JSON.stringify(msgs).includes('ink-stained fingers') ? 'SAW-CARD' : '', msgs.some((x) => x.role === 'assistant' && /We are closed/.test(String(x.content))) ? 'SAW-GREETING' : '', `MAX-${jb.max_tokens ?? 'none'}`].filter(Boolean).join(' ');
+        send({ choices: [{ delta: { content: `*Mira closes the ledger.* ${saw}\n\n${'She talks on and on. '.repeat(30)}` } }] });
+        send({ choices: [{ delta: {}, finish_reason: 'length' }] });
+        return done();
+      }
       // /btw: a side question answers from the chat it was sent (no tools); the done check: the model owns up
       if (/^\[A quick side question from the user/.test(lastText)) return say(`BTW answer (${(jb.tools || []).length ? 'with tools' : 'no tools'}, ${msgs.length} messages): ${lastText.split('\n\n').pop()}`);
       // a model stuck repeating itself (decision 201): the same sentence 40 times, in small pieces
@@ -309,6 +322,16 @@ http
         if (tools.length === 1 || tools.length === 2) return call('browser', { action: 'screenshot', full_page: true });
         if (tools.length === 3) return call('list_files', { path: 'output/screenshots' });
       }
+      // decision 445: a model that writes its call out as text ("→ write_file({…})"); then says what came back
+      {
+        const lu = msgs.filter((x) => x.role === 'user' && typeof x.content === 'string' && /TEXTCALL/.test(x.content)).at(-1);
+        if (lu && (jb.tools || []).length) {
+          const after = msgs.slice(msgs.indexOf(lu) + 1);
+          const back = after.find((x) => x.role === 'tool' || (x.role === 'user' && /^\[Result of/.test(String(x.content))));
+          if (!back) return say('Saving it.\n→ write_file({"path": "output/t.txt", "content": "hi"})');
+          return say('TEXTCALL DONE: ' + String(back.content).split('\n').slice(-1)[0]);
+        }
+      }
       // a scripted turn: "DOCALLS [["tool",{args}],…]" in your newest message (SUBCALLS in a helper's task) makes exactly
       // those calls once, then the answer lists what came back
       {
@@ -330,14 +353,22 @@ http
       if (/^Describe each of these/.test(lastText)) return say('Image 1 – photos/blue.png: a solid blue square.\nImage 2 – photos/red.png: a solid red square.');
       if (last.role === 'user' && lastText.startsWith('[Images from view_images')) return say(`I looked at ${last.content.filter((p) => p.type === 'image_url').length} images directly.`);
       if (last.role === 'tool' && /^Descriptions of|Description by/.test(last.content)) return say('From the descriptions: one red and one blue square.');
+      // decision 421: a transcript's translation keeps its time marks
+      if (sys.startsWith('You translate transcripts')) return say(lastText.replace(/^(\[[\d:]+\]\s*)/gm, '$1TR: '));
       if (sys.startsWith('You turn a roleplay character')) return say('You *are* Seraphina. Every thought, reaction, and response comes from inside you.\n\n**Identity & Voice**\n- Gentle guardian of the glade.');
       // --- cut-off scenarios: a reply that stops on the length limit, one that is cut by the connection
       if (String(last.content).includes('last message from exactly where it stopped')) return say(' and here is the rest of it.');
       if (String(last.content).includes('The user sent nothing – carry on')) return say('And so the story went on.');
       // a quiet scheduled check: nothing the first time, news the second
       if (/QUIETCHECK/.test(lastText)) return say(nth('quiet') === 1 ? 'NOTHING_NEW' : 'The price dropped to 10.');
+      if (/MDFILELINKS/.test(lastText)) return say('Here it is: [📄 pc-files.py (41 KB)](send/pc-files.py), [again](/send/pc-files.py), [gone](send/nope.py) and [a site](https://example.com/x).');
       if (/FILELINKS/.test(lastText)) return say('Saved `output/my notes.md` (see `output/my notes.md:4`). Run `npm run dev`; `output/my` is not a file; plain output/my notes.md stays text.');
       if (/TOOLONG/.test(lastText)) return say(`It fits now (${msgs.length} messages).`);
+      // decision 413: a picture tag, and a picture from the web as Chub cards use
+      if (/PICREPLY/.test(lastText)) return say('*Seraphina looks up.*\n\n![Seraphina by the fire](imagine: Seraphina, sitting by a campfire, night, warm light)\n\n"Sit with me." ![a web one](https://example.com/w.png)');
+      if (/PHOTOREPLY/.test(lastText)) return say('*Seraphina snaps a picture and sends it.*\n\n![photo: me at the tower](imagine: Seraphina standing at the black tower, waving)');
+      if (/MOODREPLY/.test(lastText)) return say('*Seraphina grins and laughs softly.* "You made it!"');
+      if (/SCENEREPLY/.test(lastText)) return say('![scene: the old mill](imagine: an old watermill at dusk, mossy stones)\n\n*Seraphina grins and laughs, waving you over.* "Here we are."');
       if (/QUOTEDREPLY/.test(lastText)) return say('*She smiles.* "Welcome home," she says. *She waits.* "Sit down."');
       if (/LONGREPLY/.test(lastText)) {
         send({ choices: [{ delta: { content: 'The first part of a long reply' } }] });
@@ -559,6 +590,16 @@ http
           return done();
         }
         return say('Edited: ' + tools[0].content.split('\n')[0]);
+      }
+      // the assistant tries a roleplay reply (decision 387)
+      if (/TESTRP/.test(JSON.stringify(msgs.filter((x) => x.role === 'user').at(-1)?.content || '')) && offered(jb, 'test_roleplay_reply')) {
+        const tools = msgs.slice(msgs.map((x) => x.role).lastIndexOf('user')).filter((x) => x.role === 'tool');
+        if (!tools.length) {
+          send({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_trp', type: 'function', function: { name: 'test_roleplay_reply', arguments: JSON.stringify({ character: 'Mira', preset: 'Tight', message: 'RPTESTLINE *{{user}} waves.* Hello?' }) } }] } }] });
+          send({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
+          return done();
+        }
+        return say('Tested: ' + tools[0].content.replace(/\n/g, ' ¶ '));
       }
       // the assistant makes a roleplay preset (decision 261)
       if (/MAKEPRESET/.test(JSON.stringify(msgs.filter((x) => x.role === 'user').at(-1)?.content || '')) && offered(jb, 'roleplay_presets')) {

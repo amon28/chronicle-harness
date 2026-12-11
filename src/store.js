@@ -1,17 +1,9 @@
 // Tiny IndexedDB wrapper for conversations + localStorage for settings.
 import { callSite, noteSite } from './perf.js';
 import { Capacitor, registerPlugin } from '@capacitor/core';
-const DB_NAME = 'chronicle';
-const STORE = 'conversations';
-const WS_STORE = 'workspaces';
-// a chat's files, one record each, keyed [convId, path] (decision 259): the workspace record keeps the rest. A chat's
-// workspace was one record with every file's bytes, written whole after every change.
-const FILE_STORE = 'wsfiles';
-// a chat's messages, a record of their own keyed by the chat's id (decision 260): the chat's record keeps the rest
-// (title, times, settings), so the list can be read at start without every message of every chat
-const MSG_STORE = 'messages';
-const CK = '\u0000ck'; // the workspace record's checkpoints (the undo copies of the files) are a record of their own: id + CK
-const KV_STORE = 'kv'; // settings (personas, cards, lorebooks, memories…) – far more room than localStorage // per-chat sandbox files: { id: convId, files: { [path]: { data: Uint8Array, mtime } } }
+import { DB_NAME, STORE, WS_STORE, FILE_STORE, MSG_STORE, CK, KV_STORE } from './dbnames.js';
+// a chat's files are records of their own (decision 259), its messages too (decision 260), the workspace's checkpoints
+// too; settings (personas, cards, lorebooks, memories…) are in KV_STORE – far more room than localStorage
 
 let dbPromise;
 function db() {
@@ -142,6 +134,21 @@ export const conversations = {
             return { ...c, messages: byId.get(r.id) || [] };
           })
           .sort((a, b) => b.updatedAt - a.updatedAt);
+      };
+    }),
+  /** Every chat's id, the newest first – a backup reads them one at a time with get (decision 410). */
+  ids: () => conversations.heads().then((l) => l.map((c) => c.id)),
+  /** One chat with its messages, or null. */
+  get: (id) =>
+    convTx('readonly', (cs, ms) => {
+      const r = cs.get(id);
+      const m = ms.get(id);
+      return () => {
+        const rec = r.result;
+        if (!rec) return null;
+        if (!rec.split) return rec;
+        const { split: _s, ...c } = rec;
+        return { ...c, messages: m.result || [] };
       };
     }),
   /** The chats' records without their messages (those saved apart) – what the app reads at start. */
@@ -601,6 +608,12 @@ export const pictures = {
     t.oncomplete = () => res();
     t.onerror = () => rej(t.error);
   })),
+};
+/** Transcripts made on the phone (decision 421): one record each, "asr:<id>" – the file's name, the pieces, a translation. */
+export const transcripts = {
+  list: () => valuesIn('asr:').then((l) => l.sort((a, b) => (b.at || 0) - (a.at || 0))),
+  put: (t) => kvPut('asr:' + t.id, t),
+  remove: (id) => kvDel('asr:' + id),
 };
 /** The tag list for prompt suggestions (decision 320): the parsed list, as the user imported it. */
 export const tagList = {

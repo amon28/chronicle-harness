@@ -183,7 +183,7 @@ public class ModelStorePlugin extends Plugin {
     }
 
     private static void wipe(File f) {
-        if (f.isDirectory()) {
+        if (f.isDirectory() && !java.nio.file.Files.isSymbolicLink(f.toPath())) {
             File[] fs = f.listFiles();
             if (fs != null) for (File c : fs) wipe(c);
         }
@@ -192,20 +192,30 @@ public class ModelStorePlugin extends Plugin {
 
     @PluginMethod
     public void remove(PluginCall call) {
+        final File f;
         try {
-            File f = target(getContext(), null, call.getString("name"), Boolean.TRUE.equals(call.getBoolean("internal", false)));
-            wipe(f);
-            File part = new File(f.getAbsolutePath() + ".part");
-            wipe(part);
-            if (!part.exists()) { // never a split .part left without its progress
-                wipe(SplitDownload.rangesOf(part));
-                wipe(new File(SplitDownload.rangesOf(part).getPath() + ".tmp"));
-            }
-            wipe(new File(f.getAbsolutePath() + ".unzip"));
-            call.resolve();
+            f = target(getContext(), null, call.getString("name"), Boolean.TRUE.equals(call.getBoolean("internal", false)));
         } catch (Exception e) {
             call.reject(e.getMessage());
+            return;
         }
+        // not on the plugin thread (decision 411): a model of several GB takes seconds to delete, and every other plugin
+        // call of the app waited behind it; whatever fails is answered, never a crash
+        new Thread(() -> {
+            try {
+                wipe(f);
+                File part = new File(f.getAbsolutePath() + ".part");
+                wipe(part);
+                if (!part.exists()) { // never a split .part left without its progress
+                    wipe(SplitDownload.rangesOf(part));
+                    wipe(new File(SplitDownload.rangesOf(part).getPath() + ".tmp"));
+                }
+                wipe(new File(f.getAbsolutePath() + ".unzip"));
+                call.resolve();
+            } catch (Throwable e) {
+                call.reject(String.valueOf(e));
+            }
+        }, "model-remove").start();
     }
 
     /** The files of downloads that are running now: never temporary leftovers (decision 321). */

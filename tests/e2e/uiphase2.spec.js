@@ -100,9 +100,40 @@ test('📚 Lorebooks opens over the persona editor without losing its edits; a n
   await app.click('#lb-new');
   await app.fill('#lb-name', 'Wren World');
   await app.click('#lb-save');
-  await app.click('#lore-sheet [data-close]');
+  // Save goes back to the character (decision 442), and the lorebook made for it is its lorebook now
+  await expect(app.locator('#lore-sheet')).not.toHaveClass(/open/);
   await expect(app.locator('#pe-name')).toHaveValue('Unsaved Wren');
   await expect(app.locator('#pe-lorebook option', { hasText: 'Wren World' })).toHaveCount(1);
+  await expect(app.locator('#pe-lorebook option:checked')).toContainText('Wren World');
+  await expect(app.locator('#pe-lore-edit')).toHaveText('📚 Edit “Wren World”…');
+  // the button opens the character's own lorebook, not the list
+  await app.click('#pe-lore-edit');
+  await expect(app.locator('#lb-edit')).toBeVisible();
+  await expect(app.locator('#lb-name')).toHaveValue('Wren World');
+  await app.click('#lb-back');
+  await expect(app.locator('#lb-main')).toBeVisible();
+  await app.click('#lore-sheet [data-close]');
+  // with no lorebook chosen it opens the list
+  await app.selectOption('#pe-lorebook', '');
+  await expect(app.locator('#pe-lore-edit')).toHaveText('📚 Lorebooks…');
+  await app.click('#pe-lore-edit');
+  await expect(app.locator('#lb-main')).toBeVisible();
+  await expect(app.locator('#lb-edit')).toBeHidden();
+});
+
+test('Settings: Image Studio and Transcribe audio are under On-device studio, not App (decisions 450, 454)', async ({ app }) => {
+  await openSettings(app);
+  const groups = await app.evaluate(() => {
+    const out = {};
+    let g = '';
+    for (const n of document.querySelectorAll('#set-nav > .set-group, #set-nav > .set-item')) {
+      if (n.classList.contains('set-group')) g = n.textContent;
+      else (out[g] ||= []).push(n.querySelector('b')?.textContent);
+    }
+    return out;
+  });
+  expect(groups['On-device studio']).toEqual(['Image Studio', 'Transcribe audio']); // no "On-device models" item (decision 454)
+  expect(groups.App).not.toContain('Image Studio');
 });
 
 test('Settings › Roleplay links to Lorebooks; persona notes and the Python time limit have settings', async ({ app }) => {

@@ -631,6 +631,23 @@ bool Pipeline::decode(const std::vector<float> &lat, std::vector<uint8_t> *rgba,
     return true;
 }
 
+bool Pipeline::warm(int w, int h, bool slots, const std::atomic<bool> &cancel, std::string *err) {
+    if (!canMake(w, h, slots, err)) return false;
+    waitSaver();
+    // the prompt reader first where both are kept (a 16 GB phone): the first picture then reads its prompt at once
+    if (keepText_ && !text_.loaded() && !text_.load(rt_, dir_ + "/text.bin", "", err)) {
+        keepText_ = false;
+        err->clear();
+    }
+    if (useSize(w, h, slots, cancel, err)) return true;
+    // as a picture does: both did not fit, so the reader goes and is let go after each use from now on
+    if (*err == "cancelled" || !text_.loaded()) return false;
+    text_.release();
+    keepText_ = false;
+    err->clear();
+    return useSize(w, h, slots, cancel, err);
+}
+
 Result Pipeline::generate(const Request &req, const std::function<void(int, int)> &progress,
                           const std::function<void(const std::vector<uint8_t> &, int, int, int)> &preview, const std::atomic<bool> &cancel) {
     Result res;
@@ -688,11 +705,11 @@ Result Pipeline::generate(const Request &req, const std::function<void(int, int)
         std::sort(loras.begin(), loras.end(), [](const LoraUse &x, const LoraUse &y) { return x.path != y.path ? x.path < y.path : x.strength < y.strength; });
         std::string key;
         for (const auto &l : loras) {
-            struct stat st {};
-            stat(l.path.c_str(), &st);
-            char buf[96];
-            snprintf(buf, sizeof buf, "|%.4f|%lld|%lld\n", (double)l.strength, (long long)st.st_size, (long long)st.st_mtime);
-            key += l.path + buf;
+            // the file's full stamp, as the disk cache keys it (decision 437: size and whole seconds kept a LoRA replaced
+            // within the same second at the same size)
+            char buf[32];
+            snprintf(buf, sizeof buf, "|%.4f|", (double)l.strength);
+            key += l.path + buf + fileStamp(l.path) + "\n";
         }
         if (key != loraKey_) {
             const double tl = now();

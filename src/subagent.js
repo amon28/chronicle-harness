@@ -73,6 +73,7 @@ const NEVER = new Set([
   'android_intent',
   'list_apps',
   'take_photo',
+  'usb_storage',
   'location',
   'places',
   'contacts',

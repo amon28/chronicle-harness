@@ -82,14 +82,14 @@ describe('make_image: a chat model draws with the phone', () => {
     const ctx = { makeImage: async (o) => ((asked = o), { url: 'data:image/png;base64,AA', seed: 7, width: 384, height: 384, model: 'Anything V5', seconds: 12 }) };
     const call = (args) => ({ name: 'make_image', arguments: JSON.stringify(args), function: { name: 'make_image', arguments: JSON.stringify(args) } });
     const r = await runTool(call({ prompt: 'a fox in snow, watercolor', size: 384, quality: 'fast' }), ctx);
-    expect(asked).toMatchObject({ prompt: 'a fox in snow, watercolor', size: 384, steps: 12 });
+    expect(asked).toMatchObject({ prompt: 'a fox in snow, watercolor', size: 384, quality: 12, steps: 0 });
     expect(r.ok).toBe(true);
     expect(r.result).toMatch(/shown to the user/);
     expect(r.display.shown).toEqual([{ url: 'data:image/png;base64,AA', name: 'image-7.png', path: '' }]);
     // decision 307: a shape, the finest quality, a CFG and a seed go through, and the seed is said for a variation
     const ctx2 = { makeImage: async (o) => ((asked = o), { url: 'data:image/png;base64,AA', seed: 99, width: 384, height: 512, steps: 50, cfg: 9, model: 'Anything V5', seconds: 40, saved: 'images/image-99.png' }) };
     const r2 = await runTool(call({ prompt: 'a knight', shape: 'portrait', quality: 'finest', cfg: 9, seed: 99 }), ctx2);
-    expect(asked).toMatchObject({ prompt: 'a knight', shape: 'portrait', steps: 50, cfg: 9, seed: 99 });
+    expect(asked).toMatchObject({ prompt: 'a knight', shape: 'portrait', quality: 50, cfg: 9, seed: 99 });
     expect(r2.result).toMatch(/384×512/);
     expect(r2.result).toMatch(/seed 99/);
     expect(r2.result).toMatch(/saved in this chat's workspace as images\/image-99\.png/); // decision 308

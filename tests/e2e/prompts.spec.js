@@ -6,7 +6,7 @@ test('built-in prompts can be edited in Settings › Prompts and reset', async (
   await app.click('#menu-btn');
   await app.click('#open-settings');
   await app.click('.set-item[data-page="prompts"]');
-  await expect(app.locator('.prompt-item')).toHaveCount(13); // the Chats tab (the other prompts are on the Roleplay and Group tabs)
+  await expect(app.locator('.prompt-item')).toHaveCount(14); // the Chats tab (with carry on outside roleplay, decision 452) (the other prompts are on the Roleplay and Group tabs)
   await app.fill('#prompts-search', 'agent');
   const item = app.locator('.prompt-item', { hasText: 'Extra instructions for the agent' });
   await item.locator('summary').click();

@@ -55,6 +55,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LocalDreamPlugin.class);
         registerPlugin(LanEnginePlugin.class);
         registerPlugin(LlamaPlugin.class);
+        registerPlugin(AsrPlugin.class); // speech to text on the phone (decision 421)
         Launch.watch(getApplication()); // before this screen starts: it is counted too
         super.onCreate(savedInstanceState);
         // Capacitor 9 expects the window edge-to-edge (decision 329 review): its System Bars plugin hands the bars' real
@@ -62,6 +63,9 @@ public class MainActivity extends BridgeActivity {
         // does that by itself at targetSdk 36; on Android 8–14 the insets would otherwise be added twice. The icon
         // colours still follow the app's theme (SystemBars.setStyle in src/app/core.js).
         androidx.activity.EdgeToEdge.enable(this);
+        // a plugin method that throws closes the whole app in Capacitor: on its thread one is noted instead (decision 411)
+        // (each screen has its own bridge and plugin thread)
+        CrashLog.guardPluginThread(getBridge());
         // every WebView of the app shares one renderer: when it crashes or is killed for memory (a heavy page in the
         // assistant's browser can do it), Android closes the whole app unless the app's own WebView says it handles it.
         // The assistant's browser pages handle theirs (BrowserPlugin); the app's screen is started again here.
@@ -70,6 +74,16 @@ public class MainActivity extends BridgeActivity {
                 @Override
                 public boolean onRenderProcessGone(android.webkit.WebView view, android.webkit.RenderProcessGoneDetail detail) {
                     android.util.Log.w("ChronicleSelfTest", "renderer gone (" + (detail != null && detail.didCrash() ? "crashed" : "killed for memory") + ") – the app's screen is started again");
+                    // noted for the page (decision 406): the newest few, "time crashed|memory" a line, read by PhonePlugin.lastExits
+                    try {
+                        android.content.SharedPreferences sp = getSharedPreferences("ocm_diag", MODE_PRIVATE);
+                        String line = System.currentTimeMillis() + " " + (detail != null && detail.didCrash() ? "crashed" : "memory");
+                        String[] old = sp.getString("rendererGone", "").split("\n");
+                        StringBuilder b = new StringBuilder(line);
+                        for (int i = 0; i < old.length && i < 7; i++) if (!old[i].isEmpty()) b.append('\n').append(old[i]);
+                        sp.edit().putString("rendererGone", b.toString()).commit();
+                    } catch (Exception ignored) {
+                    }
                     new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
                         if (!isFinishing() && !isDestroyed()) recreate();
                     });

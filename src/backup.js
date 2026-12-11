@@ -1,11 +1,11 @@
 // Backup & restore: one .zip with backup.json (chats, personas, memories, settings)
 // and workspaces/<chatId>/<path> for every chat's sandbox files.
-import { unzipSync, strToU8, strFromU8, Zip, ZipDeflate, ZipPassThrough } from 'fflate';
+import { unzipSync, strToU8, strFromU8 } from 'fflate';
+import { writeBackupZip, concat } from './backupzip.js';
 import { conversations, workspaces, art, kvMove } from './store.js';
 import { encodeValue, decodeValue, localEntries, putLocalEntries } from './movedata.js';
 import { openZip, isGzip } from './zipread.js';
 import { deleteWorkspace } from './sandbox.js';
-import { isClaudeSignInCopy } from './claudesecrets.js';
 
 const SECRET_KEYS = ['apiKey', 'exaKey', 'ghToken', 'microlinkKey', 'githubToken', 'githubRefresh', 'githubSshKey'];
 /**
@@ -31,117 +31,84 @@ export function withoutSecrets(s) {
 export const BACKUP_VERSION = 1;
 const freshSecret = () => [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, '0')).join('');
 
-const STORED = /\.(png|jpe?g|gif|webp|avif|zip|gz|7z|mp3|m4a|mp4|webm|pdf|woff2?)$/i; // already compressed: don't spend time on them
-const CHUNK = 1024 * 1024;
-/** zip dates must be 1980–2099: anything odd (0, seconds instead of ms, far future) becomes "now". */
-const zipDate = (t) => {
-  const d = new Date(Number(t) || Date.now());
-  const y = d.getFullYear();
-  return y >= 1980 && y <= 2099 ? d : new Date();
-};
-const concat = (parts) => {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let o = 0;
-  for (const p of parts) (out.set(p, o), (o += p.length));
-  return out;
-};
+/**
+ * The backup as a stream: the zip is written piece by piece to sink(Uint8Array) (about 1 MB at a time); the chats and
+ * every chat's files are read one at a time, so a big backup never has to fit in memory at once (backupzip.js).
+ * Returns { size, stats }. pause: awaited between pieces (the automatic backup waits there while you type).
+ */
+export async function streamBackup(settings, { includeKeys = false, everything = false, onProgress, pause = null } = {}, sink) {
+  const head = backupHead(settings, { includeKeys, everything });
+  const src = {
+    chatIds: () => conversations.ids(),
+    chat: (id) => conversations.get(id),
+    wsIds: () => workspaces.ids(),
+    ws: (id) => workspaces.get(id),
+    artKeys: () => art.keys(),
+    art: (id) => art.read(id),
+    extras: async function* () {
+      for (const k of await kvMove.keys().catch(() => [])) {
+        const v = await kvMove.get(k).catch(() => null);
+        if (v != null) yield [`extra/kv/${encodeURIComponent(k)}.json`, strToU8(encodeValue(v)), true];
+      }
+      yield ['extra/local.json', strToU8(JSON.stringify(localEntries())), false];
+    },
+  };
+  const r = await writeBackupZip(src, { head, everything, onProgress, pause }, sink);
+  return { size: r.size, stats: { ...r.stats, personas: (head.settings.personas || []).length, memories: (head.settings.memories || []).length } };
+}
 
 /**
- * The backup as a stream: the zip is written piece by piece to sink(Uint8Array) (about 1 MB at a time) and every
- * chat's files are read one at a time, so a big backup never has to fit in memory at once.
- * Returns { size, stats }.
+ * The same backup made in a worker (decision 410): the chats are read, turned into JSON and compressed off the screen's
+ * thread, and only the finished pieces come back here for sink. Export everything (its extras are read with the app's
+ * own stores) and a WebView without workers make it here, as before; so does a worker that could not start.
  */
-export async function streamBackup(settings, { includeKeys = false, everything = false, onProgress } = {}, sink) {
-  const convs = await conversations.all();
-  const s = JSON.parse(JSON.stringify(settings));
-  // everything (to move to another app or phone, decision 218): the keys always, and the extras below
-  if (!includeKeys && !everything) withoutSecrets(s);
-  const data = { app: 'chronicle', version: BACKUP_VERSION, exportedAt: new Date().toISOString(), settings: s, conversations: convs, ...(everything ? { everything: true } : {}) };
-  let pending = [];
-  let pendingSize = 0;
-  let size = 0;
-  let failure = null;
-  const zip = new Zip((err, chunk) => {
-    if (err) failure = err;
-    else {
-      pending.push(chunk);
-      pendingSize += chunk.length;
-    }
-  });
-  const flush = async (force = false) => {
-    if (failure) throw failure;
-    if (!pendingSize || (!force && pendingSize < CHUNK)) return;
-    const out = concat(pending);
-    pending = [];
-    pendingSize = 0;
-    size += out.length;
-    await sink(out);
-  };
-  // the work runs on the screen's own thread: hand control back often so taps and scrolling keep working
-  const breathe = () => new Promise((r) => setTimeout(r, 0));
-  const SLICE = 256 * 1024;
-  const add = async (name, bytes, { mtime } = {}) => {
-    const f = STORED.test(name) ? new ZipPassThrough(name) : new ZipDeflate(name, { level: 6 });
-    if (mtime) f.mtime = mtime;
-    zip.add(f);
-    // a big file goes in slices, with a breath between them (compressing 3 MB in one go freezes the app for a moment)
-    for (let o = 0; o < bytes.length; o += SLICE) {
-      f.push(bytes.subarray(o, Math.min(o + SLICE, bytes.length)), o + SLICE >= bytes.length);
-      await flush();
-      await breathe();
-    }
-    if (!bytes.length) {
-      f.push(bytes, true);
-      await flush();
-    }
-  };
-  onProgress?.('Collecting chats…');
-  await breathe();
-  await add('backup.json', strToU8(JSON.stringify(data)));
-  let files = 0;
-  let leftOut = 0;
-  const wsIds = await workspaces.ids();
-  // what a zip entry cannot hold (or fflate does not read back): each file's mode, exec bit, exact date and writer
-  const meta = {};
-  for (const [n, id] of wsIds.entries()) {
-    onProgress?.(`Saving files… ${n + 1} of ${wsIds.length} chats`);
-    const w = await workspaces.get(id);
-    for (const [path, f] of Object.entries(w?.files || {})) {
-      // a copy of Claude Code's sign-in that reached a chat's files never goes into a backup, with keys or without
-      if (isClaudeSignInCopy(path, f.data)) {
-        leftOut++;
-        continue;
-      }
-      await add(`workspaces/${id}/${path}`, f.data, { mtime: zipDate(f.mtime) });
-      (meta[id] ||= {})[path] = { mtime: f.mtime || 0, ...(typeof f.mode === 'number' ? { mode: f.mode } : {}), ...(typeof f.exec === 'boolean' ? { exec: f.exec } : {}), ...(f.by ? { by: f.by } : {}) };
-      files++;
-    }
-  }
-  await add('workspaces.json', strToU8(JSON.stringify(meta)));
+export function streamBackupOffThread(settings, opts = {}, sink) {
+  const here = () => streamBackup(settings, opts, sink);
+  if (opts.everything || typeof Worker === 'undefined' || globalThis.__ocmNoBackupWorker) return here();
+  const head = backupHead(settings, opts);
+  let w;
   try {
-    onProgress?.('Saving pictures…');
-    for (const id of await art.keys()) {
-      const url = await art.read(id);
-      if (url) await add(`art/${id}.txt`, strToU8(url));
-    }
+    w = new Worker(new URL('./backup.worker.js', import.meta.url), { type: 'module' });
   } catch {
-    /* no art */
+    return here();
   }
-  let extras = 0;
-  if (everything) {
-    // each chat's git history and search index, and the app's own lists on this phone (usage, learned abilities)
-    onProgress?.('Saving git histories and search indexes…');
-    for (const k of await kvMove.keys().catch(() => [])) {
-      const v = await kvMove.get(k).catch(() => null);
-      if (v == null) continue;
-      await add(`extra/kv/${encodeURIComponent(k)}.json`, strToU8(encodeValue(v)));
-      extras++;
-    }
-    await add('extra/local.json', strToU8(JSON.stringify(localEntries())));
-  }
-  zip.end();
-  await flush(true);
-  return { size, stats: { chats: convs.length, personas: (s.personas || []).length, memories: (s.memories || []).length, files, ...(everything ? { extras } : {}), ...(leftOut ? { signInCopiesLeftOut: leftOut } : {}) } };
+  return new Promise((resolve, reject) => {
+    let heard = false;
+    w.onmessage = async (e) => {
+      heard = true;
+      const m = e.data || {};
+      if (m.progress) return opts.onProgress?.(m.progress);
+      if (m.chunk) {
+        try {
+          await opts.pause?.(); // still not in the middle of your typing: writing goes through the screen's thread
+          await sink(m.chunk);
+          w.postMessage({ type: 'ack' });
+        } catch (err) {
+          w.terminate();
+          reject(err);
+        }
+        return;
+      }
+      w.terminate();
+      if (m.error) reject(new Error(m.error));
+      else resolve({ size: m.size, stats: { ...m.stats, personas: (head.settings.personas || []).length, memories: (head.settings.memories || []).length } });
+    };
+    w.onerror = (e) => {
+      w.terminate();
+      // the worker did not start (nothing was written yet): made here instead
+      if (!heard) here().then(resolve, reject);
+      else reject(new Error(e?.message || 'The backup stopped'));
+    };
+    w.postMessage({ type: 'start', head });
+  });
+}
+
+/** What backup.json starts with: the app, the format, when, and the settings (without the keys unless asked). */
+export function backupHead(settings, { includeKeys = false, everything = false } = {}) {
+  const s = JSON.parse(JSON.stringify(settings));
+  // everything (to move to another app or phone, decision 218): the keys always, and the extras
+  if (!includeKeys && !everything) withoutSecrets(s);
+  return { app: 'chronicle', version: BACKUP_VERSION, exportedAt: new Date().toISOString(), settings: s };
 }
 
 /** The whole backup in memory (small backups, tests). */

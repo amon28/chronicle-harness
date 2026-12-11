@@ -38,9 +38,48 @@ export const fromB64 = (b64) => {
 /** The connections the assistant may use. */
 export const pcList = (settings) => (settings?.pcFiles || []).filter((p) => p.enabled !== false && p.url && p.secret);
 
+// A computer paired from a QR code with Tailscale on has two addresses (decision 407): the home network's and
+// Tailscale's, in pc.urls. pc.url is the one in use; when it does not answer, the other one is tried, and the one that
+// answers is kept (pcMoved saves it). Before the first request after a quiet minute both are asked at once (a short
+// /health), so leaving home does not cost a 30 s wait on an address that is out of reach.
+const okAt = new Map();
+let pcMoved = null;
+/** Called with the pc whenever its address in use changed (pcfiles-ui.js saves it). */
+export const onPcMoved = (f) => (pcMoved = f);
+const PROBE_MS = 5000;
+const QUIET_MS = 60000;
+const pcKey = (pc) => pc.id || pc.secret;
+
+async function answers(http, url, pc) {
+  try {
+    const r = await http(url.replace(/\/+$/, '') + '/health', { method: 'GET', headers: { Authorization: `Bearer ${pc.secret}` }, body: null, timeoutMs: globalThis.__ocmPcProbeMs || PROBE_MS });
+    if (r.status !== 200 || JSON.parse(r.body || 'null')?.app !== 'pc-files') throw new Error('not it');
+    return url;
+  } catch {
+    throw new Error('no answer');
+  }
+}
+/** The first of urls that answers, or null. */
+const firstAnswering = (http, urls, pc) => Promise.any(urls.map((u) => answers(http, u, pc))).catch(() => null);
+function moveTo(pc, url) {
+  if (!url || url === pc.url) return;
+  pc.url = url;
+  try {
+    pcMoved?.(pc);
+  } catch {
+    /* saving is the caller's */
+  }
+}
+
 /** One request to a PC → its JSON answer; a refusal comes back as an Error with the PC's own words. */
-export async function pcCall(pc, path, body, { timeoutMs = 30000, running = false, job = '' } = {}) {
+export async function pcCall(pc, path, body, { timeoutMs = 30000, running = false, job = '', again = false } = {}) {
   const http = globalThis.__ocmPcHttp || httpRequest;
+  const urls = [...new Set([pc.url, ...(Array.isArray(pc.urls) ? pc.urls : [])].filter((u) => typeof u === 'string' && /^https?:\/\//.test(u)))];
+  if (urls.length > 1 && !again && Date.now() - (okAt.get(pcKey(pc)) || 0) > QUIET_MS) {
+    // the addresses in their own order (the home network first): whichever answers first is used
+    const got = await firstAnswering(http, urls, pc);
+    if (got) moveTo(pc, got);
+  }
   let r;
   try {
     r = await http(pc.url.replace(/\/+$/, '') + path, {
@@ -49,11 +88,24 @@ export async function pcCall(pc, path, body, { timeoutMs = 30000, running = fals
       body: body === undefined ? null : JSON.stringify(body),
       timeoutMs,
     });
+    okAt.set(pcKey(pc), Date.now());
   } catch (e) {
+    const slow = /timed out/i.test(String(e?.message || e));
+    if (urls.length > 1 && !again && !(running && slow)) {
+      // the address in use went out of reach (the phone left home, Tailscale went off): the other one, if it answers.
+      // After a time-out the request may have reached the PC: sent again only when the first address no longer answers.
+      const was = pc.url;
+      const alive = slow ? await firstAnswering(http, [was], pc) : null;
+      const other = alive ? null : await firstAnswering(http, urls.filter((u) => u !== was), pc);
+      if (other) {
+        moveTo(pc, other);
+        return pcCall(pc, path, body, { timeoutMs, running, job, again: true });
+      }
+    }
     // a command that takes long is not a computer that went away (F11 in the agent's report)
     // the job id is the phone's own, so it is known even when the answer never came (decision 269)
-    if (running && /timed out/i.test(String(e?.message || e))) throw new Error(`${pc.name} took longer than ${Math.round(timeoutMs / 1000)} s to answer about the command. It may still be running there${job ? ` as job ${job}: pc_job (job "${job}", action read) shows it, action list shows every job` : ': pc_job action list shows the jobs there'} – do not run it again to find out.`);
-    throw new Error(`${pc.name} did not answer (${e?.message || e}). Is pc-files.py still running on the computer, and is the phone on the same network (or Tailscale)?`);
+    if (running && slow) throw new Error(`${pc.name} took longer than ${Math.round(timeoutMs / 1000)} s to answer about the command. It may still be running there${job ? ` as job ${job}: pc_job (job "${job}", action read) shows it, action list shows every job` : ': pc_job action list shows the jobs there'} – do not run it again to find out.`);
+    throw new Error(`${pc.name} did not answer (${e?.message || e})${urls.length > 1 ? ` at ${urls.join(' or ')}` : ''}. Is pc-files.py still running on the computer, and is the phone on the same network (or Tailscale)?`);
   }
   let j = null;
   try {
@@ -75,8 +127,9 @@ export async function pcHealth(pc) {
 }
 
 /**
- * The QR code / link pc-files.py prints: chronicle://pc?u=<address>&s=<secret>&n=<computer name> → { url, secret, name },
- * or null when it is not one (decision 230).
+ * The QR code / link pc-files.py prints: chronicle://pc?u=<address>&s=<secret>&n=<computer name>[&t=<Tailscale address>]
+ * → { url, secret, name, alt? } (alt: the same port at the Tailscale address, decision 407), or null when it is not one
+ * (decision 230).
  */
 export function parsePairing(text) {
   let u;
@@ -89,7 +142,14 @@ export function parsePairing(text) {
   const url = (u.searchParams.get('u') || '').replace(/\/+$/, '');
   const secret = u.searchParams.get('s') || '';
   if (!/^https?:\/\/[^\s/]+(:\d+)?$/.test(url) || !secret) return null;
-  return { url, secret, name: (u.searchParams.get('n') || '').slice(0, 40) };
+  const t = u.searchParams.get('t') || '';
+  let alt = '';
+  if (/^[a-z0-9][a-z0-9.-]{0,252}$/i.test(t)) {
+    const a = new URL(url);
+    a.hostname = t;
+    alt = a.origin;
+  }
+  return { url, secret, name: (u.searchParams.get('n') || '').slice(0, 40), ...(alt && alt !== url ? { alt } : {}) };
 }
 
 export function pcDefs(list) {

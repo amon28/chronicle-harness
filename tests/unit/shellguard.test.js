@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { shellDanger, shellChecks, commands, lex, resolvePath, unwrap, RULES } from '../../src/shellguard.js';
+import { shellDanger, shellChecks, shellReadOnly, commands, lex, resolvePath, unwrap, RULES } from '../../src/shellguard.js';
 
 const asks = (cmd) => shellDanger(cmd);
 const names = (cmd) => commands(cmd).map((c) => c.name);
@@ -243,5 +243,53 @@ describe('shellChecks (for the done check)', () => {
   });
   it('running anything else is', () => {
     for (const c of ['python3 a.py', 'npm test', 'node index.js', 'cat > a.py <<EOF\nprint(1)\nEOF\npython3 a.py', 'bash build.sh', 'curl -s http://127.0.0.1:8000/', 'sed -n 1,5p x', 'make', 'pytest -q', 'sh -c "pytest"']) expect(shellChecks(c), c).toBe(true);
+  });
+});
+
+describe('shellReadOnly (plan mode, 🛡 Ask first, reads side by side – decision 401)', () => {
+  it('commands that only look', () => {
+    for (const c of ['ls -la', 'cat a.txt | grep foo', "sed -n '1,20p' x.js", 'git status', 'git log --oneline -5', 'git diff HEAD~1', 'find . -name "*.js" | head', 'grep -rn foo src 2>/dev/null', 'cd /root/x && git branch -a', 'rg TODO', 'git -C /root/r status', 'git log -p -3', 'git branch --contains HEAD', 'cat *.md', "sed -ne '1,5p' f", 'git config --get user.name', 'wc -l < a.txt', "sed 's/a/b/g' f", 'head -50 a; tail -n 20 b', 'date +%s', 'git tag', 'git remote -v', 'ls > /dev/null 2>&1', 'jq .name package.json']) expect(shellReadOnly(c), c).toBe(true);
+  });
+  it('anything that writes, runs something else or is not known counts as a change', () => {
+    for (const c of ['', 'rm a', 'ls > out.txt', 'cat a >> b', 'sed -i s/a/b/ f', 'sed -i.bak s/a/b/ f', "sed 's/a/b/w out' f", "sed -e '1e rm x' f", 'sed -f s.sed f', 'find . -delete', 'find . -exec rm {} +', 'git commit -m x', 'git branch new', 'git branch -D old', 'git stash', 'git tag v1', 'git tag -a v1 -m x', 'echo $(rm -rf x)', 'sudo ls', 'python3 x.py', 'npm test', 'sort -o a b', 'tail -f log', 'uniq a b', 'date 0101', 'ssh h ls', 'ls | tee x', 'diff a b >(rm x)', 'git -c core.pager=rm log', 'git grep -O x', 'find . | xargs rm', 'sh -c "rm x"', 'touch a', 'mkdir d', 'git log --output=x', 'rg --pre ./x foo', 'for f in *; do cat $f; done', 'X=1 ls', 'wc -l $(find . -name "*.py")', 'cat <<EOF\nhi\nEOF']) expect(shellReadOnly(c), c).toBe(false);
+  });
+  it('found in review: lines the parser could misread, prefixes and wrappers that change what runs, abbreviated options', () => {
+    for (const c of [
+      '((cat<<x))\nrm -rf /phone/DCIM\nx',
+      "echo $'\\''; touch /tmp/pwn; echo ''",
+      'echo `echo \\`touch /tmp/pwn\\``',
+      'echo ${x:-$(touch /tmp/pwn)}',
+      'echo $(( $(touch /tmp/pwn) ))',
+      'cat < "$(touch /tmp/pwn)"',
+      'cat <<< "$(touch x)"',
+      'command '.repeat(13) + 'rm -rf /workspace/x',
+      'env -S "touch /tmp/pwn" ls',
+      'echo -delete | xargs find /workspace/src',
+      'env "GIT_EXTERNAL_DIFF=touch /tmp/pwn" git diff',
+      'GIT_EXTERNAL_DIFF="touch /tmp/x" git diff',
+      'X=/tmp/e git --config-env=core.fsmonitor=X status',
+      'PATH=.:$PATH ls',
+      'git status; PATH=/tmp/e',
+      'printf -v PATH /tmp/e',
+      'git reflog expire --expire=now --all',
+      'git grep --open=rm foo',
+      'git remote show origin',
+      'sed --in s/a/b/ file',
+      'sed -ne 1p -ne "w /tmp/x" file',
+      "echo | sed -e'1e touch /tmp/pwn'",
+      "sed -l 1 'w /tmp/x' file",
+      'sort -o/tmp/x f',
+      'sort --out=/tmp/x f',
+      'sort --compress-program=./x f',
+      'uniq - /tmp/out',
+      'xxd in /tmp/out',
+      'rg --hostname-bin ./x foo',
+      'file -C -m /tmp/x',
+      'date -s2020-01-01',
+      'date --se=2020',
+      'cat < /dev/tcp/1.2.3.4/80',
+      'find . $X',
+    ])
+      expect(shellReadOnly(c), c).toBe(false);
   });
 });

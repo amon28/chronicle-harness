@@ -83,6 +83,7 @@ test('send with nothing typed carries the story on with a NEW message', async ({
   const req = await lastRequest(request);
   expect(req.messages.at(-1).role).toBe('system');
   expect(req.messages.at(-1).content).toContain('The user sent nothing – carry on');
+  expect(req.messages.at(-1).content).not.toContain('story'); // not a roleplay: the plain "carry on" (decision 452)
 });
 
 test('send with nothing typed in a group lets the next member speak', async ({ app }) => {
@@ -137,6 +138,22 @@ test('retry an EARLIER reply: the later messages are kept with the old version',
   // it all survives a reload
   await app.locator('.msg.assistant').first().locator('.pager-btn >> nth=0').click();
   await expect(app.locator('#messages > .msg')).toHaveCount(6);
+  // the save is a database write that ends a moment after the screen changed: a reload at once could beat it
+  const stored = () =>
+    app.evaluate(
+      () =>
+        new Promise((res) => {
+          const r = indexedDB.open('chronicle');
+          r.onsuccess = () => {
+            const db = r.result;
+            const names = [...db.objectStoreNames];
+            const store = names.includes('messages') ? 'messages' : 'conversations';
+            const q = db.transaction(store).objectStore(store).getAll();
+            q.onsuccess = () => res(Math.max(0, ...q.result.map((v) => (Array.isArray(v) ? v : v?.messages || []).length)));
+          };
+        }),
+    );
+  await expect.poll(stored).toBe(6);
   await app.reload();
   await app.waitForSelector('body[data-ready="1"]');
   await app.click('#menu-btn');

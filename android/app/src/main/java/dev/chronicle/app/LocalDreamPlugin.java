@@ -110,33 +110,67 @@ public class LocalDreamPlugin extends Plugin {
     // copied once to internal storage, again when the app is updated.
     private static final String RT_STAMP = "qnn_2_51_0_260929-v79";
     private static final String[] RT_FILES = { "libQnnHtp.so", "libQnnSystem.so", "libQnnHtpV79.so", "libQnnHtpV79Skel.so", "libQnnHtpV79Stub.so", "libggml-htp-v79.so" };
-    private File runtimeDir;
+    private static File runtimeDir;
 
     private boolean runtimeBundled() {
-        try (java.io.InputStream in = getContext().getAssets().open("ldrt/libQnnHtp.so")) {
+        return runtimeBundled(getContext());
+    }
+
+    static boolean runtimeBundled(android.content.Context c) {
+        try (java.io.InputStream in = c.getAssets().open("ldrt/libQnnHtp.so")) {
             return in != null;
         } catch (Exception e) {
             return false;
         }
     }
 
-    /** The NPU runtime on internal storage, copied from the APK when missing or from an older install. → null when this build has none */
-    private synchronized File runtime() throws Exception {
+    private File runtime() throws Exception {
+        return runtime(getContext());
+    }
+
+    /**
+     * The NPU runtime on internal storage, copied from the APK when missing or from an older install. → null when this
+     * build has none. Static (decision 426): the speech engine on the NPU uses it too, and one copy is made at a time.
+     */
+    static synchronized File runtime(android.content.Context c) throws Exception {
         if (runtimeDir != null) return runtimeDir;
-        File base = ModelStorePlugin.internalDir(getContext());
-        if (!runtimeBundled()) return null;
-        File d = new File(base, "ldrt");
-        long installed = getContext().getPackageManager().getPackageInfo(getContext().getPackageName(), 0).lastUpdateTime;
-        String stamp = RT_STAMP + "@" + installed;
+        if (!runtimeBundled(c)) return null;
+        runtimeDir = copyRuntime(c, "ldrt", RT_STAMP, RT_FILES);
+        return runtimeDir;
+    }
+
+    // QAIRT 2.52's runtime for the speech engine on the NPU only (decision 456): LiteRT's Qualcomm dispatch is built
+    // against 2.52 and refuses 2.51's QNN System library. The image engines stay on the 2.51 they are built against.
+    private static final String SPEECH_RT_STAMP = "qnn_2_52_0_261104-v79";
+    private static final String[] SPEECH_RT_FILES = { "libQnnHtp.so", "libQnnSystem.so", "libQnnHtpV79Skel.so", "libQnnHtpV79Stub.so" };
+    private static File speechRuntimeDir;
+
+    /** The speech engine's NPU runtime on internal storage, copied from the APK like {@link #runtime}. → null when this build has none. */
+    static synchronized File speechRuntime(android.content.Context c) throws Exception {
+        if (speechRuntimeDir != null) return speechRuntimeDir;
+        try (java.io.InputStream in = c.getAssets().open("qnn252/libQnnSystem.so")) {
+            if (in == null) return null;
+        } catch (Exception e) {
+            return null;
+        }
+        speechRuntimeDir = copyRuntime(c, "qnn252", SPEECH_RT_STAMP, SPEECH_RT_FILES);
+        return speechRuntimeDir;
+    }
+
+    /** Copies assets/<name>'s files to internal storage, once per version and app install. */
+    private static File copyRuntime(android.content.Context c, String name, String version, String[] files) throws Exception {
+        File d = new File(ModelStorePlugin.internalDir(c), name);
+        long installed = c.getPackageManager().getPackageInfo(c.getPackageName(), 0).lastUpdateTime;
+        String stamp = version + "@" + installed;
         File mark = new File(d, ".stamp");
         boolean fresh = mark.exists() && stamp.equals(new String(java.nio.file.Files.readAllBytes(mark.toPath()), StandardCharsets.UTF_8));
         if (!fresh) {
             deleteTree(d);
             if (!d.mkdirs()) throw new IllegalStateException("could not make a folder for the NPU runtime");
             byte[] buf = new byte[1 << 16];
-            for (String f : RT_FILES) {
+            for (String f : files) {
                 File out = new File(d, f);
-                try (java.io.InputStream in = getContext().getAssets().open("ldrt/" + f); java.io.FileOutputStream o = new java.io.FileOutputStream(out)) {
+                try (java.io.InputStream in = c.getAssets().open(name + "/" + f); java.io.FileOutputStream o = new java.io.FileOutputStream(out)) {
                     int n;
                     while ((n = in.read(buf)) > 0) o.write(buf, 0, n);
                 }
@@ -145,7 +179,6 @@ public class LocalDreamPlugin extends Plugin {
             }
             java.nio.file.Files.write(mark.toPath(), stamp.getBytes(StandardCharsets.UTF_8));
         }
-        runtimeDir = d;
         return d;
     }
 
@@ -244,6 +277,23 @@ public class LocalDreamPlugin extends Plugin {
     private void stopServer() {
         turbo.stop();
         stopLocalDream();
+    }
+
+    /**
+     * Another engine wants the NPU (speech on the NPU, decision 455): the image engine kept waiting for the next
+     * picture (decision 439 starts it early) lets it go, as two image engines never share it (decision 324). It runs
+     * on the worker, so a picture being made finishes first; after waitMs it gives up. → whether one was running.
+     */
+    boolean freeNpu(long waitMs) {
+        try {
+            return worker.submit(() -> {
+                boolean was = server != null && server.isAlive() || turbo.running();
+                if (was) stopServer();
+                return was;
+            }).get(waitMs, TimeUnit.MILLISECONDS);
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private void stopLocalDream() {
@@ -509,11 +559,28 @@ public class LocalDreamPlugin extends Plugin {
         final String name = call.getString("name");
         final String npuName = call.getString("npuName", "");
         final String kind = call.getString("kind", "sd15");
+        // decision 439: started for the size and options the next picture will ask (it was 512 × 512 and Anima's
+        // last options, so an SD 1.5 NPU build at 768 or another Low RAM choice started again for the picture)
+        final int w = call.getInt("width", 512), h = call.getInt("height", 512);
+        if ("anima".equals(kind)) {
+            animaLowram = !Boolean.FALSE.equals(call.getBoolean("lowram", true));
+            animaSeqDit = Boolean.TRUE.equals(call.getBoolean("seqDit", false));
+        }
+        final boolean slots = Boolean.TRUE.equals(call.getBoolean("slots", false));
         cancelled = false;
         worker.execute(() -> {
             try {
                 JSObject r = new JSObject();
-                r.put("backend", startServer(kind, name, npuName, 512, 512));
+                if ("animaturbo".equals(kind)) {
+                    // the engine, then the drawing model for this size, loaded in turn before any picture
+                    startTurbo(name, "");
+                    turbo.warm(w, h, slots);
+                    r.put("backend", "npu");
+                } else {
+                    final boolean fixed1024 = "sdxl".equals(kind) || "anima".equals(kind);
+                    int step = fixed1024 ? 8 : 64;
+                    r.put("backend", startServer(kind, name, npuName, Math.max(128, w / step * step), Math.max(128, h / step * step)));
+                }
                 call.resolve(r);
             } catch (Exception e) {
                 call.reject(e.getMessage());
@@ -524,8 +591,17 @@ public class LocalDreamPlugin extends Plugin {
     @PluginMethod
     public void stop(PluginCall call) {
         worker.execute(() -> {
-            stopServer();
-            stopUpscaler();
+            // answered whatever happens (decision 411): a model is deleted after this, and a crash here closed the app
+            try {
+                stopServer();
+            } catch (Throwable e) {
+                noteLog("stop: " + e);
+            }
+            try {
+                stopUpscaler();
+            } catch (Throwable e) {
+                noteLog("stop upscaler: " + e);
+            }
             npuFailed.clear(); // asked again after a stop (the phone may have been restarted, a build replaced)
             call.resolve();
         });
@@ -1684,6 +1760,67 @@ public class LocalDreamPlugin extends Plugin {
         return out;
     }
 
+    /** The Anima Turbo engine started for this model unless it runs for it already (decision 439: also from start()). */
+    private AnimaTurbo.Events startTurbo(String name, String id) throws Exception {
+        File dir = modelDir(name, "part0.bin");
+        if (dir == null) throw new IllegalStateException("the model is not completely downloaded");
+        for (String f : TURBO_FILES)
+            // the engine also takes the Qwen word table in fp16 (a build of one's own may have that one)
+            if (!new File(dir, f).exists() && !("qwen_embed_q8.raw".equals(f) && new File(dir, "qwen_embed_f16.raw").exists())) throw new IllegalStateException("the model is not completely downloaded (" + f + " is missing)");
+        File rt = runtime();
+        if (rt == null) throw new IllegalStateException("this build has no NPU runtime for this model");
+        if (!turboExe().exists()) throw new IllegalStateException("this build has no Anima Turbo engine");
+        // local-dream's engine and the upscaler go first: two models on the NPU at once is more than a phone has
+        stopLocalDream();
+        stopUpscaler();
+        List<String> cmd = new ArrayList<>();
+        cmd.add(turboExe().getAbsolutePath());
+        cmd.add("--models");
+        cmd.add(dir.getAbsolutePath());
+        cmd.add("--runtime");
+        cmd.add(rt.getAbsolutePath());
+        // decision 372: prompts read and LoRA slots filled are kept here for next time (Android may clear it)
+        cmd.add("--cache");
+        cmd.add(new File(getContext().getCacheDir(), "anima-cache").getAbsolutePath());
+        // the prompt reader kept loaded beside the drawing model: a 16 GB phone, or a smaller one with the room
+        // free now (decision 346); not after Android closed the app for memory mid-picture while it was kept
+        String key = "animaturbo:" + name;
+        boolean starting = !key.equals(turbo.model());
+        if (starting) {
+            File drawing = keptTextDrawing();
+            if (drawing.exists()) {
+                if (endedForMemory(drawing)) keepTextEnded();
+                drawing.delete();
+            }
+            turbo.stop(); // the other Turbo model's memory is free before the memory free is read
+            long need = 0;
+            for (String f : new String[] { "text.bin", "part0.bin", "part1.bin", "part2.bin", "part3.bin", "dec.bin", "qwen_embed_q8.raw", "qwen_embed_f16.raw" }) need += new File(dir, f).length();
+            turboKeepsText = AnimaTurbo.keepText(totalRam(), availRam(), need, keepTextOff().exists());
+            if (turboKeepsText) cmd.add("--keep-text");
+        }
+        AnimaTurbo.Events ev = new AnimaTurbo.Events() {
+            @Override
+            public void progress(int step, int total, String jpeg) {
+                JSObject p = new JSObject();
+                p.put("id", id);
+                p.put("step", step);
+                p.put("total", total);
+                if (jpeg != null) p.put("preview", jpeg);
+                notifyListeners("progress", p);
+            }
+
+            @Override
+            public void log(String line) {
+                noteLog(line);
+            }
+        };
+        if (starting) engineStarts(key);
+        if (starting) noteLog("── " + new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.ROOT).format(new java.util.Date()) + " starting " + key + (turboKeepsText ? " (keeping the prompt reader loaded)" : "") + " ──");
+        // started though it seemed to run (it ended just now): without the reader kept, as cmd says
+        if (turbo.ensure(qnnProcess(cmd, rt, true), key, 180000, () -> cancelled, ev) && !starting) turboKeepsText = false;
+        return ev;
+    }
+
     private void generateTurbo(PluginCall call, String id, String name) {
         final String prompt = call.getString("prompt", "");
         final int w = call.getInt("width", 512), h = call.getInt("height", 512);
@@ -1724,62 +1861,7 @@ public class LocalDreamPlugin extends Plugin {
                     java.nio.file.Files.write(guideRaw.toPath(), GuideInput.grey(px));
                 }
                 final JSONArray loras = turboLoras(loraDir(), loraPicks);
-                File dir = modelDir(name, "part0.bin");
-                if (dir == null) throw new IllegalStateException("the model is not completely downloaded");
-                for (String f : TURBO_FILES)
-                    // the engine also takes the Qwen word table in fp16 (a build of one's own may have that one)
-                    if (!new File(dir, f).exists() && !("qwen_embed_q8.raw".equals(f) && new File(dir, "qwen_embed_f16.raw").exists())) throw new IllegalStateException("the model is not completely downloaded (" + f + " is missing)");
-                File rt = runtime();
-                if (rt == null) throw new IllegalStateException("this build has no NPU runtime for this model");
-                if (!turboExe().exists()) throw new IllegalStateException("this build has no Anima Turbo engine");
-                // local-dream's engine and the upscaler go first: two models on the NPU at once is more than a phone has
-                stopLocalDream();
-                stopUpscaler();
-                List<String> cmd = new ArrayList<>();
-                cmd.add(turboExe().getAbsolutePath());
-                cmd.add("--models");
-                cmd.add(dir.getAbsolutePath());
-                cmd.add("--runtime");
-                cmd.add(rt.getAbsolutePath());
-                // decision 372: prompts read and LoRA slots filled are kept here for next time (Android may clear it)
-                cmd.add("--cache");
-                cmd.add(new File(getContext().getCacheDir(), "anima-cache").getAbsolutePath());
-                // the prompt reader kept loaded beside the drawing model: a 16 GB phone, or a smaller one with the room
-                // free now (decision 346); not after Android closed the app for memory mid-picture while it was kept
-                String key = "animaturbo:" + name;
-                boolean starting = !key.equals(turbo.model());
-                if (starting) {
-                    File drawing = keptTextDrawing();
-                    if (drawing.exists()) {
-                        if (endedForMemory(drawing)) keepTextEnded();
-                        drawing.delete();
-                    }
-                    turbo.stop(); // the other Turbo model's memory is free before the memory free is read
-                    long need = 0;
-                    for (String f : new String[] { "text.bin", "part0.bin", "part1.bin", "part2.bin", "part3.bin", "dec.bin", "qwen_embed_q8.raw", "qwen_embed_f16.raw" }) need += new File(dir, f).length();
-                    turboKeepsText = AnimaTurbo.keepText(totalRam(), availRam(), need, keepTextOff().exists());
-                    if (turboKeepsText) cmd.add("--keep-text");
-                }
-                AnimaTurbo.Events ev = new AnimaTurbo.Events() {
-                    @Override
-                    public void progress(int step, int total, String jpeg) {
-                        JSObject p = new JSObject();
-                        p.put("id", id);
-                        p.put("step", step);
-                        p.put("total", total);
-                        if (jpeg != null) p.put("preview", jpeg);
-                        notifyListeners("progress", p);
-                    }
-
-                    @Override
-                    public void log(String line) {
-                        noteLog(line);
-                    }
-                };
-                if (starting) engineStarts(key);
-                if (starting) noteLog("── " + new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.ROOT).format(new java.util.Date()) + " starting " + key + (turboKeepsText ? " (keeping the prompt reader loaded)" : "") + " ──");
-                // started though it seemed to run (it ended just now): without the reader kept, as cmd says
-                if (turbo.ensure(qnnProcess(cmd, rt, true), key, 180000, () -> cancelled, ev) && !starting) turboKeepsText = false;
+                AnimaTurbo.Events ev = startTurbo(name, id);
                 long seed = asked != null && asked >= 0 ? Math.min(asked, 2147483647L) : (long) (Math.random() * 2147483647L);
                 // marked while a picture is drawn with the reader kept: an app that ends meanwhile (Android closing it
                 // for memory) is found on the next start, and the reader is not kept from then on

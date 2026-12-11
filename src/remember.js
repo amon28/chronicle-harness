@@ -2,9 +2,15 @@
 // With tools on, the line goes into the workspace's AGENTS.md (the project's standing instructions);
 // otherwise it becomes a memory for this assistant.
 
-/** "# use tabs" → "use tabs"; null when the message is not a remember line (## headings and #hashtags are not). */
+/**
+ * "# use tabs" → "use tabs"; null when the message is not a remember line (## headings and #hashtags are not, nor a
+ * pasted document that starts with a "# Title" line: a remember line is one line of at most REMEMBER_MAX characters).
+ */
+export const REMEMBER_MAX = 300;
 export function rememberText(text) {
-  const m = /^#\s+([\s\S]+)$/.exec(String(text || '').trim());
+  const t = String(text || '').trim();
+  if (t.includes('\n') || t.length > REMEMBER_MAX + 2) return null;
+  const m = /^#\s+(.+)$/.exec(t);
   return m ? m[1].trim() : null;
 }
 

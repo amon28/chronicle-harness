@@ -3,7 +3,7 @@
 **For:** the Claude session on the owner's PC (Windows, WSL2 Ubuntu 22.04). It built NovaAnime's slot pieces from
 `docs/lora-slots-handoff.md` (`~/nova/work/qnn/lora/768x768/both/`).
 
-**First:** `git pull` (the build script has a new variant option).
+`git pull` first: the build script has a new variant option.
 
 ## Why
 
@@ -167,7 +167,7 @@ from the phone first, for example to `~/nova/loras/`: BunnySlop, glass_mf and th
 less).
 
 ```bash
-cd ~/chronicle-harness && git pull   # the export has --skip and --lora
+cd ~/chronicle-harness && git pull  # the export has --skip and --lora
 L=~/nova/loras
 for SK in "" "mlp1"; do
   $PYX -I scripts/novaanime/export_lora_slots.py --build "$B" --model "$MODELS/anima-turbo-v1.1.safetensors" \

@@ -1,5 +1,5 @@
 // The message box: slash commands, snippets, attachments, and the model picker.
-import { listModels } from '../api.js';
+import { listModels, setModelRoutes } from '../api.js';
 import { saveSettings, cache } from '../store.js';
 import { readAttachment, fmtBytes, approxTokens, MAX_FILE_BYTES } from '../files.js';
 import { canReadClipboardImages, clipboardHasImage, filesFromBase64, readClipboardImages } from '../clip.js';
@@ -357,7 +357,6 @@ $('#cmp-video').onclick = async () => {
     if (why) toast(why, 4500);
   }
 };
-$('#cmp-persona').onclick = () => (closeCompose(), hooks.openPersonaPicker?.()); // a group: its members
 $('#cmp-impersonate').onclick = () => (closeCompose(), impersonate());
 $('#file-input').onchange = async (e) => {
   const picked = [...e.target.files];
@@ -580,6 +579,8 @@ async function refreshModels(silent) {
       const ids = new Set(models.map((m) => m.id));
       const failedOwn = (m) => m.source === 'custom' && failed.has(m.providerId) && keptIds.has(m.id);
       models = [...kept.filter((m) => !ids.has(m.id) || failedOwn(models.find((x) => x.id === m.id))), ...models.filter((m) => !failedOwn(m))];
+      // the kept models keep their routes too (decision 420): listModels routed only what came this time
+      setModelRoutes(models, state.settings.providers);
     }
     // …and it is asked again a little later (no restart needed): after 10 s, 30 s, 90 s
     if (partial && goRetries < 3) setTimeout(() => refreshModels(true), [10000, 30000, 90000][goRetries++]);
@@ -661,10 +662,27 @@ const MODEL_FILTERS = {
   reasoning: ['Reasoning', (m) => !!m.capabilities?.reasoning?.supported],
 };
 
+/**
+ * The chips: the fixed ones, with a chip for each provider of the user's own (beaver-net…) and OpenCode Zen after
+ * Claude (decision 447) – a provider added later gets its chip with its first model.
+ */
+function modelFilters() {
+  const own = new Map();
+  for (const m of state.models) if (m.source === 'custom' && m.providerId && !own.has(m.providerId)) own.set(m.providerId, m.providerName || m.providerId);
+  const prov = Object.fromEntries([...own].map(([id, name]) => [`prov:${id}`, [name, (m) => m.source === 'custom' && m.providerId === id]]));
+  if (state.models.some((m) => m.source === 'zen')) prov['prov:zen'] = ['Zen', (m) => m.source === 'zen'];
+  const out = {};
+  for (const [k, v] of Object.entries(MODEL_FILTERS)) {
+    out[k] = v;
+    if (k === 'claude') Object.assign(out, prov);
+  }
+  return out;
+}
+
 function renderModelFilters() {
   const bar = $('#model-filters');
   bar.innerHTML = '';
-  for (const [key, [label, fn]] of Object.entries(MODEL_FILTERS)) {
+  for (const [key, [label, fn]] of Object.entries(modelFilters())) {
     // Claude Code's models count under Claude, and under Reasoning and Vision (they all think and see pictures)
     const n = key === 'claude' ? (hooks.ccModelCount?.() || 0) + state.models.filter(fn).length : key === 'fav' ? state.models.filter(fn).length + (hooks.ccFavCount?.() || 0) : state.models.filter(fn).length + (CC_TOO.has(key) ? hooks.ccModelCount?.() || 0 : 0);
     // Favorites is always there: it says how to add one; Local too where models can run on the phone (it says how to get one)
@@ -682,7 +700,8 @@ function renderModelList() {
   const q = $('#model-search').value.trim().toLowerCase();
   const list = $('#model-list');
   list.innerHTML = '';
-  if (!MODEL_FILTERS[modelFilter] || (modelFilter === 'claude' ? !hooks.ccModelCount?.() && !state.models.some(isClaudeModel) : modelFilter !== 'all' && modelFilter !== 'fav' && !(modelFilter === 'local' && hooks.onDevicePossible?.()) && !state.models.some(MODEL_FILTERS[modelFilter][1]) && !(CC_TOO.has(modelFilter) && hooks.ccModelCount?.()))) modelFilter = 'all';
+  const filters = modelFilters();
+  if (!filters[modelFilter] || (modelFilter === 'claude' ? !hooks.ccModelCount?.() && !state.models.some(isClaudeModel) : modelFilter !== 'all' && modelFilter !== 'fav' && !(modelFilter === 'local' && hooks.onDevicePossible?.()) && !state.models.some(filters[modelFilter][1]) && !(CC_TOO.has(modelFilter) && hooks.ccModelCount?.()))) modelFilter = 'all';
   renderModelFilters();
   // Local: the phone's models, and the way to download more or change their settings
   if (modelFilter === 'local') {
@@ -697,6 +716,22 @@ function renderModelList() {
       hooks.openModelsSheet?.();
     };
     list.append(manage);
+    // the model in memory, let go of here too (decision 429) – as in the Models sheet
+    const mem = hooks.localInMemory?.();
+    if (mem) {
+      const row = el('div', 'model-local-mem');
+      row.id = 'model-local-mem';
+      row.append(el('span', null, `In memory: ${mem.name}`));
+      const go = el('button', 'ghost-btn small', mem.busy ? 'Let it go after this reply' : 'Let it go');
+      go.title = 'Frees its memory now; the next reply loads it again';
+      go.onclick = async () => {
+        go.disabled = true;
+        await hooks.letGoLocal?.();
+        renderModelList();
+      };
+      row.append(go);
+      list.append(row);
+    }
     if (!state.models.some((m) => m.source === 'local')) return;
   }
   // the Claude chip: the user's own Claude Code in Linux alone, under its heading (ccmodels-ui.js)
@@ -724,7 +759,7 @@ function renderModelList() {
   list.append(...cc.notes);
   // A–Z by name (the owner's choice), whatever the provider's own order
   const byName = (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true });
-  const models = state.models.filter((m) => MODEL_FILTERS[modelFilter][1](m) && (!q || m.name.toLowerCase().includes(q) || m.id.includes(q)));
+  const models = state.models.filter((m) => filters[modelFilter][1](m) && (!q || m.name.toLowerCase().includes(q) || m.id.includes(q)));
   if (!models.length && !cc.rows.length) {
     list.append(el('p', 'hint pad', state.models.length ? 'No matches.' : 'Loading models…'));
     return;
@@ -766,12 +801,15 @@ function renderModelList() {
       hooks.ccLeave?.(); // a chat that had picked Claude Code is a normal chat again
       // a chat whose preset or character picks the model: this chat keeps the one picked here (neither is changed)
       const here = hooks.modelHere?.();
-      if (here?.decides && state.current) {
-        if (m.id === here.base) delete state.current.modelPin;
+      // a preset on Claude Code decides too (decision 388): a normal model picked here is this chat's only
+      const ccPreset = state.current ? hooks.ccPresetModel?.(state.current) : '';
+      if ((here?.decides || ccPreset) && state.current) {
+        if (m.id === here.base && !ccPreset) delete state.current.modelPin;
         else state.current.modelPin = m.id;
         if (state.current.messages.some((x) => !x.greeting)) persist();
-        const who = here.baseBy === 'preset' ? `its preset “${here.preset?.name}”` : here.persona?.name || 'its character';
-        if (m.id !== here.base) toast(`${m.name} for this chat – ${who} picks ${modelNameOf(here.base)} elsewhere`);
+        const who = ccPreset || here.baseBy === 'preset' ? `its preset “${here.preset?.name}”` : here.persona?.name || 'its character';
+        if (ccPreset) toast(`${m.name} for this chat – ${who} picks Claude Code elsewhere`);
+        else if (m.id !== here.base) toast(`${m.name} for this chat – ${who} picks ${modelNameOf(here.base)} elsewhere`);
         updateModelUI();
         openSheet('#model-sheet', false);
         return;

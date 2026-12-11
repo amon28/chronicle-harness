@@ -19,7 +19,7 @@ vi.mock('../../src/sandbox.js', () => ({
   wsPut: (w, p, data) => ((w.files[p] = { data }), p),
 }));
 
-const { runPcTool, pcHealth, pcDefs, pcPrompt, parsePairing, pcCall, DESTRUCTIVE, pcDanger, shortDiff } = await import('../../src/pcfiles.js');
+const { runPcTool, pcHealth, pcDefs, pcPrompt, parsePairing, pcCall, onPcMoved, DESTRUCTIVE, pcDanger, shortDiff } = await import('../../src/pcfiles.js');
 
 const SCRIPT = fileURLToPath(new URL('../../scripts/pc-files.py', import.meta.url));
 const SECRET = 'test-secret-123';
@@ -202,6 +202,78 @@ describe('full control, the QR code and the pairing link (decision 230)', () => 
     expect(parsePairing('chronicle://pc?u=javascript%3Aalert(1)&s=x')).toBeNull();
     expect(parsePairing('chronicle://run?token=x')).toBeNull();
     expect(parsePairing('https://example.com')).toBeNull();
+  });
+});
+
+describe('the home network and Tailscale: two addresses, the one that answers is used (decision 407)', () => {
+  const closedPort = async () => {
+    const { createServer } = await import('node:net');
+    const srv = createServer();
+    await new Promise((ok) => srv.listen(0, '127.0.0.1', ok));
+    const port = srv.address().port;
+    await new Promise((ok) => srv.close(ok));
+    return `http://127.0.0.1:${port}`;
+  };
+  afterAll(() => onPcMoved(null));
+  it('pc-files.py puts the Tailscale address in the link (and its QR code); the app reads it as the second address', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const link = execFileSync('python3', [SCRIPT, '--pairing-link', 'http://192.168.100.200:8766', 'Qx9-Zr_4aWm2Lk8pVt0yHnB3', '100.101.102.103'], { encoding: 'utf8' }).trim();
+    expect(link).toMatch(/^chronicle:\/\/pc\?u=http%3A%2F%2F192\.168\.100\.200%3A8766&s=Qx9-Zr_4aWm2Lk8pVt0yHnB3&n=[^&]+&t=100\.101\.102\.103$/);
+    expect(link.length).toBeLessThanOrEqual(134);
+    expect(parsePairing(link)).toMatchObject({ url: 'http://192.168.100.200:8766', alt: 'http://100.101.102.103:8766', secret: 'Qx9-Zr_4aWm2Lk8pVt0yHnB3' });
+    // no Tailscale: the link as before
+    const one = execFileSync('python3', [SCRIPT, '--pairing-link', 'http://192.168.100.200:8766', 'Qx9-Zr_4aWm2Lk8pVt0yHnB3'], { encoding: 'utf8' }).trim();
+    expect(one).not.toContain('&t=');
+    expect(parsePairing(one).alt).toBeUndefined();
+    expect(parsePairing('chronicle://pc?u=http%3A%2F%2F192.168.1.5%3A8766&s=x&t=evil.example%2Fpath').alt).toBeUndefined();
+    // the printed text names both addresses (listening on all networks: the Tailscale address is looked for)
+    const say = async (ts) => {
+      const p = spawn('python3', ['-u', SCRIPT, '--port', '0', '--no-qr', '--secret-stdin', root], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, PC_FILES_TAILSCALE: ts } });
+      p.stdin.end(SECRET + '\n');
+      let out = '';
+      p.stdout.on('data', (d) => (out += d));
+      for (let i = 0; i < 100 && !/Ctrl\+C/.test(out); i++) await new Promise((r) => setTimeout(r, 50));
+      p.kill();
+      return out;
+    };
+    expect(await say('100.101.102.103')).toMatch(/Address \(home network\): http:\/\/\S+:\d+\nAddress \(Tailscale\): +http:\/\/100\.101\.102\.103:\d+ +– works from anywhere/);
+    expect(await say('')).toMatch(/Tailscale: not found on this computer/);
+  });
+  it('the address in use does not answer: the other one is tried, used and kept; a slow answer from a live address is not sent twice', async () => {
+    const dead = await closedPort();
+    const moved = [];
+    onPcMoved((p) => moved.push(p.url));
+    const pc = { id: 'two', name: 'Two', url: dead, urls: [dead, ro.url], secret: SECRET };
+    expect(await pcHealth(pc)).toMatchObject({ folders: ['game'] });
+    expect(pc.url).toBe(ro.url);
+    expect(moved).toEqual([ro.url]);
+    // gone in the middle (no look first within a minute): the request fails, the other address answers it
+    const pc2 = { id: 'two', name: 'Two', url: dead, urls: [ro.url, dead], secret: SECRET };
+    expect((await runPcTool('pc_read', { path: 'game/README.md' }, ctx(pc2, 'auto'))).result).toContain('# My game');
+    expect(pc2.url).toBe(ro.url);
+    // both gone: said, with both addresses
+    const gone = await closedPort();
+    await expect(pcCall({ id: 'g', name: 'Gone', url: dead, urls: [dead, gone], secret: SECRET }, '/health')).rejects.toThrow(new RegExp(`Gone did not answer .* at ${dead} or ${gone}\\. Is pc-files\\.py still running`));
+    // a time-out where the address still answers /health: the request may have reached the PC – not sent again
+    const was = globalThis.__ocmPcHttp;
+    const calls = [];
+    globalThis.__ocmPcHttp = async (url, o) => {
+      calls.push(url);
+      if (url.endsWith('/health')) return { status: 200, body: JSON.stringify({ app: 'pc-files' }) };
+      if (url.startsWith('http://a')) throw new Error('Request timed out');
+      return { status: 200, body: '{"ok":true}' };
+    };
+    try {
+      const slow = { id: 'slow', name: 'Slow', url: 'http://a:1', urls: ['http://a:1', 'http://b:1'], secret: SECRET };
+      await pcCall(slow, '/health'); // the first look: both answer, the first in order... whichever is first
+      slow.url = 'http://a:1';
+      calls.length = 0;
+      await expect(pcCall(slow, '/write', { path: 'x' })).rejects.toThrow(/Slow did not answer \(Request timed out\)/);
+      expect(calls).toEqual(['http://a:1/write', 'http://a:1/health']);
+      expect(slow.url).toBe('http://a:1');
+    } finally {
+      globalThis.__ocmPcHttp = was;
+    }
   });
 });
 

@@ -1,3 +1,5 @@
+import { portraitOf } from '../rpmoods.js';
+import { isCardPicKey } from '../cardpics.js';
 import { trackSites } from '../perf.js';
 import { setIconPack } from '../icons.js';
 // The Settings sheet and its sub-screens: appearance, saved tools, MCP, OpenCode on PC, custom endpoints,
@@ -12,7 +14,7 @@ import { listTools as mcpListTools, setAuthSaver } from '../mcp.js';
 import { signIn, waitRedirect } from '../mcpauth.js';
 import { sandbox, deleteWorkspace, workspaceSummaries } from '../sandbox.js';
 import { workspaces } from '../store.js';
-import { streamBackup, readBackupFile, applyBackup } from '../backup.js';
+import { streamBackup, streamBackupOffThread, readBackupFile, applyBackup } from '../backup.js';
 import { usageSummary, clearUsage, chatSpend, sourceSpend, todayTokens } from '../usage.js';
 import { DEFAULT_MAIN, RP_GUIDE, IMPERSONATE_PROMPT } from '../rp.js';
 import { ensurePersonas } from '../personas.js';
@@ -164,7 +166,9 @@ $('#settings-sheet').addEventListener('change', (e) => e.target.closest('.set-pa
   }),
 );
 
+let defaultAtOpen = null; // the default persona when Settings opened: Done re-applies it only when it changed
 function openSettings(page) {
+  defaultAtOpen = defaultPersona().id;
   showSettingsPage(typeof page === 'string' ? page : !state.settings.apiKey ? 'account' : null);
   fillSettingsForm();
   openDrawer(false);
@@ -212,7 +216,7 @@ function fillSettingsForm({ refresh = false } = {}) {
   $('#pref-bg-dim').value = pref('bgDim');
   renderAccentRow();
   const bgKinds = [pref('chatBg'), pref('rpBg')];
-  $('#bg-photo-row').hidden = !bgKinds.some((k) => ['image', 'card', 'avatar'].includes(k));
+  $('#bg-photo-row').hidden = !bgKinds.some((k) => ['image', 'card', 'avatar', 'scene'].includes(k));
   $('#bg-photo').hidden = !bgKinds.includes('image');
   $('#pref-enter').checked = pref('enterSends');
   $('#pref-autotitle').checked = pref('autoTitle');
@@ -226,6 +230,10 @@ function fillSettingsForm({ refresh = false } = {}) {
   $('#pref-rp-names').checked = pref('rpNames');
   $('#pref-rp-noemoji').checked = pref('rpNoEmoji');
   $('#pref-rp-choices').checked = pref('rpChoices');
+  $('#pref-rp-pics').value = pref('rpPics');
+  $('#pref-web-pics').value = pref('webPics');
+  $('#pref-rp-portraits').value = pref('rpPortraits');
+  $('#pref-cc-rp-repeat').value = pref('ccRpRepeat');
   $('#pref-rp-trim').checked = pref('rpTrim');
   $('#pref-rp-fixmarks').checked = pref('rpFixMarks');
   $('#pref-rp-lore').checked = pref('rpLore');
@@ -379,6 +387,10 @@ function readSettingsForm() {
     rpNames: $('#pref-rp-names').checked,
     rpNoEmoji: $('#pref-rp-noemoji').checked,
     rpChoices: $('#pref-rp-choices').checked,
+    rpPics: $('#pref-rp-pics').value,
+    webPics: $('#pref-web-pics').value,
+    rpPortraits: $('#pref-rp-portraits').value,
+    ccRpRepeat: $('#pref-cc-rp-repeat').value,
     rpTrim: $('#pref-rp-trim').checked,
     rpFixMarks: $('#pref-rp-fixmarks').checked,
     rpLore: $('#pref-rp-lore').checked,
@@ -482,7 +494,9 @@ function readSettingsForm() {
 $('#save-settings').onclick = () => {
   readSettingsForm();
   openSheet('#settings-sheet', false);
-  if (!state.current.messages.length) state.current.personaId = defaultPersona().id;
+  // a chat not started yet follows a NEW default persona – not one picked for it on the start screen, and never a group
+  const def = defaultPersona().id;
+  if (!state.current.messages.length && !state.current.group && def !== defaultAtOpen) state.current.personaId = def;
   updateHeader();
   updateToolsChip();
   renderMessages();
@@ -531,7 +545,7 @@ for (const [id, key, conv] of [['#pref-theme', 'theme'], ['#pref-bg', 'chatBg'],
     setPref(key, v);
     applyPrefs();
       const bgKinds = [pref('chatBg'), pref('rpBg')];
-    $('#bg-photo-row').hidden = !bgKinds.some((k) => ['image', 'card', 'avatar'].includes(k));
+    $('#bg-photo-row').hidden = !bgKinds.some((k) => ['image', 'card', 'avatar', 'scene'].includes(k));
     $('#bg-photo').hidden = !bgKinds.includes('image');
     if ((key === 'chatBg' || key === 'rpBg') && v === 'image' && !state.settings.bgImage) $('#bg-photo-input').click();
     if (key === 'theme') document.querySelectorAll('.code-wrap.diagram').forEach((w) => {
@@ -1087,7 +1101,7 @@ $('#backup-export').onclick = async () => {
     readSettingsForm();
     const d = new Date();
     const name = `chronicle-backup-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.zip`;
-    const { size, stats } = await shareStream(name, (sink) => streamBackup(state.settings, { includeKeys: $('#backup-keys').checked, onProgress: (t) => ($('#backup-status').textContent = '⏳ ' + t) }, sink));
+    const { size, stats } = await shareStream(name, (sink) => streamBackupOffThread(state.settings, { includeKeys: $('#backup-keys').checked, onProgress: (t) => ($('#backup-status').textContent = '⏳ ' + t) }, sink));
     setPref('lastBackup', Date.now());
     $('#backup-status').textContent = `Backed up ${stats.chats} chats, ${stats.personas} personas, ${stats.memories} memories, ${stats.files} files (${fmtBytes(size)}). Save it to Drive or Files from the share menu.`;
   } catch (e) {
@@ -1267,7 +1281,13 @@ async function renderStorage() {
     .sort((a, b) => b.bytes - a.bytes);
   const arts2 = Object.entries(arts)
     .filter(([, url]) => url)
-    .map(([id, url]) => ({ id, p: state.settings.personas.find((p) => p.id === id), bytes: Math.round(url.length * 0.75) }))
+    .map(([id, url]) => {
+      // an expression portrait (decision 414) belongs to its character
+      const pt = portraitOf(id);
+      // a picture in a character's texts (decision 430): the first character whose texts show it
+      if (isCardPicKey(id)) return { id, p: state.settings.personas.find((p) => JSON.stringify([p.card, p.description]).includes('card-pic:' + id.slice(8))), textPic: true, bytes: Math.round(url.length * 0.75) };
+      return { id, p: state.settings.personas.find((p) => p.id === (pt ? pt.personaId : id)), mood: pt?.mood, bytes: Math.round(url.length * 0.75) };
+    })
     .sort((a, b) => b.bytes - a.bytes);
   const sum = (l) => l.reduce((n, x) => n + x.bytes, 0);
   const settingsBytes = approxSize(state.settings);
@@ -1309,14 +1329,21 @@ async function renderStorage() {
       renderStorage();
     }, true)), 'No files in any chat.');
   section(`🖼 Full-size character art (${arts2.length})`, arts2, sum(arts2), (x) =>
-    line(x.p ? x.p.name : '(deleted character)', x.bytes, btn(x.p ? 'Remove art' : 'Delete', async () => {
-      if (x.p && !confirm(`Remove ${x.p.name}'s full-size art? The small avatar stays.`)) return;
+    line(x.textPic ? (x.p ? `${x.p.name} – picture in its texts` : '(picture no character shows now)') : x.p ? x.p.name + (x.mood ? ` – ${x.mood} portrait` : '') : '(deleted character)', x.bytes, btn(x.p ? (x.mood || x.textPic ? 'Remove' : 'Remove art') : 'Delete', async () => {
+      if (x.p && !confirm(x.textPic ? `Remove this picture from ${x.p.name}'s texts? Its place shows a note instead.` : x.mood ? `Remove ${x.p.name}'s ${x.mood} portrait?` : `Remove ${x.p.name}'s full-size art? The small avatar stays.`)) return;
+      if (!x.p && x.textPic && !confirm('Delete this picture? An older chat that opened with it shows a note in its place.')) return;
       await art.remove(x.id);
-      if (x.p) {
+      // a picture in texts: the texts keep its address, which shows a note now
+      if (x.textPic) {
+        /* nothing else to change */
+      } else if (x.p && x.mood) {
+        if (x.p.look?.portraits) x.p.look.portraits = x.p.look.portraits.filter((m) => m !== x.mood);
+        saveSettings(state.settings);
+      } else if (x.p) {
         delete x.p.hasArt;
         saveSettings(state.settings);
       }
-      toast(x.p ? 'Full art removed' : 'Deleted');
+      toast(x.textPic ? 'Picture removed' : x.p ? 'Full art removed' : 'Deleted');
       renderStorage();
     }, true)), 'No full-size art saved.');
   if (pics.length)

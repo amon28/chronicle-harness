@@ -22,7 +22,13 @@ let lpath = '/root'; // Linux: the folder shown
 let lres = null; // Linux: the listing of lpath ({ real, all, total } or { error })
 let lsizes = {}; // Linux: du sizes of the folders in lpath (name -> bytes)
 let lsized = false; // …and whether that count is done
+let ltotal = null; // Linux: lpath's size from its parent's count, while its own folders are counted (decision 441)
 const SIZE_CAP = 300; // folders sized in one go
+// the sizes counted, by folder (decision 441): going into a folder and back shows them at once instead of counting
+// again; counted again (quietly, the old ones shown meanwhile) only when they are older than SIZE_FRESH
+const sizeCache = new Map(); // real path -> { at, sizes }
+const SIZE_FRESH = 60000;
+const SIZE_KEEP = 60; // folders remembered
 let pdir = ''; // phone folder: the folder shown
 let pfiles = null; // phone folder: every file in it (one listing per visit)
 let selecting = false;
@@ -361,20 +367,36 @@ async function linuxGo(path) {
   }
   lpath = r.real; // a link followed: the bar shows where it really is
   lres = r;
-  lsizes = {};
-  lsized = false;
+  const dirs = r.all.filter((e) => e.isDir && e.kind !== 'link').map((e) => e.name).slice(0, SIZE_CAP);
+  const known = sizeCache.get(lpath);
+  // what was counted before (decision 441): the folders still here, at once
+  lsizes = known ? Object.fromEntries(dirs.filter((n) => known.sizes[n] !== undefined).map((n) => [n, known.sizes[n]])) : {};
+  lsized = !!known || !dirs.length;
+  // the folder's own total from its parent's count, until its folders are counted
+  ltotal = known ? null : sizeCache.get(parentOf(lpath))?.sizes[lpath.split('/').pop()] ?? null;
   render();
   // every folder's size (decision 192), counted after the listing is on screen – one du for all of them; a folder that
   // takes long (node_modules) shows "size…" until it is done
-  const dirs = r.all.filter((e) => e.isDir && e.kind !== 'link').map((e) => e.name).slice(0, SIZE_CAP);
-  if (dirs.length) {
-    const sizes = await folderSizes(lpath, dirs).catch(() => ({}));
-    if (lpath === r.real && lres === r) {
-      lsizes = sizes;
-      lsized = true;
-      render();
-    }
-  } else lsized = true;
+  if (!dirs.length || (known && Date.now() - known.at < SIZE_FRESH)) return;
+  const sizes = (await folderSizes(lpath, dirs).catch(() => null)) || {};
+  const here = lpath === r.real && lres === r;
+  // stopped (another folder opened) or nothing came back: not remembered; what is shown stays
+  if (!Object.keys(sizes).length) {
+    if (here && !lsized) ((lsized = true), (ltotal = null), render());
+    return;
+  }
+  remember(r.real, sizes);
+  if (here) {
+    lsizes = sizes;
+    lsized = true;
+    ltotal = null;
+    render();
+  }
+}
+function remember(path, sizes) {
+  sizeCache.delete(path);
+  sizeCache.set(path, { at: Date.now(), sizes });
+  while (sizeCache.size > SIZE_KEEP) sizeCache.delete(sizeCache.keys().next().value);
 }
 
 let placesCache = null; // read once per visit to Files
@@ -438,7 +460,7 @@ async function renderLinux(mine) {
   // the folder's total: its files and the folders in it (once their sizes are counted)
   const filesBytes = lres.all.filter((e) => !e.isDir && e.kind !== 'link').reduce((n, e) => n + (e.size || 0), 0);
   const total = lsized ? filesBytes + Object.values(lsizes).reduce((n, b) => n + b, 0) : 0;
-  $('#wsm-summary').textContent = `${plural(nd, 'folder')} · ${plural(lres.all.length - nd, 'file')} · ${lsized ? fmtBytes(total) : 'size…'}${q ? ` · ${all.length} match` : ''}`;
+  $('#wsm-summary').textContent = `${plural(nd, 'folder')} · ${plural(lres.all.length - nd, 'file')} · ${lsized ? fmtBytes(total) : ltotal !== null ? fmtBytes(ltotal) : 'size…'}${q ? ` · ${all.length} match` : ''}`;
   if (!lres.all.length) list.append(el('p', 'hint', 'This folder is empty.'));
   else if (!all.length) list.append(el('p', 'hint', 'Nothing here matches.'));
   fill(list, ents, (e) => {

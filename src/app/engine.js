@@ -3,8 +3,11 @@
 import { parseContextError, fitAfterContextError } from '../contexterror.js';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { CC_MODEL, isCcModel, streamChat, needsProxy, SAMPLER_KEYS, getUsage, setParamDroppedListener } from '../api.js';
+import { canCallModel } from '../models.js';
 import { backgroundNotice, pausedSince } from '../bgstate.js';
 import { logError } from '../errorlog.js';
+import { exitNotes } from '../exits.js';
+import { allTextModels, fileName } from '../ondevice.js';
 import { withLocalFigures } from '../localfigures.js';
 import { beginStep, cancelJob, failJob, filesSummary, finishJob, getJob as getModelJob, jobListText, jobStatusText, jobsOf, loadJobs, markRead, noteActivity, noteFileChanges, noteOverwrites, noteQueue, noteShellJob, snapshotFiles as jobSnapshot, startJob } from '../modeljobs.js';
 loadJobs(); // ask_model jobs of earlier app runs (decision 181)
@@ -15,7 +18,7 @@ import { fileToPrompt } from '../files.js';
 import { ensureVectors, loadEmbedder, similarities } from '../embed.js';
 import { newMemory, setSim, setBulletSim, textKey, bulletsOf, episodesFor, selectStory, storyUnits, learnBatch, memoryBlock, dropReferenceLeaks, extractMemories, applyMemoryChanges, worthLearning, pickLearnModel, learnCandidates, visibleMemories, extractEpisode, applyEpisode, isEvent, snapshotMemories, diffMemories, revertMemoryLog, applyMemoryLog } from '../memory.js';
 import { mentionedMembers, groupBlock, pickSpeakers, mergeSameRole } from '../group.js';
-import { guidanceFor, toolDefs, toolLabel, toolsSystemPrompt, runTool, skillDefs } from '../tools.js';
+import { changedGuidance, guidanceFor, guideSigs, toolDefs, toolLabel, toolsSystemPrompt, runTool, skillDefs } from '../tools.js';
 import { askableModels, ccAliasName, ccEnabled, ccSkillNote, ccToolRefusal, ccSpillHint, checkArgs, crossTools, listModelsText, mcpToolList } from '../cctools.js';
 import { ORIGIN_MODEL } from '../cctask.js';
 import { agentTurnForModel } from '../acp.js';
@@ -43,7 +46,7 @@ import { lineDiff, collapseDiff, wordDiff } from '../diff.js';
 import { repairArgs } from '../argcheck.js';
 import { mcpReadOnly } from '../mcphints.js';
 import { cacheBreak, cacheBreakText, requestShape } from '../cachediag.js';
-import { flattenToolTurns, pruneBoundary, roundsToTrim, trimResult, wrapUpNote } from '../context.js';
+import { flattenToolTurns, flatToolsFor, pruneBoundary, reasoningBackRefused, reasoningEchoRefused, roundsToTrim, textToolCalls, toolTurnsRefused, trimResult, withoutReasoning, wrapUpNote } from '../context.js';
 import { chanting, cutChant, repeatGuard, goalNudge, GOAL_NUDGES, GOAL_STEPS, takeDue, QUIET_TOKEN, isNothingNew, recordRun } from '../autonomy.js';
 import { sendFileToApp } from '../phonectl.js';
 import { shellDanger } from '../shellguard.js';
@@ -75,7 +78,7 @@ import { CORRECT_SYSTEM, POLISH_SYSTEM, buildCorrect, buildPolish, cleanRewrite 
 import { autoTitle, chatDeleted, convListChanged, loadConvs, openSheet, persist, refreshUsage, resetUsageAt, selectConv } from './chatlist.js';
 import { attaching, hideSlash, openModels, renderAttachments, updateSlash } from './composer.js';
 import { applyToolPicks } from '../toolset.js';
-import { $, cardFor, chatPersona, enabledToolsAll, convIsRp, copyText, currentModel, effortOptions, el, enabledTools, fmtUsage, groupMembers, hooks, isGroup, lorebookById, memoryOn, personaById, personas, pref, state, supportsImages, toast, toolsOn, uid, userName, userPersona } from './core.js';
+import { $, cardFor, chatPersona, personaTools, enabledToolsAll, convIsRp, copyText, currentModel, effortOptions, el, enabledTools, fmtUsage, groupMembers, hooks, isGroup, lorebookById, memoryOn, personaById, personas, pref, state, supportsImages, toast, toolsOn, uid, userName, userPersona } from './core.js';
 import { updateFilesChip, wsMem } from './extras.js';
 import { findModel } from '../delegate.js';
 import { lanUsable, netKey } from '../lan.js';
@@ -90,6 +93,8 @@ import { todayKey, todayTokens, sourceOfCalls } from '../usage.js';
 import { LORE_SYSTEM, buildLoreRequest, parseLoreSuggestions } from '../lorehelp.js';
 import { LIVING_LORE_SYSTEM, applyLivingChanges, buildLivingRequest, chatBook, livingSummary, parseLivingChanges, undoLivingChanges } from '../livinglore.js';
 import { canSpeak, canListen, speak, stopSpeaking, listen, speechText, isSpeaking } from '../speech.js';
+import { drawNewPics, picsOffered, scenesOn } from './rppics-ui.js';
+import { cardPicText } from '../cardpics.js';
 
 // a reply drawn again after a picture step: rerenderLast draws only the last message, so a reply that is no longer the
 // last one is drawn where it is (decision 323 review)
@@ -99,6 +104,7 @@ function drawMsg(conv, msg) {
   if (i >= 0 && i < conv.messages.length - 1) repaintMessage(i);
   else rerenderLast();
 }
+hooks.drawMsg = drawMsg; // a reply's picture drawn (decision 413)
 
 // ---------- sending ----------
 /** Lorebooks of the persona and the chat, matched against the recent messages. */
@@ -127,6 +133,16 @@ function autoLoreIds(conv, persona) {
   const ids = lead || sc ? [sc?.lorebookId, lead?.lorebookId] : [persona?.lorebookId, ...(isGroup(conv) ? groupMembers(conv).map((p) => p.lorebookId) : [])];
   return [...ids, userPersona(conv)?.lorebookId].filter(Boolean); // + the world info of the persona you play as
 }
+
+/** The entries with picture words in this chat's lorebooks (decision 415): a picture that names one keeps its look. */
+hooks.chatLore = (conv) => {
+  if (!conv) return [];
+  const lead = leadOf(conv);
+  const sc = sceneOf(conv);
+  const persona = chatPersona(conv);
+  const ids = (lead || sc ? [sc?.lorebookId, lead?.lorebookId, ...(conv.lorebookIds || [])] : [persona?.lorebookId, ...(conv.lorebookIds || []), ...(isGroup(conv) ? groupMembers(conv).map((p) => p.lorebookId) : [])]).concat(userPersona(conv)?.lorebookId).filter(Boolean);
+  return [...new Set(ids)].map(lorebookById).filter(Boolean).flatMap((b) => (b.entries || []).filter((e) => e.pic && e.enabled !== false));
+};
 
 function loreFor(conv, persona) {
   if (!pref('rpLore') && isRpConv(conv, persona)) return { before: '', after: '', depth: [], text: '', hits: [] };
@@ -338,6 +354,10 @@ function apiMessages(conv = state.current, { agent = false, wsCount = 0, persona
   if (lore.after && !off.has('lore')) parts.push(X(`[World info]\n${lore.after}`));
   if (rp && pref('rpNoEmoji')) parts.push(P('rp_no_emoji'));
   if (rp && !agent && (conv.choices ?? pref('rpChoices'))) parts.push(X(P('rp_choices')));
+  // pictures in replies (decision 413): told how to ask for one, when they are on and an image model is here
+  if (rp && picsOffered()) parts.push(X(P('rp_pictures')));
+  // the story's places as the background (decision 414): asked for a scene picture when the place changes
+  if (rp && picsOffered() && scenesOn()) parts.push(X(P('rp_scenes')));
   // What changes with every reply (the scene sheet, recalled moments) is NOT put here: it goes after the chat
   // history (see 8b), so the start of the prompt stays the same from turn to turn and the provider's cache hits.
   const late = [];
@@ -365,7 +385,7 @@ function apiMessages(conv = state.current, { agent = false, wsCount = 0, persona
   // your own words from other chats with this persona (worked out after the last reply; off by default)
   const past = !rp && !group && !isGuest && pref('crossRecall') && memoryOn(conv, me) && !off.has('memory') ? crossCache.get(conv.id) : null;
   if (past?.personaId === me.id && past.hits.length) late.unshift(pastBlock(past.hits));
-  if (agent && !isLocalModel(modelId || conv.model)) parts.push(toolsSystemPrompt({ ...enabledTools(conv), memoryTool: memoryOn(conv, me), lazy: pref('lazyTools') !== false || leanFor(modelId || conv.model), lean: leanFor(modelId || conv.model), picked: chatPersona(conv)?.toolPicks?.on, bypass: isBypass(conv), agentsMd: agentsInstructions(wsMem.get(conv.id)?.files) }, wsCount, conv.phoneFolder, agentModeOf(conv), conv.lastReview));
+  if (agent && !isLocalModel(modelId || conv.model)) parts.push(toolsSystemPrompt({ ...enabledTools(conv), memoryTool: memoryOn(conv, me), lazy: pref('lazyTools') !== false || leanFor(modelId || conv.model), lean: leanFor(modelId || conv.model), picked: personaTools(chatPersona(conv)).toolPicks?.on, bypass: isBypass(conv), agentsMd: agentsInstructions(wsMem.get(conv.id)?.files) }, wsCount, conv.phoneFolder, agentModeOf(conv), conv.lastReview));
   // output style (per chat, else the default): built in, or from the project's .chronicle/styles/
   const style = stylePrompt(conv.outputStyle || pref('outputStyle'), projectStyles(wsMem.get(conv.id)?.files, wsText));
   if (style && !rp) parts.push(style);
@@ -394,6 +414,9 @@ function apiMessages(conv = state.current, { agent = false, wsCount = 0, persona
   // the model this request goes to (a retry with another model, a group member's own) – not the chat's last one
   const model = state.models.find((x) => x.id === (modelId || conv.model));
   const reasoningField = model?.api?.['chat-completions']?.compatibility?.reasoning_field;
+  // a thinking model the catalog says nothing about (decision 444): its reasoning goes back in the field it came in,
+  // within the reply – without it some re-plan each step and say the same things again – unless it refused that
+  const echoReasoning = !reasoningBackRefused(state.settings, modelId || conv.model);
   const hist = [];
   const from = conv.summary?.upto || 0;
   // tool results of earlier turns were already acted on: sent again only as a short head (the full ones stay in the chat)
@@ -429,7 +452,8 @@ function apiMessages(conv = state.current, { agent = false, wsCount = 0, persona
         if (r.calls.length) a.tool_calls = r.calls.map((c, ci) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: dead?.args.get(`${mi}:${ri}:${ci}`) ?? (c.arguments || '{}') } }));
         else if (!a.content) a.content = '(working)'; // a goal-check round: some providers refuse an empty assistant turn
         // reasoning models (e.g. DeepSeek) want their reasoning back during a tool-calling turn
-        if (m.streaming && reasoningField && r.reasoning) a[reasoningField] = r.reasoning;
+        const rf = echoReasoning && (reasoningField || r.reasoningKey);
+        if (m.streaming && rf && r.reasoning) a[rf] = r.reasoning;
         push(a);
         for (const [ci, c] of r.calls.entries()) push({ role: 'tool', tool_call_id: c.id, content: dead?.results.get(`${mi}:${ri}:${ci}`) ?? (oldSnaps.has(c) ? stubSnapshot(c.result) : trim ? trimResult(c.result ?? 'Cancelled.') : (c.result ?? 'Cancelled.')) });
         // images the agent asked to see (view_images): tool results can only hold text, so they follow as a user turn
@@ -456,7 +480,7 @@ function apiMessages(conv = state.current, { agent = false, wsCount = 0, persona
       continue;
     }
     const raw = rxPrompt(rp ? X(m.content) : m.content, 'user', me.id);
-    const text = [...(m.files || []).map((f) => fileToPrompt(f, agent)), raw, m.atFiles?.length ? atFilesBlock(m.atFiles) : '', agent && m.hookNote ? `[Context from the user's hooks]\n${m.hookNote}` : ''].filter(Boolean).join('\n\n');
+    const text = [...(m.files || []).map((f) => fileToPrompt(f, agent)), raw, m.atFiles?.length ? atFilesBlock(m.atFiles) : '', agent && m.hookNote ? `[Context from the user's hooks]\n${m.hookNote}` : '', agent && m.toolsNote ? m.toolsNote : ''].filter(Boolean).join('\n\n');
     if (m.images?.length && !imageTurns.has(mi)) {
       // an older picture: its name stands in for it (the files are in the chat's workspace: view_images shows one again)
       const labels = m.images.map((_, n) => (m.imagePaths?.[n] ? m.imagePaths[n] : `image ${n + 1}`));
@@ -527,14 +551,21 @@ function apiMessages(conv = state.current, { agent = false, wsCount = 0, persona
   if (phi.trim()) out.push({ role: 'system', content: X(phi) });
   if (mode === 'continue') out.push({ role: 'system', content: X(P('rp_continue')) });
   else if (mode === 'impersonate') out.push({ role: 'system', content: X((rp && RP('rpImpersonate')?.trim()) || IMPERSONATE_PROMPT) });
-  else if (mode === 'goon') out.push({ role: 'system', content: X(P('rp_go_on')) });
+  else if (mode === 'goon') out.push({ role: 'system', content: X(P(rp || group ? 'rp_go_on' : 'go_on')) });
   else if (group) out.push({ role: 'system', content: X(P('group_nudge')) });
   // retry with guidance: a one-off instruction for this reply
   if (guidance?.trim()) out.push({ role: 'system', content: X(P('retry_guidance', { guidance: guidance.trim() })) });
   // assistant prefill: the reply continues from this text (not shown in the chat)
   if (rp && mode === 'normal' && !agent && RP('rpPrefill')?.trim()) out.push({ role: 'assistant', content: X(RP('rpPrefill')) });
-  return multi ? mergeSameRole(out) : out;
+  return noCardPics(multi ? mergeSameRole(out) : out);
 }
+/** A picture kept from a character's text (decision 430) reaches the model as a note with its caption. */
+const noCardPics = (list) =>
+  list.map((m) => {
+    if (typeof m.content === 'string') return m.content.includes('card-pic:') ? { ...m, content: cardPicText(m.content) } : m;
+    if (Array.isArray(m.content) && m.content.some((c) => typeof c?.text === 'string' && c.text.includes('card-pic:'))) return { ...m, content: m.content.map((c) => (typeof c?.text === 'string' ? { ...c, text: cardPicText(c.text) } : c)) };
+    return m;
+  });
 
 /**
  * A one-on-one roleplay on Claude Code (decision 238). Claude Code keeps one long session, so the roleplay prompt is
@@ -542,7 +573,8 @@ function apiMessages(conv = state.current, { agent = false, wsCount = 0, persona
  * - rpSessionPrompt: what stays the same (main prompt, card, scenario, your persona, example dialogue), given when the
  *   session starts. What changes as the story goes (world info, story memory, memories, recall, the scene sheet) is
  *   left out, or every change would start a new session and send the whole chat again.
- * - rpTurnContext: what this reply needs now, sent with each message (decision 305) as { before, after }:
+ * - rpTurnContext: what this reply needs now, sent with each message (decision 305) as { before, after }, and as
+ *   `pieces` for trimTurn, which leaves out what the session already has unchanged (decision 403):
  *   - before your message: the world-info entries the last messages trigger, the card's depth prompt, the author's note,
  *     and the preset's note when it sits deeper than the last message;
  *   - after it, where the post-history instructions go for every other model: those instructions, the preset's note at
@@ -578,19 +610,22 @@ hooks.rpTurnContext = (conv) => {
   const RP = (k) => presetPref(state.settings, conv, k, pref);
   const off = new Set(conv.ctxOff || []);
   const card = me.cardMode ? cardFor(me, conv) : null;
-  const lore = off.has('lore') ? { before: '', after: '', depth: [] } : loreFor(conv, me);
+  const lore = off.has('lore') ? { hits: [] } : loreFor(conv, me);
+  // each part on its own (decision 403): one that has not changed since the session got it is not sent again
   const before = [];
   const after = [];
-  const world = [lore.before, lore.after, ...(lore.depth || []).map((d) => d.content)].filter((x) => x && x.trim()).map(X);
-  if (world.length) before.push(`[World info for this moment]\n${world.join('\n')}`);
-  if (card?.depth_prompt?.prompt?.trim()) before.push(X(card.depth_prompt.prompt));
-  if (conv.authorsNote?.text?.trim()) before.push(X(`[Author's note: ${conv.authorsNote.text.trim()}]`));
-  if (RP('rpNote')?.trim()) (Number(RP('rpNoteDepth')) > 0 ? before : after).push(X(RP('rpNote').trim()));
+  for (const h of lore.hits || []) if (h.entry?.content?.trim()) before.push({ k: 'world', t: X(h.entry.content.trim()) });
+  if (card?.depth_prompt?.prompt?.trim()) before.push({ k: 'depth', label: "the card's depth prompt", t: X(card.depth_prompt.prompt) });
+  if (conv.authorsNote?.text?.trim()) before.push({ k: 'author', label: "the author's note", t: X(`[Author's note: ${conv.authorsNote.text.trim()}]`) });
+  if (RP('rpNote')?.trim()) (Number(RP('rpNoteDepth')) > 0 ? before : after).push({ k: 'note', label: "the preset's note", t: X(RP('rpNote').trim()) });
   const phi = card?.post_history_instructions?.trim() ? card.post_history_instructions.replace(/\{\{original\}\}/gi, RP('rpPhi') || '') : RP('rpPhi') || '';
-  if (phi.trim()) after.push(X(phi));
+  if (phi.trim()) after.push({ k: 'phi', label: 'the instructions above on how to write', t: X(phi) });
   const max = samplerOpts(conv, me).samplers?.max_tokens;
-  if (max > 0) after.push(`Length: at most about ${Math.max(20, Math.round((max * 0.75) / 10) * 10)} words.`);
-  return { before: before.join('\n\n'), after: after.join('\n\n') };
+  if (max > 0) after.push({ k: 'len', t: `Length: at most about ${Math.max(20, Math.round((max * 0.75) / 10) * 10)} words.` });
+  // the whole of it, as the inspector shows it and as it went before decision 403
+  const world = before.filter((p) => p.k === 'world').map((p) => p.t);
+  const full = (list) => list.filter((p) => p.k !== 'world').map((p) => p.t);
+  return { before: [world.length ? `[World info for this moment]\n${world.join('\n')}` : '', ...full(before)].filter(Boolean).join('\n\n'), after: full(after).join('\n\n'), pieces: { before, after } };
 };
 hooks.rpCharName = (conv) => rpCtx(conv, chatPersona(conv)).char;
 
@@ -607,6 +642,29 @@ const Device = globalThis.__ocmDevice || (Capacitor.isNativePlatform() ? registe
 const Phone = globalThis.__ocmPhone || (Capacitor.isNativePlatform() ? registerPlugin('Phone') : null);
 // all files access (Settings › Connections › Linux terminal): the shell's prompt says /sdcard is there
 Device?.status?.().then((s) => setShellStorage(!!s?.allFiles)).catch(() => {});
+// why the app stopped since it last looked (decision 406): Android's record, into the error log once each
+const checkExits = () =>
+  Phone?.lastExits?.()
+    .then((r) => {
+      let seen = 0;
+      try {
+        seen = Number(localStorage.getItem('ocm_exitsSeen')) || Date.now() - 864e5; // the first look: the last day only
+      } catch {}
+      // decision 434: the model by its name in the list, not its file's
+      if (Array.isArray(r?.llama)) r = { ...r, llama: r.llama.map((x) => ({ ...x, model: allTextModels().find((m) => fileName(m) === x?.model)?.name || x?.model })) };
+      const out = exitNotes(r, seen);
+      for (const n of out.notes) logError('android', n);
+      if (out.told.length) toast(out.told.at(-1), 9000); // decision 433: the on-device model ended with the app
+      try {
+        localStorage.setItem('ocm_exitsSeen', String(out.seen));
+      } catch {}
+    })
+    .catch(() => {});
+setTimeout(checkExits, 4000);
+// a call into the Android side that failed without closing the app (decision 411) is logged when you come back to it
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') checkExits();
+});
 hooks.device = Device;
 hooks.intents = Intents; // the buttons under a map (Directions, Call…) hand over the same way
 hooks.setShellStorage = setShellStorage;
@@ -668,6 +726,7 @@ function workNotice() {
   if (ccHold) return { title: ccConv ? chatName(ccConv) : 'Claude Code', text: 'Claude Code is connected', uri: openUri(ccConv), stop: true };
   if (localWork.get('download')) return { title: 'Downloading on-device models', text: `${localWork.get('download')} download${localWork.get('download') === 1 ? '' : 's'} – paused ones resume where they stopped`, uri: 'chronicle://open', stop: true };
   if (localWork.get('image')) return { title: 'Making an image on this phone', text: 'Keeps going if you switch apps', uri: 'chronicle://open', stop: true };
+  if (localWork.get('transcribe')) return { title: 'Transcribing a recording on this phone', text: 'Keeps going if you switch apps', uri: 'chronicle://open', stop: true };
   if (anyBgLive()) return { title: 'Claude Code', text: 'A background task is running', uri: 'chronicle://open', stop: true };
   if (anyJobRunning()) return { title: 'A shell job is running', text: 'Kept alive until it ends', uri: 'chronicle://open', stop: true };
   return { title: 'Chronicle', text: 'Keeps going if you switch apps', uri: 'chronicle://open', stop: true };
@@ -697,6 +756,7 @@ function stopAllWork() {
     r.cancel?.();
   }
   hooks.stopLocalWork?.(); // downloads of on-device models pause, an image being made stops (decision 295)
+  hooks.stopTranscribe?.(); // and a recording being transcribed (decision 421)
   // Claude Code's background tasks too (those its adapter reported – the others cannot be asked to stop)
   for (const { convId, task } of allBgLive()) hooks.ccStopTask?.(state.convs.find((c) => c.id === convId), task);
   clearTimeout(jobHoldTimer);
@@ -707,7 +767,7 @@ function stopAllWork() {
   KeepAlive?.stop().catch(() => {});
 }
 hooks.stopAllWork = stopAllWork;
-/** Downloads and image making on the phone (decision 292) hold the background protection while they run. */
+/** Downloads, image making and transcribing on the phone (decisions 292, 421) hold the background protection while they run. */
 const localWork = new Map(); // 'download' | 'image' → how many
 const localBusy = () => [...localWork.values()].some((n) => n > 0);
 hooks.localWork = (kind, n) => {
@@ -823,6 +883,8 @@ function syncRuns() {
       if (keepAliveOn && !ccHold) holdForJobs();
       refreshWork(); // back to "Claude Code is connected" / "A shell job is running"
       if (document.hidden) notifyReplyDone();
+      // pictures in the replies, drawn by themselves when set so (decision 413): after the replies, one at a time
+      drawNewPics(state.convs?.find?.((c) => c.id === streamConvId) || state.current);
     }, 1200);
   }
   convListChanged(); // spinner beside the chats that are busy (drawn when the list is open, decision 239)
@@ -849,7 +911,7 @@ function endRun(conv, stream, { finished = false } = {}) {
       // as on screen (scheduleDrain): after a reply you stopped or one that failed, the queue waits for you
       if (!q[0].urgent && (state.stopped.has(conv.id) || conv.messages.at(-1)?.error)) return;
       const item = q.shift();
-      conv.messages.push({ role: 'user', content: item.text, at: Date.now(), ...(item.scheduled ? { scheduled: true } : {}) });
+      conv.messages.push({ role: 'user', content: item.text, at: Date.now(), ...(item.scheduled ? { scheduled: true, ...(item.schedIds ? { schedIds: item.schedIds } : {}) } : {}) });
       persist(conv);
       replyIn(conv);
     }, 500);
@@ -876,6 +938,13 @@ hooks.stopForeground = stopForeground;
 hooks.beginRun = beginRun;
 hooks.endRun = endRun;
 
+/** The reply answers a scheduled task (or tasks) all switched to "no vibration" in ⏰ Scheduled (decision 408). */
+export function noBuzz(conv) {
+  const u = [...(conv?.messages || [])].reverse().find((m) => m.role === 'user');
+  if (!u?.schedIds?.length) return false;
+  const tasks = u.schedIds.map((id) => (conv.schedules || []).find((t) => t.id === id) || (conv.schedDone || []).find((t) => t.id === id));
+  return tasks.every((t) => t?.buzz === false);
+}
 function notifyReplyDone() {
   if (!KeepAlive || !pref('notifyDone')) return;
   const conv = state.convs?.find?.((c) => c.id === streamConvId) || state.current;
@@ -891,6 +960,8 @@ function notifyReplyDone() {
     uri: `chronicle://open?conv=${encodeURIComponent(conv.id)}`,
     kind: 'reply',
     reply: !last.error,
+    // a scheduled task you switched to 🔕 (decision 408): shown, without vibrating
+    ...(noBuzz(conv) ? { quiet: true } : {}),
   }).catch(() => {});
 }
 
@@ -1451,7 +1522,7 @@ async function gateToolCall(conv, name, args, { signal, subject, onWait, via = '
  */
 hooks.ccTools = (conv, { origin = '' } = {}) => {
   const all = enabledTools(conv);
-  const on = ccEnabled(all, toolsOn(conv), chatPersona(conv)?.toolset?.skills !== false);
+  const on = ccEnabled(all, toolsOn(conv), personaTools(chatPersona(conv)).toolset?.skills !== false);
   // …and Chronicle's own models as helpers (ask_model, list_models), unless a model started this session (decision 167)
   return on ? [...mcpToolList(toolDefs(on)), ...crossTools({ delegate: !!all.delegate, origin })] : [];
 };
@@ -1652,7 +1723,7 @@ async function modelJobTool(conv, name, args) {
  * pre/post-tool hooks (they need the chat's shell). → { ok, result, images? }
  */
 /** Chronicle tools that never read or write the chat's own files: no workspace sync around them (decision 256). */
-const NO_FILE_TOOLS = new Set(['local_network', 'roleplay_presets', 'calendar', 'contacts', 'location', 'places', 'phone_status', 'phone_control', 'notifications', 'messages', 'memory', 'search_chats', 'read_chat', 'web_search', 'list_personas', 'read_persona', 'save_persona', 'edit_persona', 'save_lorebook', 'edit_lorebook', 'read_lorebook', 'shortcuts', 'phone_folder', 'phone_list', 'pc_list', 'pc_search', 'list_models', 'ask_model_status', 'ask_model_cancel', 'save_skill', 'edit_skill']);
+const NO_FILE_TOOLS = new Set(['local_network', 'roleplay_presets', 'test_roleplay_reply', 'calendar', 'contacts', 'location', 'places', 'phone_status', 'phone_control', 'usb_storage', 'notifications', 'messages', 'memory', 'search_chats', 'read_chat', 'web_search', 'list_personas', 'read_persona', 'save_persona', 'edit_persona', 'save_lorebook', 'edit_lorebook', 'read_lorebook', 'shortcuts', 'phone_folder', 'phone_list', 'pc_list', 'pc_search', 'list_models', 'ask_model_status', 'ask_model_cancel', 'save_skill', 'edit_skill']);
 /**
  * Chronicle's skills copied to Claude Code's folder now (decision 339 review): after a copy already under way (it may
  * have read the list before a save), once more – an unchanged set costs a hash per skill. At most 20 s: the answer
@@ -1724,8 +1795,11 @@ hooks.ccRunTool = async (conv, name, args, { signal, origin = '' } = {}) => {
     // the creator tools (decision 250): personas, characters, lorebooks, shortcuts – and a picture the user sent as the look
     creator: hooks.creator,
     presets: hooks.presetTool,
+    rpTest: hooks.rpTest, // test_roleplay_reply (decision 387)
     shortcuts: hooks.shortcuts,
     userImage: (n) => [...conv.messages].reverse().flatMap((m) => (m.role === 'user' ? [...(m.images || [])].reverse() : []))[n - 1] || null,
+    // the file as attached, kept in the chat's files with its settings (decision 431)
+    userImagePath: (n) => [...conv.messages].reverse().flatMap((m) => (m.role === 'user' ? [...(m.images || [])].map((_, i) => m.imagePaths?.[i] || '').reverse() : []))[n - 1] || null,
     signal,
     personaId: persona.id,
     memoryOff: !memoryOn(conv, persona), // decision 360
@@ -1865,6 +1939,7 @@ function streamOnce(run, msg, opts) {
   return new Promise((resolve, reject) => {
     let calls = null;
     let roundReasoning = '';
+    let reasoningKey = ''; // the field the reasoning came in (decision 444)
     let chanted = false;
     let lastChantCheck = 0;
     // speed: output tokens over the time from the first token to the end (the wait before it is reported apart)
@@ -1901,8 +1976,9 @@ function streamOnce(run, msg, opts) {
         }
         draw();
       },
-      onReasoning(t) {
+      onReasoning(t, key) {
         started();
+        if (key) reasoningKey = key;
         msg.reasoning += t;
         roundReasoning += t;
         draw();
@@ -1946,12 +2022,17 @@ function streamOnce(run, msg, opts) {
         // an on-device model (decision 353): no usage comes from a server, so the engine's own figures are the reply's –
         // its tokens, how fast it wrote and read, the wait for the first token, and its guesses (summed over tool rounds)
         if (info && (info.tokens > 0 || info.decodeTps > 0)) msg.usage = withLocalFigures(msg.usage, info);
+        // …and the context chip is exact for it too (decision 399): the engine counted the whole prompt it read
+        if (Number(info?.prompt) > 0 && isLocalModel(opts.model)) {
+          msg.ctx = { tokens: Number(info.prompt) + (Number(info.tokens) || 0), model: opts.model, at: Date.now() };
+          if (state.current === (run.conv || state.current)) updateContextChip();
+        }
         if (firstAt && roundOut) {
           const sp = msg.usage?.speed || {};
           const ms = Math.max(1, Date.now() - firstAt);
           msg.usage = { ...msg.usage, speed: { ms: (sp.ms || 0) + ms, out: (sp.out || 0) + roundOut, ttft: sp.ttft ?? firstAt - sentAt } };
         }
-        resolve({ toolCalls: calls, roundReasoning, reason, info });
+        resolve({ toolCalls: calls, roundReasoning, reasoningKey, reason, info });
       },
       onError: reject,
     });
@@ -1960,7 +2041,7 @@ function streamOnce(run, msg, opts) {
 }
 
 /** Claude (Anthropic provider): the thinking blocks of a round, kept with it so later requests send them back unchanged. */
-const keptOf = (r) => (r.info?.anthropic ? { anthropic: r.info.anthropic } : {});
+const keptOf = (r) => ({ ...(r.info?.anthropic ? { anthropic: r.info.anthropic } : {}), ...(r.reasoningKey ? { reasoningKey: r.reasoningKey } : {}) });
 
 /** The phone says it has no network (Android's connectivity, as the WebView reports it). */
 const offline = () => (globalThis.__ocmOffline != null ? !!globalThis.__ocmOffline : typeof navigator !== 'undefined' && navigator.onLine === false);
@@ -2281,7 +2362,7 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
     const { active, deferred } = splitDeferred(extra, conv.loadedTools || []);
     const more = { memoryTool: memoryOn(conv, persona), vision, agents: projectAgents(ws?.files, wsText), models: state.models, helperName: modelName(learnCandidates(state.models, pref('helperModel'), currentModel()).find((id) => state.models.some((x) => x.id === id)) || ''), advisorName: pref('advisorModel') ? modelName(pref('advisorModel')) : '' };
     // the persona's single tools on top of its groups: one given from a group that is off, one taken from a group that is on
-    const picks = chatPersona(conv)?.toolPicks;
+    const picks = personaTools(chatPersona(conv)).toolPicks;
     const all = applyToolPicks(
       toolDefs({ ...enabledTools(conv), ...more }, active.filter((d) => !picks?.off?.includes(d.function?.name))),
       picks,
@@ -2310,6 +2391,7 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
   let nudges = 0;
   // the done check: files changed and nothing run after them – sent back once to check (Settings › Tools & agent)
   const work = workTracker();
+  const outsideTurn = new Set(); // files the shell changed in clones outside /workspace (decision 402)
   let doneChecked = false;
   let todoChecked = false;
   let advisorCalls = 0;
@@ -2318,6 +2400,13 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
   // prompt hooks: run when you send a message; their output becomes context for it (exit 2 stops the message)
   const lastUser = [...conv.messages].reverse().find((x) => x.role === 'user');
   const canAsk = !quiet && !lastUser?.scheduled; // a scheduled run in the background has nobody to answer a question
+  // tools this chat loaded before an app update changed their guidance (decision 432): the new guidance, once, with
+  // this message – load_tools gave the old one, and it is not in the system prompt
+  if (first && agent && lastUser && !lastUser.toolsNote && conv.loadedTools?.length && (pref('lazyTools') !== false || leanFor(model))) {
+    const g = changedGuidance({ ...enabledTools(conv), lazy: true, lean: leanFor(model) }, conv.loadedTools, conv.toolGuides);
+    if (g.text) lastUser.toolsNote = `[The app was updated: new guidance for tools you loaded earlier in this chat – it replaces what load_tools said about them. Results of these tools earlier in the chat may be out of date (e.g. read_persona shows more now): call them again when you need what is current.]\n${g.text}`;
+    conv.toolGuides = g.sigs;
+  }
   if (first && agent && lastUser && !lastUser.hookNote && hookList('prompt').length) {
     msg.note = 'Running your prompt hooks…';
     redraw();
@@ -2339,6 +2428,9 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
         tools: currentTools(),
       };
       if (modHost.hasHook('beforeRequest')) reqOpts.messages = await modHost.beforeRequest(reqOpts.messages, { model, persona: { id: persona.id, name: persona.name } }); // mods may adjust the prompt
+      // a model that refused tool turns in their usual form gets them as text (decision 408)
+      let flatTools = flatToolsFor(state.settings, model);
+      if (flatTools) reqOpts.messages = flattenToolTurns(reqOpts.messages);
       perfMark(() => `prompt built (${reqOpts.messages.length} parts, ~${Math.round(JSON.stringify(reqOpts.messages).length / 4000)}K tokens)`);
       // Providers sometimes fail or answer with nothing (e.g. Chub's Cloudflare 520s): when no text has arrived
       // yet, wait a moment and try again, up to twice, before giving up.
@@ -2374,6 +2466,29 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
             reqOpts.messages = apiMessages(conv, { agent, wsCount: ws ? Object.keys(ws.files).length : 0, persona, guidance, mode: goOn ? 'goon' : 'normal', fitTo: fit, modelId: reqOpts.model });
             if (modHost.hasHook('beforeRequest')) reqOpts.messages = await modHost.beforeRequest(reqOpts.messages, { model, persona: { id: persona.id, name: persona.name } });
             msg.note = `The conversation is too long for ${modelName(reqOpts.model)}${tooLong.limit ? ` (it takes ${Math.round(tooLong.limit / 1000)}K tokens)` : ''} – ${folded ? 'folded the older messages into a structured record, sending it again…' : 'sending it again without the oldest messages…'}`;
+            msg.reasoning = '';
+            redraw();
+            tries = -1;
+            continue;
+          }
+          // the reasoning sent back in a tool step refused (decision 444): sent again without it, and not for a week
+          if (!run.stopped && noOutput() && reasoningEchoRefused(e) && reqOpts.messages.some((x) => x.role === 'assistant' && (x.reasoning_content != null || x.reasoning != null))) {
+            state.settings.noReasoningBack = { ...(state.settings.noReasoningBack || {}), [reqOpts.model]: Date.now() };
+            saveSettings(state.settings);
+            reqOpts.messages = withoutReasoning(reqOpts.messages);
+            logError('reply', `${modelName(reqOpts.model)} refused its reasoning sent back in a tool step – not sent for a week: ${String(e?.message || e).slice(0, 300)}`, { conv: conv.id, title: conv.title, model: modelName(reqOpts.model) });
+            tries = -1;
+            continue;
+          }
+          // the provider refused the tool results' form (SubQ Savant: "input/4/output: must be string"): sent again with the
+          // tool turns as text, and this model gets them that way for a week (decision 408)
+          if (!run.stopped && noOutput() && !flatTools && toolTurnsRefused(e) && reqOpts.messages.some((x) => x.role === 'tool' || x.tool_calls?.length)) {
+            flatTools = true;
+            state.settings.flatToolTurns = { ...(state.settings.flatToolTurns || {}), [reqOpts.model]: Date.now() };
+            saveSettings(state.settings);
+            reqOpts.messages = flattenToolTurns(reqOpts.messages);
+            logError('reply', `${modelName(reqOpts.model)} refused the tool results in their usual form – sending them as text from now on (a week): ${String(e?.message || e).slice(0, 300)}`, { conv: conv.id, title: conv.title, model: modelName(reqOpts.model) });
+            msg.note = `${modelName(reqOpts.model)} refused the tool results in their usual form – sending them as text…`;
             msg.reasoning = '';
             redraw();
             tries = -1;
@@ -2422,6 +2537,14 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
       }
       delete msg.note;
       msg.live = null;
+      // a model that gets its tool turns as text and wrote a call out the same way (decision 445): made, as it meant
+      if (flatTools && !run.stopped && !r.toolCalls?.length && msg.content) {
+        const found = textToolCalls(msg.content, [...currentTools(), ...(deferredNow || [])].map((d) => d.function?.name));
+        if (found.calls.length) {
+          r = { ...r, toolCalls: found.calls.map((c, i) => ({ id: `call_text${Date.now().toString(36)}${i}`, ...c })) };
+          msg.content = found.rest;
+        }
+      }
       if (!run.stopped && !r.toolCalls?.length) markCut(msg, r.reason, r.info);
       // a goal is open and it stopped talking: remind it and carry on (a few times in a row at most)
       if (!run.stopped && !r.toolCalls?.length && agent && goalOpen() && !msg.cut && nudges < GOAL_NUDGES && step + 1 < GOAL_STEPS) {
@@ -2582,9 +2705,12 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
           modSearch: (q, o) => modHost.runSearchSources(q, o),
           creator: hooks.creator,
           presets: hooks.presetTool,
+          rpTest: hooks.rpTest, // test_roleplay_reply (decision 387)
           shortcuts: hooks.shortcuts,
           mcpManage: hooks.mcpManage,
           userImage: (n) => [...conv.messages].reverse().flatMap((m) => (m.role === 'user' ? [...(m.images || [])].reverse() : []))[n - 1] || null,
+          // the file as attached, kept in the chat's files with its settings (decision 431)
+          userImagePath: (n) => [...conv.messages].reverse().flatMap((m) => (m.role === 'user' ? [...(m.images || [])].map((_, i) => m.imagePaths?.[i] || '').reverse() : []))[n - 1] || null,
           makeImage: hooks.makeImage && ((o) => hooks.makeImage({ ...o, convId: conv.id })), // the phone's image model (decisions 298, 306), kept in this chat's workspace (308)
           delegate: (prompt, signal, o = {}) => delegateTo(prompt, signal, conv, { ...o, tools: currentTools(), toolCtx }),
           // the user's Claude Code in Linux (decision 167): a hidden session in this chat's folder, only while offered here
@@ -2688,6 +2814,7 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
               const pick = pickToLoad(JSON.parse(toolCall.arguments || '{}'), deferredNow);
               conv.loadedTools = [...new Set([...(conv.loadedTools || []), ...pick.names])];
               const guide = guidanceFor({ ...enabledTools(conv), lazy: true, lean: leanFor(model) }, pick.names); // their guidance, kept out of the system prompt
+              if (pick.names.length) conv.toolGuides = guideSigs({ ...enabledTools(conv), lazy: true, lean: leanFor(model) }, pick.names, conv.toolGuides);
               res = pick.names.length
                 ? { ok: true, result: `${guide ? guide + '\n\n' : ''}Loaded ${pick.names.join(', ')}. You can call ${pick.names.length === 1 ? 'it' : 'them'} from your next step on.${pick.missing.length ? ` Not found: ${pick.missing.join(', ')}.` : ''}`, display: { path: pick.names.join(', ') } }
                 : { ok: false, result: `No tool matched${pick.missing.length ? ` (${pick.missing.join(', ')})` : ''}. The names are listed in load_tools' description.`, display: { error: 'no match' } };
@@ -2720,7 +2847,9 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
         if (argNote && res && typeof res.result === 'string') res = { ...res, result: `${argNote}\n${res.result}` };
         if (!blocked && !loop) guard.record(toolCall.name, toolCall.arguments, res.result);
         try {
-          work.record(toolCall.name, toolCall.arguments, { ok: res.ok !== false, paths: filesBefore ? changedPaths(filesBefore, ws.files) : [], hookRan, innerCheck, ran: checkRan(toolCall.name, res.result, { blocked: !!(blocked || loop) }) });
+          const outside = Array.isArray(res.meta?.outside) ? res.meta.outside : [];
+          for (const p of outside) outsideTurn.add(p);
+          work.record(toolCall.name, toolCall.arguments, { ok: res.ok !== false, paths: [...(filesBefore ? changedPaths(filesBefore, ws.files) : []), ...outside], hookRan, innerCheck, ran: checkRan(toolCall.name, res.result, { blocked: !!(blocked || loop) }) });
         } catch {
           /* the done check is extra: never cost the call */
         }
@@ -2748,13 +2877,16 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
         await Promise.all(together.map((c) => execCall(c, abort)));
       }
       // read-only calls next to each other (read_file ×3, grep, web_search…) run at the same time, like other harnesses
-      // do; anything that writes keeps its place in the order. Not while tool hooks are set (they share one shell).
-      const parallelOk = !(state.settings.hooks || []).some((h) => h.enabled !== false && /tool/.test(h.event));
+      // do; anything that writes keeps its place in the order. Also with tool hooks (decision 397): the shell takes one
+      // command at a time (decision 186) and each hook sets its own variables first, so two reads' hooks cannot mix
+      const parallelOk = true;
       const batches = [];
       for (const call of round.calls) {
         if (together.length > 1 && together.includes(call)) continue;
         const last = batches[batches.length - 1];
-        const reads = READ_PARALLEL.has(call.name) || mcpReadOnly(call.name);
+        // a shell command that only looks (ls, cat, grep, git status – decision 401) joins them; the shell itself still takes
+        // its commands one at a time, so two of these queue in it while a read_file next to them runs at once
+        const reads = READ_PARALLEL.has(call.name) || mcpReadOnly(call.name) || (call.name === 'shell' && !asksFirst('shell', call.arguments));
         if (parallelOk && reads && last?.read) last.calls.push(call);
         else batches.push({ read: parallelOk && reads, calls: [call] });
       }
@@ -2859,6 +2991,9 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
         }
       }
     }
+    // what the shell changed in a clone outside /workspace: listed under the reply, with no undo (decision 402)
+    if (outsideTurn.size) msg.outside = [...outsideTurn].slice(0, 60);
+    else delete msg.outside;
     // review mode: the changes the assistant staged for the phone folder are shown for you to accept or reject
     if (ws && phoneStage.size && conv.phoneFolder && !run.stopped) {
       const folder = conv.phoneFolder;
@@ -2938,7 +3073,7 @@ function goOn() {
  */
 function agentGoOn(conv, guidance = '') {
   const X = (t) => expandMacros(t || '', rpCtx(conv, chatPersona(conv)));
-  return hooks.acpRespond(conv, { say: X(P('rp_go_on')), guidance });
+  return hooks.acpRespond(conv, { say: X(P(isRpConv(conv) || isGroup(conv) ? 'rp_go_on' : 'go_on')), guidance });
 }
 /** The send button shows ▶▶ ("carry on") when nothing is typed and the story can go on. */
 function updateSendMode() {
@@ -2953,7 +3088,7 @@ function updateSendMode() {
   hooks.refreshFence?.();
   btn.classList.toggle('go-on', can);
   btn.setAttribute('aria-label', live && typing ? 'Queue this message – sent when the reply is done' : can ? 'Carry on – write the next message' : 'Send');
-  btn.title = can ? 'Carry on: the story continues with a new message' : 'Send';
+  btn.title = can ? (isRpConv(conv) || isGroup(conv) ? 'Carry on: the story continues with a new message' : 'Carry on: the reply goes on') : 'Send';
 }
 hooks.updateSend = updateSendMode;
 
@@ -3110,20 +3245,20 @@ async function runSchedules() {
     for (const t of due) {
       const live = conv.schedules.find((k) => k.id === t.id);
       if (live) recordRun(live, 'sent to the chat');
-      else conv.schedDone = [...(conv.schedDone || []), { id: t.id, prompt: t.prompt.slice(0, 300), at: now, result: 'sent to the chat' }].slice(-10);
+      else conv.schedDone = [...(conv.schedDone || []), { id: t.id, prompt: t.prompt.slice(0, 300), at: now, result: 'sent to the chat', ...(t.buzz === false ? { buzz: false } : {}) }].slice(-10);
     }
     const text = due.map((t) => `⏰ Scheduled task (${t.id}${t.every ? `, every ${t.every} min` : ''}): ${t.prompt}`).join('\n\n');
     if (state.current === conv) {
       // on screen: it goes through the queue like a message you typed, so a draft in the box is kept
       const q = state.queues.get(conv.id) || [];
-      q.push({ id: uid(), text, pending: [], at: now, scheduled: true });
+      q.push({ id: uid(), text, pending: [], at: now, scheduled: true, schedIds: due.map((t) => t.id) });
       state.queues.set(conv.id, q);
       state.stopped.delete(conv.id);
       renderQueue();
       scheduleDrain();
       hooks.scheduleChanged?.();
     } else {
-      conv.messages.push({ role: 'user', content: text, at: now, scheduled: true });
+      conv.messages.push({ role: 'user', content: text, at: now, scheduled: true, schedIds: due.map((t) => t.id) });
       persist(conv);
       toast(`⏰ ${conv.title || 'A chat'}: running a scheduled task`, 3000);
       const hold = holdChat(conv); // busy from now: nothing else starts a reply here while it compacts
@@ -3163,6 +3298,7 @@ async function runQuietTask(conv, t) {
     content: t.when ? triggerMessage(t, QUIET_TOKEN, privacyOf(state.settings).showCodes) : `⏰ Scheduled check (${t.id}${t.every ? `, every ${t.every} min` : ''}): ${t.prompt}\n\n[Quiet check: if there is nothing new worth telling the user, answer with exactly ${QUIET_TOKEN} and nothing else. Otherwise say briefly what is new.]`,
     at,
     scheduled: true,
+    schedIds: [t.id],
     quiet: true,
   };
   const hold = holdChat(conv); // busy from now: no other reply starts here while it compacts
@@ -3191,7 +3327,7 @@ async function runQuietTask(conv, t) {
   const result = !after.length ? 'did not run – the chat was busy; it runs at the next time' : nothing ? 'nothing new' : reply?.error ? `failed: ${reply.error}` : String(reply?.content || '').replace(/\s+/g, ' ').slice(0, 160) || 'no answer';
   const live = conv.schedules?.find((k) => k.id === t.id);
   if (live) recordRun(live, result, at);
-  else conv.schedDone = [...(conv.schedDone || []), { id: t.id, prompt: t.prompt.slice(0, 300), quiet: true, at, result }].slice(-10); // a one-off: its result is still shown
+  else conv.schedDone = [...(conv.schedDone || []), { id: t.id, prompt: t.prompt.slice(0, 300), quiet: true, at, result, ...(t.buzz === false ? { buzz: false } : {}) }].slice(-10); // a one-off: its result is still shown
   persist(conv);
   hooks.scheduleChanged?.();
 }
@@ -3200,16 +3336,32 @@ hooks.runSchedulesNow = () => runSchedules();
 // ---------- proactive messages and the wake plan ----------
 const quietHours = () => ({ from: pref('quietFrom'), to: pref('quietTo') });
 /** Chats that may write first now do (Settings › Notifications › Characters can message first, and the chat's own setting). */
+/** A chat on the phone's Claude Code (picked in the model list, or its card): not a PC agent's. */
+const onClaudeCode = (c) => c?.acp?.agentId === 'acp_claude_phone' && !!(c.acp.cc || c.acp.model);
+/**
+ * A Claude Code chat's own jobs (the title, story memory, the scene tracker, 🎨 Picture this) run on its Claude Code
+ * model, in sessions of their own (decision 169's job runner) – not the chat's session, and not the normal model
+ * (decision 400, owner's choice). '' for any other chat, or while Claude Code is not set up.
+ */
+const ccJobModel = (conv) => (onClaudeCode(conv) && hooks.ccIsReady?.() ? CC_MODEL + (conv.acp.model || 'default') : '');
+hooks.ccJobModel = ccJobModel;
 function runProactive() {
   if (!pref('proactive')) return;
   const budget = Number(pref('dailyBudgetM')) || 0;
   if (budget && todayTokens() >= budget * 1e6) return; // today's budget is spent: nobody writes first
   if (!hooks.allMessagesLoaded?.()) return; // the chats are still being read (decision 260): next time
-  const due = dueProactive(state.convs, { quiet: quietHours(), cap: Number(pref('proactiveCap')) || 0, busy: (c) => state.runs.has(c.id) || state.asking?.has(c.id) || isGroup(c) || !!c.acp || !state.settings.apiKey }); // an agent chat (Claude Code, a PC agent) never writes first through the normal model
+  // a Claude Code chat writes first in its own session, when Claude Code is set up (decision 392); a PC agent's chat
+  // never does (the PC may be off); any other chat when its model can be called (decision 391)
+  const cannot = (c) => (c.acp ? !(onClaudeCode(c) && hooks.acpRespond && hooks.ccIsReady?.()) : !canCallModel(state.settings, state.models, modelFor(c, chatPersona(c))));
+  const due = dueProactive(state.convs, { quiet: quietHours(), cap: Number(pref('proactiveCap')) || 0, busy: (c) => state.runs.has(c.id) || state.asking?.has(c.id) || isGroup(c) || cannot(c) });
   for (const conv of due) {
     const last = conv.messages[conv.messages.length - 1];
     const idle = Date.now() - (last?.at || Date.now());
-    runCompletion(null, { conv, first: false, learn: false, goOn: true, proactive: true, guidance: proactiveGuidance(idle, isRpConv(conv)) }).catch(() => {});
+    const guidance = proactiveGuidance(idle, isRpConv(conv));
+    if (conv.acp) {
+      const X = (t) => expandMacros(t, rpCtx(conv, chatPersona(conv)));
+      Promise.resolve(hooks.acpRespond(conv, { say: X(guidance), proactive: true })).catch(() => {});
+    } else runCompletion(null, { conv, first: false, learn: false, goOn: true, proactive: true, guidance }).catch(() => {});
   }
 }
 /** Hand Android the moments the app has something to do on its own, when they changed. */
@@ -3319,7 +3471,7 @@ function scheduleDrain() {
       autoGrow();
       hooks.updateSend?.();
     };
-    draining = { edit: item.edit || null, fromApp: !!item.fromApp, taken: restore };
+    draining = { edit: item.edit || null, fromApp: !!item.fromApp, sched: item.schedIds ? { schedIds: item.schedIds } : null, taken: restore }; // which task it runs (no vibration, decision 408) – it is on screen, so not marked scheduled
     try {
       await send();
     } finally {
@@ -3442,9 +3594,10 @@ async function sendNow(mine) {
       hooks.updateSend?.();
       return;
     }
-    // /compact [what to keep]: summarize the older messages now
+    // /compact [what to keep]: summarize the older messages now. In a Claude Code or PC-agent chat it goes to the agent,
+    // which compacts its own context: Chronicle's summary would be made by another model and never reach the session.
     const cm = input.value.trim().match(/^\/compact(?:\s+([\s\S]*))?$/i);
-    if (cm) {
+    if (cm && !state.current?.acp && !hooks.ccShown?.()) {
       hideSlash();
       input.value = '';
       autoGrow();
@@ -3555,7 +3708,7 @@ async function sendNow(mine) {
     return openSettings();
   }
   if (empty) return goOn();
-  const msg = { role: 'user', content: state.settings.regexScripts?.length ? applyRegexScripts(text, state.settings.regexScripts, { who: 'user', stage: 'save', personaId: chatPersona(state.current)?.id }) : text, at: Date.now(), ...(draining?.fromApp ? { fromApp: true } : {}) };
+  const msg = { role: 'user', content: state.settings.regexScripts?.length ? applyRegexScripts(text, state.settings.regexScripts, { who: 'user', stage: 'save', personaId: chatPersona(state.current)?.id }) : text, at: Date.now(), ...(draining?.fromApp ? { fromApp: true } : {}), ...(draining?.sched || {}) };
   // @path mentions of workspace files: their text goes along with this message (a snapshot, as it is now)
   if (/(^|\s)@[\w./-]+/.test(text)) {
     try {
@@ -3672,7 +3825,7 @@ async function runBang(conv, cmd) {
 
 // ---------- branching (edited user messages) & swipes (alternative replies) ----------
 const userVersion = (m) => ({ content: m.content, images: m.images, imagePaths: m.imagePaths, files: m.files, at: Date.now(), tail: null });
-const ALT_FIELDS = ['content', 'reasoning', 'rounds', 'usage', 'model', 'personaId', 'ctx', 'memoryNotes', 'error', 'at', 'cut', 'memoryLog', 'learnRange', 'storyNote', 'storyLog', 'checkpoint'];
+const ALT_FIELDS = ['content', 'reasoning', 'rounds', 'usage', 'model', 'personaId', 'ctx', 'memoryNotes', 'error', 'at', 'cut', 'memoryLog', 'learnRange', 'storyNote', 'storyLog', 'checkpoint', 'acpEnd', 'outside'];
 const altSnapshot = (m) => Object.fromEntries(ALT_FIELDS.map((k) => [k, m[k]]));
 
 function switchVersion(index, dir) {
@@ -3781,7 +3934,7 @@ async function updateTracker(conv, { manual = false } = {}) {
     .slice(-16000);
   if (!recent.trim()) return false;
   trackerBusy.add(conv.id);
-  const model = pref('storyModel') === 'chat' ? conv.model || state.settings.model : learnCandidates(state.models, 'auto', conv.model || state.settings.model)[0];
+  const model = ccJobModel(conv) || (pref('storyModel') === 'chat' ? conv.model || state.settings.model : learnCandidates(state.models, 'auto', conv.model || state.settings.model)[0]); // decision 400
   const text = await new Promise((resolve) => {
     let out = '';
     streamChat(
@@ -3831,7 +3984,7 @@ async function updateLivingLore(conv, msg, { manual = false } = {}) {
     const others = [...new Set([...(conv.lorebookIds || []), ...autoLoreIds(conv, p)])].map(lorebookById).filter((b) => b && b.chatId !== conv.id);
     const elsewhere = others.flatMap((b) => b.entries.map((e) => e.name || e.keys?.[0]).filter(Boolean)).slice(0, 200);
     const main = isGroup(conv) ? groupMembers(conv).map((x) => x.name) : [p.name, userName(conv)];
-    const model = pref('storyModel') === 'chat' ? conv.model || state.settings.model : learnCandidates(state.models, 'auto', conv.model || state.settings.model)[0];
+    const model = ccJobModel(conv) || (pref('storyModel') === 'chat' ? conv.model || state.settings.model : learnCandidates(state.models, 'auto', conv.model || state.settings.model)[0]); // a Claude Code chat: on Claude Code
     const text = await new Promise((resolve) => {
       let out = '';
       streamChat(
@@ -3916,7 +4069,7 @@ async function updateStory(conv, { manual = false } = {}) {
     .slice(-60000);
   if (!transcript.trim()) return false;
   storyBusy.add(conv.id);
-  const model = pref('storyModel') === 'chat' ? conv.model || state.settings.model : learnCandidates(state.models, 'auto', conv.model || state.settings.model)[0];
+  const model = ccJobModel(conv) || (pref('storyModel') === 'chat' ? conv.model || state.settings.model : learnCandidates(state.models, 'auto', conv.model || state.settings.model)[0]); // decision 400
   const text = await new Promise((resolve) => {
     let out = '';
     streamChat(
@@ -4013,6 +4166,7 @@ async function updateEpisodes(conv) {
 }
 // leaving a chat that has unrecorded messages: write them down in the background
 hooks.leaveChat = (conv) => {
+  hooks.ccLeft?.(conv); // its Claude Code session is let go a while after, when nothing runs in it (decision 404)
   if (conv && episodesOn(conv) && !state.stream && conv.messages.length - (conv.episodes?.upto || 0) >= 4) updateEpisodes(conv).catch(() => {});
   // each chat keeps the message you were typing and the place you were reading (a chat with nothing in it yet
   // keeps nothing: what you typed there stays in the box)
@@ -4122,7 +4276,9 @@ async function compactChat(conv, { keep = 6, silent = false, focus = '' } = {}) 
     const body = (style === 'both' ? '' : prev) + (extra ? extra + '\n\n' : '') + 'CONVERSATION:\n' + transcriptOf(conv.messages.slice(start, end), { agent: agentChat }).slice(-600000);
     const short = style === 'both' ? '\n\nKeep it SHORT: at most 120 words – what this is about and where it stands. The user\'s messages, files, commands and errors are kept separately, word for word; do not repeat them.' : '';
     const cs = { cancelled: false, cancel() {} };
-    beginRun(conv, cs, { foreground: true });
+    // not a foreground run (decision 398): leaving the chat lets it finish, and the reply after it still comes – only
+    // Stop ends it
+    beginRun(conv, cs);
     const note = el('div', 'compact-note', '📝 Summarizing earlier messages…');
     if (state.current === conv) {
       messagesEl.append(note);
@@ -4140,7 +4296,7 @@ async function compactChat(conv, { keep = 6, silent = false, focus = '' } = {}) 
         },
       });
       cs.cancel = () => {
-        cs.cancelled = true; // Stop, or leaving the chat: what arrived so far is half a summary, never stored
+        cs.cancelled = true; // Stop: what arrived so far is half a summary, never stored
         h.cancel?.();
       };
     });
@@ -4199,7 +4355,7 @@ async function nextSpeaker() {
 const groupRuns = new Map(); // chat id → the group turn in progress
 async function respond() {
   const conv = state.current;
-  if ((await maybeCompact(conv)) === 'cancelled') return; // you stopped it (or left the chat): no reply either
+  if ((await maybeCompact(conv)) === 'cancelled') return; // you stopped it: no reply either
   const last = [...conv.messages].reverse().find((m) => m.role === 'user');
   const text = typeof last?.content === 'string' ? last.content : '';
   const members = isGroup(conv) ? groupMembers(conv) : [chatPersona(conv)];
@@ -4211,7 +4367,7 @@ async function respond() {
   if (!speakers.length && !isGroup(conv)) return runCompletion(null, { conv });
   if (!speakers.length && conv.group.mode !== 'all') {
     const gs = { cancel: () => (run.stopped = true) };
-    beginRun(conv, gs, { foreground: true });
+    beginRun(conv, gs); // who answers is picked also when you leave the chat meanwhile (decision 398)
     const history = conv.messages
       .slice(-10)
       .map((m) => `${m.role === 'user' ? userName(conv) : personaById(m.personaId)?.name || 'Assistant'}: ${(m.content || '').slice(0, 700)}`)
@@ -4435,8 +4591,17 @@ async function continueReply() {
   const conv = state.current;
   const msg = conv.messages[conv.messages.length - 1];
   if (state.stream || !msg || msg.role !== 'assistant') return;
-  // an agent's reply (Claude Code, a PC agent) is not carried on by the chat's normal model
-  if (conv.acp) return toast('Ask the agent to go on instead: send “continue”');
+  // an agent's reply (Claude Code, a PC agent) goes on in the agent's own session, added to this reply (decision 396) –
+  // not carried on by the chat's normal model
+  if (conv.acp) {
+    if (!hooks.acpRespond) return;
+    const persona = personaById(msg.personaId) || chatPersona(conv);
+    const say = isRpConv(conv) ? expandMacros(P('rp_continue'), rpCtx(conv, persona)) : '[Continue your last message from exactly where it stopped, without repeating any of it.]';
+    await hooks.acpRespond(conv, { say, extend: true });
+    if (msg.alts) msg.alts[msg.altIndex ?? 0] = altSnapshot(msg);
+    persist(conv);
+    return;
+  }
   const persona = personaById(msg.personaId) || chatPersona(conv);
   // the model that wrote it goes on with it; else the chat's (a pick for this chat beats the character's own, decision 303)
   const ok = (id) => (id && state.models.some((x) => x.id === id) ? id : '');
@@ -4499,10 +4664,13 @@ async function impersonate() {
   const is = { cancel() {} };
   beginRun(conv, is, { foreground: true });
   input.placeholder = `Writing as ${userName()}…`;
+  let text = ''; // the line so far: the box shows it only while this chat is open
   await new Promise((resolve) => {
     const h = streamChat(state.settings, logRequest({ model, messages: apiMessages(conv, { persona, mode: 'impersonate' }), sessionId: conv.id, ...samplerOpts(conv, persona) }), {
       onContent(t) {
-        input.value += t;
+        text += t;
+        if (state.current !== conv) return;
+        input.value = text;
         autoGrow();
       },
       onReasoning() {},
@@ -4517,10 +4685,126 @@ async function impersonate() {
   endRun(conv, is);
   input.placeholder = 'Message…';
   // strip a leading "Name:" the model sometimes adds
-  input.value = input.value.replace(new RegExp(`^\\s*${userName().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:\\s*`, 'i'), '').trim() || before;
+  const line = text.replace(new RegExp(`^\\s*${userName().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:\\s*`, 'i'), '').trim() || before;
+  // you went to another chat meanwhile: the line is that chat's draft, and this box is left alone
+  if (state.current !== conv) return rememberChat(conv.id, { at: recallChat(conv.id).at ?? null, draft: line });
+  input.value = line;
   autoGrow();
   input.focus();
 }
+
+// ---------- test a roleplay reply (decision 387) ----------
+const wordCount = (t) => (String(t || '').trim() ? String(t).trim().split(/\s+/).length : 0);
+// a line of a prompt that speaks about how long a reply is: the usual cause of replies that run long (or short)
+const LENGTH_RX = /\b(paragraphs?|words?|sentences?|length|lengthy|long|longer|short|shorter|brief|briefly|concise|verbose|detailed|detail|elaborate|tokens?|lines?)\b/i;
+function lengthLines(text) {
+  return String(text || '')
+    .split(/\n+|(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s && LENGTH_RX.test(s))
+    .map((s) => (s.length > 220 ? s.slice(0, 217) + '…' : s));
+}
+/**
+ * One roleplay reply made the way a real chat makes it, in a chat that is never saved: the character's card, the
+ * preset asked for (or Standard, or the default), its model, reasoning effort and samplers, and the prompt apiMessages
+ * builds. For the test_roleplay_reply tool: the assistant tries a preset with a character, sees how long the reply
+ * comes out and what in the prompt and settings shapes that, changes a setting and tries again.
+ * presetId: undefined = the default preset, '' = Standard, an id = that preset.
+ */
+hooks.rpTest = async ({ characterId, presetId, message = '', history = [], modelId = '', runs = 1 } = {}, signal = null, onStatus = null) => {
+  const persona = personaById(characterId);
+  if (!persona) throw new Error('That character no longer exists');
+  const conv = { id: 'rptest-' + uid(), title: 'Roleplay test', personaId: persona.id, messages: [], vars: {}, loreTimers: {}, createdAt: Date.now(), updatedAt: Date.now() };
+  if (presetId !== undefined) conv.rpPreset = presetId;
+  if (!isRpConv(conv, persona)) throw new Error(`"${persona.name}" is a chat persona, not a roleplay character: its replies are not shaped by a roleplay preset.`);
+  const card = cardFor(persona, conv);
+  const ctx0 = rpCtx(conv, persona);
+  const X = (t) => expandMacros(String(t || ''), ctx0);
+  if (history.length) {
+    for (const h of history) conv.messages.push(h.role === 'user' ? { role: 'user', content: X(h.text) } : { role: 'assistant', content: X(h.text), personaId: persona.id, model: '' });
+  } else if (card.first_mes?.trim()) {
+    // a real chat opens with the greeting (render.js addGreeting): the model sees it as the character's first reply
+    conv.messages.push({ role: 'assistant', greeting: true, content: X(card.first_mes), personaId: persona.id, model: '' });
+  }
+  conv.messages.push({ role: 'user', content: X(message || '*{{user}} smiles.* Hi! How has your day been?') });
+  const ok = (id) => id && (isCcModel(id) || state.models.some((x) => x.id === id));
+  if (modelId && !ok(modelId)) throw new Error(`No model "${modelId}" in the user's model list`);
+  // a preset on Claude Code (decision 388): its own model – modelFor would quietly answer with another one
+  const presetModel = activePreset(state.settings, conv)?.model;
+  const model = modelId || (isCcModel(presetModel) ? presetModel : modelFor(conv, persona));
+  // on Claude Code (decision 418): the reply is made by Claude Code, from what a Claude Code roleplay sends it – the
+  // session's prompt and the first message with its context – in a one-off session, on the user's Claude plan
+  const cc = isCcModel(model);
+  if (cc && !hooks.ccRpTestMessages) throw new Error('Claude Code is not set up on this phone (Settings › Claude Code)');
+  const m = state.models.find((x) => x.id === model);
+  const effort = cc ? '' : effortFor(conv, persona, model);
+  const so = cc ? {} : samplerOpts(conv, persona); // Claude Code takes no samplers
+  const messages = cc ? hooks.ccRpTestMessages(conv) : apiMessages(conv, { persona, modelId: model });
+  delete conv._loreTimersNext; // nothing of a test is kept
+  // where the reply's length limit comes from: the character's own samplers win over the preset's (samplerOpts)
+  const preset = activePreset(state.settings, conv);
+  const ps = preset ? preset.samplers || {} : state.settings.rpSamplers || {};
+  const maxFrom = cc ? 'nobody: Claude Code takes no samplers, so only the prompts set the length' : persona.samplers?.max_tokens != null ? 'the character' : ps.max_tokens != null ? (preset ? `the preset "${preset.name}"` : 'Standard') : 'nobody: the model’s own default';
+  const RP = (k) => presetPref(state.settings, conv, k, pref);
+  const fields = { rpMain: RP('rpMain'), rpPhi: RP('rpPhi'), rpNote: RP('rpNote'), rpPrefill: RP('rpPrefill') };
+  const say = (label, text) => lengthLines(text).map((l) => ({ where: label, line: l }));
+  const lengthSays = [
+    ...say('preset main prompt (rpMain)', fields.rpMain),
+    ...say('preset instructions after the chat (rpPhi)', fields.rpPhi),
+    ...say("preset author's note (rpNote)", fields.rpNote),
+    ...say('preset prefill (rpPrefill)', fields.rpPrefill),
+    ...say("character's system prompt", card.system_prompt),
+    ...say("character's post-history instructions", card.post_history_instructions),
+    ...say("character's note (depth prompt)", card.depth_prompt?.prompt),
+  ].slice(0, 20);
+  const examples = parseExamples(card.mes_example, ctx0.char, ctx0.user)
+    .flat()
+    .filter((x) => x.role === 'assistant')
+    .map((x) => x.content);
+  const out = [];
+  const n = Math.max(1, Math.min(3, Number(runs) || 1));
+  for (let i = 0; i < n; i++) {
+    if (signal?.aborted) break;
+    onStatus?.(n > 1 ? `trying reply ${i + 1} of ${n}…` : 'trying a reply…');
+    const t0 = Date.now();
+    const r = await new Promise((resolve) => {
+      let text = '';
+      let thought = 0;
+      let usage = null;
+      const h = streamChat(state.settings, { model, messages, sessionId: conv.id, reasoningEffort: effortOptions(m).includes(effort) ? effort : undefined, ...so }, {
+        onContent: (t) => (text += t),
+        onReasoning: (t) => (thought += String(t || '').length),
+        onUsage: (u) => (usage = u || usage),
+        onDone: (finish, extra) => resolve({ text, thought, usage, finish: finish || 'stop', maxTokens: extra?.maxTokens }),
+        onError: (e) => resolve({ text, thought, usage, error: e?.message || String(e) }),
+      });
+      signal?.addEventListener?.('abort', () => h.cancel?.(), { once: true });
+    });
+    const shown = r.error ? r.text : cleanRpReply(r.text, false);
+    out.push({ ...r, shown, ms: Date.now() - t0, words: wordCount(shown), chars: shown.length, rawWords: wordCount(r.text), paragraphs: shown.split(/\n\s*\n/).filter((x) => x.trim()).length });
+  }
+  const sys = messages.filter((x) => x.role === 'system').map((x) => partText(x.content)).join('\n\n');
+  return {
+    character: persona.name,
+    preset: preset ? preset.name : 'Standard',
+    model,
+    ...(cc ? { claudeCode: true } : {}),
+    effort: effortOptions(m).includes(effort) ? effort : '',
+    samplers: { ...(so.samplers || {}), ...(so.temperature != null ? { temperature: so.temperature } : {}) },
+    maxFrom,
+    trims: { rpTrim: !!pref('rpTrim'), rpNoEmoji: !!pref('rpNoEmoji'), rpFixMarks: !!pref('rpFixMarks') },
+    card: {
+      greetingWords: wordCount(card.first_mes),
+      altGreetingWords: (card.alternate_greetings || []).map(wordCount),
+      exampleReplyWords: examples.map(wordCount),
+      descriptionWords: wordCount(card.description),
+    },
+    fields: Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, wordCount(v)])),
+    lengthSays,
+    prompt: { parts: messages.length, chars: JSON.stringify(messages).length, systemChars: sys.length, messages },
+    runs: out,
+  };
+};
 
 function regenerate(o = {}) {
   if (o instanceof Event) o = {}; // used directly as a click handler
@@ -4790,7 +5074,9 @@ $('#mm-picture').onclick = async () => {
   const who = p ? `${p.name}: ${String(p.card?.description || p.prompt || '').slice(0, 1500)}` : '';
   const user = `${who ? `Who is in it – ${who}\n\n` : ''}${msg.role === 'user' ? `${userName(conv)} wrote` : `${p?.name || 'The assistant'} wrote`}:\n${String(msg.content).slice(-3000)}`;
   // the model that wrote it, else the chat's own (a preset's or a character's), not the app-wide one
-  const model = (msg.model && state.models.some((x) => x.id === msg.model) && msg.model) || modelFor(conv, chatPersona(conv));
+  // a Claude Code chat: Claude Code writes it, on the chat's own model (decision 393 – msg.model there is a display name,
+  // and the preset's model is not the one the chat runs on)
+  const model = ccJobModel(conv) || (msg.model && state.models.some((x) => x.id === msg.model) && msg.model) || modelFor(conv, chatPersona(conv));
   toast('Writing the picture…', 2500);
   try {
     const prompt = withoutThoughts(await rewriteText(conv, { system: PICTURE_SYSTEM, user, model, tag: 'picture' }))
@@ -4836,7 +5122,7 @@ $('#mm-correct-go').onclick = async () => {
   btn.disabled = true;
   btn.textContent = 'Correcting…';
   try {
-    const model = (msg.model && state.models.some((x) => x.id === msg.model) && msg.model) || hooks.modelHere(conv).model;
+    const model = ccJobModel(conv) || (msg.model && state.models.some((x) => x.id === msg.model) && msg.model) || hooks.modelHere(conv).model;
     const out = cleanRewrite(await rewriteText(conv, { system: CORRECT_SYSTEM, user: buildCorrect(msg.content, instr), model, tag: 'correct' }), msg.content);
     if (!out) throw new Error('The model sent nothing back');
     correction = { msg, text: out };
@@ -4904,6 +5190,16 @@ $('#mm-speak').onclick = () => {
   if (m) readAloud(m);
 };
 // read finished replies aloud automatically (when the app is on screen)
+/**
+ * After a Claude Code reply (decision 400): the chat's title, story memory and scene tracker, as after a model's reply
+ * – they never ran by themselves in a Claude Code chat. They run on Claude Code (ccJobModel).
+ */
+hooks.afterAgentReply = (conv, msg) => {
+  if (!conv || msg?.error || !String(msg?.content || '').trim() || isNothingNew(msg.content)) return; // (a quiet check's "nothing new" is taken out)
+  if (pref('autoTitle') && !conv.titleSource) autoTitle(conv);
+  setTimeout(() => !state.stream && maybeUpdateStory(conv), 1500);
+  if (trackerOn(conv)) updateTracker(conv).catch(() => {});
+};
 hooks.replyDone = (msg) => {
   if (pref('ttsAuto') && canSpeak() && !document.hidden && msg?.content?.trim() && !msg.error && !hooks.voiceActive?.()) readAloud(msg); // voice mode reads it itself
 };
@@ -5015,23 +5311,28 @@ async function polishDraft(text) {
     .slice(-2)
     .map((m) => `${m.role === 'user' ? userName(conv) : personaById(m.personaId)?.name || chatPersona(conv).name}: ${String(m.content).slice(-600)}`)
     .join('\n');
-  const model = learnCandidates(state.models, pref('helperModel'), conv.model || state.settings.model)[0] || conv.model || state.settings.model;
+  const model = ccJobModel(conv) || learnCandidates(state.models, pref('helperModel'), conv.model || state.settings.model)[0] || conv.model || state.settings.model;
   input.disabled = true;
   toast('Polishing…', 8000);
   try {
     const out = cleanRewrite(await rewriteText(conv, { system: POLISH_SYSTEM, user: buildPolish(text, { context: ctx }), model, tag: 'polish' }), text);
     if (!out) throw new Error('The model sent nothing back');
+    if (state.current !== conv) {
+      // you went to another chat meanwhile: the polished text becomes that chat's draft; this box is left alone
+      rememberChat(conv.id, { at: recallChat(conv.id).at ?? null, draft: out });
+      return;
+    }
     input.value = out;
     hooks.lastPolish = before.replace(/^\/polish\s*/i, '');
     toast('Polished – type /unpolish to put your words back', 3500);
   } catch (e) {
-    input.value = before;
+    if (state.current === conv) input.value = before;
     toast(`Couldn’t polish it: ${String(e.message || e).slice(0, 120)}`, 4000);
   } finally {
     input.disabled = false;
     autoGrow();
     hooks.updateSend?.();
-    input.focus();
+    if (state.current === conv) input.focus();
   }
 }
 
@@ -5045,7 +5346,7 @@ async function suggestLore(conv, existing) {
     .join('\n\n')
     .slice(-30000);
   if (!transcript.trim()) throw new Error('There is nothing in this chat yet');
-  const model = learnCandidates(state.models, pref('helperModel'), conv.model || state.settings.model)[0] || conv.model || state.settings.model;
+  const model = ccJobModel(conv) || learnCandidates(state.models, pref('helperModel'), conv.model || state.settings.model)[0] || conv.model || state.settings.model;
   const text = await new Promise((resolve, reject) => {
     let out = '';
     streamChat(state.settings, { model, sessionId: conv.id + '-lore', temperature: 0.3, kind: 'helper', messages: [{ role: 'system', content: LORE_SYSTEM }, { role: 'user', content: buildLoreRequest({ transcript, existing, charName: isGroup(conv) ? groupMembers(conv).map((x) => x.name).join(', ') : p.name, userName: userName(conv) }) }] }, { onContent: (t) => (out += t), onReasoning: () => {}, onDone: () => resolve(out), onError: reject });

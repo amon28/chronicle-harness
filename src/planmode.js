@@ -3,6 +3,7 @@
 // Also: the per-turn changes card (which files a reply changed, with diffs) and AGENTS.md project instructions.
 
 import { mcpReadOnly } from './mcphints.js';
+import { shellReadOnly } from './shellguard.js';
 const fn = (name, description, properties, required = []) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
 
 // tools that change something: blocked while a plan waits for approval
@@ -14,6 +15,10 @@ const writesFor = (name, args) => {
   if (name === 'manage_mcp') return !['list', 'search', 'test'].includes(String(args?.action || 'list'));
   if (name === 'memory' || name === 'saved_tools') return !['list', 'read'].includes(String(args?.action || 'list'));
   if (name === 'manage_mod') return true;
+  // ls, cat, grep, sed -n, git status/log/diff… only look (decision 401): a model that explores with the shell is not
+  // stopped in plan mode or asked about every look; anything the parser is not sure of still counts as a write
+  if (name === 'shell') return !!args?.restart || !shellReadOnly(args?.command);
+  if (name === 'shell_job') return String(args?.action || 'poll') === 'kill';
   if (name === 'calendar') return args?.action === 'add';
   if (name === 'notifications') return ['dismiss', 'open'].includes(String(args?.action || '')); // dismissing or opening one changes something; listing reads
   if (name === 'phone_control') return String(args?.action || '') !== 'clipboard_get'; // the flashlight, volume, media keys, clipboard: all change something

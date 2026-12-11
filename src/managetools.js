@@ -91,10 +91,14 @@ export async function runManageTool(name, args, ctx) {
     if (a === 'add') {
       const t = String(args.text || '').trim();
       if (!t) throw new Error('text is required');
-      if (list.some((m) => String(m.text).trim().toLowerCase() === t.toLowerCase())) return { ok: true, result: 'That memory is already there.', display: { path: t.slice(0, 60) } };
-      const twin = !args.force && list.find((m) => nearDuplicate(m.text, t));
+      // decision 458: only a memory that reaches where this one would (everyone's, or this persona's) is "already
+      // there" – another persona's own one is not, and its id is not in this chat's list
+      const scope = args.scope === 'this_persona' && ctx.personaId ? ctx.personaId : GLOBAL;
+      const reach = list.filter((m) => [GLOBAL, scope].includes(m.scope || GLOBAL) && (scope !== GLOBAL || (m.scope || GLOBAL) === GLOBAL));
+      if (reach.some((m) => String(m.text).trim().toLowerCase() === t.toLowerCase())) return { ok: true, result: 'That memory is already there.', display: { path: t.slice(0, 60) } };
+      const twin = !args.force && reach.find((m) => nearDuplicate(m.text, t));
       if (twin) return { ok: false, result: `Not added: it is nearly the same as ${twin.id} ("${twin.text}"). If that one changed, edit it (action edit, id ${twin.id}); if they really say different things, add again with force: true.`, display: { error: 'near-duplicate' } };
-      const m = newMemory(t, args.scope === 'this_persona' && ctx.personaId ? ctx.personaId : GLOBAL);
+      const m = newMemory(t, scope);
       m.source = 'assistant';
       list.push(m);
       ctx.save();
@@ -173,7 +177,11 @@ export async function runManageTool(name, args, ctx) {
     const b = books.find((x) => String(x.id).toLowerCase() === q) || books.find((x) => String(x.name).toLowerCase() === q) || books.find((x) => x.id === (s.personas || []).find((p) => p.name.toLowerCase() === q)?.lorebookId);
     if (!b) throw new Error(`No lorebook "${args.name}" – call read_lorebook without a name to list them`);
     const body = (b.entries || []).map((e, i) => `${i + 1}. ${e.name || (e.keys || [])[0] || '(no name)'}${e.enabled === false ? ' (off)' : ''}${e.constant ? ' (always on)' : ''} – keys: ${(e.keys || []).join(', ') || '–'}${e.sticky || e.cooldown || e.delay ? ` – sticky ${e.sticky || 0}, cooldown ${e.cooldown || 0}, delay ${e.delay || 0}` : ''}\n${e.content}`).join('\n\n');
-    return { ok: true, result: `Lorebook “${b.name}” (${(b.entries || []).length} entries${users(b.id).length ? `, used by ${users(b.id).join(', ')}` : ''}):\n\n${body}`.slice(0, 40000), display: { path: b.name } };
+    // decision 458: whole, not cut at 40 000 characters without a word (a long result is saved to a file and its file
+    // named, so what was said to be "the full output" really is); only a huge one is cut, and says so
+    const full = `Lorebook “${b.name}” (${(b.entries || []).length} entries${users(b.id).length ? `, used by ${users(b.id).join(', ')}` : ''}):\n\n${body}`;
+    const CAP = 400000;
+    return { ok: true, result: full.length > CAP ? `${full.slice(0, CAP)}\n\n[cut: ${full.length - CAP} more characters not shown – the lorebook is too long to read in one go]` : full, display: { path: b.name } };
   }
   return null;
 }

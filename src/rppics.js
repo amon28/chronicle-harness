@@ -1,0 +1,174 @@
+// Pictures in replies (decision 413). A reply can carry a picture tag: ![caption](imagine: what to draw). The phone's
+// image model draws it, in place, when tapped or by itself after the reply. A character's (or your persona's) look –
+// appearance words, model, LoRAs, seed, shape – is used for every picture that names them, so they stay recognizable.
+// Pure: finding the tags, a slot for each in the rendered reply, and the picture asked of the image model.
+import { cleanLoraPicks } from './loras.js';
+import { cleanExpressions, moodsOf } from './rpmoods.js';
+
+const TAG = /!\[([^\]\n]{0,200})\]\(\s*imagine\s*:\s*([^)\n]{1,1200})\)/gi;
+const clean = (s) =>
+  String(s || '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+/** A short, stable key for a tag's prompt: the picture made for it is kept under it (FNV-1a). */
+export function picKey(prompt) {
+  let h = 0x811c9dc5;
+  for (const ch of clean(prompt).toLowerCase()) {
+    h ^= ch.codePointAt(0);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return 'p' + h.toString(36);
+}
+
+// a scene tag (decision 414): ![scene: the place](imagine: …) – the place with no one in it, the chat's background;
+// a photo tag (decision 415): ![photo: …](imagine: …) – a photo the character sends, shown as one
+const SCENE = /^scene\s*(?:[:\-–—]\s*|$)/i;
+const PHOTO = /^(?:photo|selfie|pic)\s*(?:[:\-–—]\s*|$)/i;
+function makeTag(cap, p) {
+  const prompt = clean(p).slice(0, 1000);
+  if (!prompt) return null;
+  const c = clean(cap).slice(0, 200);
+  const scene = SCENE.test(c);
+  const photo = !scene && PHOTO.test(c);
+  const kind = scene ? 'scene ' : photo ? 'photo ' : '';
+  return { caption: scene ? c.replace(SCENE, '') : photo ? c.replace(PHOTO, '') : c, prompt, key: picKey(kind + prompt), ...(scene ? { scene: true } : {}), ...(photo ? { photo: true } : {}) };
+}
+
+/** The picture tags in a reply, in order. → [{ caption, prompt, key, scene? }] */
+export function picTags(text) {
+  const out = [];
+  for (const m of String(text || '').matchAll(TAG)) {
+    const t = makeTag(m[1], m[2]);
+    if (t) out.push(t);
+  }
+  return out;
+}
+
+/**
+ * The reply with a slot where each tag was: an empty block the screen fills with the picture (or its button). nonce:
+ * the slots carry it, so a block written into the reply itself is never taken for one. → { text, tags }
+ */
+export function withPicSlots(text, nonce = 'x') {
+  const tags = [];
+  const out = String(text || '').replace(TAG, (_m, cap, p) => {
+    const t = makeTag(cap, p);
+    if (!t) return '';
+    tags.push(t);
+    return `\n\n<div class="rp-pic" data-pic="${nonce}-${tags.length - 1}"></div>\n\n`;
+  });
+  return { text: out, tags };
+}
+
+/** While a reply is written: a finished tag shows as its caption, not as the raw tag. */
+export const picStreamText = (text) =>
+  String(text || '').replace(TAG, (_m, cap) => {
+    const c = clean(cap);
+    if (SCENE.test(c)) return `*🏞 ${c.replace(SCENE, '') || 'A new place'}*`;
+    if (PHOTO.test(c)) return `*📷 ${c.replace(PHOTO, '') || 'A photo'}*`;
+    return `*🖼 ${c || 'A picture'}*`;
+  });
+
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const named = (name, text) => {
+  const n = clean(name);
+  if (n.length < 2) return -1;
+  const first = n.split(' ')[0];
+  const words = first.length >= 3 && first !== n ? [n, first] : [n];
+  let at = -1;
+  for (const w of words) {
+    const m = new RegExp(`(?<![\\p{L}\\p{N}])${esc(w)}(?![\\p{L}\\p{N}])`, 'iu').exec(text);
+    if (m && (at < 0 || m.index < at)) at = m.index;
+  }
+  return at;
+};
+
+/** A look as kept on a character or persona: what it may hold, checked. → look, or undefined when empty */
+export function cleanLook(v) {
+  if (!v || typeof v !== 'object') return undefined;
+  const words = clean(v.words).slice(0, 600);
+  // the art style (decision 431): in every picture of a chat with them, also when they are not in it
+  const style = clean(v.style).slice(0, 600);
+  const model = clean(v.model).slice(0, 200);
+  const loras = cleanLoraPicks(v.loras);
+  const seed = v.seed === '' || v.seed == null || !Number.isFinite(Number(v.seed)) ? undefined : Math.max(0, Math.min(2147483647, Math.round(Number(v.seed))));
+  const shape = ['square', 'portrait', 'landscape'].includes(v.shape) ? v.shape : undefined;
+  const size = [512, 768, 1024].includes(Number(v.size)) ? Number(v.size) : undefined;
+  const negative = clean(v.negative).slice(0, 300);
+  // the moods an expression portrait was drawn for (decision 414)
+  // and the character's own expressions (decision 443)
+  const expressions = cleanExpressions(v.expressions);
+  const portraits = Array.isArray(v.portraits) ? moodsOf({ expressions }).map((m) => m[0]).filter((m) => v.portraits.includes(m)) : [];
+  const out = { ...(portraits.length ? { portraits } : {}), ...(expressions.length ? { expressions } : {}), ...(words ? { words } : {}), ...(style ? { style } : {}), ...(model ? { model } : {}), ...(loras.length ? { loras } : {}), ...(seed !== undefined ? { seed } : {}), ...(shape ? { shape } : {}), ...(size ? { size } : {}), ...(negative ? { negative } : {}) };
+  return Object.keys(out).length ? out : undefined;
+}
+
+export const PIC_NEGATIVE = 'blurry, text, watermark, extra fingers, deformed';
+
+/** A lorebook key as a test on a picture's words: a /regex/flags, or the word (whole, any case unless asked). */
+function keyTest(k, caseSensitive) {
+  const re = /^\/(.+)\/([a-z]*)$/.exec(k);
+  if (re) {
+    try {
+      return new RegExp(re[1], re[2].replace(/[gy]/g, ''));
+    } catch {
+      return null;
+    }
+  }
+  const w = clean(k);
+  return w.length >= 2 ? new RegExp(`(?<![\\p{L}\\p{N}])${esc(w)}(?![\\p{L}\\p{N}])`, caseSensitive ? 'u' : 'iu') : null;
+}
+
+/**
+ * Lorebook pictures (decision 415): the "picture words" of each entry one of whose keys the picture names – a place,
+ * an item, a creature keeps its look. entries: lorebook entries (on, with picture words). → [words], in entry order
+ */
+export function loreWords(entries, text) {
+  const out = [];
+  for (const e of entries || []) {
+    const pic = clean(e?.pic).slice(0, 300);
+    if (!pic || e.enabled === false || out.includes(pic)) continue;
+    if ((e.keys || []).some((k) => keyTest(String(k), !!e.caseSensitive)?.test(text))) out.push(pic);
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+/**
+ * What the image model is asked for a tag. people: [{ name, look }] – the chat's characters and your persona; each one
+ * the tag names (by name, or first name) brings its look's words, in the order they are named. The first one named
+ * that has a look also sets the model, LoRAs, seed and shape. → { prompt, negative, model?, loras?, seed?, shape?, size?, who: [names] }
+ */
+export function picRequest(tag, people = [], lore = []) {
+  const text = `${tag.caption || ''} ${tag.prompt || ''}`;
+  const places = loreWords(lore, text);
+  // the chat's art style (decision 431): the first one with a style – the character before your persona – with its
+  // model and LoRAs, for every picture (a scene too) unless the one named first brings their own
+  const styled = people.find((p) => p?.look?.style)?.look;
+  const style = styled?.style ? [styled.style] : [];
+  const styleKit = { ...(styled?.model ? { model: styled.model } : {}), ...(styled?.loras?.length ? { loras: styled.loras.map((x) => ({ name: x.file, weight: x.strength })) } : {}) };
+  // a scene: the place alone, tall like the phone's screen (it goes behind the chat)
+  if (tag.scene) return { prompt: [...style, ...places, tag.prompt, 'scenery, no humans'].join(', ').slice(0, 1000), negative: `${PIC_NEGATIVE}, people, person, character`, shape: 'portrait', ...styleKit, who: [] };
+  const hits = people
+    .map((p) => ({ p, at: p?.look ? named(p.name, text) : -1 }))
+    .filter((x) => x.at >= 0)
+    .sort((a, b) => a.at - b.at)
+    .map((x) => x.p);
+  const words = hits.map((p) => p.look.words).filter(Boolean);
+  const lead = hits.find((p) => p.look.model || p.look.loras?.length || p.look.seed != null || p.look.shape) || hits[0];
+  const l = lead?.look || {};
+  const own = l.model || l.loras?.length;
+  return {
+    // a photo the character sends: taken with a phone, tall unless their look says otherwise
+    prompt: [...(tag.photo ? ['smartphone photo, candid snapshot'] : []), ...style, ...words, ...places, tag.prompt].join(', ').slice(0, 1000),
+    negative: [PIC_NEGATIVE, ...hits.map((p) => p.look.negative).filter(Boolean)].join(', ').slice(0, 500),
+    ...(own ? {} : styleKit),
+    ...(l.model ? { model: l.model } : {}),
+    ...(l.loras?.length ? { loras: l.loras.map((x) => ({ name: x.file, weight: x.strength })) } : {}),
+    ...(l.seed != null ? { seed: l.seed } : {}),
+    ...(l.shape ? { shape: l.shape } : tag.photo ? { shape: 'portrait' } : {}),
+    ...(l.size ? { size: l.size } : {}),
+    who: hits.map((p) => p.name),
+  };
+}

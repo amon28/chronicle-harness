@@ -38,6 +38,14 @@ struct LoadOpts {
     // every layer on the phone's GPU (llama.cpp's OpenCL backend, made for Adreno – decision 309) when there is one;
     // when it cannot load the model there, the CPU. false: the CPU only, nothing offloaded.
     bool gpu = false;
+    // every layer on the Snapdragon's NPU (llama.cpp's Hexagon backend, experimental – decision 427) when there is one
+    // and it takes the model; else the CPU, with why. Not with gpu.
+    bool npu = false;
+    // on the GPU without flash attention (decision 434): after the GPU closed the app with it on (an OpenCL attention
+    // job the driver refused, Gemma 4's 512-wide heads), the next try there goes without it – and with a 16-bit memory,
+    // which attention without it needs
+    bool no_fa = false;
+    uint64_t ram = 0; // the phone's RAM in bytes, for runs_from_storage (decision 436); 0: read from the system
 };
 
 struct GenOpts {
@@ -86,5 +94,26 @@ std::string info(Engine *e);
  * llama-last-error – read at the next start when the app ended with a model on the GPU.
  */
 void init_backends(const std::string &lib_dir, const std::string &state_dir = "");
+/**
+ * The Snapdragon NPU as llama.cpp sees it (its Hexagon backend, decision 425), loaded the first time it is asked for; an
+ * opaque ggml_backend_dev_t, or nullptr with why: this build has none, or this phone's NPU did not answer.
+ */
+void *npu_device(std::string &why);
+/** What the CPU's pieces take and give back, from the scheduler's GGML_SCHED_DEBUG lines (decision 429); "" for none. */
+std::string split_summary(const std::string &log);
+/** The NPU sessions a model file of this size is split across, of the `have` there are (decision 428). */
+int npu_sessions_for(size_t bytes, int have);
+/** The bytes of a GGUF's tables llama.cpp keeps on the CPU, read from the file as needed (decision 434): Gemma's
+ * per-layer embeddings, and the token table when the model has its own output table. 0 when the file cannot be read. */
+size_t cpu_kept_bytes(const std::string &path);
+/** Whether a model file this size runs from storage on a phone with this much RAM (decision 436): more than the RAM
+ * holds with a 4K-token chat (the app's own measure: 1.2 times the file and 1.2 GB). llama.cpp's CPU repacking, which
+ * copies the weights into memory, is then left off: the file stays mapped, and what a token needs is read from it. */
+bool runs_from_storage(uint64_t file_bytes, uint64_t ram_bytes);
+/**
+ * The memory a model needs free before it loads on the GPU or the NPU (decision 460), from what of it goes there: on the
+ * GPU 1.15 times that and 512 MB; on the NPU twice that and 1 GB (see llama_engine.cpp).
+ */
+double device_need_bytes(size_t on_dev, bool npu);
 
 } // namespace chronicle

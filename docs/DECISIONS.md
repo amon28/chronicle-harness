@@ -3996,7 +3996,7 @@ The owner's phone (RedMagic 11 Air, 8 Elite) ran the ⚡ speed test on Huihui Ge
 with its helper model, on the GPU. The app closed. The next start put the model on the CPU with:
 
 > the GPU closed the app the last time this model ran on it (Android: a crash in the engine:
-> /home/user/opencode-mobile/…/ggml-opencl.cpp:1401: GGML_ASSERT(0) failed, with its helper model loaded – switching
+> ~/chronicle-harness/…/ggml-opencl.cpp:1401: GGML_ASSERT(0) failed, with its helper model loaded – switching
 > the helper off in its settings may let it run on the GPU)
 
 Line 1401 is `CL_CHECK(clEnqueueNDRangeKernel(...))`: the driver refused to run a GPU job. `CL_CHECK` logs the error
@@ -5438,3 +5438,2604 @@ people off.
   the app saved it, so its prompt and settings still go back into the Image Studio. The caption gives only what the
   file says: 1024 × 576, 8 steps, CFG 1. The file has no timings, so the old caption's times are gone.
 - The old file is removed from the tree (it stays in git history).
+
+## 387 – test_roleplay_reply: the assistant tries a character with a preset
+
+**Asked:** a way for the assistant to test a roleplay preset with a character and adjust the settings. The owner's
+character replies come out too long and they want the agent to find out why.
+
+- A creator tool, `test_roleplay_reply`, loaded on demand like the other creator tools. It takes a character, a preset
+  (a name, "Standard", or none for the default), the user's message, optional earlier turns, 1–3 runs, and optionally
+  another model to try.
+- The reply is made the way a real chat makes it, by `hooks.rpTest` in engine.js. It uses a chat object that is
+  never saved: the greeting comes first as the character's first reply (as `addGreeting` does), then the message.
+  `apiMessages` builds the prompt, `modelFor`/`effortFor`/`samplerOpts` pick the model, effort and samplers, and
+  `cleanRpReply` does the clean-up. So the test sees what the user sees. Tools are left out, as in a roleplay without
+  them. The lorebook timers it would move are dropped, and nothing goes to the request inspector.
+- What comes back is aimed at the length question:
+  - the samplers sent, and where max_tokens comes from (the character, the preset, Standard, or the model's default);
+  - whether the reply was cut off at the max length, with the note that a lower limit only cuts replies, and that to
+    make them shorter the prompts have to say so;
+  - the greeting's and example replies' lengths in words (models copy them);
+  - the word count of each preset prompt;
+  - every line of the preset or card that speaks about length;
+  - each reply with its words, paragraphs, tokens and time;
+  - and, on request, the whole prompt.
+- No approval: it changes nothing. It is not a write in plan mode. Changing things still goes through
+  roleplay_presets / edit_persona, which ask first.
+- A Claude Code model cannot be called by the test: it asks for another model to be named.
+
+**Tests:**
+- unit: lookups (preset by name, Standard, default; ambiguous and unknown names), turns passed through, the report's
+  lines (cut off, several runs, a failed run, clean-up, the prompt on request, a long reply cut);
+- e2e: the assistant adds Mira and tests her with a preset holding max_tokens 300 and a "two paragraphs" line. The
+  request had her card, her greeting and max_tokens 300; the report names the preset's limit, the line about length,
+  the 5-word greeting and the cut-off; and no chat was saved.
+
+**Gate:** lint 0, unit 1956 passed, e2e 564 passed.
+
+## 388 – A roleplay preset can name a Claude Code model
+
+**Asked:** "Is there a way to make a model default for roleplay? It always picks Soji" – then, on hearing that a preset's
+model list holds only API models: "So every time I start a roleplay I have to manually choose Claude Code?"
+
+- Why it was so: decision 238 made a roleplay never follow the last Claude Code pick of other chats, and the preset's
+  list read only `state.models`, which never holds Claude Code (decision 165). When Claude Code was added, it got only
+  the message text, not the character's prompt. That reason has been gone since the card started going with the
+  session (decision 165's field report, then 238 and 305), but a roleplay still had to pick Claude Code by hand,
+  every time.
+- Now the preset page's Model list has a "Claude Code (your subscription)" group: Claude Code's models, as the
+  picker's cache knows them, shown while Claude Code is set up. They are stored as `claude-code:<value>`, the id
+  `ccJobModels` already uses. `ccModelFor` takes the preset's Claude Code model: a one-on-one roleplay with no
+  messages of its own yet shows Claude Code in its header and becomes a Claude Code chat at its first send, as a
+  picked one does.
+- What wins, as with a preset's normal model:
+  - a model picked in the chat: a normal one is pinned for that chat (`conv.modelPin`), and the toast says the
+    preset picks Claude Code elsewhere; a Claude Code one sets the chat's own `acp`;
+  - a chat already going on with a normal model stays with it;
+  - group chats never go to Claude Code;
+  - while Claude Code is not set up, the chat uses the app's model, as before.
+- The chat's preset menu and toast name the model as "Claude Code · …". The roleplay_presets tool accepts the id.
+  test_roleplay_reply refuses a Claude Code preset (it cannot call Claude Code) instead of quietly testing another
+  model.
+- Claude Code's reasoning effort is not set by the preset: the 🧠 chip sets it for each Claude Code model, as before.
+
+**Tests:**
+- unit: `ccModelFor` with a preset – it beats the last pick; a pin, the chat's own messages, a group and Claude Code
+  not set up each keep it off; the chat's own pick still wins; routing makes the chat's `acp`.
+- e2e: with the default preset on `claude-code:default`, the preset page shows it in the Claude Code group. A new
+  roleplay shows Claude Code and its first message goes to Claude Code with the preset's main prompt. In another new
+  roleplay, picking a normal model takes it off Claude Code.
+
+**Gate:** lint 0, unit 1957 passed, e2e 564 passed and 1 failed: perf.spec.js:192 (Claude Code starting under load). It
+passed when run alone. Repeated 4 times it failed 2 of 4 both on this commit and on the one before the change
+(5707efc), so the flakiness is older than this change.
+
+## 389 – A reply swiped back to after a retry goes on in its own Claude Code session
+
+**Asked (with a screenshot of a Claude Code roleplay):** "I regenerated the previous reply. Then I go back, then I
+received that something has changed" – the reply to "I kiss her" began with "(A new Claude Code session: the chat
+changed since Claude Code last saw it…)".
+
+- What happened: Retry forked the session at the cursor before the user's message (decision 253) and wrote version 3
+  in the copy. Swiping back to version 2 made the chat differ from that copy, and the new message had no cursor of
+  its own, so the only way out was a new session given the chat as text.
+- Now each Claude Code reply keeps the session it ended in and the chat's fingerprint up to and including itself
+  (`acpEnd = { sid, sig }`, set when its turn ends, also for a turn Claude Code took by itself). It is one of the
+  fields a swipe keeps per version (`ALT_FIELDS`).
+- At a send where the chat changed and the message's own cursor cannot help, the reply right before the message is
+  checked: when its `acpEnd.sig` is the chat as it is now, that session is copied whole (`session/fork` without a
+  cursorId – claude-agent-acp 0.112's fork-session.js forks "to the latest point" then, or to a pending rewind) and
+  the message goes into the copy. That session ended exactly at that version, so the story goes on with real turns.
+- Only when that session ended there: each session's latest point is kept too (`conv.acp.ends[sid]`, the newest 20).
+  Turns deleted after a reply are still in its session, so that session is not copied whole; the chat gets a new
+  session as before.
+- `forkSession` leaves `cursorId` out when there is none (it was sent as null). A failed copy falls back to the new
+  session as before, with the reason in the reply.
+
+**Tests:** e2e (ccunsent): two turns, Retry (forked), swipe back to 1/2, send – no "new session" note, the reply comes
+from a fresh copy of the first session with both earlier turns, and the next message stays in that copy. Without the
+change the test fails on the note. A second test deletes the last turn and sends: no copy (it would hold the deleted
+turn) – it fails without the session-end check. The fake agent forks a whole session when no cursorId comes.
+
+## 390–399 – Old rules whose reason had gone (the audit asked for in the 388 round)
+
+**Asked:** "check our other old rules that has no longer a reason behind it", then "for 10 … I don't know. 11 yeah off.
+fix the others." Kept as they were: background jobs in a Claude Code chat (titles, story memory, the tracker) still
+use the normal model (10: a choice, not a stale rule – it keeps those small jobs off the Claude plan and is faster;
+nothing about Claude Code's cache is involved; changed after all by decision 400), and CFG-on-first-steps stays off
+(11).
+
+- **390 – schedule_task in Claude Code chats.** It was left out because a scheduled run went to the chat's normal
+  model. Since decision 287 a scheduled run of a Claude Code chat (and a quiet check) is answered by Claude Code, so
+  the tool is in `CC_TOOLS`, with the Autonomy switch as for any model.
+- **391 – Jobs the app starts check their own model, not the OpenCode Go key.** Auto titles, writing first, the
+  persona prompt generator, "make a chat persona" and the AI edit of a character field returned early with no Go key,
+  even when the chat runs on a custom endpoint, a Zen free model or the phone. `canCallModel(settings, models, id)` in
+  models.js answers as a send does: a Go key, a model with a source of its own, or a `claude-code:` id.
+- **392 – A Claude Code chat can write first.** It was excluded because writing first went through the normal model.
+  Now it goes into the chat's own session as a carry-on (`acpRespond(conv, { say, proactive: true })`), while Claude
+  Code is set up; the reply is marked as written first, so the chat waits for the user before doing it again. A PC
+  agent's chat still never writes first (the PC may be off).
+- **393 – 🎨 Picture this in a Claude Code chat asks Claude Code.** It looked up `msg.model` (a display name there) and
+  fell back to the preset's or app's model. Now Claude Code writes the picture prompt, with the chat's Claude Code
+  model.
+- **394 – Inspect prompt in the Claude Code context sheet.** It was hidden as "Claude Code builds its own", but the
+  inspector has shown what Chronicle gives an agent since decision 241 (the session's prompt and the message). The
+  button is there now.
+- **395 – Files the browser saved are fetched data in the done check.** A page's download, `eval save_to` or
+  `state save` counted as code to check and sent the agent back once. The browser joins the maker tools; a browser
+  call on a page the agent serves still counts as a check, as before.
+- **396 – Continue on a Claude Code reply.** It was refused with "send 'continue'" (outdated since the carry-on of
+  decision 287) and hidden for agent chats. Now Continue sends the Continue nudge into the chat's session and adds the
+  answer to the same reply. The session has that whole reply, so the next message is no "change". A failed Continue
+  leaves the reply as it was and says why in a toast. A normal model's reply with tool steps and no agent parts gets a
+  new message instead.
+- **397 – Read-only tools run side by side also with tool hooks.** They ran one at a time with any tool hook on
+  ("they share one shell"). Since decision 186 a shell takes one command at a time, and each hook sets its own
+  variables before it runs, so two reads' hooks cannot mix.
+- **398 – Leaving a chat while it compacts no longer cancels the reply.** Auto-compaction (and a group's pick of who
+  speaks) ran as a foreground job, which leaving the chat stops, and then `respond()` gave no reply. Both run as
+  background jobs now; Stop still cancels them, and a cancelled summary is never stored.
+- **399 – The context chip is exact for models on the phone.** The engine reports how many tokens of prompt it read
+  (`prompt` in its done event); that plus the reply becomes the reply's `ctx`, as a server's usage does. The chip and
+  the sheet lose the "~".
+
+**Tests:**
+- unit: `schedule_task` offered to Claude Code with Autonomy, not without; `canCallModel` (Go key, own source, the
+  phone, `claude-code:` ids, picker rows); the done check ignores files the browser saved.
+- e2e:
+  - write first in a Claude Code chat: once, in its own session, no message of the user's;
+  - Continue on a Claude Code reply: added to the same reply, and the next message stays in the session;
+  - Inspect prompt from the Claude Code context sheet shows the message it was sent;
+  - with tool hooks set, three reads side by side each get their own hook's output and arguments, in order (this
+    checks that results do not mix; it cannot see from the page whether they ran at the same time);
+  - leaving the chat while it compacts: the reply still comes (fails without the change: 4 replies for 5 messages);
+  - a phone GGUF reply sets the chip to the engine's 20 + 3 tokens.
+- Not tested on the phone: the whole-session fork against the real claude-agent-acp, and write-first and Continue with
+  the real Claude Code.
+
+**Gate (389–399):** lint 0, unit 1959 passed, e2e 569 passed and 1 failed: ccretry.spec.js:46, which timed out at its
+first send while Claude Code was starting. Repeated 4 times it failed 2 of 4 at that same step both on this commit and
+on the one before the changes (2177724), so the flake is older. In the first gate run, ccretry also failed on its old
+"no Continue on an agent's reply" check (updated: decision 396), and ccswitchtools and mcpstdio failed under load; both
+passed when run alone.
+
+## 400 – A Claude Code chat's title, story memory and scene tracker run on Claude Code
+
+**Asked:** after item 10 of the audit was explained ("can you tell me what was the problem with 10?"), the owner
+chose "Use Claude Code" over keeping the normal model or using Claude Code only as a fallback.
+
+- What was found on the way: the audit said these jobs "use the normal model" in a Claude Code chat. They did only
+  when started by hand (the story memory and tracker buttons). After a Claude Code reply nothing started them: the
+  title, story memory and tracker run from `runCompletion`, and a Claude Code reply never goes through it. So a Claude
+  Code chat never named itself, and its story memory and tracker never updated by themselves.
+- Now `hooks.afterAgentReply` runs after each Claude Code reply, also after a turn Claude Code took by itself. It runs
+  the title (when auto titles are on and the chat has no title yet), story memory (when it is due) and the tracker
+  (when it is on for the chat). It skips a reply with an error and a quiet check's "nothing new".
+- In a Claude Code chat these jobs, and 🎨 Picture this, run on the chat's Claude Code model (`ccJobModel`). Each runs
+  in a job session of its own (decision 169's runner), never in the chat's session. While Claude Code is not set up,
+  they use the normal model as before.
+- Not changed: the living lorebook (decision 290) still runs on the normal model after every reply. Character memory
+  (episodes) and smart memory are still not started by a Claude Code reply. Moving those would use the plan on every
+  reply; they were not part of the question.
+
+**Tests:** e2e: with auto titles on, a Claude Code chat's first reply names the chat with Claude Code's answer (a
+job session), and no title request reaches the normal API. Without the hook the test fails.
+
+**Gate:** lint 0, unit 1959 passed, e2e 571 passed (1 skipped).
+
+## 401 – A shell command that only looks is a read: plan mode, 🛡 Ask first, and reads side by side
+
+**Asked:** "How well our harness handles bash and python?" (newer models do more of their file work with Bash and
+Python scripts), then "okay" to fixing the gaps found.
+
+- Before, plan mode and 🛡 Ask first treated every shell command as a change: `ls`, `cat`, `grep` and `git status` were
+  blocked while a plan waited, and in Ask-first each one asked. A model that looks around with the shell hit this on
+  almost every step.
+- `shellReadOnly(cmd)` (shellguard.js) uses the guard's own parser. Every command in the line must be one that only
+  looks: also the ones in pipes and `sh -c`.
+  - The commands: ls, cat, head, tail, grep, rg, find, wc, stat, diff, jq, `sed` with a script that only prints or
+    substitutes in the output (no `-i`, `w`, `e`, `r`), and `git` status, log, diff, show, blame, ls-files and the
+    listing forms of branch, tag, remote, stash and config.
+  - No output may go into a file; `> /dev/null` and `2>&1` are fine.
+  - Not read-only: options that write or run something (`find -delete/-exec`, `sort -o`, `rg --pre`, `git -c`,
+    `git grep -O`, `--output`), `tail -f`, `uniq IN OUT`, `date MMDD…`, sudo, ssh, and anything the parser is not
+    sure of. These count as changes as before.
+- A review of the first version found ways to hide a write in a line it called read-only. It is now strict on purpose:
+  - Lines the parser could read two ways are never read-only: `$'…'`, `${…}`, `$(…)`, backticks, `((…))`, heredocs,
+    and `/dev/tcp`. For example, `((cat<<x))` hid the lines after it.
+  - Also never read-only: any `VAR=value` (`PATH=.`, `LD_PRELOAD=`, `GIT_EXTERNAL_DIFF=`), any wrapper (`env`,
+    `xargs`, `command`, `timeout`, sudo…), and a redirect to a computed target.
+  - Long options are matched by any prefix, as GNU tools accept (`sort --out=`, `sed --in`, `git grep --open=`).
+    Short options are matched inside clusters (`-s2020…`, `-ao`).
+  - `sed` takes only `-n -E -r -s -z -u` and `-e`.
+  - `git`: no `-c`, `--config-env` or `--exec-path`; `reflog` only bare or `show`; no `remote show` (it asks the
+    server); no `help`.
+  - Others: `uniq` and `xxd` take at most one operand; no `file -C`; no `printf -v`; no `rg --hostname-bin`.
+  - A command whose options matter (find, sed, git, sort…) with a `$variable` or an unquoted `*` in its arguments is
+    not read-only.
+  - The cost: `wc -l $(find …)`, `xargs grep` and `X=1 ls` ask now, as they did before this decision.
+- Plan mode (`writesFor`) and Ask-first (`asksFirst`) use it. `shell` with `restart` is still a change.
+  `shell_job` poll, wait and list are reads; kill is a change.
+- The shell guard's questions are unchanged. A look at a secret file still asks, in every mode.
+- Reads side by side: a read-only shell command now joins the parallel batch with read_file, grep_files and the
+  others, so a `read_file` next to it no longer waits for it. The shell itself still takes one command at a time
+  (decision 186), so two shell looks queue in it.
+- The fourth point in the assessment, "`edit_file` has no changed-since-read check", was wrong on a second look.
+  `write_file` refuses to overwrite a file changed since it was read unless `overwrite: true` is given. `edit_file`
+  needs its old text to still be in the file, and says when the file had changed since it was read. Nothing was
+  changed there.
+
+- Not changed: the shell guard (`shellDanger`) has the same parser blind spots, so `((cat<<x))` followed by an `rm`
+  line is not caught by it. It is a net against a model's mistakes, not a wall (a model can write a script and run it),
+  and a fix to the lexer itself is its own change.
+
+**Tests:**
+- unit: lists of commands that are and are not read-only, including every way round the first version that the
+  review found; `asksFirst` for shell looks, writes, restart and `shell_job`.
+- e2e (shellreads.spec.js):
+  - Ask-first asks only about the `touch`, after the `ls` and `git status` ran;
+  - plan mode runs `cat … | head` and blocks `rm`;
+  - a `read_file` finishes while a shell look next to it is still running.
+  - Each fails without its change.
+
+## 402 – What the shell changes in a clone outside /workspace is checked and listed
+
+- Before, the shell prompt sent big clones under /root to keep /workspace small, and /root is not mirrored into the
+  app. A `sed -i` or a script that edited such a clone got no done check and no line under the reply.
+- Now, after a shell command that is not read-only (decision 401), the app asks git which files are changed in the
+  clones this chat made outside /workspace (`shellPlaces`, the last 4).
+  - It runs in a subshell of the same shell, so the shell's folder does not move.
+  - It allows 5 s and 300 files per clone, and lists each file with its content hash (`git hash-object`).
+  - A file that is new to that list, or whose hash differs from the last look, is a change made by this command.
+    A file that is clean again (committed or put back) is not.
+  - The last look is kept with the workspace (`placeState`).
+  - Both ways a command runs are covered: a plain command and one that runs as a job. A job that outlives the reply
+    puts the list in its status.
+- These files then:
+  - go to the done check like workspace files;
+  - get a line in the tool result, saying there is no undo for them and that git diff in the folder shows them;
+  - get a "🐧 N files changed outside /workspace" card under the reply. It lists names only, with no diffs, and says
+    Undo does not bring them back.
+- Not covered: files outside a git clone the chat made (a folder made with mkdir under /root, a clone made by hand in
+  the terminal), and changes the user makes in the terminal between two commands. Those are counted with the next
+  command.
+
+**Tests:**
+- unit: reading the look and the change rules. The real script also runs against a real git repo: an edit, a deleted
+  file, a name with a space, a new folder; a second look finds nothing; the shell's folder does not move.
+- e2e: after a clone under /root, `cat` does not look; `sed -i` is listed in the tool result, the done check and the
+  card; the same content again is not listed; new content is.
+- Not tested on the phone: the script in the real Debian under proot (it uses git, tr, cut, paste, grep and sed from
+  the base system).
+
+**Gate (401–402):**
+- First version: lint 0, unit 1966 passed, e2e 574 passed, 1 skipped and 1 failed. The failure was
+  perf.spec.js:192 (Claude Code starting under load), which passed alone.
+- After the review's hardening: lint 0, unit 1967 passed, e2e 570 passed, 1 skipped and 5 failed. The five were
+  ccretry:46, ccgoon:26, ccresume:61, messages:102 and perf:192. All five passed when run again alone. None runs a
+  shell command, so this was load.
+
+## 403 – A roleplay on Claude Code no longer repeats its context with every message; Claude Code's slash commands run again
+
+**Asked:** the owner showed the context sheet of a roleplay on Claude Code: 225 messages and 364,826 tokens used.
+After the cause was explained, they said "okay" to the change.
+
+**Why it was so big.**
+- Since decision 305, each message to Claude Code in a roleplay goes with what the reply needs: the world info the
+  last messages trigger, the card's depth prompt, the author's note, the preset's note, the post-history
+  instructions and the length.
+- A normal model gets its prompt rebuilt every turn, so these take room once. Claude Code keeps every message in its
+  session, so each copy stayed. With a long preset or a constant lorebook entry, that is about 2,000 tokens a turn,
+  roughly 220K of that chat's 365K.
+
+**Now (`src/rpturn.js`, `trimTurn`):**
+- `rpTurnContext` gives each part on its own; each world-info entry is a part of its own.
+- A part goes again only when the session does not have it unchanged:
+  - it is new or changed since it was last sent;
+  - an instruction (depth prompt, author's note, preset note, post-history instructions) was last sent 10 or more
+    messages ago, so it stays near the end of the context;
+  - a world-info entry that is still triggered was last sent 8 or more messages ago.
+- A part under 300 characters always goes, such as the length line or a short author's note: leaving it out saves
+  little.
+- In place of what was left out, one line: "(Still in force, as given in an earlier message and unchanged since: the
+  instructions above on how to write and 1 world-info entry.)"
+- The record of what the session has is kept per session (`conv.acp.turnSent`, with its session id). It is saved only
+  once the message really reached Claude Code.
+- A new or forked session gets everything again. So does a session after a compaction: either a /compact sent from the
+  app, or Claude Code compacting by itself, seen as its reported context falling below 60% of the last report. A
+  compaction during a turn drops that turn's record too.
+- The context sheet of a Claude Code roleplay has a row with the size of this context and says it is sent again only
+  when it changes, and in full every 10 messages.
+- The inspector (Inspect the prompt) still shows the whole of it.
+
+**A bug found on the way: Claude Code's slash commands had not run since decision 289.**
+- Every message to Claude Code starts with the "[Sent …]" time line, and in a roleplay the context wraps it. So
+  "/compact" (also the sheet's Compact now button), "/context" and the others reached the real Claude Code as plain
+  text.
+- The test agent hid it: it took the time line off before it looked for a "/".
+- Now a message that is one of Claude Code's commands goes exactly as typed. A command is one Claude Code announced,
+  or compact, context, usage, cost, clear, init or review.
+- The test agent now sees a command only when the message starts with it, as Claude Code does.
+
+**A second bug found by the gate: a quick answer could leave a message counted as "never sent".**
+- A message counts as having reached Claude Code once the app's post of it returns (decision 254). If Claude Code's
+  answer came back through the event loop first, the turn ended with the message still counted as unsent.
+- The next message then carried it again: "[Earlier message of mine that did not reach you…]". It showed in
+  ccmodels.spec.js now and then (a reply in the chat, and the same message sent again with the next one). A quick
+  reply on the phone could do the same.
+- Now an answer also counts as proof that the message was taken (`request` in acp.js), once.
+- A unit test answers before the post returns: it fails without the change.
+
+**Tests:**
+- unit: the first message gets everything; the next leaves out the long parts and says they still apply, and keeps
+  the short ones; a changed part goes at once; unchanged parts go again after 10 (instructions) and 8 (world info)
+  messages; another session gets everything.
+- e2e:
+  - in a Claude Code roleplay with a long preset and a long world-info entry, the second message has neither, and has
+    the "Still in force" line and the length; the context sheet shows the row;
+  - "Compact now" reaches Claude Code as /compact (ccmodels.spec.js).
+  - Both fail without the change.
+
+**Not tested on the phone:**
+- Whether the real Claude Code keeps to a preset's style as well with a full copy every 10 messages as with one every
+  message.
+- That the real claude-agent-acp runs /compact once it comes without the time line (the test agent copies what the
+  adapter is expected to do).
+
+**The owner's chat** keeps its 365K until a compaction: Compact now works after this update.
+
+**Gate (403):** lint 0, unit 1972 passed, e2e 575 passed, 1 skipped and 1 failed: perf.spec.js:192 (Claude Code
+starting under load, as in the gates before). It passed alone. Earlier runs of this gate also failed ccmodels:6 and
+ccgoon:26. The ccmodels one was the "never sent" race above. Repeated 4 times each after the fix, ccmodels:6, ccgoon
+and ccrpturn all passed.
+
+## 404 – A Claude Code chat you left lets its session go; a memory report in Settings
+
+**Asked:** "can you check the memory of the app. I noticed that my other apps are closing more often when I am using
+chronicle. I am just roleplaying no image gen or local model turned on. I am using claude code." Brave, playing
+sound and locked in recents, was closed.
+
+- What was found:
+  - Every open Claude Code session is a Claude Code process in the phone's Linux, about 300–400 MB each. The adapter
+    (`claude-agent-acp`, another Node process), the bridge and proot come on top.
+  - A chat's session stayed open for as long as the app ran. Opening a Claude Code chat picks up its session
+    (decision 254's prewarm), and nothing let it go unless the chat moved to a normal model or was deleted. So each
+    Claude Code chat looked at kept a process, and they added up.
+  - While a Claude Code chat is open, the app holds its background protection (decision 234), and Chronicle is in
+    front anyway. Android's low-memory killer closes apps in the background first, by importance. "Locked" in recents
+    does not protect an app from it, and an app playing sound only ranks a little higher.
+  - After each Claude Code reply, the title, story memory and tracker jobs (decision 400) each start a Claude Code
+    process of their own for a short while, one at a time. Not changed here.
+- Now a Claude Code chat you left, with nothing running in it, closes its session 2 minutes later (`ccidle.js`, the
+  rule; acp-ui.js closes them). Kept: the open chat, and a chat with a reply, a background task or a pick-up under
+  way. The clock starts when you leave the chat, or when its last reply or background turn ends.
+- Only when this Claude Code can open a session again (session/load or session/resume): the session is on disk, and
+  opening the chat picks it up while you read (the prewarm). The next message goes on in it, not in a new session
+  with the whole chat. The real claude-agent-acp can do both. A Claude Code that cannot keeps its sessions as before.
+- The session is taken off the client's list at once, before the close is sent: a message sent in that moment picks
+  the session up again instead of prompting a closed one.
+- Settings › Claude Code in Linux › Memory › Check: one look at /proc in Linux. It shows the phone's free memory (and
+  swap), the sum of Chronicle's programs, the Claude Code processes, which chats have a session open, and the 12
+  biggest programs. Android shows an app only its own processes there.
+
+**Tests:**
+- unit: the rule (left long enough → closed, the next due time, kept chats, unknown sessions); the report's reading
+  and text, and the script run in a real shell.
+- e2e (ccidle.spec.js):
+  - a chat you stay in keeps its session; one you left closes it; back in the chat, the next message goes on in the
+    same session with only the new message (fails without the change);
+  - a Claude Code that cannot reopen sessions keeps them;
+  - the Memory button shows the free memory, the Claude Code processes and the chat with an open session.
+
+**Not tested on the phone:**
+- How much memory each Claude Code process really holds on the owner's phone, and whether this is enough for Brave
+  to stay open. The Memory button is there to look.
+- How long the real Claude Code takes to pick up a closed session of a long chat when you open it again (it runs while
+  you read; a message sent before it ends waits for it).
+
+**Follow-up, after the owner's 🩺 Timing history** (a typing trace with `claude` at 118% CPU and keys waiting up to
+144 ms, "not the app's code"; opening a chat froze for 2.5 s, "the app's own code"):
+- **A session is picked up with session/resume first** when the agent offers it, then session/load. Load makes Claude
+  Code send the whole session back as updates. The app reads each one and drops it, on the thread that draws the screen
+  and takes the keyboard: for a long chat that is a lot of JSON. Resume goes on in the session without that. Closing
+  idle sessions makes picking one up common, so this matters more now. Same order in the send's ladder and in the
+  pick-up when a chat is opened. With no resume, load first as before.
+- Whether the 2.5 s freeze was that replay is not known: its full report was not sent. It names the code that ran.
+- **Claude Code runs at a lower CPU priority** (`nice -n 10` on the bridge, inherited by the adapter, every Claude Code
+  and the commands it runs), when this Linux has `nice`. When both want the CPU, the screen and the keyboard go first.
+  Claude Code is only slower while the phone is busy. proot itself, which does part of Claude Code's work, is started
+  by the app and keeps its priority. Takes effect when Claude Code is started again.
+- A session that was closed for being idle and could not be reopened says so in the reply, not "Claude Code had been
+  restarted".
+- Tests: e2e – coming back to the chat picks the session up with session/resume, not session/load (the test agent can
+  now do both, and load replays the history); it fails with the old order. unit – the start command sets the lower
+  priority only when `nice` is there.
+
+**Gate (404):** lint 0, unit 1979 passed, e2e 578 passed, 1 skipped and 1 failed: perf.spec.js:192 (Claude Code
+starting under load, as in the gates before). It passed alone.
+
+**Gate (404 follow-up):** lint 0, unit 1979 passed, e2e 577 passed, 1 skipped and 2 failed. ccgoon:90 passed alone.
+ccmodels:6 failed again alone, also at the commit before: another program in this test machine had started listening
+on its port (41711; a plain request answers 401). On a free port, with these changes, it passed.
+
+## 405 – The automatic backup no longer freezes typing
+
+**Asked:** the owner's next 🩺 report: while typing, a key waited 2.2 s; a 2.4 s frame from a timer, "the app's own
+code", the timer set in the backup's `breathe` after "Collecting chats…". (The report before it, opening a chat,
+was 107 ms and "not the app's code" after decision 404.)
+
+- What it was: the automatic backup (Settings › Data, into a phone folder) started while the owner typed. Its first
+  step made backup.json from every chat at once: one `JSON.stringify` of all chats and their messages, its UTF-8 copy,
+  and the first deflate slice, all in one go on the thread that draws the screen and takes the keyboard. The pauses
+  the backup already took came only after that.
+- Now backup.json is written a chat at a time: the chats are put together in pieces of about 256 KB, each pushed into
+  the zip with a pause after it. The file is the same text as before (same keys, same order), so restore and merge
+  read it unchanged.
+- The automatic backup also waits while you type, between pieces and between the slices of big files: until 1.5 s
+  after the last key, at most 30 s each time, so it still ends during long typing. The wait the folder save already
+  had (decision 244) moved to `typing.js`, shared by both. A backup you start by hand does not wait.
+- Measured here with 60 chats of 225 messages (23.5 MB): turning all of them into text at once took 89 ms in one block
+  before compressing anything; the longest block of the new backup was 21 ms. The phone is many times slower.
+- Not changed: reading the chats from the database is still one read of all of them.
+
+**Tests:** unit – backup.json written in pieces is the same text as all of it at once, with 30 chats, and reads back;
+the pause is called between pieces; no chats and an "everything" backup make valid JSON. The backup e2e tests pass.
+
+**Not tested on the phone:** how long the backup's longest step is there now.
+
+**Gate (405):** lint 0, unit 1981 passed, e2e 578 passed, 1 skipped and 1 failed: ccmodels:6, whose port (41711) is
+still taken by another program on this test machine (it answers 401), as in 404's follow-up.
+
+## 406 – Why the app stopped goes into the error log
+
+**Asked:** the owner's next 🩺 history: "After pressing send: longest freeze 7.6 s · the app's own code", a typing
+trace with a 1.5 s freeze, two Claude Code processes busy (72% and 50% CPU), and "after this freezing the app
+crashes".
+
+- "The app crashes" can be four different things, each with its own fix: Android closing the app for memory, a real
+  crash, Android closing it for not answering (ANR), or only the screen's WebView ending (killed for memory or crashed).
+  In the last case MainActivity already starts the screen again, so it looks like the app restarting.
+- Nothing recorded which one it was. Now:
+  - MainActivity notes each time the screen's WebView ends (the time, and crashed or killed for memory), the newest
+    eight, in the app's preferences.
+  - `Phone.lastExits` returns those and Android's own record of the app's ended processes (Android 11+: reason,
+    status, how important the app was then, its memory then, Android's description).
+  - 4 s after start, the ones not seen yet go into the error log (Settings › Data › 🧾 Error log), once each, oldest
+    first, worded plainly (`exits.js`). The first look takes only the last day. Ones you or an update caused (swiping
+    the app away, Force stop, installing) are left out.
+- The 7.6 s freeze itself is not found yet: its full report was not sent. It names the code that ran.
+
+**Tests:** unit – the wording of each kind, oldest first, nothing said twice, the ones left out. e2e – a stand-in phone
+with a memory kill and a WebView ended for memory: both are in the error log, and after a restart neither is said again.
+
+**Not tested on the phone:** the Android side (the record and the note) runs only there.
+
+**Gate (406):** lint 0, unit 1984 passed, e2e 576 passed, 1 skipped and 4 failed, all at about 32 s, at the same moment
+(the test machine under load): ccdelete:45, ccretry:46, ccidle:87, perf:192. All four passed alone, and all Claude
+Code e2e tests (53) passed together after.
+
+## 407 – The PC on the home network and over Tailscale; a link to a file opens the file
+
+**Asked:** "pressing the python file brings up the browser. This is the pc file connection. I want you to improve it.
+The qr code I want it to display local and tailscale. So in the app the pc connection can use either tailscale or
+local connection." Their screenshot: a Claude Code reply's link "📄 pc-files.py (41 KB)" opened a page "https://
+localhost/send/pc-files.py could not be loaded".
+
+- The link: Claude Code wrote a markdown link to a file in the chat's folder (`send/pc-files.py`). Every link in a
+  reply opened as a page, and in the app a relative link is the app's own address, so the screen went to a page
+  that does not exist. Now a link that is not another site's (relative, the app's own address, or `file:`) opens that
+  file of the chat (the same way a `code` path does, wspath.js), and a file that is not there is said ("… is not one
+  of this chat's files"). Links to sites open in the browser as before.
+- pc-files.py (version 6) looks for this computer's Tailscale address (`tailscale ip -4`, else the address the
+  system uses to reach Tailscale's 100.100.100.100; only 100.64.0.0/10 counts). It prints both, "Address (home
+  network)" and "Address (Tailscale)", and the QR code carries both (`&t=<Tailscale address>`, the same port; a long
+  computer name is cut so the link stays within the 134 characters the QR code holds). Without Tailscale it says so.
+  With `--host` (listening on one address only) Tailscale is not looked for.
+- The app keeps both addresses of a computer paired that way (`urls`); `url` is the one in use.
+  - Before the first request after a quiet minute, both are asked at once (a /health of at most 5 s) and the first
+    that answers is used: leaving home does not cost a 30 s wait on an address out of reach.
+  - When the address in use does not answer, the other is tried and, if it answers, the request goes there.
+    After a time-out, the request may have reached the computer: it is sent again only when the first address no
+    longer answers /health (a slow command is not run twice). A pc_shell that takes long stays a job, as before.
+  - The one that answered is kept (saved), so the next start begins with it. Settings shows both: "… (in use) · also …".
+  - Both out of reach: the message names both addresses.
+- A computer added by typing its address has one address, as before. An older pc-files.py's QR code has one too:
+  copy the new one to the computer and scan again to get both.
+
+**Tests:** unit – the link pc-files.py makes with and without a Tailscale address (and its length), the app reading it,
+a link whose Tailscale part is not an address ignored, the printed text with and without Tailscale; the real
+pc-files.py behind a closed address: the other address is used and kept, a request fails over in the middle, both
+closed names both; a time-out on an address that still answers is not sent again. e2e – a link with both addresses
+where the home one is out of reach: the Tailscale one is used, shown as in use, and still in use after a restart; a
+markdown link in a reply opens the chat's file and the app's page stays, a missing file is said, a site link stays a
+site link.
+
+**Not tested on the phone or a PC with Tailscale:** the Tailscale lookup ran here only with the address given in
+PC_FILES_TAILSCALE (that variable also names it by hand, or "" turns it off), and the switch between networks only
+against stand-ins.
+
+**Gate (407):** lint 0, unit 1986 passed, e2e 581 passed, 1 skipped and 1 failed: perf:192 at about 32 s (the test
+machine under load, as in 406); it passed alone.
+
+## 408 – A provider that refuses tool results; a card opened with a tap stays put; scheduled tasks without vibration
+
+**Asked:** three screenshots in a row. (1) "what is this?" – a SubQ Savant 1.4 reply stopped after two write_file
+calls with "HTTP 400 – server_error: Upstream request failed: [validation_error] Validation failed: input/4/output:
+must be string; input/4/output: must be array; input/4/output: must match a schema in anyOf". (2) "When I open up the
+tool call. It scrolls down." (3) "for schedule check when it pops up have it an option to vibrate or make the phone not
+vibrate. Right now it vibrates."
+
+- **The 400.** The provider turns the chat request into its own Responses form (input items, a
+  `function_call_output` per tool result) and its check refused the tool result's `output`. The app sends a tool
+  result as a plain string, which SubQ's own documentation shows as the right form, so the fault is in the provider's
+  conversion. The app cannot fix it there. It now works around it:
+  - A 400 that names a tool part of the request (`input/N/output`, `messages/N/tool_call_id`, `function_call_output`…)
+    before anything of the reply arrived: the same step is sent again with the tool turns written out as text
+    (`flattenToolTurns`: "→ write_file({…})" from the assistant, "[Result of write_file] …" from the user). The tools are
+    still offered, so the model goes on working.
+  - The model is remembered for a week (`settings.flatToolTurns`): its next steps go as text from the start, with no
+    refused request first. After a week the usual form is tried again, in case the provider fixed it.
+  - It is noted in the error log once, with the provider's words.
+  - The reply that already failed goes on with Resume.
+- **The scroll.** After a touch, the chat waits 0.7 s for momentum scrolling and then catches up with the end if it
+  was following it. Opening a card at the end of the chat made the content longer, so that catch-up scrolled the card
+  away. Now tapping a card's header (a tool call, the thinking, "files changed" – any `summary` in the chat) means you
+  are reading: the chat stops following the end, and the ↓ button takes you back.
+- **Vibration.** Each task in ⏰ Scheduled has a switch, "📳 Vibrates" / "🔕 No vibration". schedule_task takes
+  `vibrate: false` when you ask for it in words.
+  - The run's message carries the task's id (`schedIds`), also when it went through the queue of the chat on screen.
+    The "reply finished" notification for it then goes on an Android channel with vibration off ("Scheduled tasks
+    without vibration"). It still shows, and still makes its sound unless the phone is on vibrate or silent.
+  - The notice Android shows when the app was closed and could not run the task ("Did not run – …") uses a channel
+    with vibration off for these tasks too.
+  - A quiet check that finds nothing new still sends no notification at all, as before.
+
+**Tests:** unit – which errors count as a refused tool part, and the week. e2e – a provider that refuses role:'tool'
+(the mock answers with SubQ's message): the step is sent again as text, the reply finishes without an error, the
+tools are still offered, and the next tool step is sent as text from the start; a tap on a tool card at the end of a
+long chat leaves the chat where it was 1.2 s later (it scrolled 141 px before the fix); the vibration switch is kept,
+the notification of a run is marked quiet with 🔕 and not with 📳, and the wake plan carries it.
+
+**Not tested on the phone:** the Android channels (no vibration) and SubQ itself.
+
+**Gate (408):** lint 0, unit 1989 passed, e2e 582 passed, 1 skipped and 3 failed: perf:192 and reimport:19 (load, both
+passed alone) and ccroleplay:104, which timed out at "starting Claude Code…". The spec passes run once. Run three times
+in a row it fails the same way on the code before this change too: its stand-in Claude Code uses one fixed port.
+
+## 409 – The PC's QR code from a picture in the gallery
+
+**Asked:** "the scan qr code. Make it also accept image from the gallery." (And, about 408: "the subq is in opencode go
+a free model" – so the conversion that refused the tool results is OpenCode Go's, on its way to SubQ. 408's
+workaround is not tied to a provider: it covers OpenCode Go's free SubQ Savant as it is.)
+
+- Settings › Connections › Files on my PC has "🖼 QR from a picture" beside "📷 Scan the QR" (shown also where there is
+  no camera). It opens the phone's picker for an image (the gallery, a screenshot, a photo sent from the computer). The
+  QR code in it is read like a camera photo and pairs the computer the same way (both addresses, decision 407).
+- A screenshot of the whole computer screen has the QR code small in it: reading is tried at up to 1200 px first (as
+  for photos) and, when nothing is found in a bigger picture, again at up to 2400 px.
+- A picture with no QR code in it is said ("No QR code found in that picture – crop it to the QR code…"), and one that
+  cannot be opened too.
+
+**Tests:** e2e – a 2400×1350 dark "screenshot" with the terminal's QR code (light on dark, 3 px modules) small in a
+corner, picked as a file: the computer is paired with both addresses; without the 2400 px pass this picture is not read
+(checked by taking it out: the test failed). A picture without a QR code says so.
+
+**Not tested on the phone:** the Android picker itself (the same file input the app's other image pickers use).
+
+**Gate (409):** lint 0, unit 1989 passed, e2e 586 passed, 1 skipped, none failed.
+
+## 410 – The backup is made in a worker, a chat at a time
+
+**Asked:** "I don't get that 7.6 freeze anymore. I disabled auto backup." (406's open question: "After pressing send:
+longest freeze 7.6 s · the app's own code", and crashes after such freezes.)
+
+- 405 wrote backup.json a chat at a time and waited while you typed, but the backup still began by reading **every
+  message of every chat at once** (`conversations.all()`: one `getAll` over all messages) – on the screen's thread,
+  with all of it held in memory together – and then turned each chat into JSON and compressed it on that thread too.
+  A phone reads big records out of IndexedDB far slower than a computer, and holding every chat at once means long
+  garbage collection on the same thread. Pressing send ends 405's "typing" pause, so the backup's work landed right
+  after a send.
+- Now:
+  - The zip-writing is its own module with no app imports (`backupzip.js`). The same code makes every backup, so the
+    format cannot drift between them.
+  - It reads one chat at a time (`chatIds()`, then `chat(id)`), the newest first as before; `conversations.ids/get` in
+    store.js for the screen's thread.
+  - The automatic backup and Backup now run it in a worker (`backup.worker.js`). The worker opens the app's database
+    itself (`backupsource.js`, the same records and shapes as store.js; the names in `dbnames.js`, shared with
+    store.js), turns chats into JSON and compresses them there. Only finished pieces of about 1 MB come back to the screen
+    to be written to the folder. The next piece is made only after that one is written, so the zip never piles up in
+    memory, and writing still waits while you type.
+  - Export everything (its extras are read with the app's own stores), a WebView without workers, and a worker that
+    could not start make it on the screen's thread as before. Those are now a chat at a time too.
+- The settings part (the header, without keys unless asked) is still made on the screen's thread: it is one object,
+  as before.
+
+**Tests:** e2e – 40 chats (about 40 MB), saved both ways (messages apart, and an older whole record), and a chat's
+files both ways, backed up by the automatic backup: the worker made it, and the zip has every chat with every message
+(newest first), the files with their dates, and the status counts them. A 10 ms timer on the screen's thread was
+held up at most 6–9 ms during it (36 ms the old way on this machine – a phone is many times slower). The test fails
+when the worker is turned off. Backup now and restore round-trip, the merge from the folder, and the unit tests of
+backup.json (the same text as before) pass unchanged.
+
+**Not tested on the phone:** how long it takes there, and whether the Android WebView starts the worker (if it does
+not, the backup is made on the screen's thread, as before).
+
+**Gate (410):** lint 0, unit 1989 passed, e2e 586 passed, 1 skipped and 1 failed: perf:192 at about 32 s (the test
+machine under load, as before); it passed alone.
+
+## 411. A Java crash keeps its stack trace; a failing plugin call no longer closes the app
+
+- The report: Chronicle crashed three times while deleting an image model (7:12:13 in front, 7:12:15 in the
+  background, 7:12:52 in front). The error log said only "it crashed … Android: crash". For a Java crash, Android's
+  record (ApplicationExitInfo, decision 406) has no stack trace; the trace is the app's to keep. Reading the delete
+  path (Dream.stop, Store.cancel, Store.remove, and the threads around them) did not show the line.
+- What was found: Capacitor runs every plugin method on one thread ("CapacitorPlugins"). An exception thrown by any
+  plugin method is rethrown there as a RuntimeException, and that closes the whole app. So one unguarded call
+  anywhere is enough.
+- Now:
+  - **The trace is kept.** `ChronicleApp` (the app's Application, new in the manifest) installs `CrashLog` before any
+    screen, service or receiver runs. Every uncaught exception is noted in "ocm_diag" before Android closes the app:
+    the time, the thread, the process, and the trace (up to 4 KB, the newest four). `Phone.lastExits` returns them as
+    `java`. `exits.js` puts the trace next to Android's "it crashed" from the same moment (within 15 s), as
+    "Cause: <what was thrown – caused by the root> (thread …) at <the app's own frames>". A trace with no crash next
+    to it is logged on its own. Another process of the app is named in the note.
+  - **The plugin thread is guarded.** MainActivity runs that thread's message loop inside a catch
+    (`CrashLog.guardPluginThread`). A plugin method that throws is noted (marked caught) and logged as "A call into
+    Chronicle's Android side failed … and was stopped before it could close the app". The thread then goes on with
+    the next call. The call that failed gets no answer, so what waited for it may not finish, and the note says to try
+    again. The error log is checked again each time the app comes back to the front, not only at start.
+  - **The delete path:** `Dream.stop` always answers, even if stopping the engine or the upscaler throws (noted in the
+    engine log). `Store.remove` deletes on its own thread and answers any failure (Throwable, not only Exception).
+    Before, a model of several GB was deleted on the plugin thread, and every other plugin call waited behind it.
+    `wipe` never follows a symbolic link into a folder.
+
+**Tests:** unit – a trace in one line (the root cause, the app's frames first); a crash with its trace, one without,
+a caught one, one already seen, and another process. e2e – a crash's cause in the error log once, and a caught failure
+logged when the app comes back to the front. The Java compiles.
+
+**Not tested on the phone:** the recorder and the guard themselves (they only act on a real crash), and whether the
+delete still crashes. If it does, the error log will now say where.
+
+**Gate (411):** lint 0, unit 1991 passed, e2e 586 passed, 1 skipped and 2 failed: perf:192 at about 31 s (the test
+machine under load, as before), which passed alone; and messages:102, which is flaky: it failed once alone, then passed
+8 of 8, and it fails 1 in 8 on the code before this change too.
+
+## 412. A chat model picks the image model and LoRAs for make_image
+
+- The ask: can the agent add LoRAs when it makes a picture, and choose the model? It could not. make_image always used
+  the Image Studio's model (or the first one on the phone) and never any LoRA.
+- Now make_image takes:
+  - `model`: an image model on the phone, by its name or id. Any case and spacing work, and so does a part of the name
+    that fits only one model. Left out, it is the Studio's model, as before.
+  - `loras`: up to four `{ name, weight }`. The weight is −1 to 2, default 1. A name alone, one object, or the list as
+    JSON text also works (Claude Code's arguments are not coerced). They are matched to the LoRA files on the phone the
+    same way.
+- The tool's description lists what is on the phone (`imagechoices.js`, from `hooks.imageChoices`):
+  - each image model with its style, the sizes it takes LoRAs at, and which one is used when `model` is left out;
+  - the usable LoRAs with their trigger words: the ones typed on this phone, else the file's. A LoRA the engine
+    marked as not for Anima is left out.
+  The LoRA files are read once at start for this. They are read again from the phone when a call asks for LoRAs, so
+  one added since is found.
+- Trigger words: the asked LoRAs' trigger words are added to the end of the prompt, unless already in it. This is
+  what tapping them does in the Studio; the trained-with tags are not added. The result says which words were added,
+  and the LoRA line with its weights.
+- Said, not quietly dropped:
+  - LoRAs with a model that cannot take them: "… – Anything V5 cannot use them. Pick a model that takes LoRAs, or
+    leave loras out".
+  - A size without slots: the Studio's own check, "LoRAs: … takes LoRAs at 768 × 768 only".
+  - An unknown name lists the ones on the phone; a name that fits several asks for the whole name.
+  Nothing is made in these cases.
+- Claude Code gets the same tool over MCP, from the same definition.
+
+**Tests:** unit – the description's lists, matching models and LoRAs by name (exact first, a unique part,
+unclear/unknown said with the names), the forms loras may come in, weights clamped, trigger words gathered (typed ones
+first) and added once. e2e – a cloud model names an imported Anima Turbo build with LoRA slots and a LoRA at 0.7: the
+engine gets that model, the LoRA and the prompt with its trigger word; the description lists both models and the
+usable LoRA only; another model by part of its name; no model is the Studio's with no LoRA; a LoRA with a model without
+slots, and an unknown model, are refused and nothing is made.
+
+**Not tested on the phone.**
+
+**Gate (412):** lint 0, unit 2000 passed, e2e 586 passed, 1 skipped and 3 failed at about 22–32 s (ccunsent:132,
+mcpstdio:5, perf:192 – the test machine under load); all three passed alone.
+
+## 413. Pictures in roleplay replies, and a look for each character
+
+- The ask: bring image making into roleplay. Chub cards show pictures with `![image](url)`; ours should do that too,
+  and draw on the phone as well. This is the first of the brainstormed ideas: the picture tag and the character look.
+  Expression portraits, backgrounds, photos, lore pictures, the gallery and card helpers come next.
+- **The tag:** `![caption](imagine: what to draw)`, anywhere in a reply (`rppics.js`). The renderer leaves a slot for
+  each tag and fills it with a card (`rppics-ui.js`): the picture once drawn, else its caption and a 🎨 Draw button.
+  - The slots carry a random nonce per render, so a `<div class="rp-pic">` written into the reply is never taken for one.
+  - While the reply is written, a finished tag shows as its caption, not as the raw tag.
+  - Read aloud, tags were already left out.
+- **When it is drawn:** Settings › Roleplay › Pictures in replies.
+  - "Shown with a Draw button" is the default.
+  - "Drawn by themselves after each reply": the replies since your last message, after they settle, one at a time.
+  - "Off": the model is not told; an existing tag shows its caption only.
+- **What the model is told:** the editable prompt "Pictures in replies" (`rp_pictures`), only in roleplay, only when
+  pictures are on and an image model is on the phone. It allows at most one picture per reply, for a moment worth
+  seeing, never in every reply.
+- **Kept with the message:** `msg.pics[key]`, the key a hash of the tag's prompt.
+  - Swipes and edits keep the pictures of the tags they still have.
+  - Redraw (↻) asks for a new seed unless the look has one.
+  - A failed one shows why and can be tried again.
+  - A PNG over ~600 KB is kept as a JPEG at 0.9 (a 1024 picture is ~1.5 MB as PNG).
+  - Chats with pictures are bigger in backups.
+- **The look** (🎨 Look in pictures, in the character editor and in each of your personas):
+  - appearance words, a model (or the Image Studio's), up to four LoRAs with weights, a seed (empty: new each time),
+    shape, size, and words to leave out;
+  - a test picture is drawn from the editor.
+  For a tag, everyone it names (by name, or first name, as a whole word) brings their appearance words, in the order
+  named; the tag's own words follow. The first one named with settings chooses the model, LoRAs, seed, shape and size.
+  This goes through make_image's path (412), so a LoRA with a model or size that cannot take it is said on the card,
+  not dropped.
+- **Pictures from the web** (`![](https://…)`): shown, as before. A new setting, "Loaded when tapped", shows a
+  button naming the site instead; the reply is built in a `<template>`, where an `<img>` loads nothing.
+
+**Tests:** unit – tags, keys, slots with the nonce, the streaming caption, looks checked, who a tag names (whole
+words, first names, order), and what the image model is asked. e2e with the stand-in image engine – Seraphina gets a
+look in the editor, and a reply with a tag shows a card with Draw. Drawing it sends her look's words before the tag's,
+with her seed, and the picture is still there when the app starts again. The system prompt carried the instruction.
+The web picture shows. With "by themselves", it is drawn after the reply with no tap, and the web picture waits for
+one. With "off", the model is not told and there is no Draw button.
+
+**Not tested on the phone.**
+
+**Gate (413):** lint 0, unit 2006 passed, e2e 590 passed, 1 skipped and 2 failed at about 32 s (ccunsent:237, perf:192 –
+the test machine under load); both passed alone.
+
+## 414. Expression portraits, and the story's places as the background
+
+The next two of the roleplay picture ideas, built on the look (413).
+
+- **Expression portraits** (🎨 Look in pictures › Expression portraits, characters only):
+  - eight moods: neutral, happy, sad, angry, surprised, embarrassed, scared, thinking;
+  - each drawn from the look's words with "upper body portrait", the mood's words and "simple background", in the
+    look's model and LoRAs, tall, with one seed for all of them (a new seed is put into Seed when it was empty, so
+    they show the same person);
+  - "Draw the missing ones", or one mood again by its button; "Remove them";
+  - kept with the character art (`<id>.mood.<mood>`, 512 on the long side, JPEG), so backups carry them; the look
+    lists which moods are drawn (`look.portraits`). They are kept as soon as they are drawn – closing the editor
+    without Save does not lose them. Deleting the character deletes them; Settings › Storage lists each.
+  - Character only (not your personas): only characters reply.
+- **Which portrait a reply shows:** the mood is read from the reply's own words – no extra model call. Word stems per
+  mood ("grin", "tear", "glare", "gasp", "blush", "trembl", "ponder"…); one in an action (`*…*`) counts twice; later
+  in the reply counts more (where the character ends up); one right after "not"/"without" is skipped; picture tags
+  and choices are not read. It takes one cue in an action, or two in speech; otherwise neutral. A mood with no
+  portrait falls back to the neutral one, then to the avatar.
+  - Settings › Roleplay › Expression portraits: as the reply's picture (default), big beside the reply, or off.
+  - A reply is read once it is finished, not while it is written.
+- **Scene background** (Settings › Appearance › Roleplay background › Scene):
+  - the model is told (prompt "Scene pictures", editable) to add `![scene: the place](imagine: the place, no people)`
+    at the start and when the place changes – apart from the one picture per reply;
+  - a scene tag is drawn by itself after the reply, even with pictures on "Shown with a Draw button" (a background
+    you have to tap for is no background); not with pictures off;
+  - drawn tall like the screen, "scenery, no humans", with people left out, in the Image Studio's model – no one's
+    look;
+  - in the reply it is a small card (🏞 and the place); the newest one drawn goes behind the chat. Before the first,
+    the character's card art (as "Character art").
+
+**Tests:** unit `tests/unit/rpmoods.test.js` (10): the moods from actions and speech, neutral for nothing clear, a
+word in passing or a negated cue, the end counting more, tags and choices not read; which portrait shows; the prompt;
+the keys; the look's list; scene tags (caption, key apart from a plain tag, the request, while written). e2e
+(ondevice.spec.js): the eight portraits drawn with the look and seed 77, kept after closing without Save, a happy
+reply shows the happy portrait as its picture, still after a restart; with the scene background the model is asked
+for scenes, the scene is drawn by itself (only it), with no people and tall, and replaces the card art behind the
+chat.
+
+**Not tested on the phone.** The mood reading is English-only.
+
+**Gate (414):** lint 0, unit 2016 passed, e2e 593 passed, 1 skipped and 1 failed at 31.7 s (perf:192 – the test
+machine under load); it passed alone.
+
+## 415. Photos a character sends, and lorebook entries in pictures
+
+- **Photo tags:** `![photo: caption](imagine: …)` (also `selfie`, `pic`). Drawn like any picture – the looks of whoever
+  it names – with "smartphone photo, candid snapshot" in front and tall unless the look sets a shape. Shown as a photo
+  (a white frame, tilted a little, 📷). The pictures prompt (`rp_pictures`) now says to use it when the character sends
+  a photo (texting, or asked for one). Its key is apart from a plain tag's with the same words.
+- **Lorebook picture words:** an entry has "Picture" in its More options (`entry.pic`, up to 300 characters), with a
+  🎨 test picture. A picture whose caption or prompt names one of the entry's keywords gets the words – after the
+  people's looks, before the prompt; scenes get them too. Whole words, any case unless the entry is case-sensitive;
+  `/regex/flags` keys work (a bad one is skipped); off entries are not used; at most three entries per picture. The
+  entries come from the chat's lorebooks as the reply's world info does (the character's, the chat's, the group's, your
+  persona's) – whether or not the entry is active in the prompt right now.
+
+**Tests:** unit (rpmoods.test.js): photo tags (caption, the word "photography" is not one, the request, the look's
+shape wins, while written); picture words (whole words, regex, case, off, bad regex, at most three, in a scene). e2e:
+a photo reply is a photo card, drawn with the look, seed 77 and the lorebook's words, tall, and the model is told
+about photos; the entry's picture words show in its More options.
+
+**Not tested on the phone.**
+
+## 416. The pictures in a chat, an illustrated page, and an avatar from the look
+
+- **Pictures in this chat** (chat menu › More): every picture drawn in the chat's replies, oldest first, in a grid with
+  its caption (🖼, 🏞 scene, 📷 photo). A tap opens it in the picture viewer; ✕ or back closes the grid (back closes
+  the viewer first). Pictures from other swipes of a reply are in it too (they are kept with the message).
+- **Illustrated page** (Export chat › 🌐 Illustrated page (.html)): one file to read in any browser – each message
+  with who wrote it, *actions* in italics, the drawn pictures in place (inside the file), a tag not drawn as its
+  caption, a web picture as a link. Its Content-Security-Policy allows only pictures inside the file, so opening it
+  loads nothing from anywhere; only data: PNG/JPEG/WebP/GIF pictures are put in. Light and dark.
+- **Avatar from the look** (card help): under the look's test picture, "Use as the avatar" makes it the character's
+  avatar (cropped square, from the top) and full art – kept on Save, like a picked photo. With Seed empty each test
+  picture is new, so drawing again gives other takes to choose from.
+- Not done from the brainstorm: writing the look's words from the character's description (it would need a model
+  call; the words are typed).
+
+**Tests:** unit `tests/unit/chathtml.test.js` (3): a message with an action, a drawn picture, one not drawn, a web
+picture and choices; escaping and only data pictures; the page (title, names, count, CSP, system messages left out).
+e2e: the gallery from the chat menu with the drawn picture, opened in the viewer, closed; the illustrated export; a
+test picture made the avatar, in the chat's header after Save.
+
+**Not tested on the phone.**
+
+**Gate (415 and 416, run together):** lint 0, unit 2021 passed, e2e 598 passed, 1 skipped and 1 failed
+(ui-batch-a:85 – the side list's chat menu showed the new "Pictures in this chat"; it is now hidden there with the
+other in-chat items, and the test passes with the 416 tests).
+
+## 417. How often a roleplay on Claude Code sends its unchanged context again is a setting
+
+**Asked:** after decision 403 was explained again, the owner said an option for how often it repeats would be useful.
+
+- Settings › Roleplay › "🤖 Roleplays on Claude Code: send the context again" (`ccRpRepeat`): with every message (as
+  before 403), every 5, 10 (the default, as 403 had it), 20 or 40 messages, or only when it changes.
+- World info that is still triggered goes a little more often than the instructions, as before: 10 → 8, and 0.8 of
+  the number otherwise (5 → 4, 20 → 16, 40 → 32).
+- "Only when it changes": a part is sent again only when its text changes. The record of what the session has used to
+  forget anything last sent over 50 messages ago, which would have sent it again there; now it forgets only parts no
+  longer in the turn. A new, forked or compacted session still gets everything, whatever the setting.
+- With every message there is no "Still in force…" line (nothing is left out).
+- Short parts (under 300 characters) always go, whatever the setting.
+- The context sheet's row says which setting is on.
+- Fewer copies keep Claude Code's context smaller; more copies keep the instructions closer to the end of it, where a
+  model follows them more closely.
+
+**Tests:** unit (rpturn.test.js, 4 new): the setting as intervals; every 20 (sent at 1, 21, 41; world info at 1, 17,
+33); every message (each time, no "still in force" line); only on a change (once in 120 messages, a change still
+goes, a new session gets all). e2e (ccrpturn.spec.js): with "every message" the second message to Claude Code has the
+world info and the instructions again, and the context sheet says so; the default test is unchanged.
+
+**Not tested on the phone.**
+
+**Gate (417):** lint 0, unit 2025 passed, e2e 598 passed, 1 skipped and 2 failed: the new ccrpturn test (its mock
+Claude Code port, 41818, was already ccidle's – both ran at once; now 41821) and perf:192 at 31.7 s (load). Both pass
+now, run with ccidle.spec.js.
+
+## 418. Testing a roleplay reply works with a preset on Claude Code
+
+**Asked:** the owner's assistant (on DeepSeek) called test_roleplay_reply on a preset that runs on Claude Code; it
+refused – "This preset runs on Claude Code, which the test cannot call" (decision 388) – and the owner asked why.
+
+**Why it refused:** the test sent the prompt the way a normal model gets it, and Claude Code is not reached that way:
+a Claude Code roleplay is a session in Linux. Since decision 169 the app has had a way to run a one-off text job on
+Claude Code (a hidden session with no tools, one at a time, given up after 5 minutes); the test did not use it.
+
+**Now:**
+- A preset (or a model given to the test) on Claude Code is tested on Claude Code, through that job.
+- What it is sent is what a new Claude Code roleplay session gets (`hooks.ccRpTestMessages` in acp-ui.js): the
+  session's prompt as `personaPrompt` makes it (the character's roleplay prompt, without tools), and one message –
+  the earlier turns, if the test has any, then the message with its roleplay context (world info, notes, how to
+  write) as the first message of a session carries it.
+- So the reply is like the first reply of a new session. The report says so, and that later in a long chat Claude Code
+  also has every earlier message.
+- Claude Code takes no samplers and no reasoning setting: none are sent, and the report says only the prompts set the
+  length (the preset's max_tokens does not apply).
+- It costs the user's Claude plan (one reply per run), and it is slower: each run starts its own session. The tool's
+  description says so.
+
+**Tests:** e2e (creator.spec.js): a preset on Claude Code – the reply comes from a Claude Code session whose prompt
+is the roleplay prompt, with the test's message and the preset's instructions, no tools, no samplers; the report says
+it was made by Claude Code. The test on a normal model is unchanged.
+
+**Not tested on the phone.**
+
+**Gate (418):** lint 0, unit 2025 passed, e2e 597 passed, 1 skipped and 4 failed – all four Claude Code tests that
+waited on "starting Claude Code…" past their time limit under the load of the full run (ccunsent:237 and :254, the
+new creator:234 at 42 s, perf:192); all four passed when run again together.
+
+## 419. A card's designed notes pasted inside an html code fence show as the page; a card's style survives the dialogue colours
+
+**Asked:** the owner showed the character page of an imported card (Aoi): its creator notes showed as a 145-line html
+code box. Is it a bug or the card?
+
+**The card:** its creator notes start with ` ```html ` – the creator pasted their designed page (styles, gradients,
+fonts) inside a Markdown code fence, which tells any Markdown reader "this is code to show". (In the PNG the owner sent,
+the card's own copy of the notes is cut off after 80 characters, still starting with the fence.)
+
+**Now:**
+- On the character page (and the full-screen art view's text), a field that is one ```html fence wrapped around a
+  whole designed page (`unfenceHtml`, richhtml.js) is shown as the page – the way the app already shows HTML cards
+  without the fence. A fence with text before or after it, more than one fence, another language, or HTML that is
+  not a page (`<b>` in an example) stays a code box. Chat messages are not changed: there a fence is meant as code.
+- **A bug found on the way, older than this:** the roleplay dialogue colours wrapped every "quoted" text in a span –
+  also inside a card's `<style>` block, where the app's own scoping writes `[data-rich="rich1"]`. That broke the
+  whole style block, so a designed card (notes or an HTML greeting) lost its own colours and layout rules in roleplay
+  mode. `<style>` and `<script>` are now skipped.
+- **And one in the card-style scoping:** an `@import url(…);` line (the fonts) was removed together with the first
+  rule after it – it took the next `{` as its own. A statement like it now ends at its `;`. External fonts are still
+  not loaded.
+
+**Tests:** unit (richhtml.test.js): a fenced page unwrapped (closed, on the fence line, not closed), the cases left
+alone, @import and the rule after it. e2e (charview.spec.js): a card with fenced notes shows them as the page, not a
+code box, with the card's own colour from the rule after its @import, and nothing from Google Fonts.
+
+**Not tested on the phone.**
+
+**Gate (419):** lint 0, unit 2028 passed, e2e 599 passed, 1 skipped and 3 failed:
+- perf:192 (load) and ccresume:61 (a mock Claude Code left over on its port by the run) passed when run again (3 of 3).
+- messages:102 failed on its own too – also on the code before this change: about half its runs back to decision 411.
+  The test reloaded the page right after a swipe, before the chat's save (a database write a moment later) had
+  finished. Not a lost save in the app: the write ends milliseconds after the swipe. The test now waits for the saved
+  chat to have the six messages before it reloads; 8 of 8 passed.
+
+## 420. A custom endpoint's model always goes to its endpoint, never to OpenCode Go
+
+**Asked:** the owner's screenshots: an endpoint on their PC ("local-pc", `http://192.168.31.104:8002/v1`). A message
+failed with "HTTP 400 – Model pvd9d002:local-pc isn't included in OpenCode Go". With a model name typed in, the first
+step of a reply worked (it thought and ran the shell), and the next step failed the same way.
+
+**Why:** a custom endpoint's model id is `<endpoint id>:<model>`, and where it is sent comes from a table built from
+the model list. Every model-list refresh (at a start; again after 10/30/90 s when a provider did not answer; after a
+settings change) rebuilt that table from what answered *this time*. An endpoint that did not answer (a PC that is off,
+asleep, or busy generating: a list request waits 15 s at most) kept its models in the picker (decision 193) but lost
+their routes, unless a typed-in name was exactly the listed one. A model with no route is sent to OpenCode Go. A refresh
+in the middle of a reply explains the second screenshot: step one routed, step two not.
+
+**Now:**
+- `routeOf` (api.js): a model id whose part before the `:` is a known endpoint goes to that endpoint with the rest as
+  the model name, whether or not a list named it this time. An id of an endpoint that is no longer in Settings
+  (`pv…:`) is refused with "This model's custom endpoint is no longer in Settings › Custom endpoints – pick another
+  model" and is not sent to OpenCode Go.
+- refreshModels (composer.js): the models kept from the last good list get their routes back.
+
+**Tests:** unit (modelroute.test.js): the endpoint found by its id, a listed route still wins, the request goes to the
+endpoint's /chat/completions with the bare name, a removed endpoint is refused with nothing fetched. e2e
+(modelsfail.spec.js): an endpoint with a different typed-in name lists `local-pc`; at the next start its list does not
+answer; a message still goes to it and nothing goes to OpenCode. Fails on the code before the fix.
+
+**Not tested on the phone.**
+
+**Gate (420):** lint 0, unit 2032 passed, e2e 601 passed, 1 skipped, 2 failed: creator:234 and perf:192 (Claude Code
+tests that run long under the full run's load, as before); both passed when run again.
+
+## 421. Transcribe audio files on the phone, translate with any model
+
+**Asked:** "is there a local model for audio to text? for phones. then translating text to another language? maybe this
+one can be any model since it is just text." Then: "I want it for audio files".
+
+**Choice:** Qwen3-ASR (Alibaba, Apache 2.0), 0.6B or 1.7B in Q8_0, run by llama.cpp's mtmd library, which the vendored
+llama.cpp already has: no new engine, no new download source beyond Hugging Face, pinned to a commit and checked by
+SHA-256 like the other GGUF models. It knows 30 languages, finds the language itself (or is told one), and is good on
+long, noisy recordings. Whisper would have meant a second engine (whisper.cpp) for the same job; Gemma's audio needs a
+much larger model. The translation is plain text, so it goes to any model the owner uses (a cloud model, a custom
+endpoint or one on the phone).
+
+**Now:**
+- 🎙 Transcribe audio page (Settings › App, the composer's + menu, or share an audio/video file to Chronicle). Pick a
+  file, a language (or "find it"), the model, and whether to keep times. The pieces show as they are written, with a
+  progress bar and a time left that is a guess.
+- The phone decodes the file (MediaExtractor + MediaCodec, any format Android plays, video too), mixes it to mono and
+  resamples it to 16 kHz (mtmd's resampler) into a cache file. The engine cuts it into pieces of about 30 s at the
+  quietest moment near the end of each, skips silent pieces, gives each piece the end of the one before as context,
+  and stops a piece that starts repeating itself. CPU only. One transcription at a time; Stop ends it after the
+  current step and keeps what was written.
+- Background protection runs while it works ("Transcribing a recording on this phone"); Stop all work stops it.
+- The result: copy, save as .txt or .srt, "Ask about it in a chat" (a new chat with the transcript attached), and
+  translate into a typed language with a chosen model, in parts of about 3,500 characters, keeping the times (so the
+  .srt of the translation lines up). Transcripts are kept on the page (newest first) and can be removed.
+- Models › Text has a "Speech to text" section with the two models (the 0.6B needs 3 GB of RAM, the 1.7B 5 GB).
+
+**Tested on this machine (not the phone):** the engine with the real 0.6B model on a 17 s English clip: the transcript
+was right word for word, 6.3 s on 4 cores. A 70 s recording made of four clips with a language set: cut at 25.0 s and
+46.6 s (both in pauses), right text, 22.8 s. The 1.7B: the same clip right word for word, 10.6 s (the 0.6B again: 6.1 s). The time left on the page assumes
+these speeds (3× and 1.5× faster than the recording); a phone may be slower, so it is shown as a guess. `asr_test` (host test) checks
+the output parser, the loop cut, the cut points (synthetic audio with gaps) and silence.
+
+**Tests:** unit (asr.test.js, 10): the text, .srt and time formats, the parts of a translation, the timed parser, file
+names, languages. e2e (transcribe.spec.js, 6, with a fake engine): a picked file is transcribed, saved as .srt and kept
+after a restart; translated with a cloud model (times kept, file name); Stop and opening from a share; ask in a chat;
+the two models shown when none is installed; the browser build says it needs the phone.
+
+**Not tested on the phone:** the audio decoding, the speed there, memory, a long recording.
+
+**Gate (421):** lint 0, unit 2042 passed, e2e 606 passed, 1 skipped, 3 failed:
+- ui-batch-a:63 counted three items in the composer's + menu; "Transcribe an audio file" is the fourth. The test now
+  expects four and says why.
+- ccunsent:132 and perf:192 (Claude Code tests that run long under the full run's load) passed when run again.
+
+## 422. A quiet recording (soft-spoken, ASMR) is raised before it is transcribed
+
+**Asked:** how the transcription (decision 421) handles normal talking, soft-spoken ASMR and heavy breathing, and how
+good it is in other languages.
+
+**Found (on this machine, both models, a 17 s English clip made into variants):** 30 dB quieter, an unvoiced
+whisper-like version (the pitch taken out), that whisper 25 dB quieter, loud breaths over the speech and between the
+sentences: all transcribed right or with a word or two off (the 0.6B once heard "rematched" for "matched"). Breathing
+alone (20 s) gave no text, so nothing was made up. One fault: 40 dB quieter (about -56 dBFS) gave nothing. The
+silence check (decision 421: a piece with under 0.1 s above -46 dBFS is not given to the model) took the whole
+recording for silence.
+
+**Now:** `level_gain` (asr_engine.cpp) measures the recording's louder moments (the 90th percentile of 20 ms frames).
+Under -26 dBFS, each piece is raised so they reach about -20 dBFS, by at most +30 dB, before the silence check and the
+model. A normal recording is not changed. The -40 dB clip is now transcribed word for word, and breathing alone still
+gives no text.
+
+**Tests:** asr_test: a normal tone is left alone, a tone 30 dB quieter is raised by about +23 dB, 20 dB quieter still
+by +30 dB at most. scripts/test-llama-host.sh (run by CI) now also builds asr_test and runs its checks, which need no
+model. (The cut-point check's test signal underflowed: an unsigned sum. It still has its silent gaps, so the check
+stands; the new checks use a sine.)
+
+**Not tested on the phone:** a real ASMR or whispered recording (the whisper here is made from normal speech).
+
+**Gate (422):** lint 0, unit 2042 passed, e2e 607 passed, 1 skipped, 2 failed: ccgoon:111 and perf:192 (Claude Code
+tests that time out under the full run's load), both passed when run again. scripts/test-llama-host.sh: asr_test
+passed.
+
+## 423. Say what the recording is; a Speech tab with models tuned for one language
+
+**Asked:** "make the user choose what kind of sound it is? like for asmr, normal talk, conference, etc? so it adjust".
+Then, with a screenshot of 🎙 Transcribe audio offering two models: "for the speech model list that should be located
+inside on device models another category. These only two?"
+
+**Tried first (this machine, both models, test recordings made from a 17 s English clip):** five kinds, each changing
+the engine: Talk; Soft (raised up to +40 dB, quieter frames count as sound, repeats kept); Meeting (a high-pass at
+80 Hz, a sentence about the room told to the model); Song (repeats kept); Noisy (a high-pass at 120 Hz, a sentence).
+- A phrase said eight times: Talk kept one copy and a half. The engine cuts a run of the same words (decision 421, so
+  a model stuck in a loop stops), and real repeats look the same. Soft and Song kept seven of the eight (the model
+  itself merged two).
+- A meeting room (echo, air-conditioning rumble, mains hum, quiet) and a noisy place (rumble as loud as the speech,
+  hiss): the Meeting and Noisy kinds gave the same text as Talk, or a word worse ("in ink"). The filters and the
+  sentence did nothing useful, so they are not offered. What did help on the meeting recording: the 1.7B (right where
+  the 0.6B wrote "news printing" and "front-patrially"), and words to expect.
+- Words to expect ("newsprint, front-page") fixed both of the 0.6B's mistakes. Unrelated words ("Alex, Chronicle,
+  Kubernetes") changed nothing in the text, and breathing alone with them still gave no text.
+
+**Now:**
+- 🎙 Transcribe audio: "The recording is" – Talk, a meeting, a lecture (default; its line says a far or echoing
+  recording is clearly better with a 1.7B) · Soft-spoken, whisper, ASMR · Song, chant, repeated words – each with a
+  line saying what it changes. "Names or words to expect" (optional, up to 300 characters) is given to the model as
+  context ("Words that may come up: …"), before the end of the previous piece. Both are kept as preferences and on
+  the transcript.
+- The engine: `tuning(kind)` (asr_engine.cpp). Soft: gain up to 100 (+40 dB), a frame is sound above 0.002 (not
+  0.005). Soft and Song: `loop_cut(…, repeats)` only cuts a run no recording has (16 copies and 160 bytes), not three
+  copies of a phrase. Talk is as before.
+- On-device models has a Speech tab (Text · Image · Speech): Qwen's two models, then "Tuned for one language" – 12 made
+  from Qwen3-ASR by others, each pinned to a commit and checked by SHA-256: Japanese (general, 1.7B), Japanese anime and
+  game voices (0.6B), Korean (1.7B), Cantonese – Hong Kong (0.6B), Arabic dialects (1.7B), Vietnamese songs (0.6B), and
+  languages Qwen's models do not know: Urdu, Khmer, Kazakh (0.6B), Tamil, Uzbek, Somali (1.7B). Each shows its licence
+  (Kazakh: CC BY-NC 4.0; the anime one: "other", its card points to the training data's terms). The speech models left
+  the Text tab. 🎙 Transcribe audio links to the tab, and the tab back to the page.
+- Picked from about 80 Qwen3-ASR repos on Hugging Face: only those with both files the engine needs (the text model and
+  its audio encoder, "mmproj") in llama.cpp's format, and a card saying what they were tuned for. Left out: single-file
+  builds for other engines (no mmproj), a "1.7B Uncensored" and a Persian one whose cards are copies of Qwen's and say
+  nothing of what changed, and Filipino/Tagalog: there is no Qwen3-ASR tuned for it.
+- Every file's header (24 files, read from their first 12 MB) is Qwen3-ASR's: a `qwen3vl` text model and a `clip` file
+  with a `qwen3a` audio encoder. The Cantonese one was run here in full: it loads and transcribes (it calls English
+  "Cantonese", the text was right). How well each does in its own language is its maker's word.
+- The 8-bit (Q8_0) files throughout: the 4-bit 1.7B (Q4_K_M) gave the same text but took 1.7× as long here.
+
+**Tests:** asr_test: what each kind changes, a phrase said eight times cut to one in Talk and kept in Soft and Song,
+twelve "shh" kept, sixty copies of a word still cut. unit (asr.test.js): Qwen's two then twelve tuned ones, every file
+pinned, 8-bit, the right size and licence; the time left by a model's size; the kinds and the words cleaned. e2e
+(transcribe.spec.js): the kind's line changes with the kind; the kind and the words reach the engine; from the page to
+the Speech tab (2 + 12 rows, the licence shown, none among the text models) and back.
+
+**Not tested on the phone.** The language models in their own languages: not tested here either.
+
+**Gate (423):** lint 0; unit 2043 passed, 1 failed: memreport:44 (the memory report run in a real shell found no
+processes once, under the full run's load), 3 of 3 passed on their own; e2e 608 passed, 1 skipped, 1 failed: perf:192
+(the long Claude Code timing test), passed when run again. scripts/test-llama-host.sh: asr_test passed.
+
+## 424. LiteRT-LM runs a speech model too; a chip on each on-device model names its engine
+
+**Asked:** "start with litert. add a chip for models for what engine it uses like litert, etc. so users knows."
+
+**What changed:**
+- A third model on the Speech tab: **Qwen3-ASR 1.7B · LiteRT** (litert-community's `.litertlm`, 2.69 GB, pinned to
+  commit `cb8ee0db…` and checked by SHA-256). LiteRT-LM is already in the app for the .litertlm chat models
+  (`litertlm-android` 0.20.1), so nothing new is shipped.
+- AsrPlugin.java: `runtime: "litert"` takes a LiteRT-LM path. The file is decoded as before; asr_jni.cpp gives the same
+  rules the llama.cpp path uses – where to cut (`nativePlan`, pieces of about 24 s so none is over the model's 30 s
+  window), how much to raise a quiet recording, which pieces are silence (`nativeSilent`, by the kind), and the answer
+  tidied (`nativeAnswer`: a runaway repeat cut by the kind, a half character dropped, "language X<asr_text>" split off).
+  Each piece goes as a 16 kHz 16-bit wav in a conversation of its own, greedy (top-k 1, temperature 0), at most 12
+  tokens a second + 48. A language picked on the page is started for it (`language X<asr_text>` as a text item after
+  the audio), so it writes only the text.
+- **Run on: CPU / GPU** on the page for that model (kept as `asrBackend`, CPU by default). The audio encoder is on the CPU
+  either way (the card: the GPU delegate rejects it); the text part where chosen. A GPU that does not start falls back to
+  the CPU, and the Done line says so. Done now names the engine and where it ran ("LiteRT-LM · GPU", "llama.cpp · CPU").
+- Words to expect are greyed out for it: its template has no system turn. Checked here: a system message telling it to
+  write "Zorblax" changed nothing in the output.
+- Engine chips: every on-device row (text, GGUF, helpers, image, upscalers, speech) has a chip naming what runs it –
+  LiteRT-LM, llama.cpp, local-dream, local-dream DiT, or the Anima engine – with a line on where it runs when held
+  (`engineOf` in ondevice.js).
+
+**Checked here (computer, CPU, 4 threads, LiteRT-LM 0.20.1's Python package, the same .litertlm):** the 17.4 s test
+clip word for word in 7.1–8.2 s (the llama.cpp 1.7B Q8 took 10.6 s on this machine at its fastest); a forced language
+gives the text alone, the same words; the meeting and noisy versions of the clip right. Not run here: the GPU, and
+LiteRT-LM's Android library (the card tested 0.17–0.19.2; the app has 0.20.1).
+
+**Not done:** the 0.6B `.litertlm` needs LiteRT-LM's "Omni" runtime, not in the Android library yet; the NPU builds per
+Snapdragon (5 s windows, a separate LiteRT NPU API) are a bigger job, left for later.
+
+**Tests:** asr_test: `tidy`. unit: the LiteRT model (one file, pinned, runtime litert), the CPU/GPU choice cleaned,
+`engineOf` for every on-device model (engineof.test.js). e2e (transcribe.spec.js): three Qwen models with their engine
+chips, the Speech tab and the text list chips; with the LiteRT model: Run on shown, words greyed and not sent, GPU
+reaches the engine, a GPU fallback said, llama.cpp's model still sends its words and runs on the CPU.
+
+**Not tested on the phone.**
+
+**Gate (424):** lint 0; unit 2048 passed; e2e 610 passed, 1 skipped, none failed. scripts/test-llama-host.sh: asr_test
+passed. The Java and the JNI compile (gradle, and asr_jni.cpp checked against the JDK's headers).
+
+## 425. Speech models on the Snapdragon NPU: llama.cpp's Hexagon backend
+
+**Asked:** "could we do it like the image models where we rebuild it?" – then "yes B": turn on llama.cpp's own Snapdragon
+NPU backend rather than compile each speech model for one chip.
+
+**What changed:**
+- `scripts/fetch-hexagon.sh` copies Qualcomm's Hexagon SDK 6.7 out of Qualcomm's public build image (the one
+  llama.cpp's Snapdragon guide uses), pinned by digest, into `cpp/hexagon-sdk/` (git-ignored, like the QNN headers).
+  CI runs it. Without it the app builds as before, with no NPU, and a warning.
+- CMakeLists.txt: with the SDK, `GGML_HEXAGON` is on. The backend is a library of its own name,
+  `libchronicle_npu_hexagon.so`, so the start does not load it (as with the GPU's OpenCL backend). Its NPU-side
+  libraries for Hexagon v73, v75, v79, v81 and v85 (8 Gen 2, 8 Gen 3, 8 Elite, 8 Elite Gen 5, and the next) go next to
+  it, about 9 MB in all; build.gradle keeps the ARM strip off them (they are Hexagon programs). The manifest asks for
+  the phone's `libcdsprpc.so` (the NPU driver), not required.
+- llama_engine.cpp: `npu_device()` loads it the first time a speech model asks, and gives the NPU device or why there is
+  none. The chat GPU choice now skips the NPU (it calls itself a GPU too), so a chat set to the GPU still gets the Adreno.
+- asr_engine.cpp: `load(…, device)` puts the text model and the audio encoder on the NPU; if that fails, the CPU, with
+  why. The figures now say where it ran (`"backend"`).
+- Transcribe page: **Run on** for every speech model – llama.cpp's: CPU or "NPU (experimental)"; LiteRT-LM's: CPU or
+  GPU. Kept per engine (`asrBackendLlama`, `asrBackend`). Done says "llama.cpp · NPU", or "The CPU ran it: <why>".
+- scripts/check-engines.sh fails a release without the NPU libraries (`ALLOW_NO_NPU=1` to skip).
+
+**Why this way:** no model is rebuilt: the same GGUF files run, so Qwen's two and all 12 language models get the NPU,
+and the 8-bit (Q8_0) weights they use are a type the backend runs. Compiling a model ahead for one chip (as the image
+models are) would be a build per model and per chip.
+
+**Limits:** llama.cpp calls this backend experimental. Operations it cannot do run on the CPU, which costs copies – how
+much of Qwen3-ASR's audio encoder stays on the CPU is not known until it runs. Nothing here could run it: there is no
+NPU on this computer. Only the build and the packing were checked.
+
+**Tests:** unit: llama.cpp models offer CPU/NPU, LiteRT-LM's CPU/GPU, choices cleaned per model. e2e: NPU reaches the
+engine, the choice is kept after a reload, a fallback says why; the LiteRT test now reads both engines' choices.
+asr_test (computer, CPU): the 0.6B transcribes as before and reports `"backend":"cpu"`. The APK has the backend and
+the five NPU-side libraries (Hexagon ELF files).
+
+**Not tested on the phone.**
+
+**Gate (425):** lint 0; unit 2049 passed; e2e 608 passed, 1 skipped, 3 failed: ccdelete:45, ccgoon:60, perf:192 (Claude
+Code chat timing tests), all 3 passed when run again. scripts/test-llama-host.sh passed. The APK builds with the
+Hexagon SDK.
+
+## 426. Qwen3-ASR 0.6B on the 8 Elite's NPU: LiteRT's graph built for that chip
+
+**Asked:** "you mentioned earlier there some that are not done, do those too" – from decision 424: the 0.6B LiteRT
+model, and running speech on the Snapdragon NPU through LiteRT.
+
+**What changed:**
+- A new speech model, **Qwen3-ASR 0.6B · 8 Elite NPU**: litert-community's standalone graph for the SM8750
+  (`qwen3_asr_0.6b_5s_f32_Qualcomm_SM8750.tflite`, 1.9 GB, pinned) and Qwen's `vocab.json`. Only on an 8 Elite
+  (`npuOnly`, as the NPU image models), and it runs on the NPU only: Run on shows "NPU", nothing to choose. Its chip says
+  "LiteRT".
+- `libasr_npu.so` (cpp/asr_npu): a program of its own, as the Anima engine is. It opens LiteRT (`libLiteRt.so`, already
+  in the app with LiteRT-LM) at run time, and LiteRT's Qualcomm dispatch (`litert-npu-runtime-qualcomm` 2.4.1, new) runs
+  the graph with Qualcomm's QNN 2.51 runtime from `assets/ldrt`, as the image engines do. The graph has two parts:
+  `encode` (5 s of audio as Whisper's 128 × 500 log-mel → 70 embeddings) and `decode` (embeddings, 64 tokens, a causal
+  mask → the next token's scores). `decode` keeps nothing between steps, so every token runs it again, at most 64 per
+  5 seconds. The engine works out the log-mel, the prompt ("language X<asr_text>" when a language is asked) and the
+  mask, and turns tokens back to bytes with the vocabulary; it answers each piece as hex, so a cut character reaches the
+  app unchanged.
+- AsrPlugin `runNpu`: the same cutting, volume, silence and repeat rules as the other engines (asr_jni.cpp), with pieces
+  of about 4 seconds (5 at most: the graph's window). Stop ends the process. If the NPU will not load it, the error says
+  so; there is no CPU fallback (the graph is the NPU's only), and the llama.cpp 0.6B runs anywhere.
+- The NPU runtime's copy to internal storage (LocalDreamPlugin) is now static, so both engines share one copy.
+- check-engines.sh: a release needs `libasr_npu.so`, `libLiteRt.so` and `libLiteRtDispatch_Qualcomm.so`.
+
+**What was not done, and why:** the 0.6B's `.litertlm` (CPU/GPU) needs LiteRT-LM's Omni engine, which is C++ only and
+not in the Android library the app uses (0.20.1); building Omni for Android is a project of its own. The 0.6B already
+runs on the CPU (and the NPU, decision 425) through llama.cpp. The standalone CPU graph (`_i8.tflite`) was tried: it
+works, but the stateless decode makes it about 0.16 s a token on a computer's 4 cores – slower than llama.cpp – so it is
+not offered.
+
+**How it was checked:** the engine, built on this computer, ran the 0.6B's CPU graph (`_i8.tflite`) with LiteRT 2.4.1
+(pip `ai-edge-litert`, CPU): the 17.4 s test clip in four 5 s pieces came out word for word as the Python reference, a
+forced language too. asr_npu_test checks the log-mel against numpy's Whisper features, the prompt tokens, the mask and
+the byte-level detokenizer. The 8 Elite graph was downloaded (its SHA-256 matches the pinned one): its two parts take
+and give the same shapes as the CPU graph's. It needs the NPU, so nothing here could run it: on this computer the
+engine loads it and stops at the first run with "the NPU could not run the model's encode graph" (LiteRT loads the
+NPU's part on the first run), which is what a phone without that NPU will say.
+
+**Not tested on the phone.**
+
+**Gate (426):** lint 0; unit 2050 passed; e2e 609 passed, 1 skipped, 3 failed: ccunsent:132, ccidle:87, perf:192 (Claude
+Code chat timing tests, run while a 1.9 GB download was going); perf:192 passed when run again, the other two failed
+again alone, then passed on the next run. scripts/test-llama-host.sh passed (asr_npu_test too). The APK builds; it
+carries libasr_npu.so, LiteRT's Qualcomm dispatch, and the decision 425 NPU-side libraries now byte for byte as built
+(not stripped); check-engines passes.
+
+## 427. GGUF chat models can run on the NPU (experimental)
+
+**Asked:** after the NPU for speech (425, 426): does the NPU help text models too? Yes for the GGUF chat models, through
+the same llama.cpp Hexagon backend 425 built; "go ahead".
+
+**What changed:**
+- A GGUF's ⚙ › Runs on gains "NPU (Snapdragon, experimental), else the CPU". The engine (`llama_engine.cpp`) takes
+  `npu` as it takes `gpu`: it loads the Hexagon backend (`libchronicle_npu_hexagon.so`, 425) and puts the model on the
+  HTP device; with no NPU, a model too big for it, or a load that fails, it runs on the CPU and says why
+  ("cpu (…)"), as the GPU does. `nativeLoad` takes 0/1/2 (CPU/GPU/NPU) in place of a GPU flag.
+- The Hexagon backend runs Q4_0, Q8_0, MXFP4 and the K-quants (Q4_K, Q5_K, Q6_K); other parts of a model stay on the
+  CPU, as on the GPU. Its KV cache may be Q8 there (as the GPU's).
+- No helper model (MTP/draft) on the NPU: the helper stays a GPU-and-CPU thing; the NPU's threads default to the big
+  cores (the CPU still does the sampling and the parts the NPU will not).
+- Crashes: the GPU's "closed the app" guard (341/345) is kept per device: a model that closed the app on the NPU runs on
+  the CPU next, its ⚙ says so (with what Android said) and offers "Try the NPU again"; its record (`npuCrashed`, Java
+  key `npu:<name>`) is apart from the GPU's, so one does not clear or block the other.
+- ⚡ Speed test on a model set to the NPU measures the CPU first, then the NPU, and says how much faster the NPU reads a
+  long chat; threads are measured per device. The badge, the summary, the line under a reply and "In memory" say NPU.
+
+**Why experimental:** the Hexagon backend in llama.cpp is young; it mostly helps reading the prompt (prefill), heat and
+a free CPU, and writing may be no faster than the CPU's. The speed test says which is better on the phone.
+
+**How it was checked:** unit tests (sent with `backend: 'npu'`, measured against the CPU, threads its own, no helper),
+an e2e test (the option, badge, in-memory line, the fallback toast, the NPU crash note and Try the NPU again, apart from
+the GPU's), and the host engine test (`npu` on a computer with no NPU runs on the CPU with the reason).
+
+**Not tested on the phone.**
+
+**Gate (427):** lint 0; unit 2052 passed; e2e 610 passed, 1 skipped, 3 failed: ccidle:87, ccretry:46, perf:192 (Claude
+Code chat timing tests); all 3 passed when run again. scripts/test-llama-host.sh with a small GGUF passed, the NPU
+fallback check too.
+
+## 428. The NPU tuned for chat models (from a review with another model)
+
+**Asked:** "exchange ideas with fable see if it can further optimize", then "do what you recommend". A second model read
+the NPU chat path (427) and llama.cpp's Hexagon backend; its points were checked against the code before any was taken.
+
+**What changed:**
+- **Big models split across NPU sessions.** One Hexagon session maps about 3.5 GB of weights; a bigger model had its
+  weights mapped and unmapped while it ran (the backend's README, "Single-Device Mode"). The engine now sets
+  `GGML_HEXAGON_DEVICES=4` before the backend loads (kept if set from outside) and gives a model one session per 2.5 GB
+  of file (`npu_sessions_for`), so a 9B at 5.5 GB is split by layers across three ("Layer-Split Mode"). A session opens
+  only when a model is put on it, so a small model still uses one. If the split will not load (a phone that will not
+  open another session), it tries one session, then the CPU. The line says "npu (Hexagon, 3 sessions)".
+- **8-bit context memory on the NPU always.** It had the GPU's rule (16 bits up to 4096 tokens), but the NPU's fast
+  attention (8-bit HMX, htp-kparams.cpp) takes only an 8-bit memory; the memory is also half the size. A model that will
+  not take it gets 16 bits, as anywhere.
+- **Fewer CPU threads on the NPU.** The CPU mostly waits for the NPU, so the GPU's default (2) and the speed test's
+  1, 2 and 4 are used there; the chat is read with the same count (it was all 8 fast cores). A model that falls back to
+  the CPU reads with every fast core, as before.
+- The Runs on hint says Q4_0 files run fastest on the NPU too (K-quants miss its fastest matmul on some widths).
+
+**Checked and not taken:**
+- A warm-up step at load: the backend already lays the weights out when the context is made (graph_optimize during
+  the reserve), and the engine's load check (`common_context_can_seq_rm`) already runs two tokens through the model.
+- Saved for when the speed test has NPU numbers from a phone:
+  - more guesses per step on the NPU (a batch of up to 32 costs about one token there);
+  - the power mode (`sustained_high_performance` vs the default `burst`);
+  - the batch size.
+- The review named `GGML_HEXAGON_DEVICES` correctly (`NDEV` is the old, deprecated name).
+
+**How it was checked:**
+- The host engine test checks the session count (1 GB → 1, 2.6 GB → 2, 5.5 GB → 3, never more than there are) and the
+  NPU falling back to the CPU.
+- The unit test checks the NPU's thread sweep (1, 2, 4).
+- The rest needs the NPU.
+
+**Not tested on the phone.**
+
+**Gate (428):** lint 0; unit 2052 passed; e2e 612 passed, 1 skipped, 1 failed: perf:192 (Claude Code timing test,
+while the host engine test was building alongside), passed when run again. scripts/test-llama-host.sh with a small GGUF
+passed (the session counts too).
+
+## 429. The NPU's sums, Let it go in the model picker, a file's own quant, and what the NPU leaves to the CPU
+
+**Asked:** the speed test on the phone (Gemma 4 E2B on the NPU: 25.6 tokens/s writing against the CPU's 18.6, reading
+33× as fast; "36 pieces"); then "it was thinking and it is failing? Non thinking works" (a thinking reply ended after
+`<|channel>`, 1 token, "empty reply – trying again"); then "add let go here for local models" (the model picker's Local
+list).
+
+**What was found:** the same file (huihui-ai's abliterated Gemma 4 E2B, Q4_K), run here on the CPU with the same
+engine, thinks and answers ("<|channel>thought … <channel|>Hello! How can I help you today?"): with guesses from the
+chat, with an 8-bit memory, with and without a thinking budget. Its template opens the thought as Google's does. So the
+fault is the NPU's arithmetic: by default llama.cpp's Hexagon backend does its matmuls in 8 bits (one scale per 2048
+values) and keeps the values in between in 16 bits (`GGML_HEXAGON_OPLOWER=1`); Gemma is trained in bfloat16 and has
+large activations, which overflow 16 bits. The backend's README gives the step-downs for this.
+
+**What changed:**
+- **The NPU's sums** (Models sheet, under "Keep a model loaded"; shown once a model is set to the NPU):
+  - **Careful** (the new default): in-between values in 32 bits, and large values spread out before the 8-bit matmul
+    (`OPLOWER=0`, `MM_FWHT=1`);
+  - **Fastest**: the backend's own default;
+  - **Most exact**: 16-bit matmul and attention (`MM_SELECT=2`, `FA_SELECT=2`, `OPLOWER=0`).
+
+  The backend reads these once, when it loads in the app's process, so LlamaPlugin sets them just before
+  (`applyNpuMath`), keeps the choice for the speech models (which share the backend), and says which one the NPU took.
+  A change counts from the next app start, and the sheet says so. The speed test names the sums it measured with.
+- **Let it go** in the model picker's Local list: "In memory: <model>" and Let it go, as in the Models sheet; the list
+  follows the model in memory.
+- **A file's own quant:** `quantOf` takes the last quant in a file name, so "…-qat-q4_0-…-Q4_K.gguf" is Q4_K, not Q4_0.
+  A model added before says its own again.
+- **What the NPU leaves to the CPU:** with a stub session, llama.cpp's own NPU check (`htp_kparams_check`) was run here
+  on every op of Gemma 4 E2B's graph, as the NPU would hold its weights: it takes all of them. So the 36 pieces come from
+  elsewhere: what the scheduler puts on the CPU (weights it keeps there, such as the per-layer embeddings). While an NPU
+  model's context is made, the engine now turns on the scheduler's own account (`GGML_SCHED_DEBUG=1`) and keeps what the
+  CPU's pieces take and give back (`split_summary`, "cpuParts"). The speed test shows it after the pieces line, so the
+  next run on the phone says where the time goes.
+
+**How it was checked:**
+- The CPU runs above.
+- The NPU op check: 1241 ops, none refused, both for writing and for reading 64 tokens.
+- The host engine test: `split_summary` parses the scheduler's lines, whose format was checked against a real run.
+- Unit tests: the sums named in the speed test, the CPU's part in the speed test, and the file's quant (also for a model
+  added before).
+- The e2e test: the sums sent (careful), changed to fastest, the note while the NPU still uses careful, and the new
+  choice sent; Let it go in the picker, and the next reply loading the model again.
+
+**Not tested on the phone:** whether Careful fixes Gemma's thinking on the NPU, and what it costs in speed. If it does
+not, Most exact is the next try.
+
+**Gate (429):** lint 0; unit 2052 passed; e2e 607 passed, 1 skipped, 6 failed: ccgoon:111, ccidle:87, ccresume:61,
+ccroleplay:104, ccunsent:132, perf:276 (Claude Code chat timing tests); all 6 passed when run again. The gguf e2e file
+passed alone. scripts/test-llama-host.sh with a small GGUF passed (split_summary too).
+
+## 430. Pictures from the phone in a character's greetings and description
+
+**Asked:** when the Persona Maker writes a roleplay character's greetings or description, it should be able to put
+pictures in them, to show later. The pictures are files on the phone, not on the web.
+
+**Before:** only the avatar could be a file (`image_path`). A greeting showed web pictures (`![](https://…)`) and
+pictures drawn on the phone (`![…](imagine: …)`), but a path to a file on the phone showed nothing.
+
+**What it does now:**
+- **The tools:** `save_character`, `edit_persona` and `save_persona` look for pictures in the texts a person reads:
+  - the card's description, personality, scenario, first message, example dialogue, creator's notes and extra
+    greetings;
+  - for a chat persona, its description, greeting and extra greetings.
+  A picture is markdown `![caption](path)`, or `<img src="path">` in a designed HTML text. The path is any path
+  `image_path` takes: a workspace path, `/phone/<path>`, or a shell path.
+- **Keeping the picture:** each file is read before the user is asked, as `image_path` reads one (scaled to about
+  1600 px). The approval names the pictures. Once the user agrees, each picture is kept in the app's picture store
+  (`art`, key `cardpic.<hash>`, a SHA-256 of the picture, so the same picture is kept once). The text then points at
+  `card-pic:<hash>`. So the picture stays when the file is moved or deleted, and it goes with backups, which carry
+  every art key.
+- **A file that cannot be read:** the call fails before the user is asked. The error names every such path, so the
+  model can fix the path or leave the picture out. Nothing is kept half.
+- **Edits:** `edit_persona` reads only the fields that changed, so an old text with a path that never worked does not
+  block an unrelated change.
+- **Showing it:** `card-pic:` pictures show in the chat (the greeting) and on the character's page (description,
+  greetings). They are drawn from the store when the text is shown (`hydrateRich`); a markdown picture becomes an
+  `<img data-card-pic>`, because the sanitizer would drop an unknown kind of address. A picture no longer kept shows a
+  note with its caption.
+- **What the model reads:** every prompt (`apiMessages`, and Claude Code's earlier turns) gets
+  `[picture: caption]` instead. The model cannot see the picture, and the address means nothing to it. The short
+  description in the character list gets the same note.
+- **Storage:** Settings › Storage lists the pictures under character art, with the character whose texts show them.
+  One that no character shows any more can be deleted there.
+
+**Not done:** exporting a character as a card file keeps the `card-pic:` addresses. Another app (or Chronicle on
+another phone, without a backup) cannot show them. A Chronicle backup carries them.
+
+**How it was checked:**
+- Unit tests (cardpics.test.js):
+  - finding local pictures, but not web, drawn or already kept ones;
+  - the same picture under two paths kept once;
+  - markdown and HTML forms;
+  - every unreadable path named, and nothing asked or kept;
+  - `edit_persona` reading only the pictures it adds;
+  - a declined change keeping nothing;
+  - `save_persona`'s description;
+  - the note the model reads.
+- The e2e test (cardpics.spec.js), with a kept picture in the store:
+  - the character's page shows it;
+  - a missing one shows its note;
+  - the greeting in the chat shows it;
+  - the request to the model has `[picture: …]` and no `card-pic:`.
+
+**Not tested on the phone:** the Persona Maker writing such a greeting with a real model, and a picture from
+`/phone/…` (that path is read by the same code as `image_path`, which works on the phone).
+
+**Gate (430):** lint 0; unit 2060 passed; e2e 612 passed, 1 skipped, 2 failed: ccidle:87 and perf:192 (Claude Code
+timing tests). Both passed when run again. scripts/test-llama-host.sh with a small GGUF passed.
+
+## 431. A reference picture's style, for the pictures drawn in roleplay
+
+**Asked:** when the user sends a picture while making a persona, the Persona Maker should read the picture's settings
+(how it was drawn: style, prompt). When it has none, it should work out the picture's style. Then pictures drawn in
+roleplay can use that style.
+
+**Before:** the look had appearance words, model, LoRAs, seed, shape and size. It had no style that applies to the
+whole chat. The words went only into pictures that named the character, and a scene got none of the look. The Persona
+Maker could neither read a picture's settings nor set a look.
+
+**What it does now:**
+- **Reading the settings (`src/picmeta.js`, `pictureSettings`):**
+  - PNG text:
+    - "parameters": A1111, Forge, SD.Next and Chronicle's own pictures, through the Image Studio's `parseParams`;
+      Fooocus as JSON;
+    - "prompt": ComfyUI's graph. Read: the sampler's positive and negative text, followed through linked text nodes
+      and passed-on conditioning; the checkpoint or UNET; LoRA loaders; seed, steps, CFG and sampler; the empty
+      latent's size;
+    - "Comment": NovelAI;
+    - "invokeai_metadata": InvokeAI.
+  - JPEG and WebP: the EXIF user comment, where A1111 and Civitai write the same text. Both UTF-16 byte orders are
+    read.
+  - `<lora:name:w>` tags are taken out of an A1111 prompt into the LoRA list.
+  - All of it is bounded, and a broken part is skipped: pictures are untrusted input.
+- **Which picture is read:** the file as it was sent. A picture attached to a chat is kept, byte for byte, in the
+  chat's files (`msg.imagePaths`); the model sees only a smaller copy without the settings. The tool context gives that
+  path (`userImagePath`). A file path (`image_path`) is read the same way: a workspace path, `/phone/…`, or a shell
+  path.
+- **The tool `picture_settings`:**
+  - **With settings:** it gives the prompt, the negative prompt, the model, the LoRAs, the seed and the rest. It says
+    which model and LoRAs this phone has: names are matched loosely ("animagineXL_v31.safetensors" =
+    "Animagine XL v3.1"). It lists the phone's models and LoRAs, and says what to keep in the look: style words in
+    `style`, the character's features in `appearance`.
+  - **Without settings:**
+    - a model that saw the picture (sent in this chat) is asked to write its art style;
+    - a file it has not seen is shown to it;
+    - a model that cannot see pictures gets the style from the chat's vision helper (`describeImages`), asked for the
+      art style only, as image-model words.
+- **The look's art style (`look.style`):** a new field in the look and in the character editor ("Art style"). It goes
+  first into every picture of a chat with that character: scenes, photos, and pictures they are not in.
+  - Its model and LoRAs come with it, unless the person named first has their own.
+  - The first one with a style is used: the chat's character before your persona.
+  - Expression portraits and the look's test picture use it too.
+  - A look without a style draws as before.
+- **The tools set the look:** `look` on save_character, edit_persona and save_persona:
+  - appearance, style, negative, model, loras, seed, shape, size;
+  - only the fields given change, and "" clears one;
+  - a model or LoRA must be one this phone has, else an error lists what it has;
+  - the approval names the fields and shows the style and appearance;
+  - read_persona shows the look.
+  - Fixed on the way: edit_persona with only `image_path` was refused as "nothing to change".
+
+**How it was checked:**
+- Unit tests (picmeta.test.js), each on real byte layouts:
+  - A1111 in a PNG, and in JPEG and WebP EXIF (both byte orders);
+  - a ComfyUI graph with a linked text node, a LoRA and a size;
+  - NovelAI and InvokeAI;
+  - no settings, and broken files;
+  - name matching;
+  - the style in a picture, a scene, an expression portrait, and when someone named brings their own model;
+  - the tool reading the file as sent (not the copy), with what the phone has;
+  - the paths without settings: a model that saw it, a vision helper, a file shown to the model;
+  - `look` on save_character and edit_persona, and a model or LoRA the phone lacks being refused.
+- The e2e test: Art style in the character editor goes first into the picture drawn in a roleplay.
+
+**Not tested on the phone:**
+- a real reference picture from the user;
+- the Persona Maker choosing what to keep;
+- how much the style changes what the phone's model draws.
+
+A model the phone does not have (most pictures from a PC) can't be used; only its words carry over.
+
+**Gate (431):** lint 0; unit 2070 passed; e2e 612 passed, 1 skipped, 3 failed: ccmodels:157, ccmodels:192 and
+ccswitchtools:7. The two ccmodels tests passed when run again. ccswitchtools fails about 2 runs in 5, also on the commit
+before (checked with `--repeat-each 5` on both). scripts/test-llama-host.sh with a small GGUF passed.
+
+## 432. Tool guidance that changed reaches chats that loaded the tools before
+
+**Asked:** after 431, an older chat could not use the new art style field: "maybe still using the old tool".
+
+**Why:** the definitions of a chat's tools are made again for every message, so an older chat did have the new
+arguments (`look`) and `picture_settings`. But the guidance for the persona tools is held back with them (decision 175),
+and `load_tools` gives it once, in its result, when the chat first loads one of them. A chat that had loaded them kept
+that old text in its history, and the new guidance never reached it: nothing told it about `picture_settings` or the
+look. Its earlier `read_persona` results also had no look.
+
+**What it does now:** each chat keeps a fingerprint of the guidance `load_tools` gave it (`conv.toolGuides`, per
+section). When a message is sent, a section the chat loaded whose text has changed since (an app update) is sent once,
+with that message (`toolsNote`, kept on the message so it stays the same for the prompt cache). The note says the
+earlier results of those tools may be out of date, to call them again. A chat from before has no fingerprints, so it
+gets the guidance of what it loaded once. That also covers a tool that was called directly without `load_tools`, which
+never gave guidance. Without held-back tools (the setting off), the guidance is in the system prompt and was always
+current.
+
+**Not covered:** a Claude Code chat gets Chronicle's tools over MCP, whose list Claude Code reads when its session
+starts.
+
+**How it was checked:**
+- Unit tests: a chat from before gets the guidance of what it loaded, once; a section loaded with `load_tools` is not
+  sent again until its text changes.
+- The e2e test: an older chat that had loaded `read_persona` gets the note with the guidance on its next message
+  (`picture_settings` in it), and not on the message after; the note stays with the message it came with.
+
+**Gate (432):** lint 0; unit 2072 passed; e2e 616 passed, 1 skipped, none failed. scripts/test-llama-host.sh with a
+small GGUF passed.
+
+## 433. The NPU back on llama.cpp's own sums, and what a GGUF was doing when the app ended
+
+**Asked:** three screenshots: Gemma 4 E2B on LiteRT-LM (GPU, 8K) worked and drew a picture; the same model as a GGUF
+(huihui-ai's Q4_K) on the NPU wrote multilingual nonsense (1.3K in, 44 out); the same GGUF on the GPU, thinking on, at
+2.7K of 8.2K, showed the dots for a long time and then the app closed.
+
+**The NPU:** before decision 429 the NPU ran the Hexagon backend's own defaults and non-thinking replies were right.
+429 made "Careful" the default: `GGML_HEXAGON_MM_FWHT=1`, which the backend has off by default (it rotates blocks of 32
+values in both the weights and the activations before the 8-bit matmul; for Q4_K the weights take the Q4_1 path), and
+`OPLOWER=0`. The nonsense came with that change. Careful is gone: Standard (the backend's own values) is the default
+again, a saved "careful" means Standard, and Most exact (16-bit matmul and attention) stays as the choice to try for
+Gemma's thinking. The NPU reads these values once per app run, so the app has to be started again after the update.
+
+**The GPU:** the cause is not known. The GPU load uses only the GPU (the NPU's devices report themselves as GPUs to
+llama.cpp, and a GPU load names its device), and the OpenCL backend has Q4_K. The GPU's crash record (decision 341)
+only covers the time up to the first token, so an end after the thought began was not recorded anywhere but in
+Android's list of exits. Now:
+- LlamaPlugin keeps a small record of what the engine is doing (`llama-state`: the model, where it runs, loading /
+  reading the chat / writing / in memory, since when), written a few times a reply and removed when the model is let go.
+- At the next start that record, with llama.cpp's last words, moves to `llama-ended` (the last 6), and
+  `Phone.lastExits` returns it with each exit's process id.
+- The error log's line for that exit (decision 406) says which model was doing what, where, for how long, and – when
+  llama.cpp aborted or the engine crashed – what llama.cpp said. When the model was working, a toast says it at once,
+  with Android's reason and the memory the app held.
+
+So the next time it happens, the toast and the error log say whether Android closed the app for memory, or the engine
+crashed, and while it was reading or writing.
+
+**How it was checked:**
+- Unit tests: the exit notes with the model's record (matched by process, for each phase; llama.cpp's words only with
+  its abort or a native crash; the toast only while it worked); Standard named in the speed test.
+- The e2e test: Standard sent by default, the two choices, the note while the NPU still uses Standard, and Most exact
+  sent after it is chosen.
+- The Java side compiled; it was not run on a phone.
+
+**Not tested on the phone:** that the GGUF on the NPU is right again with Standard; the GPU crash itself; the new
+records.
+
+**Gate (433):** lint 0; unit 2073 passed; e2e 615 passed, 1 skipped, 1 failed: perf:192 (a timing test, failed in 430
+too), which passed when run again alone with the gguf e2e file. scripts/test-llama-host.sh with a small GGUF passed.
+
+## 434. A GPU crash first takes flash attention away; what stays on the CPU is not counted against the GPU or NPU
+
+**Asked:** with 433 on the phone, two things.
+- The Huihui Gemma 4 E2B GGUF (Q4_K) set to the NPU ran on the CPU: "too big for the NPU: it needs about 4.2 GB and
+  the GPU has about 4.0 GB free". It thought for a long time and sent an empty reply. "so not enough ram? … gpu/cpu don't
+  have this message."
+- On the GPU the app closed. 433's toast and error log said: a native crash 6 s into reading the chat, the app holding
+  345 MB, and llama.cpp's last words `ggml-opencl.cpp:1401: GGML_ASSERT(0) failed (after: clEnqueueNDRangeKernel
+  error -54 = CL_INVALID_WORK_GROUP_SIZE)`. Decision 351 saw the same error with the Q4_0 file, so it comes from
+  Gemma 4 on this GPU, not from this quant.
+
+**The size check** (decision 309) counted the whole file against the device: the file × 1.15 + 512 MB. But llama.cpp
+keeps the input tables on the CPU and reads them from the file as needed. Gemma 4's per-layer embedding table
+(`per_layer_token_embd`) is 1.8 GB of this file's 3.2 GB. The token table stays on the device as the output table,
+unless the model has its own. The check now leaves out what stays on the CPU (`cpu_kept_bytes`, read from the GGUF's
+header), so this model needs about 2.1 GB, not 4.2 GB. The message names what was short (the phone's free memory, the
+NPU's or the GPU's – the NPU's said "the GPU"), and says that closing other apps or an image model frees some. The CPU
+has no such check: it reads the file as needed.
+
+**The GPU crash.** -54 means the driver refused the shape of a job llama.cpp sent. The job is not named. The
+likeliest: the OpenCL flash attention for Gemma 4's 512-wide heads, which has its own kernels and work sizes for
+reading a chat (and for long chats, a split kernel). Short prompts take another path, which fits the crash coming while
+a 2.7K chat was read. The vendored llama.cpp is not changed. Instead:
+- **A GPU crash first takes flash attention away:** the next load on the GPU has it off, with a 16-bit memory (8 bits
+  need flash attention). The backend line and a toast say so. A crash without it too sends the model to the CPU, as
+  before. Try the GPU again clears both.
+- A model already on the CPU after a GPU crash (every one before this version) gets the GPU without flash attention
+  from Try the GPU again; if it was already without it, with it again.
+- The speed test's flash attention line says why it is off.
+- **A crash after the first token counts too.** The GPU's marker goes at the first token (decision 341), so a crash
+  later in the reply was never put down to the GPU. 433's record of what the engine was doing now covers it: an end of
+  the app while the model was writing on the GPU or the NPU counts when Android recorded a crash or llama.cpp aborted.
+  An end for memory, or with no record, does not.
+
+**How it was checked:**
+- Host engine test: `cpu_kept_bytes` on small GGUFs (none; the per-layer table; with its own output table, the token
+  table too; a file that cannot be read). For this Q4_K file: per-layer table 1.79 GB, no output table, so 2.1 GB is
+  needed.
+- JVM test: the backend line without flash attention.
+- The Java side compiled.
+
+**Not tested on the phone:** whether flash attention is what the driver refused (if the GPU crashes again without it,
+the model goes to the CPU and the error log says so); the NPU and GPU loading this model with the new size check.
+- The crash toast and error log name the model as the list does, not by its file (`hf-6bc1f421ba87.gguf`).
+
+**Gate (434):** lint 0; unit 2073 passed; e2e 615 passed, 1 skipped, 1 failed: perf:192 (a timing test that failed in the
+full runs of 430 and 433 too), which passed when run again alone with the gguf e2e file. After the model-name change:
+lint 0, unit 2073 passed, perf:192 and the gguf file passed. scripts/test-llama-host.sh with a small GGUF passed
+(`cpu_kept_bytes` too); GpuExitTest (JVM) passed.
+
+## 435. make_image uses the CFG, steps, sampler and size a chat model asks for
+
+**Asked:** "The agent can send cfg value but the image gen follows what cfg value is set in the image studio. Check
+what other values are not changing."
+
+**Found:** for a model with its own defaults (Anima, Anima Turbo, the fast SDXL builds, Z-Image/FLUX), a chat's
+picture dropped what the chat model asked for and used the Image Studio's setting for that model, without a word
+(decisions 298 and 365 wrote this down for quality and Turbo CFG). Not used:
+- **CFG** – the Studio's;
+- **quality** (steps) – the Studio's;
+- **sampler** – the Studio's; and the tool listed only the SD samplers, so ER-SDE and Res multistep (Anima Turbo,
+  decision 362) could not be asked for at all;
+- **size** – one the model does not make gave the Studio's size, though the tool says the nearest is used;
+- **steps** for a model made for a few counts – a count it does not take gave its default, not the nearest.
+
+Seed, shape, negative, the start picture, change, the mask, the model and the LoRAs were used as asked.
+
+**Now** (`chatImageAsk`):
+- CFG, sampler and steps are used as asked wherever the model has them.
+- A new `steps` argument gives an exact count (the nearest the model takes, for one made for a few). The `quality`
+  presets (12–50) stay for the usual models; a model made for its own few counts keeps the Studio's, and the result
+  says to give `steps`.
+- Z-Image/FLUX keep their own CFG and sampler (their engine has no other), and a sampler a model does not have is the
+  Studio's.
+- A size the model does not make is the nearest it does.
+- Whatever was not used as asked is said in the tool's result ("Not used as asked: …"), with why and what was used.
+- The tool's description lists, per model, what it is set to in the Studio (what a picture gets for what is left
+  out), the step counts and samplers it takes, and its sizes. The CFG argument says the fast and Turbo models are made
+  for 1 (the old "default 7.5" made chat models send 7.5).
+
+The Image Studio's own pictures are unchanged. Roleplay pictures get the nearest size too.
+
+**How it was checked:**
+- Unit tests: `chatImageAsk` (a Turbo model takes CFG, sampler and steps; what it cannot take is said; a usual model
+  takes the quality preset; Z-Image keeps its own); the per-model settings line in the description.
+- The e2e test: a chat picture with an Anima Turbo model draws with CFG 2.5, ER-SDE and the nearest step count, and the
+  result says so; a quality preset, a sampler it lacks and a size it does not make are said and not used; the
+  description shows each model's settings.
+
+**Gate (435):** lint 0; unit 2076 passed, 1 failed – the make_image unit test, which expected the preset's count as
+`steps` (the tool now sends it as `quality`); fixed, and its file passes (13). e2e 614 passed, 1 skipped, 2 failed:
+ccswitchtools:7 (flaky before, decision 431) and perf:192 (a timing test); both passed when run again alone.
+
+## 436. A mixture-of-experts GGUF bigger than the RAM runs from storage
+
+**Asked:** after the TensorFold posts (a 35B-A3B model running on a phone by reading its experts from storage), the
+user agreed to look into large mixture-of-experts GGUFs on the CPU.
+
+**Found:**
+- The app refused them. A model from Hugging Face needed `1.2 × file + 1.2 GB` of RAM (`ramFor`), so an 18.6 GB
+  Qwen3-30B-A3B Q4_K_M asked for 24 GB and was marked "too big for this phone".
+- llama.cpp maps the file. A mixture of experts uses only part of its weights for each token (3 of 30 billion for
+  30B-A3B). When the file is bigger than the RAM, the kernel drops pages and reads the experts back as tokens need
+  them.
+- On the phone, that does not happen today. llama.cpp's CPU repacking (the faster layout for ARM's int8 sums, for
+  Q4_0, Q4_K, IQ4_NL, Q8_0…) copies every weight it can into ordinary memory, the 3-D expert tables too
+  (`MUL_MAT_ID`). The file is then held in memory whole, and a file bigger than the RAM fails or is killed.
+- This host's default test build (no AVX2) does not repack, so the first measurements streamed fine. A native AVX2
+  build does repack, as the phone would.
+
+**Measured** on the host (4 cores), OLMoE-1B-7B Q4_K_M (4.2 GB, 64 experts, 8 used per token), cold page cache, a
+memory-limited cgroup (page cache counted), `engine_test <file> stream 4 [ram GB]`:
+
+| Build, limit | Load | Writing |
+|---|---|---|
+| default, no limit | 3.9 s | 3.6–3.9 tok/s |
+| default, 2.5 GB | 15.5 s | 2.1–2.6 tok/s |
+| default, 1.5 GB | 4.1 s | 1.5 tok/s |
+| native AVX2, no limit (2.9 GB repacked into memory) | 12.0 s | 18.0–19.4 tok/s |
+| native AVX2, engine told 3 GB (nothing repacked, all mapped) | 2.5 s | 20.0–20.5 tok/s |
+| native AVX2, 1.5 GB limit, repacking on | killed (out of memory) | – |
+| native AVX2, 1.5 GB limit, from storage | 3.6 s | 2.0–2.2 tok/s |
+
+Streaming works, and it slows as less of the file fits: with 36% of the file in memory, it ran at about 40–55% of full
+speed on this machine's disk.
+
+**Now:**
+- **The app:**
+  - `moeShare` finds a mixture of experts. A name like "30B-A3B" (total, then active) gives the active share (0.1).
+    An expert architecture from Hugging Face's GGUF metadata (qwen3moe, olmoe, gpt-oss, deepseek, mixtral…) without
+    such a name counts as 0.25.
+  - `ramFor(size, share)` then asks for 2.5 times its active part kept in memory (`1.2 × file × share × 2.5 + 1.2 GB`),
+    never more than the whole file. The 18.6 GB Qwen3-30B-A3B asks for 7 GB.
+  - Models added before this are worked out again from their saved name and architecture.
+  - The Hugging Face list says "runs from storage (slower)" for such a file. Its row carries an "experts" badge and,
+    on a phone it does not fit whole, says it runs on the CPU, reads the experts from storage, and that the first
+    load reads the whole file once.
+- **The engine** (`runs_from_storage`):
+  - On the CPU, a file bigger than the RAM holds with a 4K-token chat (the same measure: 1.2 × file + 1.2 GB, the
+    RAM from the system) is loaded without the extra buffer types (`use_extra_bufts = false`). Its weights stay
+    mapped from the file.
+  - A model that fits is repacked as before. What it gives up is the repacked kernels' speed, which matters less than
+    reading from storage.
+  - The speed test says "Runs from storage: the N GB file is more than the M GB of RAM holds – …".
+- The GPU and the NPU are not used for it. Their size check (decision 434) sends a file that does not fit them to the
+  CPU, which is where it runs from storage.
+
+**Not changed:** llama.cpp still reads the whole file once at load (`MAP_POPULATE`, hard-wired in the vendored
+`llama-model.cpp`, which stays unmodified). On a phone's UFS storage that is some seconds per 10 GB. The pages it
+reads are dropped as memory runs short.
+
+**Not tested on a phone:**
+- Android's memory behaviour with a mapped file bigger than the RAM (the low-memory killer counts mapped pages, but
+  the page cache can be reclaimed).
+- The phone's storage speed.
+- Whether Q4_0's slower path without repacking is far behind on ARM.
+- The TensorFold numbers (9–11 tok/s for a 35B-A3B on an S26 Ultra) were with Vulkan and their own expert cache, not
+  llama.cpp's CPU path. Expect less here.
+
+**How it was checked:**
+- Unit tests: `moeShare` (names, architectures, a dense model, a backwards name), `ramFor` with a share, a custom
+  model's `minRam` and `moe`, `whyNot` and `streamsHere` on 6, 11.2 and 32 GB phones, the suggested file, an old
+  saved model worked out again, the speed test's line.
+- e2e: a Qwen3-30B-A3B repo on a 7.6 GB phone. Q4_K_M is suggested and runs from storage, Q8_0 is too big, and the
+  added row shows the badge and the note, with no "Not for this phone".
+- Host engine test (`scripts/test-llama-host.sh`, ALL PASSED on both the default and a native build):
+  `runs_from_storage` at 19/12, 3/12, 10/12, 9/12 GB and with the RAM unknown. The `stream` mode, with its RAM
+  argument, gave the table above.
+
+**Gate (436):** lint 0; unit 2078 passed. e2e 614 passed, 1 skipped, 3 failed: creator:234 (test_roleplay_reply on
+Claude Code, 42.7 s), mcpstdio:5 and perf:192 (Linux timing tests). All three passed when run again alone (2.4, 2.9
+and 15.3 s). Host engine test: ALL PASSED.
+
+## 437. Engine fixes from a review of every engine (batch A)
+
+**Asked:** "run fables to check for any engine optimizations", then "let it check other of our engines also".
+
+**What ran:** six read-only reviews, one each for:
+- the llama.cpp CPU path;
+- running a mixture of experts from storage;
+- the GPU and NPU;
+- the Anima engine;
+- the local-dream image engines;
+- speech and LiteRT-LM.
+
+No review opened the Qualcomm SDK folders. Their findings were checked against the code before anything changed. The
+user picked batch A: crashes and bugs.
+
+**Changed:**
+
+- **The GPU crash on Gemma 4 (OpenCL -54).** In the vendored OpenCL backend, the flash-attention kernel for 512-wide
+  heads in its split form runs 8 × 64 = 512 threads to a work-group.
+  - That kernel is registered without the check every other attention kernel gets (`ggml_opencl_fa_kernel_fits_wg`),
+    and the backend's own comment says Adreno's per-kernel limit is reported wrong.
+  - It runs on steps of about 5–31 tokens:
+    - one token takes the vector kernels;
+    - 2–4 tokens take the direct path;
+    - 32 or more take the decomposed path, which uses work-groups of 32–64.
+  - Those are the steps of guessing ahead (n-gram guesses of up to 16, on by default; the helper's 4) and short
+    reads. That fits both crashes: the speed test with the helper (decision 351), and the start of a reply after a long
+    chat (434).
+  - The engine now sets `GGML_OPENCL_FA_TUNE=512:512:8:16:1:0` before the backend loads. It turns that split kernel
+    off, and those steps take its plain form (work-groups of 8). The vendored llama.cpp is unchanged.
+  - Steps of other sizes, and models with other head widths, are not affected.
+  - It may be slower on those steps. Whether it is the cause is only known on the phone. The retry without flash
+    attention (decision 434) stays.
+- **NPU sessions.** The count now leaves out what stays on the CPU (`cpu_kept_bytes`, as decision 434 did for the size
+  check). A 3.2 GB Gemma 4 E2B Q4_K has about 1.4 GB on the NPU, so it gets one session, not two.
+- **A failed step is said as such.** `llama_process` returning anything but 1 (no room) was reported as "the model ran
+  out of room". It now says "the GPU/NPU/CPU could not work out the next word (llama.cpp error N)".
+- **LiteRT-LM after a GPU crash.**
+  - A model asked for the GPU that ran on the CPU, because the GPU had crashed it before, was compared with "cpu" on
+    the next turn. It was released and loaded again every turn, and the whole conversation read again.
+  - Now what was asked for is kept too, and the note on where it went is said on later turns as well.
+  - A model set to the CPU no longer gets the GPU crash note.
+- **Speech (llama.cpp, Qwen3-ASR).**
+  - The context is 2048, not 4096. A piece of at most 37.5 s is about 490 audio tokens, plus at most 12 tokens a second
+    and 48 of text, plus the 300-character hint.
+  - Its memory is let go between pieces without writing over all of it.
+  - `cut_points` took at least 5 s, so the NPU's 4-second pieces were 5 (the last up to 6.25 s, then cut again at
+    5 s, mid-word). The floor is now 2 s, and the 4-second pieces fit the NPU's 5-second window.
+- **Anima LoRAs in memory** are keyed by the file's full stamp (size, nanoseconds, inode), as the disk cache is. Before,
+  size and whole seconds kept a LoRA replaced within the same second at the same size.
+- **Models run from storage (fixing decision 436).**
+  - 436's limit was the memory the model had to itself; a phone's RAM is also Android's and other apps'. `ramFor`
+    with an expert share now adds 3 GB.
+  - An 18.6 GB Qwen3-30B-A3B Q4_K_M asks for 10 GB, not 7: a 12 GB phone, not an 8 GB one.
+  - Reading the share from the file's expert counts would need the file first (Hugging Face's API gives only the
+    architecture), so names and architectures stay.
+
+**Not changed (later batches):**
+- setting aside the chat around side requests for sliding-window models (Gemma), and the 192 MB cap;
+- starting image engines ahead of time, and fewer previews at 1024;
+- Anima giving up one piece, not all four, for the text model;
+- fetching experts as soon as they are chosen;
+- the speed test's guess count measured at temperature 0;
+- smaller items: batching token events, threads, the speech front end's FFT.
+
+The flag for running out of length inside a thought was not added: the empty reply of 434 ended with a stop, not a
+length.
+
+**How it was checked:**
+- Host tests:
+  - `scripts/test-llama-host.sh`: the engine, `asr_test` with a new 4-second cut check, and `asr_npu_test`. ALL PASSED.
+  - `scripts/test-anima-host.sh`: all passed.
+- Unit tests: the new RAM figures (10 GB; refused on 8 GB, from storage on 11.2 GB).
+- e2e: a 10 GB Q2_K of Qwen3-30B-A3B runs from storage on a 7.6 GB phone, and the 18.6 GB Q4_K_M is too big.
+
+**Not tested on a phone:**
+- the OpenCL setting, and whether it stops the crash;
+- the NPU session count;
+- LiteRT-LM after a GPU crash;
+- speech on the NPU.
+
+**Gate (437):** lint 0; unit 2078 passed. e2e 614 passed, 1 skipped, 3 failed: ccstop:60, mcpstdio:5 and perf:192 (Claude
+Code and Linux timing tests). All three passed when run again alone (2.4, 2.9 and 15.5 s). Host tests: llama ALL PASSED,
+Anima all passed.
+
+## 438. Side requests keep the chat for sliding-window models; the set-aside cap follows free memory
+
+**Asked:** batch B of the engine review (decision 437 left it for later).
+
+**Changed:**
+- A side request (a title, story memory, the scene tracker) on the model a chat is using sets the chat's place in
+  memory aside and puts it back after. With a sliding-window model (Gemma) only the whole sequence can be kept
+  (`seq -1`), so the chat had to be read again after each side request. Now it is set aside whole for those too.
+- The cap on what is set aside was 192 MB; it is now the larger of that and a quarter of the free memory.
+
+**How it was checked:** the host engine test asks a side request in the middle of a chat for each model and checks the
+chat goes on without being read again (smol and Gemma). `scripts/test-llama-host.sh`: ALL PASSED.
+
+**Not tested on a phone:** the time saved with Gemma 4 on a phone.
+
+**Gate:** see 451.
+
+## 439. The image engine starts early; fewer halfway previews at 1024
+
+**Asked:** batch C.
+
+**Changed:**
+- Opening the Image Studio, or tapping its prompt, starts the image engine for the chosen model and size, so the first
+  picture does not wait for it:
+  - local-dream: the start is its own step (`startTurbo`), and it reads the width and height it is started with;
+  - the Anima engine: a new `warm` op loads the pipeline (`Pipeline::warm`, `AnimaTurbo.warm()`).
+- At 1024×1024 and above the halfway previews come every other step (they cost a decode each).
+
+**How it was checked:** `scripts/test-anima-host.sh` (all passed, with the warm op); an e2e checks the studio asks the
+engine to warm when it opens and when the prompt is tapped.
+
+**Not tested on a phone:** the time saved, and the NPU's memory with an engine started early.
+
+**Gate:** see 451.
+
+## 440. Experts asked for ahead of use when a MoE model runs from storage; speed test guesses with the model's samplers
+
+**Asked:** batch D: "fetching experts as soon as they are chosen" and the speed test's guess count.
+
+**Changed:**
+- **Expert prefetch.** When a mixture-of-experts GGUF runs from storage, the graph's eval callback watches each layer's
+  `ffn_moe_topk` result. As soon as a layer's experts are chosen, the slices of that layer's expert weights for those
+  experts are asked for from storage (`madvise(MADV_WILLNEED)`, page-aligned), so the reads overlap the other work. The
+  info line says how many slices were asked for. `CHRONICLE_NO_PREFETCH` turns it off (for tests).
+- **Speed test.** The runs with and without the helper (draft model) used temperature 0, which accepts more guesses than
+  a chat does. They now use the model's own samplers; the threads sweep stays greedy.
+
+**How it was checked:**
+- OLMoE-1B-7B Q4_K_M (4.2 GB) on the host with a 1.5 GB memory limit (cgroup), 4 threads, two runs of three:
+  - off: 2.6/2.4/2.4 and 2.1/2.2/2.3 tok/s;
+  - on: 3.6/3.1/3.2 and 3.1/2.4/2.9 tok/s (117,006 slices asked for).
+  - About 30% faster, 20–30% less time per reply; loading took 0.6 s longer.
+- `scripts/test-llama-host.sh`: ALL PASSED. A unit test checks the speed test's samplers.
+
+**Not changed:** a bigger batch while streaming (not measured).
+
+**Not tested on a phone:** the gain with UFS storage and Android's page cache (the host test used a laptop SSD).
+
+**Gate:** see 451.
+
+## 441. Linux files keeps folder sizes
+
+**Asked:** "Linux files takes quite a while to compute the size. Going inside folders and then back recomputes the size."
+
+**Changed:** the sizes counted for a folder's subfolders are kept for 60 folders, by real path. Going back shows them at
+once and counts again only after a minute. While a folder is counted, the summary uses its total from its parent's
+count. An empty result is not kept.
+
+**How it was checked:** lint, unit and e2e (the Linux files tests).
+
+**Not tested on a phone:** big trees in the phone's shell.
+
+**Gate:** see 451.
+
+## 442. The character editor's lorebook button opens the character's own lorebook
+
+**Asked:** "The edit character card roleplay. In here it says edit lorebooks. It goes into lorebook list. It should go to
+the current lorebook of the character."
+
+**Changed:**
+- The button reads "📚 Edit “Name”…" when the character has a lorebook and opens that book; with none it reads
+  "📚 Lorebooks…" and opens the list. It follows the select.
+- Saving the book returns to the character editor; a book made from there is given to the character when it has none.
+
+**How it was checked:** the e2e for the lorebook select: save closes the sheet, the select shows the new book, the button
+opens it, Back goes to the list, None opens the list.
+
+**Gate:** see 451.
+
+## 443. A character's own expressions, written by the AI too
+
+**Asked:** "can a persona tool create an expression list for the character?"
+
+**Changed:**
+- A character's look can list up to 12 expressions of its own besides the 8 built in: a name (letters), what to draw
+  and words that show it. The portrait grid shows them; the look's "🎭 Own expressions" box takes one per line as
+  `name: what to draw | word, word`. Removing one removes its picture.
+- The mood of a reply is guessed with the expressions' words too, and the AI may pick them by name.
+- `edit_persona` takes `look.expressions`, and `draw_portraits` (a list of moods, or `"missing"`) draws the portraits
+  after the edit. It needs a character, a picture model and an appearance; what is drawn is saved one by one.
+
+**How it was checked:** unit tests for the expressions (cleaning, cues, the mood guess, portraits of a custom mood) and
+for `edit_persona` with expressions and drawing.
+
+**Not tested on a phone:** drawing a set of portraits with an on-device model.
+
+**Gate:** see 451.
+
+## 444. Reasoning goes back with the tool steps it came with
+
+**Asked:** "Muse Ember 1.1 free … Whenever it replies and uses a tool it likes to talk and repeat. Is it a harness problem
+or a muse model problem?"
+
+**Found:** a thinking model's reasoning was sent back only when the catalog named a reasoning field. For models streaming
+`reasoning_content` or `reasoning` with no catalog entry, each tool step came back without its thinking, so the model
+planned again from scratch and repeated what it had said. That is the harness.
+
+**Changed:**
+- The field a reply's reasoning came in is kept and used to send it back with the tool steps of that reply.
+- A provider that refuses the field (a 400 naming it) gets the request again without reasoning, and the model is
+  remembered for a week.
+
+**How it was checked:** e2e: a model's tool steps get `reasoning_content` back; a provider that refuses it gets the
+retry without, and the next reply's steps carry none.
+
+**Not tested:** Muse Ember itself.
+
+**Gate:** see 451.
+
+## 445. Tool turns given as text read as results, and a call written as text is made
+
+**Asked:** "subq savant 1.4 free opencode go model. Tool calls becomes unreliable as context grows."
+
+**Found:** for providers that refuse tool turns (decision 408), earlier tool calls were written into the model's own
+turns as `→ make_image({...})`. As those piled up, the model learned to write calls that way, as text.
+
+**Changed:**
+- The model's turns keep only their text; each result goes as a user message
+  `[Result of your NAME call with ARGS]` and the result.
+- In such a chat, a reply with no tool call whose text has `→ name({json})` for a tool it was given is turned into that
+  call, and the line is taken out of the text.
+
+**How it was checked:** unit tests for the flattening and the text calls; e2e: the flattened turns, and a model that
+writes a call as text gets it made.
+
+**Not tested:** SubQ Savant itself.
+
+**Gate:** see 451.
+
+## 446. Memories and other chats' notes go only when they fit the conversation
+
+**Asked:** "Persona has memories and notes from other chats. does it send 12 memories everytime even if some memory is
+unrelated? How about chat notes from other chats? those gets sent too for every message?"
+
+**Found:** yes. Up to 12 facts went with every message (all of them when there were 12 or fewer, related or not), and up
+to 8 notes from other chats (about 1,200 characters).
+
+**Changed:** once there is a conversation, a fact or note goes when it shares a word with it or, with smart memory, is
+close in meaning (similarity 0.3). The pinned ones always go, and the three best facts (two notes) of the rest, so a
+new topic still has some. The limit stays 12.
+
+**How it was checked:** unit tests for the selection.
+
+**Gate:** see 451.
+
+## 447. Removed "Change persona" from the + menu; a chip per provider in the model picker
+
+**Asked:** "remove change persona here since pressing persona name on top…" and "add new sort chips (like claude chip)
+whenever there is a new model. Here is beaver-net".
+
+**Changed:**
+- The + menu has no "Change persona" (the name at the top does it).
+- The model picker has a chip for each of your own providers, and one for Zen, after Claude.
+
+**How it was checked:** e2e: the Anthropic provider's chip shows its one model.
+
+**Gate:** see 451.
+
+## 448. The card sites' browser has navigation buttons
+
+**Asked:** "The browse chub, botbooru, character archive… It currently is missing navigation buttons like back, refresh".
+
+**Changed:** a bar at the bottom: back, forward (dimmed when there is nowhere to go), reload (stop while loading) and the
+site's first page.
+
+**Not tested on a phone:** the bar. The first APK build found the page-history hook written twice (the site's own
+hook was already there); the bar's update moved into it, and the build passed.
+
+**Gate:** see 451.
+
+## 449. Transcribe audio has a button for the speech models
+
+**Asked:** "transcribe audio it is missing a button to on device models for speech. Like image studio."
+
+**Changed:** "📴 Models" in the Transcribe sheet's head opens the speech models.
+
+**How it was checked:** e2e.
+
+**Gate:** see 451.
+
+## 450. Settings › On-device studio
+
+**Asked:** "we need a new category name for image studio, transcribe audio in settings."
+
+**Changed:** a group "On-device studio" with Image Studio, Transcribe audio and On-device models, before "App".
+
+**How it was checked:** e2e.
+
+**Gate:** see 451.
+
+## 451. The chat menu's pictures item only where there are pictures
+
+**Asked:** "pictures in chat button is showing for agent chat".
+
+**Changed:** the chat menu's gallery item shows for roleplays and for chats that have pictures.
+
+**How it was checked:** e2e: a plain chat has no gallery item.
+
+**Gate (438–451):** lint 0; unit 2087 passed. e2e 619 passed, 1 skipped, 4 failed:
+- three tests still expected what 447 changed: the + menu's four items (now three), a "Claude" chip filter that now also
+  matched "Anthropic (Claude)", and the new provider chip's count (the mock provider has two models). Fixed; they pass.
+- perf:192 (the Linux timing test) passed when run again alone.
+
+Host tests: llama ALL PASSED (with the prefetch), Anima all passed (with warm).
+
+## 452. Fixes from a review of the app (Fable)
+
+**Asked:** "let fable find other more issues". A read-only review of the code outside the areas changed in 438–451
+found these; each was checked in the code before fixing.
+
+**Changed:**
+1. **A pasted document starting with "# Title" was swallowed as a memory.** A remember line (`# text`) is now one line
+   of at most 300 characters; anything longer is sent.
+2. **Carry on (send with nothing typed) outside roleplay** sent the roleplay instruction ("move the story forward").
+   Chats that are not roleplays or groups now get a plain one: go on with what you were doing or finish the answer,
+   and say so if nothing is left; start nothing new. Its own prompt is editable (Settings › Prompts, "Send with an
+   empty message (outside roleplay)"). The button's title no longer speaks of a story there. Carry on itself stays.
+3. **⋮ › Compact and a typed `/compact` in a Claude Code or PC-agent chat** made Chronicle's summary with another
+   model, which never reached the session. Both now send the agent's own `/compact`, as the context sheet already did.
+4. **"Customized in this chat"** card text stayed when the chat moved to another character, so the new one was
+   described with the old one's card. It is dropped with the change, as the chat's own system prompt already was.
+5. **The context-size pickers** listed the app-wide model's maximum. This chat's picker uses the chat's model (its
+   preset, character or pin), the persona editor the persona's model.
+6. **Helper jobs in a Claude Code chat** – living lore, ✏️ Correct, `/polish`, lore suggestions and `/btw` – ran on the
+   ordinary model (failing with no OpenCode key). They run on Claude Code like the title and story memory (decision
+   400); `/btw` there is one answer without tools. The tools chip no longer says "not with this model" in such a chat.
+7. **A character's page** opened twice by a double tap showed two pictures and buttons, or two characters mixed: only
+   the last call fills it.
+8. **Settings › Done** set a chat not started yet back to the default persona, dropping the one picked for it (and gave
+   a new group a non-member). It does that now only when the default persona was changed in Settings, never for a group.
+9. **A chat with no message of yours** (the character spoke first, then carry on) was named "Image". It is named after
+   the character or group.
+10. **"Write my next message" and `/polish`** wrote into the box of the chat you had moved to. The text becomes the
+    draft of the chat it was for, and the other box is left alone.
+11. **The 📁 chip** could show the previous chat's file count when its workspace loaded last: a late answer is dropped.
+12. **The persona and group editors** lost what you typed on Back or a tap outside. They ask "Discard your changes?"
+    (Keep editing / Discard). ✕ and Save close as before.
+13. **A link the app was started with** (a reply notification, a persona shortcut) waits for the app to finish starting:
+    before, the notification's chat could be not loaded yet, and a shortcut's new chat was replaced by the start's.
+
+**Not changed:**
+- Back while a reply runs still stops it (it may be how people stop a reply; a background reply goes on when you leave
+  the app with Home).
+- Other editors with a Save button (providers, snippets, lorebooks) have a list and an editor in one sheet, where Back
+  goes to the list; they are not guarded yet.
+
+**How it was checked:** unit (the remember line) and e2e: a pasted document is sent and a short `#` line is still
+remembered; the persona editor asks only when something was typed, Keep editing keeps it; a chat carried on after a
+greeting is named after the character; Settings › Done keeps a picked assistant; carry on in a plain chat gets the
+plain instruction.
+
+**Not tested on a phone:** the launch link timing, Back in the editors, and the Claude Code helper jobs.
+
+**Gate (452):** lint 0; unit 2087 passed. e2e 624 passed, 1 skipped, 3 failed: prompts:5 counted 13 prompts on the Chats
+tab and there are 14 with the new carry-on prompt (fixed); perf:192 and perf:276 (Claude Code timing tests) passed when
+run again alone.
+
+## 453. Tool kits: named sets of tools given to personas
+
+**Asked:** "allow creating tool groups to easily assign tools per persona. Like tool group called 'coder' has necessary
+tools for coding, a 'drawing' group for image gen. I can assign persona these groups an alternative way of assigning
+each persona tools manually." (Also asked: how long the model list's NEW badge lasts – seven days from the refresh
+that first lists the model; nothing changed.)
+
+**Changed:**
+- A **tool kit** is a name with tool groups and single tools added or taken out (the same choices as a persona's own
+  tools). Kits are kept in the settings (`toolKits`, at most 30), so backups carry them.
+- The persona editor's 🛠 Tools has the kits as chips. Ticking one hands the persona's tools to its kits; the list
+  below then shows what they give, read-only. Unticking every kit brings back the tools picked by hand, which are
+  kept.
+- "＋ Save these tools as a kit" names what is picked (a name in use asks to replace that kit) and ticks it. "⚙ Kits…"
+  changes a kit's tools (loads them below; save under the same name), renames or deletes one (deleting says which
+  personas had it; they go back to their own tools).
+- Several kits together: their groups and added tools are joined; a tool one kit takes out stays out unless another
+  kit adds it by name.
+- The tools a chat gets come from one place (`personaTools`), used by the tool list, the tools prompt, Claude Code's
+  tools and the skills switch.
+- The assistant: `read_persona` shows a persona's kits and the kits there are; `edit_persona`, `save_persona` and
+  `save_character` take `tool_kits` by name (an unknown name is an error that lists the kits).
+
+**How it was checked:** unit tests for kits (cleaning, joining kits, a removed kit); e2e: save the Research tools as a
+kit, the persona gets only them; change the kit (Python added) and the persona follows; tick the kit on a second
+persona and its chat gets the kit's tools.
+
+**Not tested on a phone:** the chips and the kit menu.
+
+**Gate (453):** lint 0; unit 2090 passed. e2e 623 passed, 1 skipped, 5 failed: ccidle:87, ccretry:46, ccswitchtools:7,
+ccunsent:237 and perf:192 (Claude Code tests). All five passed when run again alone.
+
+## 454. No "On-device models" item under Settings › On-device studio
+
+**Asked:** "remove on device models in on device studio" (with a screenshot of the group).
+
+**Changed:** the item added in 450 is gone; the group has Image Studio and Transcribe audio. The models are still in
+Settings › Models (📴 On-device models), the model picker's 📴 Local, and the Image Studio's and Transcribe's own
+model buttons.
+
+**How it was checked:** the e2e for the group now expects the two items.
+
+**Gate (454):** lint 0; unit 2089 passed, 1 failed (claudecode.test.js's install test timed out at 5 s; all 19 of that file
+passed again alone). e2e 624 passed, 1 skipped, 4 failed: ccmodels:157, ccretry:46, ccunsent:254 and creator:234 (Claude
+Code tests); all passed again alone, with uiphase2.
+
+## 455. When the 8 Elite NPU speech model fails, say what LiteRT and Qualcomm's runtime said
+
+**Asked:** a screenshot of Transcribe audio with Qwen3-ASR 0.6B · 8 Elite NPU: "Could not transcribe it: the NPU could
+not run the model's encode graph (is this a Snapdragon 8 Elite?)". The phone is an 8 Elite, so the question in the message
+was wrong, and the message said nothing about why.
+
+**What the message meant:** the model loaded and was compiled for the NPU (that step has its own message), and the first
+run of the encoder failed. LiteRT's own reason went only to the Android log, which the app never showed. What was ruled
+out by reading LiteRT 2.4.1's Qualcomm dispatch: the DSP search path (LiteRT joins it with ";", as we do) and finding the
+QNN libraries (it falls back to the app's library path). What could cause it: another engine holding the NPU (the image
+engine is warmed up in the background since 439), the QNN runtime and the model's context not matching, or the DSP side
+(FastRPC, the skel library) refusing it.
+
+**Changed:**
+- The engine turns on LiteRT's own logger (when the phone's LiteRT has it) and adds its last messages to the error:
+  "… – LiteRT: …".
+- On an error, the app adds the Android log's warnings and errors from Qualcomm's and LiteRT's parts since the run started
+  (QNN, HTP, FastRPC, adsprpc, cdsp, dispatch, skel): "… – Android log: …", the last 6 lines.
+- Before the NPU run, an image engine waiting on the NPU is stopped (it starts again when an image is made); the finished
+  line says so.
+- The run error no longer asks "is this a Snapdragon 8 Elite?" (the compile error still does, where it fits).
+- The error goes to Settings › Error log too, with where it happened.
+
+**How it was checked:** the engine built on this machine with the pip LiteRT and the CPU 0.6B model still transcribes a
+test recording (CPU, and NPU falling back to the CPU graph); a broken model gives the plain error (the pip LiteRT has no
+logger, so no LiteRT part, and nothing breaks). The e2e for the 8 Elite model fakes a failing run and checks the whole
+message is shown and logged, and that the stopped image engine is mentioned.
+
+**Not tested on a phone:** everything here: whether LiteRT's logger is in the phone's library, what the Android log shows
+(Android lets an app read only its own log lines; the engine runs as the app, so its lines should be there), and whether
+stopping the image engine is what fixes it. The next error text should say why.
+
+**Gate (455):** lint 0; unit 2090 passed. e2e 625 passed, 1 skipped, 3 failed: ccstop:60, ccunsent:132 and ccunsent:254
+(Claude Code tests, not touched here); all passed again alone. transcribe.spec 9/9.
+
+## 456. The speech engine on the NPU gets the QNN runtime LiteRT is built for (QAIRT 2.52)
+
+**Asked:** a screenshot of the error from 455's build. LiteRT's and the Android log's messages now said why:
+"Qnn System library version 1.15.0 is mismatched. The minimum supported version is 1.16.0", then "Failed to set up QNN
+manager", "Failed to allocate tensors".
+
+**Why:** LiteRT 2.4.1's Qualcomm dispatch (`litert-npu-runtime-qualcomm`) is built against QAIRT 2.52.0.261104 (LiteRT's
+`third_party/qairt/workspace.bzl` at v2.4.1), and checks the QNN System library's API version against it. The app ships
+QNN 2.51 (from local-dream, decision 312), whose System library is 1.15.0; 2.52's is 1.16.0 (read from both libraries).
+The model loaded and compiled because that does not need QNN yet; the first run did.
+
+**What was not done, and why:**
+- Going back to the 2.3.2 dispatch (built against QAIRT 2.50): LiteRT-LM's `libLiteRt.so` only speaks the new dispatch
+  interface (`LiteRtDispatchQueryInterface`), and 2.3.2's exports only the old one (`LiteRtDispatchGetApi`).
+- Moving the image engines to 2.52 too: local-dream v3 and the Anima Turbo engine are built against 2.51 and work on the
+  phone; changing their runtime cannot be checked here.
+
+**Changed:**
+- `scripts/fetch-qnn-speech.sh` reads QAIRT 2.52's `libQnnHtp.so`, `libQnnSystem.so`, `libQnnHtpV79Stub.so` and
+  `libQnnHtpV79Skel.so`, with Qualcomm's licence and notice, out of Qualcomm's public SDK zip (range requests, like
+  `fetch-qnn.sh`), each pinned by SHA-256, into `assets/qnn252` (git-ignored; CI fetches it). About 23 MB, about 8 MB
+  in the APK.
+- The app copies them to their own folder on first use (and after an update), like the 2.51 runtime; the speech engine on
+  the NPU uses only that folder. The image engines keep 2.51.
+- `check-engines.sh` fails a build without them. THIRD_PARTY says what they are.
+
+**How it was checked:** the 2.52 System library reports API 1.16.0 (the minimum LiteRT asks for), 2.51's 1.15.0. The
+NPU model files on Hugging Face were uploaded in May 2026, so they were built with an older QAIRT, and QNN runs older
+builds on a newer runtime. Java compiles; the APK has the four libraries and check-engines passes.
+
+**Not tested on a phone:** whether the run now goes through. If something else is refused, the error will say so as in 455.
+
+**Gate (456):** lint 0; unit 2090 passed. e2e 627 passed, 1 skipped, 1 failed: ccmodels:157 (a Claude Code test, not
+touched here); it passed again alone.
+
+## 457. Reading a recording: say how fast, and take the decoder's output without waiting on it
+
+**Asked:** "when reading audio file. Is it normal for it to be slow? like 30 seconds steps"
+
+**What it was:** "Reading the file…" was said once per 30 s of the recording (0:30, 1:00, …), so a long recording looked
+like it moved in slow jumps whatever the speed. Reading itself should be far faster than playing it. On this machine,
+llama.cpp's resampler (miniaudio, linear with its strongest filter, as the app uses it) takes 16 ms for
+30 s of 44.1 kHz audio. The decoding loop fed one frame in and took one out per pass, waiting up to 10 ms for a free
+input slot first. A simulation of a decoder with Android's dequeue rules showed this costs about a fifth, not more: the
+wait ends as soon as a slot frees.
+
+**Changed:**
+- The loop feeds every free input slot and takes every finished output without waiting, and waits (5 ms) only when
+  neither moved.
+- "Reading the file…" is said a few times a second, with how fast it goes: "Reading the file… 12:30 of 45:00 · 60× its
+  speed".
+- When reading took 2 s or more, the finished line says how long: "Reading the file took 0:12."
+
+**How it was checked:** the simulation (old loop 520 ms, new 408 ms for about 30 s of AAC frames, a 0.3 ms decode per
+frame); the resampler timing above; the e2e checks the speed while reading and the time when done. Java compiles.
+
+**Not tested on a phone:** the real speed. If it reads at only a few times the recording's speed, the cause is outside
+this loop: most likely the file coming from a cloud provider (Drive and the like stream it as it is read) or a video's
+sound track. The speed shown will tell.
+
+**Gate (457):** lint 0; unit 2090 passed. e2e 627 passed, 1 skipped, 1 failed: ccswitchtools:7 (a Claude Code test, not
+touched here); it passed again alone. transcribe.spec 9/9.
+
+## 458. Tools say what they really did; the NPU speech engine's own output kept apart
+
+**Asked:** a screenshot of a chat agent's finding: every make_image call said "Not used as asked: size 1024 (makes 512,
+768: 768 used)" while the file came out at the size asked (576×1024). "Look for other inconsistencies with tools."
+Then, testing 456's build: "Could not transcribe it: Value 0.0ms of type java.lang.String cannot be converted to
+JSONObject".
+
+**The speech engine on the NPU:** QNN 2.52 now loads (456 worked), and Qualcomm's runtime prints "0.0ms" to standard
+output, the stream the engine answers the app on; the app read that line as the engine's and stopped. Now the engine
+keeps a copy of stdout of its own for its answers and sends stdout itself to its log; the app also passes over any line
+that is not the engine's (and reads from the "{" when something came before it on the line).
+
+**make_image's size (the agent's finding):** the tool says size is the long side; for Anima Turbo the code took it as
+the Studio's size class (768 makes 768×768, 576×1024 and 1024×576), so "1024" was "not used" and "768 used", and the
+picture was the 576×1024 asked. Now a chat's size is the long side of the shape asked, matched to the sizes the build
+holds; the note comes only when the picture is not that, and names the size made ("size 1024 square (… makes square at
+512×512, 768×768: 768×768 used)"). The tool's model list gives a Turbo model's sizes as width × height, not "512, 768";
+1152 can be asked (a build with 896×1152). The shape's text no longer says ¾ for all models.
+
+**Others found by a review of what tools say against what they do (each traced in the code):**
+- make_image, Anima Turbo: CFG above 12 was reported as asked while its engine used 12 – now 12 is used and said. A
+  negative prompt at CFG 1 (its default) is not used by its engine – now said.
+- make_image: CFG on part of the steps (the Studio's setting) is said ("CFG 3 on the first 4 steps"); fewer steps on a
+  hot phone, and an NPU build that refused (the picture made on the GPU/CPU), are said in the result, not only in a toast
+  or under the picture.
+- make_image with upscale: a 4× picture that could not be saved was quiet and the 1× file was named as saved – now
+  said. The upscale description said "2048 px" for every picture (a 1024 one becomes 4096; over 1024 cannot be).
+- read_lorebook cut a lorebook at 40 000 characters without a word, and a long result's note then called that "the full
+  output" – now it is whole (a long one is saved to a file as other long results are); only past 400 000 is it cut, and
+  says so.
+- fetch_url read with Exa (the web build, or the user's choice) gave the start of the page again for an offset, and text
+  for format links/html – now it says these cannot be used there.
+- memory add said "already there" (or "nearly the same as …") for another persona's own memory – now only a memory that
+  reaches where the new one would counts.
+- browser content's default was 8000 characters; the tool says 6000 – now 6000.
+- A LoRA asked at weight 0 is not used, but its trigger words were still added to the prompt – not now.
+
+**How it was checked:** unit tests for the Turbo sizes (the six published sizes and a build with the 1024 class), the
+weight-0 LoRA, the memory scopes and a 120-entry lorebook; the e2e for a chat's make_image with a Turbo model (the size
+note, CFG 15 → 12 said, the negative at CFG 1 said, the tool's size list). The engine built on this machine still answers
+on its own output (CPU graph, the pip LiteRT).
+
+**Not tested on a phone:** the NPU run after the stray line; the Exa note (no test server for Exa).
+
+**Gate (458):** lint 0; unit 2094 passed. e2e 624 passed, 1 skipped, 4 failed: ccgoon:26, ccidle:87, ccmodels:157 and
+share:3; all passed again alone (ccgoon and ccidle on a second try). ondevice.spec and transcribe.spec pass.
+
+## 459. A helper GGUF from a repo ("mtp-….gguf") pairs with that repo's models, not listed as a model
+
+**Asked:** a screenshot of On-device models: "mtp-ggml-model-bf16" (164 MB, from
+huihui-ai/Huihui-gemma-4-E4B-it-qat-q4_0-unquantized-abliterated-GGUF) listed as a model of its own, with Use this model,
+next to the Q4_K from the same repo. "this is odd mtp model shows as a standalone model".
+
+**Why:** the file is Gemma 4's helper (the "assistant" that guesses ahead), named as ggml-org names theirs
+("mtp-gemma-4-E4B-it-Q8_0.gguf"). The app knew helpers only as the two ggml-org files it lists (decision 347); any GGUF
+added from a search was a model.
+
+**Changed:**
+- A GGUF added from Hugging Face whose file name starts with "mtp-" (or "mtp_") and is under 1.5 GB is a helper: it is not
+  in the model lists or the picker, and the models from the same repo use it as their helper model (before Google's,
+  and whatever their kind – the engine checks it against the model, as with the others, and the speed test says when it
+  did not take it).
+- The model's ⚙ shows it under Helper model (on / off / as the speed test found, Delete the helper), saying it came from
+  the same repo; deleting it says the repo's models then write without it.
+- A repo's file list in the search marks it "helper: guesses ahead for the models here", and never suggests it.
+- One already on the phone moves there by itself: it is told apart by its file name, nothing is downloaded again.
+- A full model with its own head ("…-MTP-Q4_K_M.gguf") stays a model.
+
+**How it was checked:** unit test with the two files of that repo: the helper is out of the model list, paired with the
+Q4_K (before the E4B helper), on when on the phone, and not suggested.
+
+**Not tested on a phone:** whether llama.cpp takes this BF16 helper with that model (the speed test will say).
+
+**Gate (459):** lint 0; unit 2095 passed. e2e 626 passed, 1 skipped, 2 failed: ccdelete:45 and perf:192 (not touched
+here); both passed again alone.
+
+## 460. The NPU's memory check asks for twice what goes there; the speed test says when it ran on the CPU
+
+**Asked:** "couldn't do a speed test with this model. App crashes." The model was huihui-ai's Gemma 4 E4B Q4_K
+(4.9 GB), set to the NPU, on a 12 GB phone. The error log had two "Android closed it to free memory" entries a
+minute and a half apart. The app held 3.2 GB at the first and 6.0 GB at the second, and neither said what the model
+was doing. A chat with it ran on the CPU. The E2B model above it runs on the NPU, and its speed test reads 29× as fast
+as the CPU.
+
+**What was found:**
+- The speed test on a model set to the NPU measures the CPU first, then loads the model again on the NPU. Since the
+  CPU stage, and chats, work with this model, the NPU load is the likely point of both kills.
+- The engine's check before an NPU load (`gpu_wont_fit`, decisions 309 and 434) counted what goes to the NPU ×1.15
+  plus 512 MB. For this file that is about 2.7 GB there (the per-layer table, about 2.2 GB, stays on the CPU), so it
+  asked for about 3.6 GB free and passed.
+- The NPU takes more than its weights. They are laid out again for it in memory shared with the NPU, while the file is
+  read through the app's own mapping, and up to four sessions with their work buffers sit beside them. How much more
+  could not be measured here.
+- Why the error log said nothing about the model: every load first lets go of the model, and that deletes the record
+  of what the engine is doing (decision 433). A new "loading" record was written only when the model's name changed.
+  A load of the same model on another device (the speed test's CPU-then-NPU, or a setting changed) therefore had no
+  record.
+- After a second memory kill in a row while loading on the NPU, the model is kept off the NPU (decision 345). That is
+  why the next chat ran on the CPU.
+
+**Changed:**
+- **NPU check** (`device_need_bytes`): before an NPU load the phone must have free twice what goes there plus 1 GB.
+  - The 3.2 GB E2B (1.4 GB on the NPU) needs 3.8 GB.
+  - This E4B needs about 6.4 GB, so on a 12 GB phone it runs on the CPU. The line says "too big for the NPU: it
+    needs about 6.4 GB and the phone has about X GB free now".
+  - The GPU's check is unchanged.
+  - The factor comes from these two models on this one phone: it lets the one that ran through and stops the one that
+    did not.
+- **The "loading" record is written for every load**, after the old model is let go, with the device it loads on.
+  An end of the app during any load now says "… was loading onto the NPU (for N s)".
+- **The speed test says when it ran on the CPU** for a model set to the GPU or NPU, as its first line, with the
+  engine's reason: "Set to the NPU, it ran on the CPU: too big for the NPU: …". Before, it showed only CPU numbers
+  under a model badged NPU.
+
+**How it was checked:**
+- Host engine test: `device_need_bytes` for E2B (3.8 GB) and E4B (6.4 GB) on the NPU, and 2 GB on the GPU (2.8 GB,
+  as before). The rest of scripts/test-llama-host.sh passed (ALL PASSED).
+- Unit test: a model set to the NPU whose loads fall back to the CPU with a reason. The result carries `fellBack`
+  with that reason and no CPU comparison. Its first line says it; with no reason, the line is said plainly.
+- The Java side compiled.
+
+**Not tested on a phone:**
+- That the E4B now runs its speed test on the CPU without the app closing.
+- That the E2B still has 3.8 GB free there and keeps the NPU. If it does not, it runs on the CPU and says how much
+  was free.
+- The new "loading onto the NPU" line in the error log.
+- The E4B is still marked as having closed the app on the NPU. ⚙ › Try the NPU again clears that, and the new check
+  then sends it to the CPU with the reason.
+
+**Gate (460):** lint 0; unit 2096 passed. e2e 626 passed, 1 skipped, 2 failed: creator:234 and perf:192 (not touched
+here); both passed again alone. scripts/test-llama-host.sh with a small GGUF: ALL PASSED.
+
+## 461. The 0.6B built for the 8 Elite's NPU writes wrong text there: not offered any more
+
+**Asked:** "transcribe npu loads. It looks broken. This is a japanese audio. I sent the audio file beginning 30
+seconds." The screenshot showed Qwen3-ASR 0.6B · 8 Elite NPU, Japanese, Soft-spoken, writing
+"Function!usmeta!allegedly!utableage!utable…".
+
+**What was found:**
+- **The pipeline is right.** The engine, built on this computer, ran the CPU build of the same model
+  (`qwen3_asr_0.6b_5s_i8.tflite`, the same two graphs and shapes) on the user's 30 s clip. It wrote the Japanese
+  correctly, piece by piece: "お、先生、どうしたんですか。", "この教室に何か用ですか。", "そしたら少し待っていた方が
+  いいかもしれないですね。"…
+- **The NPU build is not.**
+  - The SM8750 file's compiled graph says it was built with QAIRT 2.44 in fp16 (`relaxed_precision_flag=true`).
+  - Its only operations are fp16 ones. The decoder's normalisation is squaring (`Mul.fp16`), summing
+    (`reduce_sum.fp16`) and `RSqrt.fp16`, all in 16 bits.
+  - The decoder's values were measured on this computer, with llama.cpp and the same model's GGUF and a callback on
+    each tensor: they reach about 5,800 in the residual stream (`l_out`, `ffn_inp`).
+  - Any value over 256 squared is past fp16's 65,504. The normalisation then gives inf or NaN for that position.
+  - Token 0 is "!", the place the old search stopped on a NaN row. That is the "!" between the words in the
+    screenshot.
+- **LiteRT's own speech sample** (google-ai-edge/litert-samples, Apache-2.0) lists Qwen3-ASR for the CPU only, with
+  no GPU or NPU tick, though its settings name the NPU files.
+- **How the sample feeds these graphs** differs from the engine in two ways:
+  - The answer starts with "\n" only, since the encode graph's 70 places already hold "…<|im_start|>assistant".
+  - The mask is a full causal mask with -0.7 × the largest float.
+
+**Changed:**
+- **The model is not offered** (`broken` on its catalogue entry, `asrBroken`):
+  - It is left out of the speech lists unless it is on the phone, and is not picked to transcribe.
+  - On the phone, its row says "Not working: …". The row says why and that Qwen3-ASR 0.6B with Run on: NPU
+    (experimental) uses the NPU through llama.cpp instead. It has Delete and no Transcribe button.
+- **The engine feeds the graphs as LiteRT's sample does:** the answer starts with "\n" (`kTurnStart` 1), and the mask
+  is a full causal mask of -0.7 × FLT_MAX, written once.
+- **The engine checks for overflow.**
+  - An audio part with values that are not a number stops it, saying so.
+  - The best token is chosen among the finite scores only, and those that are not are counted
+    (`best_token`; `bad` in each piece's line).
+  - A step with no finite score, or a piece where most steps had some, stops it. The message says the NPU's sums
+    overflowed and that the CPU model reads the recording.
+  - The audio part's largest value and the counts go to the log.
+  - This stays in place in case litert-community publishes a build that works.
+
+**How it was checked:**
+- On this computer, the reworked engine and the CPU graph ran the user's clip with Japanese asked for and with the
+  language left to the model; both are right, and the model found Japanese itself.
+- asr_npu_test: the new prompt and mask, and the best token skipping inf and NaN.
+- Unit test: the model is known as not working, with the way that works.
+- e2e test: the model is not offered or picked, and its row says why and offers Delete. The reading-time checks moved
+  to the llama.cpp 0.6B.
+
+**Not tested on a phone:** whether the NPU build, fed as LiteRT's sample feeds it, still writes wrong text. The
+measurements say it must. If litert-community publishes a build that works, the entry's `broken` note can go.
+
+**Gate (461):** lint 0; unit 2096 passed. e2e 625 passed, 1 skipped, 3 failed: ccfork:45, ccgoon:90, ccunsent:33 (Claude
+Code chat tests, not touched here); all three passed again alone. scripts/test-llama-host.sh: ALL PASSED (asr_npu_test
+too).
+
+## 462. A USB card reader read as raw storage – read only
+
+**Asked:** "I have a usbc card reader I put on my phone. Can we fully access it? Like the agent said something is
+blocking seeing its full information so I need a pc." An agent in a chat had found the card mounted as exFAT (fuseblk)
+at /mnt/media_rw/45BD-0DF3, but not its cluster size: Android hides the raw card. Then: "so read only so it can't do
+like reformat", and "Okay build it that way."
+
+**Why it was blocked:** without root, no app can open the card's block device (/dev/block/…), so its boot sector, where
+the cluster size and serial live, is out of reach of the shell. Android lets an app talk to a USB device itself through
+the USB host API, once the user allows it. For a card reader, that means SCSI commands over USB mass storage's
+bulk-only transport.
+
+**Changed:**
+- **UsbCard.java** holds the commands and the reading of what comes back, with no Android classes.
+  - Only five commands are ever built: TEST UNIT READY, REQUEST SENSE, INQUIRY, READ CAPACITY(10) and READ(10).
+  - `allowed` refuses anything else, and the command wrapper (`cbw`) is built only for an allowed command, with the
+    data direction always from the reader to the phone. No write, format, erase, mode-select or vendor command can
+    be built or sent.
+  - It reads:
+    - the reader's make;
+    - the card's size;
+    - an MBR or GPT partition table, or a card formatted without one;
+    - each file system's boot sector: exFAT (cluster size, serial, revision, dirty and media-failure flags, percent in
+      use, layout, and the label from the root folder), FAT32/FAT16 (cluster size, serial, label) and NTFS (cluster
+      size, serial).
+  - REQUEST SENSE is put in words ("no card in the reader").
+- **UsbCardIo.java** does the USB side.
+  - It finds mass-storage interfaces (class 8, SCSI, bulk-only), asks Android's permission (once per reader) and
+    claims the interface. Claiming detaches Android's own driver, so the card leaves the phone's storage until the
+    reader is plugged in again; Android has no public way to give it back.
+  - It reads each slot of a multi-slot reader (GET MAX LUN), clears a stalled endpoint, and reads at most 128
+    sectors at a time.
+- **PhonePlugin:** `usbReaders`, `usbInspect` and `usbRead` (at most 8 sectors), one at a time on their own thread.
+  The manifest says the app can use USB host (not required).
+- **The `usb_storage` tool**, in Phone status & controls:
+  - list: no question.
+  - inspect: the figures above, in sentences.
+  - read_sectors: a hex dump with offsets on the card.
+  - Before inspect and read_sectors the user is asked every time. The question says it is read only, that the card
+    leaves Android's storage until replugged, and not to do it while an app copies files to the card.
+  - Two readers need a device named, and a bad sector number is refused, both before anyone is asked. Helpers do
+    not get it, as with the other phone tools.
+
+**How it was checked:**
+- JVM test (UsbCardTest):
+  - Every write, format, erase, mode-select, sync, unmap, start-stop and vendor opcode is refused, and no wrapper is
+    built for one.
+  - The wrapper's bytes and the status check.
+  - Read bounds.
+  - An exFAT boot sector as a camera formats a 256 GB card: 128 KB clusters, serial 45BD-0DF3, dirty flag, percent
+    in use, the root folder's place, and the label entry.
+  - FAT32, MBR, protective MBR, a card without a table, the GPT header and entries.
+  - Capacity, sense, inquiry.
+- Unit tests (phonectl): list without a question; inspect and read asked every time, with the read-only wording;
+  the inspect text; the hex dump's offsets; no, no user, no reader, two readers, a bad sector, more than 8 sectors,
+  Android saying no, an app without the native side.
+- The Java side compiled.
+
+**Not tested on a phone:**
+- That this reader answers as a standard USB mass-storage device. Some readers need a moment after the card goes in;
+  TEST UNIT READY is tried six times.
+- Android's permission prompt.
+- That the card comes back when the reader is replugged.
+- The card chip's own registers (CID/CSD: maker, date, serial of the chip) are not reachable through most USB
+  readers, and the vendor commands some use are not sent: they are not read commands this tool allows.
+
+**Gate (462):** lint 0; unit 2099 passed (and UsbCardTest's 6 on the JVM). e2e 623 passed, 1 skipped, 5 failed: ccidle:56,
+ccretry:46, ccroleplay:104, ccstop:60, ccswitchtools:7 (Claude Code chat timing tests). Run alone, three passed;
+ccretry:46 and ccswitchtools:7 failed once more alone, then passed (both failed and passed this way in earlier gates).
+
+## 463. Qwen3-ASR 0.6B on LiteRT: Omni built on the owner's PC (kit)
+
+**Asked:** "the speech qwen 0.6b it has no litert?", then "let's try two" (build LiteRT-LM's Omni engine for Android),
+and, once this session could not download its sources, "build on my pc then".
+
+**Why not here:**
+- The 0.6B's `.litertlm` needs LiteRT-LM's Omni engine. The Android library (litertlm-android, still 0.20.1 at
+  Google's Maven) does not have it.
+- Building Omni with Bazel needs TensorFlow and dozens of other sources as GitHub archives
+  (github.com/…/archive → codeload.github.com). This session's network refuses those with a 403. The environment is
+  already unrestricted, so the refusal comes from a policy above it, and it was not routed around. A headless browser
+  was suggested and declined for the same reason.
+
+**The kit** (scripts/omni):
+- **asr_omni.cc:** a small program on Omni's C++ API. It speaks the app's NPU speech engine's lines:
+  - "start end" pieces on stdin; ready, piece (hex) and error JSON on a copy of stdout.
+  - One engine is loaded; each piece gets its own session with the audio pushed in 1-second chunks, as Omni's runner
+    streams it, and is read until the session has no more.
+  - Omni reads a piece in overlapping 5-second windows itself, so pieces can be longer than 5 s.
+  - Confirmed text is joined without the space Omni's runner puts between chunks (wrong for Japanese and Chinese),
+    except between two letters or digits.
+  - It sets a cache folder, so XNNPack's packed weights are kept.
+- **BUILD:** the target in a LiteRT-LM checkout, with qwen3_asr's registration and the default GPU accelerator, as
+  omni_runner links them.
+- **build-omni.sh** for Ubuntu 24.04 (WSL):
+  - LiteRT-LM at a pinned commit (8ae7193), Bazel 7.6.1 through bazelisk, and the NDK r28b.
+  - A PC build tested on the owner's audio with the 0.6B (pinned by SHA-256 d4444d51…).
+  - Then the arm64 build, written to out/libasr_omni.so with its SHA-256 and its NEEDED libraries.
+- **README.md:** the steps and what to send back.
+
+**How it was checked:**
+- The program was syntax-checked against Omni's real headers at that commit, with the session config generated by
+  protoc and stubs for two headers Ubuntu's older Abseil lacks.
+- The only errors were inside Omni's own stage.h (`MutexLock(Mutex&)`, newer than Ubuntu's Abseil; the build brings
+  its own). None were in asr_omni.cc.
+- The script passes `bash -n`.
+- Nothing has been built or run, here or on a phone. The app has no model entry for it yet: that comes with the built
+  file, and goes again if it does not work.
+
+## 464. Qwen3-ASR 0.6B · LiteRT: the Omni engine from the owner's PC, in the app
+
+**Asked:** the owner ran 463's kit and sent back:
+- the test output: two pieces of a Japanese recording, each read in about 2.5 s on the PC's CPU, in Japanese;
+- `libasr_omni.so`: an arm64 PIE executable, SHA-256 eff862b8…, 42.6 MB with debug information;
+- `libasr_omni.txt`: what it was built from and the libraries it needs, all ones Android provides (libc, libm, libdl,
+  liblog, libandroid, libEGL, libGLESv2/v3).
+
+**Changed:**
+- **scripts/omni/install-omni.sh:** checks the file against the tested build's SHA-256 (libasr_omni.so.sha256), strips
+  its debug information (30.5 MB) and puts it in the git-ignored jniLibs folder, like the other engines that come from
+  outside the repo. check-engines.sh checks its libraries when it is in an APK.
+- **AsrPlugin:**
+  - runtime `litert-omni`: the NPU runner (runNpu) with `omni`. It starts libasr_omni.so with the model, the
+    decoded samples, the gain, the fast cores (at most 8) and a cache folder in the app's cache for XNNPack's packed
+    weights.
+  - Pieces as LiteRT-LM's (about 24 s), each sent whole: Omni reads its own overlapping 5-second windows.
+  - No QNN runtime, no NPU freed, and no Android-log reading; the engine is named in errors.
+  - `engines()` says whether this build has it.
+- **The model:** Qwen3-ASR 0.6B · LiteRT (`asr-qwen3-0.6b-litert`): litert-community's `qwen3_asr_0.6b_5s_i8.litertlm`,
+  960 MB, pinned by commit and SHA-256.
+  - It runs on the CPU only. Its chip is "LiteRT-LM", naming the Omni engine.
+  - Words to expect are not used. The language picker is disabled for it and no language is sent: Omni says the
+    language it hears, so a picked one would only mislabel the text.
+  - It is offered only where the build carries the engine (`engineNeeded: 'omni'`, `asrEngineHere`, read once at
+    start). A copy on the phone in a build without it says "Not in this build" and can be deleted. CI's APKs do not
+    have it.
+
+**How it was checked:**
+- Unit: the entry (file, pin, runtime), CPU only, no words or language, and not offered until the build says so.
+- e2e: with the engine, it is picked, Run on is CPU, the language is disabled, and the call carries `litert-omni`,
+  `cpu`, no language and no words. The llama.cpp 0.6B keeps the language picked. The model's row shows its engine and
+  Transcribe. Without the engine, it is not picked, and its row says why and has Delete.
+- The Java side compiled. The engine's checksum was checked and its libraries match the phone's.
+- The owner's PC test read Japanese.
+
+**Not tested on a phone:**
+- That the engine starts there, how long its first load takes (XNNPack packs the weights once, into the cache), and
+  how fast it reads compared with the llama.cpp 0.6B.
+- If it does not work, it comes out again (the owner's call).
+
+**Gate (464):** lint 0; unit 2100 passed. e2e 627 passed, 1 skipped, 3 failed: ccfork:45, ccidle:56, ccunsent:237 (Claude
+Code chat tests, not touched here); all three passed again alone.
+
+## 465. Qwen3-ASR 0.6B · LiteRT taken out again
+
+**Asked:** after a test on the phone: "almost the same". On the same 2:07:10 recording:
+- LiteRT-LM Omni, CPU: 30:14.
+- llama.cpp, CPU, with Japanese picked: 31:17.
+
+The text differed, and the llama.cpp text was better:
+- Omni left words out (私は先生の奴です, 先生のもの, 癒されたいときも).
+- It slipped into Chinese: 大好きです became 大鱼, and 夕阳西, 是, 嗯 and 咦 appeared.
+
+The Omni settings' `language` hint is read only by its Whisper model, not by Qwen3-ASR. So it guesses the language in
+every 5-second window, and in soft-spoken audio it sometimes guesses Chinese. Making it take a language would mean
+changing Omni and building it again, for a model no faster than llama.cpp. Then: "yeah" (take it out).
+
+**Changed:**
+- 464 is undone in the app: AsrPlugin's Omni runner and `engines()`, the `litert-omni` runtime, the engine check, the
+  language switch-off, the Omni chip, install-omni.sh and its pinned checksum. The engine is no longer put in the APK.
+- The catalogue keeps an entry for `asr-qwen3-0.6b-litert`, marked `broken`, so the owner's downloaded copy (960 MB)
+  is shown in On-device models › Speech, said to be gone, and can be deleted. It is never offered or picked.
+- scripts/omni (the kit) stays, marked as not used, in case a later LiteRT-LM does better.
+
+**How it was checked:**
+- Unit tests: the entry is kept and known as gone.
+- e2e: a copy on the phone is not picked, says "Chronicle no longer runs it", and has Delete and no Transcribe.
+
+**Gate (465):** lint 0; unit 2099 passed. e2e 627 passed, 1 skipped, 2 failed: ccunsent:237 and creator:234 (not touched
+here). creator:234 passed again alone. ccunsent:237 failed once more alone, then passed, and passed on 464's commit
+too (it failed and passed the same way in 464's gate).

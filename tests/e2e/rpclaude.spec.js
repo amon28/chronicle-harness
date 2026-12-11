@@ -13,7 +13,7 @@ test('in a roleplay the Claude chip is there and lists the Claude models from an
   await app.evaluate(() => document.querySelector('.mode-tab[data-mode="rp"]').click());
   await app.evaluate(() => [...document.querySelectorAll('.conv-item')].find((x) => x.textContent.includes('RP test'))?.click());
   await app.evaluate(() => document.querySelector('#model-btn').click());
-  const chip = app.locator('#model-filters .filter-chip', { hasText: 'Claude' });
+  const chip = app.locator('#model-filters .filter-chip', { hasText: /^Claude \d+$/ });
   await expect(chip).toHaveText(/^Claude \d+$/);
   await chip.click();
   const names = await app.locator('#model-list .model-title').allInnerTexts();

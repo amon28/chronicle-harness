@@ -296,6 +296,161 @@ public class PhonePlugin extends Plugin {
      * and with scan: true also { networks: [{ ssid, rssi, freqMhz, security }], fresh, ageMs }.
      * Rejects DENIED (no precise location), LOCATION_OFF, NO_WIFI.
      */
+    /**
+     * Why the app stopped the last few times (decision 406): Android's own record of each ended process (killed for
+     * memory, a crash, not answering…), with its memory then, and each time the screen's WebView ended while the app
+     * ran on (MainActivity starts the screen again then; noted in "ocm_diag"). The page logs what it has not seen yet.
+     */
+    @PluginMethod
+    public void lastExits(PluginCall call) {
+        JSObject r = new JSObject();
+        JSArray list = new JSArray();
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                ActivityManager am = (ActivityManager) service(Context.ACTIVITY_SERVICE);
+                java.util.List<android.app.ApplicationExitInfo> exits = am == null ? java.util.Collections.emptyList() : am.getHistoricalProcessExitReasons(getContext().getPackageName(), 0, 8);
+                for (android.app.ApplicationExitInfo e : exits) {
+                    JSObject o = new JSObject();
+                    o.put("at", e.getTimestamp());
+                    o.put("reason", e.getReason());
+                    o.put("status", e.getStatus());
+                    o.put("importance", e.getImportance());
+                    o.put("pssKb", e.getPss());
+                    o.put("rssKb", e.getRss());
+                    o.put("process", e.getProcessName());
+                    o.put("pid", e.getPid()); // decision 433: matched with what the on-device model was doing
+                    String d = e.getDescription();
+                    o.put("desc", d == null ? "" : d.length() > 300 ? d.substring(0, 300) : d);
+                    list.put(o);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        r.put("exits", list);
+        r.put("screen", getContext().getSharedPreferences("ocm_diag", Context.MODE_PRIVATE).getString("rendererGone", ""));
+        // what the on-device model was doing when each process ended (decision 433: LlamaPlugin's "llama-ended")
+        JSArray llama = new JSArray();
+        try {
+            java.io.File f = new java.io.File(getContext().getFilesDir(), LlamaPlugin.ENDED);
+            if (f.exists() && f.length() < 16384)
+                for (String l : new String(java.nio.file.Files.readAllBytes(f.toPath()), java.nio.charset.StandardCharsets.UTF_8).split("\n"))
+                    if (!l.trim().isEmpty()) llama.put(new org.json.JSONObject(l));
+        } catch (Exception ignored) {
+        }
+        r.put("llama", llama);
+        // the Java stack traces behind them (decision 411)
+        try {
+            r.put("java", new JSArray(CrashLog.noted(getContext())));
+        } catch (Exception e) {
+            r.put("java", new JSArray());
+        }
+        call.resolve(r);
+    }
+
+    // ---------- a USB card reader, read only (decision 462) ----------
+
+    /** One reader at a time: two tools taking it at once would only fight over it. */
+    private final java.util.concurrent.ExecutorService usbWorker = java.util.concurrent.Executors.newSingleThreadExecutor();
+
+    private android.hardware.usb.UsbManager usbManager() {
+        return (android.hardware.usb.UsbManager) service(Context.USB_SERVICE);
+    }
+
+    /** The reader asked for by its device name, or the only one plugged in; null with the call rejected otherwise. */
+    private android.hardware.usb.UsbDevice usbPick(PluginCall call, android.hardware.usb.UsbManager um) {
+        List<android.hardware.usb.UsbDevice> all = UsbCardIo.readers(um);
+        String want = call.getString("device", "");
+        for (android.hardware.usb.UsbDevice d : all) if (d.getDeviceName().equals(want)) return d;
+        if (want.isEmpty() && all.size() == 1) return all.get(0);
+        call.reject(all.isEmpty() ? "No USB card reader or USB drive is plugged in (or Android took it as something else)." : want.isEmpty() ? "More than one reader is plugged in – say which (device)." : "No reader " + want + " is plugged in now.", all.isEmpty() ? "NO_READER" : "WHICH");
+        return null;
+    }
+
+    /** The card readers and USB drives plugged in: { readers: [{ device, vendorId, productId, manufacturer?, product?, allowed }] }. */
+    @PluginMethod
+    public void usbReaders(PluginCall call) {
+        android.hardware.usb.UsbManager um = usbManager();
+        JSObject r = new JSObject();
+        JSArray list = new JSArray();
+        try {
+            for (android.hardware.usb.UsbDevice d : UsbCardIo.readers(um)) list.put(UsbCardIo.describe(um, d));
+        } catch (Exception e) {
+            call.reject(String.valueOf(e.getMessage()));
+            return;
+        }
+        r.put("readers", list);
+        r.put("host", getContext().getPackageManager().hasSystemFeature(PackageManager.FEATURE_USB_HOST));
+        call.resolve(r);
+    }
+
+    /**
+     * Everything a reader and its card say about themselves (UsbCardIo.inspect), read only. Android's own question
+     * comes first the first time; then the card leaves Android's storage until the reader is plugged in again.
+     */
+    @PluginMethod
+    public void usbInspect(PluginCall call) {
+        usbWorker.execute(() -> {
+            android.hardware.usb.UsbManager um = usbManager();
+            android.hardware.usb.UsbDevice d = usbPick(call, um);
+            if (d == null) return;
+            try {
+                if (!UsbCardIo.permission(getContext(), um, d)) {
+                    call.reject("Android's question to let Chronicle use the reader was not answered with Allow.", "DENIED");
+                    return;
+                }
+                try (UsbCardIo io = new UsbCardIo(um, d)) {
+                    JSObject r = JSObject.fromJSONObject(io.inspect());
+                    r.put("reader", UsbCardIo.describe(um, d));
+                    call.resolve(r);
+                }
+            } catch (Exception e) {
+                call.reject(String.valueOf(e.getMessage()));
+            }
+        });
+    }
+
+    /** Raw sectors, read only: { lun?, lba, count (1-8) } → { base64, sectorSize }. */
+    @PluginMethod
+    public void usbRead(PluginCall call) {
+        usbWorker.execute(() -> {
+            android.hardware.usb.UsbManager um = usbManager();
+            android.hardware.usb.UsbDevice d = usbPick(call, um);
+            if (d == null) return;
+            final Long asked = Args.whole(call, "lba"); // decision 336: not getLong, which misses a number that fits an int
+            long lba = asked == null ? -1L : asked;
+            int count = Math.max(1, Math.min(8, call.getInt("count", 1)));
+            int lun = Math.max(0, Math.min(7, call.getInt("lun", 0)));
+            if (lba < 0 || lba > 0xffffffffL) {
+                call.reject("lba: a sector number from 0");
+                return;
+            }
+            try {
+                if (!UsbCardIo.permission(getContext(), um, d)) {
+                    call.reject("Android's question to let Chronicle use the reader was not answered with Allow.", "DENIED");
+                    return;
+                }
+                try (UsbCardIo io = new UsbCardIo(um, d)) {
+                    String why = io.ready(lun);
+                    if (!why.isEmpty()) {
+                        call.reject("The card is not readable: " + why);
+                        return;
+                    }
+                    int ss = (int) UsbCard.parseCapacity(io.command(lun, UsbCard.readCapacity(), 8)).optLong("sectorSize", 512);
+                    if (ss < 512 || ss > 4096) ss = 512;
+                    byte[] data = io.read(lun, lba, count, ss);
+                    JSObject r = new JSObject();
+                    r.put("base64", Base64.encodeToString(data, Base64.NO_WRAP));
+                    r.put("sectorSize", ss);
+                    r.put("lba", lba);
+                    r.put("count", count);
+                    call.resolve(r);
+                }
+            } catch (Exception e) {
+                call.reject(String.valueOf(e.getMessage()));
+            }
+        });
+    }
+
     @PluginMethod
     public void wifi(PluginCall call) {
         final WifiManager wm = (WifiManager) service(Context.WIFI_SERVICE);

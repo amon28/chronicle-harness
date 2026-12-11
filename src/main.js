@@ -44,6 +44,7 @@ import './app/models-ui.js';
 import './app/wsmanager.js';
 import './app/skills-ui.js';
 import './app/share-ui.js';
+import './app/transcribe-ui.js';
 import './app/plan-ui.js';
 import './app/autobackup.js';
 import './app/mods-ui.js';

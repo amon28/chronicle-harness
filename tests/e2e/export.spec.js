@@ -76,3 +76,13 @@ test('import an ST chat whose character is missing: a placeholder is made', asyn
   await expect(app.locator('#persona-name')).toHaveText('Ghost');
   await expect(app.locator('.msg.assistant')).toContainText('Boo.');
 });
+
+// decision 416: the illustrated page
+test('export a chat as an illustrated page', async ({ app }) => {
+  await send(app, 'Hello <there>');
+  const page = await exportAs(app, '#cm-export-html');
+  expect(page.name).toMatch(/\.html$/);
+  expect(page.text).toContain('<!doctype html>');
+  expect(page.text).toContain('Hello &lt;there&gt;');
+  expect(page.text).toContain("default-src 'none'");
+});

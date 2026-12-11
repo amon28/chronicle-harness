@@ -238,6 +238,16 @@ final class AnimaTurbo {
     }
 
     /**
+     * Decision 439: the drawing model loaded for this size while the Image Studio is open – the engine does it in turn,
+     * before any picture asked after it. Not waited for; a size it does not make is not asked.
+     */
+    void warm(int w, int h, boolean slots) throws Exception {
+        Run r = run;
+        if (r == null || !r.proc.isAlive() || !sizes.contains(w + "x" + h)) return;
+        r.send(new JSONObject().put("op", "warm").put("id", "w" + System.nanoTime()).put("width", w).put("height", h).put("slots", slots).toString());
+    }
+
+    /**
      * One picture: {prompt, width, height, steps, seed, sampler, previewEvery} → {png (base64), width, height, cut, ms…}.
      * cacheDir holds the engine's RGBA files.
      */

@@ -18,6 +18,19 @@ export function hasUsableModel(settings = {}, models = [], ccModels = []) {
   return (ccModels || []).length > 0;
 }
 
+/**
+ * Can the app call this model now (decision 391)? The same as a send: an OpenCode Go key, or a model of its own source
+ * (a custom endpoint, Zen's free models, the on-device model), or a Claude Code model (its runner says when Claude Code
+ * is not set up). Jobs the app starts by itself (titles, writing first, persona drafts) ask this, not "is there a Go key".
+ */
+export function canCallModel(settings = {}, models = [], id = '') {
+  if (!id) return false;
+  if (String(id).startsWith('claude-code:')) return true;
+  if (settings.apiKey) return true;
+  const m = (models || []).find((x) => x?.id === id);
+  return !!m?.source && m.source !== 'claudecode';
+}
+
 /** "Contributor" models need "Allow paid endpoints that train on request data" in the OpenCode Console. */
 export const isContributor = (m) => /contributor/i.test(m?.id || '');
 

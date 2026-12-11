@@ -13,7 +13,7 @@ export function wakePlan(convs, { proactiveOn = false, quiet = null, name = (c) 
     // the body is what the notification says when the task could NOT run (Android had closed the app – the page
     // answers for itself otherwise): said plainly, and a repeating one is set again by Android so the next one comes
     // (decision 276: "⏰ Scheduled: …" read as done, and a repeat stopped after it)
-    for (const t of c.schedules || []) if (t.next) out.push({ at: t.next, convId: c.id, kind: 'task', title: `⏰ ${title}`, body: `Did not run – Android had closed Chronicle: ${String(t.prompt).slice(0, 120)}. Tap to run it now. (To run checks on their own, let Chronicle run in the background: Settings › Apps › Chronicle › Battery › Unrestricted.)`, ...(t.every ? { every: t.every } : {}) });
+    for (const t of c.schedules || []) if (t.next) out.push({ at: t.next, convId: c.id, kind: 'task', title: `⏰ ${title}`, body: `Did not run – Android had closed Chronicle: ${String(t.prompt).slice(0, 120)}. Tap to run it now. (To run checks on their own, let Chronicle run in the background: Settings › Apps › Chronicle › Battery › Unrestricted.)`, ...(t.every ? { every: t.every } : {}), ...(t.buzz === false ? { quiet: true } : {}) });
     if (c.resumeAt) out.push({ at: c.resumeAt, convId: c.id, kind: 'resume', title: `↻ ${title}`, body: 'Your OpenCode Go allowance has reset – open to retry the reply.' });
     if (proactiveOn) {
       const p = nextProactive(c, { quiet });
@@ -27,4 +27,4 @@ export function wakePlan(convs, { proactiveOn = false, quiet = null, name = (c) 
 }
 
 /** A cheap fingerprint, so the plan is only sent to Android when it changed. */
-export const planKey = (plan) => plan.map((x) => `${x.kind}:${x.convId}:${Math.round(x.at / 60000)}`).join('|');
+export const planKey = (plan) => plan.map((x) => `${x.kind}:${x.convId}:${Math.round(x.at / 60000)}${x.quiet ? ':q' : ''}`).join('|');

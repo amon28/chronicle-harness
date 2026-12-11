@@ -12,7 +12,9 @@ import { hostPath, workDir } from '../shellfs.js';
 import { effortStep, modelStep, withEarlierTurns } from '../ccmodels.js';
 import { newChat, persist, renderConvList } from './chatlist.js';
 import { rerenderLast, updateHeader } from './render.js';
-import { bgFromText, endConvTasks, isTerminal, noteTask } from '../ccbg.js';
+import { bgFromText, bgLive, bgOf, endConvTasks, isTerminal, noteTask } from '../ccbg.js';
+import { IDLE_MS, idleSessions } from '../ccidle.js';
+import { repeatEvery, trimTurn } from '../rpturn.js';
 
 const agents = () => (state.settings.acpAgents ||= []);
 const clients = new Map(); // agent id → { client, ready: Promise }
@@ -132,6 +134,7 @@ function ccSessionArgs(conv, agent, origin = '', handle = null) {
  * cGiven ({ client, ready, cwd }: tests) stands in for the looked-up client. */
 const prewarming = new WeakMap(); // conv → the pick-up in progress: a send waits for it instead of doing it twice
 hooks.ccPrewarm = (conv, cGiven = null) => {
+  touch(conv?.acp?.sessionId);
   if (!conv?.acp?.sessionId || prewarming.has(conv) || state.runs?.has?.(conv.id)) return prewarming.get(conv);
   const p = prewarm(conv, cGiven);
   prewarming.set(conv, p);
@@ -154,14 +157,74 @@ async function prewarm(conv, cGiven) {
     };
     // the send's ladder, its order: acp.js answers false at once when the adapter cannot load or resume, so a
     // capability that is not there costs nothing here either
-    const a = await quiet(c.client.loadSession(sid, cwd, { mcpServers, meta }), 120).then((ok) => ({ ok: !!ok }), () => ({ ok: false }));
-    const b = a.ok ? a : await quiet(c.client.resumeSession?.(sid, cwd, { mcpServers, meta }) ?? false, 120).then((ok) => ({ ok: !!ok }), () => ({ ok: false }));
+    const [first, second] = reopenOrder(c.client, sid, cwd, { mcpServers, meta });
+    const a = await quiet(first(), 120).then((ok) => ({ ok: !!ok }), () => ({ ok: false }));
+    const b = a.ok ? a : await quiet(second(), 120).then((ok) => ({ ok: !!ok }), () => ({ ok: false }));
     if (b.ok) (c.client.sessions ||= new Set()).add(sid); // what the send checks: with the sid here it skips its ladder
   } catch {
     /* quiet: the send's own ladder says what is wrong */
   } finally {
     prewarming.delete(conv);
   }
+}
+
+/**
+ * A Claude Code chat you left lets its session go (decision 404): each open session is a Claude Code process of a few
+ * hundred MB in Linux, and they added up – Android closed your other apps to make room. Kept: the open chat's session,
+ * and one with a reply, a background task or a pick-up under way. Closed only when this Claude Code can open it again
+ * (session/load or session/resume): opening the chat picks it up while you read, and its next message goes on in it.
+ */
+const usedAt = new Map(); // session id → when its chat was last open or last worked
+const idleClosed = new Set(); // sessions closed here for that: a failed reopen says so, not "Claude Code had been restarted"
+let idleTimer = 0;
+function touch(sid) {
+  if (!sid) return;
+  usedAt.set(sid, Date.now());
+  idleSoon();
+}
+function idleSoon(ms = globalThis.__ocmCcIdleMs || IDLE_MS) {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(closeIdle, ms + 50);
+}
+function closeIdle() {
+  const cl = clients.get(AGENT_ID)?.client;
+  if (!cl || cl.closed || !cl.sessions?.size) return;
+  const caps = cl.info?.agentCapabilities || {};
+  if (!caps.sessionCapabilities?.close || !(caps.loadSession || caps.sessionCapabilities?.resume)) return;
+  for (const sid of usedAt.keys()) if (!cl.sessions.has(sid)) usedAt.delete(sid); // closed or forked away already
+  const { close, next } = idleSessions({
+    live: [...cl.sessions],
+    usedAt,
+    owner: (sid) => state.convs.find((x) => x.acp?.sessionId === sid) || null,
+    keep: (conv, sid) => conv.id === state.current?.id || !!state.runs?.has?.(conv.id) || prewarming.has(conv) || bySession.has(sid) || bgOf(conv.id).some(bgLive),
+    ms: globalThis.__ocmCcIdleMs || IDLE_MS,
+  });
+  for (const sid of close) {
+    usedAt.delete(sid);
+    idleClosed.add(sid);
+    cl.sessions.delete(sid); // at once: a send from now on picks the session up again instead of prompting a closed one
+    cl.closeSession(sid).catch(() => {});
+  }
+  if (next != null) idleSoon(next);
+}
+/** Leaving a chat: its session is kept for a while from now, then let go when nothing runs in it. */
+hooks.ccLeft = (conv) => touch(conv?.acp?.sessionId);
+/** The chats whose Claude Code session is open now (the memory report). */
+hooks.ccOpenChats = () => {
+  const cl = clients.get(AGENT_ID)?.client;
+  if (!cl || cl.closed) return [];
+  return [...(cl.sessions || [])].map((sid) => state.convs.find((x) => x.acp?.sessionId === sid)).filter(Boolean).map((c) => (c.title || '').trim() || 'New chat');
+};
+
+/**
+ * How a session from before is opened again: session/resume first when the agent offers it (decision 404) – it goes on
+ * without sending the session's history back. session/load replays all of it as updates, which the app reads and
+ * drops, on the thread that draws the screen: seconds for a long chat. Load is the way when resume is not offered.
+ */
+function reopenOrder(client, sid, cwd, opts) {
+  const load = () => client.loadSession(sid, cwd, opts);
+  const resume = () => client.resumeSession?.(sid, cwd, opts) ?? Promise.resolve(false);
+  return client.info?.agentCapabilities?.sessionCapabilities?.resume ? [resume, load] : [load, resume];
 }
 
 /** The reply's text: what the agent said, with its tool calls as lines in between. */
@@ -215,12 +278,25 @@ function armAuto(sid, at, r) {
   const wait = r.ctx ? 1500 : at.turnTask ? 15 * 60000 : working ? 5 * 60000 : 60000;
   at.idle = setTimeout(() => finishAuto(sid), wait);
 }
+/**
+ * Where each session of this chat ended: the chat's fingerprint after its latest turn (decision 389). A reply version
+ * is copied whole only when its session ended at it – not when later turns, deleted since, are still in that session.
+ */
+function noteEnd(conv, sid) {
+  if (!conv.acp || !sid) return;
+  const e = (conv.acp.ends ||= {});
+  delete e[sid];
+  e[sid] = conv.acp.seen;
+  const ks = Object.keys(e);
+  for (const k of ks.slice(0, Math.max(0, ks.length - 20))) delete e[k]; // the newest 20 sessions
+}
 function finishAuto(sid) {
   const at = bySession.get(sid);
   if (!at?.auto) return;
   clearTimeout(at.idle);
   bySession.delete(sid);
   lastEnd.set(sid, Date.now());
+  touch(sid);
   const { conv, msg } = at;
   const pend = composing.get(msg);
   if (pend) {
@@ -235,6 +311,8 @@ function finishAuto(sid) {
     if (i >= 0) conv.messages.splice(i, 1);
   } else msg.content = compose(msg);
   if (conv.acp) conv.acp.seen = historySig(conv.messages); // the session has this turn: not "the chat changed"
+  if (at.phone && conv.messages.at(-1) === msg) msg.acpEnd = { sid, sig: conv.acp.seen }; // decision 389
+  noteEnd(conv, sid);
   hooks.endRun(conv, at.run, { finished: true });
   if (at.phone)
     Promise.resolve(hooks.ccSyncWorkspace?.(conv, 'b')) // what it wrote, into the chat's 📁
@@ -245,6 +323,7 @@ function finishAuto(sid) {
   if (msg.acpParts.length > 1) {
     hooks.replyDone?.(msg);
     hooks.livingLoreAfter?.(conv, msg);
+    if (at.phone) hooks.afterAgentReply?.(conv, msg); // decision 400
   }
 }
 hooks.acpFinishAuto = finishAuto;
@@ -311,6 +390,12 @@ function onUpdate(u, sid, replay = false, client = null) {
   if (r.plan) msg.note = r.plan;
   if (r.commands && conv.acp?.agentId === AGENT_ID) hooks.ccCommandsSeen?.(r.commands);
   if (r.ctx && conv.acp) {
+    // its context fell by much: Claude Code compacted by itself, and the roleplay context it had is summarised away –
+    // the next message gives all of it again (decision 403)
+    if (conv.acp.ctx?.used > 0 && r.ctx.used != null && r.ctx.used < conv.acp.ctx.used * 0.6) {
+      delete conv.acp.turnSent;
+      conv.acp.turnResets = (conv.acp.turnResets || 0) + 1; // a turn under way does not keep its record either
+    }
     conv.acp.ctx = { ...r.ctx, at: Date.now() }; // the 🪟 chip shows the agent's own context, not Chronicle's estimate
     if (state.current === conv) hooks.updateContextChip?.();
   }
@@ -491,9 +576,11 @@ hooks.agentPreview = (conv) => {
 };
 /**
  * opts.say: what goes to the session instead of your last message (decision 287) – a "carry on" with nothing typed,
- * which adds no message to the chat. opts.guidance: a /guide note for this reply, sent with it.
+ * which adds no message to the chat. opts.guidance: a /guide note for this reply, sent with it. opts.proactive: the
+ * chat writes first (decision 392) – the reply is marked as such, so it waits for you before writing first again.
+ * opts.extend: with say, Continue on the last reply (decision 396) – the session's answer is added to that reply.
  */
-hooks.acpRespond = async (conv, { say = '', guidance = '' } = {}) => {
+hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, extend = false } = {}) => {
   let agent = agents().find((a) => a.id === conv.acp.agentId);
   // a turn Claude Code took by itself is over once you send (decision 284)
   finishAuto(conv.acp?.sessionId);
@@ -502,8 +589,17 @@ hooks.acpRespond = async (conv, { say = '', guidance = '' } = {}) => {
   // a chat that picked Claude Code in the model picker: the bridge is started on the first message (no card needed)
   const picked = conv.acp.agentId === AGENT_ID && (conv.acp.cc || conv.acp.model);
   const ccName = picked ? hooks.ccModelName?.(conv.acp.model) : '';
-  const msg = { role: 'assistant', content: '', streaming: true, at: Date.now(), model: ccName ? (ccName.startsWith('Claude Code') ? 'Claude Code' : `Claude Code · ${ccName}`) : agent?.name || (picked ? 'Claude Code' : 'PC agent'), personaId: conv.personaId, acpParts: [] };
-  conv.messages.push(msg);
+  // Continue (decision 396): the last reply goes on in place – what comes is added to it, as Continue does for any model
+  // (a reply of the normal model with tool steps has no parts to add to: that one gets a new message)
+  const tail = conv.messages.at(-1);
+  const ext = extend && say && tail?.role === 'assistant' && (Array.isArray(tail.acpParts) || !tail.rounds?.length) ? tail : null;
+  const msg = ext || { role: 'assistant', content: '', streaming: true, at: Date.now(), model: ccName ? (ccName.startsWith('Claude Code') ? 'Claude Code' : `Claude Code · ${ccName}`) : agent?.name || (picked ? 'Claude Code' : 'PC agent'), personaId: conv.personaId, acpParts: [], ...(proactive ? { proactive: true } : {}) };
+  if (ext) {
+    if (!Array.isArray(ext.acpParts)) ext.acpParts = ext.content ? [{ t: 'text', s: ext.content }] : [];
+    if (ext.content && !/\s$/.test(ext.content)) ext.acpParts.push({ t: 'text', s: ' ' });
+    ext.streaming = true;
+    delete ext.cut;
+  } else conv.messages.push(msg);
   rerenderLast();
   // Stop works at every step: while Claude Code is still starting nothing is sent; while it answers it is asked to
   // stop, and the reply ends here after a short wait even if the agent never says it stopped
@@ -541,6 +637,9 @@ hooks.acpRespond = async (conv, { say = '', guidance = '' } = {}) => {
   let entryKey = null; // this turn's bySession key, taken back when the turn ends
   let forked = false; // this turn forked the session; rolled back if the send failed
   let priorSid = null; // the session id the fork came from
+  let turnNext = null; // what this session has of the roleplay context once this message is sent (decision 403)
+  let compacting = false; // a /compact: what the session had of it is summarised away
+  let resets = 0; // compactions seen before this message (one during it: its record is not kept)
   const liAt = say ? null : conv.messages.findLast((m) => m.role === 'user'); // the user message this reply answers, pinned before any step (edits mid-turn must not retarget it)
   try {
     if (!agent && !picked) throw new Error('This PC agent was removed in Settings');
@@ -594,13 +693,17 @@ hooks.acpRespond = async (conv, { say = '', guidance = '' } = {}) => {
       const tryBack = (fn) => within(fn(), 120, 'Picking up the session').then((ok) => ({ ok }), (e) => (e === STOPPED ? Promise.reject(e) : { ok: false, err: String(e?.message || e) }));
       // session/load is paid only when the adapter said it can load: an adapter that cannot only answers after its
       // whole budget, for nothing. No capabilities reported (an older adapter): both are tried, as before.
+      // session/resume first when it is offered: no history sent back (decision 404)
       const caps = c.client.info?.agentCapabilities;
-      const a = caps && caps.loadSession === false ? { ok: false } : await tryBack(() => c.client.loadSession(sid, cwd, { mcpServers, meta }));
-      const b = a.ok ? a : await tryBack(() => c.client.resumeSession?.(sid, cwd, { mcpServers, meta }) ?? Promise.resolve(false));
+      const [first, second] = reopenOrder(c.client, sid, cwd, { mcpServers, meta });
+      const skipLoad = caps && caps.loadSession === false;
+      const resumeFirst = !!caps?.sessionCapabilities?.resume;
+      const a = skipLoad && !resumeFirst ? { ok: false } : await tryBack(first);
+      const b = a.ok ? a : skipLoad && resumeFirst ? { ok: false } : await tryBack(second);
       mark(b.ok ? 'earlier session reopened' : 'earlier session could not be reopened');
       if (!b.ok) {
         const err = a.err || b.err || '';
-        why = `Claude Code had been restarted (Android stops the app's Linux after a while in the background) and could not reopen this chat's session${err ? ` (${err.slice(0, 160)})` : c.client.info?.agentCapabilities?.loadSession || c.client.info?.agentCapabilities?.sessionCapabilities?.resume ? '' : ' – this Claude Code cannot reopen sessions'}`;
+        why = `${idleClosed.has(sid) ? "This chat's session had been closed to save memory while you were away, and Claude Code could not reopen it" : "Claude Code had been restarted (Android stops the app's Linux after a while in the background) and could not reopen this chat's session"}${err ? ` (${err.slice(0, 160)})` : c.client.info?.agentCapabilities?.loadSession || c.client.info?.agentCapabilities?.sessionCapabilities?.resume ? '' : ' – this Claude Code cannot reopen sessions'}`;
         sid = null;
       }
     }
@@ -634,7 +737,8 @@ hooks.acpRespond = async (conv, { say = '', guidance = '' } = {}) => {
     // swipe, messages deleted): Claude Code would answer from a conversation the chat no longer has – a new session,
     // with the chat as it is now as context
     // a carry-on answers the whole chat so far (the session has all of it): nothing of it is "changed"
-    const li = say ? conv.messages.length - 1 : conv.messages.findLastIndex((m) => m.role === 'user');
+    // (Continue adds to the last reply, which the session has too: the whole chat is "before")
+    const li = say ? conv.messages.length - (ext ? 0 : 1) : conv.messages.findLastIndex((m) => m.role === 'user');
     // (a fingerprint saved before greetings counted – decision 281 – still matches the same chat: no new session for that)
     const before = conv.messages.slice(0, Math.max(0, li));
     if (sid && cc && conv.acp.seen && conv.acp.seen !== historySig(before) && conv.acp.seen !== historySig(before, { greetings: false })) {
@@ -654,6 +758,26 @@ hooks.acpRespond = async (conv, { say = '', guidance = '' } = {}) => {
           conv.acp.sessionId = nid;
           forked = true;
           mark('session copied to before your last message');
+        } catch (e) {
+          if (e === STOPPED) throw e;
+          mark(`going back failed (${String(e?.message || e).slice(0, 80)})`);
+        }
+      }
+      // the reply before this message is a version swiped back to (a retry made another, in a copied session): the
+      // session that version ended in has the chat exactly as it is – copied whole, and the story goes on from there
+      // (decision 389)
+      const p = before.at(-1);
+      // (and only when that session ended there: turns deleted since would still be in it)
+      if (!forked && p?.role === 'assistant' && p.acpEnd?.sid && p.acpEnd.sig === historySig(before) && conv.acp.ends?.[p.acpEnd.sid] === p.acpEnd.sig && c.client.canFork) {
+        stage('going back to this version of the reply…');
+        try {
+          priorSid = sid;
+          const nid = await within(c.client.forkSession(p.acpEnd.sid, null, cwd, { systemPrompt: persona, mcpServers, meta }), 120, 'Going back in the session');
+          c.client.closeSession?.(sid).catch?.(() => {});
+          sid = nid;
+          conv.acp.sessionId = nid;
+          forked = true;
+          mark('session copied as it was after this version of the reply');
         } catch (e) {
           if (e === STOPPED) throw e;
           mark(`going back failed (${String(e?.message || e).slice(0, 80)})`);
@@ -698,15 +822,26 @@ hooks.acpRespond = async (conv, { say = '', guidance = '' } = {}) => {
     const last = say ? null : conv.messages[li];
     // a chat that comes to Claude Code with messages already in it: the new session gets them as context
     // a roleplay: what this reply needs now (world info the last messages trigger, author's note…) goes with the message
-    const turn = cc ? hooks.rpTurnContext?.(conv) : null;
+    // Claude Code's own slash command (/compact, /context…) goes as it was typed: a time line or roleplay context in front
+    // of it made it a plain message, which Claude Code answered instead of running the command (decision 403)
+    const typed = String(say || last?.content || '').trim();
+    const word = !say && cc ? /^\/([\w:.-]+)(?:\s|$)/.exec(typed)?.[1] : '';
+    const command = !!word && (['compact', 'context', 'usage', 'cost', 'clear', 'init', 'review'].includes(word) || (hooks.ccCommands?.() || []).some((x) => x?.name === word));
+    compacting = command && word === 'compact';
+    // a roleplay: the parts of it the session already has unchanged are not sent again (decision 403)
+    const full = cc && !command ? hooks.rpTurnContext?.(conv) : null;
+    const trimmed = full?.pieces ? trimTurn(full, conv.acp.turnSent, sid, repeatEvery(pref('ccRpRepeat'))) : null;
+    turnNext = trimmed?.next || null;
+    resets = conv.acp.turnResets || 0;
+    const turn = trimmed || full;
     // messages of the user whose reply never reached Claude Code (stopped, or a step timed out before sending): they go
     // with this one, instead of counting as "the chat changed" and costing a new session (decision 252)
     const missed = fresh ? [] : conv.messages.slice(0, Math.max(0, li)).filter((m) => m.acpUnsent && m.role === 'user' && String(m.content || '').trim());
     const missedText = missed.length ? `[Earlier message${missed.length > 1 ? 's' : ''} of mine that did not reach you – the reply was stopped before it was sent:\n${missed.map((m) => m.content.trim()).join('\n\n')}]\n\n` : '';
     const note = guidance.trim() ? `\n\n[For this reply only – follow it, never mention it: ${guidance.trim()}]` : '';
     // Claude Code is told today's date, not the time: each message says when it was sent, in the user's time (decision 289)
-    const clock = cc ? sentLine() + '\n' : '';
-    const said = clock + withTurn(turn, missedText + (say || last?.content || '') + note);
+    const clock = cc && !command ? sentLine() + '\n' : '';
+    const said = command && !missedText ? typed : clock + withTurn(turn, missedText + (say || last?.content || '') + note);
     const names = hooks.rpCharName?.(conv) ? { userName: userName(conv), charName: hooks.rpCharName(conv) } : {};
     let text = (picked || agent.phone) && fresh ? withEarlierTurns(conv.messages.slice(0, Math.max(0, li)).map((m) => (m.acpParts?.length ? { ...m, content: agentReplyText(m.acpParts) } : m)), said, undefined, names) : said;
     // an agent that takes no system prompt: the persona at the top of the session's first message instead
@@ -749,7 +884,8 @@ hooks.acpRespond = async (conv, { say = '', guidance = '' } = {}) => {
   } catch (e) {
     if (e === STOPPED) {
       if (!msg.acpParts.length) msg.acpParts.push({ t: 'text', s: '_(stopped before it was sent)_' });
-    } else msg.error = picked || agent?.phone ? ccErrorText(e) : `The agent on your PC: ${e.message}`;
+    } else if (ext) toast(`Continue failed: ${picked || agent?.phone ? ccErrorText(e) : e.message}`, 5000); // the reply itself stays as it was
+    else msg.error = picked || agent?.phone ? ccErrorText(e) : `The agent on your PC: ${e.message}`;
     if (msg.error) logError(picked || agent?.phone ? 'claudecode' : 'reply', msg.error, { conv: conv.id, title: conv.title, model: msg.model });
   } finally {
     clearInterval(watch);
@@ -758,15 +894,24 @@ hooks.acpRespond = async (conv, { say = '', guidance = '' } = {}) => {
     msg.content = compose(msg);
     bySession.delete(entryKey); // the turn is over: a late chunk lands nowhere, not unseen in a finished reply
     lastEnd.set(entryKey, Date.now());
+    touch(entryKey);
     msg.streaming = false;
     delete msg.note;
     // a Claude Code reply that never reached it: it and the message it answered are not part of what the session saw
-    if (!sent && (picked || agent?.phone)) {
+    if (!sent && !ext && (picked || agent?.phone)) {
       msg.acpUnsent = true;
       if (liAt?.role === 'user') liAt.acpUnsent = true;
     }
     if (!sent && forked) conv.acp.sessionId = priorSid; // the fork never got the message: next turn resumes from the session it forked from
     if (sent && conv.acp) conv.acp.seen = historySig(conv.messages); // the chat as this session knows it
+    // the session this reply ended in, and the chat up to it: swiped back to later, the story goes on from a copy of
+    // that session (decision 389)
+    if (sent && (picked || agent?.phone) && entryKey && conv.messages.at(-1) === msg) msg.acpEnd = { sid: entryKey, sig: conv.acp.seen };
+    if (sent) noteEnd(conv, entryKey);
+    if (sent && conv.acp && (turnNext || compacting)) {
+      if (compacting || (conv.acp.turnResets || 0) !== resets) delete conv.acp.turnSent;
+      else conv.acp.turnSent = turnNext;
+    }
     hooks.endRun(conv, run, { finished: true });
     // what Claude Code wrote, into the chat's 📁 – after the reply is done (decision 254): a slow or stuck sync no
     // longer keeps the reply "writing" with Stop doing nothing; the next sync of this chat waits for it (bridge.js)
@@ -783,6 +928,7 @@ hooks.acpRespond = async (conv, { say = '', guidance = '' } = {}) => {
     if (state.current === conv) rerenderLast();
     hooks.replyDone?.(msg);
     if (sent && !msg.error && msg.content) hooks.livingLoreAfter?.(conv, msg); // the living lorebook (decision 290)
+    if (sent && (picked || agent?.phone)) hooks.afterAgentReply?.(conv, msg); // title, story memory, tracker (decision 400)
   }
   return msg;
 };
@@ -804,6 +950,23 @@ export function sentLine(now = new Date()) {
  * and how to write the reply – the post-history instructions, the length – after it, the last thing read before
  * answering, as they are for every other model.
  */
+/**
+ * test_roleplay_reply on Claude Code (decision 418): what a new Claude Code session of this roleplay is sent – its
+ * system prompt (as personaPrompt makes it, without tools) and the message: the earlier turns, then the last
+ * message with its roleplay context, as the first message of a session carries them.
+ */
+hooks.ccRpTestMessages = (conv) => {
+  const msgs = conv.messages || [];
+  const last = msgs[msgs.length - 1];
+  const names = hooks.rpCharName?.(conv) ? { userName: userName(conv), charName: hooks.rpCharName(conv) } : {};
+  const said = withTurn(hooks.rpTurnContext?.(conv) || null, String(last?.content || ''));
+  const text = msgs.length > 1 ? withEarlierTurns(msgs.slice(0, -1), said, undefined, names) : said;
+  return [
+    { role: 'system', content: personaPrompt(conv) },
+    { role: 'user', content: text },
+  ];
+};
+
 export function withTurn(turn, body) {
   const before = turn?.before?.trim() ? `[Roleplay context for this reply – follow it, never mention it]\n${turn.before.trim()}\n[End of context]\n\n` : '';
   const after = turn?.after?.trim() ? `\n\n[How to write your reply – follow it, never mention it]\n${turn.after.trim()}\n[End]` : '';

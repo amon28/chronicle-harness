@@ -304,7 +304,10 @@ export function startCmd({ cwd = '/root', secret, script = bridgeBody, dir = DIR
     // the phone's time zone, when Linux knows it: Claude Code's "today" and \`date\` are the user's, not UTC (decision 289)
     ...(tz && /^[A-Za-z_]+(\/[A-Za-z0-9_+-]+){0,2}$/.test(tz) ? [`[ -f '/usr/share/zoneinfo/${tz}' ] && export TZ='${tz}'`] : []),
     // printf is the shell's own: the secret is in no process's command line; the bridge reads it from stdin
-    `printf '%s\\n' '${secret}' | CLAUDE_CODE_EXECUTABLE="$CLI" USE_BUILTIN_RIPGREP=0 DISABLE_AUTOUPDATER=1 setsid nohup python3 "$D/acp-bridge.py" --host 127.0.0.1 --port 0 --port-file "$D/port" --secret-stdin -- ${ACP_BIN} > "$D/bridge.log" 2>&1 &`,
+    // a lower CPU priority (decision 404): when Claude Code and the screen both want the CPU, your typing goes first.
+    // Only when this Linux has nice; it is inherited by the adapter and every Claude Code it starts
+    `N=''; command -v nice >/dev/null 2>&1 && N='nice -n 10'`,
+    `printf '%s\\n' '${secret}' | CLAUDE_CODE_EXECUTABLE="$CLI" USE_BUILTIN_RIPGREP=0 DISABLE_AUTOUPDATER=1 setsid nohup $N python3 "$D/acp-bridge.py" --host 127.0.0.1 --port 0 --port-file "$D/port" --secret-stdin -- ${ACP_BIN} > "$D/bridge.log" 2>&1 &`,
     'echo $! > "$D/bridge.pid"',
     'i=0; while [ $i -lt 100 ] && [ ! -s "$D/port" ] && kill -0 "$(cat "$D/bridge.pid")" 2>/dev/null; do sleep 0.2; i=$((i+1)); done',
     'if [ -s "$D/port" ]; then echo "@@PORT $(cat "$D/port")"; else echo "@@FAIL start"; tail -n 20 "$D/bridge.log" 2>/dev/null; fi',

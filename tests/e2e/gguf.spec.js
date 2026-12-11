@@ -35,7 +35,7 @@ const fakes = () => {
       globalThis.__calls.chats.push(o);
       setTimeout(() => {
         for (const w of ['Hello ', 'from ', 'llama.cpp.']) emit(subs.llama, 'token', { id: o.id, text: w });
-        emit(subs.llama, 'done', { id: o.id, text: 'Hello from llama.cpp.', ...(globalThis.__cutOnce ? ((globalThis.__cutOnce = false), { stopped: 'length' }) : {}), backend: o.backend === 'gpu' ? (globalThis.__noGpu ? `cpu (${globalThis.__noGpu}) (llama.cpp)` : `${globalThis.__gpuLine || 'gpu (QUALCOMM Adreno(TM) 830)'} (llama.cpp)`) : 'cpu (llama.cpp)', generated: 3, decodeTps: o.draft ? { 2: 14, 3: 15, 4: 13 }[o.draft] : { 6: 12, 8: 11 }[o.tryThreads] || 10, prefillTps: 120, threads: o.threads || 4, fastCores: 8, accepted: o.draft ? 30 : 0, drafted: o.draft ? 40 : 0, reused: 0, prompt: 20, ...(globalThis.__arch ? { arch: globalThis.__arch, nEmbd: 1536, helper: !!(o.helper && o.draft), helperWhy: '', fa: 'on', splits: '1' } : {}) });
+        emit(subs.llama, 'done', { id: o.id, text: 'Hello from llama.cpp.', ...(globalThis.__cutOnce ? ((globalThis.__cutOnce = false), { stopped: 'length' }) : {}), backend: o.backend === 'npu' ? (globalThis.__noNpu ? `cpu (${globalThis.__noNpu}) (llama.cpp)` : 'npu (HTP0) (llama.cpp)') : o.backend === 'gpu' ? (globalThis.__noGpu ? `cpu (${globalThis.__noGpu}) (llama.cpp)` : `${globalThis.__gpuLine || 'gpu (QUALCOMM Adreno(TM) 830)'} (llama.cpp)`) : 'cpu (llama.cpp)', generated: 3, decodeTps: o.draft ? { 2: 14, 3: 15, 4: 13 }[o.draft] : { 6: 12, 8: 11 }[o.tryThreads] || 10, prefillTps: o.backend === 'npu' && !globalThis.__noNpu ? 640 : 120, ...(o.backend === 'npu' && !globalThis.__noNpu ? { npuMath: (globalThis.__npuMathUsed ||= o.npuMath) } : {}), threads: o.threads || 4, fastCores: 8, accepted: o.draft ? 30 : 0, drafted: o.draft ? 40 : 0, reused: 0, prompt: 20, ...(globalThis.__arch ? { arch: globalThis.__arch, nEmbd: 1536, helper: !!(o.helper && o.draft), helperWhy: '', fa: 'on', splits: '1' } : {}) });
       }, 30);
     },
     cancel: async () => {},
@@ -126,6 +126,79 @@ test('GGUF models: the catalogue, a model found on Hugging Face, a chat with it,
   await expect(app.locator('#od-gguf-list .od-row[data-id="hf-dddddddddddd"]')).toHaveCount(0);
 });
 
+// decision 427: a GGUF on the Snapdragon NPU (llama.cpp's Hexagon backend, experimental)
+test('a GGUF set to run on the NPU: sent with the NPU asked for, said where it runs, a fallback said, and a crash kept apart from the GPU', async ({ app }) => {
+  await app.addInitScript(fakes);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  const row = app.locator('#od-gguf-list .od-row[data-id="k2-horizon-3.7b"]');
+  await row.locator('.od-acts .ghost-btn').click();
+  await expect(row).toContainText('on this phone', { timeout: 5000 });
+  await row.locator('.od-gear').click();
+  const runs = row.locator('.od-set .od-set-row', { hasText: 'Runs on' });
+  await runs.locator('select').selectOption('npu');
+  await expect(row.locator('.od-where')).toHaveText('NPU');
+  await expect(row.locator('.od-where')).toHaveAttribute('title', /NPU \(experimental\)/);
+  await expect(row.locator('.od-tuned')).toContainText('NPU');
+  // its own crash record is cleared, not the GPU's
+  expect(await app.evaluate(() => globalThis.__calls.retries)).toEqual(['k2-horizon-3.7b.gguf']);
+  await row.locator('.primary-btn').click();
+  await app.fill('#input', 'hi there');
+  await app.click('#send-btn');
+  await expect(app.locator('.msg.assistant').last()).toContainText('Hello from llama.cpp.', { timeout: 15000 });
+  // decision 429/433: with the NPU's sums, llama.cpp's own unless chosen
+  expect(await app.evaluate(() => globalThis.__calls.chats.at(-1))).toMatchObject({ name: 'k2-horizon-3.7b.gguf', backend: 'npu', npuMath: 'fast' });
+  await expect(app.locator('.msg.assistant').last().locator('.act-meta')).toHaveText('20 in · 3 out · 10.0 tok/s · read 640 tok/s · NPU');
+  // decision 429: the model picker's Local list says which model is in memory, and lets it go
+  await app.click('#model-btn');
+  await app.click('#model-filters .filter-chip.local');
+  await expect(app.locator('#model-local-mem')).toContainText('In memory: K2 Horizon 3.7B');
+  await app.locator('#model-local-mem .ghost-btn', { hasText: 'Let it go' }).click();
+  await expect(app.locator('#toast')).toContainText('K2 Horizon 3.7B let go of its memory');
+  await expect(app.locator('#model-local-mem')).toHaveCount(0);
+  await app.click('#model-sheet [data-close]');
+  // the next reply loads it again
+  await app.fill('#input', 'hi again');
+  await app.click('#send-btn');
+  await expect(app.locator('.msg.assistant')).toHaveCount(2, { timeout: 15000 });
+  await expect(app.locator('.msg.assistant').last()).toContainText('Hello from llama.cpp.', { timeout: 15000 });
+  await openOnDevice(app);
+  await expect(app.locator('#od-now')).toContainText('In memory: K2 Horizon 3.7B · on the NPU (HTP0)');
+  // the NPU's sums (decision 429): chosen here; the engine keeps what it took until the app starts again
+  const sums = app.locator('#od-npu-math select');
+  await expect(sums).toHaveValue('fast');
+  await expect(sums.locator('option')).toHaveText(['Standard – llama.cpp’s own (default)', 'Most exact – 16-bit throughout, slowest']);
+  await sums.selectOption('exact');
+  await expect(app.locator('#od-npu-math')).toContainText('The NPU is using Standard until the app is started again.');
+  await app.click('#models-sheet [data-close]');
+  // a phone without an NPU llama.cpp can use: the CPU, said once
+  await app.evaluate(() => (globalThis.__noNpu = 'the NPU did not answer (not a Snapdragon with one llama.cpp knows, or its driver refused)'));
+  await app.fill('#input', 'again');
+  await app.click('#send-btn');
+  await expect(app.locator('.msg.assistant')).toHaveCount(3, { timeout: 15000 });
+  await expect(app.locator('#toast')).toContainText('K2 Horizon 3.7B runs on the CPU: the NPU did not answer');
+  expect(await app.evaluate(() => globalThis.__calls.chats.at(-1).npuMath)).toBe('exact'); // the new choice is sent
+  // the NPU once closed the app with it: its ⚙ offers to try the NPU again; the GPU's record is untouched
+  await app.evaluate(() => (globalThis.__noNpu = 'the NPU closed the app the last time this model ran on it (Android: a crash in the engine: ggml-hexagon.cpp:812: GGML_ASSERT(sess) failed) – Try the NPU again is in its settings'));
+  await app.fill('#input', 'after a crash');
+  await app.click('#send-btn');
+  await expect(app.locator('.msg.assistant')).toHaveCount(4, { timeout: 15000 });
+  await expect(app.locator('.msg.assistant').last()).toContainText('Hello from llama.cpp.', { timeout: 15000 });
+  await openOnDevice(app);
+  await expect(row.locator('.od-gpu-crashed')).toContainText('the NPU closed the app the last time');
+  await expect(row.locator('.od-gpu-crashed')).toContainText('Android said: a crash in the engine: ggml-hexagon.cpp:812: GGML_ASSERT(sess) failed.');
+  await expect(row.locator('.od-gpu-again')).toHaveText('Try the NPU again');
+  await app.locator('#od-now .ghost-btn', { hasText: 'Let it go' }).click();
+  await row.locator('.od-gpu-again').click();
+  await expect(app.locator('#toast')).toContainText('K2 Horizon 3.7B tries the NPU with the next reply');
+  expect(await app.evaluate(() => globalThis.__calls.retries.length)).toBe(2);
+  await expect(row.locator('.od-gpu-again')).toHaveCount(0);
+  // set to the GPU now: no NPU note there
+  await runs.locator('select').selectOption('gpu');
+  await expect(row.locator('.od-gpu-crashed')).toHaveCount(0);
+});
+
 // decision 309: a GGUF on the phone's GPU (llama.cpp's OpenCL backend for Adreno), and the CPU when the phone has none
 test('a GGUF set to run on the GPU: sent with the GPU asked for, said where it runs, and said when it fell back to the CPU', async ({ app }) => {
   await app.addInitScript(fakes);
@@ -137,7 +210,7 @@ test('a GGUF set to run on the GPU: sent with the GPU asked for, said where it r
   await expect(row).toContainText('on this phone', { timeout: 5000 });
   await row.locator('.od-gear').click();
   const runs = row.locator('.od-set .od-set-row', { hasText: 'Runs on' });
-  await expect(runs.locator('option')).toHaveText(['CPU (default)', 'GPU (Snapdragon Adreno), else the CPU']);
+  await expect(runs.locator('option')).toHaveText(['CPU (default)', 'GPU (Snapdragon Adreno), else the CPU', 'NPU (Snapdragon, experimental), else the CPU']);
   // the badge says where it is set to run (decision 337)
   await expect(row.locator('.od-where')).toHaveText('CPU');
   await runs.locator('select').selectOption('gpu');
@@ -153,6 +226,8 @@ test('a GGUF set to run on the GPU: sent with the GPU asked for, said where it r
   expect(await app.evaluate(() => globalThis.__calls.chats.at(-1))).toMatchObject({ name: 'k2-horizon-3.7b.gguf', backend: 'gpu' });
   // decision 353: under the reply, the engine's own figures, as a server's reply shows its usage
   await expect(app.locator('.msg.assistant').last().locator('.act-meta')).toHaveText('20 in · 3 out · 10.0 tok/s · read 120 tok/s · GPU');
+  // decision 399: the context chip is the engine's own count (the prompt it read + the reply), not an estimate
+  await expect(app.locator('#ctx-btn')).toHaveText(/^23 \//);
   await openOnDevice(app);
   await expect(app.locator('#od-now')).toContainText('In memory: K2 Horizon 3.7B · on the GPU (QUALCOMM Adreno(TM) 830)');
   await app.click('#models-sheet [data-close]');
@@ -342,4 +417,44 @@ test("a GGUF reply continued after its length limit: the line under it counts bo
   // 3 tokens each part, at 10 tok/s; 20 prompt tokens each
   await expect(app.locator('.msg.assistant').last().locator('.act-meta')).toHaveText('40 in · 6 out · 10.0 tok/s · read 120 tok/s · CPU', { timeout: 15000 });
   await expect(app.locator('.msg.assistant').last()).toContainText('Hello from llama.cpp. Hello from llama.cpp.');
+});
+
+// decision 436: a mixture of experts bigger than the phone's RAM is offered – it runs on the CPU from storage
+test('a mixture-of-experts GGUF bigger than the RAM: offered, marked as running from storage', async ({ app }) => {
+  const GB = 1024 ** 3;
+  await app.route('https://huggingface.co/api/models?**', (r) => r.fulfill({ json: [{ id: 'acme/Qwen3-30B-A3B-GGUF', downloads: 900 }], headers: { 'access-control-allow-origin': '*' } }));
+  await app.route('https://huggingface.co/api/models/acme/Qwen3-30B-A3B-GGUF?blobs=true', (r) =>
+    r.fulfill({
+      headers: { 'access-control-allow-origin': '*' },
+      json: {
+        sha: 'b'.repeat(40),
+        cardData: { license: 'apache-2.0' },
+        gguf: { architecture: 'qwen3moe' },
+        siblings: [
+          { rfilename: 'Qwen3-30B-A3B-Q2_K.gguf', lfs: { sha256: '9'.repeat(64), size: 10 * GB } },
+          { rfilename: 'Qwen3-30B-A3B-Q4_K_M.gguf', lfs: { sha256: '8'.repeat(64), size: Math.round(18.6 * GB) } },
+        ],
+      },
+    }),
+  );
+  await app.addInitScript(fakes);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.fill('#od-hf-q', 'qwen3 30b');
+  await app.press('#od-hf-q', 'Enter');
+  await app.locator('.od-hf-repo', { hasText: 'acme/Qwen3-30B-A3B-GGUF' }).click();
+  // 7.6 GB of RAM: the 10 GB Q2_K runs from storage (7.5 GB with Android's share, decision 437), the 18.6 GB Q4_K_M
+  // (10 GB) is too big even so
+  const files = app.locator('.od-hf-file');
+  await expect(files).toHaveCount(2);
+  await expect(files.first()).toContainText('Q2_K');
+  await expect(files.first()).toContainText('suggested · runs from storage (slower)');
+  await expect(files.last()).toContainText('too big for this phone');
+  await files.first().locator('.primary-btn').click();
+  const row = app.locator('#od-gguf-list .od-row[data-id="hf-999999999999"]');
+  await expect(row).toContainText('on this phone', { timeout: 5000 });
+  await expect(row.locator('.od-badge', { hasText: 'experts' })).toBeVisible();
+  await expect(row.locator('.od-streams')).toContainText("Bigger than this phone's memory: it runs on the CPU");
+  await expect(row.locator('.od-why')).toHaveCount(0);
 });

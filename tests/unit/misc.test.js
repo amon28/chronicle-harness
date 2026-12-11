@@ -184,6 +184,16 @@ describe('memory relevance', () => {
   it('tokenizes loosely', () => {
     expect(tokenize('Walking the dogs')).toEqual(expect.arrayContaining(['walk', 'dog']));
   });
+  it('in a request only the facts that fit, the pinned ones and the three best of the rest go (decision 446)', () => {
+    const f = facts.map((m) => (m.text.startsWith('Lives') ? { ...m, pinned: true } : m));
+    const got = selectMemories(f, 'my corgi Biscuit and my guitar', 12, null, { relevantOnly: true, base: 0 }).map((m) => m.text);
+    expect(got).toEqual(['Owns a corgi named Biscuit', 'Lives in Cebu', 'Plays the guitar on weekends']);
+    expect(selectMemories(f, 'hello there', 12, null, { relevantOnly: true, base: 3 })).toHaveLength(4); // pinned + 3
+    const block = memoryBlock(facts, 'p1', null, { limit: 12, query: 'what should I feed the corgi' });
+    expect(block).toContain('Owns a corgi named Biscuit');
+    expect(block.split('\n').filter((l) => l.startsWith('- ') || /^\S/.test(l)).length).toBeLessThan(12);
+    expect(memoryBlock(facts, 'p1', null, { limit: 12 })).toContain('Drives a red motorbike'); // no conversation yet: all of them
+  });
   it('memoryBlock only lists the selected facts', () => {
     const block = memoryBlock(facts, 'p1', null, { limit: 2, query: 'peanuts allergy' });
     expect(block).toContain('Allergic to peanuts');

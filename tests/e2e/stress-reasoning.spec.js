@@ -21,9 +21,30 @@ test.describe('tools', () => {
     expect(reqs).toHaveLength(1);
     const withCalls = reqs[0].messages.find((m) => m.role === 'assistant' && m.tool_calls);
     expect(withCalls.reasoning_content).toBe('Which calls? These.'); // DeepSeek refuses the step without it
-    // and the first model (no reasoning field) was not sent one
+    // and the first model (no reasoning field in the catalog) got it back too, in the field it came in (decision 444)
     const first = (await requests(request)).find((r) => r.model === 'hy3' && r.messages.some((m) => m.role === 'tool'));
-    expect(first.messages.find((m) => m.role === 'assistant' && m.tool_calls).reasoning_content).toBeUndefined();
+    expect(first.messages.find((m) => m.role === 'assistant' && m.tool_calls).reasoning_content).toBe('Which calls? These.');
+  });
+
+  test('a provider that refuses the reasoning sent back gets the step again without it, and not again (decision 444)', async ({ app, request }) => {
+    await request.post(MOCK + '/__reset');
+    await app.fill('#input', 'NOREASONBACK DOCALLS [["list_files",{}]]');
+    await app.click('#send-btn');
+    await expect(app.locator('.msg.assistant').last()).toContainText('RESULTS:', { timeout: 15000 });
+    await idle(app);
+    await expect(app.locator('.msg.assistant').last()).not.toContainText('HTTP 400');
+    const steps = (await requests(request)).filter((r) => r.messages.some((m) => m.role === 'tool'));
+    expect(steps[0].messages.find((m) => m.tool_calls).reasoning_content).toBe('Which calls? These.');
+    expect(steps.slice(1).every((r) => !r.messages.some((m) => 'reasoning_content' in m))).toBe(true);
+    // remembered: the next reply's tool step goes without it from the start
+    await request.post(MOCK + '/__reset');
+    await app.fill('#input', 'NOREASONBACK DOCALLS [["list_files",{"path":"."}]]');
+    await app.click('#send-btn');
+    await expect(app.locator('.msg.assistant').last()).toContainText('RESULTS:', { timeout: 15000 });
+    await idle(app);
+    const again = (await requests(request)).filter((r) => r.messages.some((m) => m.role === 'tool'));
+    expect(again.length).toBeGreaterThanOrEqual(1);
+    expect(again.every((r) => !r.messages.some((m) => 'reasoning_content' in m))).toBe(true);
   });
 });
 

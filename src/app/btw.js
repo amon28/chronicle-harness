@@ -23,8 +23,10 @@ export function sideQuestion(conv, question) {
   if (!q) return toast('Write your question after /btw, e.g. /btw what does that error mean?');
   if (!conv?.messages?.length) return toast('Nothing to ask about yet – /btw asks about this chat');
   close();
-  const model = hooks.modelHere?.(conv)?.model || conv.model || state.settings.model;
-  const agent = toolsOn(conv) && state.models.find((x) => x.id === model)?.capabilities?.tools?.supported !== false;
+  // a Claude Code chat asks Claude Code (one answer, no tools), not an unrelated model with the whole chat
+  const cc = hooks.ccJobModel?.(conv) || '';
+  const model = cc || hooks.modelHere?.(conv)?.model || conv.model || state.settings.model;
+  const agent = !cc && toolsOn(conv) && state.models.find((x) => x.id === model)?.capabilities?.tools?.supported !== false;
   // building the prompt must not move anything the real reply keeps (the lore timers, the window)
   const keep = { lore: conv._loreTimersNext, win: conv.windowStart };
   let history;

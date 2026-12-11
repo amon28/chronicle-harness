@@ -26,6 +26,12 @@ describe('1. past-chat note bullets by meaning', () => {
     expect(pickEpisodeBullets(eps, query, 2)).toEqual(pickEpisodeBullets(eps, query, 2, 1200, null));
     expect(pickEpisodeBullets(eps, query, 2, 1200, new Map()).flatMap((g) => g.bullets)).not.toContain('Alex adopted a corgi called Biscuit'); // no shared word
   });
+  it('in a request: the bullets that fit, and the two best of the rest (decision 446)', () => {
+    const got = pickEpisodeBullets(eps, 'ramen broth tonight', 8, 1200, null, { relevantOnly: true, base: 2 }).flatMap((g) => g.bullets);
+    expect(got).toEqual(expect.arrayContaining(['Alex makes ramen on Fridays', 'I shared a broth recipe']));
+    expect(got.length).toBeLessThanOrEqual(4);
+    expect(pickEpisodeBullets(eps, 'ramen broth tonight', 8).flatMap((g) => g.bullets)).toHaveLength(8); // as before without it
+  });
   it('with similarities a bullet that shares no word but the meaning is picked', async () => {
     const { embed } = toy();
     const items = eps.flatMap((e) => e.text.split('\n').map((l) => l.slice(2))).map((text) => ({ key: textKey(text), text }));

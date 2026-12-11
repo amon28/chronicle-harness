@@ -24,6 +24,9 @@ describe('done check: workTracker', () => {
     w.record('make_image', '{"prompt":"a cat"}', { paths: ['images/image-1046844418-4.png'] });
     w.record('screenshot_page', '{"url":"https://example.com"}', { paths: ['output/page.png'] });
     w.record('deep_research', '{"question":"x"}', { paths: ['research/report.html'] });
+    // what the browser saved from a page (a download, `state save`) is fetched data (decision 395)
+    w.record('browser', '{"action":"eval","url":"https://example.com","save_to":"data/prices.json"}', { paths: ['data/prices.json'] });
+    w.record('browser', '{"action":"state","op":"save"}', { paths: ['.browser/state.json'] });
     expect(w.pending()).toEqual([]);
     // media written by any tool are not run either; code still is
     expect(changedPaths({}, { 'images/a.png': { data: [1] }, 'song.mp3': { data: [2] }, 'report.pdf': { data: [3] }, 'app.js': { data: [4] }, 'pic.svg': { data: [5] } })).toEqual(['app.js', 'pic.svg']);

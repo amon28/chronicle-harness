@@ -9,7 +9,7 @@
 
 The model card now says this.
 
-**Get the files:** `cd ~/chronicle-harness && git pull`. The card is
+**First:** `cd ~/chronicle-harness && git pull`. The card is
 `scripts/novaanime/share/README.md`. It says:
 - 8 Elite only;
 - use 768 and smaller on 12 GB phones;

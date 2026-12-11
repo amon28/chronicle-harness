@@ -1,4 +1,7 @@
-import { test, expect, MOCK } from './helpers.js';
+import { test, expect, MOCK, send } from './helpers.js';
+import { fileURLToPath } from 'node:url';
+
+const seraphina = fileURLToPath(new URL('./fixtures/seraphina.png', import.meta.url));
 
 // the Models sheet: from the model picker's Local chip (decision 298 – no sidebar button any more)
 // decision 361: making pictures is in the Image Studio, a sheet of its own; the models stay in On-device models › Image
@@ -312,6 +315,86 @@ test.describe('a chat model draws with the phone (decision 298)', () => {
     // the tool was offered to the cloud model
     const reqs = (await (await request.get(MOCK + '/__requests')).json()).filter((r) => r.messages);
     expect(reqs.at(-1).tools.map((t) => t.function.name)).toContain('make_image');
+  });
+
+  // decision 412: a chat model picks the image model and LoRAs by name; their trigger words go into the prompt
+  test('a chat model picks the image model and a LoRA by name; the list is in the tool, and a model without slots is refused', async ({ app, request }) => {
+    await app.addInitScript(() => {
+      globalThis.__picks = [{
+        name: 'nova-lora.zip', bytes: 2.4e9,
+        files: ['part0.bin', 'part1.bin', 'part2.bin', 'part3.bin', 'text.bin', 'dec.bin', 'qwen_embed_q8.raw', 't5_embed_f16.raw', 'qwen_tokenizer.json', 't5_tokenizer.json'],
+        sizes: ['512x512', '768x768'], loraSizes: ['768x768'],
+      }];
+      globalThis.__loras = [{ file: 'wuklamat.safetensors', bytes: 22e6, layers: 280, rank: 8, format: 'kohya', triggers: ['zzzwuk'] }, { file: 'other-model.safetensors', bytes: 9e6, why: 'a LoRA for another model' }];
+      globalThis.__keepFiles = true;
+    });
+    await app.addInitScript(fakes);
+    await app.addInitScript(() => (globalThis.__ramGb = 11.2));
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    await openOnDevice(app);
+    await app.click('#models-sheet .od-tab[data-tab="image"]');
+    await app.locator('.od-row[data-id="sd-anythingv5"] .od-acts .ghost-btn').click();
+    await app.click('#od-own-zip');
+    const form = app.locator('#od-own-form');
+    await form.locator('.od-own-name').fill('Nova LoRA');
+    await form.locator('.od-own-pick').click();
+    await expect(app.locator('#toast')).toContainText('Nova LoRA is on this phone');
+    await toStudio(app);
+    await expect(app.locator('#od-imagine')).toBeVisible({ timeout: 5000 });
+    await closeStudio(app);
+    // the model just added is the Studio's; the chat model names it, with the LoRA
+    await app.fill('#input', 'DOCALLS [["make_image",{"prompt":"1girl, desert city","model":"nova lora","size":768,"shape":"square","loras":[{"name":"Wuklamat","weight":0.7}]}]]');
+    await app.click('#send-btn');
+    await expect(app.locator('.msg.assistant').last()).toContainText('Trigger words added to the prompt: zzzwuk', { timeout: 20000 });
+    await expect(app.locator('.msg.assistant').last()).toContainText('LoRA wuklamat 0.7');
+    expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ kind: 'animaturbo', width: 768, prompt: '1girl, desert city, zzzwuk', loras: [{ file: 'wuklamat.safetensors', strength: 0.7 }] });
+    // what the chat model was told: the models on the phone and the LoRA it can use (not the one for another model)
+    const reqs = (await (await request.get(MOCK + '/__requests')).json()).filter((r) => r.messages);
+    const desc = reqs.at(-1).tools.find((t) => t.function.name === 'make_image').function.description;
+    expect(desc).toContain('"Nova LoRA" (anime; takes LoRAs at 768×768; used when you leave model out; set to 8 steps (takes 24, 20, 16, 12, 10, 8, 6, 4), CFG 1, sampler euler (has dpm, euler, euler_a, er_sde, res_multistep), sizes 512×512, 768×768 (size is the long side))');
+    expect(desc).toMatch(/"Anything V5" \(anime; set to \d+ steps, CFG [\d.]+, sampler \w+ \(has dpm, dpm_karras, dpm_sde, euler, euler_a, lcm\), sizes 256, 384, 512\)/);
+    expect(desc).toContain('LoRAs on this phone (loras, for a model that takes them): "wuklamat" (trigger words: zzzwuk).');
+    expect(desc).not.toContain('other-model');
+    // decision 435: the CFG, sampler and steps a chat model asks for, with a Turbo model (the Studio's were used before);
+    // what it cannot take is said
+    await app.fill('#input', 'DOCALLS [["make_image",{"prompt":"a lighthouse","model":"nova lora","size":768,"cfg":2.5,"sampler":"er_sde","steps":7}]]');
+    await app.click('#send-btn');
+    await expect(app.locator('.msg.assistant').last()).toContainText('CFG 2.5', { timeout: 20000 });
+    await expect(app.locator('.msg.assistant').last()).toContainText('Not used as asked: 7 steps (Nova LoRA takes 24, 20, 16, 12, 10, 8, 6, 4: 8 used)');
+    expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ kind: 'animaturbo', cfg: 2.5, scheduler: 'er_sde', steps: 8 });
+    await app.fill('#input', 'DOCALLS [["make_image",{"prompt":"a lighthouse","model":"nova lora","size":1024,"sampler":"dpm_karras","quality":"best"}]]');
+    await app.click('#send-btn');
+    await expect(app.locator('.msg.assistant').last()).toContainText('Not used as asked: quality (Nova LoRA is made for its own step counts; give steps to pick one); sampler dpm_karras (Nova LoRA has dpm, euler, euler_a, er_sde, res_multistep); size 1024 square (Nova LoRA makes square at 512×512, 768×768: 768×768 used)', { timeout: 20000 });
+    expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ kind: 'animaturbo', cfg: 1, scheduler: 'euler', steps: 8, width: 768 });
+    // decision 458: its engine goes up to CFG 12, and uses a negative prompt only above CFG 1 – both said
+    await app.fill('#input', 'DOCALLS [["make_image",{"prompt":"a lighthouse","model":"nova lora","cfg":15,"negative":"blurry"}]]');
+    await app.click('#send-btn');
+    await expect(app.locator('.msg.assistant').last()).toContainText('CFG 15 (Nova LoRA goes up to 12: 12 used)', { timeout: 20000 });
+    expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ kind: 'animaturbo', cfg: 12, negative: 'blurry' });
+    await app.fill('#input', 'DOCALLS [["make_image",{"prompt":"a lighthouse","model":"nova lora","cfg":1,"negative":"blurry"}]]');
+    await app.click('#send-btn');
+    await expect(app.locator('.msg.assistant').last()).toContainText('negative (Nova LoRA uses one only with CFG above 1', { timeout: 20000 });
+    // another model by a part of its name
+    await app.fill('#input', 'DOCALLS [["make_image",{"prompt":"a lighthouse","model":"anything","size":512}]]');
+    await app.click('#send-btn');
+    await expect(app.locator('.msg.assistant').last()).toContainText('with Anything V5', { timeout: 20000 });
+    expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ name: 'sd-anythingv5', prompt: 'a lighthouse' });
+    // no model named: the Studio's, as before, and no LoRA unless asked
+    await app.fill('#input', 'DOCALLS [["make_image",{"prompt":"a lighthouse","size":512,"shape":"square"}]]');
+    await app.click('#send-btn');
+    await expect(app.locator('.msg.assistant').last()).toContainText('with Nova LoRA', { timeout: 20000 });
+    expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ kind: 'animaturbo', prompt: 'a lighthouse' });
+    expect(await app.evaluate(() => globalThis.__calls.gens.at(-1).loras)).toBeUndefined();
+    // a LoRA with a model without slots, and an unknown model: said, nothing made
+    const before = await app.evaluate(() => globalThis.__calls.gens.length);
+    await app.fill('#input', 'DOCALLS [["make_image",{"prompt":"x","model":"Anything V5","loras":[{"name":"wuklamat"}]}]]');
+    await app.click('#send-btn');
+    await expect(app.locator('.msg.assistant').last()).toContainText('Anything V5 cannot use them', { timeout: 20000 });
+    await app.fill('#input', 'DOCALLS [["make_image",{"prompt":"x","model":"flux"}]]');
+    await app.click('#send-btn');
+    await expect(app.locator('.msg.assistant').last()).toContainText('No image model "flux" on this phone. The ones on it: "Anything V5", "Nova LoRA"', { timeout: 20000 });
+    expect(await app.evaluate(() => globalThis.__calls.gens.length)).toBe(before);
   });
 
   // decision 325: inpainting from a chat – the start picture and a mask made from areas of it, as the brush makes one
@@ -2343,4 +2426,259 @@ test('Anima Turbo LoRAs: added to the phone, used at a strength at the size with
   await app.click('#od-tpl-open');
   await app.locator('#od-tpl-list .tpl-use', { hasText: 'Plain desert' }).click();
   await expect(app.locator('#od-lora-list .od-lora')).toHaveCount(0);
+});
+
+// decision 413: pictures in replies – a tag drawn on the phone, with the character's look; web pictures as Chub uses them
+const rpWithLook = async (app, { style = '' } = {}) => {
+  await app.addInitScript(fakes);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await app.locator('.od-row[data-id="sd-anythingv5"] .od-acts .ghost-btn').click();
+  await expect(app.locator('.od-row[data-id="sd-anythingv5"]')).toContainText('on this phone');
+  await app.evaluate(() => document.querySelectorAll('.sheet.open [data-close]').forEach((x) => x.click()));
+  await app.click('#menu-btn');
+  await app.click('#open-personas');
+  await app.setInputFiles('#card-file', seraphina);
+  await app.locator('#persona-list .persona-item', { hasText: 'Seraphina' }).click();
+  await app.click('#pe-look-box summary');
+  await expect(app.locator('#pe-look-box .look-model option')).toContainText(["The Image Studio's model", 'Anything V5']);
+  await app.fill('#pe-look-box .look-words', '1girl, auburn hair, green cloak');
+  await app.fill('#pe-look-box .look-seed', '77');
+  if (style) await app.fill('#pe-look-box .look-style', style);
+  await expect(app.locator('#pe-look-box .look-sum')).toHaveText('– set');
+  await app.click('#pe-save');
+  await app.evaluate(() => document.querySelectorAll('.sheet.open [data-close]').forEach((x) => x.click()));
+  await app.click('.persona-pick:has-text("Seraphina")');
+  await app.click('#cv-chat');
+};
+
+test.describe('pictures in roleplay replies (decision 413)', () => {
+  test('a tag is a card with Draw; drawn with the look, kept with the message; the model is told how; a web picture shows', async ({ app, request }) => {
+    await rpWithLook(app);
+    await send(app, 'PICREPLY');
+    const reply = app.locator('.msg.assistant').last();
+    const card = reply.locator('.rp-pic-card');
+    await expect(card).toHaveCount(1);
+    await expect(card.locator('.rp-pic-text')).toHaveText('🖼 Seraphina by the fire');
+    await expect(reply.locator('.md')).not.toContainText('imagine:');
+    await expect(reply.locator('img[src="https://example.com/w.png"]')).toHaveCount(1);
+    const reqs = (await (await request.get(MOCK + '/__requests')).json()).filter((r) => r.messages);
+    expect(String(reqs.at(-1).messages[0].content)).toContain('![a short caption](imagine:');
+    const before = await app.evaluate(() => globalThis.__calls.gens.length);
+    await card.locator('.rp-pic-draw').click();
+    await expect(reply.locator('.rp-pic-card img')).toHaveCount(1, { timeout: 15000 });
+    const g = await app.evaluate(() => globalThis.__calls.gens.at(-1));
+    expect(await app.evaluate(() => globalThis.__calls.gens.length)).toBe(before + 1);
+    expect(g).toMatchObject({ name: 'sd-anythingv5', prompt: '1girl, auburn hair, green cloak, Seraphina, sitting by a campfire, night, warm light', seed: 77 });
+    expect(g.negative).toContain('watermark');
+    await expect(reply.locator('.rp-pic-draw')).toHaveText('↻');
+    // kept with the message: there after the app starts again, and not drawn again
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    await app.click('#menu-btn');
+    await app.locator('#conv-list .conv-item', { hasText: 'PICREPLY' }).first().click();
+    await expect(app.locator('.msg.assistant').last().locator('.rp-pic-card img')).toHaveCount(1, { timeout: 10000 });
+    expect(await app.evaluate(() => globalThis.__calls.gens.length)).toBe(0); // (a new page: nothing drawn again)
+  });
+
+  // decision 431: the art style goes first into every picture of the chat
+  test('the look\'s art style is drawn in', async ({ app }) => {
+    await rpWithLook(app, { style: 'watercolor, soft lighting' });
+    await send(app, 'PICREPLY');
+    const reply = app.locator('.msg.assistant').last();
+    await reply.locator('.rp-pic-draw').click();
+    await expect(reply.locator('.rp-pic-card img')).toHaveCount(1, { timeout: 15000 });
+    expect(await app.evaluate(() => globalThis.__calls.gens.at(-1).prompt)).toBe('watercolor, soft lighting, 1girl, auburn hair, green cloak, Seraphina, sitting by a campfire, night, warm light');
+  });
+
+  test.describe('drawn by themselves, web pictures on a tap', () => {
+    test.use({ appSettings: { prefs: { rpPics: 'auto', webPics: 'tap' } } });
+    test('the picture is drawn after the reply without a tap; the web picture waits for one', async ({ app }) => {
+      await rpWithLook(app);
+      const before = await app.evaluate(() => globalThis.__calls.gens.length);
+      await send(app, 'PICREPLY');
+      const reply = app.locator('.msg.assistant').last();
+      await expect(reply.locator('.rp-pic-card img')).toHaveCount(1, { timeout: 15000 });
+      expect(await app.evaluate(() => globalThis.__calls.gens.length)).toBe(before + 1);
+      await expect(reply.locator('img[src="https://example.com/w.png"]')).toHaveCount(0);
+      await reply.locator('.web-pic-load').click();
+      await expect(reply.locator('img[src="https://example.com/w.png"]')).toHaveCount(1);
+    });
+  });
+
+  test.describe('off', () => {
+    test.use({ appSettings: { prefs: { rpPics: 'off' } } });
+    test('the model is not told, and a tag shows its caption without a Draw button', async ({ app, request }) => {
+      await rpWithLook(app);
+      await send(app, 'PICREPLY');
+      const reply = app.locator('.msg.assistant').last();
+      await expect(reply.locator('.rp-pic-card .rp-pic-text')).toHaveText('🖼 Seraphina by the fire');
+      await expect(reply.locator('.rp-pic-draw')).toHaveCount(0);
+      const reqs = (await (await request.get(MOCK + '/__requests')).json()).filter((r) => r.messages);
+      expect(String(reqs.at(-1).messages[0].content)).not.toContain('imagine:');
+    });
+  });
+});
+
+// decision 414: expression portraits drawn from the look, shown for the reply's mood; the story's places as the background
+test.describe('expression portraits and scene backgrounds (decision 414)', () => {
+  test('portraits are drawn with the look and its seed, kept without saving, and a reply shows the one for its mood', async ({ app }) => {
+    await rpWithLook(app);
+    await app.click('#menu-btn');
+    await app.click('#open-personas');
+    await app.locator('#persona-list .persona-item', { hasText: 'Seraphina' }).click();
+    await app.locator('#pe-look-box').evaluate((d) => (d.open = true)); // (it stays open from the last time)
+    const box = app.locator('#pe-look-box .look-portraits');
+    await expect(box.locator('.look-mood')).toHaveCount(8);
+    const before = await app.evaluate(() => globalThis.__calls.gens.length);
+    await box.locator('.look-moods-all').click();
+    await expect(box.locator('.look-mood.drawn')).toHaveCount(8, { timeout: 30000 });
+    const gens = await app.evaluate((n) => globalThis.__calls.gens.slice(n), before);
+    expect(gens).toHaveLength(8);
+    expect(gens.every((g) => g.seed === 77 && g.prompt.startsWith('1girl, auburn hair, green cloak, upper body portrait'))).toBe(true);
+    expect(gens[1].prompt).toContain('happy, smiling');
+    // closed without Save: the portraits are kept all the same
+    await app.evaluate(() => document.querySelectorAll('.sheet.open [data-close]').forEach((x) => x.click()));
+    await send(app, 'MOODREPLY');
+    const reply = app.locator('.msg.assistant').last();
+    await expect(reply.locator('.msg-avatar[data-mood="happy"] img')).toHaveCount(1);
+    await expect(reply.locator('.rp-portrait')).toHaveCount(0); // "As the reply's picture" is the default
+    // after a restart: still there
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    await app.click('#menu-btn');
+    await app.locator('#conv-list .conv-item', { hasText: 'MOODREPLY' }).first().click();
+    await expect(app.locator('.msg.assistant').last().locator('.msg-avatar[data-mood="happy"] img')).toHaveCount(1);
+  });
+
+  test.describe('scene background, big portraits', () => {
+    test.use({ appSettings: { prefs: { rpBg: 'scene', rpPortraits: 'big' } } });
+    test('the model is asked for scenes; the place is drawn by itself (no one in it) and goes behind the chat', async ({ app, request }) => {
+      await rpWithLook(app);
+      // until the first place: the character's card art
+      await expect(app.locator('#chat-bg')).toBeVisible();
+      const bgUrl = () => app.locator('#chat-bg').evaluate((n) => n.style.getPropertyValue('--bg-url'));
+      const cardBg = await bgUrl();
+      const before = await app.evaluate(() => globalThis.__calls.gens.length);
+      await send(app, 'SCENEREPLY');
+      const reply = app.locator('.msg.assistant').last();
+      await expect(reply.locator('.rp-pic-card.scene .rp-pic-text')).toHaveText('🏞 the old mill');
+      await expect(reply.locator('.rp-pic-card.scene img')).toHaveCount(1, { timeout: 15000 });
+      const g = await app.evaluate((n) => globalThis.__calls.gens.slice(n), before);
+      expect(g).toHaveLength(1); // only the scene: other pictures wait for a tap
+      expect(g[0].prompt).toBe('an old watermill at dusk, mossy stones, scenery, no humans');
+      expect(g[0].negative).toContain('people');
+      expect(g[0].height).toBeGreaterThan(g[0].width);
+      await expect.poll(bgUrl).not.toBe(cardBg);
+      expect(await bgUrl()).toContain('data:image');
+      // big portraits: none drawn yet, so the reply keeps its avatar
+      await expect(reply.locator('.rp-portrait')).toHaveCount(0);
+      const reqs = (await (await request.get(MOCK + '/__requests')).json()).filter((r) => r.messages);
+      expect(String(reqs.at(-1).messages[0].content)).toContain('![scene: the place in a few words]');
+    });
+  });
+});
+
+// decision 415: a photo the character sends; a lorebook entry's picture words in a picture that names it
+test.describe('photos and lorebook pictures (decision 415)', () => {
+  const entry = { id: 'le_t', name: 'Tower', keys: ['Black Tower'], secondaryKeys: [], selective: false, logic: 'and_any', content: 'The Black Tower stands on the cliff.', enabled: true, constant: false, order: 100, position: 'before', depth: 4, role: 'system', probability: 100, wholeWords: true, caseSensitive: false, pic: 'black stone tower, red banners' };
+  test.use({ appSettings: { lorebooks: [{ id: 'lb_t', name: 'The coast', entries: [entry], scanDepth: 4, budgetTokens: 2048, recursive: true }], userPersonas: [{ id: 'up_x', name: 'Alex', description: '', lorebookId: 'lb_t' }], defaultUserPersonaId: 'up_x' } });
+  test('a photo tag is a photo card, drawn as a phone photo with the look and the lorebook words; the model is told how', async ({ app, request }) => {
+    await rpWithLook(app);
+    await send(app, 'PHOTOREPLY');
+    const reply = app.locator('.msg.assistant').last();
+    const card = reply.locator('.rp-pic-card.photo');
+    await expect(card.locator('.rp-pic-text')).toHaveText('📷 me at the tower');
+    const sys = String((await (await request.get(MOCK + '/__requests')).json()).filter((r) => r.messages).at(-1).messages[0].content);
+    expect(sys).toContain('![photo: a short caption]');
+    const before = await app.evaluate(() => globalThis.__calls.gens.length);
+    await card.locator('.rp-pic-draw').click();
+    await expect(card.locator('img')).toHaveCount(1, { timeout: 15000 });
+    const g = await app.evaluate((n) => globalThis.__calls.gens.slice(n), before);
+    expect(g).toHaveLength(1);
+    expect(g[0].prompt).toBe('smartphone photo, candid snapshot, 1girl, auburn hair, green cloak, black stone tower, red banners, Seraphina standing at the black tower, waving');
+    expect(g[0].seed).toBe(77);
+    expect(g[0].height).toBeGreaterThan(g[0].width);
+  });
+  test("an entry's picture words are set in its More options", async ({ app }) => {
+    await app.evaluate(() => document.querySelector('#settings-lorebooks').click());
+    await app.locator('#lb-list .persona-item', { hasText: 'The coast' }).click();
+    await app.locator('.lore-adv summary').first().click();
+    await expect(app.locator('.lore-pic').first()).toHaveValue('black stone tower, red banners');
+    await expect(app.locator('.lore-pic-test').first()).toBeVisible();
+  });
+});
+
+// decision 416: the pictures in a chat; a test picture of the look as the avatar
+test.describe('pictures in a chat, and an avatar from the look (decision 416)', () => {
+  test('a chat that is not a roleplay and has no pictures has no Pictures item (decision 451)', async ({ app }) => {
+    await send(app, 'hello');
+    await app.click('#chat-more-btn');
+    await app.click('#cm-more');
+    await expect(app.locator('#cm-export')).toBeVisible();
+    await expect(app.locator('#cm-gallery')).toBeHidden();
+  });
+  test('the chat menu shows the pictures drawn in it; one opens big; ✕ closes the grid', async ({ app }) => {
+    await rpWithLook(app);
+    await send(app, 'PICREPLY');
+    const reply = app.locator('.msg.assistant').last();
+    await reply.locator('.rp-pic-draw').click();
+    await expect(reply.locator('.rp-pic-card img')).toHaveCount(1, { timeout: 15000 });
+    await app.click('#chat-more-btn');
+    await app.click('#cm-more');
+    await app.click('#cm-gallery');
+    const g = app.locator('.pic-gallery');
+    await expect(g).toContainText('Pictures in this chat (1)');
+    await expect(g.locator('.pic-gallery-item img')).toHaveCount(1);
+    await expect(g.locator('figcaption')).toHaveText('🖼 Seraphina by the fire');
+    await g.locator('.pic-gallery-item img').click();
+    await expect(app.locator('#preview-sheet')).toHaveClass(/open/);
+    await app.evaluate(() => document.querySelectorAll('#preview-sheet [data-close]').forEach((x) => x.click()));
+    await g.locator('.pic-gallery-close').click();
+    await expect(g).toHaveCount(0);
+  });
+  test('a test picture of the look becomes the avatar when the character is saved', async ({ app }) => {
+    await rpWithLook(app);
+    await app.click('#menu-btn');
+    await app.click('#open-personas');
+    await app.locator('#persona-list .persona-item', { hasText: 'Seraphina' }).click();
+    await app.locator('#pe-look-box').evaluate((d) => (d.open = true));
+    const before = await app.locator('#pe-avatar img').getAttribute('src').catch(() => null);
+    await app.click('#pe-look-box .look-test');
+    await app.locator('#pe-look-box .look-use-avatar').click();
+    await expect(app.locator('#pe-look-box .look-use-avatar')).toHaveText('✓ The avatar – Save to keep it');
+    const now = await app.locator('#pe-avatar img').getAttribute('src');
+    expect(now).toMatch(/^data:image\/jpeg/);
+    expect(now).not.toBe(before);
+    await app.click('#pe-save');
+    await app.evaluate(() => document.querySelectorAll('.sheet.open [data-close]').forEach((x) => x.click()));
+    await expect(app.locator('#persona-avatar img')).toHaveAttribute('src', now); // the chat's header: Seraphina's new avatar
+  });
+});
+
+// decision 439: the Image Studio starts the engine – and loads Anima Turbo's drawing model for its size – while the
+// prompt is typed
+test('the Image Studio warms the image engine for the chosen model and size', async ({ app }) => {
+  await app.addInitScript(() => (globalThis.__files0 = [{ name: 'anima-turbo-11', bytes: 4305539620, folder: true }]));
+  await app.addInitScript(fakes);
+  await app.addInitScript(() => {
+    globalThis.__ramGb = 11.2;
+    globalThis.__ocmLocalDream.start = async (o) => ((globalThis.__calls.starts ||= []).push(o), { backend: 'npu' });
+  });
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await expect(app.locator('.od-row[data-id="anima-turbo-11"]')).toContainText('on this phone', { timeout: 10000 });
+  await toStudio(app);
+  // opening the Studio warms it for the model and size it has now
+  await expect.poll(() => app.evaluate(() => (globalThis.__calls.starts || []).length)).toBeGreaterThan(0);
+  await app.selectOption('#od-img-model', 'anima-turbo-11');
+  await app.selectOption('#od-shape', 'portrait');
+  await app.selectOption('#od-size', '512');
+  // tapping into the prompt: warmed for the size chosen since
+  await app.locator('#od-prompt').focus();
+  await expect.poll(() => app.evaluate(() => globalThis.__calls.starts.at(-1))).toMatchObject({ kind: 'animaturbo', width: 384, height: 672 });
 });

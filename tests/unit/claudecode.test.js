@@ -229,11 +229,14 @@ describe('start and stop', () => {
     expect(newSecret()).not.toBe(secret);
     const cmd = startCmd({ cwd: "/root/my 'proj' $(x)", secret, dir: '/x' });
     expect(cmd).toContain('--host 127.0.0.1 --port 0');
-    const launch = cmd.split('\n').find((l) => l.includes('setsid nohup python3'));
+    const launch = cmd.split('\n').find((l) => l.includes('setsid nohup '));
     expect(launch).not.toContain('0.0.0.0');
     expect(launch).not.toMatch(/--secret [^-]/); // never on a command line
     expect(cmd.split('\n').filter((l) => l.includes(secret))).toEqual([expect.stringMatching(/^printf '%s\\n' '[^']+' \| .* --secret-stdin -- claude-agent-acp > "\$D\/bridge.log" 2>&1 &$/)]);
     expect(cmd).not.toContain('$(x)');
+    // decision 404: Claude Code runs at a lower CPU priority, when Linux has nice
+    expect(cmd).toContain("N=''; command -v nice >/dev/null 2>&1 && N='nice -n 10'");
+    expect(launch).toContain('setsid nohup $N python3 ');
     expect(() => startCmd({ secret: 'short' })).toThrow();
     // decision 289: Linux gets the phone's time zone when it has it; a strange name is never put in the command
     const secret2 = 'b'.repeat(24);

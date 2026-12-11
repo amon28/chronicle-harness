@@ -68,9 +68,12 @@ JNIEXPORT void JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeInit(JNIEnv *env
     }
 }
 
-JNIEXPORT jlong JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeLoad(JNIEnv *env, jclass, jstring path, jint nCtx, jint nThreads, jint nThreadsBatch, jint draft, jboolean gpu, jstring draftPath, jint ngram) {
+JNIEXPORT jlong JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeLoad(JNIEnv *env, jclass, jstring path, jint nCtx, jint nThreads, jint nThreadsBatch, jint draft, jint accel, jstring draftPath, jint ngram) {
     chronicle::LoadOpts o;
-    o.gpu = gpu;
+    // 0 the CPU, 1 the GPU, 2 the NPU (decision 427), 3 the GPU without flash attention (decision 434)
+    o.gpu = accel == 1 || accel == 3;
+    o.no_fa = accel == 3;
+    o.npu = accel == 2;
     o.n_ctx = nCtx;
     o.n_threads = nThreads;
     o.n_threads_batch = nThreadsBatch;

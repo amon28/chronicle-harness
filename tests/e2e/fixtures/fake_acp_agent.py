@@ -128,7 +128,19 @@ for line in sys.stdin:
         caps = {"close": {}, "systemPrompt": {"mode": {"override": {}}}, "fork": {}}
         if STORE:
             caps["resume"] = {}
-        send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": False, "sessionCapabilities": caps}, "authMethods": []}})
+        # with a store it can also load a session, as claude-agent-acp: its history comes back as updates first
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": bool(STORE), "sessionCapabilities": caps}, "authMethods": []}})
+    elif m.get("method") == "session/load":
+        sid = m["params"]["sessionId"]
+        old = stored().get(sid)
+        if not old:
+            send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32603, "message": "Session not found"}})
+            continue
+        hist = sessions.get(sid, {}).get("hist", [])
+        sessions[sid] = {**old, "sets": [], "mcp": m["params"].get("mcpServers") or [], "meta": m["params"].get("_meta") or {}, "loaded": True, "hist": hist}
+        for h in hist:
+            upd(sid, {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": h.get("text", "")}})
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"configOptions": config(sessions[sid])}})
     elif m.get("method") == "session/resume":
         sid = m["params"]["sessionId"]
         old = stored().get(sid)
@@ -148,7 +160,8 @@ for line in sys.stdin:
     elif m.get("method") == "session/fork":
         src = sessions.get(m["params"]["sessionId"])
         hist = (src or {}).get("hist", [])
-        at = next((i for i, h in enumerate(hist) if h["cursor"] == m["params"].get("cursorId")), None)
+        # without a cursorId: the whole session (decision 389), as claude-agent-acp
+        at = len(hist) if "cursorId" not in m["params"] else next((i for i, h in enumerate(hist) if h["cursor"] == m["params"].get("cursorId")), None)
         if src is None or at is None:
             send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32602, "message": "no such cursor"}})
             continue
@@ -170,6 +183,7 @@ for line in sys.stdin:
         sid = m["params"]["sessionId"]
         # the time line the app puts first (decision 289): kept for "what-time", then set aside like Claude Code reads past it
         sent_at = ""
+        raw = text  # as Claude Code gets it: a slash command only when the message starts with it (decision 403)
         if text.startswith("[Sent ") and "]\n" in text:
             sent_at, text = text.split("\n", 1)
         if text.endswith("what-time"):
@@ -203,6 +217,16 @@ for line in sys.stdin:
         if last == "signed out":
             send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32000, "message": "Invalid API key · Please run /login"}})
             continue
+        if "has not written for" in text:
+            # the chat writes first (decision 392), in its own session
+            chunk(sid, "WROTE-FIRST in " + sid)
+            send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
+            continue
+        if text.split("\n")[-1].startswith("[Continue "):
+            # Continue on the last reply (decision 396): its words go on in the same session
+            chunk(sid, "CONTINUED in " + sid)
+            send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
+            continue
         if "[The user sent nothing – carry on." in text:
             # a "carry on" with nothing typed, sent into the chat's own session (decision 287)
             chunk(sid, "CARRY-ON in " + sid + (" with guidance" if "[For this reply only" in text else "") + " | prompt lines: " + str(text.count("\n") + 1))
@@ -232,6 +256,11 @@ for line in sys.stdin:
                 continue
             # Chronicle's background jobs on Claude Code (decision 169): show what the job got
             s = sessions[sid]
+            if "RPTESTLINE" in text:
+                # test_roleplay_reply on Claude Code (decision 418): what a new roleplay session gets
+                chunk(sid, "CC-RPTEST sp-roleplay=" + str("fiction roleplay" in s["sp"]) + " msg=" + str("RPTESTLINE" in text) + " phi=" + str("[How to write your reply" in text and "two paragraphs at most" in text) + " tools=" + json.dumps((s["meta"].get("claudeCode") or {}).get("options", {}).get("tools")))
+                send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
+                continue
             tools = (s["meta"].get("claudeCode") or {}).get("options", {}).get("tools")
             chunk(sid, "CC-JOB(model " + s["model"] + ", tools " + json.dumps(tools) + "): " + text.replace("\n", " ")[:80])
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
@@ -241,12 +270,12 @@ for line in sys.stdin:
             chunk(sid, "PING " + text.split("\n")[-1])
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
             continue
-        if text.startswith("/") and text != "/usage":
+        if raw.startswith("/") and raw != "/usage":
             # one of its slash commands: say which one it got, as it got it
             chunk(sid, "CMD " + text.split("\n")[-1])
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
             continue
-        if text == "/usage":
+        if raw == "/usage":
             for i in range(0, len(USAGE), 90): chunk(sid, USAGE[i:i + 90])
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
             continue

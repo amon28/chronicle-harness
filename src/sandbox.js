@@ -1,4 +1,5 @@
 // Per-chat workspace (files) + the Pyodide Python sandbox that works on it.
+import { sinceKey } from './typing.js';
 import { workspaces } from './store.js';
 import { forgetChat } from './shellfs.js';
 import { conflictName } from './mirror.js';
@@ -152,8 +153,6 @@ let saveTimers = {};
 const saving = new Set();
 // a save copies the changed files on the screen's thread (all of them, the first time): it waits while you type (decision
 // 244), at most 15 s
-let lastKey = -1e9;
-if (typeof addEventListener === 'function') for (const ev of ['keydown', 'input']) addEventListener(ev, () => (lastKey = Date.now()), { capture: true, passive: true });
 const TYPING_QUIET = 1500;
 const TYPING_MAX = 15000;
 export function saveWorkspace(w) {
@@ -163,7 +162,7 @@ export function saveWorkspace(w) {
   // the summary walks every file: once per burst of writes, not once per file (20,000 files copied in took
   // minutes when each write summarised the whole workspace again)
   const go = () => {
-    if (Date.now() - lastKey < TYPING_QUIET && Date.now() - first < TYPING_MAX) return (saveTimers[w.id] = setTimeout(go, 500));
+    if (sinceKey() < TYPING_QUIET && Date.now() - first < TYPING_MAX) return (saveTimers[w.id] = setTimeout(go, 500));
     delete saveTimers[w.id];
     summarize(w);
     const now = snapOf(w);

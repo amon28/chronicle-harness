@@ -18,7 +18,7 @@ A copy of NovaAnime's phone folder, with the four drawing pieces swapped for the
 
 ```bash
 wsl -d Ubuntu-22.04
-cd ~/chronicle-harness && git pull
+cd ~/chronicle-harness && git pull  # the packer that knows LoRA sizes
 T=~/nova/lora-test && rm -rf $T && mkdir -p $T
 cp ~/nova/phone/{text.bin,dec.bin,t5_embed_f16.raw,qwen_tokenizer.json,t5_tokenizer.json} $T/
 cp ~/nova/phone/qwen_embed_q8.raw $T/ 2>/dev/null || cp ~/nova/phone/qwen_embed_f16.raw $T/

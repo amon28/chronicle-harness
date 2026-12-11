@@ -1,6 +1,9 @@
+import { EXPRESSIONS_MAX, MOOD_NAMES, cleanExpressions } from './rpmoods.js';
 import { TOOL_GROUPS } from './toolset.js';
 import { planPersonaEdit, planLoreEdit, CARD_FIELDS, PERSONA_FIELDS } from './editpersona.js';
 import { newEntry } from './lore.js';
+import { keepTextPics } from './cardpics.js';
+import { pictureSettings, sameName } from './picmeta.js';
 import { PRESET_FIELD_HELP, STARTERS, planPresetChange, presetView, presets as presetList, findPreset } from './rppresets.js';
 // Tools that let the assistant make things for you: a chat persona, a lorebook, or a full roleplay character (card with
 // its own lorebook). Every one asks you first and nothing is added without a yes.
@@ -13,6 +16,27 @@ const IMAGE_ARG = { type: 'integer', description: 'Optional: use a picture the u
 // a picture you made or changed yourself – a crop, a make_image result, a file you downloaded (decision 311)
 const IMAGE_PATH_ARG = { type: 'string', description: 'Optional, instead of image: a picture file to use as its picture – one you made or edited (e.g. a crop saved as images/avatar.png, a make_image result), a workspace path, /phone/<path>, or an absolute path in the Linux shell. Save the file first, then pass its path here; there is no need to show it to the user and ask them to send it back.' };
 
+// how pictures drawn on the phone show a character (decision 431): the look the persona editor has, set by the tools
+const LOOK_ARG = {
+  type: 'object',
+  description: "Optional: how pictures drawn on this phone during roleplay show it (its look). Only the fields you give change; \"\" clears one. appearance: the character's features as comma-separated English image-model words, used in every picture that names them. style: the art style for every picture in a chat with them – scenes too (medium, rendering, line work, colours, lighting, quality words; from picture_settings). negative: what to leave out. model and loras: only ones this phone has (picture_settings lists them). seed: keeps the character looking the same.",
+  properties: {
+    appearance: { type: 'string', description: 'e.g. 1girl, silver hair, long braid, green eyes, black coat' },
+    style: { type: 'string', description: 'e.g. anime screencap, cel shading, soft lighting, pastel colors' },
+    negative: { type: 'string' },
+    model: { type: 'string', description: "An image model on this phone (id or name); \"\" for the Image Studio's" },
+    loras: { type: 'array', items: { type: 'object', properties: { file: { type: 'string' }, strength: { type: 'number' } }, required: ['file'] }, description: 'LoRA files on this phone, with their strength (1 = full)' },
+    seed: { type: 'integer' },
+    shape: { type: 'string', enum: ['', 'square', 'portrait', 'landscape'] },
+    size: { type: 'integer', enum: [512, 768, 1024] },
+    expressions: {
+      type: 'array',
+      description: `Characters: their own expressions (moods) for expression portraits, beside the built-in ${MOOD_NAMES.join(', ')} – the whole list (it replaces the one before; [] clears it), up to ${EXPRESSIONS_MAX}. name: one lowercase word; draw: image-model words for that face (the appearance is added); cues: word stems that show it in a reply's words ("smirk" matches smirks, smirking). A built-in name changes how that mood is drawn and adds cues to it. Draw them with draw_portraits.`,
+      items: { type: 'object', properties: { name: { type: 'string' }, draw: { type: 'string' }, cues: { type: 'array', items: { type: 'string' } } }, required: ['name'] },
+    },
+  },
+};
+
 const GROUPS = TOOL_GROUPS.map(([k]) => k);
 const TOOLS_ARGS = {
   tools: { type: 'boolean', description: 'Tools on (true) or off (false) when a chat with it starts. Leave out to use the app default (for a change: to keep it as it is).' },
@@ -23,6 +47,7 @@ const TOOLS_ARGS = {
   },
   add_tools: { type: 'array', items: { type: 'string' }, description: 'Single tools it gets although their group is not in toolset, by tool name (e.g. a writing persona with no groups that still keeps notes: ["memory"]; one that reads the calendar: ["calendar"]). Give the whole list – it replaces the one before; [] clears it. Leave out to keep it as it is.' },
   remove_tools: { type: 'array', items: { type: 'string' }, description: 'Single tools taken away although their group is on, by tool name (e.g. web on but no screenshot_page: ["screenshot_page"]). The whole list; [] clears it. Leave out to keep it as it is.' },
+  tool_kits: { type: 'array', items: { type: 'string' }, description: "The user's tool kits to give it, by name (read_persona shows a persona's kits and the ones there are). With a kit, the kits decide its tools; toolset, add_tools and remove_tools are kept for when the kits are taken off. The whole list; [] takes every kit off. Leave out to keep it as it is." },
 };
 const TOOL_NAME = /^[a-z][a-z0-9_]{1,60}$/;
 const names = (x) => (Array.isArray(x) ? [...new Set(x.map(String).filter((n) => TOOL_NAME.test(n)))] : null);
@@ -35,8 +60,10 @@ export function picksArg(a) {
   if (p.off && !p.off.length) delete p.off;
   return p.on || p.off ? { ...p, keepOn: !on, keepOff: !off } : { keepOn: !on, keepOff: !off };
 }
+/** tool_kits → kit names to give (undefined = keep them as they are). */
+export const kitsArg = (a) => (Array.isArray(a.tool_kits) ? [...new Set(a.tool_kits.map((n) => String(n || '').trim()).filter(Boolean))] : undefined);
 const toolsNote = (a) =>
-  [a.tools === false ? 'tools off' : a.tools === true ? 'tools on' : '', Array.isArray(a.toolset) ? `tools: ${a.toolset.length ? a.toolset.join(', ') : 'none'}` : '', names(a.add_tools) ? `single tools given: ${names(a.add_tools).join(', ') || 'none'}` : '', names(a.remove_tools) ? `single tools taken away: ${names(a.remove_tools).join(', ') || 'none'}` : ''].filter(Boolean).join(', ');
+  [a.tools === false ? 'tools off' : a.tools === true ? 'tools on' : '', Array.isArray(a.toolset) ? `tools: ${a.toolset.length ? a.toolset.join(', ') : 'none'}` : '', names(a.add_tools) ? `single tools given: ${names(a.add_tools).join(', ') || 'none'}` : '', names(a.remove_tools) ? `single tools taken away: ${names(a.remove_tools).join(', ') || 'none'}` : '', Array.isArray(a.tool_kits) ? `tool kits: ${a.tool_kits.join(', ') || 'none'}` : ''].filter(Boolean).join(', ');
 
 const EDIT_LIST = { type: 'array', items: { type: 'object', properties: { field: { type: 'string' }, old_text: { type: 'string' }, new_text: { type: 'string' }, replace_all: { type: 'boolean' } }, required: ['old_text', 'new_text'] } };
 export const creatorDefs = () => [
@@ -55,6 +82,20 @@ export const creatorDefs = () => [
     ['action'],
   ),
   fn(
+    'test_roleplay_reply',
+    `Try one roleplay reply without starting a chat, to check how a character and a roleplay preset behave together – e.g. when the user says replies come out too long, too short, or out of character. It builds the prompt exactly as a real chat would (the character's card and greeting, the preset's prompts, model, reasoning effort and samplers), sends one user message, and shows the reply with its length (words, paragraphs), whether it was cut off by the max length, where that limit comes from, the card's greeting and example lengths (models copy those), and every line of the preset or card that talks about length. Nothing is saved and nothing asks first, but each reply costs what one reply on that model costs. A preset on Claude Code is tested on Claude Code (the user's Claude plan; slower, as each reply starts its own session). To fix something: change the preset with roleplay_presets (or the character with edit_persona), then test again with the same message to compare. Use runs 2–3 when the length varies a lot.`,
+    {
+      character: { type: 'string', description: 'The roleplay character: its name or id (from list_personas)' },
+      preset: { type: 'string', description: 'A roleplay preset (name or id from roleplay_presets list), or "Standard"; leave out for the default preset every roleplay uses' },
+      message: { type: 'string', description: 'What the user says, as they would type it ({{user}} and {{char}} work). Default: a short, ordinary greeting. Use the kind of message the user complained about.' },
+      history: { type: 'array', items: { type: 'object', properties: { role: { type: 'string', enum: ['user', 'char'] }, text: { type: 'string' } }, required: ['role', 'text'] }, description: 'Optional earlier turns, oldest first, to test a reply later in a chat (instead of starting from the greeting)' },
+      runs: { type: 'integer', description: '1–3 replies to the same message, to see how much the length varies (default 1)' },
+      model: { type: 'string', description: 'Optional: a model id to try instead of the one the preset or character uses' },
+      show_prompt: { type: 'boolean', description: 'Also return the whole prompt that was sent (long)' },
+    },
+    ['character'],
+  ),
+  fn(
     'edit_persona',
     `Change part of an existing chat persona or roleplay character – the rest stays exactly as it is. Use this (not save_persona / save_character) to adjust something: a detail in the description, the tone of the prompt, the first message (greeting), extra greetings, the character's note, the picture, the tools. Call read_persona first to see the current text. "edits" are exact text replacements inside one field (old_text must match exactly, like edit_file); "set" replaces whole fields. Fields – persona: ${PERSONA_FIELDS.join(', ')} (greeting = the first message a roleplay with it opens with; alternate_greetings = the other first messages, swiped on it); character (a full card): ${CARD_FIELDS.join(', ')} (first_mes = the greeting; depth_prompt = the character's note, as text). Greetings can be added and removed with add_greetings / remove_greetings on both. The user approves the change first.`,
     {
@@ -65,6 +106,8 @@ export const creatorDefs = () => [
       remove_greetings: { type: 'array', items: { type: 'integer' }, description: 'Numbers (1-based, as read_persona lists them) of extra greetings to remove' },
       image: { ...IMAGE_ARG, description: 'Optional: make a picture the user sent in this chat its picture (1 = the most recent image they sent, 2 = the one before…)' },
       image_path: IMAGE_PATH_ARG,
+      look: LOOK_ARG,
+      draw_portraits: { type: 'array', items: { type: 'string' }, description: 'Characters: draw these expression portraits on this phone (mood names – built-in or its own expressions – or ["missing"] for every one not drawn yet), from its look after this change. Needs an appearance in the look and an image model on the phone; each takes a while.' },
       delete: { type: 'boolean', description: 'Delete this persona or character entirely (with its memories; asks first). Built-ins cannot be deleted.' },
       ...TOOLS_ARGS,
     },
@@ -82,6 +125,11 @@ export const creatorDefs = () => [
     },
     ['lorebook'],
   ),
+  fn(
+    'picture_settings',
+    "How a picture was drawn – e.g. the reference picture the user sent for a character – so roleplay pictures drawn on this phone can match its style. Reads the settings drawing apps keep inside a picture (prompt, negative prompt, model, LoRAs, seed, sampler: A1111/Forge, ComfyUI, NovelAI, InvokeAI, Fooocus, Civitai downloads, pictures made on this phone) and says which of its model and LoRAs this phone has. A picture without settings (a screenshot, or one a site or app saved again) gets its art style described instead. Then keep what fits in the character's look (look.style; look.model and look.loras only from this phone) with save_character or edit_persona.",
+    { image: { ...IMAGE_ARG, description: '1 = the most recent picture the user sent in this chat (default), 2 = the one before…' }, image_path: { type: 'string', description: 'Or a picture file: a workspace path, /phone/<path> or an absolute shell path' } },
+  ),
   fn('list_personas', "List the user's existing personas and roleplay characters (id, name, kind, whether built-in, description). Call this before creating or changing one so you update the right thing instead of making a copy.", {}),
   fn(
     'read_persona',
@@ -92,7 +140,7 @@ export const creatorDefs = () => [
   fn(
     'save_character',
     'Create a roleplay character for the user. Give the finished SillyTavern/Chub character card as JSON (chara_card_v2: {spec, spec_version, data:{name, description, personality, scenario, first_mes, mes_example, alternate_greetings, system_prompt, post_history_instructions, creator_notes, tags, character_book}}). An embedded character_book becomes the character\'s lorebook. The user is asked to approve first; it appears in their Roleplay list. To change a character later, call save_character again – a same-named character is updated only if the user agrees to add it as a new copy.',
-    { card: { type: 'object', description: 'The character card JSON (a JSON string also works)' }, replace: { type: 'string', description: 'To CHANGE an existing character instead of adding a new one: its name or id (see list_personas). Its card is replaced and its lorebook updated; the picture stays unless you pass image or image_path.' }, image: IMAGE_ARG, image_path: IMAGE_PATH_ARG, ...TOOLS_ARGS },
+    { card: { type: 'object', description: 'The character card JSON (a JSON string also works)' }, replace: { type: 'string', description: 'To CHANGE an existing character instead of adding a new one: its name or id (see list_personas). Its card is replaced and its lorebook updated; the picture stays unless you pass image or image_path.' }, image: IMAGE_ARG, image_path: IMAGE_PATH_ARG, look: LOOK_ARG, ...TOOLS_ARGS },
     ['card'],
   ),
   fn(
@@ -117,13 +165,14 @@ export const creatorDefs = () => [
       ...TOOLS_ARGS,
       image: IMAGE_ARG,
       image_path: IMAGE_PATH_ARG,
+      look: LOOK_ARG,
     },
     ['name', 'prompt'],
   ),
 ];
 
 export const creatorPrompt = () =>
-  '- Before changing something the user already has (a persona, a character, even the Persona Maker itself), call list_personas and read_persona, then change it in place – for a small change use edit_persona / edit_lorebook (only what changes; the rest stays exactly as it is), and save_persona / save_character with replace only to rewrite it completely. Never make a second copy. You can create things for the user: save_character (a full roleplay character card with its lorebook), save_lorebook, and save_persona (a chat assistant). Give each one only the tools it needs with tools/toolset (and single tools with add_tools / remove_tools – e.g. a light persona that keeps only memory) – a roleplay character usually needs none or just web, which keeps its prompt small. To give one a picture: image: 1 for the picture the user sent last, or image_path for a file you made or cropped (workspace path, /phone/<path> or a shell path) – also with edit_persona. Each asks the user to approve, so make the real thing and call the tool rather than pasting it into chat. For a big character, keep each call small: save_character with the card (a short lorebook at most), then save_lorebook with attach_to for a large one – one huge call can get cut off and fail. If the user has creation skills (character-sheet, lorebook, scenario, initial-message, example-dialogue…), load them with use_skill first.\n- When the user wants a new ability from an MCP server (GitHub, a database, a service), use manage_mcp: search the registry, add the server (they approve it), then test it; switch off tools they will not need. Tokens and secret values are never yours to set – ask them to enter those in Settings › Connections › MCP servers.';
+  '- Before changing something the user already has (a persona, a character, even the Persona Maker itself), call list_personas and read_persona, then change it in place – for a small change use edit_persona / edit_lorebook (only what changes; the rest stays exactly as it is), and save_persona / save_character with replace only to rewrite it completely. Never make a second copy. When roleplay replies come out wrong (too long, too short, out of character), test_roleplay_reply shows a real reply from the character with a preset and what shapes its length; change one thing, then test again with the same message. You can create things for the user: save_character (a full roleplay character card with its lorebook), save_lorebook, and save_persona (a chat assistant). Give each one only the tools it needs with tools/toolset (and single tools with add_tools / remove_tools – e.g. a light persona that keeps only memory) – a roleplay character usually needs none or just web, which keeps its prompt small. To give one a picture: image: 1 for the picture the user sent last, or image_path for a file you made or cropped (workspace path, /phone/<path> or a shell path) – also with edit_persona. To show pictures inside a greeting, the description or the creator\'s notes (shown in the chat and on the character\'s page, never sent to a model), write ![caption](path) – or <img src="path"> in a designed HTML text – with the same kinds of path: on saving, the app keeps a copy of each picture and the text then points at card-pic:…; keep those addresses as they are when you edit the text. When the user sends a reference picture for a character (or asks for pictures in a style), call picture_settings on it: it reads the prompt, model and LoRAs it was drawn with, or gets its art style described; then keep the style (and the character\'s appearance) in its look, so pictures drawn in roleplay match it. Each asks the user to approve, so make the real thing and call the tool rather than pasting it into chat. For a big character, keep each call small: save_character with the card (a short lorebook at most), then save_lorebook with attach_to for a large one – one huge call can get cut off and fail. If the user has creation skills (character-sheet, lorebook, scenario, initial-message, example-dialogue…), load them with use_skill first.\n- When the user wants a new ability from an MCP server (GitHub, a database, a service), use manage_mcp: search the registry, add the server (they approve it), then test it; switch off tools they will not need. Tokens and secret values are never yours to set – ask them to enter those in Settings › Connections › MCP servers.';
 
 const asObject = (v, what) => {
   let x = v;
@@ -158,6 +207,107 @@ async function pickImage(args, ctx, deps = {}) {
 
 /** How the picture is named to the user (asking) or the model (the result). */
 const picLabel = (args, told = false) => (String(args.image_path || '').trim() ? `the picture ${String(args.image_path).trim().split('/').pop()}` : told ? 'the picture they sent' : 'the picture you sent');
+
+// the texts that can show pictures from files (decision 430): what the user reads – greetings, description, notes
+const CARD_PIC_FIELDS = ['description', 'personality', 'scenario', 'first_mes', 'mes_example', 'creator_notes', 'alternate_greetings'];
+const PERSONA_PIC_FIELDS = ['description', 'greeting', 'alternate_greetings'];
+/**
+ * The local pictures in obj's texts (those that differ from before): read and kept, the texts changed in place to
+ * point at the kept copies. → [{ hash, url, path, caption }] to store once the user agrees.
+ */
+async function textPics(obj, fields, deps, before = {}) {
+  if (!obj) return [];
+  const texts = {};
+  for (const f of fields) if (obj[f] != null && JSON.stringify(obj[f]) !== JSON.stringify(before[f])) texts[f] = obj[f];
+  const r = await keepTextPics(texts, deps.imageFile);
+  Object.assign(obj, r.texts);
+  return r.pics;
+}
+const picsLabel = (pics) => (pics.length ? `${pics.length === 1 ? 'a picture' : `${pics.length} pictures`} in its texts (${pics.map((p) => p.path.split('/').pop()).join(', ')})` : '');
+async function storePics(ctx, pics) {
+  if (!pics.length) return;
+  if (!ctx.creator.textPics) throw new Error('Pictures in texts cannot be kept here.');
+  await ctx.creator.textPics(pics);
+}
+
+/**
+ * The look asked for (decision 431), checked: a model or LoRA must be one this phone has (by id, file or a close name),
+ * else an error that lists what it has. → the fields to change ("" clears), or null when none.
+ */
+function planLook(v, ctx) {
+  if (v == null) return null;
+  const x = asObject(v, 'look');
+  const out = {};
+  const choices = ctx.creator.imageChoices?.() || null;
+  const text = (k) => (x[k] == null ? undefined : String(x[k]));
+  if (text('appearance') !== undefined || text('words') !== undefined) out.words = text('appearance') ?? text('words');
+  for (const k of ['style', 'negative', 'shape']) if (text(k) !== undefined) out[k] = text(k);
+  if (x.seed !== undefined) out.seed = x.seed === null ? '' : x.seed;
+  if (x.size != null) out.size = x.size;
+  if (x.model != null) {
+    const m = String(x.model).trim();
+    const list = choices?.models || [];
+    const hit = m && (list.find((c) => c.id === m || c.name.toLowerCase() === m.toLowerCase()) || list.find((c) => sameName(c.name, m) || sameName(c.id, m)));
+    if (m && !hit) throw new Error(`No image model "${m}" on this phone – ${list.length ? `it has: ${list.map((c) => `${c.name} (${c.id})`).join(', ')}` : 'it has none yet'}. Leave out model to draw with the Image Studio's.`);
+    out.model = hit ? hit.id : '';
+  }
+  if (x.expressions != null) {
+    if (x.expressions !== '' && !Array.isArray(x.expressions)) throw new Error('look.expressions must be a list of {name, draw, cues}');
+    out.expressions = cleanExpressions(x.expressions || []);
+    if (Array.isArray(x.expressions) && x.expressions.length && !out.expressions.length) throw new Error('look.expressions: each needs a name (one word) and draw or cues');
+  }
+  if (x.loras != null) {
+    if (!Array.isArray(x.loras)) throw new Error('look.loras must be a list of {file, strength}');
+    const lib = (choices?.loras || []).filter((l) => !l.why);
+    out.loras = x.loras.slice(0, 4).map((l) => {
+      const f = String(l?.file || l?.name || '').trim();
+      const hit = lib.find((c) => c.file === f) || lib.find((c) => sameName(c.file, f));
+      if (!hit) throw new Error(`No LoRA "${f}" on this phone – ${lib.length ? `it has: ${lib.map((c) => c.file).join(', ')}` : 'it has none'}. Leave it out.`);
+      return { file: hit.file, strength: Number(l.strength ?? l.weight ?? 1) };
+    });
+  }
+  return Object.keys(out).length ? out : null;
+}
+const LOOK_NAMES = { words: 'appearance', style: 'art style', negative: 'leave out', model: 'model', loras: 'LoRAs', seed: 'seed', shape: 'shape', size: 'size', expressions: 'own expressions' };
+const lookLabel = (look) => (look ? `look (${Object.keys(look).map((k) => LOOK_NAMES[k] || k).join(', ')})` : '');
+const lookShown = (look) => (look?.style ? `\n\nArt style: ${look.style.slice(0, 300)}` : '') + (look?.words ? `\n\nAppearance: ${look.words.slice(0, 300)}` : '') + (look?.expressions?.length ? `\n\nOwn expressions: ${look.expressions.map((o) => o.name).join(', ')}` : '');
+
+/** The picture picture_settings reads: its own bytes (the file as sent, settings and all) → { bytes, label, url?, path? } */
+async function pictureSource(args, ctx, deps) {
+  const path = String(args.image_path || '').trim();
+  if (path) {
+    if (!deps.imageBytes) throw new Error('A picture file cannot be read here – use image (a picture the user sent) instead.');
+    return { bytes: await deps.imageBytes(path), label: path.split('/').pop(), path };
+  }
+  const n = Math.max(1, Number(args.image) || 1);
+  const url = ctx.userImage?.(n);
+  if (!url) throw new Error(`The user has not sent ${n === 1 ? 'a picture' : `${n} pictures`} in this chat – ask them to send it, or give image_path.`);
+  // the file as attached is kept in the chat's files (the model is shown a smaller copy, without its settings)
+  const kept = ctx.userImagePath?.(n);
+  if (kept && deps.imageBytes) {
+    const bytes = await deps.imageBytes(kept).catch(() => null);
+    if (bytes) return { bytes, label: kept.split('/').pop(), url, sent: true };
+  }
+  const bin = atob(url.split(',')[1] || '');
+  return { bytes: Uint8Array.from(bin, (c) => c.charCodeAt(0)), label: 'the picture they sent', url, sent: true, copy: true };
+}
+
+/** What the phone has of a picture's model and LoRAs. */
+function onPhone(set, choices) {
+  const models = choices?.models || [];
+  const lib = (choices?.loras || []).filter((l) => !l.why);
+  const m = set.model ? models.find((c) => sameName(c.name, set.model) || sameName(c.id, set.model)) : null;
+  const lines = [];
+  if (set.model) lines.push(`Model: ${set.model}${m ? ` – on this phone as ${m.name} (${m.id})` : ' – not on this phone'}`);
+  for (const l of set.loras || []) {
+    const hit = lib.find((c) => sameName(c.file, l.name));
+    lines.push(`LoRA: ${l.name} at ${l.weight}${hit ? ` – on this phone as ${hit.file}` : ' – not on this phone'}`);
+  }
+  lines.push(models.length ? `This phone draws with: ${models.map((c) => `${c.name} (${c.id}${c.style ? `, ${c.style}` : ''})`).join('; ')}${lib.length ? `. Its LoRAs: ${lib.map((c) => c.file).join(', ')}` : ''}.` : 'No image model is on this phone yet (the user downloads one in On-device models › Image), so only the words can be kept for now.');
+  return lines;
+}
+
+const STYLE_ASK = 'Describe only the art style of this picture, as one line of comma-separated words an image model understands: the medium (anime, digital painting, watercolor, 3d render, photo…), rendering and shading, line work, colours, lighting, detail and quality words, and an artist-like or era style if it is clear. Leave out the people, their clothes and what happens.';
 
 /** A "not found" the model can act on: what matched, or what exists. */
 function lookupError(q, found, ctx, wantCharacter) {
@@ -218,8 +368,63 @@ async function runPresetTool(args, ctx) {
   return { ok: true, result: plan.result + model, display: { path: args.name || args.preset || '' } };
 }
 
+/** test_roleplay_reply (decision 387): ctx.rpTest(opts, signal, onStatus) makes the reply (engine.js hooks.rpTest). */
+async function runRpTest(args, ctx) {
+  if (!ctx.rpTest || !ctx.creator) return { ok: false, result: 'Testing roleplay replies is not available here.', display: { error: 'unavailable' } };
+  const q = String(args.character || '').trim();
+  const found = ctx.creator.find(q);
+  if (!found || found.ambiguous) throw new Error(lookupError(q, found, ctx, false));
+  let presetId;
+  const pq = String(args.preset ?? '').trim();
+  if (/^standard$/i.test(pq)) presetId = '';
+  else if (pq) {
+    const p = findPreset(presetList(ctx.presets?.settings?.() || {}), pq);
+    if (!p) throw new Error(`No preset “${pq}” – roleplay_presets list shows them`);
+    if (p.ambiguous) throw new Error(`More than one preset matches: ${p.ambiguous.join(', ')} – give its id`);
+    presetId = p.id;
+  }
+  const history = Array.isArray(args.history) ? args.history.filter((h) => h && String(h.text || '').trim()).map((h) => ({ role: h.role === 'user' ? 'user' : 'char', text: String(h.text) })) : [];
+  const r = await ctx.rpTest({ characterId: found.id, presetId, message: String(args.message || ''), history, modelId: String(args.model || '').trim(), runs: args.runs }, ctx.signal, ctx.onStatus);
+  return { ok: !r.runs.every((x) => x.error), result: rpTestReport(r, args.show_prompt === true), display: { path: `${r.character} · ${r.preset}` } };
+}
+
+const MAX_REPLY = 6000;
+/** The test's result as the model reads it: settings in effect, then each reply with its numbers, then hints. */
+export function rpTestReport(r, showPrompt = false) {
+  const L = [];
+  const sampl = Object.entries(r.samplers || {}).map(([k, v]) => `${k} ${Array.isArray(v) ? JSON.stringify(v) : v}`).join(', ');
+  L.push(`Test of ${r.character} with the preset "${r.preset}" – model ${r.model}${r.effort ? `, reasoning ${r.effort}` : ''}. Nothing was saved.`);
+  if (r.claudeCode) L.push("Made by Claude Code on the user's Claude plan, in a one-off session: the prompt is what a new Claude Code roleplay session gets (its session prompt, then the message with the roleplay context), so this is like the first reply of a new session. Later in a long chat Claude Code also has every earlier message in its session.");
+  L.push(`Samplers sent: ${sampl || 'none (the model’s defaults)'}. Max reply length (max_tokens) from ${r.maxFrom}.`);
+  const tr = Object.entries(r.trims || {}).filter(([, v]) => v).map(([k]) => k);
+  if (tr.length) L.push(`Clean-up after the reply (the Roleplay page): ${tr.join(', ')} – the numbers below are for the reply as the user sees it.`);
+  const c = r.card || {};
+  L.push(`Card: greeting ${c.greetingWords} words${c.altGreetingWords?.length ? `, other greetings ${c.altGreetingWords.join('/')} words` : ''}; example replies ${c.exampleReplyWords?.length ? `${c.exampleReplyWords.join('/')} words` : 'none'}; description ${c.descriptionWords} words.`);
+  const f = r.fields || {};
+  L.push(`Preset prompts (words): main ${f.rpMain}, instructions after the chat ${f.rpPhi}, author's note ${f.rpNote}, prefill ${f.rpPrefill}. Prompt sent: ${r.prompt.parts} messages, about ${Math.round(r.prompt.chars / 4)} tokens.`);
+  if (r.lengthSays?.length) {
+    L.push('', 'Lines that speak about length:');
+    for (const x of r.lengthSays) L.push(`- ${x.where}: “${x.line}”`);
+  } else L.push('', 'Nothing in the preset or the card says how long a reply should be.');
+  r.runs.forEach((x, i) => {
+    L.push('', `--- Reply ${i + 1}${r.runs.length > 1 ? ` of ${r.runs.length}` : ''}: ${x.error ? `FAILED (${x.error})` : `${x.words} words, ${x.paragraphs} paragraph${x.paragraphs === 1 ? '' : 's'}, ${x.chars} characters`}${x.usage?.completion_tokens ? `, ${x.usage.completion_tokens} tokens` : ''}, ${(x.ms / 1000).toFixed(1)} s${x.thought ? `, plus ${x.thought} characters of thinking` : ''}`);
+    if (x.finish === 'length') L.push(`It was CUT OFF at the max length (max_tokens ${x.maxTokens ?? r.samplers?.max_tokens ?? '?'}): the model wanted to write more. A lower max_tokens only cuts replies; to make them shorter, say so in the prompts.`);
+    if (!x.error && x.rawWords !== x.words) L.push(`(The model wrote ${x.rawWords} words; the clean-up left ${x.words}.)`);
+    const t = x.shown || '';
+    L.push(t.length > MAX_REPLY ? `${t.slice(0, MAX_REPLY)}\n… [${t.length - MAX_REPLY} more characters]` : t || '(empty)');
+  });
+  const ok = r.runs.filter((x) => !x.error);
+  if (ok.length > 1) L.push('', `Lengths: ${ok.map((x) => x.words).join(', ')} words.`);
+  if (showPrompt) {
+    const text = r.prompt.messages.map((m) => `[${m.role}]\n${typeof m.content === 'string' ? m.content : JSON.stringify(m.content)}`).join('\n\n');
+    L.push('', '=== The prompt sent ===', text.length > 30000 ? `${text.slice(0, 30000)}\n… [cut: ${text.length - 30000} more characters]` : text);
+  }
+  return L.join('\n');
+}
+
 export async function runCreatorTool(name, args, ctx, deps = {}) {
   if (name === 'roleplay_presets') return runPresetTool(args, ctx);
+  if (name === 'test_roleplay_reply') return runRpTest(args, ctx);
   if (!ctx.creator) return { ok: false, result: 'Creating things is not available here.', display: { error: 'unavailable' } };
   if (name === 'list_personas') {
     const l = ctx.creator.list();
@@ -245,6 +450,36 @@ export async function runCreatorTool(name, args, ctx, deps = {}) {
     }
     return { ok: true, result: `${text}\n\nIts picture (${label}) is shown to you in the next message.`, images, display: { path: p.name } };
   }
+  if (name === 'picture_settings') {
+    const src = await pictureSource(args, ctx, deps);
+    const set = pictureSettings(src.bytes);
+    const choices = ctx.creator.imageChoices?.() || null;
+    const keep = 'To draw roleplay pictures like it, keep in the look (save_character / edit_persona look): style = its art-style words (medium, rendering, lighting, quality and artist-like words – not the character), appearance = the character\'s own features, and model / loras only from those this phone has.';
+    if (set) {
+      const lines = [`Settings kept in ${src.label} (${set.source}):`, `Prompt: ${set.prompt || '(none)'}`];
+      if (set.negative) lines.push(`Negative prompt: ${set.negative}`);
+      const more = [set.seed != null && `seed ${set.seed}`, set.steps && `${set.steps} steps`, set.sampler && `sampler ${set.sampler}`, set.cfg != null && `CFG ${set.cfg}`, set.width && set.height && `${set.width}×${set.height}`].filter(Boolean);
+      if (more.length) lines.push(`Also: ${more.join(', ')}.`);
+      lines.push(...onPhone(set, choices), '', keep, 'A seed only gives the same picture with the same model, so keep it only with a model the phone has.');
+      return { ok: true, result: lines.join('\n'), display: { path: src.label } };
+    }
+    const none = `${src.label} keeps no drawing settings${src.copy ? ' (only the smaller copy you were shown was found – the file as sent is not in this chat\'s files)' : ' (a screenshot, or a picture an app or site saved again, loses them)'}.`;
+    const phone = onPhone({ loras: [] }, choices).join('\n');
+    if (ctx.vision) {
+      if (src.sent) return { ok: true, result: `${none} Look at it (you were shown it in this chat) and write its art style as comma-separated image-model words.\n${phone}\n\n${keep}`, display: { path: src.label } };
+      const url = deps.shrinkImage ? await deps.shrinkImage(src.bytes, src.path || 'picture.png') : null;
+      if (url) return { ok: true, result: `${none} It is shown to you in the next message: write its art style as comma-separated image-model words.\n${phone}\n\n${keep}`, images: [{ path: src.label, url }], display: { path: src.label } };
+    }
+    if (ctx.describeImages) {
+      ctx.onStatus?.('describing its style…');
+      const url = src.url || (deps.shrinkImage ? await deps.shrinkImage(src.bytes, src.path || 'picture.png') : null);
+      if (url) {
+        const d = await ctx.describeImages([{ path: src.label, url }], STYLE_ASK, ctx.signal);
+        return { ok: true, result: `${none} Its art style, described by ${d.model} (you cannot see pictures):\n${d.text}\n${phone}\n\n${keep}`, display: { path: src.label } };
+      }
+    }
+    return { ok: true, result: `${none} This model cannot see pictures and no vision model is available to describe it – ask the user what style it is.\n${phone}`, display: { path: src.label } };
+  }
   if (name === 'save_character') {
     const raw = asObject(args.card, 'card');
     const data = raw.data && (raw.spec || raw.data.name) ? raw.data : raw;
@@ -252,14 +487,17 @@ export async function runCreatorTool(name, args, ctx, deps = {}) {
     if (!String(data.description || '').trim()) throw new Error('The card needs a description');
     const card = raw.data && raw.spec ? raw : { spec: 'chara_card_v2', spec_version: '2.0', data };
     const image = await pickImage(args, ctx, deps);
+    const pics = await textPics(card.data, CARD_PIC_FIELDS, deps);
+    const look = planLook(args.look, ctx);
     const n = entryCount(card.data.character_book);
-    const summary = `Add the character “${card.data.name}”?\n\n${String(card.data.description).replace(/\s+/g, ' ').slice(0, 220)}…\n\n${[card.data.first_mes ? 'first message' : '', card.data.alternate_greetings?.length ? `${card.data.alternate_greetings.length} extra greetings` : '', card.data.mes_example ? 'example dialogue' : '', n ? `lorebook with ${n} entries` : '', image ? picLabel(args) : '', toolsNote(args)].filter(Boolean).join(' · ')}`;
+    const summary = `Add the character “${card.data.name}”?\n\n${String(card.data.description).replace(/\s+/g, ' ').slice(0, 220)}…\n\n${[card.data.first_mes ? 'first message' : '', card.data.alternate_greetings?.length ? `${card.data.alternate_greetings.length} extra greetings` : '', card.data.mes_example ? 'example dialogue' : '', n ? `lorebook with ${n} entries` : '', image ? picLabel(args) : '', picsLabel(pics), lookLabel(look), toolsNote(args)].filter(Boolean).join(' · ')}${lookShown(look)}`;
     const target = args.replace ? ctx.creator.find(String(args.replace), 'character') : null;
     if (args.replace && (!target || target.ambiguous || !target.character)) throw new Error(lookupError(args.replace, target, ctx, true));
     const no = await approve(ctx, target ? summary.replace(/^Add the character/, 'Replace the character').replace('?\n', ` (keeps its place in your list)?\n`) : summary);
     if (no) return declined(no);
-    const r = await ctx.creator.character(card, image, target?.id, { tools: args.tools, toolset: args.toolset, toolPicks: picksArg(args) });
-    return { ok: true, result: `${r.updated ? 'Updated' : 'Added'} ${r.name}${r.lorebook ? ` with a ${r.lorebook}-entry lorebook` : ''}${image ? ` and ${picLabel(args, true)}` : ''}. The user finds it in their Roleplay list.`, display: { path: r.name } };
+    await storePics(ctx, pics);
+    const r = await ctx.creator.character(card, image, target?.id, { tools: args.tools, toolset: args.toolset, toolPicks: picksArg(args), toolKits: kitsArg(args), look: look || undefined });
+    return { ok: true, result: `${r.updated ? 'Updated' : 'Added'} ${r.name}${r.lorebook ? ` with a ${r.lorebook}-entry lorebook` : ''}${image ? ` and ${picLabel(args, true)}` : ''}.${pics.length ? ` ${pics.length === 1 ? 'The picture' : `The ${pics.length} pictures`} in its texts ${pics.length === 1 ? 'is' : 'are'} kept in the app (the text now points at card-pic:… – leave those as they are).` : ''} The user finds it in their Roleplay list.`, display: { path: r.name } };
   }
   if (name === 'edit_persona') {
     const cur = readPersona(ctx, args.persona);
@@ -272,19 +510,33 @@ export async function runCreatorTool(name, args, ctx, deps = {}) {
     }
     const plan = planPersonaEdit(cur, args);
     const image = await pickImage(args, ctx, deps);
+    const pics = plan.card ? await textPics(plan.card, CARD_PIC_FIELDS, deps, cur.card || {}) : await textPics(plan.persona, PERSONA_PIC_FIELDS, deps, cur);
+    const look = planLook(args.look, ctx);
     const tsn = toolsNote(args);
-    const what = [...plan.changed, image ? `picture (${picLabel(args)})` : '', tsn].filter(Boolean).join(', ');
+    // expression portraits drawn on the phone (decision 443): which ones, checked before the user is asked
+    const draw = Array.isArray(args.draw_portraits) && args.draw_portraits.length ? ctx.creator.portraitPlan?.(cur.id, args.draw_portraits, look) : null;
+    if (Array.isArray(args.draw_portraits) && args.draw_portraits.length && !draw) throw new Error('Portraits cannot be drawn here');
+    if (draw?.error) throw new Error(draw.error);
+    const drawLabel = draw?.moods.length ? `draw ${draw.moods.length === 1 ? 'the portrait' : `${draw.moods.length} portraits`} (${draw.moods.join(', ')})` : '';
+    const what = [...plan.changed, image ? `picture (${picLabel(args)})` : '', picsLabel(pics), lookLabel(look), tsn, drawLabel].filter(Boolean).join(', ');
+    if (!what && draw) throw new Error('Every portrait asked for is drawn already – name the moods to draw them again');
     // the new greetings are shown in full: they are what the chats will open with
     const greet = plan.card ? [plan.card.first_mes !== cur.card?.first_mes ? plan.card.first_mes : ''] : [plan.persona.greeting !== (cur.greeting || '') ? plan.persona.greeting : ''];
     const shown = greet.filter((g) => g && g.trim()).map((g) => `\n\nGreeting: ${g.slice(0, 400)}${g.length > 400 ? '…' : ''}`).join('');
-    const no = await approve(ctx, `Change ${cur.character ? 'the character' : 'the persona'} “${cur.name}”: ${what}?${shown}`, 'Change it');
+    const no = await approve(ctx, `Change ${cur.character ? 'the character' : 'the persona'} “${cur.name}”: ${what}?${shown}${lookShown(look)}`, 'Change it');
     if (no) return declined(no);
-    await ctx.creator.edit(cur.id, { persona: plan.persona, card: plan.card, image, tools: typeof args.tools === 'boolean' ? args.tools : undefined, toolset: Array.isArray(args.toolset) ? args.toolset.filter((g) => GROUPS.includes(g)) : undefined, toolPicks: picksArg(args) });
+    await storePics(ctx, pics);
+    await ctx.creator.edit(cur.id, { persona: plan.persona, card: plan.card, image, look: look || undefined, tools: typeof args.tools === 'boolean' ? args.tools : undefined, toolset: Array.isArray(args.toolset) ? args.toolset.filter((g) => GROUPS.includes(g)) : undefined, toolPicks: picksArg(args), toolKits: kitsArg(args) });
     // when it shows (decision 270): a greeting is how a NEW chat opens – a chat already going keeps its first message
     const greetChanged = plan.changed.some((c) => /greeting|first_mes/.test(c));
-    const rest = plan.changed.some((c) => !/greeting|first_mes/.test(c)) || image || tsn;
+    const rest = plan.changed.some((c) => !/greeting|first_mes/.test(c)) || image || look || pics.length || tsn;
     const when = [greetChanged && 'the greetings are used by chats started from now on (a chat already going keeps the first message it opened with)', rest && 'the rest applies to every chat with it from its next reply'].filter(Boolean).join('; ');
-    return { ok: true, result: `Changed “${cur.name}”: ${what}. Everything else is as it was.${when ? ` When it shows: ${when}.` : ''}`, display: { path: cur.name } };
+    let drew = '';
+    if (draw?.moods.length) {
+      const d = await ctx.creator.drawPortraits(cur.id, draw.moods);
+      drew = ` Portraits: ${d.drawn.length ? `drew ${d.drawn.join(', ')}` : 'none drawn'}${d.error ? ` – stopped: ${d.error}` : ''}.`;
+    }
+    return { ok: true, result: `Changed “${cur.name}”: ${what}. Everything else is as it was.${when ? ` When it shows: ${when}.` : ''}${drew}`, display: { path: cur.name } };
   }
   if (name === 'edit_lorebook') {
     const book = ctx.creator.findLorebook(String(args.lorebook || ''));
@@ -316,12 +568,16 @@ export async function runCreatorTool(name, args, ctx, deps = {}) {
     const title = String(args.name || '').trim();
     const prompt = String(args.prompt || '').trim();
     if (!title || !prompt) throw new Error('name and prompt are required');
+    const texts = { description: String(args.description || '') };
+    const pics = await textPics(texts, ['description'], deps);
+    const look = planLook(args.look, ctx);
     const existing = ctx.creator.find(String(args.id || title), args.id ? undefined : 'persona');
     if (existing?.ambiguous) throw new Error(lookupError(args.id || title, existing, ctx, false));
     if (existing?.character) throw new Error(`“${existing.name}” (${existing.id}) is a roleplay character – change it with save_character and replace: "${existing.id}"`);
-    const no = await approve(ctx, `${existing ? 'Update' : 'Add'} the persona “${title}”${existing?.builtin ? ' (a built-in persona – it can be restored to the original in its editor)' : ''}${image ? ` with ${picLabel(args)}` : ''}?\n\n${String(args.description || prompt).replace(/\s+/g, ' ').slice(0, 220)}${toolsNote(args) ? `\n\n${toolsNote(args)}` : ''}`);
+    const no = await approve(ctx, `${existing ? 'Update' : 'Add'} the persona “${title}”${existing?.builtin ? ' (a built-in persona – it can be restored to the original in its editor)' : ''}${image ? ` with ${picLabel(args)}` : ''}${pics.length ? `${image ? ' and' : ' with'} ${picsLabel(pics)}` : ''}${look ? ` and its ${lookLabel(look)}` : ''}?\n\n${String(args.description || prompt).replace(/\s+/g, ' ').slice(0, 220)}${toolsNote(args) ? `\n\n${toolsNote(args)}` : ''}${lookShown(look)}`);
     if (no) return declined(no);
-    const r = await ctx.creator.persona({ name: title, prompt, description: String(args.description || '').slice(0, 120), emoji: String(args.emoji || '').slice(0, 4), tools: typeof args.tools === 'boolean' ? args.tools : undefined, toolset: Array.isArray(args.toolset) ? args.toolset.filter((g) => GROUPS.includes(g)) : undefined, toolPicks: picksArg(args), image, id: existing?.id });
+    await storePics(ctx, pics);
+    const r = await ctx.creator.persona({ name: title, prompt, description: texts.description.slice(0, pics.length ? 400 : 120), emoji: String(args.emoji || '').slice(0, 4), tools: typeof args.tools === 'boolean' ? args.tools : undefined, toolset: Array.isArray(args.toolset) ? args.toolset.filter((g) => GROUPS.includes(g)) : undefined, toolPicks: picksArg(args), toolKits: kitsArg(args), image, look: look || undefined, id: existing?.id });
     return { ok: true, result: `${r.updated ? 'Updated' : 'Added'} the persona “${title}”. The user can pick it from the persona list.`, display: { path: title } };
   }
   return null;

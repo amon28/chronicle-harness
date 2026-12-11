@@ -1,0 +1,59 @@
+// Settings › Claude Code in Linux › Memory (decision 404): what the app's programs hold, read from /proc in the phone's
+// Linux. Android lets an app see only its own processes there, so the list is Chronicle's: the app, proot, the bridge,
+// the adapter and one Claude Code per open session. Pure: the script and the reading of its output.
+
+/** The biggest 12 programs (memory in kB, pid, name, command line), their sum, and the phone's memory. */
+export const MEM_SCRIPT = [
+  `awk '/^Name:/{n=$2} /^VmRSS:/{k=split(FILENAME,a,"/"); print $2, a[k-1], n}' /proc/[0-9]*/status 2>/dev/null | sort -rn | head -n 12 | while read -r r p n; do c=$(tr '\\000\\n' '  ' 2>/dev/null < "/proc/$p/cmdline" | cut -c1-200); printf '%s\\t%s\\t%s\\t%s\\n' "$r" "$p" "$n" "$c"; done`,
+  `awk '/^VmRSS:/{s+=$2; k++} END{print "@@ALL", s+0, k+0}' /proc/[0-9]*/status 2>/dev/null`,
+  `awk '/^(MemTotal|MemAvailable|SwapTotal|SwapFree):/{sub(":","",$1); print "@@" $1, $2}' /proc/meminfo 2>/dev/null`,
+].join('\n');
+
+/** What a program is, by its command line. */
+export function kindOf(name = '', cmd = '') {
+  const s = `${cmd} ${name}`;
+  if (/acp-bridge\.py/.test(s)) return 'bridge';
+  if (/claude-(agent|code)-acp/.test(s)) return 'adapter';
+  if (/(^|[\s/])claude(\s|$)|@anthropic-ai\/claude-code|claude-code\/cli/.test(s)) return 'claude';
+  if (/(^|\/)proot(\s|$)|libproot/.test(s)) return 'proot';
+  if (/^dev\.chronicle/.test(name) || /^dev\.chronicle/.test(cmd)) return 'app';
+  return 'other';
+}
+const LABEL = { bridge: 'Claude Code bridge', adapter: 'Claude Code adapter', claude: 'Claude Code – one per open session', proot: 'proot (runs Linux)', app: 'Chronicle' };
+
+/** The script's output → { procs: [{ kb, pid, name, cmd, kind }], allKb, count, totalKb, availKb, swapKb, swapFreeKb } */
+export function parseMem(out) {
+  const r = { procs: [], allKb: 0, count: 0, totalKb: 0, availKb: 0, swapKb: 0, swapFreeKb: 0 };
+  for (const line of String(out || '').split('\n')) {
+    const at = /^@@(\w+) (\d+)(?: (\d+))?/.exec(line);
+    if (at) {
+      if (at[1] === 'ALL') [r.allKb, r.count] = [Number(at[2]), Number(at[3] || 0)];
+      else if (at[1] === 'MemTotal') r.totalKb = Number(at[2]);
+      else if (at[1] === 'MemAvailable') r.availKb = Number(at[2]);
+      else if (at[1] === 'SwapTotal') r.swapKb = Number(at[2]);
+      else if (at[1] === 'SwapFree') r.swapFreeKb = Number(at[2]);
+      continue;
+    }
+    const [kb, pid, name = '', cmd = ''] = line.split('\t');
+    if (!/^\d+$/.test(kb || '') || !/^\d+$/.test(pid || '')) continue;
+    r.procs.push({ kb: Number(kb), pid: Number(pid), name, cmd: cmd.trim(), kind: kindOf(name, cmd.trim()) });
+  }
+  return r;
+}
+
+const mb = (kb) => (kb >= 1024 * 1024 ? `${(kb / 1024 / 1024).toFixed(1)} GB` : `${Math.round(kb / 1024)} MB`);
+
+/** The report as text. sessions: the chats with an open Claude Code session (their titles). */
+export function memText(m, sessions = []) {
+  const lines = [];
+  if (m.totalKb) lines.push(`Phone: ${mb(m.availKb)} free of ${mb(m.totalKb)}${m.swapKb ? ` · swap ${mb(m.swapKb - m.swapFreeKb)} used of ${mb(m.swapKb)}` : ''}`);
+  if (m.count) lines.push(`Chronicle's programs: ${mb(m.allKb)} in ${m.count} (memory shared between them is counted in each, so it is a bit less)`);
+  const cc = m.procs.filter((p) => p.kind === 'claude');
+  if (cc.length) lines.push(`Claude Code processes: ${cc.length}, ${mb(cc.reduce((s, p) => s + p.kb, 0))}`);
+  lines.push(`Chats with an open Claude Code session: ${sessions.length ? `${sessions.length} – ${sessions.join(', ')}` : 'none'}`);
+  if (m.procs.length) {
+    lines.push('', 'Biggest programs:');
+    for (const p of m.procs.filter((x) => x.kb >= 1024)) lines.push(`  ${mb(p.kb).padStart(7)}  ${LABEL[p.kind] || p.name || '?'} (pid ${p.pid})`);
+  }
+  return lines.join('\n');
+}

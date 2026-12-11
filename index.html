@@ -162,8 +162,10 @@
           <div class="set-group">Agent</div>
           <button class="set-item" data-page="tools"><span class="set-ico">🛠</span><span class="set-txt"><b>Tools &amp; agent</b><small>Web, Python, Linux, browser, permissions, skills, mods</small></span><span class="chev">›</span></button>
           <button class="set-item" data-page="connect"><span class="set-ico">🔌</span><span class="set-txt"><b>Connections</b><small>MCP servers, PC agents, files on your PC, automation, terminal</small></span><span class="chev">›</span></button>
-          <div class="set-group">App</div>
+          <div class="set-group">On-device studio</div>
           <button class="set-item" id="open-studio"><span class="set-ico">🖼</span><span class="set-txt"><b>Image Studio</b><small>Make pictures on this phone – prompt, size, from a picture</small></span><span class="chev">›</span></button>
+          <button class="set-item" id="open-transcribe"><span class="set-ico">🎙</span><span class="set-txt"><b>Transcribe audio</b><small>A recording or video → text on this phone, then translate it</small></span><span class="chev">›</span></button>
+          <div class="set-group">App</div>
           <button class="set-item" data-page="voice"><span class="set-ico">🔊</span><span class="set-txt"><b>Voice</b><small>Read aloud, dictation, voice mode</small></span><span class="chev">›</span></button>
           <button class="set-item" data-page="notify"><span class="set-ico">🔔</span><span class="set-txt"><b>Notifications &amp; background</b><small>Reply notifications, retries, characters writing first</small></span><span class="chev">›</span></button>
           <button class="set-item" data-page="look"><span class="set-ico">🎨</span><span class="set-txt"><b>Appearance</b><small>Theme, colours, backgrounds, text size, code boxes</small></span><span class="chev">›</span></button>
@@ -206,6 +208,8 @@
               <li><b>Start</b> it in a folder in Linux, then chat. <input id="cc-cwd" class="field mono" value="/root" placeholder="/root" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Folder in Linux" /> <button id="cc-start" class="ghost-btn" type="button">Start</button> <button id="cc-stop" class="ghost-btn" type="button" hidden>Stop</button> <button id="cc-chat" class="ghost-btn" type="button" hidden>New chat</button></li>
             </ol>
             <p class="hint" id="cc-card-usage-row">Subscription usage <span class="dim">(as your Claude Code reports it)</span>: <button id="cc-card-usage" class="ghost-btn small" type="button">Show</button> <span id="cc-card-usage-sum"></span></p>
+            <p class="hint" id="cc-mem-row">Memory <span class="dim">(Claude Code and the app's other programs in Linux)</span>: <button id="cc-mem" class="ghost-btn small" type="button">Check</button></p>
+            <pre id="cc-mem-out" class="term-out cc-log" tabindex="0" hidden></pre>
             <pre id="cc-log" class="term-out cc-log" tabindex="0" hidden></pre>
           </details>
           <h3 class="section">All models</h3>
@@ -280,6 +284,32 @@
           </div>
           <h3 class="section">Behaviour</h3>
           <label class="toggle"><input id="pref-rp-choices" type="checkbox" /> <span>Offer choices after each reply <span class="dim">(2–4 buttons for what you do next; tap one to send it)</span></span></label>
+          <label class="label" for="pref-rp-pics">🖼 Pictures in replies <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>With an image model on this phone, a reply may ask for a picture of the moment; the phone draws it in place. A character's 🎨 Look in pictures (in its editor) keeps them recognizable in every picture that names them.</span></label>
+          <select id="pref-rp-pics" class="field">
+            <option value="tap">Shown with a Draw button</option>
+            <option value="auto">Drawn by themselves after each reply</option>
+            <option value="off">Off (the model is not asked for them)</option>
+          </select>
+          <label class="label" for="pref-web-pics">Pictures from the web in replies <span class="dim">(as Chub cards use)</span></label>
+          <select id="pref-web-pics" class="field">
+            <option value="show">Shown</option>
+            <option value="tap">Loaded when tapped (the site does not see you until then)</option>
+          </select>
+          <label class="label" for="pref-cc-rp-repeat">🤖 Roleplays on Claude Code: send the context again <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Each message to Claude Code carries what the reply needs: world info, the author's note, the preset's note, how to write. Claude Code keeps every message, so each copy stays in its context. A part that has not changed is left out and sent in full again only this often (world info a little more often), so it stays near the end. More often: followed more closely, the context fills faster. A new session or a compaction always gets all of it.</span></label>
+          <select id="pref-cc-rp-repeat" class="field">
+            <option value="always">With every message (fills the context fastest)</option>
+            <option value="5">Every 5 messages</option>
+            <option value="10">Every 10 messages (default)</option>
+            <option value="20">Every 20 messages</option>
+            <option value="40">Every 40 messages</option>
+            <option value="never">Only when it changes</option>
+          </select>
+          <label class="label" for="pref-rp-portraits">😊 Expression portraits <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Draw a portrait for each mood in a character's 🎨 Look in pictures. A reply then shows the one that fits what the character does and says (read from the reply itself, no extra model call).</span></label>
+          <select id="pref-rp-portraits" class="field">
+            <option value="avatar">As the reply's picture</option>
+            <option value="big">Big, beside the reply</option>
+            <option value="off">Off</option>
+          </select>
           <label class="toggle"><input id="pref-rp-noemoji" type="checkbox" /> <span>Ban emojis <span class="dim">(asked not to use them, and stripped from replies)</span></span></label>
           <label class="toggle"><input id="pref-rp-fixmarks" type="checkbox" /> <span>Close forgotten *asterisks* and "quotes" <span class="dim">(when a reply leaves one open)</span></span></label>
           <label class="toggle"><input id="pref-rp-trim" type="checkbox" /> <span>Trim incomplete sentences at the end of replies</span></label>
@@ -392,7 +422,7 @@
           <h3 class="section">Phone</h3>
           <label class="toggle" id="pref-tool-intents-row"><input id="pref-tool-intents" type="checkbox" /> <span>📲 Other apps<small class="t-hint">Open a page, the dialer, a text or email draft, the map, a calendar event, an alarm or timer – it asks first, and you finish it there</small></span></label>
           <label class="toggle" id="pref-tool-device-row"><input id="pref-tool-device" type="checkbox" /> <span>🗓 Phone data<small class="t-hint">Read your calendar and add events, look up contacts, see roughly where you are, find places nearby with a small map (OpenStreetMap) – it asks in each chat first, and Android asks once</small></span></label>
-          <label class="toggle" id="pref-tool-phonectl-row"><input id="pref-tool-phonectl" type="checkbox" /> <span>📶 Phone status &amp; controls<small class="t-hint">Battery, storage and network; after asking in the chat: Wi-Fi names, flashlight, volume, media buttons, clipboard, or a photo from you</small></span></label>
+          <label class="toggle" id="pref-tool-phonectl-row"><input id="pref-tool-phonectl" type="checkbox" /> <span>📶 Phone status &amp; controls<small class="t-hint">Battery, storage and network; after asking in the chat: Wi-Fi names, flashlight, volume, media buttons, clipboard, a photo from you, or a USB card reader read as raw storage (read only)</small></span></label>
           <button id="open-private" class="ghost-btn block btn-2line" hidden><span class="b-ico">🔒</span><span class="b-txt"><b>Sensitive phone access</b><small id="open-private-sum">Notifications, texts &amp; calls, place triggers – all off</small></span></button>
           <details class="pc-adv" id="osm-box">
             <summary>Maps &amp; places <span class="dim">(advanced: the OpenStreetMap services used)</span></summary>
@@ -526,9 +556,13 @@
           </details>
           <details id="pcf-box" class="git-box conn-card">
             <summary><span class="b-ico">🗂</span><span class="b-txt"><b>Files on my PC</b><small>Let the assistant read – and, if you allow it, save – files in folders you share</small></span><span class="chev">›</span></summary>
-            <p class="hint">On the computer, run <code>python3 pc-files.py ~/Documents</code> with the folders to share (add <code>--write</code> to let it save files; it never deletes). It prints a QR code to scan here, or an address and a secret to type. <code>--autostart</code> keeps it running from every log-in; <code>--full</code> gives full control (every file, and commands – asked first). <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Only the folders you name are reachable, nothing above them, and hidden files (.git, .env, .ssh…) are left out. Saving follows the chat's mode: in Review the app asks you before each save, in Read-only nothing is saved. Use it on your own Wi-Fi, or over Tailscale/WireGuard from elsewhere – anyone with the address and the secret can read those folders. Stop the script when you are done. Python 3.8 or newer, nothing to install.</span></p>
+            <p class="hint">On the computer, run <code>python3 pc-files.py ~/Documents</code> with the folders to share (add <code>--write</code> to let it save files; it never deletes). It prints a QR code to scan here, or an address and a secret to type. With Tailscale on the computer, the QR code holds its Tailscale address too: the app uses the home-network one at home and the Tailscale one away. <code>--autostart</code> keeps it running from every log-in; <code>--full</code> gives full control (every file, and commands – asked first). <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Only the folders you name are reachable, nothing above them, and hidden files (.git, .env, .ssh…) are left out. Saving follows the chat's mode: in Review the app asks you before each save, in Read-only nothing is saved. Use it on your own Wi-Fi, or over Tailscale/WireGuard from elsewhere – anyone with the address and the secret can read those folders. Stop the script when you are done. Python 3.8 or newer, nothing to install.</span></p>
             <div id="pcf-list" class="persona-list"></div>
-            <button id="pcf-scan" class="primary-btn" hidden>📷 Scan the QR</button>
+            <div class="row gap-sm wrap">
+              <button id="pcf-scan" class="primary-btn" hidden>📷 Scan the QR</button>
+              <button id="pcf-pick" class="ghost-btn">🖼 QR from a picture</button>
+              <input id="pcf-pick-input" type="file" accept="image/*" hidden />
+            </div>
             <div class="row gap-sm wrap">
               <input id="pcf-name" class="field" placeholder="Name, e.g. My laptop" />
               <input id="pcf-url" class="field" placeholder="http://192.168.1.20:8766 (or paste the chronicle://pc link)" autocomplete="off" spellcheck="false" />
@@ -618,6 +652,7 @@
             <option value="gradient">Soft gradient</option>
             <option value="card">Character art (full card picture)</option>
             <option value="avatar">Character avatar</option>
+            <option value="scene">Scene (the story's places, drawn on the phone)</option>
             <option value="image">My photo…</option>
           </select>
           <div id="bg-photo-row" class="row gap" hidden>
@@ -1071,6 +1106,9 @@
           <textarea id="me-desc" class="field" rows="5" placeholder="Appearance, background, personality of your character…"></textarea>
           <label class="label">World info <span class="dim">(a lorebook that is always on while you play as this persona)</span></label>
           <select id="me-lorebook" class="field"></select>
+          <details class="pc-adv look-box" id="me-look-box">
+            <summary>🎨 Look in pictures <span class="look-sum dim"></span></summary>
+          </details>
           <label class="toggle"><input id="me-default" type="checkbox" /> <span>Use by default</span></label>
           <div class="row gap">
             <button id="me-save" class="primary-btn">Save</button>
@@ -1272,7 +1310,7 @@
           <button id="cmp-attach" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.5l-8.5 8.5a5 5 0 01-7-7L14 5.5a3.3 3.3 0 014.7 4.7L10.2 18.7a1.7 1.7 0 01-2.4-2.4L15.5 8.6"/></svg><span class="cm-label">Attach a file or image</span></button>
           <button id="cmp-photo" class="menu-item cm-item" hidden><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg><span class="cm-label">Take a photo</span></button>
           <button id="cmp-video" class="menu-item cm-item" hidden><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10l5-3v10l-5-3"/></svg><span class="cm-label">Record a video</span></button>
-          <button id="cmp-persona" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg><span class="cm-label">Change persona</span></button>
+          <button id="cmp-transcribe" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg><span class="cm-label">Transcribe an audio file</span></button>
           <button id="cmp-impersonate" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-4L17 4l3 3L8 19z"/></svg><span class="cm-label">Write my next message</span></button>
         </div>
       </div>
@@ -1318,6 +1356,7 @@
             <button id="cm-ptest" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3"/></svg><span class="cm-label">Prompt test</span></button>
             <button id="cm-inspect" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><span class="cm-label">Inspect the prompt</span></button>
             <div class="cm-sep" role="separator"></div>
+            <button id="cm-gallery" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M21 16l-5-5-8 8"/></svg><span class="cm-label">Pictures in this chat</span></button>
             <button id="cm-export" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4"/><path d="M5 14v5h14v-5"/></svg><span class="cm-label">Export chat…</span></button>
             <button id="cm-archive" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11h14V8M10 12h4"/></svg><span class="cm-label">Archive</span></button>
             <div class="cm-sep" role="separator"></div>
@@ -1329,6 +1368,7 @@
           <div class="menu-list">
             <button id="cm-export-json" class="menu-item"><span>📦 Chronicle chat (.json)</span><span class="dim choose-sub">Imports back with its character – everything but its files</span></button>
             <button id="cm-export-st" class="menu-item"><span>🎭 SillyTavern chat (.jsonl)</span><span class="dim choose-sub">For SillyTavern; the character is matched by name</span></button>
+            <button id="cm-export-html" class="menu-item"><span>🌐 Illustrated page (.html)</span><span class="dim choose-sub">To read in any browser, with the pictures drawn in the chat</span></button>
             <button id="cm-export-md" class="menu-item"><span>📝 Markdown (.md)</span><span class="dim choose-sub">To read</span></button>
             <button id="cm-export-txt" class="menu-item"><span>📄 Plain text (.txt)</span><span class="dim choose-sub">To read</span></button>
           </div>
@@ -1576,7 +1616,7 @@
     </div>
 
     <!-- Group chat editor -->
-    <div id="group-sheet" class="sheet" aria-hidden="true">
+    <div id="group-sheet" class="sheet" aria-hidden="true" data-guard>
       <div class="sheet-card">
         <div class="sheet-head">
           <h2>👥 Group chat</h2>
@@ -1651,7 +1691,7 @@
     </div>
 
     <!-- Persona editor / system prompt creator -->
-    <div id="persona-editor" class="sheet" aria-hidden="true">
+    <div id="persona-editor" class="sheet" aria-hidden="true" data-guard>
       <div class="sheet-card">
         <div class="sheet-head">
           <h2 id="pe-title">New persona</h2>
@@ -1743,7 +1783,7 @@
         </div>
         <label class="label" for="pe-lorebook">Lorebook <span class="dim">(world info)</span></label>
         <select id="pe-lorebook" class="field"></select>
-        <button id="pe-lore-edit" type="button" class="link-btn pe-lore-edit">📚 Edit lorebooks…</button>
+        <button id="pe-lore-edit" type="button" class="link-btn pe-lore-edit">📚 Lorebooks…</button>
         <label class="label">Context limit <span class="dim">(sliding window for chats with this persona)</span></label>
         <select id="pe-ctx" class="field"></select>
         <label class="label">Model <span class="dim">(optional – e.g. different models in a group chat)</span></label>
@@ -1765,7 +1805,10 @@
             <option value="on">Tools on</option>
             <option value="off">Tools off</option>
           </select>
+          <label class="label">Tool kits <span class="dim">(tools you put together once and give to any persona; with a kit ticked, the kits decide its tools)</span></label>
+          <div id="pe-kits" class="row gap-sm wrap toolset-kits"></div>
           <label class="label">Which tools it gets <span class="dim">(only these are sent – fewer tools, smaller prompt)</span></label>
+          <p id="pe-kits-note" class="hint" hidden></p>
           <div class="row gap-sm wrap" id="pe-toolset-presets">
             <button class="ghost-btn small" data-preset="all">All</button>
             <button class="ghost-btn small" data-preset="coding">Coding</button>
@@ -1785,6 +1828,9 @@
           <select id="pe-voice" class="field"></select>
           <button id="pe-voice-test" class="ghost-btn small">▶ Test this voice</button>
           <p id="pe-voice-status" class="hint"></p>
+        </details>
+        <details class="pc-adv look-box" id="pe-look-box">
+          <summary>🎨 Look in pictures <span class="look-sum dim"></span></summary>
         </details>
         <label class="toggle"><input id="pe-default" type="checkbox" /> <span>Use for new chats by default</span></label>
         <div class="row gap">
@@ -2080,6 +2126,7 @@
         <div class="od-tabs" role="tablist">
           <button class="od-tab on" data-tab="text" role="tab">Text</button>
           <button class="od-tab" data-tab="image" role="tab">Image</button>
+          <button class="od-tab" data-tab="speech" role="tab">Speech</button>
         </div>
         <div id="od-text">
           <div id="od-now" class="od-now"></div>
@@ -2095,6 +2142,15 @@
             <button id="od-hf-go" class="ghost-btn">Search</button>
           </div>
           <div id="od-hf-results" class="od-hf-results"></div>
+        </div>
+        <div id="od-speech" hidden>
+          <button id="od-asr-open" type="button" class="ghost-btn block btn-2line studio-entry"><span class="b-ico">🎙</span><span class="b-txt"><b>Transcribe audio</b><small>An audio file or a video's sound becomes text – share a recording to Chronicle, too</small></span><span class="chev">›</span></button>
+          <h3 class="section">Speech to text</h3>
+          <p class="hint">Qwen3-ASR from Alibaba: 30 languages and 22 Chinese dialects, the language told from the audio.</p>
+          <div id="od-asr-list" class="od-list"></div>
+          <h3 class="section">Tuned for one language</h3>
+          <p class="hint">Made from Qwen3-ASR by others, each for one language – some add a language the models above do not know. The same engine runs them; how well each does is its maker's word, not checked by Chronicle.</p>
+          <div id="od-asr-lang-list" class="od-list"></div>
         </div>
         <div id="od-image" hidden>
           <button id="od-studio-open" type="button" class="ghost-btn block btn-2line studio-entry"><span class="b-ico">🎨</span><span class="b-txt"><b>Image Studio</b><small id="od-studio-sum">Make pictures with the models below</small></span><span class="chev">›</span></button>
@@ -2149,6 +2205,73 @@
           <summary>Credits and licences</summary>
           <p class="hint">Text models run on <b>Google LiteRT-LM</b> (Apache 2.0). Images are made with <b>local-dream</b> v3 by xororz (github.com/xororz/local-dream, CC BY-NC 4.0 – used non-commercially, with thanks); its DiT engine is built on <b>stable-diffusion.cpp</b> (leejet, with happyyzy's phone optimisations) and <b>ggml</b> (MIT). The NPU runs on <b>Qualcomm's QNN runtime</b> 2.51 for the Snapdragon 8 Elite, shipped as local-dream ships it, under Qualcomm's terms (its licence and notices come with the app: QNN_LICENSE.pdf and QNN_NOTICE.txt in the APK's assets/ldrt/licenses). The model screen follows <b>Off Grid AI</b>'s (github.com/off-grid-ai/OGAM, MIT, Mohammed Ali Chherawalla). Image models: xororz/sd-mnn and sd-qnn on Hugging Face (Stable Diffusion 1.5 models, CreativeML OpenRAIL-M); xororz/sdxl-qnn – Illustrious XL v16 (OnomaAI, Illustrious licence) and CyberRealistic XL v10 (CreativeML OpenRAIL++-M), the fast builds with DMD2 (CC BY-NC 4.0); Z-Image Turbo (Tongyi-MAI, Apache 2.0) and FLUX.2 Klein 4B (Black Forest Labs, Apache 2.0, with Qwen3 4B), their text encoders and VAEs for the phone by zhiyuanasad (marked "other" licence on Hugging Face, with no licence text). FLUX.2 Klein 9B (Black Forest Labs, FLUX Non-Commercial License; GGUF by leejet), FLUX.3 Image Klein (Black Forest Labs, FLUX Kommunity License; fp8 by unsloth), Qwen Image 2.1 and its Turbo (Qwen, Qwen Research License; fp8 by unsloth, VAE by Comfy-Org) and Krea 2 Turbo (Krea, Krea 2 Community License; GGUF by gguf-org), with Qwen3 8B and Qwen3-VL 4B/8B (Alibaba, Apache 2.0; GGUF by bartowski) and the Wan 2.1 VAE (Wan-AI, Apache 2.0) – these licences are for non-commercial or limited use, shown before each downloads. Anima (CircleStone Labs with Comfy Org, on NVIDIA Cosmos-Predict2; CircleStone Labs Non-Commercial License – the model is licensed by CircleStone Labs LLC, copyright CircleStone Labs LLC) and fine-tunes of it (WAI, NovaAnime, AnimaYume, Miaomiao, Rin Flanime, Sam Anima Realistic, CyberRealistic – by their authors, under the same licence), built for the NPU by xororz (xororz/anima-qnn). Upscalers: xororz/upscaler – Real-ESRGAN x4plus anime 6B (Xintao Wang et al., BSD-3-Clause) and 4x-UltraSharp V2 Lite (Kim2091, CC BY-NC-SA 4.0). Text models: Qwen (Alibaba) and Gemma (Google), Apache 2.0, from litert-community on Hugging Face. GGUF models run on <b>llama.cpp</b> by Georgi Gerganov and the ggml authors (github.com/ggml-org/llama.cpp, MIT); the GGUF list: LFM3 (Liquid AI, LFM Open License), Qwen 3.5 with MTP (Alibaba, Apache 2.0, built by unsloth), K2 Horizon (IFM, Apache 2.0), Spark X2.6 (XHToken, Apache 2.0) – the list after Off Grid AI's catalogue. A model you add from Hugging Face keeps its own licence, shown before you download it. Converting your own SD 1.5 model uses local-dream's base files (its MNN text encoder, CLIP-skip encoders, VAE and tokenizer from Stable Diffusion 1.5, CreativeML OpenRAIL-M) and its converter; a model, LoRA or embedding you add keeps its own licence.</p>
         </details>
+      </div>
+    </div>
+
+    <!-- 🎙 Transcribe audio (decision 421): a recording → its text on this phone, then translated by any model -->
+    <div id="asr-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card asr-card">
+        <div class="sheet-head asr-head">
+          <h2>🎙 Transcribe audio</h2>
+          <button id="asr-models" type="button" class="chip-btn" title="Speech models: download, delete, models for one language">📴 Models</button>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <p class="hint">An audio file, or a video's sound, becomes text on this phone – offline, nothing is uploaded. Then translate it with any model.</p>
+        <p id="asr-web" class="hint" hidden>Transcribing runs in the Android app.</p>
+        <div id="asr-get" class="asr-get" hidden>
+          <b>Get a speech model once</b>
+          <p class="hint">Qwen3-ASR (Apache-2.0), run by llama.cpp on the phone's CPU. 30 languages, told from the audio by itself.</p>
+          <div id="asr-model-list" class="od-list"></div>
+          <button id="asr-more-models" type="button" class="ghost-btn block btn-2line"><span class="b-ico">🌐</span><span class="b-txt"><b>Models tuned for one language</b><small>Japanese, Korean, Cantonese, Arabic, Urdu, Tamil… in On-device models › Speech</small></span><span class="chev">›</span></button>
+        </div>
+        <div id="asr-main" hidden>
+          <button id="asr-pick" type="button" class="ghost-btn block btn-2line"><span class="b-ico">🎵</span><span class="b-txt"><b id="asr-file-name">Choose an audio file</b><small id="asr-file-sub">mp3, m4a, ogg, opus, wav, flac, amr – or a video</small></span><span class="chev">›</span></button>
+          <div class="row gap-sm wrap asr-opts">
+            <label class="asr-opt"><span class="dim">Spoken in</span> <select id="asr-lang" class="field small"></select></label>
+            <label class="asr-opt" id="asr-model-row"><span class="dim">Model</span> <select id="asr-model" class="field small"></select></label>
+            <label class="asr-opt" id="asr-backend-row" hidden><span class="dim">Run on</span> <select id="asr-backend" class="field small"></select></label>
+            <label class="toggle asr-opt"><input id="asr-times" type="checkbox" /> <span>Times</span></label>
+          </div>
+          <label class="asr-opt asr-kind"><span class="dim">The recording is</span> <select id="asr-kind" class="field small"></select></label>
+          <p id="asr-kind-hint" class="hint asr-kind-hint"></p>
+          <input id="asr-words" class="field" maxlength="300" placeholder="Names or words to expect (optional) – Alex, Kubernetes…" enterkeyhint="done" />
+          <div class="row gap-sm">
+            <button id="asr-start" type="button" class="primary-btn" disabled>Transcribe</button>
+            <button id="asr-stop" type="button" class="ghost-btn" hidden>Stop</button>
+          </div>
+          <div id="asr-bar" class="od-bar asr-bar" hidden><i></i></div>
+          <div id="asr-status" class="dim asr-status"></div>
+        </div>
+        <div id="asr-result" hidden>
+          <div id="asr-out" class="asr-out" tabindex="0"></div>
+          <div class="row gap-sm wrap asr-acts">
+            <button id="asr-copy" type="button" class="ghost-btn small">📋 Copy</button>
+            <button id="asr-save" type="button" class="ghost-btn small">💾 Text (.txt)</button>
+            <button id="asr-srt" type="button" class="ghost-btn small">🎬 Subtitles (.srt)</button>
+            <button id="asr-chat" type="button" class="ghost-btn small">💬 Ask about it in a chat</button>
+          </div>
+          <h3 class="section">🌍 Translate</h3>
+          <div class="row gap-sm wrap asr-opts">
+            <label class="asr-opt"><span class="dim">Into</span> <input id="asr-to" class="field small" list="asr-to-list" placeholder="English" autocomplete="off" /></label>
+            <datalist id="asr-to-list"></datalist>
+            <label class="asr-opt asr-tr-model"><span class="dim">With</span> <select id="asr-tr-model" class="field small"></select></label>
+          </div>
+          <div class="row gap-sm">
+            <button id="asr-tr-go" type="button" class="primary-btn">Translate</button>
+            <button id="asr-tr-stop" type="button" class="ghost-btn" hidden>Stop</button>
+          </div>
+          <div id="asr-tr-status" class="dim asr-status"></div>
+          <div id="asr-tr-out" class="asr-out" tabindex="0" hidden></div>
+          <div id="asr-tr-acts" class="row gap-sm wrap asr-acts" hidden>
+            <button id="asr-tr-copy" type="button" class="ghost-btn small">📋 Copy</button>
+            <button id="asr-tr-save" type="button" class="ghost-btn small">💾 Text (.txt)</button>
+            <button id="asr-tr-srt" type="button" class="ghost-btn small">🎬 Subtitles (.srt)</button>
+          </div>
+        </div>
+        <div id="asr-hist-sec" hidden>
+          <h3 class="section">🕘 Earlier transcripts</h3>
+          <div id="asr-hist" class="menu-list"></div>
+        </div>
       </div>
     </div>
 
@@ -2253,7 +2376,7 @@
           <details class="studio-sec studio-more">
           <summary class="studio-h"><span>⚙ Studio settings</span><span class="chev">›</span></summary>
           <label class="sampler-f od-img-tool">Show the picture while it is made <span class="dim">(each look takes a moment more)</span>
-            <select id="od-stride" class="field"><option value="q">About every quarter of the way</option><option value="1">Every step</option><option value="2">Every 2 steps</option><option value="5">Every 5 steps</option><option value="off">Off – only the bar and the step</option></select>
+            <select id="od-stride" class="field"><option value="q">About every quarter of the way (halfway at 1024)</option><option value="1">Every step</option><option value="2">Every 2 steps</option><option value="5">Every 5 steps</option><option value="off">Off – only the bar and the step</option></select>
           </label>
           <label class="sampler-f od-img-tool">Keep the image engine loaded after a picture <span class="dim">(the next one starts at once; a text model on the phone still takes the memory back when it runs)</span>
             <select id="od-keep" class="field"><option value="3">3 minutes</option><option value="10">10 minutes</option><option value="30">30 minutes</option><option value="0">Until the app closes</option></select>

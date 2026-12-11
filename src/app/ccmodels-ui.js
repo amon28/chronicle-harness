@@ -8,7 +8,8 @@ import { openSheet, persist } from './chatlist.js';
 import { AGENT_ID, readStatus } from '../claudecode.js';
 import { canUseShell, shellStatus } from '../shell.js';
 import { readUpdate } from '../acp.js';
-import { CC_MODEL } from '../api.js';
+import { CC_MODEL, isCcModel } from '../api.js';
+import { activePreset } from '../rppresets.js';
 import { ccTaskInfo } from '../cctask.js';
 import { CC_SECTION, ccModelEntries, ccModelFor, mergeModelCache, parseUsageMarkdown, routeToClaudeCode, usageSummary } from '../ccmodels.js';
 
@@ -28,8 +29,15 @@ const rpHere = (conv = state.current) => !!conv && (convIsRp(conv) || isGroup(co
 // Claude Code as a chat's model: in one-on-one roleplays too (decision 238 – the card goes with the session, the
 // lorebook and author's note with each message), never in group chats (it plays one character in one session)
 const groupHere = (conv = state.current) => !!conv && isGroup(conv);
-// a roleplay does not follow the last Claude Code pick of other chats: it is on Claude Code only when picked in it
-const opts = (conv) => ({ ready: isReady(), agentId: AGENT_ID, rp: groupHere(conv), follow: !rpHere(conv) });
+// a roleplay does not follow the last Claude Code pick of other chats: it is on Claude Code when picked in it, or when
+// its preset names a Claude Code model (decision 388)
+const presetCc = (conv) => {
+  const id = conv && !isGroup(conv) && convIsRp(conv) ? activePreset(state.settings, conv)?.model : '';
+  return isCcModel(id) ? id.slice(CC_MODEL.length) || 'default' : '';
+};
+const opts = (conv) => ({ ready: isReady(), agentId: AGENT_ID, rp: groupHere(conv), follow: !rpHere(conv), preset: presetCc(conv) });
+/** The Claude Code model this chat's preset names, while Claude Code is set up ('' otherwise) – for the model picker. */
+hooks.ccPresetModel = (conv = state.current) => (isReady() ? presetCc(conv) : '');
 
 hooks.ccStatusSeen = (st) => {
   if (!st || st.unavailable) return;

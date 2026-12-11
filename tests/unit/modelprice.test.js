@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { modelAbilities, modelCost } from '../../src/modelcaps.js';
-import { hasUsableModel, isFree } from '../../src/models.js';
+import { canCallModel, hasUsableModel, isFree } from '../../src/models.js';
 
 const store = {};
 globalThis.localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => (store[k] = String(v)), removeItem: (k) => delete store[k] };
@@ -65,5 +65,20 @@ describe('Settings opens at start only without any model', () => {
   });
   it("OpenCode Go's models cached from before the key was removed do not count", () => {
     expect(hasUsableModel({}, [{ id: 'glm-5.3' }], [])).toBe(false);
+  });
+});
+
+// Decision 391: jobs the app starts by itself (titles, writing first, persona drafts) ask whether their own model can
+// be called – not whether there is an OpenCode Go key
+describe('canCallModel', () => {
+  const models = [{ id: 'glm-5.3' }, { id: 'my-llama', source: 'custom' }, { id: 'local:gemma', source: 'local' }, { id: 'cc:default', source: 'claudecode' }];
+  it('with a Go key: any model; without: only models with a source of their own, or Claude Code', () => {
+    expect(canCallModel({ apiKey: 'k' }, models, 'glm-5.3')).toBe(true);
+    expect(canCallModel({}, models, 'glm-5.3')).toBe(false);
+    expect(canCallModel({}, models, 'my-llama')).toBe(true);
+    expect(canCallModel({}, models, 'local:gemma')).toBe(true);
+    expect(canCallModel({}, models, 'cc:default')).toBe(false); // a picker row, not a callable id
+    expect(canCallModel({}, models, 'claude-code:sonnet')).toBe(true);
+    expect(canCallModel({ apiKey: 'k' }, models, '')).toBe(false);
   });
 });

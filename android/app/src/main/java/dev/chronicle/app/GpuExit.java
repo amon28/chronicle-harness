@@ -102,6 +102,14 @@ final class GpuExit {
         return backend + " (without its helper model: the app closed while it ran on the GPU with it" + (why == null || why.isEmpty() ? "" : " (Android: " + why + ")") + " – Try the GPU again is in its settings)";
     }
 
+    /**
+     * The backend line for a model that runs on the GPU without flash attention, because the app closed the last time it
+     * ran there with it (decision 434).
+     */
+    static String withoutFa(String backend, String why) {
+        return backend + " (without flash attention: the app closed while it ran on the GPU with it" + (why == null || why.isEmpty() ? "" : " (Android: " + why + ")") + " – Try the GPU again is in its settings)";
+    }
+
     /** What the note says: the reason in words, then llama.cpp's last words when it left some. */
     static String why(String words, String last) {
         if (last == null || last.isEmpty()) return words == null ? "" : words;

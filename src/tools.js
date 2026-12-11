@@ -1,5 +1,8 @@
 // Tools the model can call in agent mode, and how they run.
-import { cleanMaskAreas } from './ondevice.js';
+import { cleanMaskAreas, SAMPLERS } from './ondevice.js';
+const IMAGE_SAMPLERS = SAMPLERS.map(([k]) => k); // decision 435: Anima Turbo's newer ones too
+import { imageChoicesText, parseLoraArgs } from './imagechoices.js';
+import { loraLine, MAX_LORAS } from './loras.js';
 import { githubPrompt } from './github.js';
 import { oldSnippetDate, research, weakMatch } from './websearch.js';
 import { readUrl, formatRead, enforceOperators } from './webread.js';
@@ -179,16 +182,23 @@ export function toolDefs(enabled, extra = []) {
     t.push(
       fn(
         'make_image',
-        "Make a picture with the image model on the user's phone (offline – about 10 s to a few minutes) and show it to the user under your reply. Use it when the user asks you to draw, paint, picture or illustrate something, or a scene would be better shown. Write the prompt in English as short comma-separated phrases: subject, setting, style, lighting (e.g. \"a lighthouse on a cliff at sunset, oil painting, warm light\"). Most of these models cannot write readable text in pictures.",
+        `Make a picture with the image model on the user's phone (offline – about 10 s to a few minutes) and show it to the user under your reply. Use it when the user asks you to draw, paint, picture or illustrate something, or a scene would be better shown. Write the prompt in English as short comma-separated phrases: subject, setting, style, lighting (e.g. "a lighthouse on a cliff at sunset, oil painting, warm light"). Most of these models cannot write readable text in pictures.${typeof enabled.image === 'object' && imageChoicesText(enabled.image) ? ` ${imageChoicesText(enabled.image)}` : ''}`,
         {
           prompt: { type: 'string', description: 'What to draw: comma-separated English phrases' },
+          model: { type: 'string', description: "Optional: which image model on the phone draws it, by its name (listed above). Pick one whose style fits when the user names one or asks for a style; leave out for the user's choice in the Image Studio" },
+          loras: {
+            type: 'array',
+            description: `Optional: LoRAs on the phone to use, by name (listed above), each with a weight from -1 to 2 (default 1; 0.6–0.9 is often enough). Only with an Anima Turbo model that takes LoRAs, at a size it takes them at; at most ${MAX_LORAS}. Their trigger words are added to the prompt for you`,
+            items: { type: 'object', properties: { name: { type: 'string' }, weight: { type: 'number' } }, required: ['name'] },
+          },
           negative: { type: 'string', description: 'Optional: what to leave out (e.g. "blurry, text, extra fingers")' },
-          shape: { type: 'string', enum: ['square', 'portrait', 'landscape'], description: "square, portrait (a standing figure, a phone wallpaper) or landscape (a scene, a wide view); the short side is ¾ of the long one. Default: the user's setting" },
-          size: { type: 'integer', enum: [256, 384, 512, 768, 1024], description: "The long side in pixels. Default: the user's setting. Larger than 512 only where the phone's model makes it (its NPU build, SDXL, Z-Image, FLUX); otherwise the nearest size it makes is used" },
-          quality: { type: 'string', enum: ['fast', 'good', 'best', 'finest'], description: 'fast = 12 steps, good = 20 (default), best = 30, finest = 50 (slow)' },
-          cfg: { type: 'number', description: 'How closely it follows the prompt, 3–12 (default 7.5): lower is looser and more creative, higher sticks to the words' },
+          shape: { type: 'string', enum: ['square', 'portrait', 'landscape'], description: "square, portrait (a standing figure, a phone wallpaper) or landscape (a scene, a wide view); the short side is about ¾ of the long one (9:16 on Anima Turbo models); the result says the size made. Default: the user's setting" },
+          size: { type: 'integer', enum: [256, 384, 512, 768, 1024, 1152], description: "The long side in pixels. Default: the user's setting. Larger than 512 only where the phone's model makes it (its NPU build, SDXL, Z-Image, FLUX, Anima Turbo); 1152 only on an Anima Turbo build that holds 896×1152. Otherwise the nearest size it makes is used, and the result says so" },
+          quality: { type: 'string', enum: ['fast', 'good', 'best', 'finest'], description: "For the usual models: fast = 12 steps, good = 20, best = 30, finest = 50 (slow). A model made for its own few steps (listed above with the counts it takes) keeps them – give steps instead. Default: the user's setting" },
+          steps: { type: 'integer', description: "Optional: the number of steps exactly; a model made for a few step counts takes the nearest of them. Default: the user's setting (listed above per model)" },
+          cfg: { type: 'number', description: "Optional: how closely it follows the prompt (1–15): lower is looser, higher sticks to the words. Usual models 5–9; the fast and Turbo ones are made for 1 (1.5–3 at most, and above 1 they take twice as long). Default: the user's setting (listed above per model)" },
           seed: { type: 'integer', description: '0 to 2147483647. Leave out for a new picture. To make a variation of one you made, give its seed (in the result) with a changed prompt: the layout stays' },
-          sampler: { type: 'string', enum: ['dpm', 'dpm_karras', 'dpm_sde', 'euler', 'euler_a', 'lcm'], description: "dpm = DPM++ 2M, sharp; dpm_karras cleaner at few steps; dpm_sde more detail; euler steady; euler_a softer and more varied; lcm only for fast 8-step models. Default: the user's setting (fast models and Z-Image/FLUX keep their own)" },
+          sampler: { type: 'string', enum: IMAGE_SAMPLERS, description: "dpm = DPM++ 2M, sharp; dpm_karras cleaner at few steps; dpm_sde more detail; euler steady; euler_a softer and more varied; lcm only for fast 8-step models; er_sde and res_multistep for Anima Turbo. Each model has only some (listed above). Default: the user's setting (Z-Image/FLUX use their own)" },
           start_from: { type: 'string', description: 'Optional: a picture in the workspace to start from (e.g. images/image-42.png, a photo the user gave) – the new picture keeps its layout and changes it as the prompt says. With an Anima Turbo model it is a guide: its layout and pose are kept and everything else is drawn anew from the prompt (no change amount, no mask)' },
           change: { type: 'number', description: 'With start_from: how much to change it, 0.1 (a touch) to 0.95 (only the layout stays); default 0.6. With a mask it applies to the masked part only (default 0.85: redrawn freely; lower keeps more of it)' },
           mask: { type: 'string', description: "Optional, with start_from – inpainting: a black-and-white picture in the workspace, the start picture's shape, white where it is to be made anew and black where it is kept exactly (e.g. one you drew with the shell). The prompt should describe the whole picture as it should be" },
@@ -197,7 +207,7 @@ export function toolDefs(enabled, extra = []) {
             description: 'Optional, with start_from – inpainting without a mask file: the parts to make anew, as fractions of the start picture (x, y from its top left; 0–1), each a box or an oval; the rest is kept exactly. E.g. a face: [{"x":0.35,"y":0.1,"w":0.3,"h":0.3,"shape":"oval"}]',
             items: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' }, w: { type: 'number' }, h: { type: 'number' }, shape: { type: 'string', enum: ['box', 'oval'] } }, required: ['x', 'y', 'w', 'h'] },
           },
-          upscale: { type: 'boolean', description: 'Also make it 4× bigger and sharper (2048 px) on the NPU – only when the user asks for a big or sharp picture; needs an upscaler on the phone' },
+          upscale: { type: 'boolean', description: 'Also make it 4× bigger and sharper (a 512 picture becomes 2048, a 1024 one 4096; one over 1024 a side cannot be) on the NPU – only when the user asks for a big or sharp picture; needs an upscaler on the phone' },
         },
         ['prompt'],
       ),
@@ -276,11 +286,11 @@ export function deferredSections(enabled) {
   if (enabled.claudecode) out.push({ key: 'claudecode', names: ['claude_code'], text: claudeCodePrompt() });
   if (enabled.autonomy) out.push({ key: 'schedule', names: ['schedule_task'], text: schedulePrompt() });
   if (enabled.autonomy && enabled.delegate) out.push({ key: 'ralph', names: ['ralph_loop'], text: RALPH_LINE });
-  if (enabled.creator) out.push({ key: 'creator', names: ['roleplay_presets', 'edit_persona', 'edit_lorebook', 'list_personas', 'read_persona', 'save_character', 'save_lorebook', 'save_persona', 'shortcuts', 'manage_mcp', 'read_lorebook'], text: creatorPrompt() });
+  if (enabled.creator) out.push({ key: 'creator', names: ['roleplay_presets', 'test_roleplay_reply', 'edit_persona', 'edit_lorebook', 'list_personas', 'read_persona', 'picture_settings', 'save_character', 'save_lorebook', 'save_persona', 'shortcuts', 'manage_mcp', 'read_lorebook'], text: creatorPrompt() });
   if (enabled.web && enabled.delegate) out.push({ key: 'research', names: ['deep_research'], text: deepResearchPrompt() });
   if (enabled.intents) out.push({ key: 'intents', names: ['android_intent'], text: INTENTS_LINE });
   if (enabled.device) out.push({ key: 'device', names: ['calendar', 'contacts', 'location', 'places'], text: [devicePrompt(), placesPrompt().replace(mapBlockLine(), '').trim()].filter(Boolean).join('\n') });
-  if (enabled.phonectl) out.push({ key: 'phonectl', names: ['phone_status', 'phone_control', 'take_photo'], text: phoneCtlPrompt() });
+  if (enabled.phonectl) out.push({ key: 'phonectl', names: ['phone_status', 'phone_control', 'take_photo', 'usb_storage'], text: phoneCtlPrompt() });
   // a small model's lighter tool set (decision 201): these wait in load_tools too, with their guidance
   if (enabled.lean) {
     if (enabled.browser) out.push({ key: 'browser', names: ['browser'], text: browserPrompt() });
@@ -296,6 +306,33 @@ export const guidanceFor = (enabled, names) =>
     .filter((x) => x.names.some((n) => names.includes(n)))
     .map((x) => x.text)
     .join('\n');
+
+/** A short fingerprint of a guidance text. */
+export function guideSig(text) {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+  return (h >>> 0).toString(36);
+}
+/**
+ * The guidance of tools a chat loaded earlier that changed since (decision 432): load_tools gave it once, and an app
+ * update that changes it (a new tool, a new argument) never reached that chat. → { text, sigs }: the new guidance to send
+ * once (empty when none), and the fingerprints to keep. seen: conv.toolGuides ({ key: sig }); a chat from before has
+ * none, so each section it loaded is sent once.
+ */
+export function changedGuidance(enabled, loaded = [], seen = {}) {
+  const out = [];
+  const sigs = { ...(seen || {}) };
+  for (const x of deferredSections(enabled)) {
+    if (!x.names.some((n) => loaded.includes(n))) continue;
+    const sig = guideSig(x.text);
+    if (sigs[x.key] === sig) continue;
+    sigs[x.key] = sig;
+    out.push(x.text);
+  }
+  return { text: out.join('\n'), sigs };
+}
+/** The fingerprints of the guidance load_tools just gave. */
+export const guideSigs = (enabled, names, seen = {}) => Object.fromEntries([...Object.entries(seen || {}), ...deferredSections(enabled).filter((x) => x.names.some((n) => names.includes(n))).map((x) => [x.key, guideSig(x.text)])]);
 
 const opts0Headers = (a) => (a.headers && typeof a.headers === 'object' ? a.headers : {});
 /** A date for search_chats: 2026-11-01, or 7d / 3w / 2m back from now. → ms, 0 when none, NaN when unreadable. */
@@ -343,7 +380,7 @@ export function toolsSystemPrompt(enabled, fileCount, phoneFolder, phoneMode, la
   if (enabled.creator && now('creator')) lines.push(creatorPrompt());
   if (enabled.modAuthor) lines.push(modAuthorPrompt());
   if (enabled.phone) lines.push(phonePrompt(phoneFolder, phoneMode, lastReview));
-  if (enabled.image) lines.push("- make_image draws a picture on the user's phone and shows it under your reply: use it when they ask for a drawing, a picture or an illustration (not show_image, which shows files that exist). Describe the picture in English, comma-separated; it cannot write text in images. One picture per call; it takes up to a minute. To change only part of a picture (a face, the background), give start_from with mask_areas or a mask file: the rest stays exactly as it was.");
+  if (enabled.image) lines.push("- make_image draws a picture on the user's phone and shows it under your reply: use it when they ask for a drawing, a picture or an illustration (not show_image, which shows files that exist). Describe the picture in English, comma-separated; it cannot write text in images. One picture per call; it takes up to a minute. To change only part of a picture (a face, the background), give start_from with mask_areas or a mask file: the rest stays exactly as it was. When the user names an image model or a LoRA on the phone (or a style one of them is for), pass model and loras.");
   if (enabled.files) lines.push('- When the user wants to SEE a picture ("send me / show me the image", a chart you made, a frame you cut), call show_image with its path – /workspace, /phone/<path> or an absolute shell path. It appears under your reply. Never say you cannot send images, and do not paste base64 or a file path instead.');
   if (enabled.pc && pcPrompt(enabled.pc, phoneMode)) lines.push(pcPrompt(enabled.pc, phoneMode));
   if (enabled.web && enabled.delegate && now('research')) lines.push(deepResearchPrompt());
@@ -611,6 +648,13 @@ async function personaPicture(p, ctx, w) {
   }
 }
 
+/** A picture file's own bytes (its settings too, decision 431). Throws a reason. */
+async function pictureBytes(p, ctx, w) {
+  const { bytes, why } = await readImageFile(p, ctx, w);
+  if (!bytes) throw new Error(`${p}: ${why}.`);
+  return bytes;
+}
+
 /** An image the shell has outside /workspace (e.g. /root/repo/icon.png): its bytes, read through the shell. → bytes or a reason */
 async function shellImage(abs, ctx) {
   if (!canUseShell()) return { why: 'outside /workspace, and there is no Linux shell here to read it from' };
@@ -864,7 +908,13 @@ async function runToolInner(call, ctx) {
         // handed to Exa or the page renderer, which could not reach them and should not be told them
         const lanAllow = (await ctx.lanIps?.().catch(() => [])) || [];
         const onLan = (u) => lanAllow.includes(lanHostOf(u));
-        if (mode === 'exa' && !urls.some(onLan) && !Object.keys(opts0Headers(args)).length) return { ok: true, result: clip((await exaRead(urls)) || 'No content.'), display: { urls } };
+        if (mode === 'exa' && !urls.some(onLan) && !Object.keys(opts0Headers(args)).length) {
+          // decision 458: Exa reads the start of each page as text – what it cannot do is said, not the same start
+          // given back as if it were what was asked
+          const cannot = [Number(args.offset) > 0 && 'offset', args.format && args.format !== 'text' && `format ${args.format}`, args.render && args.render !== 'auto' && `render ${args.render}`].filter(Boolean);
+          const note = cannot.length ? `[Read with Exa (the user's choice for reading pages): ${cannot.join(', ')} cannot be used there – this is the start of each page as text.]\n\n` : '';
+          return { ok: true, result: note + clip((await exaRead(urls)) || 'No content.'), display: { urls } };
+        }
         // read on the phone (rendering JavaScript pages when needed); what still fails falls back to Exa (unless engines-only)
         const offset = Math.max(0, Number(args.offset) || 0);
         const opts = { format: ['text', 'html', 'raw', 'links'].includes(args.format) ? args.format : 'text', render: ['auto', 'js', 'static'].includes(args.render) ? args.render : 'auto', maxChars: max, timeoutMs: Math.max(3000, Math.min(45000, Number(args.timeout_ms) || 15000)), headers: args.headers && typeof args.headers === 'object' ? Object.fromEntries(Object.entries(args.headers).map(([k, v]) => [String(k), String(v)])) : {} };
@@ -978,12 +1028,14 @@ async function runToolInner(call, ctx) {
         if (!ctx.makeImage) throw new Error("No image model is on this phone – the user can download one in Settings › Account & models › On-device models (Image).");
         const prompt = String(args.prompt || '').trim().slice(0, 1000);
         if (!prompt) throw new Error('Give a prompt: what to draw.');
-        const steps = { fast: 12, good: 20, best: 30, finest: 50 }[args.quality] || 0;
-        const size = [256, 384, 512, 768, 1024].includes(Number(args.size)) ? Number(args.size) : 0;
+        // decision 435: steps asked exactly, else a quality preset's count (for the usual models; the model decides)
+        const quality = { fast: 12, good: 20, best: 30, finest: 50 }[args.quality] || 0;
+        const steps = Number.isInteger(Number(args.steps)) && Number(args.steps) > 0 ? Number(args.steps) : 0;
+        const size = [256, 384, 512, 768, 1024, 1152].includes(Number(args.size)) ? Number(args.size) : 0;
         const shape = ['square', 'portrait', 'landscape'].includes(args.shape) ? args.shape : '';
         const cfg = args.cfg == null || args.cfg === '' || !Number.isFinite(Number(args.cfg)) ? null : Number(args.cfg); // else the Image tab's
         ctx.onStatus?.('making the picture on the phone…');
-        const sampler = ['dpm', 'dpm_karras', 'dpm_sde', 'euler', 'euler_a', 'lcm'].includes(args.sampler) ? args.sampler : '';
+        const sampler = IMAGE_SAMPLERS.includes(args.sampler) ? args.sampler : '';
         const startFrom = String(args.start_from || '').trim().slice(0, 300);
         const change = args.change == null || args.change === '' || !Number.isFinite(Number(args.change)) ? null : Number(args.change);
         // inpainting (decision 325): a mask file, or areas of the start picture; the rest is kept exactly
@@ -1002,13 +1054,16 @@ async function runToolInner(call, ctx) {
         const askedAreas = Array.isArray(areasIn) ? areasIn.length > 0 : !!areasIn;
         if (askedAreas && !maskAreas.length) throw new Error('mask_areas: each needs x, y, w and h as fractions of the picture (0–1), inside it');
         if ((maskFrom || maskAreas.length) && !startFrom) throw new Error('A mask needs start_from: the picture to change part of');
-        const r = await ctx.makeImage({ prompt, negative: String(args.negative || '').slice(0, 500), steps, size, shape, cfg, seed: args.seed, sampler, startFrom, strength: change, maskFrom, maskAreas, upscale: args.upscale === true, workspace: ctx.workspace, signal: ctx.signal, onStatus: (t) => ctx.onStatus?.(t), onProgress: ctx.onProgress });
+        // decision 412: the model and LoRAs by name (matched to the phone's in models-ui)
+        const model = String(args.model || '').trim().slice(0, 200);
+        const loras = parseLoraArgs(args.loras);
+        const r = await ctx.makeImage({ prompt, negative: String(args.negative || '').slice(0, 500), steps, quality, size, shape, cfg, seed: args.seed, sampler, startFrom, strength: change, maskFrom, maskAreas, upscale: args.upscale === true, workspace: ctx.workspace, signal: ctx.signal, onStatus: (t) => ctx.onStatus?.(t), onProgress: ctx.onProgress, ...(model ? { model } : {}), ...(loras.length ? { loras } : {}) });
         const name = `image-${r.seed}${r.upscaled ? '-4x.jpg' : '.png'}`;
         // decision 359: Anima Turbo follows the picture's layout and pose instead of changing it by an amount
         const from = r.change != null ? ` from ${startFrom}, changed ${Math.round(r.change * 100)}%${r.painted ? ' of the masked part (the rest kept as it was)' : ''}` : r.guide != null ? ` following the layout and pose of ${startFrom} (everything else drawn anew from the prompt)` : '';
         return {
           ok: true,
-          result: `Made a ${r.width}×${r.height} picture${from} with ${r.model} on the phone (${r.seconds} s, ${r.steps} steps, CFG ${r.cfg}, ${r.samplerName || (r.sampler === 'euler_a' ? 'Euler a' : r.sampler || 'DPM++ 2M')}, seed ${r.seed}${r.upscaled ? ', made 4× sharper' : ''}). It is shown to the user under your reply now – do not describe it as if they cannot see it, and do not paste a link.${r.saved ? ` It is saved in this chat's workspace as ${r.saved}.` : ''}${r.upscaleNote ? ` ${r.upscaleNote}` : ''} For a variation of it, call again with seed ${r.seed} and a changed prompt; to change it, call with start_from ${r.saved || 'its path'}.`,
+          result: `Made a ${r.width}×${r.height} picture${from} with ${r.model} on the phone (${r.seconds} s, ${r.steps} steps, CFG ${r.cfg}${r.cfgSteps ? ` on the first ${r.cfgSteps} steps` : ''}, ${r.samplerName || (r.sampler === 'euler_a' ? 'Euler a' : r.sampler || 'DPM++ 2M')}, seed ${r.seed}${r.loras?.length ? `, LoRA ${loraLine(r.loras)}` : ''}${r.upscaled ? ', made 4× sharper' : ''}).${r.triggersAdded?.length ? ` Trigger words added to the prompt: ${r.triggersAdded.join(', ')}.` : ''}${r.loraNote ? ` LoRA: ${r.loraNote}.` : ''} It is shown to the user under your reply now – do not describe it as if they cannot see it, and do not paste a link.${r.saved ? ` It is saved in this chat's workspace as ${r.saved}.` : ''}${r.upscaleNote ? ` ${r.upscaleNote}` : ''}${r.notUsed?.length ? ` Not used as asked: ${r.notUsed.join('; ')}.` : ''} For a variation of it, call again with seed ${r.seed} and a changed prompt; to change it, call with start_from ${r.saved || 'its path'}.`,
           display: { path: r.saved || name, shown: [{ url: r.url, name, path: r.saved || '' }], caption: `${prompt.slice(0, 200)} · ${r.width}×${r.height} · seed ${r.seed}` },
         };
       }
@@ -1149,7 +1204,7 @@ async function runToolInner(call, ctx) {
           const r = await runModAuthorTool(call.name, args, ctx);
           if (r) return r;
         }
-        if (call.name === 'roleplay_presets' || call.name === 'list_personas' || call.name === 'read_persona' || call.name === 'edit_persona' || call.name === 'edit_lorebook' || call.name === 'save_character' || call.name === 'save_lorebook' || call.name === 'save_persona') return await runCreatorTool(call.name, args, ctx, { shrinkImage, imageFile: (p) => personaPicture(p, ctx, w) });
+        if (call.name === 'roleplay_presets' || call.name === 'test_roleplay_reply' || call.name === 'list_personas' || call.name === 'read_persona' || call.name === 'picture_settings' || call.name === 'edit_persona' || call.name === 'edit_lorebook' || call.name === 'save_character' || call.name === 'save_lorebook' || call.name === 'save_persona') return await runCreatorTool(call.name, args, ctx, { shrinkImage, imageFile: (p) => personaPicture(p, ctx, w), imageBytes: (p) => pictureBytes(p, ctx, w) });
         if (call.name === 'deep_research')
           return await runDeepResearch({ ...args }, { ...ctx, saveReport: w ? (path, text) => wsPut(w, path, text, { by: 'deep_research' }) : null }, async (name, a) => {
             // its searches and page reads follow your permissions like any other call
@@ -1159,7 +1214,7 @@ async function runToolInner(call, ctx) {
         if (call.name === 'android_intent') return await runIntentTool(args, ctx);
         if (call.name === 'calendar' || call.name === 'contacts' || call.name === 'location') return await runDeviceTool(call.name, args, ctx);
         if (call.name === 'places') return await runPlacesTool(args, ctx);
-        if (call.name === 'phone_status' || call.name === 'phone_control' || call.name === 'take_photo') return await runPhoneCtlTool(call.name, args, ctx, { shrinkImage });
+        if (call.name === 'phone_status' || call.name === 'phone_control' || call.name === 'take_photo' || call.name === 'usb_storage') return await runPhoneCtlTool(call.name, args, ctx, { shrinkImage });
         if (call.name === 'notifications' || call.name === 'messages') return await runPrivateTool(call.name, args, ctx);
         if (call.name === 'preview_page') return await runPreviewPage(args, ctx, w);
         if (call.name === 'delegate') return await runDelegate(args, ctx);
@@ -1349,6 +1404,7 @@ export const TOOL_LABELS = {
   phone_status: ['🔋', 'Phone status'],
   phone_control: ['🎛', 'Phone control'],
   take_photo: ['📷', 'Took a photo'],
+  usb_storage: ['💾', 'USB card'],
   notifications: ['🔔', 'Notifications'],
   messages: ['✉', 'Texts & calls'],
   deep_research: ['🔬', 'Researched'],
@@ -1378,7 +1434,9 @@ export const TOOL_LABELS = {
   preview_page: ['🖼', 'Previewed the page'],
   list_personas: ['🎭', 'Looked at personas'],
   roleplay_presets: ['🎛', 'Roleplay presets'],
+  test_roleplay_reply: ['🎭', 'Tried a roleplay reply'],
   read_persona: ['🎭', 'Read a persona'],
+  picture_settings: ['🎨', 'Read how a picture was drawn'],
   edit_persona: ['🎭', 'Changed a persona'],
   edit_lorebook: ['📚', 'Changed a lorebook'],
   save_character: ['🎭', 'Made a character'],

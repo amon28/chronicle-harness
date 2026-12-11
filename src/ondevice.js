@@ -197,13 +197,32 @@ let customModels = [];
 const CUSTOM_ID = /^hf-[0-9a-f]{12}$/;
 // an entry read from settings (perhaps imported or synced) is checked, and its file name and room made again from it
 const customOk = (m) => m && CUSTOM_ID.test(m.id) && m.engine === 'llama' && /^[0-9a-f]{64}$/.test(m.sha256) && m.sha256.startsWith(m.id.slice(3)) && m.size > 0 && okRepo(m.repo) && /^[0-9a-f]{40}$/.test(m.commit || '') && okPath(m.path);
+// a model added before decision 429 named the first quant in its file name ("qat-q4_0" in a Q4_K file): its own again
+const ownQuant = (m) => {
+  const q = typeof m.path === 'string' ? quantOf(m.path) : '';
+  if (!q || !m.params || m.params === 'GGUF' || m.params === q) return m;
+  return { ...m, params: q, desc: String(m.desc || '').replace(` · ${m.params}`, ` · ${q}`) };
+};
 export const setCustomModels = (list) =>
-  (customModels = (Array.isArray(list) ? list : []).filter(customOk).map((m) => ({ ...m, custom: true, file: `${m.id}.gguf`, ctx: Math.max(512, Math.min(4096, Number(m.ctx) || 4096)), ctxMax: Math.max(0, Number(m.ctxMax) || 0), mtp: !!m.mtp, name: String(m.name || m.id).slice(0, 60) })));
+  (customModels = (Array.isArray(list) ? list : [])
+    .filter(customOk)
+    .map(ownQuant)
+    .map((m) => ({ ...m, custom: true, file: `${m.id}.gguf`, ctx: Math.max(512, Math.min(4096, Number(m.ctx) || 4096)), ctxMax: Math.max(0, Number(m.ctxMax) || 0), mtp: !!m.mtp, minRam: ramFor(m.size, moeShare(m)), moe: moeShare(m) > 0, name: String(m.name || m.id).slice(0, 60), ...(isHelperGguf(m) ? { engine: 'helper', mtp: false, minRam: 1 } : {}) })));
+/**
+ * A small "mtp-…" GGUF (decision 459): a helper model that guesses ahead for the models of its repo – how ggml-org names
+ * Gemma 4's ("mtp-gemma-4-E4B-it-Q8_0.gguf") and others copy it ("mtp-ggml-model-bf16.gguf") – not a model to chat
+ * with. The engine checks it against the model before it uses it.
+ */
+export const isHelperGguf = (f) => /^mtp[-_]/i.test(String(f?.path || '').split('/').pop()) && Number(f?.size) > 0 && Number(f.size) < 1.5e9;
+/** Helpers added from Hugging Face (decision 459), each for the models of its own repo. */
+export const customHelpers = () => customModels.filter((m) => m.engine === 'helper');
 /** Every text model the phone can run: LiteRT-LM's, the GGUF catalogue, and those added from Hugging Face. */
-export const allTextModels = () => [...TEXT_MODELS, ...GGUF_MODELS, ...customModels];
+export const allTextModels = () => [...TEXT_MODELS, ...GGUF_MODELS, ...customModels.filter((m) => m.engine !== 'helper')];
 
 // the measured MTP choice per model (the speed test): how many tokens to draft, 0 = off
 let draftChoice = {};
+/** Where a GGUF is set to run: "gpu" (decision 309), "npu" (decision 427, experimental), else "cpu". */
+export const llamaWhere = (s) => (s?.backend === 'gpu' || s?.backend === 'npu' ? s.backend : 'cpu');
 export const setDraftChoices = (o) => (draftChoice = o && typeof o === 'object' ? o : {});
 /** How many tokens the MTP head guesses ahead: the model's setting (on / off), else what the speed test measured. */
 export const draftFor = (m) => {
@@ -213,7 +232,7 @@ export const draftFor = (m) => {
   // measured on the GPU or the CPU (no mark: the CPU, before decision 309): only used where it was measured. The
   // speed test tries 2, 3 and 4 ahead (decision 346); on: its count when it found one, else 2
   const c = draftChoice[m.id];
-  const here = (c?.backend || 'cpu') === (settingsOf(m).backend === 'gpu' ? 'gpu' : 'cpu');
+  const here = (c?.backend || 'cpu') === llamaWhere(settingsOf(m));
   const n = here ? Math.max(0, Math.min(4, Math.round(Number(c?.draft) || 0))) : 0;
   return mode === 'on' ? n || 2 : n;
 };
@@ -241,6 +260,9 @@ export function helperFor(m) {
   const info = modelInfo[m.id];
   // its own MTP head – unless the engine found none in a file named so (a Gemma 4 GGUF in an "…-MTP" repo, 347 review)
   if (m.mtp && !(info?.arch === 'gemma4' && info.ownHead === false)) return null;
+  // one added from its own repo (decision 459) comes first: made for it, whatever its kind
+  const own = customModels.find((h) => h.engine === 'helper' && h.repo === m.repo);
+  if (own) return own;
   if (info?.arch) return info.arch === 'gemma4' ? HELPERS.find((h) => h.nEmbd === Number(info.nEmbd)) || null : null;
   if (m.arch && m.arch !== 'gemma4') return null;
   const words = `${m.name || ''} ${m.path || ''} ${m.repo || ''}`;
@@ -257,9 +279,9 @@ export const helperOn = (m) => {
  * decision 346), or 0 (the CPU: the fast cores, at most 4; the GPU: 2). Only where it was measured, and not when the
  * model's setting names a count.
  */
-export const measuredThreads = (m, where = settingsOf(m).backend === 'gpu' ? 'gpu' : 'cpu') => {
+export const measuredThreads = (m, where = llamaWhere(settingsOf(m))) => {
   const c = draftChoice[m?.id];
-  if (!c || (c.backend || 'cpu') !== where || (settingsOf(m).backend === 'gpu' ? 'gpu' : 'cpu') !== where) return 0;
+  if (!c || (c.backend || 'cpu') !== where || llamaWhere(settingsOf(m)) !== where) return 0;
   const n = Math.round(Number(c.threads) || 0);
   return n >= 1 && n <= 8 ? n : 0;
 };
@@ -269,7 +291,11 @@ export function speedLines(m, d) {
   const f = (x) => (Number(x) || 0).toFixed(1);
   const out = [];
   const n = d.threads ? ` with ${d.threads} CPU thread${d.threads === 1 ? '' : 's'}` : d.sweep?.length ? ' with the default threads' : '';
-  const where = d.backend === 'gpu' ? `On the GPU${n}` : d.threads ? `With ${d.threads} threads` : d.sweep?.length ? 'With the default threads' : 'Here';
+  // decision 429: with the NPU's sums it ran with
+  const sums = d.backend === 'npu' && d.npuMath ? ` (${{ fast: 'standard', careful: 'careful', exact: 'most exact' }[d.npuMath] || d.npuMath} sums)` : '';
+  const where = d.backend === 'gpu' || d.backend === 'npu' ? `On the ${d.backend.toUpperCase()}${sums}${n}` : d.threads ? `With ${d.threads} threads` : d.sweep?.length ? 'With the default threads' : 'Here';
+  // decision 460: set to the GPU or the NPU, it ran on the CPU – first, so the numbers below are read as the CPU's
+  if (d.fellBack?.from) out.push(`Set to the ${String(d.fellBack.from).toUpperCase()}, it ran on the CPU${d.fellBack.why ? `: ${d.fellBack.why}` : ''}.`);
   out.push(`${where}: ${f(d.draft ? d.mtp : d.plain)} tokens/s writing${d.read ? `, ${Math.round(d.read)} reading the chat` : ''}.`);
   if (d.sweep?.length > 1) out.push(`Threads tried: ${d.sweep.map((x) => `${x.threads} → ${f(x.tps)}`).join(', ')}.`);
   const own = Math.round(Number(settingsOf(m).threads) || 0);
@@ -285,12 +311,16 @@ export function speedLines(m, d) {
   // the CPU. Two pieces is usual (llama.cpp looks the words up on the CPU, 347 review); more: some of the work is on
   // the CPU. The writing step's count ("pp / tg": the last)
   if (/^off \(/.test(d.fa || '')) out.push(`Flash attention ${d.fa}.`);
+  if (d.stream) out.push(`Runs from storage: ${d.stream}.`); // decision 436
   const pieces = Number(String(d.splits || '').split('/').pop()) || 0;
-  if (d.backend === 'gpu' && pieces > 2) out.push(`Each word is written in ${pieces} pieces between the GPU and the CPU (2 is usual) – some of this model runs on the CPU.`);
+  const dev = d.backend === 'npu' ? 'NPU' : 'GPU';
+  if ((d.backend === 'gpu' || d.backend === 'npu') && pieces > 2) out.push(`Each word is written in ${pieces} pieces between the ${dev} and the CPU (2 is usual) – some of this model runs on the CPU${d.cpuParts ? ` (the CPU's part ${d.cpuParts})` : ''}.`);
   if (d.cpu) {
     const gpuW = d.draft ? d.mtp : d.plain;
     out.push(`On the CPU: ${f(d.cpu.tps)} tokens/s writing, ${Math.round(d.cpu.read)} reading.`);
-    if (d.cpu.tps > gpuW * 1.15) out.push(`The CPU writes faster here – choose it in ⚙ Settings › Runs on${d.cpu.read < (d.read || 0) ? ' (the GPU still reads a long chat faster)' : ''}.`);
+    if (d.cpu.tps > gpuW * 1.15) out.push(`The CPU writes faster here – choose it in ⚙ Settings › Runs on${d.cpu.read < (d.read || 0) ? ` (the ${dev} still reads a long chat faster)` : ''}.`);
+    // the NPU's gain is in reading (decision 427): said when it reads faster but writes slower
+    else if (d.backend === 'npu' && (d.read || 0) > d.cpu.read * 1.15) out.push(`The NPU reads a long chat ${f((d.read || 0) / Math.max(1, d.cpu.read))}× as fast as the CPU.`);
   }
   return out;
 }
@@ -332,11 +362,13 @@ export function tuned(m) {
     threads: m.engine === 'llama' ? Math.round(within(s.threads, 1, 8) || 0) || measuredThreads(m, 'cpu') : 0,
     // the count the speed test found on the GPU (decision 346): sent apart, so a model the GPU did not take after all
     // runs with the CPU's own count, not the GPU's one or two
-    gpuThreads: m.engine === 'llama' && !(Number(s.threads) > 0) ? measuredThreads(m, 'gpu') : 0,
-    // a helper model on the phone guesses ahead for it (decision 347): then it drafts as a model with an MTP head does
-    ...(m.engine === 'llama' && helperOn(m) ? { mtp: true, helper: helperOn(m).file } : {}),
-    // LiteRT-LM: GPU, CPU or the GPU else the CPU; a GGUF: the CPU unless set to the GPU (decision 309)
-    backend: m.engine === 'llama' ? (s.backend === 'gpu' ? 'gpu' : 'cpu') : ['gpu', 'cpu'].includes(s.backend) ? s.backend : 'auto',
+    // (on the NPU, its own count – decision 427)
+    gpuThreads: m.engine === 'llama' && !(Number(s.threads) > 0) && llamaWhere(s) !== 'cpu' ? measuredThreads(m, llamaWhere(s)) : 0,
+    // a helper model on the phone guesses ahead for it (decision 347): then it drafts as a model with an MTP head does.
+    // Not on the NPU (decision 427): the engine does not load one there
+    ...(m.engine === 'llama' && helperOn(m) && llamaWhere(s) !== 'npu' ? { mtp: true, helper: helperOn(m).file } : {}),
+    // LiteRT-LM: GPU, CPU or the GPU else the CPU; a GGUF: the CPU unless set to the GPU (decision 309) or the NPU (427)
+    backend: m.engine === 'llama' ? llamaWhere(s) : ['gpu', 'cpu'].includes(s.backend) ? s.backend : 'auto',
     mtpMode: ['on', 'off'].includes(s.mtp) ? s.mtp : 'auto',
     samplers: { temperature: within(s.temperature, 0, 2), topK: within(s.topK == null ? s.topK : Math.round(s.topK), 1, 1000), topP: within(s.topP, 0.01, 1), minP: within(s.minP, 0, 1), repeatPenalty: within(s.repeatPenalty, 0.5, 3) },
   };
@@ -703,6 +735,63 @@ export const samplersFor = (family) =>
 export const samplerFor = (family, v) =>
   family === 'anima' ? (v === 'euler' ? 'euler' : 'euler_a') : family === 'animaturbo' ? (TURBO_SAMPLERS.includes(v) ? v : 'euler') : NEWER.includes(v) ? 'dpm' : cleanSampler(v);
 export const samplerName = (v) => (SAMPLERS.find(([k]) => k === v)?.[1] || SAMPLERS[0][1]).replace(/ \(.*$/, '');
+/**
+ * What a chat model asked make_image for, as this model takes it (decision 435). Before, a model with its own defaults
+ * (Anima, Anima Turbo, the fast SDXL builds) dropped the chat's steps, CFG and sampler for the Image Studio's, without
+ * a word. Now what was asked is used where the model has it; what it cannot take is left to the Studio's setting, and
+ * said. ask: { steps (asked exactly), quality (a preset's count, for the usual models), cfg, sampler, size, shape };
+ * sides: the long sides it makes. → { steps, cfg, sampler, size, dims (Anima Turbo: the size to make), notUsed: [why] }
+ * (0 / null / '' = the Studio's)
+ */
+export function chatImageAsk(m, ask = {}, sides = []) {
+  const kind = familyOf(m);
+  const dit = isDitFamily(kind);
+  const notUsed = [];
+  const name = m?.name || 'this model';
+  let steps = Number.isFinite(Number(ask.steps)) && Number(ask.steps) > 0 ? clampSteps(ask.steps) : 0;
+  // the quality presets (12–50) are for the usual models: one made for its own few steps keeps them
+  if (!steps && ask.quality > 0) {
+    if (m?.defaults?.steps) notUsed.push(`quality (${name} is made for its own step counts; give steps to pick one)`);
+    else steps = clampSteps(ask.quality);
+  }
+  if (steps && m?.stepChoices?.length && !m.stepChoices.includes(steps)) {
+    const n = nearestSteps(m, steps);
+    notUsed.push(`${steps} steps (${name} takes ${m.stepChoices.join(', ')}: ${n} used)`);
+    steps = n;
+  }
+  let cfg = ask.cfg == null || ask.cfg === '' || !Number.isFinite(Number(ask.cfg)) ? null : Number(ask.cfg);
+  if (cfg != null && dit) {
+    notUsed.push(`CFG ${cfg} (${name} keeps its own)`);
+    cfg = null;
+  }
+  let sampler = typeof ask.sampler === 'string' ? ask.sampler : '';
+  if (sampler && (dit || !samplersFor(kind).includes(sampler))) {
+    notUsed.push(`sampler ${sampler} (${dit ? `${name} uses its own` : `${name} has ${samplersFor(kind).join(', ')}`})`);
+    sampler = '';
+  }
+  // a size it does not make: the nearest it does (the tool says so), not the Studio's
+  let size = Number(ask.size) || 0;
+  // Anima Turbo (decision 458): the chat's size is the long side of its shape, as the tool says – not the Studio's
+  // size class (768 there makes 576 × 1024 too). The nearest size the build holds; said only when it is not that.
+  if (size && kind === 'animaturbo') {
+    const shape = IMAGE_SHAPES.includes(ask.shape) ? ask.shape : 'square';
+    const short = Math.round((size * 9) / 16);
+    const [w, h] = shape === 'portrait' ? [short, size] : shape === 'landscape' ? [size, short] : [size, size];
+    const dims = nearestTurbo(turboSizes(m), w, h);
+    const got = shapeOf(dims.width, dims.height);
+    if (Math.max(dims.width, dims.height) !== size || got !== shape) {
+      const same = turboSizes(m).map(dimsOf).filter(([a, b]) => shapeOf(a, b) === shape);
+      notUsed.push(`size ${size} ${shape} (${name} makes ${same.length ? `${shape} at ${same.sort((p, q) => Math.max(...p) - Math.max(...q)).map(([a, b]) => `${a}×${b}`).join(', ')}` : `no ${shape} size`}: ${dims.width}×${dims.height} used)`);
+    }
+    return { steps, cfg, sampler, size, dims, notUsed };
+  }
+  if (size && sides.length && !sides.includes(size)) {
+    const n = [...sides].sort((a, b) => Math.abs(a - size) - Math.abs(b - size) || b - a)[0];
+    notUsed.push(`size ${size} (${name} makes ${[...sides].sort((a, b) => a - b).join(', ')}: ${n} used)`);
+    size = n;
+  }
+  return { steps, cfg, sampler, size, notUsed };
+}
 /** How much of a start picture changes: 0.1 (a touch) … 0.95 (almost all); 0.6 when not given. */
 export function clampStrength(v, max = 0.95) {
   const n = v === '' || v == null ? NaN : Number(v);
@@ -1063,7 +1152,9 @@ const okRepo = (r) => REPO.test(String(r)) && !/(^|\/)\.+$|\.\./.test(String(r))
 // a file in a repo: plain path segments ending in .gguf, no "..", nothing odd
 const okPath = (p) => typeof p === 'string' && p.length < 300 && /\.gguf$/i.test(p) && p.split('/').every((x) => /^[\w.+ -]{1,200}$/.test(x) && !/^\.+$/.test(x));
 export const QUANT = /(?:^|[-_.])((?:UD-)?(?:IQ\d_[A-Z0-9]+|Q\d_K_[SMLX]{1,2}|Q\d_K|Q\d_\d|Q\d_0|Q\d_1|BF16|F16|F32|MXFP4))(?=[-_.])/i;
-export const quantOf = (path) => (String(path).match(QUANT)?.[1] || '').toUpperCase();
+// the last one in the name (decision 429): "…-qat-q4_0-unquantized-…-Q4_K.gguf" is a Q4_K file made from a Q4_0 model
+const QUANT_ALL = new RegExp(QUANT.source, 'gi');
+export const quantOf = (path) => ([...String(path).matchAll(QUANT_ALL)].pop()?.[1] || '').toUpperCase();
 // on a phone's CPU: Q4_0 is repacked for ARM's fast int8 kernels; the K-quants are close behind
 const QUANT_RANK = ['Q4_0', 'Q4_K_M', 'IQ4_NL', 'Q4_K_S', 'UD-Q4_K_XL', 'IQ4_XS', 'Q5_K_M', 'Q5_0', 'Q3_K_M', 'Q6_K', 'Q8_0'];
 
@@ -1096,8 +1187,9 @@ export async function ggufFiles(repo, fetchFn = fetch) {
 }
 
 /** The file to offer first: the best quant for a phone's CPU that this phone's RAM can hold. */
-export function suggestedFile(files, device) {
-  const ok = files.filter((f) => !device?.totalMem || ramFor(f.size) <= ramGb(device));
+export function suggestedFile(files, device, info) {
+  files = files.filter((f) => !isHelperGguf(f)); // a helper is not a model to chat with (decision 459)
+  const ok = files.filter((f) => !device?.totalMem || ramFor(f.size, moeShare(info, f.path)) <= ramGb(device));
   const pool = ok.length ? ok : files;
   for (const q of QUANT_RANK) {
     const f = pool.find((x) => x.quant === q);
@@ -1106,8 +1198,34 @@ export function suggestedFile(files, device) {
   return pool[0] || null;
 }
 
-/** About how much RAM (GB) a GGUF of this size needs to run with a 4K-token chat. */
-export const ramFor = (size) => Math.ceil(((size / GB) * 1.2 + 1.2) * 2) / 2;
+const STREAM_OS_GB = 3;
+/**
+ * About how much RAM (GB) a GGUF of this size needs to run with a 4K-token chat. A mixture of experts (share: the part
+ * of its weights each token uses, decision 436) runs from a file bigger than the RAM: llama.cpp maps the file, and the
+ * experts a token needs are read from storage when they are not in memory – about 2.5 times its active part kept in
+ * memory was 40% of the full speed on the host test (OLMoE 7B-A1B: 1.5 of 3.7 tokens a second in a 1.5 GB limit),
+ * and the phone's own share on top.
+ */
+export const ramFor = (size, share = 0) => {
+  const gb = (s) => Math.ceil(((s / GB) * 1.2 + 1.2) * 2) / 2;
+  // decision 437: that limit was the memory the model had to itself; a phone's RAM is also Android's and the other
+  // apps' – about 3 GB more, so its experts still have the room measured
+  return share > 0 && share < 1 ? Math.min(gb(size), gb(size * Math.min(1, share * 2.5)) + STREAM_OS_GB) : gb(size);
+};
+// the architectures llama.cpp runs as a mixture of experts, as Hugging Face names them (GGUF general.architecture)
+const MOE_ARCH = /moe|^(deepseek|mixtral|gpt-oss|llama4|dots1|arctic|jamba|hunyuan|bailing|ernie4_5-moe|glm4moe|qwen3next|minimax)/i;
+const MOE_NAME = /(?:^|[^0-9.])(\d+(?:\.\d+)?)b-a(\d+(?:\.\d+)?)b(?![a-z])/i; // "Qwen3-30B-A3B": its total, then its active part
+/**
+ * The part of a mixture of experts' weights each token uses (decision 436): "30B-A3B" in the file or repo name → 0.1;
+ * a mixture-of-experts architecture without such a name → 0.25; any other model → 0.
+ */
+export function moeShare(m, path = m?.path) {
+  const n = MOE_NAME.exec(`${path || ''} ${m?.repo || ''}`);
+  if (n && +n[2] > 0 && +n[1] > +n[2]) return +n[2] / +n[1];
+  return MOE_ARCH.test(String(m?.arch || '')) ? 0.25 : 0;
+}
+/** A mixture of experts bigger than this phone's RAM: it runs on the CPU, reading experts from storage (decision 436). */
+export const streamsHere = (m, device) => !!m?.moe && !!device?.totalMem && ramFor(m.size) > ramGb(device) && fits(m, device);
 
 const MTP_NAME = /(^|[^a-z])mtp([^a-z]|$)/i; // "…-MTP-GGUF", not "smtp"
 /** A model added from Hugging Face, as a catalogue entry (its file name and id come from its SHA-256). */
@@ -1129,7 +1247,8 @@ export function customFromHf(info, f) {
     license: info.license || 'see its page',
     params: f.quant || 'GGUF',
     quality: 0,
-    minRam: ramFor(f.size),
+    minRam: ramFor(f.size, moeShare(info, f.path)),
+    moe: moeShare(info, f.path) > 0,
     ctx: info.ctxTrain > 0 ? Math.max(512, Math.min(4096, info.ctxTrain)) : 4096, // a model trained on less: no more than it knows
     ctxMax: info.ctxTrain > 0 ? info.ctxTrain : 0, // how far its ⚙ may raise it
     mtp: MTP_NAME.test(info.repo) || MTP_NAME.test(f.path),
@@ -1329,4 +1448,30 @@ export function tempLines(items) {
     by.set(k, b);
   }
   return [...by].map(([k, b]) => `${b.n} ${KINDS[k][b.n === 1 ? 0 : 1]} (${fmtBytes(b.bytes)})${KINDS[k][2]}`);
+}
+
+// ---------- which engine runs a model (decision 424) ----------
+// A chip on each on-device row says what runs it, so what a model can do (GPU, NPU, its speed) is not a guess.
+const ENGINES = {
+  litert: { id: 'litert', name: 'LiteRT-LM', title: "Google's LiteRT-LM runs it (a .litertlm file) – on the CPU or the GPU" },
+  litertnpu: { id: 'litert', name: 'LiteRT', title: "Google's LiteRT runs it in Chronicle's own engine – a graph built ahead of time for the Snapdragon 8 Elite's NPU, with Qualcomm's runtime" },
+  llama: { id: 'llama', name: 'llama.cpp', title: 'llama.cpp runs it (a GGUF file) – on the CPU, or where chosen a Snapdragon GPU (chat models) or NPU (speech models, experimental)' },
+  localdream: { id: 'localdream', name: 'local-dream', title: "xororz's local-dream runs it – MNN on the CPU/GPU, Qualcomm's QNN on the NPU" },
+  dit: { id: 'dit', name: 'local-dream DiT', title: "local-dream's DiT engine runs it – stable-diffusion.cpp and ggml, on the Snapdragon NPU" },
+  anima: { id: 'anima', name: 'Anima engine', title: "Chronicle's own Anima engine runs it – Qualcomm's QNN on the Snapdragon NPU" },
+};
+/** { id, name, title } of the engine that runs `m` on the phone, or null when it is not an on-device model. */
+export function engineOf(m) {
+  if (!m) return null;
+  if (m.engine === 'asr') return { litert: ENGINES.litert, 'litert-npu': ENGINES.litertnpu }[m.runtime] || ENGINES.llama;
+  if (m.engine === 'llama' || m.engine === 'helper' || m.custom) return ENGINES.llama;
+  if (TEXT_MODELS.includes(m)) return ENGINES.litert;
+  if (UPSCALERS.includes(m)) return ENGINES.localdream;
+  if (IMAGE_MODELS.includes(m)) {
+    const f = familyOf(m);
+    if (f === 'animaturbo') return ENGINES.anima;
+    if (isDitFamily(f)) return ENGINES.dit;
+    return ENGINES.localdream;
+  }
+  return null;
 }

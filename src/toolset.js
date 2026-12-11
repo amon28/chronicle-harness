@@ -76,3 +76,38 @@ export function picksFrom(on, off, groupOf, groupsOn) {
   const f = [...off].filter((n) => inOn(n)).sort();
   return o.length || f.length ? { ...(o.length ? { on: o } : {}), ...(f.length ? { off: f } : {}) } : undefined;
 }
+
+// ---------- tool kits (decision 453): named sets of tools, made once and given to personas ----------
+// settings.toolKits = [{ id, name, groups: [keys], on: [tool names], off: [tool names] }]
+// persona.toolKits = [kit ids] – when it names a kit that exists, the kits decide the persona's tools (its own
+// groups and picks are kept for when every kit is taken off it, but not used).
+
+export const KITS_MAX = 30;
+
+/** A kit as it is stored: a name (≤ 40), known groups, and tool names. null when it has no name. */
+export function cleanKit(k) {
+  const name = String(k?.name || '').trim().slice(0, 40);
+  if (!name) return null;
+  const known = new Set(TOOL_GROUPS.map(([g]) => g));
+  const names = (a) => [...new Set((Array.isArray(a) ? a : []).map((n) => String(n || '').trim()).filter((n) => /^[\w.:-]{1,80}$/.test(n)))].sort();
+  return { id: String(k.id || '').trim() || 'kit_' + Math.random().toString(36).slice(2, 10), name, groups: [...new Set((k.groups || []).filter((g) => known.has(g)))], on: names(k.on), off: names(k.off) };
+}
+
+/** The persona's kits that exist, in its order. */
+export const kitsOf = (p, kits) => (p?.toolKits || []).map((id) => (kits || []).find((k) => k.id === id)).filter(Boolean);
+
+/**
+ * The tools a persona's chats get: from its kits when it has any (their groups together, the single tools any kit
+ * adds, and the ones a kit takes out unless another adds them by name), else its own toolset and picks.
+ * → { toolset, toolPicks, kits }
+ */
+export function personaToolset(p, kits) {
+  const mine = kitsOf(p, kits);
+  if (!mine.length) return { toolset: p?.toolset, toolPicks: p?.toolPicks, kits: [] };
+  const groups = [...new Set(mine.flatMap((k) => k.groups || []))];
+  const on = [...new Set(mine.flatMap((k) => k.on || []))].sort();
+  const given = new Set(on);
+  const off = [...new Set(mine.flatMap((k) => k.off || []))].filter((n) => !given.has(n)).sort();
+  const toolPicks = on.length || off.length ? { ...(on.length ? { on } : {}), ...(off.length ? { off } : {}) } : undefined;
+  return { toolset: toolsetFrom(groups), toolPicks, kits: mine };
+}

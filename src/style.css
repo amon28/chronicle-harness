@@ -1295,6 +1295,8 @@ html, body { overflow-x: hidden; }
 .btn-2line .chev { margin-left: auto; }
 .btn-2line .b-txt { flex: 1; }
 .model-local-manage { display: flex; align-items: center; gap: 10px; width: 100%; margin: 4px 0 10px; }
+.model-local-mem { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -4px 2px 10px; font-size: 0.875rem; color: var(--text-2, var(--text)); }
+.model-local-mem > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .od-hf { margin-top: 10px; }
 .od-hf .field { flex: 1; min-width: 0; }
 .od-hf-results { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
@@ -1316,6 +1318,7 @@ html, body { overflow-x: hidden; }
 .living-entry summary { cursor: pointer; }
 .changes-card > summary { cursor: pointer; color: var(--text-3); }
 .changes-card .ch-file > summary { cursor: pointer; font-family: var(--mono); font-size: 0.75rem; padding: 2px 0; }
+.changes-card .ch-outside { font-family: var(--mono); font-size: 0.75rem; padding: 2px 0; overflow-wrap: anywhere; }
 .changes-card .ch-add { color: #16a34a; }
 .changes-card .ch-del { color: var(--danger); }
 .changes-card .ch-kind { color: var(--text-3); }
@@ -1342,7 +1345,7 @@ html, body { overflow-x: hidden; }
 .btw-foot { font-size: 11.5px; color: var(--text-3); margin-top: 4px; }
 
 /* the side menu's ⋮ for a chat: only what you do to a chat in the list */
-#chat-menu[data-compact] :is(#cm-settings, #cm-character, #cm-memory, #cm-find, #cm-more, #cm-autoname, #cm-impersonate, #cm-compact, #cm-to-persona, #cm-panels, #cm-ptest, #cm-inspect) { display: none !important; }
+#chat-menu[data-compact] :is(#cm-settings, #cm-character, #cm-memory, #cm-find, #cm-more, #cm-autoname, #cm-impersonate, #cm-compact, #cm-to-persona, #cm-panels, #cm-ptest, #cm-inspect, #cm-gallery) { display: none !important; }
 #chat-menu[data-compact] #cm-more-list { display: block !important; border-top: 0; margin: 0; padding: 0; }
 
 .sorting { transition: none; }
@@ -1771,6 +1774,8 @@ textarea.od-prompt-box { resize: vertical; min-height: 4.5em; line-height: 1.4; 
 #studio-sheet .studio-card { max-width: 640px; height: 96dvh; max-height: 96dvh; padding-bottom: 0; }
 .studio-head { position: sticky; top: -14px; z-index: 3; gap: 8px; background: var(--bg-2); padding: 2px 0 10px; margin: -2px 0 2px; }
 .studio-head h2 { flex: 1; }
+.asr-head { gap: 8px; }
+.asr-head h2 { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #studio-sheet .od-imagine { gap: 12px; margin: 0; }
 .studio-sec { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 16px; background: var(--bg); }
 .studio-sec .field { background: var(--bg-2); margin: 0; }
@@ -1843,3 +1848,66 @@ textarea.od-prompt-box { resize: vertical; min-height: 4.5em; line-height: 1.4; 
 .od-lora-word { border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; font-size: 0.85em; background: none; color: inherit; overflow-wrap: anywhere; max-width: 100%; }
 .od-lora-word.trig { font-weight: 600; }
 .od-lora-tags summary { font-size: 0.85em; cursor: pointer; margin-bottom: 4px; }
+
+/* pictures in replies (decision 413) */
+.rp-pic-card { margin: 10px 0; padding: 0; border: 1px solid var(--border, rgba(127,127,127,.25)); border-radius: 12px; overflow: hidden; max-width: min(100%, 520px); background: var(--bg-2, rgba(127,127,127,.06)); }
+.rp-pic-card img { display: block; width: 100%; height: auto; max-height: 520px; object-fit: contain; cursor: zoom-in; }
+.rp-pic-cap { display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 0.875rem; }
+.rp-pic-text { flex: 1; min-width: 0; font-style: italic; opacity: .85; }
+.rp-pic-acts { flex: none; display: flex; align-items: center; gap: 6px; }
+.rp-pic-error { padding: 0 10px 8px; font-size: 0.8125rem; color: var(--danger, #dc2626); }
+.web-pic-load { margin: 6px 0; }
+.look-body .look-lora .field { flex: 1; min-width: 0; }
+.look-body .look-lora-w { flex: 0 0 5.5em; }
+.look-body .row .field { flex: 1; min-width: 7em; }
+.look-test-img { display: block; max-width: 100%; max-height: 320px; margin-top: 8px; border-radius: 10px; }
+/* decision 414: scene pictures, expression portraits */
+.rp-pic-card.scene { max-width: min(100%, 260px); }
+.rp-pic-card.scene img { max-height: 160px; object-fit: cover; }
+.rp-portrait { float: right; width: min(34%, 180px); margin: 0 0 8px 10px; border-radius: 12px; cursor: zoom-in; box-shadow: 0 2px 10px rgba(0,0,0,.25); }
+.msg-col::after { content: ''; display: block; clear: both; }
+.look-portraits { margin-top: 12px; }
+.look-moods { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 6px 0; }
+.look-mood { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.look-mood-pic { width: 100%; aspect-ratio: 3 / 4; border-radius: 10px; background: var(--bg-2, rgba(127,127,127,.1)); display: flex; align-items: center; justify-content: center; overflow: hidden; opacity: .55; }
+.look-mood.drawn .look-mood-pic { opacity: 1; }
+.look-mood-pic img { width: 100%; height: 100%; object-fit: cover; cursor: zoom-in; }
+.look-mood-emoji { font-size: 26px; }
+.look-mood-draw { font-size: 12px; }
+/* decision 415: a photo the character sends */
+.rp-pic-card.photo { max-width: min(100%, 300px); padding: 8px 8px 0; background: #fafafa; color: #222; border-radius: 6px; box-shadow: 0 3px 12px rgba(0,0,0,.28); transform: rotate(-1.2deg); }
+.rp-pic-card.photo img { border-radius: 2px; }
+.rp-pic-card.photo .rp-pic-cap { color: #333; font-family: 'Segoe Print', 'Bradley Hand', cursive; }
+/* decision 416: the pictures in a chat */
+.pic-gallery { position: fixed; inset: 0; z-index: 38; background: var(--bg, #111); overflow-y: auto; padding: 0 12px 24px; }
+.pic-gallery-head { position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; padding: calc(12px + env(safe-area-inset-top, 0px)) 4px 12px; background: var(--bg, #111); z-index: 1; }
+.pic-gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+.pic-gallery-item { margin: 0; }
+.pic-gallery-item img { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 10px; cursor: zoom-in; display: block; }
+.pic-gallery-item figcaption { font-size: 12px; opacity: .75; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 🎙 Transcribe audio (decision 421) */
+.asr-card { display: flex; flex-direction: column; gap: 10px; }
+.asr-get { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 12px; background: var(--bg-2, rgba(127,127,127,.06)); }
+.asr-opts { align-items: center; margin: 8px 0; }
+.asr-opt { display: inline-flex; align-items: center; gap: 6px; }
+.asr-opt select, .asr-opt input.field { min-width: 0; max-width: 60vw; }
+.asr-bar { margin-top: 8px; }
+.asr-status { min-height: 1.2em; margin-top: 4px; font-size: 0.875rem; }
+.asr-out { white-space: pre-wrap; font-size: 0.9375rem; line-height: 1.55; max-height: 45vh; overflow: auto; padding: 10px 12px; border-radius: 10px; background: var(--bg-2, rgba(127,127,127,.06)); user-select: text; -webkit-user-select: text; }
+.asr-acts { margin-top: 6px; }
+.asr-hist-item { display: flex; align-items: flex-start; gap: 4px; }
+.asr-hist-item .menu-item { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; text-align: left; }
+.asr-hist-item .choose-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+/* 🎙 the kind of recording and the words to expect (decision 423) */
+.asr-kind { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.asr-kind select { flex: 1; min-width: 0; }
+.asr-kind-hint { margin: 4px 0 8px; }
+#asr-words { margin-bottom: 10px; }
+#asr-more-models { margin-top: 8px; }
+/* the engine that runs an on-device model (decision 424) */
+.od-badge.od-engine { font-family: var(--mono, ui-monospace, monospace); letter-spacing: 0.01em; }
+
+/* tool kits in the persona editor (decision 453): the list below is read-only while the kits decide */
+.toolset-kits .kit-chip { border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; }
+.toolset-list.from-kits { opacity: 0.7; }

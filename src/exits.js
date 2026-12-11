@@ -1,0 +1,119 @@
+// Why the app stopped (decision 406): "the app crashes" can be Android closing it for memory, a real crash, Android
+// closing it for not answering, or only its screen (the WebView) ending – each wants another fix. Android keeps a
+// record of each ended process; the screen's WebView ending is noted by MainActivity. At start the ones not seen yet go
+// into the error log. Pure: engine.js asks the phone and logs.
+
+// ApplicationExitInfo reasons. Left out: ones you or an update did (exit, stop, swipe away, install).
+const QUIET = new Set([1, 10, 11, 15, 16]);
+const LEVEL = (i) => (i <= 100 ? 'in front' : i <= 125 ? 'in the background, with its notification' : i <= 230 ? 'visible or playing' : i <= 300 ? 'working in the background' : 'in the background');
+const mb = (kb) => (kb > 0 ? (kb >= 1048576 ? `${(kb / 1048576).toFixed(1)} GB` : `${Math.round(kb / 1024)} MB`) : '');
+
+function why(e) {
+  switch (e.reason) {
+    case 3:
+      return 'Android closed it to free memory';
+    case 2:
+      return e.status === 9 ? 'it was killed (signal 9) – on many phones that is Android freeing memory' : `it was killed (signal ${e.status})`;
+    case 4:
+      return 'it crashed';
+    case 5:
+      return 'it crashed in native code';
+    case 6:
+      return 'it was not answering (ANR), and Android closed it';
+    case 9:
+      return 'Android closed it for using too much CPU or memory';
+    case 12:
+      return 'a process it depends on ended';
+    case 14:
+      return 'Android froze it and then closed it';
+    default:
+      return 'it stopped (Android gave no reason)';
+  }
+}
+
+/**
+ * A Java stack trace in a line (decision 411): what was thrown (the first cause, and the root one under it), and where –
+ * the app's own frames first, the package name left off. → { what, where }
+ */
+export function traceLine(trace) {
+  const lines = String(trace || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const first = lines[0] || 'an error';
+  const causes = lines.filter((l) => l.startsWith('Caused by: '));
+  const root = causes.length ? causes[causes.length - 1].slice(11) : '';
+  const what = (root && root !== first ? `${first} – caused by ${root}` : first).slice(0, 400);
+  const frames = lines.filter((l) => l.startsWith('at ')).map((l) => l.slice(3));
+  const own = frames.filter((f) => f.startsWith('dev.chronicle.app.'));
+  const pick = (own.length ? own.slice(0, 4) : frames.slice(0, 3)).map((f) => f.replace(/^dev\.chronicle\.app\./, ''));
+  return { what, where: [...new Set(pick)].join(' ← ') };
+}
+
+/**
+ * What the on-device model was doing when that process ended (decision 433), from LlamaPlugin's record:
+ * { pid, model, where: "gpu (…)" | "npu (…)" | "cpu…" | "gpu" (while loading), phase, since, said, aborted }.
+ * → { model, what, text } or null
+ */
+export function llamaDoing(l, e) {
+  if (!l?.model) return null;
+  const where = /^gpu/.test(l.where) ? 'GPU' : /^npu/.test(l.where) ? 'NPU' : 'CPU';
+  const what = { loading: `loading onto the ${where}`, reading: `reading the chat on the ${where}`, writing: `writing its reply on the ${where}`, 'in memory': `in memory on the ${where}, not working` }[l.phase];
+  if (!what) return null;
+  const secs = l.phase !== 'in memory' && l.since > 0 && e.at > l.since ? Math.round((e.at - l.since) / 1000) : 0;
+  const long = secs ? ` (for ${secs < 120 ? `${secs} s` : `${Math.round(secs / 60)} min`})` : '';
+  // llama.cpp's last words: its abort, or its last error when the engine itself crashed
+  const said = String(l.said || '').trim();
+  const words = said && (l.aborted || e.reason === 5) ? ` llama.cpp said: ${said.slice(0, 300)}` : '';
+  const model = String(l.model).slice(0, 120);
+  return { model, what: what + long, text: ` The on-device model ${model} was ${what}${long}.${words}` };
+}
+
+const ALSO = 15000; // Android's record of the crash comes a moment after the app noted its trace
+
+/**
+ * r: the phone's answer { exits: [{ at, reason, status, importance, pssKb, rssKb, process, desc, pid }], screen: "ms kind\n…",
+ * java: [{ at, thread, process, caught, trace }], llama: [llamaDoing's record] }. seen: the newest time already logged. → { notes: [text], seen, told: [short text to show at once] }
+ */
+export function exitNotes(r, seen = 0, fmt = (t) => new Date(t).toLocaleString()) {
+  const items = [];
+  const llama = Array.isArray(r?.llama) ? r.llama : [];
+  const told = [];
+  const java = (Array.isArray(r?.java) ? r.java : []).filter((j) => j && j.at > seen).sort((a, b) => a.at - b.at);
+  const used = new Set();
+  const cause = (j) => {
+    const t = traceLine(j.trace);
+    const on = [j.thread && `thread ${j.thread}`, j.process && String(j.process).includes(':') && `process ${j.process}`].filter(Boolean).join(', ');
+    return `${t.what}${on ? ` (${on})` : ''}${t.where ? ` at ${t.where}` : ''}`;
+  };
+  for (const e of r?.exits || []) {
+    if (!(e.at > seen) || QUIET.has(e.reason)) continue;
+    const mem = mb(e.rssKb || e.pssKb);
+    const desc = String(e.desc || '').trim();
+    const proc = e.process && String(e.process).includes(':') ? ` (its ${e.process} process)` : '';
+    // the trace the app noted just before this crash
+    const j = e.reason === 4 ? java.find((x) => !x.caught && !used.has(x) && x.at <= e.at + 1000 && e.at - x.at <= ALSO) : null;
+    if (j) used.add(j);
+    // decision 433: what the on-device model was doing in that process
+    const l = e.pid > 0 ? llama.find((x) => x?.pid === e.pid) : null;
+    const doing = l ? llamaDoing(l, e) : null;
+    const text = `Chronicle stopped at ${fmt(e.at)}${proc}: ${why(e)}${e.importance ? `. It was ${LEVEL(e.importance)}` : ''}${mem ? ` and held ${mem}` : ''}.${desc ? ` Android: ${desc.slice(0, 200)}` : ''}${j ? `${desc ? '.' : ''} Cause: ${cause(j)}` : ''}`;
+    items.push({ at: e.at, text: doing ? text.replace(/\.?$/, '.') + doing.text : text });
+    // said at once too: a reply that ended with the app is otherwise only in the error log
+    if (doing && l.phase !== 'in memory') told.push(`Chronicle closed while ${doing.model} was ${doing.what}: ${why(e)}${mem ? ` (the app held ${mem})` : ''}. More in the error log.`);
+  }
+  for (const j of java) {
+    if (used.has(j)) continue;
+    items.push({
+      at: j.at,
+      text: j.caught
+        ? `A call into Chronicle's Android side failed at ${fmt(j.at)}, and was stopped before it could close the app: ${cause(j)}. What waited for it may not have finished – try it again.`
+        : `Chronicle crashed at ${fmt(j.at)}: ${cause(j)}`,
+    });
+  }
+  for (const line of String(r?.screen || '').split('\n')) {
+    const m = /^(\d+) (crashed|memory)$/.exec(line.trim());
+    if (!m || !(Number(m[1]) > seen)) continue;
+    const at = Number(m[1]);
+    items.push({ at, text: `Chronicle's screen (its WebView) ${m[2] === 'memory' ? 'was ended by Android to free memory' : 'crashed'} at ${fmt(at)}, and was started again.` });
+  }
+  items.sort((a, b) => a.at - b.at);
+  return { notes: items.map((i) => i.text), seen: Math.max(seen, ...items.map((i) => i.at)), told };
+}

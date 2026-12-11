@@ -65,6 +65,9 @@ public class ChubBrowserActivity extends Activity {
     private final ArrayList<String> links = new ArrayList<>();
     private boolean finished = false;
     private TextView banner;
+    // a browser's own buttons (decision 448): back, forward, reload (stop while a page loads), the site's first page
+    private TextView navBack, navFwd, navReload;
+    private boolean loading = false;
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable hideBanner = () -> { if (banner != null) banner.animate().alpha(0f).setDuration(200).withEndAction(() -> banner.setVisibility(View.GONE)); };
     /** The screen that is open (one at a time), so the plugin can show the app's answer in its message bar. */
@@ -158,6 +161,29 @@ public class ChubBrowserActivity extends Activity {
         bl.setMargins(dp(16), 0, dp(16), dp(24));
         stage.addView(banner, bl);
         root.addView(stage, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        LinearLayout nav = new LinearLayout(this);
+        nav.setOrientation(LinearLayout.HORIZONTAL);
+        nav.setBackgroundColor(Color.parseColor("#17181a"));
+        navBack = button("←");
+        navBack.setContentDescription("Back");
+        navBack.setOnClickListener(v -> { if (web.canGoBack()) web.goBack(); });
+        navFwd = button("→");
+        navFwd.setContentDescription("Forward");
+        navFwd.setOnClickListener(v -> { if (web.canGoForward()) web.goForward(); });
+        navReload = button("⟳");
+        navReload.setContentDescription("Reload");
+        navReload.setOnClickListener(v -> {
+            if (loading) web.stopLoading();
+            else web.reload();
+        });
+        TextView home = button("⌂");
+        home.setContentDescription("The site's first page");
+        home.setOnClickListener(v -> web.loadUrl(homeUrl()));
+        for (TextView b : new TextView[] {navBack, navFwd, navReload, home}) {
+            b.setTextSize(20);
+            nav.addView(b, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        }
+        root.addView(nav, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
         setContentView(root);
         current = this;
 
@@ -254,6 +280,10 @@ public class ChubBrowserActivity extends Activity {
             public void onProgressChanged(WebView view, int p) {
                 bar.setProgress(p);
                 bar.setVisibility(p >= 100 ? View.GONE : View.VISIBLE);
+                if (p >= 100 && loading) {
+                    loading = false;
+                    updateNav();
+                }
             }
 
             @Override
@@ -307,6 +337,8 @@ public class ChubBrowserActivity extends Activity {
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                loading = false;
+                updateNav();
                 notePage(url);
                 updateImportButton(url);
                 view.evaluateJavascript(SHIM + (site.equals("chub") ? CHUB_HOOK : DOWNLOAD_HOOK), null);
@@ -314,6 +346,8 @@ public class ChubBrowserActivity extends Activity {
 
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                loading = true;
+                updateNav();
                 notePage(url);
                 view.evaluateJavascript(SHIM + (site.equals("chub") ? CHUB_HOOK : DOWNLOAD_HOOK), null);
                 updateImportButton(url);
@@ -342,6 +376,7 @@ public class ChubBrowserActivity extends Activity {
             public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
                 notePage(url);
                 updateImportButton(url);
+                updateNav();
             }
         });
 
@@ -370,8 +405,24 @@ public class ChubBrowserActivity extends Activity {
         });
 
         String start = getIntent().getStringExtra("url");
-        if (start == null || start.isEmpty()) start = getSharedPreferences(PREFS, MODE_PRIVATE).getString("last_" + site, site.equals("botbooru") ? "https://botbooru.com/" : site.equals("chararc") ? "https://chararc.bernkastel.pictures/" : "https://chub.ai/search");
+        if (start == null || start.isEmpty()) start = getSharedPreferences(PREFS, MODE_PRIVATE).getString("last_" + site, homeUrl());
         web.loadUrl(start);
+    }
+
+    /** The site's first page. */
+    private String homeUrl() {
+        return site.equals("botbooru") ? "https://botbooru.com/" : site.equals("chararc") ? "https://chararc.bernkastel.pictures/" : "https://chub.ai/search";
+    }
+
+    /** Back and Forward dimmed when there is nowhere to go; reload is stop while a page loads. */
+    private void updateNav() {
+        runOnUiThread(() -> {
+            if (navBack == null || web == null) return;
+            navBack.setAlpha(web.canGoBack() ? 1f : 0.35f);
+            navFwd.setAlpha(web.canGoForward() ? 1f : 0.35f);
+            navReload.setText(loading ? "■" : "⟳");
+            navReload.setContentDescription(loading ? "Stop" : "Reload");
+        });
     }
 
 

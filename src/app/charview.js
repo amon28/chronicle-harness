@@ -1,7 +1,8 @@
 // A character's page (like Chub's): picture, name, "Chat with…", description, tags, author and the card's definitions.
 // Opens when you tap a character on the roleplay start screen.
 import { art } from '../store.js';
-import { renderMarkdown } from '../markdown.js';
+import { hydrateRich, renderMarkdown } from '../markdown.js';
+import { unfenceHtml } from '../richhtml.js';
 import { openSheet } from './chatlist.js';
 import { $, el, hooks, lorebookById, mdOpts, toast } from './core.js';
 import { sourceSite } from '../reimport.js';
@@ -10,7 +11,9 @@ import { setChatPersona } from './render.js';
 const tok = (t) => Math.round(String(t || '').length / 3.6);
 const rich = (text) => {
   const d = el('div', 'md cv-text');
-  d.innerHTML = renderMarkdown(String(text || ''), mdOpts(false));
+  // a designed page the creator pasted inside an html code fence is shown as the page (decision 419)
+  d.innerHTML = renderMarkdown(unfenceHtml(String(text || '')), mdOpts(false));
+  hydrateRich(d).catch(() => {}); // pictures kept from its texts (decision 430)
   return d;
 };
 
@@ -30,13 +33,16 @@ function field(label, text) {
   return box;
 }
 
+let openSeq = 0; // a double tap (or A then B) runs this twice: only the last call fills the page
 async function openCharacter(p) {
+  const my = ++openSeq;
   const c = p.card || {};
+  // the picture: full card art when there is one
+  const url = (p.hasArt && (await art.get(p.id).catch(() => null))) || p.avatar?.image || '';
+  if (my !== openSeq) return;
   const body = $('#cv-body');
   body.innerHTML = '';
   $('#cv-title').textContent = p.name;
-  // the picture: full card art when there is one
-  const url = (p.hasArt && (await art.get(p.id).catch(() => null))) || p.avatar?.image || '';
   if (url) {
     const img = el('img', 'cv-art');
     img.src = url;

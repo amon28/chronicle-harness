@@ -11,6 +11,7 @@
 // session update carries the whole new list. "/usage" (exactly) is run by Claude Code locally – no model turn – and
 // comes back as agent_message_chunk text: the adapter's formatUsageResponse markdown, "**5-hour limit** — **32%** ·
 // Resets Nov 14, 3:00 PM UTC", one line per window.
+import { cardPicText } from './cardpics.js';
 
 /** A Chronicle model id for a Claude Code model value ("cc:opus"). */
 export const CC_PREFIX = 'cc:';
@@ -105,13 +106,16 @@ export function effortStep(configOptions, want) {
  * no messages of its own yet follows the last pick (settings.ccPick), as new chats follow the last model – but not
  * roleplay or group chats (Claude Code gets the message text, not a character's prompt), and only while Claude Code
  * is set up (`ready`).
+ * preset: the Claude Code model a roleplay's preset names (decision 388). A new roleplay with that preset starts on
+ * it, unless a model was picked by hand in the chat (`conv.modelPin`), as a preset's normal model does.
  */
-export function ccModelFor(conv, settings, { ready = false, agentId = 'acp_claude_phone', rp = false, follow = true } = {}) {
+export function ccModelFor(conv, settings, { ready = false, agentId = 'acp_claude_phone', rp = false, follow = true, preset = '' } = {}) {
   if (!conv) return null;
   if (conv.acp) return conv.acp.agentId === agentId ? conv.acp.model || 'default' : null;
-  if (!ready || rp || !follow || !settings?.ccPick) return null;
-  const own = (conv.messages || []).some((m) => !m.greeting);
-  return own ? null : settings.ccPick;
+  if (!ready || rp) return null;
+  if ((conv.messages || []).some((m) => !m.greeting)) return null;
+  if (preset && !conv.modelPin) return preset;
+  return follow && settings?.ccPick ? settings.ccPick : null;
 }
 
 /** At send: make the chat a Claude Code chat when its model says so. → true when it goes to Claude Code. */
@@ -133,7 +137,7 @@ export function withEarlierTurns(messages, text, max = 250000, { userName = 'Use
   // was left out, so Claude Code answered the user's first line with an opening of its own
   const earlier = (messages || []).filter((m) => (m.role === 'user' || m.role === 'assistant') && !(m.acpUnsent && m.role === 'assistant') && typeof m.content === 'string' && m.content.trim());
   if (!earlier.length) return text;
-  const line = (m) => (m.greeting ? `${charName} (the story's opening – already written, continue from it): ${m.content.trim()}` : `${m.role === 'user' ? userName : charName}: ${m.content.trim()}`);
+  const line = (m) => (m.greeting ? `${charName} (the story's opening – already written, continue from it): ${cardPicText(m.content.trim())}` : `${m.role === 'user' ? userName : charName}: ${cardPicText(m.content.trim())}`);
   let body = earlier.map(line).join('\n\n');
   if (body.length > max) body = '…' + body.slice(-max);
   return `Earlier in this chat (before you joined it, for context):\n\n${body}\n\n---\n\n${text}`;

@@ -174,7 +174,8 @@ public class KeepAlivePlugin extends Plugin {
         GenerationService.channels(getContext());
         String id = call.getString("id", "");
         int nid = 5000 + (id.hashCode() & 0xfff);
-        NotificationCompat.Builder b = new NotificationCompat.Builder(getContext(), GenerationService.CH_DONE)
+        boolean still = call.getBoolean("quiet", false);
+        NotificationCompat.Builder b = new NotificationCompat.Builder(getContext(), still ? GenerationService.CH_DONE_QUIET : GenerationService.CH_DONE)
                 .setSmallIcon(R.drawable.ic_tile)
                 .setContentTitle(call.getString("title", "Reply ready"))
                 .setContentText(call.getString("body", ""))
@@ -197,6 +198,7 @@ public class KeepAlivePlugin extends Plugin {
             }
         }
         if (call.getBoolean("ongoing", false)) b.setAutoCancel(false).setPriority(NotificationCompat.PRIORITY_HIGH);
+        if (still) b.setVibrate(new long[] { 0 }); // Android 7 and older: no channels
         try {
             NotificationManager nm = (NotificationManager) getContext().getSystemService(android.content.Context.NOTIFICATION_SERVICE);
             nm.notify(nid, b.build());

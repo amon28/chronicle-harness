@@ -172,3 +172,81 @@ test.describe('a roleplay persona', () => {
     expect(lia.prompt).toBe('You are Lia, a witch.');
   });
 });
+
+// Decision 387: the assistant tries a roleplay reply with a character and a preset, in a chat that is never saved
+test.describe('test_roleplay_reply', () => {
+  test.use({ appSettings: { prefs: { tools: true }, rpPresets: [{ id: 'rpp_tight', name: 'Tight', model: '', effort: '', samplers: { max_tokens: 300 }, rpPhi: 'Keep replies short: two paragraphs at most.' }] } });
+  test('a reply made as a real chat makes it: the card, its greeting, the preset; its length and what shapes it', async ({ app }) => {
+    await app.fill('#input', 'MAKECHAR please');
+    await app.click('#send-btn');
+    await app.click('#ask-options .menu-item:has-text("Add it")');
+    await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 20000 });
+    await app.fill('#input', 'TESTRP why are her replies so long?');
+    await app.click('#send-btn');
+    await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 20000 });
+    const last = app.locator('.msg.assistant').last();
+    await expect(last).toContainText('Tested: Test of Mira with the preset "Tight"');
+    // the prompt was the card (description, greeting as her first reply) with the preset's max length
+    await expect(last).toContainText('SAW-CARD SAW-GREETING MAX-300');
+    await expect(last).toContainText('max_tokens 300');
+    await expect(last).toContainText('Max reply length (max_tokens) from the preset "Tight"');
+    await expect(last).toContainText('greeting 5 words');
+    await expect(last).toContainText('instructions after the chat (rpPhi): “Keep replies short: two paragraphs at most.”');
+    await expect(last).toContainText('It was CUT OFF at the max length (max_tokens 300)');
+    await expect(last).toContainText('She talks on and on.');
+    await expect(app.locator('.tool-card', { hasText: 'Tried a roleplay reply' })).toBeVisible();
+    // nothing of the test is kept: no chat, and the chat list has only this one
+    const ids = await app.evaluate(
+      () =>
+        new Promise((res) => {
+          const r = indexedDB.open('chronicle');
+          r.onsuccess = () => {
+            const q = r.result.transaction('conversations').objectStore('conversations').getAllKeys();
+            q.onsuccess = () => res(q.result.map(String));
+          };
+        }),
+    );
+    expect(ids.some((id) => id.startsWith('rptest-'))).toBe(false);
+    expect(ids.length).toBe(1);
+  });
+});
+
+// Decision 418: a preset on Claude Code is tested on Claude Code – what a new roleplay session gets, in a one-off session
+test.describe('test_roleplay_reply on Claude Code', () => {
+  const standIn = (port) => {
+    globalThis.__ocmShell = {
+      status: async () => ({ available: true, installed: true }),
+      addListener: async () => ({ remove() {} }),
+      kill: async () => {},
+      exec: async ({ cmd }) => {
+        const head = cmd.split('\n')[0];
+        if (head === '# ocm-claude status') return { output: '@@NODE v22.11.0\n@@CLAUDE 2.1.325 (Claude Code)\n@@ACP yes\n@@AUTH yes claude.ai -\n@@END\n', exit: 0 };
+        if (head === '# ocm-claude start') {
+          const secret = /printf '%s\\n' '([A-Za-z0-9_-]+)' \|/.exec(cmd)[1];
+          await fetch(`${globalThis.__MOCK}/__spawn-acp?port=${port}&secret=${encodeURIComponent(secret)}`);
+          return { output: `@@PORT ${port}\n`, exit: 0 };
+        }
+        return { output: '', exit: 0 };
+      },
+    };
+  };
+  test.use({ appSettings: { prefs: { tools: true }, rpPresets: [{ id: 'rpp_tight', name: 'Tight', model: 'claude-code:default', effort: '', samplers: { max_tokens: 300 }, rpPhi: 'Keep replies short: two paragraphs at most.' }] } });
+  test("the reply is Claude Code's, from the session prompt and the message with its context; no samplers", async ({ app }) => {
+    await app.addInitScript(standIn, 41822);
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    await app.fill('#input', 'MAKECHAR please');
+    await app.click('#send-btn');
+    await app.click('#ask-options .menu-item:has-text("Add it")');
+    await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 20000 });
+    await app.fill('#input', 'TESTRP why are her replies so long?');
+    await app.click('#send-btn');
+    await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 40000 });
+    const last = app.locator('.msg.assistant').last();
+    await expect(last).toContainText('model claude-code:default');
+    await expect(last).toContainText("Made by Claude Code on the user's Claude plan, in a one-off session");
+    await expect(last).toContainText('CC-RPTEST sp-roleplay=True msg=True phi=True tools=[]');
+    await expect(last).toContainText('Max reply length (max_tokens) from nobody: Claude Code takes no samplers');
+    await expect(last).not.toContainText('which the test cannot call');
+  });
+});

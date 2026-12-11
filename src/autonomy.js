@@ -230,6 +230,7 @@ export const scheduleDefs = (priv = false) => [
       every_minutes: { type: 'number', description: 'add: repeat every N minutes (at least 5)' },
       times: { type: 'integer', description: 'add: with every_minutes, stop after this many runs' },
       quiet: { type: 'boolean', description: 'add: a check that only speaks when there is something new (a price drop, a page that changed, a build that finished). When the run finds nothing, answer exactly NOTHING_NEW: that run leaves no message in the chat and sends no notification – so it leaves no memory either: keep the last value in a workspace file (e.g. watch/price.txt) and compare with it each run.' },
+      vibrate: { type: 'boolean', description: 'add: false when the user does not want the phone to vibrate for this task\'s notification (default true). They can also switch it in ⏰ Scheduled' },
       id: { type: 'string', description: 'cancel: the task id' },
       ...(priv?.notifications || priv?.places ? { when: triggerDef(priv) } : {}),
     },
@@ -316,7 +317,7 @@ export function runScheduleTool(args, ctx) {
   if (args.when != null && args.when !== '') return addTrigger(args, prompt, ctx);
   const every = args.every_minutes != null && args.every_minutes !== '' ? Math.max(5, Number(args.every_minutes) || 0) : 0;
   if (s.list().length >= 20) throw new Error('This chat already has 20 scheduled tasks – cancel some first.');
-  const t = { id: 'st_' + Math.random().toString(36).slice(2, 8), prompt: prompt.slice(0, 4000), next: firstRun(args), every: every || undefined, left: every && Number(args.times) > 0 ? Math.floor(Number(args.times)) : undefined, quiet: args.quiet === true || undefined, created: Date.now() };
+  const t = { id: 'st_' + Math.random().toString(36).slice(2, 8), prompt: prompt.slice(0, 4000), next: firstRun(args), every: every || undefined, left: every && Number(args.times) > 0 ? Math.floor(Number(args.times)) : undefined, quiet: args.quiet === true || undefined, ...(args.vibrate === false ? { buzz: false } : {}), created: Date.now() };
   s.add(t);
   const clamped = args.every_minutes != null && args.every_minutes !== '' && Number(args.every_minutes) < 5 ? ' (every_minutes was raised to 5, the shortest allowed)' : '';
   return { ok: true, result: `Scheduled ${describeTask(t)}.${clamped} ${nowLine()}. The app is woken for it (if Android closed the app, a notification asks the user to open it).`, display: { path: when(t.next) } };

@@ -86,6 +86,23 @@ export function setModelRoutes(models, providers) {
   }
 }
 
+/**
+ * Where a model's requests go (decision 420). A custom endpoint's model id is "<endpoint id>:<model>": when no model
+ * list named it this time (the endpoint did not answer at a start, a persona still names it) it is found by its
+ * endpoint all the same – it was sent to OpenCode Go before ("Model pv…:local-pc isn't included in OpenCode Go").
+ * An id of an endpoint that is no longer in Settings is refused, not sent to OpenCode.
+ */
+export function routeOf(model) {
+  const id = String(model || '');
+  if (modelRoutes[id]) return modelRoutes[id];
+  const i = id.indexOf(':');
+  if (i <= 0) return null;
+  const pid = id.slice(0, i);
+  if (providersById[pid]) return { providerId: pid, apiModel: id.slice(i + 1) };
+  if (/^pv[0-9a-z-]{1,12}$/i.test(pid)) return { missing: pid };
+  return null;
+}
+
 // ---------- custom OpenAI-compatible endpoints (e.g. Chub's https://inference.chub.ai/soji/v1) ----------
 export const PROVIDER_PRESETS = {
   // Chub sits behind Cloudflare, which rejects the native HTTP client; its API allows browser (CORS) requests,
@@ -576,7 +593,11 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
     syncOnDevice(settings?.ondevice); // a GGUF added from Hugging Face is known even before the model list loads
     return streamLocal({ model, messages, temperature, sessionId, samplers, tools, reasoningEffort }, handlers, (p) => handlers.onReasoning?.(`Downloading the on-device model… ${p}%\n`));
   }
-  const route = modelRoutes[model];
+  const route = routeOf(model);
+  if (route?.missing) {
+    queueMicrotask(() => handlers.onError?.(new Error(`This model's custom endpoint is no longer in Settings › Custom endpoints – pick another model`)));
+    return { cancel() {} };
+  }
   const provider = route?.providerId ? providersById[route.providerId] : null;
   const usageKind = () => kind || (String(sessionId).match(/-(memory|title|compact|group)$/)?.[1]) || (tools?.length ? 'agent' : 'chat');
   if (isAnthropic(provider)) return streamAnthropicChat({ provider, route, messages, reasoningEffort, samplers, tools, longCache: settings?.prefs?.cacheHour === true, record: (u) => recordUsage(model, u, usageKind(), chatIdOf(sessionId), sourceOf(source, sessionId, kind)) }, handlers);
@@ -640,7 +661,8 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
     if (j.choices?.[0]?.finish_reason) finishReason = j.choices[0].finish_reason;
     const delta = j.choices?.[0]?.delta || {};
     const reasoning = delta.reasoning_content ?? delta.reasoning ?? delta.reasoning_text;
-    if (reasoning) handlers.onReasoning?.(reasoning);
+    // with the field it came in (decision 444): a tool step sends it back in the same one
+    if (reasoning) handlers.onReasoning?.(reasoning, typeof delta.reasoning_content === 'string' ? 'reasoning_content' : typeof delta.reasoning === 'string' ? 'reasoning' : '');
     if (delta.content) handlers.onContent?.(delta.content);
     if (Array.isArray(delta.tool_calls)) {
       for (const tc of delta.tool_calls) {

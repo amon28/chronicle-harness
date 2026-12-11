@@ -47,8 +47,8 @@ test('Retry on a Claude Code reply asks Claude Code again, not the normal model;
   await ccChat(app, 41772);
   await send(app, 'echo one');
   await sid(app);
-  // an agent's reply is not "continued" by the normal model
-  await expect(reply(app).locator('button[aria-label="Continue"]')).toHaveCount(0);
+  // Continue is there (decision 396): it goes on in Claude Code's session, not with the normal model (ccgoon.spec.js)
+  await expect(reply(app).locator('button[aria-label="Continue"]')).toHaveCount(1);
   const before = await apiCalls(request);
   await reply(app).locator('button[aria-label="Retry"]').click();
   await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 30000 });

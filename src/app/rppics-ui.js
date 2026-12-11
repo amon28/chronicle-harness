@@ -1,0 +1,604 @@
+// Pictures in replies (decision 413): each picture tag in a reply becomes a card – the picture once drawn, else a
+// Draw button (or "waiting", when they are drawn by themselves) – and the look editor of characters and personas.
+// The pictures are drawn on the phone one at a time and kept with the message, under the tag's key.
+import { el, groupMembers, hooks, personaById, pref, state, toast, userPersona } from './core.js';
+import { persist } from './chatlist.js';
+import { openImageViewer } from './extras.js';
+import { cleanLook, picRequest, picTags, PIC_NEGATIVE } from '../rppics.js';
+import { loraLabel } from '../loras.js';
+import { EXPRESSIONS_MAX, cleanExpressions, moodEmoji, moodPrompt, moodsOf, portraitKey, portraitMood } from '../rpmoods.js';
+import { art } from '../store.js';
+
+/** 'off' | 'tap' | 'auto' */
+export const picsMode = () => (['off', 'tap', 'auto'].includes(pref('rpPics')) ? pref('rpPics') : 'tap');
+/** Whether a reply may be told about picture tags: they are on, and an image model is on this phone. */
+export const picsOffered = () => picsMode() !== 'off' && !!hooks.canMakeImage?.();
+
+const queue = [];
+const queued = new Set(); // msg-key pairs waiting or being drawn
+const progress = new Map(); // key → { step, total }
+let running = false;
+const msgIds = new WeakMap();
+let nextMsgId = 0;
+const jobId = (msg, key) => {
+  if (!msgIds.has(msg)) msgIds.set(msg, ++nextMsgId);
+  return `${msgIds.get(msg)}:${key}`;
+};
+
+/** Who a picture may show: the chat's character (and a group's), and your persona – each with its look. */
+function people(conv, msg) {
+  const list = [personaById(msg?.personaId), personaById(conv?.personaId), ...groupMembers(conv)].filter(Boolean);
+  const out = [];
+  for (const p of list) if (!out.some((x) => x.id === p.id)) out.push(p);
+  const me = userPersona(conv);
+  return [...out.map((p) => ({ name: p.card?.nickname || p.name, look: cleanLook(p.look) })), ...out.filter((p) => p.card?.nickname).map((p) => ({ name: p.name, look: cleanLook(p.look) })), ...(me ? [{ name: me.name, look: cleanLook(me.look) }] : [])];
+}
+
+/** A big PNG as a JPEG for keeping with the message (a 1024 picture is ~1.5 MB as PNG). */
+function smaller(url) {
+  if (!/^data:image\/png/.test(url) || url.length < 600000) return Promise.resolve(url);
+  return new Promise((resolve) => {
+    const i = new Image();
+    i.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = i.naturalWidth;
+      c.height = i.naturalHeight;
+      c.getContext('2d').drawImage(i, 0, 0);
+      resolve(c.toDataURL('image/jpeg', 0.9));
+    };
+    i.onerror = () => resolve(url);
+    i.src = url;
+  });
+}
+
+function setStatus(key, text) {
+  for (const n of document.querySelectorAll(`.rp-pic-card[data-key="${key}"] .rp-pic-status`)) n.textContent = text;
+}
+
+async function run() {
+  if (running) return;
+  running = true;
+  try {
+    while (queue.length) {
+      const { conv, msg, tag, fresh } = queue[0];
+      const ask = picRequest(tag, people(conv, msg), hooks.chatLore?.(conv) || []);
+      const prev = msg.pics?.[tag.key];
+      try {
+        setStatus(tag.key, 'Drawing…');
+        const r = await hooks.makeImage({
+          prompt: ask.prompt,
+          negative: ask.negative,
+          convId: conv.id,
+          ...(ask.model ? { model: ask.model } : {}),
+          ...(ask.loras ? { loras: ask.loras } : {}),
+          // the look's seed keeps a character the same; Redraw without one asks for a new picture
+          ...(ask.seed != null ? { seed: ask.seed } : fresh || !prev?.seed ? {} : { seed: prev.seed }),
+          ...(ask.shape ? { shape: ask.shape } : {}),
+          ...(ask.size ? { size: ask.size } : {}),
+          onProgress: (p) => {
+            if (!p) return;
+            progress.set(tag.key, p);
+            setStatus(tag.key, p.step ? `Drawing… step ${p.step} of ${p.total}` : p.starting ? 'Starting the image engine…' : 'Getting ready…');
+          },
+        });
+        (msg.pics ||= {})[tag.key] = { url: await smaller(r.url), seed: r.seed, model: r.model, ...(r.saved ? { path: r.saved } : {}), ...(ask.who.length ? { who: ask.who } : {}), ...(tag.scene ? { scene: true } : {}), at: Date.now() };
+      } catch (e) {
+        (msg.pics ||= {})[tag.key] = { ...(prev?.url ? prev : {}), error: String(e?.message || e).slice(0, 300) };
+      }
+      progress.delete(tag.key);
+      queue.shift();
+      queued.delete(jobId(msg, tag.key));
+      await persist(conv).catch(() => {});
+      hooks.drawMsg?.(conv, msg);
+      if (tag.scene && conv === state.current) hooks.applyChatArt?.(); // a new place: the background follows
+    }
+  } finally {
+    running = false;
+  }
+}
+
+/** A tag's picture drawn (again): queued behind the ones waiting. */
+export function drawPic(conv, msg, tag, { fresh = false } = {}) {
+  const id = jobId(msg, tag.key);
+  if (queued.has(id)) return;
+  if (msg.pics?.[tag.key]?.error) delete msg.pics[tag.key].error;
+  queued.add(id);
+  queue.push({ conv, msg, tag, fresh });
+  hooks.drawMsg?.(conv, msg);
+  run();
+}
+
+/** Whether the story's places are drawn as the chat's background (Settings › Appearance › Roleplay background). */
+export const scenesOn = () => pref('rpBg') === 'scene' && picsMode() !== 'off';
+
+/** The newest place drawn in a chat (decision 414) → its picture's data URL, or null. */
+export function latestScene(conv) {
+  const msgs = conv?.messages || [];
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i];
+    if (m.role !== 'assistant' || !m.pics) continue;
+    // the last scene tag in the reply that has a picture
+    const tags = picTags(m.content).filter((t) => t.scene && m.pics[t.key]?.url);
+    if (tags.length) return m.pics[tags[tags.length - 1].key].url;
+  }
+  return null;
+}
+
+/**
+ * After a reply (or a group's replies) settled: with "draw by themselves", the tags in the replies since your last
+ * message that have no picture (and did not fail) are drawn – and with the scene background, the scene tags always.
+ */
+export function drawNewPics(conv) {
+  if (!conv || picsMode() === 'off' || !hooks.canMakeImage?.()) return;
+  const all = picsMode() === 'auto';
+  if (!all && !scenesOn()) return;
+  const msgs = conv.messages || [];
+  let i = msgs.length - 1;
+  while (i >= 0 && msgs[i].role !== 'user') i--;
+  for (const m of msgs.slice(i + 1)) {
+    if (m.role !== 'assistant' || m.streaming) continue;
+    for (const t of picTags(m.content)) if (!m.pics?.[t.key] && (all || t.scene)) drawPic(conv, m, t);
+  }
+}
+
+/** The cards in a rendered reply: each slot the renderer left (data-pic="nonce-i") filled for tags[i]. */
+export function fillPics(body, msg, tags, nonce) {
+  const conv = state.current;
+  for (const slot of body.querySelectorAll('.rp-pic[data-pic]')) {
+    const [n, i] = String(slot.dataset.pic).split('-');
+    const tag = n === nonce ? tags[Number(i)] : null;
+    if (!tag) {
+      slot.remove();
+      continue;
+    }
+    slot.replaceWith(picCard(conv, msg, tag));
+  }
+}
+
+function picCard(conv, msg, tag) {
+  const fig = el('figure', 'rp-pic-card' + (tag.scene ? ' scene' : tag.photo ? ' photo' : ''));
+  fig.dataset.key = tag.key;
+  const got = msg.pics?.[tag.key];
+  const waiting = queued.has(jobId(msg, tag.key));
+  if (got?.url) {
+    const img = el('img');
+    img.src = got.url;
+    img.alt = tag.caption || tag.prompt;
+    img.loading = 'lazy';
+    img.onclick = () => openImageViewer(got.url, tag.caption || 'Picture');
+    fig.append(img);
+  }
+  const cap = el('figcaption', 'rp-pic-cap');
+  cap.append(el('span', 'rp-pic-text', `${tag.scene ? '🏞' : tag.photo ? '📷' : '🖼'} ${tag.caption || tag.prompt.slice(0, 120)}`));
+  const acts = el('span', 'rp-pic-acts');
+  const p = progress.get(tag.key);
+  if (waiting) acts.append(el('span', 'rp-pic-status dim', p?.step ? `Drawing… step ${p.step} of ${p.total}` : queue[0]?.tag.key === tag.key ? 'Drawing…' : 'Waiting to draw…'));
+  else if (picsMode() !== 'off' && hooks.canMakeImage?.()) {
+    const b = el('button', 'link-btn rp-pic-draw', got?.url ? '↻' : '🎨 Draw');
+    b.title = got?.url ? 'Draw it again' : 'Draw this picture on the phone';
+    b.setAttribute('aria-label', b.title);
+    b.onclick = () => drawPic(conv, msg, tag, { fresh: !!got?.url });
+    acts.append(b);
+  }
+  cap.append(acts);
+  fig.append(cap);
+  if (got?.error) fig.append(el('div', 'rp-pic-error', `Could not draw it: ${got.error}`));
+  return fig;
+}
+
+// ---------- the look editor (characters and your personas) ----------
+
+/**
+ * Fills a <details> with the look's fields and gives back read() → the look (or undefined). The models and LoRAs are
+ * the ones on this phone (models-ui's imageChoices).
+ */
+export function lookEditor(box, look = {}, { portraitsFor, onPortraits, onAvatar } = {}) {
+  const l = cleanLook(look) || {};
+  box.querySelector('.look-body')?.remove();
+  const body = el('div', 'look-body');
+  const sum = box.querySelector('summary .look-sum');
+  const choices = hooks.imageChoices?.();
+  body.append(el('p', 'hint', 'How pictures show them: these words go into every picture of a reply that names them, with the model, LoRAs and seed below (when they are the first one named).'));
+  const words = el('textarea', 'field look-words');
+  words.rows = 3;
+  words.maxLength = 600;
+  words.placeholder = 'e.g. 1girl, silver hair, long braid, green eyes, black coat, freckles';
+  words.value = l.words || '';
+  body.append(el('label', 'label', 'Appearance (comma-separated English words)'), words);
+  // decision 431: how every picture of a chat with them is drawn, also scenes and pictures they are not in
+  const style = el('textarea', 'field look-style');
+  style.rows = 2;
+  style.maxLength = 600;
+  style.placeholder = 'e.g. anime screencap, cel shading, soft lighting, pastel colors';
+  style.value = l.style || '';
+  body.append(el('label', 'label', 'Art style (every picture in a chat with them)'), style);
+  const model = el('select', 'field look-model');
+  model.append(new Option("The Image Studio's model", ''));
+  for (const m of choices?.models || []) model.append(new Option(m.name, m.id));
+  if (l.model && ![...model.options].some((o) => o.value === l.model)) model.append(new Option(`${l.model} (not on this phone)`, l.model));
+  model.value = l.model || '';
+  body.append(el('label', 'label', 'Model'), model);
+  const loraBox = el('div', 'look-loras');
+  const loraRows = [];
+  const lib = (choices?.loras || []).filter((x) => !x.why);
+  const addLora = (pick = {}) => {
+    if (loraRows.length >= 4) return;
+    const row = el('div', 'row gap-sm look-lora');
+    const sel = el('select', 'field');
+    for (const x of lib) sel.append(new Option(loraLabel(x.file), x.file));
+    if (pick.file && !lib.some((x) => x.file === pick.file)) sel.append(new Option(`${loraLabel(pick.file)} (not on this phone)`, pick.file));
+    if (pick.file) sel.value = pick.file;
+    const w = el('input', 'field look-lora-w');
+    w.type = 'number';
+    w.step = '0.05';
+    w.min = '-1';
+    w.max = '2';
+    w.value = String(pick.strength ?? 1);
+    w.setAttribute('aria-label', 'Weight');
+    const x = el('button', 'icon-btn small', '✕');
+    x.type = 'button';
+    x.setAttribute('aria-label', 'Take this LoRA off');
+    const r = { row, sel, w };
+    x.onclick = () => {
+      row.remove();
+      loraRows.splice(loraRows.indexOf(r), 1);
+    };
+    row.append(sel, w, x);
+    loraRows.push(r);
+    loraBox.append(row);
+  };
+  for (const p of l.loras || []) addLora(p);
+  const addBtn = el('button', 'ghost-btn small', '+ LoRA');
+  addBtn.type = 'button';
+  addBtn.disabled = !lib.length;
+  addBtn.title = lib.length ? 'For an Anima Turbo model with LoRA slots' : 'No LoRA is on this phone – add them in the Image Studio';
+  addBtn.onclick = () => addLora({ file: lib[0]?.file, strength: 1 });
+  body.append(el('label', 'label', 'LoRAs (Anima Turbo models with LoRA slots)'), loraBox, addBtn);
+  const row = el('div', 'row gap-sm wrap');
+  const shape = el('select', 'field look-shape');
+  [['', "Studio's shape"], ['portrait', 'Portrait'], ['square', 'Square'], ['landscape', 'Landscape']].forEach(([v, t]) => shape.append(new Option(t, v)));
+  shape.value = l.shape || '';
+  const size = el('select', 'field look-size');
+  [['', "Studio's size"], ['512', '512'], ['768', '768'], ['1024', '1024']].forEach(([v, t]) => size.append(new Option(t, v)));
+  size.value = l.size ? String(l.size) : '';
+  const seed = el('input', 'field look-seed');
+  seed.type = 'number';
+  seed.min = '0';
+  seed.placeholder = 'Seed (empty: new each time)';
+  seed.value = l.seed != null ? String(l.seed) : '';
+  row.append(shape, size, seed);
+  body.append(row);
+  const neg = el('input', 'field look-neg');
+  neg.maxLength = 300;
+  neg.placeholder = 'Leave out (optional), e.g. glasses, hat';
+  neg.value = l.negative || '';
+  body.append(neg);
+  let drawn = [...(l.portraits || [])];
+  let exprs = l.expressions || []; // the character's own expressions (decision 443), set in the portraits' box
+  const read = () => cleanLook({ words: words.value, style: style.value, model: model.value, loras: loraRows.map((r) => ({ file: r.sel.value, strength: r.w.value })), seed: seed.value, shape: shape.value, size: size.value, negative: neg.value, portraits: drawn, expressions: exprs });
+  const test = el('button', 'ghost-btn small look-test', '🎨 Draw a test picture');
+  test.type = 'button';
+  const out = el('div', 'look-out');
+  test.disabled = !choices;
+  if (!choices) body.append(el('p', 'hint', 'No image model is on this phone yet: download one in On-device models › Image.'));
+  test.onclick = async () => {
+    const lk = read();
+    if (!lk?.words) return toast('Write the appearance first');
+    test.disabled = true;
+    out.textContent = 'Drawing…';
+    try {
+      const r = await hooks.makeImage({ prompt: [lk.style, lk.words, 'portrait, looking at viewer, simple background'].filter(Boolean).join(', '), negative: [PIC_NEGATIVE, lk.negative].filter(Boolean).join(', '), ...(lk.model ? { model: lk.model } : {}), ...(lk.loras ? { loras: lk.loras.map((x) => ({ name: x.file, weight: x.strength })) } : {}), ...(lk.seed != null ? { seed: lk.seed } : {}), ...(lk.shape ? { shape: lk.shape } : {}), ...(lk.size ? { size: lk.size } : {}), onProgress: (p) => p?.step && (out.textContent = `Drawing… step ${p.step} of ${p.total}`) });
+      out.textContent = '';
+      const img = el('img', 'look-test-img');
+      img.src = r.url;
+      img.onclick = () => openImageViewer(r.url, 'Test picture');
+      out.append(img, el('div', 'hint', `${r.model} · seed ${r.seed}${seed.value ? '' : ' – type it in Seed to keep this one'}`));
+      // card help (decision 416): the test picture as the character's avatar and full art; draw again for another
+      if (onAvatar) {
+        const use = el('button', 'ghost-btn small look-use-avatar', '🖼 Use as the avatar');
+        use.type = 'button';
+        use.onclick = async () => {
+          use.disabled = true;
+          try {
+            await onAvatar(r.url, r.seed);
+            use.textContent = '✓ The avatar – Save to keep it';
+          } catch (e) {
+            use.disabled = false;
+            toast(`Could not use it: ${e.message}`);
+          }
+        };
+        out.append(use);
+      }
+    } catch (e) {
+      out.textContent = `Could not draw it: ${e.message}`;
+    } finally {
+      test.disabled = false;
+    }
+  };
+  body.append(test, out);
+  // expression portraits (decision 414): characters only – a reply shows the one for its mood
+  if (portraitsFor !== undefined) {
+    body.append(
+      portraitBox(portraitsFor, read, () => drawn, (list) => {
+        drawn = list;
+        // with the expressions they are of: a portrait of the character's own expression needs it (decision 443)
+        onPortraits?.(list, read()?.expressions || []);
+      }, seed, !!choices, (list) => (exprs = list)),
+    );
+  }
+  box.append(body);
+  const showSum = () => sum && (sum.textContent = read()?.words ? '– set' : '');
+  showSum();
+  body.addEventListener('input', showSum);
+  return { read };
+}
+
+// ---------- expression portraits (decision 414) ----------
+
+const portraitUrls = new Map(); // art key → data URL, once read: a reply shows its portrait without a flash
+/** A picture made smaller for keeping as a portrait (512 on its long side, JPEG). */
+function shrink(url, max = 512) {
+  return new Promise((resolve) => {
+    const i = new Image();
+    i.onload = () => {
+      const k = Math.min(1, max / Math.max(i.naturalWidth, i.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.round(i.naturalWidth * k) || 1;
+      c.height = Math.round(i.naturalHeight * k) || 1;
+      c.getContext('2d').drawImage(i, 0, 0, c.width, c.height);
+      resolve(c.toDataURL('image/jpeg', 0.88));
+    };
+    i.onerror = () => resolve(url);
+    i.src = url;
+  });
+}
+const readPortrait = async (key) => {
+  if (portraitUrls.has(key)) return portraitUrls.get(key);
+  const u = await art.get(key).catch(() => null);
+  if (u) portraitUrls.set(key, u);
+  return u;
+};
+
+/** The expressions as the box's text: one a line, "name: what is drawn | cue, cue". */
+const exprText = (list) => list.map((o) => `${o.name}: ${o.draw || ''}${o.cues ? ` | ${o.cues.join(', ')}` : ''}`).join('\n');
+/** …and back. */
+export function parseExpressions(text) {
+  return cleanExpressions(
+    String(text || '')
+      .split('\n')
+      .map((line) => {
+        const m = /^\s*([^:|]+?)\s*(?::\s*([^|]*))?(?:\|\s*(.*))?$/.exec(line);
+        return m ? { name: m[1], draw: m[2] || '', cues: (m[3] || '').split(',') } : null;
+      })
+      .filter(Boolean),
+  );
+}
+
+/**
+ * Draws one expression portrait of a saved character and keeps it with its art (decision 414; 443: also for the
+ * tools). → the image result. Throws when the look has no appearance.
+ */
+export async function drawPortrait(id, look, mood, onProgress) {
+  if (!look?.words) throw new Error('Write the appearance first');
+  const ask = moodPrompt(look, mood);
+  const r = await hooks.makeImage({ prompt: ask.prompt, negative: ask.negative, ...(look.model ? { model: look.model } : {}), ...(look.loras ? { loras: look.loras.map((x) => ({ name: x.file, weight: x.strength })) } : {}), ...(look.seed != null ? { seed: look.seed } : {}), shape: 'portrait', ...(look.size ? { size: look.size } : {}), onProgress });
+  const url = await shrink(r.url);
+  await art.put(portraitKey(id, mood), url);
+  portraitUrls.set(portraitKey(id, mood), url);
+  return r;
+}
+/** The moods drawn, in the order the character's moods are listed. */
+export const drawnInOrder = (look, list) => moodsOf(look).map((m) => m[0]).filter((m) => list.includes(m));
+
+function portraitBox(id, read, getDrawn, setDrawn, seedInput, canDraw, setExprs) {
+  const wrap = el('div', 'look-portraits');
+  wrap.append(el('label', 'label', 'Expression portraits'));
+  if (!id) {
+    wrap.append(el('p', 'hint', 'Save the character first, then draw a portrait for each mood here.'));
+    return wrap;
+  }
+  wrap.append(el('p', 'hint', 'A portrait for each mood, drawn from the appearance above with one seed so they match. A reply shows the one for its mood (Settings › Roleplay › Portraits).'));
+  const grid = el('div', 'look-moods');
+  const status = el('div', 'hint look-mood-status');
+  let busy = false;
+  const cells = new Map();
+  const moodNames = () => moodsOf(read()).map((m) => m[0]);
+  const paint = (mood) => {
+    const c = cells.get(mood);
+    if (!c) return;
+    c.pic.innerHTML = '';
+    const on = getDrawn().includes(mood);
+    c.box.classList.toggle('drawn', on);
+    if (!on) return c.pic.append(el('span', 'look-mood-emoji', moodEmoji(mood)));
+    readPortrait(portraitKey(id, mood)).then((u) => {
+      if (!u) return c.pic.append(el('span', 'look-mood-emoji', moodEmoji(mood)));
+      const img = el('img');
+      img.src = u;
+      img.alt = mood;
+      img.onclick = () => openImageViewer(u, mood);
+      c.pic.append(img);
+    });
+  };
+  const drawOne = async (mood) => {
+    const lk = read();
+    const r = await drawPortrait(id, lk, mood, (p) => p?.step && (status.textContent = `${moodEmoji(mood)} ${mood}: step ${p.step} of ${p.total}`));
+    if (!getDrawn().includes(mood)) setDrawn(drawnInOrder(lk, [...getDrawn(), mood]));
+    paint(mood);
+    return r;
+  };
+  const go = async (moods) => {
+    if (busy) return;
+    if (!read()?.words) return toast('Write the appearance first');
+    // one seed for all of them, so they show the same person: a new one is put into Seed if it was empty
+    if (seedInput.value === '') seedInput.value = String(Math.floor(Math.random() * 2147483647));
+    busy = true;
+    wrap.querySelectorAll('button').forEach((b) => (b.disabled = true));
+    try {
+      for (const m of moods) {
+        status.textContent = `${moodEmoji(m)} ${m}: getting ready…`;
+        await drawOne(m);
+      }
+      status.textContent = moods.length > 1 ? `Drew ${moods.length} portraits.` : '';
+    } catch (e) {
+      status.textContent = `Could not draw it: ${e.message}`;
+    } finally {
+      busy = false;
+      wrap.querySelectorAll('button').forEach((b) => (b.disabled = !canDraw));
+    }
+  };
+  // the grid: the built-in moods, then the character's own (decision 443)
+  const fillGrid = () => {
+    grid.innerHTML = '';
+    cells.clear();
+    for (const mood of moodNames()) {
+      const box = el('div', 'look-mood');
+      box.dataset.mood = mood;
+      const pic = el('div', 'look-mood-pic');
+      const b = el('button', 'link-btn look-mood-draw', mood);
+      b.type = 'button';
+      b.title = `Draw the ${mood} portrait (again)`;
+      b.disabled = !canDraw || busy;
+      b.onclick = () => go([mood]);
+      box.append(pic, b);
+      grid.append(box);
+      cells.set(mood, { box, pic });
+      paint(mood);
+    }
+  };
+  fillGrid();
+  const all = el('button', 'ghost-btn small look-moods-all', '🎨 Draw the missing ones');
+  all.type = 'button';
+  all.disabled = !canDraw;
+  all.onclick = () => {
+    const missing = moodNames().filter((m) => !getDrawn().includes(m));
+    if (!missing.length) return toast('Every mood has a portrait – tap one to draw it again');
+    go(missing);
+  };
+  const clear = el('button', 'link-btn danger-text look-moods-clear', 'Remove them');
+  clear.type = 'button';
+  clear.onclick = async () => {
+    if (!getDrawn().length || busy || !confirm('Remove all of the portraits?')) return;
+    for (const m of getDrawn()) {
+      portraitUrls.delete(portraitKey(id, m));
+      await art.remove(portraitKey(id, m)).catch(() => {});
+    }
+    setDrawn([]);
+    fillGrid();
+  };
+  const acts = el('div', 'row gap-sm');
+  acts.append(all, clear);
+  // its own expressions (decision 443): one a line – the AI can write them too (edit_persona's look.expressions)
+  const own = el('details', 'look-exprs');
+  own.append(el('summary', null, '🎭 Own expressions'));
+  const ta = el('textarea', 'field mono look-exprs-text');
+  ta.rows = 3;
+  ta.placeholder = 'smug: smirking, half-lidded eyes | smirk, smug, scoff\nsleepy: drowsy, half-closed eyes, yawning | yawn, sleepy, drows';
+  ta.value = exprText(read()?.expressions || []);
+  if (ta.value) own.open = true;
+  ta.addEventListener('change', () => {
+    const list = parseExpressions(ta.value);
+    setExprs(list);
+    // the portrait of an expression taken out goes with it
+    const kept = drawnInOrder(read(), getDrawn());
+    for (const m of getDrawn().filter((x) => !kept.includes(x))) {
+      portraitUrls.delete(portraitKey(id, m));
+      art.remove(portraitKey(id, m)).catch(() => {});
+    }
+    setDrawn(kept);
+    ta.value = exprText(list);
+    fillGrid();
+  });
+  own.append(el('p', 'hint', `Up to ${EXPRESSIONS_MAX} more moods: one a line – name: what to draw | words that show it in a reply. A built-in mood's name changes how it is drawn.`), ta);
+  wrap.append(grid, acts, own, status);
+  return wrap;
+}
+
+/** A persona's portraits gone with it. */
+export function removePortraits(p) {
+  for (const m of p.look?.portraits || []) {
+    portraitUrls.delete(portraitKey(p.id, m));
+    art.remove(portraitKey(p.id, m)).catch(() => {});
+  }
+}
+
+/** 'off' | 'avatar' | 'big' */
+export const portraitsMode = () => (['off', 'avatar', 'big'].includes(pref('rpPortraits')) ? pref('rpPortraits') : 'avatar');
+
+/**
+ * A finished reply shows its mood's portrait: as the reply's avatar, and with "big" also beside the text. av: the
+ * avatar element; after: the element the big portrait goes after.
+ */
+export function showPortrait(p, text, av, after) {
+  const mode = portraitsMode();
+  if (mode === 'off' || !p?.id) return;
+  const mood = portraitMood(text, p.look?.portraits, p.look?.expressions);
+  if (!mood) return;
+  const key = portraitKey(p.id, mood);
+  const put = (u) => {
+    if (!u) return;
+    av.innerHTML = '';
+    av.style.background = '';
+    const img = el('img');
+    img.src = u;
+    img.alt = '';
+    av.append(img);
+    av.dataset.mood = mood;
+    if (mode === 'big' && after?.isConnected !== false && !after?.parentNode?.querySelector(':scope > .rp-portrait')) {
+      const big = el('img', 'rp-portrait');
+      big.src = u;
+      big.alt = `${p.name} – ${mood}`;
+      big.title = `${p.name} – ${mood}`;
+      big.onclick = () => openImageViewer(u, `${p.name} – ${mood}`);
+      after?.after(big);
+    }
+  };
+  if (portraitUrls.has(key)) put(portraitUrls.get(key));
+  else readPortrait(key).then(put);
+}
+
+// ---------- the pictures in a chat (decision 416) ----------
+
+/** Every picture drawn in a chat, oldest first → [{ url, caption, kind, at, who }] */
+export function chatPictures(conv) {
+  const out = [];
+  for (const m of conv?.messages || []) {
+    if (m.role !== 'assistant' || !m.pics) continue;
+    const tags = new Map(picTags(m.content).map((t) => [t.key, t]));
+    for (const [key, p] of Object.entries(m.pics)) {
+      if (!p?.url) continue;
+      const t = tags.get(key);
+      out.push({ url: p.url, caption: t?.caption || '', kind: p.scene || t?.scene ? 'scene' : t?.photo ? 'photo' : 'pic', at: p.at || 0, who: p.who || [] });
+    }
+  }
+  return out;
+}
+
+/** A full-screen grid of the chat's pictures; tap one to see it big. */
+export function openGallery(conv) {
+  if (!conv || document.querySelector('.pic-gallery')) return;
+  const pics = chatPictures(conv);
+  const box = el('div', 'pic-gallery');
+  box.setAttribute('role', 'dialog');
+  const head = el('div', 'pic-gallery-head');
+  head.append(el('b', null, `🖼 Pictures in this chat (${pics.length})`));
+  const x = el('button', 'icon-btn pic-gallery-close', '✕');
+  x.setAttribute('aria-label', 'Close');
+  x.onclick = () => box.remove();
+  head.append(x);
+  box.append(head);
+  if (!pics.length) box.append(el('p', 'hint pad', 'No pictures drawn in this chat yet. Pictures in replies (Settings › Roleplay) are drawn with a tap, or by themselves.'));
+  const grid = el('div', 'pic-gallery-grid');
+  for (const p of pics) {
+    const f = el('figure', 'pic-gallery-item ' + p.kind);
+    const img = el('img');
+    img.src = p.url;
+    img.loading = 'lazy';
+    img.alt = p.caption || 'Picture';
+    img.onclick = () => openImageViewer(p.url, p.caption || 'Picture');
+    f.append(img, el('figcaption', null, `${p.kind === 'scene' ? '🏞' : p.kind === 'photo' ? '📷' : '🖼'} ${p.caption || ''}`));
+    grid.append(f);
+  }
+  box.append(grid);
+  document.body.append(box);
+}
+hooks.openGallery = openGallery;

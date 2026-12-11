@@ -1,4 +1,4 @@
-import { test, expect, MOCK } from './helpers.js';
+import { test, expect, MOCK, send, lastRequest } from './helpers.js';
 
 // OpenCode's model list did not come while another provider's did (decision 193): its models stay, nobody is switched
 test.use({
@@ -49,4 +49,49 @@ test("a custom provider that does not answer at a start keeps its models and the
   await app.click('#model-btn');
   await expect(app.locator('#model-list .model-item', { hasText: 'Claude Opus 5.5' })).toHaveCount(1);
   await expect(app.locator('#model-list .model-item', { hasText: 'Grok 4.7' })).toHaveCount(1);
+});
+
+// The owner's screenshot (decision 420): an endpoint on their PC with no model names typed in, its list not answered at a
+// start, and the next message went to OpenCode Go – "HTTP 400 – Model pvd9d002:local-pc isn't included in OpenCode Go".
+test.describe('an endpoint whose model list does not answer', () => {
+  const PC = 'http://pc.test:8002/v1';
+  test.use({
+    appSettings: {
+      model: 'pvpc01:local-pc',
+      providers: [{ id: 'pvpc01', name: 'local-pc', baseUrl: PC, apiKey: '', auth: 'bearer', via: 'browser', models: 'qwen3', context: 32768, tools: true, enabled: true }], // a typed-in name other than the listed one
+    },
+  });
+
+  test('still gets the message, not OpenCode', async ({ app, request }) => {
+    let up = true;
+    let listAsked = 0;
+    const chats = [];
+    const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS' };
+    await app.route(PC + '/**', async (r) => {
+      const req = r.request();
+      if (req.method() === 'OPTIONS') return r.fulfill({ status: 204, headers: cors });
+      if (req.url().endsWith('/models')) {
+        listAsked++;
+        return up ? r.fulfill({ status: 200, headers: cors, contentType: 'application/json', body: '{"data":[{"id":"local-pc"}]}' }) : r.abort('connectionrefused');
+      }
+      chats.push(JSON.parse(req.postData() || '{}').model);
+      return r.fulfill({ status: 200, headers: { ...cors, 'Content-Type': 'text/event-stream' }, body: 'data: {"choices":[{"delta":{"content":"Hello from the PC."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n' });
+    });
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    await expect(app.locator('#model-name')).toHaveText('local-pc');
+    // the next start: the PC does not answer the list (asleep, slow) – it is back by the time the message is sent
+    up = false;
+    listAsked = 0;
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    await expect.poll(() => listAsked, { timeout: 15000 }).toBeGreaterThan(0);
+    await app.waitForTimeout(800);
+    await expect(app.locator('#model-name')).toHaveText('local-pc');
+    await request.post(MOCK + '/__reset');
+    await send(app, 'create a simple cafe landing page.');
+    await expect(app.locator('.msg.assistant').last()).toContainText('Hello from the PC.');
+    expect(chats).toEqual(['local-pc']);
+    expect(await lastRequest(request)).toBeUndefined(); // nothing went to OpenCode
+  });
 });

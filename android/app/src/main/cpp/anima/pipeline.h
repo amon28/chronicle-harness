@@ -138,6 +138,9 @@ class Pipeline {
     const std::vector<std::string> &sizes() const { return sizes_; }
     /** Decision 369: the sizes that also have a slot graph, so take LoRAs. */
     const std::vector<std::string> &loraSizes() const { return loraSizes_; }
+    // decision 439: the drawing model loaded for this size before a picture is asked for (the Image Studio is open):
+    // with the prompt reader too where it is kept. false and why when it cannot (a size it lacks, no room, cancelled)
+    bool warm(int w, int h, bool slots, const std::atomic<bool> &cancel, std::string *err);
     Result generate(const Request &r, const std::function<void(int, int)> &progress,
                     const std::function<void(const std::vector<uint8_t> &, int, int, int)> &preview, const std::atomic<bool> &cancel);
     void release();

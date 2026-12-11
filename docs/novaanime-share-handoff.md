@@ -3,8 +3,8 @@
 **For:** the Claude session on the owner's PC (Windows, WSL2 Ubuntu 22.04). It built NovaAnime (`~/nova/work`,
 `~/nova/phone-1024`) and its 768 LoRA slots (`~/nova/work/qnn/lora/768x768/both/`).
 
-**First:** `cd ~/chronicle-harness && git pull` (the script `scripts/novaanime/build_lora_sizes.sh` and the files in
-`scripts/novaanime/share/`).
+**First:** `cd ~/chronicle-harness && git pull` (for the new script `scripts/novaanime/build_lora_sizes.sh` and the
+files in `scripts/novaanime/share/`).
 
 ## Why
 

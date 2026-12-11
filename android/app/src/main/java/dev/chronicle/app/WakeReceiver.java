@@ -20,6 +20,7 @@ import org.json.JSONObject;
  */
 public class WakeReceiver extends BroadcastReceiver {
     private static final String CHANNEL = "ocm_wake";
+    private static final String CHANNEL_QUIET = "ocm_wake_novib"; // a task set to not vibrate (decision 408)
 
     @Override
     public void onReceive(Context c, Intent intent) {
@@ -94,9 +95,16 @@ public class WakeReceiver extends BroadcastReceiver {
         if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null) {
             nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Scheduled and proactive", NotificationManager.IMPORTANCE_DEFAULT));
         }
+        boolean still = o.optBoolean("quiet", false);
+        if (still && Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL_QUIET) == null) {
+            NotificationChannel q = new NotificationChannel(CHANNEL_QUIET, "Scheduled, without vibration", NotificationManager.IMPORTANCE_DEFAULT);
+            q.enableVibration(false);
+            q.setVibrationPattern(new long[] { 0 });
+            nm.createNotificationChannel(q);
+        }
         String conv = o.optString("convId", "");
         PendingIntent pi = GenerationService.openApp(c, "chronicle://open?conv=" + Uri.encode(conv) + "&wake=" + Uri.encode(o.optString("kind", "")), ("wake" + conv + o.optString("kind")).hashCode());
-        NotificationCompat.Builder b = new NotificationCompat.Builder(c, CHANNEL)
+        NotificationCompat.Builder b = new NotificationCompat.Builder(c, still ? CHANNEL_QUIET : CHANNEL)
                 .setSmallIcon(R.drawable.ic_tile)
                 .setContentTitle(o.optString("title", "Chronicle"))
                 .setContentText(o.optString("body", ""))

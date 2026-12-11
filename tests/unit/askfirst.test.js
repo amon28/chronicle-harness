@@ -15,6 +15,16 @@ describe('🛡 Ask first: which calls wait for an OK', () => {
   it('never asks for reading', () => {
     for (const [n, a] of [['read_file', '{"path":"a"}'], ['list_files', '{}'], ['web_search', '{"query":"x"}'], ['memory', '{"action":"list"}'], ['memory', ''], ['saved_tools', '{"action":"read","name":"x"}'], ['location', '{}'], ['contacts', '{}'], ['run_script', '{"code":"1"}']]) expect(asksFirst(n, a)).toBe(false);
   });
+  it('a shell command that only looks neither asks nor is blocked in plan mode (decision 401)', () => {
+    for (const c of ['ls -la', 'git status && git diff', "sed -n '1,40p' src/app.js", 'grep -rn TODO . | head']) {
+      expect(asksFirst('shell', JSON.stringify({ command: c })), c).toBe(false);
+      expect(isWriteCall('shell', { command: c }), c).toBe(false);
+    }
+    for (const c of ['touch a', "sed -i 's/a/b/' x", 'npm install', 'ls > list.txt']) expect(asksFirst('shell', { command: c }), c).toBe(true);
+    expect(asksFirst('shell', { command: 'ls', restart: true })).toBe(true); // restarting the shell kills what runs in it
+    expect(asksFirst('shell_job', { action: 'poll', job_id: 'job_1' })).toBe(false);
+    expect(asksFirst('shell_job', '{"action":"kill","job_id":"job_1"}')).toBe(true);
+  });
   it('leaves the two that ask in their own way alone', () => {
     expect(isWriteCall('delegate', { tools: 'full' })).toBe(true);
     expect(asksFirst('delegate', '{"tools":"full","task":"x"}')).toBe(false); // each of the helper's calls is asked

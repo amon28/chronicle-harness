@@ -91,6 +91,11 @@ function wordsBox(file) {
   return box;
 }
 
+/** The LoRA files on this phone as last read (decision 412: listed for a chat model's make_image). */
+export const loraLibrary = () => library || [];
+/** Read again from the phone. → [{ file, … }] */
+export const refreshLoraLibrary = () => loadLibrary();
+
 async function loadLibrary() {
   if (!Dream?.listLoras) return [];
   const r = await Dream.listLoras().catch(() => null);

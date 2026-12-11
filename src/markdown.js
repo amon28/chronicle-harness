@@ -4,8 +4,19 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import hljs from 'highlight.js/lib/common';
 import { isRichHtml, scopeCss } from './richhtml.js';
+import { cardPicHtml } from './cardpics.js';
 
 marked.setOptions({ gfm: true, breaks: true });
+// a picture kept from a character's text (decision 430): drawn from the app's store by hydrateRich – a card-pic: address
+// would be removed by the sanitizer as an unknown kind of link
+marked.use({
+  renderer: {
+    image({ href, text }) {
+      const m = /^card-pic:([0-9a-f]{16})$/.exec(String(href || '').trim());
+      return m ? `<img class="card-pic" data-card-pic="${m[1]}" alt="${String(text || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')}">` : false;
+    },
+  },
+});
 
 // ---------- math: $…$, $$…$$, \(…\), \[…\] → placeholders rendered later by KaTeX ----------
 const escAttr = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
@@ -293,7 +304,7 @@ const LANG_LABEL = { xml: 'html', javascript: 'js', typescript: 'ts', python: 'p
  * opts.wrap: wrap long lines in code boxes by default
  */
 export function renderMarkdown(text, opts = {}) {
-  const html = isRichHtml(text) ? richHtml(text) : DOMPurify.sanitize(markdownHtml(text));
+  const html = isRichHtml(text) ? richHtml(cardPicHtml(text)) : DOMPurify.sanitize(cardPicHtml(markdownHtml(text)));
   const div = document.createElement('div');
   div.innerHTML = html;
   // the code box still being written is left uncoloured until its closing ``` arrives: colouring it again on every
@@ -378,7 +389,9 @@ const QUOTE_RX = /("[^"\n]{1,1200}"|“[^”\n]{1,1200}”|«[^»\n]{1,1200}»)/
 const BLOCK = 'p, li, td, th, h1, h2, h3, h4, h5, h6, blockquote, dd, dt, div';
 function colorDialogue(root) {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-    acceptNode: (n) => (n.parentElement.closest('pre, code, .code-wrap, .math, a') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+    // not inside a card's <style> (decision 419): a quote there is CSS – [data-rich="…"] – and a span in it broke the
+    // whole style block, so a designed card lost its colours in a roleplay
+    acceptNode: (n) => (n.parentElement.closest('pre, code, .code-wrap, .math, a, style, script') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
   });
   // the text nodes of each paragraph, in order
   const groups = new Map();
@@ -455,6 +468,18 @@ const darkMode = () => {
 export const richBlocks = {};
 
 export async function hydrateRich(root) {
+  // pictures kept from a character's texts (decision 430): richBlocks.cardPic(hash) → data URL, set by app/render.js
+  if (richBlocks.cardPic) {
+    for (const img of root.querySelectorAll('img[data-card-pic]:not([data-done])')) {
+      img.dataset.done = '1';
+      Promise.resolve(richBlocks.cardPic(img.dataset.cardPic))
+        .then((url) => {
+          if (url) img.src = url;
+          else img.replaceWith(Object.assign(document.createElement('span'), { className: 'card-pic-missing', textContent: `🖼 ${img.alt || 'picture'} (no longer on this phone)` }));
+        })
+        .catch(() => {});
+    }
+  }
   if (richBlocks.map) {
     for (const w of root.querySelectorAll('.code-wrap[data-map]:not([data-done])')) {
       if (w.closest('.streaming-msg')) continue;

@@ -2,12 +2,17 @@
 // secret; the assistant gets the pc_* tools while one is connected and switched on.
 import { $, el, hooks, state, toast, uid } from './core.js';
 import { saveSettings } from '../store.js';
-import { pcHealth, parsePairing } from '../pcfiles.js';
+import { pcHealth, parsePairing, onPcMoved } from '../pcfiles.js';
 import { canUseCamera, cameraError, takePhoto } from '../camera.js';
 import { decodeQr } from '../qrscan.js';
 
 const pcs = () => (state.settings.pcFiles ||= []);
-const summary = (p) => [p.url, p.full ? '⚠ FULL CONTROL (any file, runs commands)' : p.folders?.length ? `shares ${p.folders.join(', ')}` : '', p.full ? '' : p.folders ? (p.write ? 'reads and saves' : 'read-only') : 'not checked yet', p.os].filter(Boolean).join(' · ');
+// the home-network and Tailscale addresses, the one in use first (decision 407)
+const where = (p) => {
+  const other = (p.urls || []).filter((u) => u !== p.url);
+  return other.length ? `${p.url} (in use) · also ${other.join(', ')}` : p.url;
+};
+const summary = (p) => [where(p), p.full ? '⚠ FULL CONTROL (any file, runs commands)' : p.folders?.length ? `shares ${p.folders.join(', ')}` : '', p.full ? '' : p.folders ? (p.write ? 'reads and saves' : 'read-only') : 'not checked yet', p.os].filter(Boolean).join(' · ');
 
 async function check(p, status) {
   status.textContent = `Checking ${p.name}…`;
@@ -57,6 +62,15 @@ function render() {
   }
 }
 
+// the address in use changed (the phone left home, or came back): kept, so the next start tries it first
+onPcMoved((moved) => {
+  const p = pcs().find((x) => x.id === moved.id);
+  if (!p) return;
+  p.url = moved.url;
+  saveSettings(state.settings);
+  if ($('#pcf-box')?.open) render();
+});
+
 /** A computer from a pairing link (the QR code, a pasted link, a chronicle://pc link opened from elsewhere): checked, then kept. */
 async function pair(link, { name = '' } = {}) {
   const pp = parsePairing(link);
@@ -64,13 +78,19 @@ async function pair(link, { name = '' } = {}) {
   const box = $('#pcf-box');
   if (box && !box.open) box.open = true;
   // the same computer again (a new secret after it was restarted without --autostart): updated, not added twice
-  const same = pcs().find((x) => x.url === pp.url);
+  const urls = [pp.url, pp.alt].filter(Boolean);
+  const same = pcs().find((x) => urls.some((u) => u === x.url || x.urls?.includes(u)));
   const p = same || { id: 'pc_' + uid().slice(0, 8), enabled: true };
   const before = { ...p };
   Object.assign(p, { url: pp.url, secret: pp.secret, name: same?.name || name || pp.name || 'My PC' });
+  if (pp.alt) p.urls = urls;
+  else delete p.urls;
   if (!same && pcs().some((x) => x.name === p.name)) p.name += ` (${pp.url.replace(/^https?:\/\//, '')})`;
   if (!(await check(p, $('#pcf-status')))) {
-    if (same) Object.assign(p, before);
+    if (same) {
+      delete p.urls;
+      Object.assign(p, before);
+    }
     return;
   }
   if (!same) pcs().push(p);
@@ -82,7 +102,7 @@ hooks.pcPair = (url) => {
   // a link from outside the app (another app, a web page) could name any computer: asked first
   const pp = parsePairing(url);
   if (!pp) return toast('That chronicle://pc link is not complete');
-  if (!confirm(`Connect Chronicle to the computer "${pp.name || pp.url}" at ${pp.url}? Its files (and, if it allows it, commands) become available to the assistant.`)) return;
+  if (!confirm(`Connect Chronicle to the computer "${pp.name || pp.url}" at ${pp.url}${pp.alt ? ` (or over Tailscale at ${pp.alt})` : ''}? Its files (and, if it allows it, commands) become available to the assistant.`)) return;
   document.querySelector('#open-settings')?.click();
   document.querySelector('.set-item[data-page="connect"]')?.click();
   pair(url);
@@ -100,6 +120,24 @@ $('#pcf-scan').onclick = async () => {
     const why = cameraError(e);
     if (why) $('#pcf-status').textContent = why;
   }
+};
+
+// a picture of the QR code from the gallery: a screenshot of the computer's screen, or a photo sent from it (decision 409)
+$('#pcf-pick').onclick = () => $('#pcf-pick-input').click();
+$('#pcf-pick-input').onchange = async () => {
+  const input = $('#pcf-pick-input');
+  const file = input.files?.[0];
+  input.value = ''; // the same picture can be picked again
+  if (!file) return;
+  $('#pcf-status').textContent = 'Reading the QR code…';
+  let text = '';
+  try {
+    text = await decodeQr(file);
+  } catch {
+    return ($('#pcf-status').textContent = 'That picture could not be opened – pick a PNG or JPEG.');
+  }
+  if (!text) return ($('#pcf-status').textContent = 'No QR code found in that picture – crop it to the QR code, or take a sharper screenshot, and try again.');
+  await pair(text, { name: $('#pcf-name').value.trim() });
 };
 
 $('#pcf-add').onclick = async () => {

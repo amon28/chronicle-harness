@@ -3,7 +3,10 @@
 // - with the MTP head drafting, the greedy answer is the same as without it;
 // - a new message reads only that message; an edited one reads from the change; Stop stops, and the next turn works.
 #include "llama_engine.h"
+#include "ggml.h"
+#include "gguf.h"
 
+#include <fcntl.h>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -40,10 +43,69 @@ static Turn ask(Engine *e, const std::vector<ChatMsg> &chat, int max_out = 48, f
     return t;
 }
 
+// a small GGUF with the tables named (decision 434): F32, so each table's size is known
+static std::string tiny_gguf(const char *name, bool ple, bool output) {
+    ggml_init_params ip = {/*.mem_size =*/ 1 << 20, /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ false};
+    ggml_context *c = ggml_init(ip);
+    gguf_context *g = gguf_init_empty();
+    auto add = [&](const char *n, int64_t a, int64_t b) {
+        ggml_tensor *t = ggml_new_tensor_2d(c, GGML_TYPE_F32, a, b);
+        ggml_set_name(t, n);
+        gguf_add_tensor(g, t);
+    };
+    add("token_embd.weight", 64, 32); // 8 KB
+    if (ple) add("per_layer_token_embd.weight", 128, 32); // 16 KB
+    if (output) add("output.weight", 64, 32);
+    add("blk.0.attn_q.weight", 64, 64);
+    const char *dir = getenv("TMPDIR");
+    std::string path = std::string(dir && *dir ? dir : "/tmp") + "/" + name;
+    gguf_write_to_file(g, path.c_str(), false);
+    gguf_free(g);
+    ggml_free(c);
+    return path;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: engine_test model.gguf\n"); return 2; }
     init_backends("");
     const std::string path = argv[1];
+    {
+        // decision 428: a model is split across NPU sessions of about 2.5 GB of weights each, never more than there are
+        const size_t GB = 1024ull * 1024 * 1024;
+        CHECK(npu_sessions_for(GB, 4) == 1, "a 1 GB model: one NPU session");
+        CHECK(npu_sessions_for(5 * GB / 2, 4) == 1, "2.5 GB: still one");
+        CHECK(npu_sessions_for(26 * GB / 10, 4) == 2, "2.6 GB: two");
+        CHECK(npu_sessions_for(55 * GB / 10, 4) == 3, "a 9B at 5.5 GB: three");
+        CHECK(npu_sessions_for(20 * GB, 4) == 4, "20 GB: as many as there are");
+        CHECK(npu_sessions_for(55 * GB / 10, 1) == 1 && npu_sessions_for(GB, 0) == 1, "one when the NPU has one (or none counted)");
+        // decision 429: the CPU's pieces named from the scheduler's lines, one name for every layer
+        const std::string log = "\n## SPLIT #0: CPU # 0 inputs\n\n## SPLIT #1: HTP0 # 2 inputs: [inp_scaled (6 KB)] [inp_per_layer (35 KB)] \n"
+                                "\n## SPLIT #2: CPU # 1 inputs: [attn_out-0 (6 KB)] \n\n## SPLIT #3: HTP0 # 1 inputs: [ffn_inp-0 (6 KB)] \n"
+                                "\n## SPLIT #4: CPU # 1 inputs: [attn_out-1 (6 KB)] \n\n## SPLIT #5: HTP0 # 1 inputs: [ffn_inp-1 (6 KB)] \n";
+        const std::string sum = split_summary(log);
+        CHECK(sum == "takes attn_out; gives back inp_scaled, inp_per_layer, ffn_inp", "the CPU's pieces: %s", sum.c_str());
+        CHECK(split_summary("\n## SPLIT #0: HTP0 # 0 inputs\n").empty() && split_summary("").empty(), "none on the CPU: nothing said");
+        // decision 434: what stays on the CPU is not counted against the GPU's or the NPU's memory
+        const std::string plain = tiny_gguf("kept-plain.gguf", false, false), gemma = tiny_gguf("kept-ple.gguf", true, false), own = tiny_gguf("kept-own.gguf", true, true);
+        CHECK(cpu_kept_bytes(plain) == 0, "no per-layer table, the token table doubling as output: nothing kept on the CPU");
+        CHECK(cpu_kept_bytes(gemma) == 16384, "Gemma's per-layer table stays on the CPU (%zu)", cpu_kept_bytes(gemma));
+        CHECK(cpu_kept_bytes(own) == 16384 + 8192, "with its own output table, the token table too (%zu)", cpu_kept_bytes(own));
+        CHECK(cpu_kept_bytes("/nonexistent.gguf") == 0, "a file that cannot be read: 0");
+        // decision 436: from storage when the file is more than the RAM holds with a 4K chat (1.2 × file + 1.2 GB)
+        
+        // decision 460: the NPU needs twice what goes there and 1 GB; the GPU 1.15 times and 512 MB, as before
+        CHECK(device_need_bytes(14 * GB / 10, true) / GB < 3.81 && device_need_bytes(14 * GB / 10, true) / GB > 3.79, "Gemma 4 E2B on the NPU: 3.8 GB");
+        CHECK(device_need_bytes(27 * GB / 10, true) / GB > 6.3, "Gemma 4 E4B on the NPU: 6.4 GB – more than a 12 GB phone has free");
+        CHECK(device_need_bytes(2 * GB, false) / GB > 2.79 && device_need_bytes(2 * GB, false) / GB < 2.81, "2 GB on the GPU: 2.8 GB, as before");
+        CHECK(runs_from_storage(19 * GB, 12 * GB), "a 19 GB mixture of experts on a 12 GB phone: from storage");
+        CHECK(!runs_from_storage(3 * GB, 12 * GB), "a 3 GB model on a 12 GB phone: in memory");
+        CHECK(runs_from_storage(10 * GB, 12 * GB), "10 GB on 12 GB: 13.2 GB needed with a chat – from storage");
+        CHECK(!runs_from_storage(9 * GB, 12 * GB), "9 GB on 12 GB: just 12 GB – in memory");
+        CHECK(!runs_from_storage(19 * GB, 0), "the RAM not known: in memory, as before");
+        remove(plain.c_str());
+        remove(gemma.c_str());
+        remove(own.c_str());
+    }
     if (argc > 2 && std::string(argv[2]) == "bench") {
         // how fast replies come with the MTP head drafting 0–4 tokens ahead
         std::vector<ChatMsg> c = {{"user", "Explain in detail how a refrigerator works."}};
@@ -62,6 +124,38 @@ int main(int argc, char **argv) {
             Turn t = ask(x, c, 160);
             printf("draft %d: %.1f tok/s (accepted %ld of %ld)\n", d, dbl(t.figures, "decodeTps"), num(t.figures, "accepted"), num(t.figures, "drafted"));
         }
+        free_engine(x);
+        return 0;
+    }
+    if (argc > 2 && std::string(argv[2]) == "stream") {
+        // decision 436: a model bigger than the memory it is given (run it in a memory-limited cgroup) – the load and
+        // the replies, from a cold page cache
+        {
+            FILE *f = fopen(path.c_str(), "rb");
+            if (f) { posix_fadvise(fileno(f), 0, 0, POSIX_FADV_DONTNEED); fclose(f); }
+        }
+        std::vector<ChatMsg> c = {{"user", "Explain in detail how a refrigerator works."}};
+        LoadOpts b;
+        b.n_ctx = 2048;
+        b.n_threads = argc > 3 ? atoi(argv[3]) : 4;
+        b.draft = 0;
+        if (argc > 4) b.ram = (uint64_t) (atof(argv[4]) * 1073741824.0); // the RAM the engine is told the phone has
+        auto t0 = std::chrono::steady_clock::now();
+        std::string err;
+        Engine *x = load(path, b, err);
+        if (!x) { printf("load failed: %s\n", err.c_str()); return 1; }
+        printf("load: %.1f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+        const std::string in = info(x);
+        const size_t at = in.find("\"stream\":\"");
+        printf("stream: %s\n", at == std::string::npos ? "(missing)" : in.substr(at + 10, in.find('"', at + 10) - at - 10).c_str());
+        for (int i = 0; i < 3; i++) {
+            auto t1 = std::chrono::steady_clock::now();
+            Turn t = ask(x, {{"user", i == 1 ? "Write a short poem about the sea." : "Explain in detail how a refrigerator works."}}, 96);
+            printf("reply %d: %.1f tok/s writing, %.1f reading, %.1f s in all\n", i + 1, dbl(t.figures, "decodeTps"), dbl(t.figures, "prefillTps"), std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count());
+        }
+        const std::string after = info(x);
+        const size_t pf = after.find("\"prefetched\":");
+        printf("expert slices prefetched: %s\n", pf == std::string::npos ? "(missing)" : after.substr(pf + 13, after.find(',', pf) - pf - 13).c_str());
         free_engine(x);
         return 0;
     }
@@ -378,7 +472,6 @@ int main(int argc, char **argv) {
         CHECK(inf.find("\"kv\":\"q8_0\"") != std::string::npos, "a tiny model's checks run with 8-bit memory (decision 381)");
     }
     const bool mtp = inf.find("\"mtp\":true") != std::string::npos;
-    const bool swa = inf.find("\"swa\":true") != std::string::npos; // side requests do not keep its memory (by design)
 
     std::vector<ChatMsg> chat = {{"system", "You are a helpful assistant. Answer briefly."}, {"user", "Name three colours."}};
     Turn a = ask(e, chat);
@@ -497,7 +590,7 @@ int main(int argc, char **argv) {
         sg.side = true;
         generate(e, {{"user", "Say hi."}}, sg, [](const std::string &) {});
         Turn r4 = ask(e, rpe, 24);
-        CHECK(r4.text == r3.text && (swa || num(r4.figures, "reused") >= 256), "after a side request the long chat is still right (reused %ld)", num(r4.figures, "reused"));
+        CHECK(r4.text == r3.text && num(r4.figures, "reused") >= 256, "after a side request the long chat is still right (reused %ld)", num(r4.figures, "reused"));
         generate(e, {{"user", "Say hi."}}, sg, [](const std::string &) {});
         Turn r5 = ask(e, chat);
         CHECK(r5.text == b.text, "and a different chat after it is right too");
@@ -516,7 +609,7 @@ int main(int argc, char **argv) {
         printf("side: %s -> %s\n", sf.c_str(), side_text.c_str());
         CHECK(!side_text.empty(), "a side request is answered");
         Turn after_side = ask(e, chat);
-        CHECK(swa || num(after_side.figures, "reused") >= num(after_side.figures, "prompt") - 10, "after a side request the chat's memory is back (reused %ld of %ld)", num(after_side.figures, "reused"), num(after_side.figures, "prompt"));
+        CHECK(num(after_side.figures, "reused") >= num(after_side.figures, "prompt") - 10, "after a side request the chat's memory is back, a sliding-window model's too (decision 438; reused %ld of %ld)", num(after_side.figures, "reused"), num(after_side.figures, "prompt"));
         CHECK(after_side.text == b.text, "and the chat is answered as before");
     }
 
@@ -569,6 +662,18 @@ int main(int argc, char **argv) {
     g.gpu = true;
     Engine *ge = load(path, g, err);
     CHECK(ge != nullptr, "a GPU load with no GPU falls back to the CPU");
+    // the NPU asked for where this build has none (decision 427): the CPU, saying why
+    {
+        LoadOpts np = o;
+        np.npu = true;
+        Engine *ne = load(path, np, err);
+        CHECK(ne != nullptr, "an NPU load with no NPU falls back to the CPU");
+        if (ne) {
+            std::string ni = info(ne);
+            CHECK(ni.find("\"backend\":\"cpu (") != std::string::npos, "it says it runs on the CPU and why: %s", ni.c_str());
+            free_engine(ne);
+        }
+    }
     if (ge) {
         std::string gi = info(ge);
         CHECK(gi.find("\"backend\":\"cpu (") != std::string::npos, "it says it runs on the CPU and why: %s", gi.c_str());

@@ -2,23 +2,28 @@
 // character card import and lorebooks.
 import { Capacitor } from '@capacitor/core';
 import { streamChat, downloadCardFromLink } from '../api.js';
+import { canCallModel } from '../models.js';
+import { drawPortrait, drawnInOrder, lookEditor, removePortraits } from './rppics-ui.js';
+import { cleanLook } from '../rppics.js';
+import { moodsOf } from '../rpmoods.js';
 import { canBrowseChub, browseSite, SITES, bytesFromBase64 } from '../chubbrowser.js';
 import { saveSettings, art } from '../store.js';
+import { cardPicKey, cardPicText } from '../cardpics.js';
 import { readCard, cardLorebook, cardPrompt, exportCardPng, fillMacros, personaToCard } from '../cards.js';
 import { cardSource, sourceSite, applyReimport, undoReimport, cardChanges } from '../reimport.js';
-import { chooseOne } from './choose.js';
+import { askText, chooseOne, confirmSheet } from './choose.js';
 import { sha256Hex, shortHash } from '../hash.js';
 import { newLorebook, newEntry, importLorebook } from '../lore.js';
 import { ensurePersonas, restoreBuiltins, builtinFor, avatarEl, imageToAvatar, imageToArt, newPersonaId, AVATAR_COLORS } from '../personas.js';
 import { openDrawer, openSheet, persist, renderConvList, selectConv, setMode } from './chatlist.js';
 import { $, appMode, hooks, cardFor, chatPersona, chatPrompt, convIsRp, currentModel, defaultChatPersona, defaultRpPersona, el, enabledToolsAll, fmtTokens, groupMembers, isGroup, lorebookById, memoryOn, personaById, personas, pref, rpPersonaFlag, state, toast, uid, userPersona, userPersonaById } from './core.js';
 import { BUILTIN_STYLES } from '../outputstyles.js';
-import { TOOL_GROUPS, TOOLSET_PRESETS, picksFrom, toolsetFrom } from '../toolset.js';
+import { KITS_MAX, TOOL_GROUPS, TOOLSET_PRESETS, cleanKit, personaToolset, picksFrom, toolsetFrom } from '../toolset.js';
 import { TOOL_LABELS, toolDefs } from '../tools.js';
 import { projectStyles } from '../projectfiles.js';
 import { looksText, bytesToText } from '../sandbox.js';
 import { autoLoreIds, suggestLore, fillSamplerBox, isRpConv, readSamplerBox, storyOn, updateStory, trackerOn, updateTracker } from './engine.js';
-import { openMemory, shareBytes, updateShortcuts, wsMem } from './extras.js';
+import { openImageViewer, openMemory, shareBytes, updateShortcuts, wsMem } from './extras.js';
 import { addGreeting, applyChatArt, openArt, renderMessages, setChatPersona, updateContextChip, updateHeader } from './render.js';
 import { P } from '../prompts.js';
 import { presetSamplers } from '../rppresets.js';
@@ -119,7 +124,7 @@ function openChatSheet({ settings = false } = {}) {
     const p = group ? null : chatPersona(); // a group's members each bring their own limit
     const v = Number(p?.ctxLimit ?? (isRpConv(state.current) ? pref('ctxLimitRp') : pref('ctxLimitOther'))) || 0;
     return v ? fmtTokens(v) : isRpConv(state.current) ? 'automatic – just under the model limit' : 'model max';
-  })()})`);
+  })()})`, hooks.chatModel?.() || currentModel()); // the model this chat answers with (its preset, character or pin)
   fillStyleSelect();
   renderStoryBox();
   renderTrackerBox();
@@ -178,9 +183,10 @@ $('#chat-memory').onchange = (e) => {
   toast(e.target.checked ? 'Memory on for this chat' : 'Memory off for this chat – nothing is learned or used');
 };
 const CTX_CHOICES = [0, 8192, 16384, 24576, 32768, 49152, 65536, 98304, 131072, 200000];
-function fillCtxSelect(sel, value, inheritLabel) {
+/** model: the model the limit is for (the chat's, the persona's); the app-wide one when not given. */
+function fillCtxSelect(sel, value, inheritLabel, model = currentModel()) {
   sel.innerHTML = '';
-  const max = currentModel()?.limit?.context || 0;
+  const max = model?.limit?.context || 0;
   const steps = CTX_CHOICES.filter((v) => v && (!max || v < max));
   const list = [...(max ? [[String(max), `Model maximum (${fmtTokens(max)})`]] : []), ...steps.map((v) => [String(v), `${fmtTokens(v)} tokens`])]
     .sort((a, b) => Number(a[0]) - Number(b[0]));
@@ -509,6 +515,7 @@ function saveAuthorsNote() {
 
 // ---------- your personas (user side of roleplay) ----------
 let meDraft = null;
+let meLook = null;
 function openMePersonas() {
   const list = $('#me-list');
   list.innerHTML = '';
@@ -531,6 +538,7 @@ function editMe(u) {
   $('#me-name').value = meDraft.name;
   $('#me-desc').value = meDraft.description;
   fillLoreSelect($('#me-lorebook'), meDraft.lorebookId);
+  meLook = lookEditor($('#me-look-box'), meDraft.look); // decision 413
   $('#me-default').checked = meDraft.id === state.settings.defaultUserPersonaId;
   $('#me-delete').hidden = !u || state.settings.userPersonas.length <= 1;
   $('#me-main').hidden = true;
@@ -541,7 +549,7 @@ $('#me-back').onclick = openMePersonas;
 $('#me-save').onclick = () => {
   const name = $('#me-name').value.trim();
   if (!name) return toast('Give your persona a name');
-  const u = { ...meDraft, name: name.slice(0, 40), description: $('#me-desc').value, lorebookId: $('#me-lorebook').value || undefined };
+  const u = { ...meDraft, name: name.slice(0, 40), description: $('#me-desc').value, lorebookId: $('#me-lorebook').value || undefined, look: meLook?.read() };
   const i = state.settings.userPersonas.findIndex((x) => x.id === u.id);
   if (i >= 0) state.settings.userPersonas[i] = u;
   else state.settings.userPersonas.push(u);
@@ -887,19 +895,125 @@ function readToolMap() {
   }
   return { groups, groupOf };
 }
-const groupOnFor = (n) => (toolMap.groupOf[n] || []).some((g) => g === 'base' || toolsetOn.has(g));
-const toolOn = (n) => (groupOnFor(n) ? !pickOff.has(n) : pickOn.has(n));
+// ---------- tool kits (decision 453): named sets of tools in Settings, ticked here instead of picking tools by hand ----------
+let kitsOn = new Set(); // the persona's kits (ids) while the editor is open
+const kitList = () => state.settings.toolKits || [];
+/** What the list below shows: the kits' tools (read-only) when a kit is ticked, else the persona's own. */
+function toolView() {
+  if (!kitsOn.size) return { groups: toolsetOn, on: pickOn, off: pickOff, kits: false };
+  const t = personaToolset({ toolKits: [...kitsOn] }, kitList());
+  return { groups: new Set(TOOL_GROUPS.map(([k]) => k).filter((k) => t.toolset?.[k] !== false)), on: new Set(t.toolPicks?.on || []), off: new Set(t.toolPicks?.off || []), kits: true };
+}
+function paintKits() {
+  const box = $('#pe-kits');
+  box.innerHTML = '';
+  for (const k of kitList()) {
+    const l = el('label', 'toggle small kit-chip');
+    const c = el('input');
+    c.type = 'checkbox';
+    c.dataset.kit = k.id;
+    c.checked = kitsOn.has(k.id);
+    c.onchange = () => {
+      if (c.checked) kitsOn.add(k.id);
+      else kitsOn.delete(k.id);
+      paintToolset();
+    };
+    l.append(c, el('span', null, k.name));
+    box.append(l);
+  }
+  const save = el('button', 'ghost-btn small', '＋ Save these tools as a kit');
+  save.type = 'button';
+  save.id = 'pe-kit-save';
+  save.onclick = () => saveKit();
+  box.append(save);
+  if (kitList().length) {
+    const more = el('button', 'ghost-btn small', '⚙ Kits…');
+    more.type = 'button';
+    more.id = 'pe-kit-more';
+    more.onclick = () => manageKits();
+    box.append(more);
+  }
+  const names = kitList().filter((k) => kitsOn.has(k.id)).map((k) => k.name);
+  const note = $('#pe-kits-note');
+  note.hidden = !names.length;
+  note.textContent = names.length ? `From ${names.join(' + ')}: untick the kits to pick tools by hand (what you picked before comes back).` : '';
+  $('#pe-toolset-presets').hidden = !!names.length;
+}
+let kitEditing = ''; // the name of a kit whose tools were loaded below to be changed
+async function saveKit() {
+  toolMap ||= readToolMap();
+  const v = toolView();
+  const picks = picksFrom(v.on, v.off, toolMap.groupOf, new Set([...v.groups, 'base']));
+  const name = (await askText('Name this tool kit', kitEditing, { hint: `${v.groups.size} of ${TOOL_GROUPS.length} groups${picks?.on?.length ? `, +${picks.on.length} single` : ''}${picks?.off?.length ? `, −${picks.off.length} single` : ''}. Any persona can be given it.`, placeholder: 'coder, drawing…', ok: 'Save kit', max: 40 }))?.trim();
+  if (!name) return;
+  const kits = (state.settings.toolKits ||= []);
+  const same = kits.find((k) => k.name.toLowerCase() === name.toLowerCase());
+  if (same && !(await confirmSheet(`Replace the kit “${same.name}”?`, 'Every persona that has it gets these tools.', 'Replace', 'Cancel'))) return;
+  if (!same && kits.length >= KITS_MAX) return toast(`At most ${KITS_MAX} tool kits`);
+  const kit = cleanKit({ id: same?.id, name, groups: [...v.groups], on: picks?.on, off: picks?.off });
+  if (same) Object.assign(same, kit);
+  else kits.push(kit);
+  saveSettings(state.settings);
+  kitEditing = '';
+  kitsOn = new Set([kit.id]); // this persona gets the kit it was made from
+  paintToolset();
+  toast(same ? `🧰 “${kit.name}” updated – for every persona that has it` : `🧰 Kit “${kit.name}” saved and given to this persona`);
+}
+async function manageKits() {
+  const id = await chooseOne('Tool kits', kitList().map((k) => ({ label: `🧰 ${k.name}`, value: k.id, sub: kitSummary(k) })));
+  const kit = kitList().find((k) => k.id === id);
+  if (!kit) return;
+  const what = await chooseOne(kit.name, [
+    { label: '✏️ Change its tools (load them below)', value: 'load' },
+    { label: 'Rename', value: 'rename' },
+    { label: 'Delete', value: 'delete', danger: true },
+  ]);
+  if (what === 'load') {
+    kitsOn.clear();
+    toolsetOn = new Set(kit.groups);
+    pickOn = new Set(kit.on);
+    pickOff = new Set(kit.off);
+    kitEditing = kit.name;
+    paintToolset();
+    toast(`Change the tools, then “Save these tools as a kit” as “${kit.name}”`, 4000);
+  } else if (what === 'rename') {
+    const name = (await askText('Rename the kit', kit.name, { ok: 'Rename', max: 40 }))?.trim();
+    if (!name || name === kit.name) return;
+    if (kitList().some((k) => k !== kit && k.name.toLowerCase() === name.toLowerCase())) return toast('Another kit has that name');
+    kit.name = name;
+    saveSettings(state.settings);
+    paintKits();
+  } else if (what === 'delete') {
+    const users = personas().filter((p) => p.toolKits?.includes(kit.id)).map((p) => p.name);
+    if (!(await confirmSheet(`Delete the kit “${kit.name}”?`, users.length ? `${users.join(', ')} ${users.length === 1 ? 'has' : 'have'} it: they go back to the tools picked for them by hand.` : 'No persona has it.'))) return;
+    state.settings.toolKits = kitList().filter((k) => k !== kit);
+    saveSettings(state.settings);
+    kitsOn.delete(kit.id);
+    paintToolset();
+  }
+}
+const kitSummary = (k) => {
+  const g = TOOL_GROUPS.filter(([x]) => k.groups.includes(x)).map(([, l]) => l.split(' ')[0]);
+  return `${g.join(' ') || 'no groups'}${k.on.length ? ` +${k.on.length}` : ''}${k.off.length ? ` −${k.off.length}` : ''}`;
+};
+
+const groupOnFor = (n, v = toolView()) => (toolMap.groupOf[n] || []).some((g) => g === 'base' || v.groups.has(g));
+const toolOn = (n, v = toolView()) => (groupOnFor(n, v) ? !v.off.has(n) : v.on.has(n));
 function paintToolset() {
   toolMap ||= readToolMap();
+  paintKits();
+  const v = toolView();
   const box = $('#pe-toolset');
   box.innerHTML = '';
+  box.classList.toggle('from-kits', v.kits);
   for (const [k, label, list] of toolMap.groups) {
     const row = el('div', 'toolset-group');
     if (k !== 'base') {
       const l = el('label', 'toggle small');
       const c = el('input');
       c.type = 'checkbox';
-      c.checked = toolsetOn.has(k);
+      c.disabled = v.kits;
+      c.checked = v.groups.has(k);
       c.onchange = () => {
         if (c.checked) toolsetOn.add(k);
         else toolsetOn.delete(k);
@@ -913,14 +1027,15 @@ function paintToolset() {
       d.dataset.group = k;
       d.open = openGroups.has(k);
       d.ontoggle = () => (d.open ? openGroups.add(k) : openGroups.delete(k));
-      const on = list.filter(toolOn).length;
-      d.append(el('summary', null, `${k === 'base' ? label + ' – ' : ''}${on} of ${list.length} tool${list.length === 1 ? '' : 's'}${on && k !== 'base' && !toolsetOn.has(k) ? ' (given one by one)' : ''}`));
+      const on = list.filter((n) => toolOn(n, v)).length;
+      d.append(el('summary', null, `${k === 'base' ? label + ' – ' : ''}${on} of ${list.length} tool${list.length === 1 ? '' : 's'}${on && k !== 'base' && !v.groups.has(k) ? ' (given one by one)' : ''}`));
       for (const n of list) {
         const l = el('label', 'toggle small tool-pick');
         const c = el('input');
         c.type = 'checkbox';
         c.dataset.tool = n;
-        c.checked = toolOn(n);
+        c.disabled = v.kits;
+        c.checked = toolOn(n, v);
         c.onchange = () => {
           if (groupOnFor(n)) c.checked ? pickOff.delete(n) : pickOff.add(n);
           else c.checked ? pickOn.add(n) : pickOn.delete(n);
@@ -940,8 +1055,10 @@ function paintToolset() {
   sumToolset();
 }
 function sumToolset() {
+  const kits = kitList().filter((k) => kitsOn.has(k.id));
   const n = toolsetOn.size;
   const v = $('#pe-tools-on').value;
+  if (kits.length) return ($('#pe-tools-sum').textContent = `(${v === 'off' ? 'off · ' : v === 'on' ? 'on · ' : ''}🧰 ${kits.map((k) => k.name).join(' + ')})`);
   const picks = toolMap ? picksFrom(pickOn, pickOff, toolMap.groupOf, new Set([...toolsetOn, 'base'])) : null;
   const single = [picks?.on?.length && `+${picks.on.length}`, picks?.off?.length && `−${picks.off.length}`].filter(Boolean).join(' ');
   $('#pe-tools-sum').textContent = `(${v === 'off' ? 'off · ' : v === 'on' ? 'on · ' : ''}${n === TOOL_GROUPS.length ? 'all tools' : n ? `${n} of ${TOOL_GROUPS.length} groups` : 'no tools'}${single ? ` · ${single} single` : ''})`;
@@ -952,6 +1069,8 @@ function fillToolset(p) {
   toolsetOn = new Set(TOOL_GROUPS.map(([k]) => k).filter((k) => p.toolset?.[k] !== false));
   pickOn = new Set(p.toolPicks?.on || []);
   pickOff = new Set(p.toolPicks?.off || []);
+  kitsOn = new Set((p.toolKits || []).filter((id) => kitList().some((k) => k.id === id)));
+  kitEditing = '';
   $('#pe-tools-on').value = p.tools === true ? 'on' : p.tools === false ? 'off' : '';
   paintToolset();
 }
@@ -971,6 +1090,7 @@ document.querySelectorAll('#pe-toolset-presets [data-preset]').forEach((b) => {
   };
 });
 
+let peLook = null;
 function openPersonaEditor(id, opts = {}) {
   const p = id ? personaById(id) : null;
   pendingArt = undefined;
@@ -990,10 +1110,28 @@ function openPersonaEditor(id, opts = {}) {
   $('#pe-temp').value = draft.temperature == null ? '' : String(draft.temperature);
   fillSamplerBox('pes', draft.samplers || {});
   initVoicePicker();
+  peLook = lookEditor($('#pe-look-box'), draft.look, {
+    // expression portraits (decision 414): kept on the saved character as soon as they are drawn
+    portraitsFor: draft.id,
+    // card help (decision 416): a test picture as the avatar (and the full art), kept when the character is saved
+    onAvatar: async (url) => {
+      const blob = await (await fetch(url)).blob();
+      draft.avatar = { ...draft.avatar, image: await imageToAvatar(blob, 256) };
+      pendingArt = url;
+      renderAvatarEditor();
+    },
+    onPortraits: (list, expressions) => {
+      const saved = personaById(draft.id);
+      if (!saved) return;
+      saved.look = cleanLook({ ...(saved.look || {}), portraits: list, expressions });
+      draft.look = cleanLook({ ...(draft.look || {}), portraits: list, expressions });
+      saveSettings(state.settings);
+    },
+  }); // decision 413
   $('#pe-samplers').open = !!draft.samplers;
   $('#pe-greeting').value = draft.card?.first_mes || '';
   updateGreetingBox();
-  fillCtxSelect($('#pe-ctx'), draft.ctxLimit, 'Default (from Settings)');
+  fillCtxSelect($('#pe-ctx'), draft.ctxLimit, 'Default (from Settings)', state.models.find((m) => m.id === draft.model) || currentModel());
   $('#pe-history').hidden = !draft.history?.length;
   const cm = !!draft.cardMode;
   $('#pe-card').hidden = !cm;
@@ -1014,6 +1152,7 @@ function openPersonaEditor(id, opts = {}) {
   $('#pc-creator').hidden = !$('#pc-creator').textContent;
   $('#pe-alt-count').textContent = draft.card?.alternate_greetings?.length ? `+ ${draft.card.alternate_greetings.length} alternate greetings (swipe in chat)` : '';
   fillLoreSelect($('#pe-lorebook'), draft.lorebookId);
+  loreEditLabel();
   $('#pe-export').hidden = !p;
   $('#pe-to-chat').hidden = !p || !rpPersonaFlag(p);
   $('#pe-pin').hidden = !p || !Capacitor.isNativePlatform();
@@ -1097,10 +1236,11 @@ $('#pe-generate').onclick = () => {
   const idea = $('#pe-gen-input').value.trim() || $('#pe-name').value.trim();
   const status = $('#pe-gen-status');
   if (!idea) return (status.textContent = 'Describe the assistant you want first.');
-  if (!state.settings.apiKey || !currentModel()) return (status.textContent = 'Set your API key and pick a model first.');
+  const model = writerModel(state.settings.model);
+  if (!canCallModel(state.settings, state.models, model)) return (status.textContent = 'Pick a model you can use first (an API key, your own endpoint or a model on the phone).'); // decision 391
   const before = $('#pe-prompt').value;
   writePrompt({
-    model: writerModel(state.settings.model),
+    model,
     messages: [
       { role: 'system', content: P('prompt_writer') },
       { role: 'user', content: `Assistant description: ${idea}` + (before.trim() ? `\n\nCurrent draft to improve:\n${before}` : '') },
@@ -1163,7 +1303,8 @@ $('#pe-gen-model').addEventListener('change', () => {
 
 /** Open the persona editor with a new chat persona made from `src` (its prompt is written by the model). */
 async function makeChatPersona(src, conv = null) {
-  if (!state.settings.apiKey) return toast('Set your API key first');
+  const model = writerModel(conv?.model || src.model);
+  if (!canCallModel(state.settings, state.models, model)) return toast('Pick a model you can use first'); // decision 391
   openPersonaEditor(null, { rp: false });
   draft.avatar = JSON.parse(JSON.stringify(src.avatar || { emoji: '🤖', bg: AVATAR_COLORS[0] }));
   if (src.hasArt) pendingArt = (await art.get(src.id).catch(() => null)) || undefined;
@@ -1171,7 +1312,6 @@ async function makeChatPersona(src, conv = null) {
   $('#pe-desc').value = `Chat persona of ${src.name}`.slice(0, 80);
   $('#pe-gen-input').value = `Chat persona made from the roleplay character ${src.name}${conv ? ' and your roleplay with them' : ''}`;
   renderAvatarEditor();
-  const model = writerModel(conv?.model || src.model);
   writePrompt({
     model,
     messages: [
@@ -1322,7 +1462,7 @@ $('#pe-save').onclick = () => {
   const card = greeting.trim() || draft.card ? { ...(draft.card || {}), first_mes: greeting } : undefined;
   draft.ctxLimit = $('#pe-ctx').value === '' ? undefined : Number($('#pe-ctx').value);
   draft.rp = $('#pe-rp').checked || undefined;
-  const p = { ...draft, name, prompt, description: $('#pe-desc').value.trim(), temperature: temp === '' ? undefined : Number(temp), model: $('#pe-model').value || undefined, card, lorebookId: $('#pe-lorebook').value || undefined, samplers: readSamplerBox('pes'), voice: readVoicePicker(), scenarioCard: (draft.cardMode && $('#pe-scenario-card').checked) || undefined, tools: $('#pe-tools-on').value === 'on' ? true : $('#pe-tools-on').value === 'off' ? false : undefined, toolset: toolsetFrom([...toolsetOn]), toolPicks: toolPicksNow(), noMemory: !$('#pe-memory').checked || undefined };
+  const p = { ...draft, name, prompt, description: $('#pe-desc').value.trim(), temperature: temp === '' ? undefined : Number(temp), model: $('#pe-model').value || undefined, card, lorebookId: $('#pe-lorebook').value || undefined, samplers: readSamplerBox('pes'), voice: readVoicePicker(), look: peLook?.read(), scenarioCard: (draft.cardMode && $('#pe-scenario-card').checked) || undefined, tools: $('#pe-tools-on').value === 'on' ? true : $('#pe-tools-on').value === 'off' ? false : undefined, toolset: toolsetFrom([...toolsetOn]), toolPicks: toolPicksNow(), toolKits: kitsOn.size ? [...kitsOn] : undefined, noMemory: !$('#pe-memory').checked || undefined };
   if (!p.id) {
     p.id = newPersonaId();
     state.settings.personas.push(p);
@@ -1512,6 +1652,33 @@ async function setPersonaPicture(p, dataUrl) {
   }
   saveSettings(state.settings);
 }
+/** Kit names (or ids) → ids; an unknown name is an error that lists the kits there are (decision 453). */
+function kitIds(names) {
+  const ids = names.map((n) => {
+    const k = kitList().find((x) => x.id === n || x.name.toLowerCase() === String(n).toLowerCase());
+    if (!k) throw new Error(`There is no tool kit "${n}". ${kitList().length ? 'Kits: ' + kitList().map((x) => x.name).join(', ') : 'The user has made no tool kits (persona editor › Tools).'}`);
+    return k.id;
+  });
+  return ids.length ? [...new Set(ids)] : undefined;
+}
+const setKits = (t, names) => {
+  const ids = kitIds(names);
+  if (ids) t.toolKits = ids;
+  else delete t.toolKits;
+};
+/** A look the tools set (decision 431): only the fields given change, "" clears one; the expression portraits stay. */
+function setLook(p, look) {
+  if (!p) return;
+  p.look = cleanLook({ ...(p.look || {}), ...look });
+  if (!p.look) delete p.look;
+}
+/** The look as read_persona shows it: in the tools' words. */
+const lookForModel = (l) => {
+  const c = cleanLook(l);
+  if (!c) return null;
+  const { words, portraits, ...rest } = c;
+  return { ...(words ? { appearance: words } : {}), ...rest, ...(portraits?.length ? { portraits_drawn: portraits } : {}) };
+};
 hooks.creator = {
   list: () => personas().map((p) => ({ id: p.id, name: p.name, kind: p.cardMode ? 'character' : 'persona', builtin: !!p.builtin, description: p.description || '', lorebook: p.lorebookId ? lorebookById(p.lorebookId)?.name || '' : '' })),
   // kind: 'character' (roleplay cards) or 'persona' (chat personas) – two things can share a name, e.g. a chat persona and the roleplay character made from it
@@ -1525,7 +1692,7 @@ hooks.creator = {
     if (!p) return null;
     return { id: p.id, name: p.name, builtin: !!p.builtin, character: !!p.cardMode, description: p.description || '', prompt: p.cardMode ? '' : p.prompt, card: p.cardMode ? { ...p.card, character_book: undefined } : null,
       // a persona that is not a card keeps its greeting in a small card of its own (decision 265)
-      ...(p.cardMode ? {} : { roleplay: !!p.rp, greeting: p.card?.first_mes || '', alternate_greetings: p.card?.alternate_greetings || [] }), lorebook: p.lorebookId ? lorebookById(p.lorebookId) : null, tools: p.tools ?? null, toolset: p.toolset ? TOOL_GROUPS.map(([k]) => k).filter((k) => p.toolset[k] !== false) : 'all', add_tools: p.toolPicks?.on || [], remove_tools: p.toolPicks?.off || [] };
+      ...(p.cardMode ? {} : { roleplay: !!p.rp, greeting: p.card?.first_mes || '', alternate_greetings: p.card?.alternate_greetings || [] }), lorebook: p.lorebookId ? lorebookById(p.lorebookId) : null, tools: p.tools ?? null, toolset: p.toolset ? TOOL_GROUPS.map(([k]) => k).filter((k) => p.toolset[k] !== false) : 'all', add_tools: p.toolPicks?.on || [], remove_tools: p.toolPicks?.off || [], tool_kits: kitList().filter((k) => p.toolKits?.includes(k.id)).map((k) => ({ name: k.name, groups: k.groups, add_tools: k.on, remove_tools: k.off })), tool_kits_there_are: kitList().map((k) => k.name), ...(kitList().some((k) => p.toolKits?.includes(k.id)) ? { tools_note: 'Its tool kits decide its tools; toolset, add_tools and remove_tools are what it gets when the kits are taken off.' } : {}), look: lookForModel(p.look) };
   },
   /** Its picture: { url (a data URL), kind: 'card art' | 'avatar' } – the full card art, else the avatar picture; null for an
    * emoji avatar (decision 266). */
@@ -1536,13 +1703,51 @@ hooks.creator = {
     if (full) return { url: full, kind: 'card art' };
     return p.avatar?.image ? { url: p.avatar.image, kind: 'avatar' } : null;
   },
-  edit: async (id, { persona, card, tools, toolset, toolPicks, image }) => {
+  // the phone's image models and LoRAs, for a look the tools set (decision 431)
+  imageChoices: () => hooks.imageChoices?.() || null,
+  // expression portraits for the tools (decision 443): which moods, from the look as it will be after the change
+  portraitPlan: (id, asked, look) => {
+    const t = personaById(id);
+    if (!t?.cardMode) return { error: 'Expression portraits are for roleplay characters' };
+    if (!hooks.canMakeImage?.()) return { error: 'No image model is on this phone – download one in the Image Studio first' };
+    const lk = cleanLook({ ...(t.look || {}), ...(look || {}) }) || {};
+    if (!lk.words) return { error: 'The character has no appearance yet – give look.appearance too' };
+    const names = moodsOf(lk).map((m) => m[0]);
+    const want = asked.map((x) => String(x).toLowerCase().trim());
+    const bad = want.filter((x) => x !== 'missing' && !names.includes(x));
+    if (bad.length) return { error: `No mood ${bad.join(', ')} – it has ${names.join(', ')} (add your own with look.expressions)` };
+    const moods = want.includes('missing') ? names.filter((n) => !(lk.portraits || []).includes(n) || want.includes(n)) : names.filter((n) => want.includes(n));
+    return { moods };
+  },
+  drawPortraits: async (id, moods) => {
+    const t = personaById(id);
+    const drawn = [];
+    try {
+      // one seed for all of them, so they show the same person (as the editor's button does)
+      if (t.look?.seed == null) setLook(t, { seed: Math.floor(Math.random() * 2147483647) });
+      for (const m of moods) {
+        await drawPortrait(id, t.look, m);
+        drawn.push(m);
+        t.look = cleanLook({ ...t.look, portraits: drawnInOrder(t.look, [...(t.look.portraits || []), m]) });
+        saveSettings(state.settings);
+      }
+      return { drawn };
+    } catch (e) {
+      return { drawn, error: String(e?.message || e) };
+    }
+  },
+  // pictures in a character's texts (decision 430), kept once each by their content
+  textPics: async (pics) => {
+    for (const p of pics) await art.put(cardPicKey(p.hash), p.url);
+  },
+  edit: async (id, { persona, card, tools, toolset, toolPicks, toolKits, image, look }) => {
     const t = personas().find((x) => x.id === id);
     if (!t) throw new Error('That persona no longer exists');
+    if (look) setLook(t, look);
     if (image) await setPersonaPicture(t, image); // a picture the user sent (decision 265)
     if (card) {
       const c = { ...(t.card || {}), ...card, character_book: undefined };
-      Object.assign(t, { name: c.name || t.name, description: (c.creator_notes || c.description || '').replace(/\s+/g, ' ').slice(0, 80), prompt: cardPrompt(c), card: c });
+      Object.assign(t, { name: c.name || t.name, description: cardPicText(c.creator_notes || c.description || '').replace(/\s+/g, ' ').slice(0, 80), prompt: cardPrompt(c), card: c });
     }
     if (persona) {
       if (!t.builtin && persona.name) t.name = persona.name;
@@ -1557,6 +1762,7 @@ hooks.creator = {
     if (typeof tools === 'boolean') t.tools = tools;
     if (Array.isArray(toolset)) t.toolset = toolsetFrom(toolset);
     if (toolPicks !== undefined) t.toolPicks = mergePicks(t.toolPicks, toolPicks);
+    if (toolKits !== undefined) setKits(t, toolKits);
     saveSettings(state.settings);
     renderConvList();
     updateShortcuts();
@@ -1568,6 +1774,7 @@ hooks.creator = {
     if (t.builtin) throw new Error('Built-in personas cannot be deleted (they can be restored to the original in their editor)');
     state.settings.personas = personas().filter((p) => p.id !== id);
     art.remove(id).catch(() => {});
+    removePortraits(t);
     state.settings.memories = (state.settings.memories || []).filter((m) => m.scope !== id);
     ensurePersonas(state.settings);
     saveSettings(state.settings);
@@ -1597,12 +1804,14 @@ hooks.creator = {
       if (typeof ts.tools === 'boolean') t.tools = ts.tools;
       if (Array.isArray(ts.toolset)) t.toolset = toolsetFrom(ts.toolset);
       if (ts.toolPicks !== undefined) t.toolPicks = mergePicks(t.toolPicks, ts.toolPicks);
+      if (ts.toolKits !== undefined) setKits(t, ts.toolKits);
+      if (ts.look) setLook(t, ts.look);
     };
     if (replaceId) {
       const t = personas().find((x) => x.id === replaceId && x.cardMode);
       if (!t) throw new Error('That character no longer exists');
       const { card: c } = await readCard(new File([JSON.stringify(card)], 'card.json', { type: 'application/json' }));
-      Object.assign(t, { name: c.name, description: (c.creator_notes || c.description).replace(/\s+/g, ' ').slice(0, 80), prompt: cardPrompt(c), card: { ...c, character_book: undefined } });
+      Object.assign(t, { name: c.name, description: cardPicText(c.creator_notes || c.description).replace(/\s+/g, ' ').slice(0, 80), prompt: cardPrompt(c), card: { ...c, character_book: undefined } });
       if (c.character_book) {
         const book = cardLorebook(c, t.lorebookId || 'lb_' + t.id);
         if (book) {
@@ -1642,14 +1851,15 @@ hooks.creator = {
     saveSettings(state.settings);
     return { entries: book.entries.length, attached };
   },
-  persona: async ({ name, prompt, description, emoji, tools, toolset, toolPicks, image, id }) => {
+  persona: async ({ name, prompt, description, emoji, tools, toolset, toolPicks, toolKits, image, look, id }) => {
     // an existing persona (yours or a built-in one, found by id or name) is updated in place instead of copied
     const mine = state.settings.personas.find((p) => !p.cardMode && (id ? p.id === id : p.name.toLowerCase() === name.toLowerCase()));
     const avatar = { emoji: emoji || mine?.avatar?.emoji || '🧑‍🎨', bg: mine?.avatar?.bg || AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)] };
-    const ts = { ...(typeof tools === 'boolean' ? { tools } : {}), ...(Array.isArray(toolset) ? { toolset: toolsetFrom(toolset) } : {}), ...(toolPicks !== undefined ? { toolPicks: mergePicks(mine?.toolPicks, toolPicks) } : {}) };
+    const ts = { ...(typeof tools === 'boolean' ? { tools } : {}), ...(Array.isArray(toolset) ? { toolset: toolsetFrom(toolset) } : {}), ...(toolPicks !== undefined ? { toolPicks: mergePicks(mine?.toolPicks, toolPicks) } : {}), ...(toolKits !== undefined ? { toolKits: kitIds(toolKits) } : {}) };
     if (mine) Object.assign(mine, { name: mine.builtin ? mine.name : name, prompt, description: description || mine.description, avatar: emoji || image ? avatar : mine.avatar, ...ts });
     else state.settings.personas.push({ id: newPersonaId(), name, avatar, description, prompt, ...ts });
     if (image) await setPersonaPicture(mine || state.settings.personas.find((p) => p.name === name), image);
+    if (look) setLook(mine || state.settings.personas.find((p) => p.name === name), look);
     saveSettings(state.settings);
     updateShortcuts();
     return { updated: !!mine };
@@ -1762,6 +1972,22 @@ $('#chub-url').addEventListener('keydown', (e) => e.key === 'Enter' && (e.preven
 
 // ---------- lorebooks ----------
 let loreBook = null;
+// opened from the character editor's button (decision 442): its own lorebook straight away, Save goes back to the
+// character, and a lorebook made there for a character with none becomes its lorebook
+let loreFrom = '';
+let loreMade = null;
+function editCharLore() {
+  const b = lorebookById($('#pe-lorebook').value);
+  openLorebooks();
+  loreFrom = 'pe';
+  loreMade = null;
+  if (b) editLorebook(b);
+}
+/** The character editor's button says what it opens: the chosen lorebook, else the list. */
+function loreEditLabel() {
+  const b = lorebookById($('#pe-lorebook').value);
+  $('#pe-lore-edit').textContent = b ? `📚 Edit “${b.name}”…` : '📚 Lorebooks…';
+}
 function openLorebooks() {
   const list = $('#lb-list');
   list.innerHTML = '';
@@ -1792,7 +2018,13 @@ function fillLoreSelect(sel, value) {
 }
 // a lorebook made, renamed or deleted in 📚 Lorebooks shows in the sheets under it at once
 $('#lore-sheet').addEventListener('sheet-close', () => {
-  if ($('#persona-editor').classList.contains('open')) fillLoreSelect($('#pe-lorebook'), $('#pe-lorebook').value);
+  if ($('#persona-editor').classList.contains('open')) {
+    const made = loreFrom === 'pe' && !$('#pe-lorebook').value && loreMade && lorebookById(loreMade.id) ? loreMade.id : '';
+    fillLoreSelect($('#pe-lorebook'), made || $('#pe-lorebook').value);
+    loreEditLabel();
+  }
+  loreFrom = '';
+  loreMade = null;
   if ($('#me-sheet').classList.contains('open')) fillLoreSelect($('#me-lorebook'), $('#me-lorebook').value);
   if ($('#chat-sheet').classList.contains('open') && state.current) renderChatLore();
 });
@@ -1876,10 +2108,46 @@ function renderLoreEntries() {
       line('Timing', el('span', 'hint inline', 'sticky'), field('input', 'field num', { type: 'number', min: 0, max: 200, title: 'Stays on for this many messages after it fires' }, () => e.sticky || 0, (v) => (e.sticky = Math.max(0, Number(v) || 0))), el('span', 'hint inline', 'cooldown'), field('input', 'field num', { type: 'number', min: 0, max: 200, title: 'Cannot fire again for this many messages after it ends' }, () => e.cooldown || 0, (v) => (e.cooldown = Math.max(0, Number(v) || 0))), el('span', 'hint inline', 'delay'), field('input', 'field num', { type: 'number', min: 0, max: 1000, title: 'Not before the chat has this many messages' }, () => e.delay || 0, (v) => (e.delay = Math.max(0, Number(v) || 0)))),
       line('Match', chk('Case-sensitive', () => e.caseSensitive, (v) => (e.caseSensitive = v)), chk('Whole words', () => e.wholeWords !== false, (v) => (e.wholeWords = v))),
       line('Title', field('input', 'field', { placeholder: 'For you only – not sent' }, () => e.name, (v) => (e.name = v))),
+      lorePicLine(e, line, field),
     );
     box.append(keys, content, row, adv);
     wrap.append(box);
   });
+}
+/**
+ * Picture words for an entry (decision 415): a picture in a reply that names one of its keys is drawn with these
+ * words, so a place or a thing keeps its look; a test picture from here.
+ */
+function lorePicLine(e, line, field) {
+  const words = field('input', 'field lore-pic', { placeholder: 'e.g. black stone tower, red banners, ivy', maxLength: 300 }, () => e.pic || '', (v) => (e.pic = v.trim() || undefined));
+  const test = el('button', 'act lore-pic-test', '🎨');
+  test.type = 'button';
+  test.title = 'Draw a test picture of it';
+  test.setAttribute('aria-label', test.title);
+  const out = el('div', 'lore-pic-out');
+  test.onclick = async () => {
+    if (!e.pic) return toast('Write the picture words first');
+    if (!hooks.canMakeImage?.()) return toast('No image model is on this phone yet: download one in On-device models › Image');
+    test.disabled = true;
+    out.textContent = 'Drawing…';
+    try {
+      const r = await hooks.makeImage({ prompt: e.pic, negative: 'blurry, text, watermark', onProgress: (p) => p?.step && (out.textContent = `Drawing… step ${p.step} of ${p.total}`) });
+      out.textContent = '';
+      const img = el('img', 'look-test-img');
+      img.src = r.url;
+      img.onclick = () => openImageViewer(r.url, 'Test picture');
+      out.append(img);
+    } catch (err) {
+      out.textContent = `Could not draw it: ${err.message}`;
+    } finally {
+      test.disabled = false;
+    }
+  };
+  const d = line('Picture', words, test);
+  d.title = 'Words for pictures that show it: a picture in a reply that names one of the keywords gets them';
+  const wrap = el('div');
+  wrap.append(d, out);
+  return wrap;
 }
 $('#lb-scan').oninput = (e) => (loreBook.scanDepth = Math.max(1, Number(e.target.value) || 4));
 $('#lb-budget').oninput = (e) => (loreBook.budgetTokens = Math.max(100, Number(e.target.value) || 2048));
@@ -1915,6 +2183,7 @@ $('#lb-save').onclick = () => {
   loreBook.entries = loreBook.entries.filter((e) => e.content.trim() || e.keys.length);
   saveSettings(state.settings);
   toast('Lorebook saved');
+  if (loreFrom === 'pe') return openSheet('#lore-sheet', false); // back to the character
   openLorebooks();
 };
 $('#lb-delete').onclick = () => {
@@ -1927,12 +2196,14 @@ $('#lb-delete').onclick = () => {
 $('#lb-new').onclick = () => {
   const b = newLorebook();
   state.settings.lorebooks.push(b);
+  loreMade = b;
   editLorebook(b);
 };
 $('#lb-back').onclick = openLorebooks;
-$('#open-lorebooks').onclick = openLorebooks;
-$('#settings-lorebooks').onclick = openLorebooks;
-$('#pe-lore-edit').onclick = openLorebooks;
+$('#open-lorebooks').onclick = () => openLorebooks();
+$('#settings-lorebooks').onclick = () => openLorebooks();
+$('#pe-lore-edit').onclick = editCharLore;
+$('#pe-lorebook').addEventListener('change', loreEditLabel);
 
 function renderChatLore() {
   const box = $('#chat-lore');
@@ -1987,6 +2258,7 @@ $('#pe-delete').onclick = () => {
   if (!confirm(`Delete persona “${draft.name}”? Chats that used it will switch to the default persona, and its learned memories are deleted.`)) return;
   state.settings.personas = personas().filter((p) => p.id !== draft.id);
   art.remove(draft.id).catch(() => {});
+  removePortraits(draft);
   state.settings.memories = (state.settings.memories || []).filter((m) => m.scope !== draft.id);
   ensurePersonas(state.settings);
   saveSettings(state.settings);
@@ -1998,7 +2270,6 @@ $('#pe-delete').onclick = () => {
 };
 
 hooks.openChatSheet = () => openChatSheet({ settings: true }); // the chat menu's Settings: a group's settings too
-hooks.openPersonaPicker = () => openChatSheet(); // "Change persona": This chat with its persona; a group: its members
 hooks.openGroupEditor = () => openGroupEditor();
 hooks.openPersonaEditor = (id) => openPersonaEditor(id);
 
@@ -2078,9 +2349,9 @@ $('#ai-run').onclick = () => {
   const status = $('#ai-status');
   if (!inst) return (status.textContent = 'Say what should change first.');
   if (!ta.value.trim()) return (status.textContent = 'That field is empty – write something first, or use Generate.');
-  if (!state.settings.apiKey || !currentModel()) return (status.textContent = 'Set your API key and pick a model first.');
-  const before = ta.value;
   const model = learnCandidates(state.models, pref('helperModel'), state.settings.model)[0] || state.settings.model;
+  if (!canCallModel(state.settings, state.models, model)) return (status.textContent = 'Pick a model you can use first (an API key, your own endpoint or a model on the phone).'); // decision 391
+  const before = ta.value;
   $('#ai-run').disabled = true;
   status.textContent = 'Rewriting…';
   let out = '';
