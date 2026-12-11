@@ -208,7 +208,7 @@ test.describe('🩺 Timings while typing, with Claude Code running in Linux', ()
           return { output: '', exit: 0 };
         },
       };
-    }, 41796);
+    }, 41797); // a port of its own: ccroleplay.spec.js has 41796, and the two can run at once on two workers
     await app.reload();
     await app.waitForSelector('body[data-ready="1"]');
     await app.evaluate(() => document.querySelector('#model-btn').click());

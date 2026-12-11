@@ -8061,3 +8061,18 @@ passes `bash -n`. The full script was not run here: the SDK is already in place,
 present" check. CI runs it.
 
 **Gate:** not run. Only a CI shell script changed; the app, tests and lint are untouched.
+
+## 467. The CPU-report timing test gets a port of its own
+
+**Asked:** after 466 the public CI's APK built, but the tests failed again. perf.spec.js:192 failed on both runs and on
+both retries, stuck at "starting Claude Code…". Three others passed on their retry. Locally it had been a "known
+flake" in every gate since decision 430.
+
+**Why:** its fake Claude Code listens on port 41796, and so does ccroleplay.spec.js's. With two workers (CI, and the
+local gate) the two files can run at once; one fake takes the port and the other test waits for a session that never
+starts. A check of every port in tests/e2e found no other shared one (40495 in two files is a longitude).
+
+**Changed:** perf.spec.js uses 41797, which no other test uses.
+
+**How it was checked:** both files on two workers, as CI runs them, with the old port: perf:192 failed both times
+("starting Claude Code…"). With the new one: 14 passed, three times in a row.
