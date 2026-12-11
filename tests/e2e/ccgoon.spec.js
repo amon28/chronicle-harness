@@ -24,7 +24,7 @@ const last = (app) => app.locator('.msg.assistant').last();
 const idle = (app) => app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 30000 });
 
 test('carry on with nothing typed goes to Claude Code, in the same session, with no new message of yours', async ({ app }) => {
-  await app.addInitScript(shell, 41812);
+  await app.addInitScript(shell, 21812);
   await app.reload();
   await app.waitForSelector('body[data-ready="1"]');
   await app.click('#model-btn');
@@ -58,7 +58,7 @@ test('carry on with nothing typed goes to Claude Code, in the same session, with
 // decision 396: Continue on a Claude Code reply goes on in its session and adds to that reply (it was refused with
 // "send continue" – outdated since the carry-on of decision 287)
 test('Continue on a Claude Code reply adds to it, from the same session', async ({ app }) => {
-  await app.addInitScript(shell, 41814);
+  await app.addInitScript(shell, 21814);
   await app.reload();
   await app.waitForSelector('body[data-ready="1"]');
   await app.click('#model-btn');
@@ -88,7 +88,7 @@ test('Continue on a Claude Code reply adds to it, from the same session', async 
 test.describe('titles', () => {
   test.use({ appSettings: { prefs: { autoTitle: true } } });
   test('a Claude Code chat names itself with Claude Code, not the normal model', async ({ app, request }) => {
-    await app.addInitScript(shell, 41816);
+    await app.addInitScript(shell, 21816);
     await app.reload();
     await app.waitForSelector('body[data-ready="1"]');
     await app.click('#model-btn');
@@ -110,7 +110,7 @@ test.describe('writing first', () => {
   test.use({ appSettings: { prefs: { proactive: true, quietFrom: '00:00', quietTo: '00:00', proactiveCap: 3 } } });
   test('a Claude Code chat writes first in its session after the quiet stretch, once', async ({ app }) => {
     await app.clock.install();
-    await app.addInitScript(shell, 41815);
+    await app.addInitScript(shell, 21815);
     await app.reload();
     await app.waitForSelector('body[data-ready="1"]');
     await app.click('#model-btn');
@@ -138,7 +138,7 @@ test.describe('writing first', () => {
 test.describe('the time of day', () => {
   test.use({ timezoneId: 'Asia/Manila' });
   test('each message to Claude Code says when it was sent, in the user’s time zone', async ({ app }) => {
-    await app.addInitScript(shell, 41813);
+    await app.addInitScript(shell, 21813);
     await app.reload();
     await app.waitForSelector('body[data-ready="1"]');
     await app.click('#model-btn');

@@ -19,6 +19,16 @@ const bridges = new Map();
 process.on('exit', () => bridges.forEach((p) => p.kill()));
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 /** A bridge started for an earlier test on the same port: stopped, and waited for until it has exited. */
+/**
+ * Decision 468: a bridge's port must be below Linux's range for outgoing connections (32768–60999 by default). Any
+ * connection on the machine – the browser's, this server's – may hold a port there, and a bridge asked for it then
+ * never listens: its test waits at "starting Claude Code…" and fails now and then, more on a busy CI runner.
+ */
+export const badBridgePort = (p) => {
+  const n = Number(p);
+  return n >= 32768 && n <= 60999 ? `port ${n} is in Linux's range for outgoing connections (32768–60999), where any connection may already hold it – give the test a port below 32768` : '';
+};
+
 async function stopBridge(key) {
   const old = bridges.get(key);
   bridges.delete(key);
@@ -125,6 +135,11 @@ http
       // a PC agent: the real acp-bridge with a fake ACP agent behind it
       if (req.url.startsWith('/__spawn-acp')) {
         const q = new URL(req.url, 'http://x').searchParams;
+        const bad = badBridgePort(q.get('port'));
+        if (bad) {
+          console.error(`mock server: ${bad}`);
+          return json(400, { error: bad });
+        }
         await stopBridge('acp' + q.get('port')); // the old one must let go of the port first, or the new one cannot listen
         // store: the fake agent keeps its sessions in this file, as Claude Code keeps them on disk (decision 234)
         const env = q.get('store') ? { ...process.env, FAKE_ACP_STORE: q.get('store') } : process.env;

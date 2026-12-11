@@ -58,7 +58,7 @@ async function openRp(app, port) {
 test.describe('sent with every message (Settings › Roleplay)', () => {
   test.use({ appSettings: { ...SETTINGS, prefs: { ccRpRepeat: 'always' } } });
   test('the second message has all of it again, and the sheet says so', async ({ app }) => {
-    const message = await openRp(app, 41821);
+    const message = await openRp(app, 21821);
     await message('I found the Moonblade. show-prompt');
     const second = await message('Is the Moonblade yours? show-prompt');
     expect(second).toContain('The Moonblade is an old sword that hums.');
@@ -70,7 +70,7 @@ test.describe('sent with every message (Settings › Roleplay)', () => {
 });
 
 test('the second message leaves out the world info and instructions the session already has; the sheet says so', async ({ app }) => {
-  await app.addInitScript(shell, 41817);
+  await app.addInitScript(shell, 21817);
   await app.evaluate(() => new Promise((res) => { const q = indexedDB.open('chronicle'); q.onsuccess = () => { const t = q.result.transaction('conversations', 'readwrite'); t.objectStore('conversations').put({ id: 'rp1', title: 'Library', personaId: 'p_mira', createdAt: Date.now(), updatedAt: Date.now(), messages: [{ role: 'assistant', personaId: 'p_mira', greeting: true, content: '*looks up* We are closed.', at: Date.now() }] }); t.oncomplete = res; }; }));
   await app.reload();
   await app.waitForSelector('body[data-ready="1"]');

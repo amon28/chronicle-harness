@@ -2,7 +2,7 @@ import { test, expect, send, lastRequest } from './helpers.js';
 
 // Claude Code as models in the normal picker (decision 165): a stand-in Linux where Claude Code is installed and
 // signed in; the first message starts the real acp-bridge (in the mock server) with the fake ACP agent behind it.
-const PORT = 41711;
+const PORT = 21711;
 test('Claude Code in the model picker: pick, send, switch model and effort, usage, back to a normal model', async ({ app, request }) => {
   await app.addInitScript((port) => {
     const cc = (globalThis.__cc = { starts: 0, running: null });
@@ -165,8 +165,8 @@ test('a chat switched from a normal model to Claude Code takes the chat so far, 
         if (head === '# ocm-claude status') return { output: '@@NODE v22.11.0\n@@CLAUDE 2.1.325 (Claude Code)\n@@ACP yes\n@@AUTH yes claude.ai -\n@@END\n', exit: 0 };
         if (head === '# ocm-claude start') {
           const secret = /printf '%s\\n' '([A-Za-z0-9_-]+)' \|/.exec(cmd)[1];
-          await fetch(`${globalThis.__MOCK}/__spawn-acp?port=41712&secret=${encodeURIComponent(secret)}`);
-          return { output: '@@PORT 41712\n', exit: 0 };
+          await fetch(`${globalThis.__MOCK}/__spawn-acp?port=21712&secret=${encodeURIComponent(secret)}`);
+          return { output: '@@PORT 21712\n', exit: 0 };
         }
         return { output: '', exit: 0 };
       },
@@ -190,7 +190,7 @@ test('a chat switched from a normal model to Claude Code takes the chat so far, 
 
 
 test('the picker lists the plan\'s models before any message, under a "Claude" filter chip, without a badge', async ({ app }) => {
-  const PORT = 41712;
+  const PORT = 21712;
   await app.addInitScript((port) => {
     const cc = (globalThis.__cc = { starts: 0, running: null });
     globalThis.__ocmShell = {
@@ -243,7 +243,7 @@ test('the picker lists the plan\'s models before any message, under a "Claude" f
 test.describe('a persona in a Claude Code chat', () => {
   test.use({ appSettings: { personas: [{ id: 'lia', name: 'Lia', description: 'my assistant', prompt: 'You are Lia, warm and direct.' }], defaultPersonaId: 'lia' } });
   test('Claude Code gets the chat persona as its added instructions, and answers as it', async ({ app }) => {
-    const PORT = 41713;
+    const PORT = 21713;
   await app.addInitScript((port) => {
       const cc = (globalThis.__cc = { starts: 0, running: null });
       globalThis.__ocmShell = {

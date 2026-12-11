@@ -48,7 +48,7 @@ async function restartAndReopen(app) {
 
 test('Claude Code started again: the chat goes on in its own session (resumed), not a new one with the whole chat', async ({ app }) => {
   const store = `/tmp/fake-acp-${Date.now()}-${Math.random().toString(36).slice(2)}.json`;
-  await startCcChat(app, 41781, store);
+  await startCcChat(app, 21781, store);
   await sendCc(app, 'echo one');
   const sid = await sidOf(app);
   await restartAndReopen(app);
@@ -59,7 +59,7 @@ test('Claude Code started again: the chat goes on in its own session (resumed), 
 });
 
 test('when the session cannot be reopened, the reply says why a new one started – not "the chat changed"', async ({ app }) => {
-  await startCcChat(app, 41782, '');
+  await startCcChat(app, 21782, '');
   await sendCc(app, 'echo one');
   const sid = await sidOf(app);
   await restartAndReopen(app);
@@ -73,7 +73,7 @@ test.describe('with Chronicle tools (its own MCP server, whose address changes w
   test.use({ appSettings: { prefs: { tools: true } } });
   test('a restart does not count as "MCP servers changed": the session is reopened', async ({ app }) => {
     const store = `/tmp/fake-acp-${Date.now()}-${Math.random().toString(36).slice(2)}.json`;
-    await startCcChat(app, 41783, store);
+    await startCcChat(app, 21783, store);
     await sendCc(app, 'mcp-info');
     await expect(reply(app)).toContainText('servers: chronicle:http');
     await sendCc(app, 'echo one');
@@ -89,7 +89,7 @@ test.describe('a chat saved by an earlier version', () => {
   test.use({ appSettings: { prefs: { tools: true } } });
   test('its setup record (one piece, with "|" in it) is taken as it is: no new session after the update', async ({ app }) => {
     const store = `/tmp/fake-acp-${Date.now()}-${Math.random().toString(36).slice(2)}.json`;
-    await startCcChat(app, 41784, store);
+    await startCcChat(app, 21784, store);
     await sendCc(app, 'echo one');
     const sid = await sidOf(app);
     // as the earlier version saved it: the persona's part, then the folder, tools and servers as ONE fingerprint

@@ -622,7 +622,7 @@ test.describe('a chat model draws with the phone (decision 298)', () => {
           return { output: '', exit: 0 };
         },
       };
-    }, 41841);
+    }, 21841);
     await app.reload();
     await app.waitForSelector('body[data-ready="1"]');
     await openOnDevice(app);

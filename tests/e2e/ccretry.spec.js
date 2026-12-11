@@ -44,7 +44,7 @@ async function sid(app) {
 }
 
 test('Retry on a Claude Code reply asks Claude Code again, not the normal model; both versions stay swipes', async ({ app, request }) => {
-  await ccChat(app, 41772);
+  await ccChat(app, 21772);
   await send(app, 'echo one');
   await sid(app);
   // Continue is there (decision 396): it goes on in Claude Code's session, not with the normal model (ccgoon.spec.js)

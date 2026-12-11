@@ -30,7 +30,7 @@ async function ccChat(app, port) {
 const chip = (app) => app.locator('#helpers-btn');
 
 test('a command Claude Code leaves running is shown, and the turn it takes by itself when it ends is a reply', async ({ app }) => {
-  await ccChat(app, 41810);
+  await ccChat(app, 21810);
   await app.fill('#input', 'bg-task');
   await app.click('#send-btn');
   await expect(app.locator('.msg.assistant').last()).toContainText('The search runs in the background.', { timeout: 60000 });
@@ -56,7 +56,7 @@ test('a command Claude Code leaves running is shown, and the turn it takes by it
 });
 
 test('a background task can be stopped from its card; an older adapter is still shown', async ({ app }) => {
-  await ccChat(app, 41811);
+  await ccChat(app, 21811);
   await app.fill('#input', 'bg-task-long');
   await app.click('#send-btn');
   await expect(chip(app)).toHaveText('⏳ 1 background task running', { timeout: 60000 });

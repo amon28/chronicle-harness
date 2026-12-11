@@ -35,9 +35,9 @@ test('Claude Code in Linux: install, sign in yourself in the terminal, start on 
           const secret = /printf '%s\\n' '([A-Za-z0-9_-]+)' \|/.exec(cmd)[1];
           const cwd = new TextDecoder().decode(Uint8Array.from(atob(/W=\$\(printf '%s' '([^']+)'/.exec(cmd)[1]), (c) => c.charCodeAt(0)));
           Object.assign(cc, { secret, cwd, host: /--host (\S+)/.exec(cmd)?.[1] });
-          await fetch(`${globalThis.__MOCK}/__spawn-acp?port=41703&secret=${encodeURIComponent(secret)}`);
-          cc.running = 41703;
-          return { output: '@@PORT 41703\n', exit: 0 };
+          await fetch(`${globalThis.__MOCK}/__spawn-acp?port=21703&secret=${encodeURIComponent(secret)}`);
+          cc.running = 21703;
+          return { output: '@@PORT 21703\n', exit: 0 };
         }
         if (head === '# ocm-claude stop') {
           cc.running = null;
@@ -89,7 +89,7 @@ test('Claude Code in Linux: install, sign in yourself in the terminal, start on 
   // 3. start in a folder: 127.0.0.1, the secret only in memory
   await app.evaluate(() => (document.getElementById('cc-cwd').value = '/root/proj'));
   await app.evaluate(() => document.getElementById('cc-start').click());
-  await expect(status).toContainText('running on 127.0.0.1:41703 in /root/proj', { timeout: 15000 });
+  await expect(status).toContainText('running on 127.0.0.1:21703 in /root/proj', { timeout: 15000 });
   const cc = await app.evaluate(() => globalThis.__cc);
   expect(cc.host).toBe('127.0.0.1');
   expect(cc.cwd).toBe('/root/proj');

@@ -232,7 +232,7 @@ test.describe('test_roleplay_reply on Claude Code', () => {
   };
   test.use({ appSettings: { prefs: { tools: true }, rpPresets: [{ id: 'rpp_tight', name: 'Tight', model: 'claude-code:default', effort: '', samplers: { max_tokens: 300 }, rpPhi: 'Keep replies short: two paragraphs at most.' }] } });
   test("the reply is Claude Code's, from the session prompt and the message with its context; no samplers", async ({ app }) => {
-    await app.addInitScript(standIn, 41822);
+    await app.addInitScript(standIn, 21822);
     await app.reload();
     await app.waitForSelector('body[data-ready="1"]');
     await app.fill('#input', 'MAKECHAR please');

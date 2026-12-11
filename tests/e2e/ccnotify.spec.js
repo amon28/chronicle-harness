@@ -61,7 +61,7 @@ test.describe('notification replies', () => {
       };
       globalThis.__tap = (a) => listener?.(a);
     });
-    await ccChat(app, 41747);
+    await ccChat(app, 21747);
     await send(app, 'echo from the app');
     const s = await sid(app);
     const id = await app.evaluate(async () => {

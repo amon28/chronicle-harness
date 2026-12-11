@@ -2,7 +2,7 @@ import { test, expect } from './helpers.js';
 
 // Background jobs on the user's Claude Code (decision 169): Settings' learning / helper / advisor lists offer Claude
 // Code's models, and a job set to one runs as a hidden Claude Code session with no tools.
-const PORT = 41771;
+const PORT = 21771;
 const standIn = (port) => {
   const cc = (globalThis.__cc = { starts: 0, running: null });
   globalThis.__ocmShell = {
@@ -69,7 +69,7 @@ test('a Claude Code background job that never answers does not hold up the next 
   await app.addInitScript(() => (globalThis.__ocmCcTextLimitMs = 1500));
   // a port of its own: PORT + 1 was ccretry's, and this test's bridge (its agent never answers) kept it for the rest
   // of the run – ccretry, in the other worker, then sat on "starting Claude Code…"
-  await app.addInitScript(standIn, 41775);
+  await app.addInitScript(standIn, 21775);
   await app.reload();
   await app.waitForSelector('body[data-ready="1"]');
   await app.click('#model-btn');

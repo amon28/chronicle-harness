@@ -1,9 +1,9 @@
 import { test, expect } from './helpers.js';
 
 test.describe('PC agents (ACP)', () => {
-  test.use({ appSettings: { acpAgents: [{ id: 'acp_1', name: 'Claude on my PC', url: 'http://127.0.0.1:41602', secret: 'tt' }] } });
+  test.use({ appSettings: { acpAgents: [{ id: 'acp_1', name: 'Claude on my PC', url: 'http://127.0.0.1:21602', secret: 'tt' }] } });
   test('a chat with a PC agent: the reply streams in, its tool call asks for permission here', async ({ app, request }) => {
-    await request.get(`${globalThis.__MOCK}/__spawn-acp?port=41602&secret=tt`);
+    await request.get(`${globalThis.__MOCK}/__spawn-acp?port=21602&secret=tt`);
     await app.click('#menu-btn');
     await app.click('#open-settings');
     await app.evaluate(() => {

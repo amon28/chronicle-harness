@@ -4,7 +4,7 @@ import { test, expect, send, MOCK } from './helpers.js';
 // the fake ACP agent behind it. (a) a normal model hands a task to Claude Code with claude_code: a hidden session in
 // the chat's folder, its progress and permission question in the calling chat, the answer back as the tool result;
 // (b) Claude Code calls Chronicle's list_models and ask_model and gets the mock model's answer.
-const PORT = 41761;
+const PORT = 21761;
 test.use({ appSettings: { prefs: { tools: true, toolClaudeCode: true } } });
 
 async function fakeLinux(app, { cached = true } = {}) {

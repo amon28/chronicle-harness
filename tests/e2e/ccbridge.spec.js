@@ -3,7 +3,7 @@ import { test, expect, send } from './helpers.js';
 // Chronicle's tools and skills for Claude Code (decision 166): the real acp-bridge (in the mock server) with the fake
 // ACP agent behind it; the agent reads session/new's mcpServers, connects to the "chronicle" MCP server on the bridge
 // like Claude Code's MCP client, lists the tools and calls one. The call runs in the app, through the app's gate.
-const PORT = 41731;
+const PORT = 21731;
 test.use({ appSettings: { prefs: { tools: true }, toolPerms: { memory: 'ask', contacts: 'deny' }, agentSkills: [{ id: 'sk_t', name: 'trip-notes', description: 'Notes for a trip', instructions: 'Write the notes.', files: { 'scripts/tn.sh': 'echo tn' }, enabled: true, source: 'user' }] } });
 test('a Claude Code chat calls Chronicle tools over MCP: consent sheet, permissions, the answer comes back', async ({ app }) => {
   await app.addInitScript((port) => {

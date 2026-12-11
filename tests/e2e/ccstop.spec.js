@@ -42,7 +42,7 @@ test('Stop while Claude Code is still starting: nothing is sent to it, the chat 
     globalThis.__holdStart = new Promise((r) => (release = r));
     globalThis.__releaseStart = () => release();
   });
-  await ccChat(app, 41745);
+  await ccChat(app, 21745);
   await app.fill('#input', 'echo do not send me');
   await app.click('#send-btn');
   await app.waitForFunction(() => document.body.classList.contains('streaming'));
@@ -58,7 +58,7 @@ test('Stop while Claude Code is still starting: nothing is sent to it, the chat 
 });
 
 test('Stop while Claude Code answers ends the reply even when the agent never says it stopped', async ({ app }) => {
-  await ccChat(app, 41746);
+  await ccChat(app, 21746);
   // the first message starts the bridge and the agent: on a busy CI machine that can take longer than send()'s 30 s
   await app.fill('#input', 'echo warm up');
   await app.click('#send-btn');

@@ -8076,3 +8076,30 @@ starts. A check of every port in tests/e2e found no other shared one (40495 in t
 
 **How it was checked:** both files on two workers, as CI runs them, with the old port: perf:192 failed both times
 ("starting Claude Code…"). With the new one: 14 passed, three times in a row.
+
+## 468. Test ports below Linux's range for outgoing connections
+
+**Asked:** after 467, the public CI failed on another Claude Code test, ccunsent.spec.js:33. It failed on both tries,
+again stuck at "starting Claude Code…", though its port (41800) was its own.
+
+**Why:**
+- Every fixed port the e2e tests start a fake Claude Code bridge on (41602–41841) is in Linux's range for outgoing
+  connections, 32768–60999 (`/proc/sys/net/ipv4/ip_local_port_range`, the same here and on GitHub's runners).
+- Any connection on the machine can hold such a port as its own end: the browser's, the mock server's.
+- A bridge asked for a port that is held never listens, and its test waits for a session that never starts.
+- ccunsent.spec.js had a note that 41801 "can be taken by the test machine's own proxy".
+- This was the "known flakes" of nearly every gate: ccidle, ccstop, ccunsent, ccgoon, ccswitchtools, ccroleplay,
+  ccretry, perf:192. They failed now and then, more on a busy runner, and passed alone.
+
+**Changed:**
+- Every such port in tests/e2e moved down by 20000 (41602–41841 became 21602–21841). None of the new ones was in
+  use.
+- The mock server refuses to start a fake Claude Code bridge on a port in that range (`badBridgePort`), and says why,
+  so a test that asks for one fails at once.
+- Not for `__spawn-bridge`: that port is the app's own MCP bridge port (39100–39899, src/mcpstdio.js). It is also in
+  the range, which on a phone is a smaller but real risk. It is not changed here.
+
+**How it was checked:** the full gate on two workers passed with no failures: lint 0, unit 2099, e2e 629 passed and 1
+skipped. Every earlier gate in this session had two to five of these failures.
+
+**Gate (468):** lint 0; unit 2099 passed; e2e 629 passed, 1 skipped, 0 failed.

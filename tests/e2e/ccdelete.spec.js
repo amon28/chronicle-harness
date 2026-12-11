@@ -43,7 +43,7 @@ async function sid(app) {
 }
 
 test('deleting a Claude Code chat closes its session in Claude Code', async ({ app }) => {
-  await ccChat(app, 41744);
+  await ccChat(app, 21744);
   await send(app, 'echo bye');
   const s = await sid(app);
   await app.click('#menu-btn');

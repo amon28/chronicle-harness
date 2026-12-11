@@ -2,7 +2,7 @@ import { test, expect, send, lastRequest } from './helpers.js';
 
 // decision 342: a chat that used Claude Code (with its tool steps) and went back to a normal model – that model's own
 // tool calls still work, and Claude Code's steps do not read as calls it made
-const PORT = 41734;
+const PORT = 21734;
 test.use({ appSettings: { prefs: { tools: true } } });
 test('after Claude Code with tool steps, a normal model in the same chat calls its own tools', async ({ app, request }) => {
   await app.addInitScript((port) => {

@@ -46,7 +46,7 @@ async function sid(app) {
 // (since decision 257 an edited message forks the session at the point before it: the turns before it as real turns,
 // without the old wording – not a new session given the chat as text)
 test('an edited and resent message in a Claude Code chat goes on in a copy of the session from before it, without the old wording', async ({ app }) => {
-  await ccChat(app, 41733);
+  await ccChat(app, 21733);
   await send(app, 'echo first try');
   const first = await sid(app);
   await send(app, 'echo second');

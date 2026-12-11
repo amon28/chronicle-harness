@@ -31,7 +31,7 @@ const MIRA = { id: 'p_mira', name: 'Mira', rp: true, cardMode: true, prompt: '',
 test.use({ appSettings: { personas: [...BUILTIN_PERSONAS.map((p) => ({ ...p, builtin: true })), MIRA] } });
 
 test('a reply stopped before it reached Claude Code: the same session goes on, and the stopped message goes with the next one', async ({ app }) => {
-  await app.addInitScript(shell, 41800);
+  await app.addInitScript(shell, 21800);
   await app.evaluate(() => new Promise((res) => { const q = indexedDB.open('chronicle'); q.onsuccess = () => { const t = q.result.transaction('conversations', 'readwrite'); t.objectStore('conversations').put({ id: 'rp1', title: 'Library', personaId: 'p_mira', createdAt: Date.now(), updatedAt: Date.now(), messages: [{ role: 'assistant', personaId: 'p_mira', greeting: true, content: '*looks up* We are closed.', at: Date.now() }] }); t.oncomplete = res; }; }));
   await app.reload();
   await app.waitForSelector('body[data-ready="1"]');
@@ -81,7 +81,7 @@ test('a reply stopped before it reached Claude Code: the same session goes on, a
 // session/fork at the cursor Claude Code announced for it) – the story goes on as real turns, not as a new session
 // given a copy of the chat as text.
 test('Retry on a Claude Code roleplay reply forks the session before the message, with the earlier turns, no new session', async ({ app }) => {
-  await app.addInitScript(shell, 41831); // (41801 can be taken by the test machine's own proxy)
+  await app.addInitScript(shell, 21831); // (21801 was taken by the test machine's own proxy when ports were in the 41xxx range)
   await app.evaluate(() => new Promise((res) => { const q = indexedDB.open('chronicle'); q.onsuccess = () => { const t = q.result.transaction('conversations', 'readwrite'); t.objectStore('conversations').put({ id: 'rp1', title: 'Library', personaId: 'p_mira', createdAt: Date.now(), updatedAt: Date.now(), messages: [{ role: 'assistant', personaId: 'p_mira', greeting: true, content: '*looks up* We are closed.', at: Date.now() }] }); t.oncomplete = res; }; }));
   await app.reload();
   await app.waitForSelector('body[data-ready="1"]');
@@ -130,7 +130,7 @@ test('Retry on a Claude Code roleplay reply forks the session before the message
 // Decision 254: a queued message that drains into a long Claude Code reply gives the box back at once – what you type and
 // attach while it runs is not put back to the old draft when the reply ends.
 test('typing during a queued message\'s Claude Code reply is kept when the reply ends', async ({ app }) => {
-  await app.addInitScript(shell, 41802);
+  await app.addInitScript(shell, 21802);
   await app.reload();
   await app.waitForSelector('body[data-ready="1"]');
   await app.evaluate(() => document.querySelector('#model-btn').click());
@@ -195,7 +195,7 @@ test.describe('going back further in a Claude Code roleplay', () => {
   };
 
   test('Retry on an older reply forks the session before the message it answered', async ({ app }) => {
-    await open(app, 41803);
+    await open(app, 21803);
     const sid = await threeTurns(app);
     // the reply to "echo two": the second of the three
     const older = app.locator('.msg.assistant').nth(1);
@@ -212,7 +212,7 @@ test.describe('going back further in a Claude Code roleplay', () => {
   // Decision 389: a retry made another version in a copied session; swiped back to the first one, the next message goes
   // on from a copy of the session that version ended in – not a new session told "the chat changed"
   test('a reply swiped back to after a retry: the next message goes on from that version\'s session', async ({ app }) => {
-    await open(app, 41805);
+    await open(app, 21805);
     const sid = /Echo from (s\d+)/.exec(await turn(app, 'echo one'))[1];
     expect(await turn(app, 'echo two')).toContain(`Echo from ${sid}`);
     await reply(app).locator('button[aria-label="Retry"]').click();
@@ -235,7 +235,7 @@ test.describe('going back further in a Claude Code roleplay', () => {
 
   // …but not when turns after that reply were deleted: its session still has them, so it is not copied whole
   test('turns deleted after a reply: the session is not copied whole with them in it', async ({ app }) => {
-    await open(app, 41806);
+    await open(app, 21806);
     const sid = /Echo from (s\d+)/.exec(await turn(app, 'echo one'))[1];
     expect(await turn(app, 'echo two')).toContain(`Echo from ${sid}`);
     app.on('dialog', (d) => d.accept());
@@ -252,7 +252,7 @@ test.describe('going back further in a Claude Code roleplay', () => {
   });
 
   test('editing an older message of yours forks the session before it, and the story goes on from there', async ({ app }) => {
-    await open(app, 41804);
+    await open(app, 21804);
     const sid = await threeTurns(app);
     await app.locator('.msg.user').nth(1).locator('button[aria-label="Edit"]').click();
     await expect(app.locator('#input')).toHaveValue('echo two');

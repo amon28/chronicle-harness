@@ -55,7 +55,7 @@ async function leave(app) {
 
 test('a Claude Code chat you left lets its session go, and picks it up again when you come back', async ({ app }) => {
   const store = `/tmp/fake-acp-${Date.now()}-${Math.random().toString(36).slice(2)}.json`;
-  await startCcChat(app, 41818, store);
+  await startCcChat(app, 21818, store);
   await sendCc(app, 'echo one');
   const sid = await sidOf(app);
   // the open chat keeps its session, however long you stay
@@ -76,7 +76,7 @@ test('a Claude Code chat you left lets its session go, and picks it up again whe
 });
 
 test('a Claude Code that cannot reopen sessions keeps them open', async ({ app }) => {
-  await startCcChat(app, 41819, '');
+  await startCcChat(app, 21819, '');
   await sendCc(app, 'echo one');
   const sid = await sidOf(app);
   await leave(app);
@@ -85,7 +85,7 @@ test('a Claude Code that cannot reopen sessions keeps them open', async ({ app }
 });
 
 test('Settings › Claude Code in Linux › Memory says what the programs hold and which chats keep a session', async ({ app }) => {
-  await startCcChat(app, 41820, '');
+  await startCcChat(app, 21820, '');
   await sendCc(app, 'echo one');
   await sidOf(app);
   await app.evaluate(() => document.querySelector('#cc-mem').click());

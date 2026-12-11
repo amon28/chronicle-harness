@@ -39,7 +39,7 @@ async function ccChat(app, port) {
 const reply = (app) => app.locator('.msg.assistant').last();
 
 test('a Claude Code reply with a tool card reaches the normal model as text, with what it did', async ({ app, request }) => {
-  await ccChat(app, 41748);
+  await ccChat(app, 21748);
   await app.fill('#input', 'please edit main.py');
   await app.click('#send-btn');
   await expect(app.locator('#ask-sheet')).toContainText('Edit main.py', { timeout: 15000 });

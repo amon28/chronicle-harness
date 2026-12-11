@@ -43,7 +43,7 @@ async function sid(app) {
 }
 
 test('a forked Claude Code chat gets its own Claude Code session and leaves the original its own', async ({ app }) => {
-  await ccChat(app, 41732);
+  await ccChat(app, 21732);
   await send(app, 'echo in the original');
   const original = await sid(app);
   await app.click('#menu-btn');
