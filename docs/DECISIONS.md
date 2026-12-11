@@ -3996,7 +3996,7 @@ The owner's phone (RedMagic 11 Air, 8 Elite) ran the ⚡ speed test on Huihui Ge
 with its helper model, on the GPU. The app closed. The next start put the model on the CPU with:
 
 > the GPU closed the app the last time this model ran on it (Android: a crash in the engine:
-> ~/chronicle-harness/…/ggml-opencl.cpp:1401: GGML_ASSERT(0) failed, with its helper model loaded – switching
+> /home/user/opencode-mobile/…/ggml-opencl.cpp:1401: GGML_ASSERT(0) failed, with its helper model loaded – switching
 > the helper off in its settings may let it run on the GPU)
 
 Line 1401 is `CL_CHECK(clEnqueueNDRangeKernel(...))`: the driver refused to run a GPU job. `CL_CHECK` logs the error
@@ -8039,3 +8039,25 @@ changing Omni and building it again, for a model no faster than llama.cpp. Then:
 **Gate (465):** lint 0; unit 2099 passed. e2e 627 passed, 1 skipped, 2 failed: ccunsent:237 and creator:234 (not touched
 here). creator:234 passed again alone. ccunsent:237 failed once more alone, then passed, and passed on 464's commit
 too (it failed and passed the same way in 464's gate).
+
+## 466. CI: the Hexagon SDK is copied out of its image as a runner that is not root can
+
+**Asked:** the public repo's first CI run with decisions 387–465 (409655d) failed at "Fetch Qualcomm's Hexagon SDK":
+`mkdir …/hexagon-sdk/build: permission denied`. It was the first time CI ran scripts/fetch-hexagon.sh; on this build
+machine it runs as root.
+
+**Why:** `docker cp image:/opt/hexagon/6.7.0.0 DIR` makes the image's read-only folders read-only before copying into
+them. Root writes into them anyway; GitHub's runner user cannot.
+
+**Changed:**
+- The script streams the folder out (`docker cp … -`) into GNU tar. Tar writes into a read-only folder first and sets
+  its permissions after.
+- It then makes everything writable for its owner, so the folder can be moved into place and the build can write
+  next to it.
+
+**How it was checked:** as the `nobody` user, a tar of a folder tree with 555 permissions, extracted and moved this way,
+ended with a writable tree. Before the change, with the steps in the old order, the move was refused. The script
+passes `bash -n`. The full script was not run here: the SDK is already in place, so it would stop at its "already
+present" check. CI runs it.
+
+**Gate:** not run. Only a CI shell script changed; the app, tests and lint are untouched.

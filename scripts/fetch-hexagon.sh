@@ -13,7 +13,14 @@ rm -rf "$DIR"
 docker pull --platform linux/amd64 "$IMG" >/dev/null
 id=$(docker create --platform linux/amd64 "$IMG")
 trap 'docker rm -f "$id" >/dev/null' EXIT
-docker cp "$id:/opt/hexagon/$VER" "$DIR"
+# streamed through tar (decision 466): `docker cp` into a folder keeps the image's read-only folders read-only while it
+# copies into them, which only root gets past – CI's runner is not root ("mkdir …/build: permission denied"). GNU tar
+# writes into such a folder first and gives it its own permissions after; then they are made writable (to move it)
+tmp=$(mktemp -d "$(dirname "$DIR")/.hexagon.XXXXXX")
+docker cp "$id:/opt/hexagon/$VER" - | tar -x -C "$tmp"
+chmod -R u+w "$tmp"
+mv "$tmp/$VER" "$DIR"
+rmdir "$tmp"
 # the Android NDK the SDK carries is not used (the app builds with its own)
 rm -rf "$DIR/tools/android-ndk-"*
 echo "Hexagon SDK $VER in $DIR ($(du -sh "$DIR" | cut -f1))"
