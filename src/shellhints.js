@@ -11,7 +11,7 @@ export function withNonInteractive(cmd) {
 
 const PROMPTS = [
   // a one-time setup that needs the password once (ssh-copy-id, a first login) is for the user's own Full terminal (decision 274)
-  [/password[^\n]{0,60}:\s*$/i, 'a password prompt', 'there is no one to type it: use a key or token instead (ssh -o BatchMode=yes, GIT_ASKPASS, an env var), or sudo -n; a one-time setup that needs the password once (ssh-copy-id to put a key on a server, a first login) is for the user to run themselves in their own full terminal (☰ › Terminal)'],
+  [/password[^\n]{0,60}:\s*$/i, 'a password prompt', 'there is no one to type it: use a key or token instead (ssh -o BatchMode=yes, GIT_ASKPASS, an env var), or sudo -n; a one-time setup that needs the password once (ssh-copy-id to put a key on a server, a first login) is for the user to run themselves in their own full terminal (Settings › Connections › Linux terminal › 🖥 Full terminal)'],
   [/passphrase[^\n]{0,60}:\s*$/i, 'a passphrase prompt', 'there is no one to type it: use an unencrypted key or ssh -o BatchMode=yes'],
   [/\[(Y\/n|y\/N|Y\/N|y\/n)\]\??\s*$/, 'a [Y/n] question', 'rerun it with -y (or --yes / --batch / --force)'],
   [/\(yes\/no(\/\[fingerprint\])?\)\??\s*$/i, 'a (yes/no) question (ssh host key?)', 'rerun it with ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new'],

@@ -38,3 +38,15 @@ describe('MCP tool list is remembered', () => {
     fail = false;
   });
 });
+
+describe('two servers whose names cut to the same slug (decision 505)', () => {
+  it('get distinct tool names, each routed to its own server, in the servers’ order', async () => {
+    const a = { id: 'sa', name: 'Company Internal Docs A', url: 'https://a.test/mcp' };
+    const b = { id: 'sb', name: 'Company Internal Docs B', url: 'https://b.test/mcp' };
+    const r = await mcpToolDefs([a, b]);
+    const names = r.defs.map((d) => d.function.name);
+    expect(names).toEqual(['mcp_company_internal_doc_ping', 'mcp_company_internal_doc_ping_2']);
+    expect(r.route[names[0]].server).toBe(a);
+    expect(r.route[names[1]].server).toBe(b);
+  });
+});

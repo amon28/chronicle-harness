@@ -66,6 +66,32 @@ export function llamaDoing(l, e) {
   return { model, what: what + long, text: ` The on-device model ${model} was ${what}${long}.${words}` };
 }
 
+const gb = (m) => (m >= 1024 ? `${(m / 1024).toFixed(1)} GB` : `${Math.round(m)} MB`);
+/**
+ * What the image engine was doing when that process ended (decision 487), from DreamState's record: { pid, model, kind,
+ * w, h, loras, phase: starting | drawing | loaded | ended, step, total, availMb, minAvailMb, totalMb }. → { what, text }
+ * or null
+ */
+export function dreamDoing(d) {
+  if (!d?.model || !['starting', 'drawing', 'loaded'].includes(d.phase)) return null;
+  const model = String(d.model).slice(0, 80);
+  const size = d.w > 0 && d.h > 0 ? ` at ${d.w} × ${d.h}` : '';
+  const loras = d.loras > 0 ? `, with ${d.loras} LoRA${d.loras === 1 ? '' : 's'}` : '';
+  const what =
+    d.phase === 'starting'
+      ? `loading the image model ${model}${size}`
+      : d.phase === 'drawing'
+        ? `drawing with ${model}${size}${d.total > 0 ? ` (step ${d.step || 0} of ${d.total})` : ''}${loras}`
+        : `keeping ${model} loaded between pictures`;
+  const mem =
+    d.availMb > 0
+      ? d.phase === 'loaded'
+        ? ''
+        : ` The phone had ${gb(d.availMb)} free${d.totalMb > 0 ? ` of ${gb(d.totalMb)}` : ''} when it began${d.minAvailMb >= 0 && d.minAvailMb < d.availMb ? `, and ${gb(d.minAvailMb)} at the least while it worked` : ''}.`
+      : '';
+  return { what, text: ` The image engine was ${what}.${mem}` };
+}
+
 const ALSO = 15000; // Android's record of the crash comes a moment after the app noted its trace
 
 /**
@@ -75,6 +101,7 @@ const ALSO = 15000; // Android's record of the crash comes a moment after the ap
 export function exitNotes(r, seen = 0, fmt = (t) => new Date(t).toLocaleString()) {
   const items = [];
   const llama = Array.isArray(r?.llama) ? r.llama : [];
+  const dream = Array.isArray(r?.dream) ? r.dream : [];
   const told = [];
   const java = (Array.isArray(r?.java) ? r.java : []).filter((j) => j && j.at > seen).sort((a, b) => a.at - b.at);
   const used = new Set();
@@ -94,8 +121,14 @@ export function exitNotes(r, seen = 0, fmt = (t) => new Date(t).toLocaleString()
     // decision 433: what the on-device model was doing in that process
     const l = e.pid > 0 ? llama.find((x) => x?.pid === e.pid) : null;
     const doing = l ? llamaDoing(l, e) : null;
+    // decision 487: what the image engine was doing in that process
+    const d = e.pid > 0 ? dream.find((x) => x?.pid === e.pid) : null;
+    const drawing = d ? dreamDoing(d) : null;
     const text = `Chronicle stopped at ${fmt(e.at)}${proc}: ${why(e)}${e.importance ? `. It was ${LEVEL(e.importance)}` : ''}${mem ? ` and held ${mem}` : ''}.${desc ? ` Android: ${desc.slice(0, 200)}` : ''}${j ? `${desc ? '.' : ''} Cause: ${cause(j)}` : ''}`;
-    items.push({ at: e.at, text: doing ? text.replace(/\.?$/, '.') + doing.text : text });
+    let full = doing ? text.replace(/\.?$/, '.') + doing.text : text;
+    if (drawing) full = full.replace(/\.?$/, '.') + drawing.text;
+    items.push({ at: e.at, text: full });
+    if (drawing && d.phase !== 'loaded') told.push(`Chronicle closed while the image engine was ${drawing.what}: ${why(e)}.${drawing.text.replace(/^ The image engine was [^.]*\./, '')} More in the error log.`);
     // said at once too: a reply that ended with the app is otherwise only in the error log
     if (doing && l.phase !== 'in memory') told.push(`Chronicle closed while ${doing.model} was ${doing.what}: ${why(e)}${mem ? ` (the app held ${mem})` : ''}. More in the error log.`);
   }
@@ -109,10 +142,17 @@ export function exitNotes(r, seen = 0, fmt = (t) => new Date(t).toLocaleString()
     });
   }
   for (const line of String(r?.screen || '').split('\n')) {
-    const m = /^(\d+) (crashed|memory)$/.exec(line.trim());
+    // (decision 487: and what the image engine was doing then, when it was: "… dream <its record as JSON>")
+    const m = /^(\d+) (crashed|memory)(?: dream (\{.*\}))?$/.exec(line.trim());
     if (!m || !(Number(m[1]) > seen)) continue;
     const at = Number(m[1]);
-    items.push({ at, text: `Chronicle's screen (its WebView) ${m[2] === 'memory' ? 'was ended by Android to free memory' : 'crashed'} at ${fmt(at)}, and was started again.` });
+    let d = null;
+    try {
+      d = m[3] ? dreamDoing(JSON.parse(m[3])) : null;
+    } catch {
+      /* a damaged note: the line without it */
+    }
+    items.push({ at, text: `Chronicle's screen (its WebView) ${m[2] === 'memory' ? 'was ended by Android to free memory' : 'crashed'} at ${fmt(at)}, and was started again.${d ? d.text : ''}` });
   }
   items.sort((a, b) => a.at - b.at);
   return { notes: items.map((i) => i.text), seen: Math.max(seen, ...items.map((i) => i.at)), told };

@@ -209,6 +209,8 @@
             </ol>
             <p class="hint" id="cc-card-usage-row">Subscription usage <span class="dim">(as your Claude Code reports it)</span>: <button id="cc-card-usage" class="ghost-btn small" type="button">Show</button> <span id="cc-card-usage-sum"></span></p>
             <p class="hint" id="cc-mem-row">Memory <span class="dim">(Claude Code and the app's other programs in Linux)</span>: <button id="cc-mem" class="ghost-btn small" type="button">Check</button></p>
+            <p class="hint cc-idle-row" id="cc-idle-row" hidden><label class="cc-idle-label"><input type="checkbox" id="cc-idle-compact" /> Compact a long chat when it is left alone</label> <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Claude Code's own setting (<code>idleCompaction</code> in ~/.claude/settings.json). On (Claude Code's default): a long chat (about 200K tokens or more) left alone for about an hour is summarized just before its cache runs out, so the next message is cheaper – but the older turns are then only in the summary. Off: the chat stays whole, and the first message after a break reads all of it again, which uses more of your plan. Chronicle changes only this one setting in that file. Compacting when the context is full stays on.</span> <span id="cc-idle-note" class="dim"></span></p>
+            <p class="hint cc-idle-row" id="cc-automem-row" hidden><label class="cc-idle-label"><input type="checkbox" id="cc-automem" /> Let Claude keep its own memory notes</label> <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Claude Code's own "auto memory" (<code>autoMemoryEnabled</code> in ~/.claude/settings.json), not Chronicle's memories. On (Claude Code's default): Claude writes notes for itself as it works – your preferences, corrections, facts about the project – in ~/.claude/projects/&lt;folder&gt;/memory/, and reads them at the start of every session there. Each Claude Code chat works in its own folder, so each has its own notes. Off: no notes are written or read; the ones already there are kept (delete them in the 🐧 terminal if you like). Chronicle changes only this one setting in that file.</span> <span id="cc-automem-note" class="dim"></span></p>
             <pre id="cc-mem-out" class="term-out cc-log" tabindex="0" hidden></pre>
             <pre id="cc-log" class="term-out cc-log" tabindex="0" hidden></pre>
           </details>
@@ -477,7 +479,7 @@
         <section class="set-page" data-page="connect" hidden>
           <p class="hint">Where the assistant reaches beyond this chat: tool servers, agents on your computer, other apps, and the built-in Linux.</p>
           <button id="open-mcp" class="ghost-btn block btn-2line"><span class="b-ico">🔌</span><span class="b-txt"><b>MCP servers</b><small>Add tool servers by address or command, sign in, browse the registry</small></span></button>
-          <button id="open-terminal" class="ghost-btn block btn-2line"><span class="b-ico">💻</span><span class="b-txt"><b>Linux terminal</b><small>The built-in Alpine Linux: install, run commands, full terminal</small></span></button>
+          <button id="open-terminal" class="ghost-btn block btn-2line"><span class="b-ico">💻</span><span class="b-txt"><b>Linux terminal</b><small>The built-in Linux: install, run commands, full terminal</small></span></button>
           <details id="gh-box" class="git-box conn-card">
             <summary><span class="b-ico"><svg class="gh-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .3a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2c-3.3.7-4-1.6-4-1.6-.6-1.4-1.4-1.8-1.4-1.8-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.7-1.6-2.7-.3-5.5-1.3-5.5-6 0-1.2.5-2.3 1.3-3.1-.2-.4-.6-1.6 0-3.2 0 0 1-.3 3.4 1.2a11.5 11.5 0 0 1 6 0C17.3 4.6 18.3 5 18.3 5c.7 1.6.2 2.9.1 3.2.8.8 1.3 1.9 1.3 3.2 0 4.6-2.8 5.6-5.5 5.9.5.4.9 1.1.9 2.2v3.3c0 .3.1.7.8.6A12 12 0 0 0 12 .3"/></svg></span><span class="b-txt"><b>GitHub</b><small id="gh-sum">Not connected – git and gh in the Linux shell</small></span><span class="chev">›</span></summary>
             <p class="hint">Lets the Linux shell (<code>git clone / pull / push</code>, <code>gh</code>) and the chat's Git history reach your repos. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Being signed in on github.com in the assistant's browser is not enough: git needs a token, and this gets one.</span></p>
@@ -606,7 +608,7 @@
           <button id="open-sched" class="ghost-btn block btn-2line"><span class="b-ico">⏰</span><span class="b-txt"><b>Scheduled tasks</b><small id="open-sched-sum">What the assistant will do later, in every chat</small></span></button>
           <label class="toggle"><input id="pref-notify" type="checkbox" /> <span>Notify me when a reply finishes in the background <span class="dim">(Android)</span></span></label>
           <label class="toggle"><input id="pref-auto-resume" type="checkbox" /> <span>Try again when my OpenCode Go allowance resets <span class="dim">(after a usage-limit error)</span></span></label>
-          <label class="toggle"><input id="pref-proactive" type="checkbox" /> <span>Characters can message me first <span class="dim">(only in chats where you allow it – chat sheet › “Can write first”)</span></span></label>
+          <label class="toggle"><input id="pref-proactive" type="checkbox" /> <span>Characters can message me first <span class="dim">(only in chats where you allow it – “This chat” › “Can write first”)</span></span></label>
           <div id="proactive-opts" class="row gap-sm wrap">
             <label class="dim">Quiet hours <input id="pref-quiet-from" type="time" class="field small" /> to <input id="pref-quiet-to" type="time" class="field small" /></label>
             <label class="dim">At most <select id="pref-proactive-cap" class="field small"><option value="1">1</option><option value="3">3</option><option value="5">5</option><option value="10">10</option></select> a day</label>
@@ -842,7 +844,7 @@
           <label class="label">Model name(s) <span class="dim">(comma separated; used if the endpoint has no model list)</span></label>
           <input id="pv-models" class="field mono" placeholder="soji" autocomplete="off" spellcheck="false" />
           <div class="row gap-sm lb-settings">
-            <label id="pv-context-row" class="hint inline">Context <input id="pv-context" class="field num wide" type="number" min="1024" step="1024" /> tokens</label>
+            <label id="pv-context-row" class="hint inline">Context <input id="pv-context" class="field num wide" type="number" min="1024" step="1024" placeholder="from the server" title="Leave empty to use what the endpoint’s model list says (else 32K). A number typed here is used instead – for a server you started with a context of your own." /> tokens</label>
             <label class="hint inline">Max reply <input id="pv-maxtok" class="field num wide" type="number" min="16" placeholder="auto" /></label>
           </div>
           <div id="pv-oai-caps">
@@ -1149,6 +1151,7 @@
           <div class="row gap">
             <button id="lb-save" class="primary-btn">Save</button>
             <button id="lb-back" class="ghost-btn" data-back>Back</button>
+            <button id="lb-export" class="ghost-btn" title="Save it as a SillyTavern World Info file (.json)">⤴ Export</button>
             <button id="lb-delete" class="danger-btn">Delete</button>
           </div>
         </div>
@@ -1474,7 +1477,7 @@
         <select id="chat-ctx" class="field"></select>
         <label class="label" id="chat-style-row">Reply style <span class="dim">(Explanatory adds why; Learning leaves small parts for you to write)</span></label>
         <select id="chat-style" class="field"></select>
-        <label class="label" for="chat-proactive">Can write first <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>When you have been quiet – needs Settings › Notifications › Characters can message me first.</span></label>
+        <label class="label" for="chat-proactive">Can write first <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>When you have been quiet – needs Settings › Notifications &amp; background › Characters can message me first.</span></label>
         <select id="chat-proactive" class="field">
           <option value="">No</option>
           <option value="2">After 2 hours of quiet</option>
@@ -1872,7 +1875,7 @@
         <div id="ws-changes-box"></div>
         <details id="git-box" class="git-box">
           <summary>🌿 Git history <span id="git-sum" class="dim"></span></summary>
-          <p class="hint">A real git repository for this chat's files, on the phone (no Linux needed). <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>With history on, every reply that changes files becomes a commit you can go back to. Clone a repo into an empty workspace, or push to GitHub with the token from Settings › Updates.</span></p>
+          <p class="hint">A real git repository for this chat's files, on the phone (no Linux needed). <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>With history on, every reply that changes files becomes a commit you can go back to. Clone a repo into an empty workspace, or push to GitHub with the token from Settings › Connections › GitHub.</span></p>
           <label class="toggle"><input id="git-auto" type="checkbox" /> <span>Commit after every reply that changes files</span></label>
           <div class="row gap-sm wrap">
             <input id="git-remote" class="field" placeholder="https://github.com/you/repo.git" autocomplete="off" spellcheck="false" />
@@ -2195,7 +2198,7 @@
           <p class="hint">Another phone on the same Wi-Fi can make pictures with this phone's image models – handy when this phone has the NPU or the models and the other one does not. Off until you start it, and off again when the app closes.</p>
           <div id="od-lend-off"><button id="od-lend-start" type="button" class="ghost-btn small">Start lending…</button></div>
           <div id="od-lend-on" hidden>
-            <p>On the other phone, in Image › 📡 Another phone, type:</p>
+            <p>On the other phone, in 🎨 Image Studio › 📡 Another phone, type:</p>
             <p class="od-lend-code">Address <b id="od-lend-addr"></b> · Code <b id="od-lend-code"></b></p>
             <p id="od-lend-status" class="hint" aria-live="polite"></p>
             <button id="od-lend-stop" type="button" class="ghost-btn small danger">Stop lending</button>
@@ -2343,6 +2346,9 @@
             <input id="od-init-file" type="file" accept="image/*" hidden />
             <div id="od-init-box" hidden>
               <div class="od-init-stage"><img id="od-init-img" alt="The picture to start from" /><canvas id="od-mask" aria-label="Paint over what to change"></canvas></div>
+              <label class="sampler-f" id="od-turbo-pic-f" hidden>Use the picture
+                <select id="od-turbo-pic" class="field small"><option value="start">Start from it (keeps its colours; paint to change a part)</option><option value="guide">Follow its layout only (the prompt sets the rest)</option></select>
+              </label>
               <label class="sampler-f" id="od-strength-f">How much to change <b id="od-strength-val">0.6</b> <span class="dim">(low keeps the picture, high keeps only its layout)</span>
                 <input id="od-strength" type="range" min="0.1" max="0.95" step="0.05" value="0.6" />
               </label>
@@ -2416,7 +2422,19 @@
           <button id="od-lora-import" type="button" class="primary-btn">＋ Add a LoRA file</button>
           <button id="od-lora-cancel" type="button" class="ghost-btn small" hidden>Stop</button>
         </div>
+        <details id="od-civ-find" class="od-civ-find">
+          <summary>🌐 Find LoRAs for Anima on Civitai</summary>
+          <div class="row gap-sm od-civ-row"><input id="od-civ-q" class="field" placeholder="Search, or paste a Civitai link" autocomplete="off" enterkeyhint="search" /><button id="od-civ-go" type="button" class="ghost-btn small">Search</button></div>
+          <label class="label" for="od-civ-key">Civitai API key <span class="dim">– Civitai asks for one to download (civitai.com › Account settings › API keys). It goes to civitai.com only.</span></label>
+          <input id="od-civ-key" class="field" type="password" autocomplete="off" placeholder="paste your key" />
+          <p id="od-civ-status" class="hint" aria-live="polite"></p>
+          <div id="od-civ-results" class="od-lora-lib"></div>
+          <button id="od-civ-more" type="button" class="ghost-btn small" hidden>More</button>
+        </details>
+        <div class="row gap-sm"><button id="od-lora-civ-all" type="button" class="ghost-btn small">🔎 Look up all on Civitai</button></div>
+        <label class="toggle"><input id="od-lora-civ-auto" type="checkbox" checked /> <span>Look up each LoRA I add on Civitai</span></label>
         <p id="od-lora-status" class="hint" aria-live="polite"></p>
+        <p class="hint">Looking up sends civitai.com each file’s fingerprint (its SHA-256) – nothing else – and keeps its name, base model, trigger words and example pictures here.</p>
         <p class="hint">LoRAs made for Anima (kohya’s or diffusion-pipe’s .safetensors). Up to 4 at once; ranks above 32 are fitted into 32, and parts for the prompt reader are left out.</p>
         <div id="od-lora-empty" class="studio-empty" hidden><div class="studio-empty-art">🧩</div><p>No LoRAs on this phone yet.</p></div>
         <div id="od-lora-lib" class="od-lora-lib"></div>
@@ -2481,7 +2499,7 @@
           <h2>📡 Another phone</h2>
           <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
         </div>
-        <p class="hint">Pictures made by another phone's image engine – one with Chronicle open on Models › 📡 Lend this phone's image engine, on the same Wi-Fi. Type what it shows. The prompt and the picture go over the Wi-Fi without encryption.</p>
+        <p class="hint">Pictures made by another phone's image engine – one with Chronicle open on On-device models › 📡 Lend this phone's image engine, on the same Wi-Fi. Type what it shows. The prompt and the picture go over the Wi-Fi without encryption.</p>
         <label class="label" for="odl-host">Address</label>
         <input id="odl-host" class="field" inputmode="decimal" autocomplete="off" placeholder="192.168.1.20" />
         <label class="label" for="odl-code">Code</label>

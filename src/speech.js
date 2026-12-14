@@ -125,6 +125,32 @@ export function listenLive({ lang, onPartial, onLevel } = {}) {
  * The finished sentences of a reply that is still being written, from `from` on: → { text, upto }.
  * Code blocks are skipped (an open one stops it); a sentence ends at . ! ? … followed by space, or a blank line.
  */
+/**
+ * How far into a reply being written its dialogue and *actions* can be read (decision 509): the last sentence end where
+ * no quote and no *action* is left open. The whole reply up to there is then filtered as one – a sentence at a time,
+ * narration with no quotes in it was read aloud, and an *action* over two sentences kept its words.
+ */
+export function closedUpto(md) {
+  const s = String(md || '');
+  let quote = false;
+  let action = false;
+  let best = 0;
+  const ends = new Set();
+  for (const m of s.matchAll(/[.!?…]["”’*)\]]*\s|\n\s*\n/g)) ends.add(m.index + m[0].length);
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '"') quote = !quote;
+    else if (c === '“' || c === '«') quote = true;
+    else if (c === '”' || c === '»') quote = false;
+    else if (c === '*') {
+      if (s[i + 1] === '*') i++; // **bold** is not an action
+      else action = !action;
+    }
+    if (ends.has(i + 1) && !quote && !action) best = i + 1;
+  }
+  return best;
+}
+
 export function nextSpeakable(md, from = 0) {
   const s = String(md || '');
   const fences = [...s.matchAll(/^[ \t]*(```|~~~)/gm)].map((m) => m.index);
@@ -191,7 +217,7 @@ export function spokenMath(tex) {
  * Markdown reply → what to read aloud: no code blocks, links, markup or emoji.
  * dialogueOnly: in roleplay, read just the quoted speech (falls back to everything if there is none).
  */
-export function speechText(md, { dialogueOnly = false, skipActions = false } = {}) {
+export function speechText(md, { dialogueOnly = false, skipActions = false, strict = false } = {}) {
   let t = String(md || '');
   // *actions* (roleplay narration between single asterisks) left out; **bold** is kept
   if (skipActions) t = t.replace(/\*\*([^*\n]+)\*\*/g, '\u0001$1\u0001').replace(/(^|[^*])\*[^*\n]+\*(?!\*)/g, '$1 ').replace(/\u0001/g, '');
@@ -216,7 +242,10 @@ export function speechText(md, { dialogueOnly = false, skipActions = false } = {
     .replace(/\p{Extended_Pictographic}/gu, '');
   if (dialogueOnly) {
     const said = [...t.matchAll(/[“"«]([^”"»]{2,})[”"»]/g)].map((m) => m[1].trim());
+    // strict (decision 509): a part of a reply with no dialogue in it says nothing – the whole reply's fallback (no
+    // dialogue at all: all of it) is decided once the reply is complete
     if (said.length) t = said.join(' … ');
+    else if (strict) t = '';
   }
   return t.replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').trim();
 }

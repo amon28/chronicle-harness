@@ -117,7 +117,7 @@ describe('ACP client when the bridge goes away', () => {
 describe('the real acp-bridge when its agent exits', () => {
   it('still serves the bridge/exit event for a moment, so the app can say the agent stopped', async () => {
     const BRIDGE = fileURLToPath(new URL('../../scripts/acp-bridge.py', import.meta.url));
-    const port = 39000 + Math.floor(Math.random() * 900);
+    const port = 29000 + Math.floor(Math.random() * 900); // below 32768: no outgoing connection holds it (decision 469)
     // an agent that crashes a moment after it started
     const p = spawn('python3', [BRIDGE, '--host', '127.0.0.1', '--port', String(port), '--secret', 'the-bridge-secret-123', '--', 'python3', '-c', 'import time,sys; time.sleep(0.6); sys.exit(3)'], { stdio: 'ignore' });
     const h = { Authorization: 'Bearer the-bridge-secret-123' };
@@ -140,7 +140,7 @@ describe('the real acp-bridge when its agent exits', () => {
 describe('the real acp-bridge with a big burst of output (decision 216)', () => {
   it('hands it out about 1 MB per poll, every event once, in order', async () => {
     const BRIDGE = fileURLToPath(new URL('../../scripts/acp-bridge.py', import.meta.url));
-    const port = 39000 + Math.floor(Math.random() * 900);
+    const port = 29000 + Math.floor(Math.random() * 900); // below 32768: no outgoing connection holds it (decision 469)
     // an agent that prints 30 events of 100 KB each at once (a command's long output), then stays
     const agent = 'import json,sys,time\nfor i in range(30): sys.stdout.write(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"n":i,"text":"x"*100000}})+"\\n")\nsys.stdout.flush(); time.sleep(30)';
     const p = spawn('python3', [BRIDGE, '--host', '127.0.0.1', '--port', String(port), '--secret', 'the-bridge-secret-123', '--', 'python3', '-c', agent], { stdio: 'ignore' });
@@ -324,7 +324,7 @@ describe('the connection to the bridge (decision 254)', () => {
 describe('the real acp-bridge after it dropped events everyone had read (decision 254)', () => {
   it('a new client starts at the bridge\'s end and is not reset; an old cursor is; every answer names the run', async () => {
     const BRIDGE = fileURLToPath(new URL('../../scripts/acp-bridge.py', import.meta.url));
-    const port = 39000 + Math.floor(Math.random() * 900);
+    const port = 29000 + Math.floor(Math.random() * 900); // below 32768: no outgoing connection holds it (decision 469)
     // 2,500 small events at once (a long reply streams that many), then the agent stays
     const agent = 'import json,sys,time\nfor i in range(2500): sys.stdout.write(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"n":i}})+"\\n")\nsys.stdout.flush(); time.sleep(30)';
     const p = spawn('python3', [BRIDGE, '--host', '127.0.0.1', '--port', String(port), '--secret', 'the-bridge-secret-123', '--', 'python3', '-c', agent], { stdio: 'ignore' });

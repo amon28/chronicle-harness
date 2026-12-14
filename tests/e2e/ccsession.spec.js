@@ -64,3 +64,36 @@ test('an edited and resent message in a Claude Code chat goes on in a copy of th
   await send(app, 'echo third');
   expect(await sid(app)).toBe(edited); // …and the new session carries on
 });
+
+// decision 508: a chat started from the Claude Code card (no Claude Code model picked) records where each message is
+// in the session too – an edit there went on in a new session with the chat as text, not in a copy of the session
+test('a chat from the Claude Code card: an edited message goes on in a copy of the session too', async ({ app }) => {
+  // Claude Code set up and used once (so the phone's agent is there), then a chat as the card's New chat makes it
+  await ccChat(app, 21737);
+  await send(app, 'echo warm up');
+  await sid(app);
+  // the chat the card's New chat makes: Claude Code as its agent, no Claude Code model picked
+  const t = Date.now();
+  await app.evaluate(async (conv) => {
+    await new Promise((res) => {
+      const r = indexedDB.open('chronicle');
+      r.onsuccess = () => {
+        const tx = r.result.transaction('conversations', 'readwrite');
+        tx.objectStore('conversations').put(conv);
+        tx.oncomplete = res;
+      };
+    });
+  }, { id: 'cardc', title: 'Card chat', createdAt: t, updatedAt: t, personaId: 'general', acp: { agentId: 'acp_claude_phone' }, messages: [] });
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await app.click('#menu-btn');
+  await app.click('.conv-title:has-text("Card chat")');
+  await send(app, 'echo first try');
+  const first = await sid(app);
+  await send(app, 'echo second');
+  expect(await sid(app)).toBe(first);
+  await app.locator('.msg.user').last().locator('button[aria-label="Edit"]').click();
+  await app.fill('#input', 'echo second, edited');
+  await app.click('#send-btn');
+  await expect(reply(app)).toContainText(`forked from ${first} with 1 earlier turns`, { timeout: 30000 });
+});

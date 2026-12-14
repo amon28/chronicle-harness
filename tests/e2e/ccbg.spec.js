@@ -71,3 +71,26 @@ test('a background task can be stopped from its card; an older adapter is still 
   await expect(app.locator('.msg.assistant').last()).toContainText('269 songs matched.', { timeout: 20000 });
   await expect(app.locator('.msg.assistant').last()).toContainText('Claude Code went on by itself');
 });
+
+// Decision 501 (owner: "This session has finished responding earlier. I closed the app and the new replies suddenly
+// disappeared"): a turn Claude Code took by itself that is text alone went on in its note's part – one part – and was
+// taken out when it ended as one where "nothing came after the note". It stays, on screen and after a restart.
+test('a turn Claude Code took by itself with text alone stays when it ends, and after the app starts again', async ({ app }) => {
+  await ccChat(app, 21858);
+  await app.fill('#input', 'bg-task-old');
+  await app.click('#send-btn');
+  const auto = app.locator('.msg.assistant').last();
+  await expect(auto).toContainText('269 songs matched.', { timeout: 40000 });
+  await expect(auto).toContainText('Claude Code went on by itself');
+  // it ends (the adapter's usage after the turn): still there
+  await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 70000 });
+  await expect(app.locator('.msg.assistant')).toHaveCount(2);
+  await expect(app.locator('.msg.assistant').last()).toContainText('269 songs matched.');
+  // and saved with the chat
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await app.click('#menu-btn');
+  await app.locator('.conv-item', { hasText: 'bg-task-old' }).first().click();
+  await expect(app.locator('.msg.assistant')).toHaveCount(2);
+  await expect(app.locator('.msg.assistant').last()).toContainText('269 songs matched.');
+});

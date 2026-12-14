@@ -717,8 +717,11 @@ function renderMemoryList() {
       save.onclick = () => {
         const v = ta.value.trim();
         if (v) {
-          if (v.slice(0, 300) !== m.text) delete m.vec;
-          m.text = v.slice(0, 300);
+          // a chat's notes (several bullets, up to 650 characters) are not cut to a fact's 300 (decision 511 – saving
+          // one, even only to move it to another persona, cut its later bullets off)
+          const max = m.kind === 'event' ? 900 : 300;
+          if (v.slice(0, max) !== m.text) delete m.vec;
+          m.text = v.slice(0, max);
           m.scope = sc.value;
           m.updatedAt = Date.now();
         } else state.settings.memories = state.settings.memories.filter((x) => x !== m);
@@ -819,6 +822,7 @@ $('#mem-shorten').onclick = async () => {
         const t = r.text.trim();
         if (!t) state.settings.memories = state.settings.memories.filter((x) => x !== m);
         else m.text = m.kind === 'event' ? t.split('\n').slice(0, 5).map((l) => '- ' + clip(l.replace(/^[-•\s]+/, ''), 130)).join('\n') : clip(t, 160);
+        delete m.vec; // decision 511: smart memory finds it by its new wording
         m.updatedAt = Date.now();
         done++;
       }
@@ -1116,6 +1120,11 @@ function showUpdateBanner(rel, msg) {
       if (r?.needsPermission) {
         txt.textContent = msg;
         toast('Allow “Install unknown apps” for this app, come back and tap Update again', 7000);
+      } else if (r?.notified) {
+        // the app was not in front when it finished: Android showed a notification, not the install screen (decision 476)
+        txt.textContent = 'Downloaded – tap the “update ready” notification to install';
+        go.disabled = false;
+        toast('Downloaded – tap the notification to install', 6000);
       } else {
         bar.remove();
         toast('Tap Install on the Android screen', 5000);

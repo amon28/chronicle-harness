@@ -15,6 +15,9 @@
 #include "llama_engine.h"
 #include "mtmd-helper.h"
 
+// decision 472: pieces written at once on the CPU – the weights are read once per step for all of them
+static const int ASR_LANES = 4;
+
 namespace {
 
 std::mutex cur_lock;
@@ -72,7 +75,7 @@ JNIEXPORT jfloatArray JNICALL Java_dev_chronicle_app_AsrPlugin_nativeResample(JN
 /** Loads the model, transcribes the file piece by piece (callback.onPiece(start, end, language, text)), frees it. */
 JNIEXPORT jstring JNICALL Java_dev_chronicle_app_AsrPlugin_nativeTranscribe(JNIEnv *env, jclass, jstring model, jstring mmproj, jstring pcmPath,
                                                                         jstring language, jstring kind, jstring words, jint threads,
-                                                                        jboolean npu, jobject callback) {
+                                                                        jint where, jobject callback) {
     chronicle::asr::Asr *a = nullptr;
     int fd = -1;
     void *map = MAP_FAILED;
@@ -80,11 +83,17 @@ JNIEXPORT jstring JNICALL Java_dev_chronicle_app_AsrPlugin_nativeTranscribe(JNIE
     std::string out;
     try {
         std::string err;
-        // the Snapdragon NPU when asked (decision 425), else – or when it is not there – the CPU
+        // where (decision 484): 0 the CPU · 1 all of it on the Snapdragon NPU (decision 425) · 2 the text on the CPU and
+        // the audio heard on the GPU · 3 the same with the audio heard on the NPU. A device not there: the CPU, said why
+        const bool npu = where == 1, hear_gpu = where == 2, hear_npu = where == 3;
         std::string no_npu;
         void *dev = npu ? chronicle::npu_device(no_npu) : nullptr;
-        a = chronicle::asr::load(jstr(env, model), jstr(env, mmproj), threads, err, dev);
+        void *hear = hear_gpu ? chronicle::gpu_device_any() : hear_npu ? chronicle::npu_device(no_npu) : nullptr;
+        // decision 472: four pieces at a time on the CPU (the NPU keeps one: its own path is untried with several)
+        a = chronicle::asr::load(jstr(env, model), jstr(env, mmproj), threads, err, dev, ASR_LANES, hear);
         if (a && npu && !dev) chronicle::asr::set_where(a, "cpu (" + no_npu + ")");
+        if (a && hear_gpu && !hear) chronicle::asr::set_where(a, "cpu (this phone's GPU did not start for llama.cpp)");
+        if (a && hear_npu && !hear) chronicle::asr::set_where(a, "cpu (" + no_npu + ")");
         if (!a) {
             out = err_json(err);
         } else {
@@ -107,6 +116,7 @@ JNIEXPORT jstring JNICALL Java_dev_chronicle_app_AsrPlugin_nativeTranscribe(JNIE
                     o.language = jstr(env, language);
                     o.kind = jstr(env, kind); // decision 423
                     o.words = jstr(env, words);
+                    o.lanes = ASR_LANES;
                     jclass cbClass = env->GetObjectClass(callback);
                     jmethodID onPiece = env->GetMethodID(cbClass, "onPiece", "(DD[B[B)V");
                     out = chronicle::asr::transcribe(a, static_cast<const float *>(map), len / sizeof(float), o, [&](const chronicle::asr::Piece &p) {

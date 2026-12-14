@@ -22,6 +22,10 @@ describe('imageChoicesText', () => {
         'LoRAs on this phone (loras, for a model that takes them): "Wuklamat_v2" (trigger words: wuklamat, 1girl), "flat-colors" (trigger words: flat color).',
     );
   });
+  it('a LoRA looked up on Civitai: what it is, from its page, before its words (decision 483)', () => {
+    const lib = [{ file: 'colorfix.safetensors', triggers: ['fromfile'], civWords: ['colorfix'], brief: 'Anima Colorfix; style, anime; strength 0.8–1 suggested' }];
+    expect(imageChoicesText({ models, loras: lib })).toContain('"colorfix" (Anima Colorfix; style, anime; strength 0.8–1 suggested; trigger words: colorfix)');
+  });
   it('no LoRA line when no model takes them, nothing with no model', () => {
     expect(imageChoicesText({ models: models.slice(0, 2), loras: library })).not.toContain('LoRAs on this phone');
     expect(imageChoicesText({ models: [], loras: library })).toBe('');

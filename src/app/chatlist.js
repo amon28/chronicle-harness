@@ -3,7 +3,8 @@ import { withoutThoughts } from '../localllm.js';
 import { browserOpen, onBrowserChange, viewBrowser } from '../browsercontrol.js';
 import { streamChat, getUsage } from '../api.js';
 import { canCallModel } from '../models.js';
-import { art, conversations, liveReplies, saveSettings, vectors } from '../store.js';
+import { art, conversations, gitData, liveReplies, saveSettings, vectors } from '../store.js';
+import { externalizePics, hasInlinePics, picRefsIn, sweepPics, withPicData } from '../picstore.js';
 import { getWorkspace, deleteWorkspace } from '../sandbox.js';
 import { expandMapBlocks } from '../mapblock.js';
 import { avatarEl, newPersonaId, AVATAR_COLORS } from '../personas.js';
@@ -302,8 +303,35 @@ function loadInBackground() {
       await idle();
       if (state.convs.includes(c) && messagesLoaded(c)) await conversations.put(c).catch(() => {});
     }
+    await sweepPicsDaily();
   })().finally(() => (background = null));
   return background;
+}
+/**
+ * Decision 486: the pictures no chat refers to any more (deleted chats and replies, pictures drawn again) are deleted
+ * from the picture store – at most once a day, once every chat's messages are in memory (a chat that could not be read
+ * might refer to any of them: then nothing is deleted).
+ */
+async function sweepPicsDaily() {
+  if ((state.convs || []).some((c) => unloaded.has(c) || failedMsgs.has(c))) return;
+  let last = 0;
+  try {
+    last = Number(localStorage.getItem('ocm.picSweep')) || 0;
+  } catch {
+    /* no storage: swept each start */
+  }
+  if (Date.now() - last < 864e5) return;
+  try {
+    localStorage.setItem('ocm.picSweep', String(Date.now()));
+  } catch {
+    /* ignore */
+  }
+  await sweepPics(async () => {
+    const keep = new Set();
+    for (const c of [...(state.convs || []), state.current].filter(Boolean)) picRefsIn(c.messages, keep);
+    for (const r of liveByChat.values()) picRefsIn([r?.msg], keep);
+    return keep;
+  }).catch(() => 0);
 }
 /** What a chat whose messages were just loaded may still need: a reply saved on its own, a cut-off one marked as such. */
 function afterLoad(c) {
@@ -313,10 +341,11 @@ function afterLoad(c) {
     liveByChat.delete(c.id);
     liveReplies.remove(c.id).catch(() => {});
     const was = c.messages[r.index];
-    // put back unless the chat was saved after the reply (its copy is the newer one)
-    if (r.msg && r.index >= 0 && r.index <= c.messages.length && (!was || was.streaming)) {
+    // put back unless the chat was saved after the reply (its copy is the newer one). Decision 501: only as the chat's
+    // last message – a later one in the stored chat was saved after this copy (a second turn Claude Code took by itself
+    // while the first was open), and cutting the chat after this one took it out.
+    if (r.msg && r.index >= 0 && r.index >= c.messages.length - 1 && r.index <= c.messages.length && (!was || was.streaming)) {
       c.messages[r.index] = { ...r.msg, streaming: true };
-      c.messages.length = r.index + 1;
       changed = true;
     }
   }
@@ -336,6 +365,9 @@ function afterLoad(c) {
     else if (!m.error) m.cut = { reason: 'closed' };
   }
   if (changed) conversations.put(c).catch(() => {});
+  // decision 486: pictures inside its messages (saved by an earlier version) go to the picture store, and the chat is
+  // saved without them – a few at a time while it is in memory anyway, so they leave the page's memory for good
+  if (hasInlinePics(c.messages)) externalizePics(c.messages).then((n) => n && !deleted.has(c.id) && conversations.put(c).catch(() => {}));
 }
 async function loadConvs() {
   const stored = await conversations.heads();
@@ -911,7 +943,7 @@ async function exportChat(kind) {
     openSheet('#chat-menu', false);
     await loadMessages(c)?.catch?.(() => {});
     try {
-      await shareBytes(`${base}.html`, new TextEncoder().encode(chatHtml(c, { title: c.title || n.character, user: n.user, nameOf: n.nameOf })));
+      await shareBytes(`${base}.html`, new TextEncoder().encode(chatHtml({ ...c, messages: await withPicData(c.messages) }, { title: c.title || n.character, user: n.user, nameOf: n.nameOf })));
     } catch (e) {
       if (!/cancel/i.test(e?.message || '')) toast('Export failed: ' + e.message);
     }
@@ -946,7 +978,8 @@ async function chronicleExport(c) {
   const pics = {};
   for (const id of chatPersonaIds(c)) if (personaById(id)?.hasArt) pics[id] = await art.get(id).catch(() => null);
   const s = state.settings;
-  return buildChatExport(c, { personas: s.personas, userPersonas: s.userPersonas, defaultUserPersonaId: s.defaultUserPersonaId, lorebooks: s.lorebooks, art: pics, memories: s.memories, app: 'Chronicle' });
+  // the chat's pictures inside the file again (decision 486: kept apart on this phone, a file must carry them)
+  return buildChatExport({ ...c, messages: await withPicData(c.messages) }, { personas: s.personas, userPersonas: s.userPersonas, defaultUserPersonaId: s.defaultUserPersonaId, lorebooks: s.lorebooks, art: pics, memories: s.memories, app: 'Chronicle' });
 }
 
 /** Import a Chronicle chat file: characters that are not on this phone are made from the copy inside it. */
@@ -1060,6 +1093,7 @@ $('#cm-delete').onclick = async () => {
   if (c.acp?.sessionId) hooks.acpCloseSession?.(c.acp.agentId, c.acp.sessionId, c);
   await conversations.remove(c.id);
   vectors.remove(c.id).catch(() => {}); // its search index goes with it
+  gitData.remove(c.id).catch(() => {}); // and its files' git history (decision 511: kept for good, and in exports)
   deleteWorkspace(c.id);
   forgetChatMemories(c.id);
   // its living lorebook (decision 290) is the chat's own: it goes with it
@@ -1165,12 +1199,20 @@ function autoTitle(conv, force = false) {
 }
 
 /** A fresh chat. The keyboard only opens when you asked for a new chat yourself (not when switching tabs or at start-up). */
+/** A hint put in the message box for one chat (decision 471: "Ask about the recording…"): gone in any other chat. */
+export function dropChatPlaceholder() {
+  const input = document.getElementById('input');
+  if (!input?.dataset.placeholderFor || input.dataset.placeholderFor === state.current?.id) return;
+  input.placeholder = 'Message…';
+  delete input.dataset.placeholderFor;
+}
 function newChat({ focus = false } = {}) {
   hooks.leaveChat?.(state.current);
   hooks.stopForeground?.(state.current); // a reply that is still writing carries on in the background
   if (typeof setEditing === 'function') setEditing(null);
   $('#usage').textContent = '';
   state.current = { id: uid(), title: '', createdAt: Date.now(), updatedAt: Date.now(), messages: [], personaId: defaultPersona().id };
+  dropChatPlaceholder();
   // ⚡ Bypass for new chats (Settings › Tools & agent) – agent chats only: a roleplay has no tools to run unasked
   if (pref('bypassDefault') === true && appMode !== 'rp') state.current.permMode = 'bypass';
   hooks.syncRuns?.();
@@ -1202,6 +1244,7 @@ function selectConv(id) {
   // a chat opened from a sheet over Settings (a persona's "Chat", a memory's chat): the chat, not Settings, shows
   openSheet('#settings-sheet', false);
   state.current = c;
+  dropChatPlaceholder();
   state.unseen.delete(c.id);
   listHeld++;
   try {
@@ -1251,6 +1294,8 @@ async function persist(conv = state.current) {
     const who = isGroup(c) ? c.group.name || groupMembers(c).map((p) => p.name).join(', ') : chatPersona(c)?.name;
     c.title = (first ? first.content || first.files?.[0]?.name || 'Image' : who || 'Chat').replace(/\s+/g, ' ').slice(0, 60);
   }
+  // decision 486: a picture just made in a reply goes to the picture store before the chat is saved (not into the chat)
+  if (messagesLoaded(c) && hasInlinePics(c.messages)) await externalizePics(c.messages).catch(() => {});
   try {
     await conversations.put(c);
   } catch {

@@ -5,6 +5,7 @@
 //   → {"op":"gen","id":…,"prompt":…,"width":512,"height":512,"steps":8,"seed":1,"sampler":"euler"|"euler_a",
 //      "previewEvery":0,"out":<file>,"previewOut":<file>
 //      [, "guide":<grey floats file>, "guideBin":<guide.bin>, "guideStrength":1, "guideEnd":0.5]   (decision 359)
+//      [, "init":<RGB planes floats file>, "encBin":<enc.bin>, "change":0.6 [, "mask":<floats file, 1 = redraw>]]   (decision 493)
 //      [, "loras":[{"path":<.safetensors>,"strength":1}, …]]   (decision 369: the size's slot graph)
 //      [, "cfg":3, "negative":…, "cfgSteps":0]}   (decisions 365, 372: CFG on the first cfgSteps steps only; 0: all)
 //   ← {"ev":"slots","id","done","total"} (decision 369: LoRA slots being filled) · {"ev":"progress","id","step","total"} · {"ev":"preview","id","step","w","h"} (RGBA in previewOut)
@@ -149,6 +150,15 @@ int main(int argc, char **argv) {
             r.guideStrength = job.value("guideStrength", 1.0f);
             r.guideEnd = job.value("guideEnd", 0.5f);
             if (!r.guidePath.empty() && r.guideBin.empty()) throw std::runtime_error("a guide picture without its reader");
+            // decision 493: a start picture, its encoder, how much changes, and where (a mask)
+            r.initPath = job.value("init", "");
+            r.encBin = job.value("encBin", "");
+            r.maskPath = job.value("mask", "");
+            r.change = job.value("change", 0.6f);
+            if (!r.initPath.empty() && r.encBin.empty()) throw std::runtime_error("a start picture without the picture encoder");
+            if (!r.maskPath.empty() && r.initPath.empty()) throw std::runtime_error("a mask without a start picture");
+            if (!std::isfinite(r.change) || r.change < 0.05f || r.change > 1.f) throw std::runtime_error("change: 0.05 to 1");
+            if (!r.initPath.empty() && !r.guidePath.empty()) throw std::runtime_error("a start picture and a guide picture at once");
             if (job.contains("loras")) {
                 const json &ls = job["loras"];
                 if (!ls.is_array() || ls.size() > 8) throw std::runtime_error("loras: a list of at most 8");

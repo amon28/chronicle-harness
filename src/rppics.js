@@ -5,7 +5,48 @@
 import { cleanLoraPicks } from './loras.js';
 import { cleanExpressions, moodsOf } from './rpmoods.js';
 
-const TAG = /!\[([^\]\n]{0,200})\]\(\s*imagine\s*:\s*([^)\n]{1,1200})\)/gi;
+// the start of a tag; its prompt runs to the ")" that closes it, brackets inside counted (decision 506: SD-style
+// "(smiling softly)" or "(masterpiece:1.2)" cut the prompt at the first ")" and left the rest of it in the reply)
+const TAG_START = /!\[([^\]\n]{0,200})\]\(\s*imagine\s*:\s*/gi;
+/** Every complete tag in the text, in order → [{ at, end, cap, prompt }] */
+function scanTags(text) {
+  const s = String(text || '');
+  const out = [];
+  TAG_START.lastIndex = 0;
+  let m;
+  while ((m = TAG_START.exec(s))) {
+    const from = m.index + m[0].length;
+    let depth = 0;
+    let end = -1;
+    for (let i = from; i < s.length && i - from <= 1200; i++) {
+      const c = s[i];
+      if (c === '\n') break;
+      if (c === '(') depth++;
+      else if (c === ')') {
+        if (depth === 0) {
+          end = i;
+          break;
+        }
+        depth--;
+      }
+    }
+    if (end <= from) continue; // not closed (still being written), or empty
+    out.push({ at: m.index, end: end + 1, cap: m[1], prompt: s.slice(from, end) });
+    TAG_START.lastIndex = end + 1;
+  }
+  return out;
+}
+/** text with each complete tag replaced by fn(cap, prompt) */
+function replaceTags(text, fn) {
+  const s = String(text || '');
+  let out = '';
+  let last = 0;
+  for (const t of scanTags(s)) {
+    out += s.slice(last, t.at) + fn(t.cap, t.prompt);
+    last = t.end;
+  }
+  return out + s.slice(last);
+}
 const clean = (s) =>
   String(s || '')
     .replace(/[\u0000-\u001f\u007f]+/g, ' ')
@@ -39,8 +80,8 @@ function makeTag(cap, p) {
 /** The picture tags in a reply, in order. → [{ caption, prompt, key, scene? }] */
 export function picTags(text) {
   const out = [];
-  for (const m of String(text || '').matchAll(TAG)) {
-    const t = makeTag(m[1], m[2]);
+  for (const m of scanTags(text)) {
+    const t = makeTag(m.cap, m.prompt);
     if (t) out.push(t);
   }
   return out;
@@ -52,7 +93,7 @@ export function picTags(text) {
  */
 export function withPicSlots(text, nonce = 'x') {
   const tags = [];
-  const out = String(text || '').replace(TAG, (_m, cap, p) => {
+  const out = replaceTags(text, (cap, p) => {
     const t = makeTag(cap, p);
     if (!t) return '';
     tags.push(t);
@@ -63,7 +104,7 @@ export function withPicSlots(text, nonce = 'x') {
 
 /** While a reply is written: a finished tag shows as its caption, not as the raw tag. */
 export const picStreamText = (text) =>
-  String(text || '').replace(TAG, (_m, cap) => {
+  replaceTags(text, (cap) => {
     const c = clean(cap);
     if (SCENE.test(c)) return `*🏞 ${c.replace(SCENE, '') || 'A new place'}*`;
     if (PHOTO.test(c)) return `*📷 ${c.replace(PHOTO, '') || 'A photo'}*`;

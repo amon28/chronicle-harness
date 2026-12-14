@@ -58,9 +58,13 @@ describe('the speech models', () => {
   });
   it('runs a llama.cpp model on the CPU or the Snapdragon NPU (decision 425)', () => {
     const m = ASR_MODELS.find((x) => x.id === 'asr-ja-1.7b');
-    expect(backendsFor(m).map((b) => b.id)).toEqual(['cpu', 'npu']);
+    expect(backendsFor(m).map((b) => b.id)).toEqual(['cpu', 'gpu-hear', 'npu-hear', 'npu']);
     expect(backendsFor(m).find((b) => b.id === 'npu').name).toMatch(/experimental/);
-    expect(ASR_BACKENDS.length).toBe(4);
+    // decision 484: the text on the CPU, the audio heard on the GPU or the NPU
+    expect(backendsFor(m).find((b) => b.id === 'gpu-hear').name).toBe('CPU + GPU for hearing');
+    expect(cleanAsrBackend('gpu-hear', m)).toBe('gpu-hear');
+    expect(cleanAsrBackend('gpu-hear', ASR_MODELS.find((x) => x.runtime === 'litert-npu'))).toBe('npu');
+    expect(ASR_BACKENDS.length).toBe(6);
     expect(cleanAsrBackend('npu', m)).toBe('npu');
     expect(cleanAsrBackend('gpu', m)).toBe('cpu');
     expect(cleanAsrBackend('npu', null)).toBe('npu'); // no model: llama.cpp's choices

@@ -68,3 +68,21 @@ describe('a name is a file or a folder, never both', () => {
     expect(Object.keys(w.files).sort()).toEqual(['a.txt/inner.txt', 'img/x.png', 'img/y.png']);
   });
 });
+
+describe('apply_patch with the same file in two sections (decision 505)', () => {
+  it('keeps both sections’ changes', async () => {
+    const w = { id: 't-twice', files: {} };
+    wsPut(w, 'app.js', 'one\ntwo\nthree\nfour\nfive\n');
+    const patch = '*** Begin Patch\n*** Update File: app.js\n@@\n-one\n+ONE\n two\n*** Update File: app.js\n@@\n four\n-five\n+FIVE\n*** End Patch';
+    const r = await runCodeTool('apply_patch', { patch }, {}, w);
+    expect(new TextDecoder().decode(w.files['app.js'].data)).toBe('ONE\ntwo\nthree\nfour\nFIVE\n');
+    expect(r.result).toContain('1 file');
+  });
+  it('refuses it with a move, before anything is written', async () => {
+    const w = { id: 't-twice2', files: {} };
+    wsPut(w, 'a.js', 'x\n');
+    const patch = '*** Begin Patch\n*** Update File: a.js\n@@\n-x\n+y\n*** Update File: a.js\n*** Move to: b.js\n@@\n-y\n+z\n*** End Patch';
+    await expect(runCodeTool('apply_patch', { patch }, {}, w)).rejects.toThrow(/in it twice/);
+    expect(new TextDecoder().decode(w.files['a.js'].data)).toBe('x\n');
+  });
+});

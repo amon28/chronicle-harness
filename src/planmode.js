@@ -19,6 +19,7 @@ const writesFor = (name, args) => {
   // stopped in plan mode or asked about every look; anything the parser is not sure of still counts as a write
   if (name === 'shell') return !!args?.restart || !shellReadOnly(args?.command);
   if (name === 'shell_job') return String(args?.action || 'poll') === 'kill';
+  if (name === 'pc_job') return String(args?.action || '') === 'kill'; // decision 505: stops a command on your computer
   if (name === 'calendar') return args?.action === 'add';
   if (name === 'notifications') return ['dismiss', 'open'].includes(String(args?.action || '')); // dismissing or opening one changes something; listing reads
   if (name === 'phone_control') return String(args?.action || '') !== 'clipboard_get'; // the flashlight, volume, media keys, clipboard: all change something
@@ -73,8 +74,9 @@ export const REJECT = 'Reject – do nothing';
 /** → { plan, result } from the user's answer to the plan question. */
 export function planAnswer(answer, plan) {
   const a = String(answer ?? '').trim();
-  if (!a || a === REJECT || /^reject/i.test(a)) return { plan: { ...plan, status: 'rejected' }, result: 'The user rejected the plan. Do not carry it out. Ask what they want instead, or stop.' };
-  if (a === APPROVE || /^approve/i.test(a) || /^\(no preference/i.test(a) || /^(yes|ok|okay|go|go ahead|do it|sure|lgtm)\b[.! ]*$/i.test(a)) return { plan: { ...plan, status: 'approved' }, result: 'The user approved the plan. Plan mode is lifted for it: carry it out now, step by step, checking each step.' };
+  // decision 512: "approve" or "reject" only as the whole answer – "Approve, but use TypeScript" is a change asked for
+  if (!a || a === REJECT || /^reject(ed)?\b[.! ]*$/i.test(a)) return { plan: { ...plan, status: 'rejected' }, result: 'The user rejected the plan. Do not carry it out. Ask what they want instead, or stop.' };
+  if (a === APPROVE || /^approved?\b[.! ]*$/i.test(a) || /^\(no preference/i.test(a) || /^(yes|ok|okay|go|go ahead|do it|sure|lgtm)\b[.! ]*$/i.test(a)) return { plan: { ...plan, status: 'approved' }, result: 'The user approved the plan. Plan mode is lifted for it: carry it out now, step by step, checking each step.' };
   return { plan: { ...plan, status: 'revise', feedback: a.slice(0, 2000) }, result: `The user wants changes to the plan: ${a}\nRevise it (look further if needed) and call propose_plan again.` };
 }
 

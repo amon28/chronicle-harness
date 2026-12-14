@@ -129,6 +129,7 @@ export function crossTools({ delegate = false, origin = '' } = {}) {
         properties: {
           task: { type: 'string', description: 'A complete, self-contained instruction, including the format you want back' },
           model: { type: 'string', description: "A model id or name from list_models (leave out for the user's helper model)" },
+          persona: { type: 'string', description: "Optional – leave out (the default) for a plain helper. One of the user's Chronicle personas (list_models names them) to do the job in its character and way of working: its instructions become the helper's role, its own model is used unless you name one, and its tools are limited to its own (within tools). Its memories are not given." },
           tools: { type: 'string', enum: ['none', 'read', 'full'], description: 'What the helper may use (default none)' },
           max_steps: { type: 'integer', description: 'With tools: most tool steps it may take (default 8, at most 20)' },
           background: { type: 'boolean', description: 'Answer at once with the job id instead of waiting for the result (for long jobs)' },
@@ -155,7 +156,7 @@ export function crossTools({ delegate = false, origin = '' } = {}) {
 export const askableModels = (models) => (models || []).filter((m) => m && m.id && !isCcModelId(m.id) && m.source !== 'claudecode');
 
 /** list_models' answer: one line per model, A–Z, 80 a page; query narrows it (decision 214). */
-export function listModelsText(models, helperId = '', { query = '', offset = 0 } = {}) {
+export function listModelsText(models, helperId = '', { query = '', offset = 0, personas = [] } = {}) {
   const all = askableModels(models);
   if (!all.length) return 'No models are set up in Chronicle.';
   const words = String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
@@ -177,7 +178,9 @@ export function listModelsText(models, helperId = '', { query = '', offset = 0 }
   const more = end < list.length ? `\n… ${list.length - end} more: call list_models with offset ${end}${words.length ? ' (and the same query)' : ', or use query to find one by name'}.` : '';
   // who pays: you (Claude Code) run on the Claude subscription; none of these do (decision 215)
   const note = '\nNone of these is your own Claude subscription: you, Claude Code, run on that. ask_model on a model "via Anthropic API key" uses the same Claude models billed per token to that key.';
-  return `${head}\n${lines.join('\n')}${more}${note}`;
+  // decision 513: the personas ask_model's "persona" takes
+  const who = personas.length ? `\nPersonas that can do a job (ask_model's "persona", optional): ${personas.slice(0, 40).map((p) => `${p.name}${p.id && p.id !== p.name ? ` (${p.id})` : ''}`).join('; ')}${personas.length > 40 ? ' …' : ''}.` : '';
+  return `${head}\n${lines.join('\n')}${more}${who}${note}`;
 }
 
 const imageOf = (url) => {

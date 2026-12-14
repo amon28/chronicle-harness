@@ -576,6 +576,108 @@ static void caches() {
     rmdir(dir.c_str());
 }
 
+// decision 493: starting from a picture, and keeping all but a painted part
+static void startPicture() {
+    // the schedule: from t = change down in even steps of t, on the shift-3 curve
+    CHECK(anima::startSchedule(8, 1.f) == anima::sigmas(8), "change 1 is the whole schedule");
+    for (float c : { 0.6f, 0.5f, 0.35f, 0.9f, 0.05f }) {
+        auto got = anima::startSchedule(8, c);
+        CHECK(got.size() == 9 && got.back() == 0.f && got[0] < 1.f, "change %.2f starts below 1 and ends at 0", c);
+        for (int k = 0; k < 8; k++) {
+            const double t = c * (1.0 - k / 8.0);
+            CHECK(std::fabs(got[(size_t)k] - 3 * t / (1 + 2 * t)) < 1e-6, "change %.2f level %d", c, k);
+        }
+        for (size_t k = 1; k < got.size(); k++) CHECK(got[k] < got[k - 1], "change %.2f falls at %zu", c, k);
+    }
+    CHECK(std::fabs(anima::startSchedule(8, 0.5f)[0] - 0.75f) < 1e-6, "change 0.5 starts at sigma 0.75 (t 0.5 on shift 3)");
+    CHECK(anima::startSchedule(8, 0.6f)[0] < anima::startSchedule(8, 0.9f)[0], "less change starts at less noise");
+    // the encoder's input and output layouts
+    {
+        std::vector<float> rgb(3 * 6);
+        for (size_t i = 0; i < rgb.size(); i++) rgb[i] = (float)i / 20.f;
+        rgb[0] = -1.f;
+        rgb[1] = 2.f;
+        auto cf = anima::encoderInput(rgb, 3, 2, false), cl = anima::encoderInput(rgb, 3, 2, true);
+        for (int p = 0; p < 6; p++)
+            for (int c = 0; c < 3; c++) {
+                const float v = std::min(1.f, std::max(0.f, rgb[(size_t)(c * 6 + p)]));
+                CHECK(cf[(size_t)(c * 6 + p)] == v && cl[(size_t)(p * 3 + c)] == v, "encoder input p%d c%d", p, c);
+            }
+        std::vector<float> last(16 * 6), want(16 * 6);
+        for (int p = 0; p < 6; p++)
+            for (int c = 0; c < 16; c++) last[(size_t)(p * 16 + c)] = want[(size_t)(c * 6 + p)] = (float)(p * 100 + c);
+        CHECK(anima::latentFromChannelsLast(last, 3, 2) == want, "the encoder's channels-last output as the latent");
+    }
+    // the mask at the latent's size: the mean of each 8 × 8 block
+    {
+        const int w = 24, h = 16;
+        std::vector<float> mask((size_t)w * h, 0.f);
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < 8; x++) mask[(size_t)y * w + x] = 1.f; // the first column of blocks
+        for (int y = 0; y < 8; y++)
+            for (int x = 8; x < 12; x++) mask[(size_t)y * w + x] = 1.f; // half of the block at (1, 0)
+        mask[(size_t)8 * w + 16] = 3.f; // out of range counts as 1
+        auto m = anima::latentMask(mask, w, h);
+        CHECK(m.size() == 6, "latent mask size");
+        CHECK(m[0] == 1.f && m[3] == 1.f && m[1] == 0.5f && m[2] == 0.f && m[4] == 0.f && std::fabs(m[5] - 1.f / 64) < 1e-7, "latent mask means");
+    }
+    // a toy run: kept everywhere, the steps end on the start picture whatever the model says; painted, the model's
+    const int P = 6, C = 16;
+    std::vector<float> x0((size_t)P * C), eps(x0.size()), lat, v(x0.size());
+    anima::Noise n(7);
+    for (auto &e : x0) e = n.next() * 0.8f;
+    for (auto &e : eps) e = n.next();
+    auto run = [&](const std::vector<float> &m, float change, std::vector<float> *out) {
+        auto sig = anima::startSchedule(8, change);
+        anima::noised(x0, eps, sig[0], lat);
+        for (int i = 0; i < 8; i++) {
+            const float s = sig[(size_t)i], sn = sig[(size_t)i + 1];
+            anima::keepOutside(lat, x0, eps, m, s);
+            // the toy model: a velocity that points at a picture of all 0.25
+            for (size_t k = 0; k < v.size(); k++) v[k] = (lat[k] - 0.25f) / s;
+            anima::keepOutsideVelocity(v, lat, x0, m, s);
+            anima::eulerStep(lat, v, s, sn);
+            // kept: exactly the start picture noised to the next level
+            for (size_t k = 0; k < lat.size() && sn > 0; k++)
+                if (m[k % P] == 0.f) CHECK(std::fabs(lat[k] - ((1 - sn) * x0[k] + sn * eps[k])) < 1e-5, "kept part on its path at step %d", i);
+        }
+        anima::keepOutsideEnd(lat, x0, m);
+        *out = lat;
+    };
+    std::vector<float> out;
+    run(std::vector<float>(P, 0.f), 0.6f, &out);
+    for (size_t k = 0; k < out.size(); k++) CHECK(std::fabs(out[k] - x0[k]) < 1e-5, "all kept: the start picture at %zu", k);
+    std::vector<float> half = { 1.f, 1.f, 1.f, 0.f, 0.f, 0.f };
+    run(half, 1.f, &out);
+    for (size_t k = 0; k < out.size(); k++) {
+        if (half[k % P] == 1.f) CHECK(std::fabs(out[k] - 0.25f) < 1e-4, "painted: the model's picture at %zu (%g)", k, out[k]);
+        else CHECK(out[k] == x0[k], "unpainted: the start picture at %zu", k);
+    }
+    // the paste-back's mask: all of the painted part, ramping down outside it over r pixels
+    {
+        const int w = 40, h = 3;
+        std::vector<float> mask((size_t)w * h, 0.f);
+        for (int y = 0; y < h; y++)
+            for (int x = 10; x < 20; x++) mask[(size_t)y * w + x] = 1.f;
+        auto f = anima::featherMask(mask, w, h, 4);
+        for (int x = 10; x < 20; x++) CHECK(f[(size_t)w + x] == 1.f, "painted stays 1 at %d (%g)", x, f[(size_t)w + x]);
+        CHECK(f[(size_t)w + 20] > 0.f && f[(size_t)w + 20] < 1.f && f[(size_t)w + 23] < f[(size_t)w + 20], "ramps down outside");
+        CHECK(f[(size_t)w + 25] == 0.f && f[(size_t)w + 4] == 0.f, "far outside stays 0");
+        CHECK(anima::featherMask(mask, w, h, 0) == mask, "radius 0 leaves it");
+    }
+    // pixels: the drawn picture onto the start picture outside the mask, softly in between
+    {
+        std::vector<uint8_t> rgba = { 200, 200, 200, 255, 200, 200, 200, 255, 200, 200, 200, 255 };
+        std::vector<float> rgb = { 0.f, 0.f, 0.f, 1.f, 1.f, 1.f, 0.f, 0.f, 0.f }; // R, G, B planes of 3 pixels
+        rgb[3] = 0.f; // G of pixel 0
+        std::vector<float> mask = { 0.f, 1.f, 0.5f };
+        anima::pasteBack(rgba, rgb, mask, 3, 1);
+        CHECK(rgba[0] == 0 && rgba[1] == 0 && rgba[2] == 0 && rgba[3] == 255, "unpainted pixel is the start picture's");
+        CHECK(rgba[4] == 200 && rgba[5] == 200 && rgba[6] == 200, "painted pixel is the drawn one");
+        CHECK(rgba[8] == 100 && rgba[9] == 228 && rgba[10] == 100, "half painted: between (%d %d %d)", rgba[8], rgba[9], rgba[10]);
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc < 4) {
         printf("usage: anima_test <qwen_tokenizer.json> <t5_tokenizer.json> <fixture.json>\n");
@@ -587,6 +689,7 @@ int main(int argc, char **argv) {
     guidance();
     loras();
     caches();
+    startPicture();
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return fails ? 1 : 0;
 }

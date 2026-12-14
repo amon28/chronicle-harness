@@ -50,7 +50,7 @@ function bgCard(t, now) {
   if (t.summary) card.append(el('div', 'helper-now', t.summary));
   if (t.lastTool && bgLive(t)) card.append(el('div', 'helper-now dim', `Last step: ${t.lastTool}`));
   if (t.out) card.append(el('div', 'helper-files dim', `Output: ${t.out}`));
-  if (bgLive(t) && !t.reported) card.append(el('div', 'hint', 'Claude Code said it started this. This Claude Code version does not say when it ends – Settings › Account & models › Claude Code in Linux › Install updates it.'));
+  if (bgLive(t) && !t.reported) card.append(el('div', 'hint', 'Claude Code said it started this. This Claude Code version does not say when it ends – update it with Settings › Account & models › Claude Code in Linux › Update.'));
   if (t.state === 'running' && t.reported && t.canStop !== false) {
     const stop = el('button', 'ghost-btn small helper-cancel', 'Stop');
     stop.onclick = () => {

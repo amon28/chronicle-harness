@@ -24,3 +24,27 @@ test.describe('PC agents (ACP)', () => {
     await expect(reply.locator('.tool-card .tool-status')).toHaveText('✓');
   });
 });
+
+// decision 508: Stop takes the agent's open permission question away – it stayed, and came before the next turn's
+test.describe('PC agents (ACP), Stop while it asks', () => {
+  test.use({ appSettings: { acpAgents: [{ id: 'acp_2', name: 'Claude on my PC', url: 'http://127.0.0.1:21603', secret: 'tt' }] } });
+  test('the question goes with the stopped reply', async ({ app, request }) => {
+    await request.get(`${globalThis.__MOCK}/__spawn-acp?port=21603&secret=tt`);
+    await app.click('#menu-btn');
+    await app.click('#open-settings');
+    await app.evaluate(() => {
+      const d = document.getElementById('acp-box');
+      d.open = true;
+      d.dispatchEvent(new Event('toggle'));
+    });
+    await app.evaluate(() => [...document.querySelectorAll('#acp-list .act')].find((b) => b.textContent === 'New chat').click());
+    await app.fill('#input', 'fix the bug');
+    await app.click('#send-btn');
+    await expect(app.locator('#ask-sheet')).toHaveClass(/open/, { timeout: 15000 });
+    // stopped (the question sheet is over the chat: Stop as the composer's button – or the notification's – does it)
+    await app.evaluate(() => document.getElementById('send-btn').click());
+    await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 15000 });
+    await expect(app.locator('#ask-sheet')).not.toHaveClass(/open/);
+    await expect(app.locator('#ask-chip')).toBeHidden();
+  });
+});

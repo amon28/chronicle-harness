@@ -82,3 +82,12 @@ describe('canCallModel', () => {
     expect(canCallModel({ apiKey: 'k' }, models, '')).toBe(false);
   });
 });
+
+describe('Zen free models without a Go key (decision 507)', () => {
+  it('do not count: Send needs a Go key for them', () => {
+    const zen = [{ id: 'free-x', source: 'zen' }];
+    expect(hasUsableModel({}, zen, [])).toBe(false);
+    expect(canCallModel({}, zen, 'free-x')).toBe(false);
+    expect(canCallModel({ apiKey: 'k' }, zen, 'free-x')).toBe(true);
+  });
+});

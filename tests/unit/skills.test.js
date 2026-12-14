@@ -204,3 +204,36 @@ describe('edit_skill', () => {
     expect(list).toHaveLength(0);
   });
 });
+
+describe('skill files from the Skills screen (decision 491)', () => {
+  it('adds, edits, renames in place and removes a file', async () => {
+    const { putSkillFile, removeSkillFile, MAX_FILE } = await import('../../src/skills.js');
+    const k = { name: 'ink', files: { 'a.md': 'A', 'b.md': 'B', 'c.md': 'C' }, updatedAt: 1 };
+    expect(putSkillFile(k, { from: 'b.md', path: 'b.md', content: 'B2' })).toBe('b.md');
+    expect(k.files['b.md']).toBe('B2');
+    expect(k.updatedAt).toBeGreaterThan(1);
+    expect(putSkillFile(k, { from: 'b.md', path: '/notes\\b2.md', content: 'B3' })).toBe('notes/b2.md');
+    expect(Object.keys(k.files)).toEqual(['a.md', 'notes/b2.md', 'c.md']); // the renamed file keeps its place
+    expect(k.files['notes/b2.md']).toBe('B3');
+    expect(putSkillFile(k, { path: '../../etc/x.py', content: 'print(1)' })).toBe('etc/x.py');
+    expect(() => putSkillFile(k, { path: 'a.md', content: 'no' })).toThrow('already has a file called a.md');
+    expect(() => putSkillFile(k, { from: 'c.md', path: 'a.md', content: 'no' })).toThrow('already has');
+    expect(() => putSkillFile(k, { path: 'SKILL.md', content: 'no' })).toThrow('instructions');
+    expect(() => putSkillFile(k, { path: '  ', content: 'no' })).toThrow('Give the file a name');
+    expect(() => putSkillFile(k, { path: 'dir/', content: 'no' })).toThrow('Give the file a name');
+    putSkillFile(k, { path: 'big.txt', content: 'x'.repeat(MAX_FILE + 5) });
+    expect(k.files['big.txt'].length).toBe(MAX_FILE);
+    expect(removeSkillFile(k, 'a.md')).toBe(true);
+    expect(removeSkillFile(k, 'a.md')).toBe(false);
+    expect(Object.keys(k.files)).toEqual(['notes/b2.md', 'c.md', 'etc/x.py', 'big.txt']);
+  });
+});
+
+import { parseSkillMd as psm512 } from '../../src/skills.js';
+describe('a SKILL.md with a YAML block description (decision 512)', () => {
+  it('reads the text, not the > or | marker', () => {
+    expect(psm512('---\nname: pdf-tools\ndescription: >-\n  Does a thing.\n  Use when X.\n---\nBody').description).toBe('Does a thing. Use when X.');
+    expect(psm512('---\nname: a\ndescription: |\n  Line one\n---\nB').description).toBe('Line one');
+    expect(psm512('---\nname: a\ndescription: Plain one\n---\nB').description).toBe('Plain one');
+  });
+});

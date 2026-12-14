@@ -150,17 +150,18 @@ $('#mi-go').onclick = async () => {
   if (!p) return;
   pendingInstall = null;
   openSheet('#mod-install-sheet', false);
-  const rec = { ...(p.old || {}), id: p.m.id, name: p.m.name, version: p.m.version, description: p.m.description, author: p.m.author, permissions: p.m.permissions, code: p.code, enabled: true, installedAt: p.old?.installedAt || Date.now(), updatedAt: Date.now(), source: p.source };
+  // decision 512: an update keeps a mod you switched off switched off (it was turned on again, and started)
+  const rec = { ...(p.old || {}), id: p.m.id, name: p.m.name, version: p.m.version, description: p.m.description, author: p.m.author, permissions: p.m.permissions, code: p.code, enabled: p.old ? p.old.enabled !== false : true, installedAt: p.old?.installedAt || Date.now(), updatedAt: Date.now(), source: p.source };
   const list = records();
   const i = list.findIndex((r) => r.id === rec.id);
   if (i >= 0) list[i] = rec;
   else list.push(rec);
   save();
-  const r = await modHost.startOne(rec);
+  const r = rec.enabled ? await modHost.startOne(rec) : { ok: true, off: true };
   renderList();
   renderChips();
-  const text = r.ok ? `Installed and running: ${rec.name} v${rec.version}. Registered ${r.tools} tool(s), ${r.commands} command(s), hooks: ${r.hooks.join(', ') || 'none'}.` : `Installed, but it failed to start: ${r.error}`;
-  toast(r.ok ? `🧩 ${rec.name} is running` : `🧩 ${rec.name} failed to start`, 4000);
+  const text = r.off ? `Updated: ${rec.name} v${rec.version}. It stays switched off, as you had it – switch it on in Settings › Mods.` : r.ok ? `Installed and running: ${rec.name} v${rec.version}. Registered ${r.tools} tool(s), ${r.commands} command(s), hooks: ${r.hooks.join(', ') || 'none'}.` : `Installed, but it failed to start: ${r.error}`;
+  toast(r.off ? `🧩 ${rec.name} updated – still off` : r.ok ? `🧩 ${rec.name} is running` : `🧩 ${rec.name} failed to start`, 4000);
   p.resolve({ ok: r.ok, text });
 };
 const cancelInstall = () => {

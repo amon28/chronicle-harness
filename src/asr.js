@@ -263,9 +263,15 @@ export const etaSeconds = (seconds, modelId) => (Number(seconds) || 0) / (ASR_MO
 export const ASR_BACKENDS = [
   { id: 'cpu', name: 'CPU', runtimes: ['llama', 'litert'] },
   { id: 'gpu', name: 'GPU', runtimes: ['litert'] },
+  // decision 484: the text written on the CPU (four pieces at a time) while the audio is heard – most of the time – on
+  // the GPU (llama.cpp's OpenCL backend, the Adreno), or on the NPU. Back to the CPU, said, when that device fails
+  { id: 'gpu-hear', name: 'CPU + GPU for hearing', runtimes: ['llama'] },
+  { id: 'npu-hear', name: 'CPU + NPU for hearing (experimental)', runtimes: ['llama'] },
   { id: 'npu', name: 'NPU (experimental)', runtimes: ['llama'] },
   { id: 'npu', name: 'NPU', runtimes: ['litert-npu'] },
 ];
+/** How the Done line names where it ran. */
+export const BACKEND_LABEL = { cpu: 'CPU', gpu: 'GPU', npu: 'NPU', 'gpu-hear': 'CPU, heard on the GPU', 'npu-hear': 'CPU, heard on the NPU' };
 /** LiteRT runs it – LiteRT-LM, or LiteRT on the NPU: words to expect cannot reach either. */
 /** A speech model whose build is known to give wrong text (decision 461): not offered, and not picked to transcribe. */
 export const asrBroken = (m) => (m?.broken ? String(m.broken) : '');

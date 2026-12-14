@@ -7,9 +7,12 @@ import { saveSettings } from '../store.js';
 import { askText, confirmSheet } from './choose.js';
 import { fmtBytes } from '../ondevice.js';
 import { cleanLoraPicks, cleanLoraWords, clampLoraStrength, loraLabel, loraWords, loraWhyNot, promptWithWord, LORA_STRENGTH, MAX_LORAS } from '../loras.js';
+import { BLUR_FROM, CIVITAI, baseModelNote, civitaiSearchUrl, civitaiThumb, exampleLine, loraBrief, loraFileName, lookupLora, parseCivitaiModelItem, parseCivitaiRef, parseCivitaiSearch, withCivitaiKey } from '../civitai.js';
+import { httpRequest } from '../api.js';
 
 const od = () => (state.settings.ondevice ||= { installed: {} });
 let Dream = null;
+let Store = null; // the model downloader (decision 485: LoRAs from Civitai)
 let hooks = { model: () => null, dims: () => null };
 let library = null; // what listLoras said last: [{ file, bytes, layers, rank, format, why? }]
 let importing = false;
@@ -17,6 +20,7 @@ let importing = false;
 /** models-ui hands in the engine plugin, the model picked and the size the Studio would make. */
 export function initLoras(h) {
   Dream = h.Dream || null;
+  Store = h.Store || null;
   hooks = { ...hooks, ...h };
 }
 
@@ -43,6 +47,205 @@ function setTypedWords(file, words) {
 }
 const entryOf = (file) => (library || []).find((x) => x.file === file);
 
+// ---------- decision 482: what Civitai says about each file ----------
+// od().loraInfo[file] = { sha256, bytes, mtime, civitai?: { model, version, baseModel, words, url, images, … }, notFound?: when }
+const infoAll = () => (od().loraInfo ||= {});
+/** What is known of a file, while it is the same file (same size and date as when its hash was taken). */
+function infoOf(x) {
+  const i = infoAll()[x?.file];
+  return i && i.bytes === x.bytes && (i.mtime == null || x.mtime == null || i.mtime === x.mtime) ? i : null;
+}
+function setInfo(file, patch) {
+  const all = infoAll();
+  if (patch === null) delete all[file];
+  else all[file] = { ...(all[file] || {}), ...patch };
+  saveSettings(state.settings);
+}
+const civGet = (url) => (globalThis.__ocmCivitaiGet || httpRequest)(url, { timeoutMs: 30000 });
+/** The file's SHA-256: kept from before while its size and date are the same, else read (a few seconds). */
+async function hashOf(x) {
+  const have = infoOf(x);
+  if (have?.sha256) return have.sha256;
+  if (!Dream?.hashLora) throw new Error('This version of the app cannot read the file’s fingerprint');
+  const r = await Dream.hashLora({ file: x.file });
+  // a new fingerprint: what was found for the old file is not this one's
+  setInfo(x.file, { sha256: String(r.sha256).toLowerCase(), bytes: r.bytes ?? x.bytes, mtime: r.mtime ?? x.mtime, civitai: undefined, notFound: undefined });
+  return infoAll()[x.file].sha256;
+}
+/** Looks one file up on Civitai: kept with the app's settings. → 'found' | 'missing' */
+async function lookUp(x, say = () => {}) {
+  say('reading its fingerprint…');
+  const sha = await hashOf(x);
+  say('asking Civitai…');
+  const r = await lookupLora(sha, civGet);
+  if (r.notFound) {
+    setInfo(x.file, { civitai: undefined, notFound: Date.now() });
+    return 'missing';
+  }
+  setInfo(x.file, { civitai: r.info, notFound: undefined });
+  return 'found';
+}
+let looking = false;
+/**
+ * The LoRAs not looked up yet (decision 489): not one found on Civitai, nor one Civitai did not have – that one has its
+ * own Look again. (One found before decision 483 has no page details yet – tags, description: it is looked up again.)
+ */
+const notLookedUp = () => (library || []).filter((x) => !x.why && !infoOf(x)?.notFound && (!infoOf(x)?.civitai || !Array.isArray(infoOf(x).civitai.tags)));
+/** The Look up button says how many are new; nothing to do, it says so and does nothing. */
+function lookUpButton() {
+  const b = $('#od-lora-civ-all');
+  if (!b) return;
+  const n = notLookedUp().length;
+  b.textContent = n ? `🔎 Look up ${n} new on Civitai` : '✓ All looked up on Civitai';
+  b.disabled = looking || !n;
+}
+async function lookUpAll() {
+  if (looking) return;
+  const todo = notLookedUp();
+  const status = $('#od-lora-status');
+  if (!todo.length) return (status.textContent = (library || []).length ? 'Every LoRA here is looked up already.' : 'No LoRAs on this phone yet.');
+  looking = true;
+  $('#od-lora-civ-all').disabled = true;
+  let found = 0;
+  let missing = 0;
+  const failed = [];
+  try {
+    for (let i = 0; i < todo.length; i++) {
+      const x = todo[i];
+      const say = (what) => (status.textContent = `${i + 1} of ${todo.length}, ${loraLabel(x.file)}: ${what}`);
+      try {
+        (await lookUp(x, say)) === 'found' ? found++ : missing++;
+      } catch (e) {
+        failed.push(`${loraLabel(x.file)} (${e?.message || e})`);
+      }
+      await attachCivitai();
+      renderLibrary();
+    }
+    status.textContent = [`Found ${found} on Civitai`, missing && `${missing} not there (made elsewhere, or taken down)`, failed.length && `could not look up ${failed.join('; ')}`].filter(Boolean).join(' · ') + '.';
+  } finally {
+    looking = false;
+    lookUpButton();
+  }
+}
+/** The words Civitai lists go with the file's entry, where loraWords and the chat model's list read them. */
+async function attachCivitai() {
+  library = (library || []).map((x) => {
+    const civ = infoOf(x)?.civitai;
+    const { civWords, brief, ...rest } = x;
+    const b = loraBrief(civ, loraLabel(x.file)); // decision 483: what it is, for a chat model's make_image
+    return { ...rest, ...(civ?.words?.length ? { civWords: civ.words } : {}), ...(b ? { brief: b } : {}) };
+  });
+}
+const openPage = (url) => import('./extras.js').then((m) => m.openExternal(url)).catch(() => window.open(url, '_blank'));
+
+/** A file's Civitai part in the library: its example picture, name, base model, words, and its page; or a way to look it up. */
+function civBox(x) {
+  const box = el('div', 'od-lora-civ');
+  const info = infoOf(x);
+  const civ = info?.civitai;
+  const ask = (label) => {
+    const b = el('button', 'ghost-btn small od-lora-civ-ask', label);
+    b.type = 'button';
+    b.onclick = async () => {
+      if (looking) return;
+      looking = true;
+      b.disabled = true;
+      try {
+        const r = await lookUp(x, (w) => (b.textContent = w));
+        await attachCivitai();
+        toast(r === 'found' ? `${loraLabel(x.file)} found on Civitai` : `${loraLabel(x.file)} is not on Civitai`);
+      } catch (e) {
+        toast(`Could not look it up: ${e?.message || e}`, 5000);
+      } finally {
+        looking = false;
+        renderLibrary();
+        showLoras();
+      }
+    };
+    return b;
+  };
+  if (!civ) {
+    if (x.why) return box;
+    if (info?.notFound) box.append(el('span', 'dim od-lora-civ-none', `Not on Civitai (looked ${new Date(info.notFound).toLocaleDateString()})`), ask('Look again'));
+    else box.append(ask('🔎 Look up on Civitai'));
+    return box;
+  }
+  const shown = civ.images || [];
+  let at = 0;
+  const later = []; // the example goes under the name, base model and words
+  if (shown.length) {
+    const fig = el('figure', 'od-lora-civ-pic');
+    const img = el('img');
+    img.alt = `An example made with ${civ.model}`;
+    img.loading = 'lazy';
+    img.referrerPolicy = 'no-referrer';
+    const cap = el('figcaption', 'dim');
+    const use = el('button', 'ghost-btn small od-lora-civ-prompt', 'Use its prompt');
+    use.type = 'button';
+    const draw = () => {
+      const im = shown[at];
+      img.src = civitaiThumb(im.url);
+      fig.classList.toggle('blur', im.nsfw >= BLUR_FROM && !fig.dataset.seen);
+      cap.textContent = [shown.length > 1 ? `${at + 1}/${shown.length}` : '', exampleLine(im)].filter(Boolean).join(' · ');
+      use.hidden = !im.prompt;
+    };
+    // tapped: a blurred one is shown; then the next example
+    img.onclick = () => {
+      if (fig.classList.contains('blur')) {
+        fig.dataset.seen = '1';
+        return draw();
+      }
+      at = (at + 1) % shown.length;
+      draw();
+    };
+    use.onclick = () => {
+      const im = shown[at];
+      const box2 = $('#od-prompt');
+      if (!box2 || !im.prompt) return;
+      box2.value = im.prompt;
+      box2.dispatchEvent(new Event('input', { bubbles: true }));
+      const neg = $('#od-negative');
+      if (neg && im.negative) {
+        neg.value = im.negative;
+        neg.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      toast(`The example’s prompt is in the Studio${exampleLine(im) ? ` – it was made with ${exampleLine(im)}` : ''}`, 5000);
+    };
+    fig.append(img, cap);
+    later.push(fig, use);
+    draw();
+  }
+  const head = el('div', 'od-lora-civ-head');
+  head.append(el('b', null, [civ.model, civ.version].filter(Boolean).join(' · ')));
+  const page = el('button', 'ghost-btn small od-lora-civ-page', '↗ Civitai');
+  page.type = 'button';
+  page.onclick = () => openPage(civ.url);
+  const again = ask('↻');
+  again.setAttribute('aria-label', 'Look it up on Civitai again');
+  head.append(el('span', 'row gap-sm'));
+  head.lastChild.append(again, page);
+  box.append(head);
+  const note = baseModelNote(civ.baseModel);
+  box.append(el('span', note ? 'od-lora-civ-base warn' : 'dim od-lora-civ-base', note || `Base model: ${civ.baseModel || 'not said'}`));
+  // decision 483: what its page says it is – tags, the strength suggested, the description (tap for all of it)
+  const facts = [civ.tags?.length && civ.tags.join(', '), civ.weight && `strength ${civ.weight} suggested`].filter(Boolean).join(' · ');
+  if (facts) box.append(el('span', 'dim od-lora-civ-facts', facts));
+  if (civ.about) {
+    const about = el('p', 'dim od-lora-civ-about', civ.about);
+    about.title = 'Tap for all of it';
+    about.onclick = () => about.classList.toggle('open');
+    box.append(about);
+  }
+  if (civ.words?.length) {
+    const chips = el('div', 'od-lora-chips');
+    chips.append(el('span', 'dim od-lora-wlabel', 'Civitai trigger words:'));
+    for (const w of civ.words) chips.append(wordChip(w, 'trig'));
+    box.append(chips);
+  } else box.append(el('span', 'dim', 'Its page lists no trigger words.'));
+  box.append(...later);
+  return box;
+}
+
 /** A word chip: tapped, the word goes at the end of the prompt. */
 function wordChip(w, cls) {
   const b = el('button', `od-lora-word ${cls}`);
@@ -66,7 +269,7 @@ function wordsBox(file) {
   const { triggers, tags, typed } = loraWords(entryOf(file), typedWords(file));
   const trig = el('div', 'od-lora-chips');
   if (triggers.length) {
-    trig.append(el('span', 'dim od-lora-wlabel', typed ? 'Your words:' : 'Trigger words:'));
+    trig.append(el('span', 'dim od-lora-wlabel', typed ? 'Your words:' : loraWords(entryOf(file), typedWords(file)).civitai ? 'Civitai trigger words:' : 'Trigger words:'));
     for (const w of triggers) trig.append(wordChip(w, 'trig'));
   } else trig.append(el('span', 'dim od-lora-wlabel', library ? 'Its file names no trigger words.' : ''));
   const edit = el('button', 'ghost-btn small od-lora-edit', typed ? '✎' : triggers.length ? '✎' : '✎ Type them');
@@ -100,6 +303,7 @@ async function loadLibrary() {
   if (!Dream?.listLoras) return [];
   const r = await Dream.listLoras().catch(() => null);
   library = Array.isArray(r?.loras) ? r.loras : [];
+  await attachCivitai();
   return library;
 }
 
@@ -149,6 +353,7 @@ export function showLoras() {
 function renderLibrary() {
   const box = $('#od-lora-lib');
   box.innerHTML = '';
+  lookUpButton();
   const picked = lorasPicked();
   $('#od-lora-empty').hidden = !!library?.length;
   for (const x of library || []) {
@@ -170,10 +375,13 @@ function renderLibrary() {
       if (!(await confirmSheet(`Delete ${loraLabel(x.file)} from this phone?`, 'Pictures made with it stay.'))) return;
       await Dream.deleteLora({ file: x.file }).catch((e) => toast(e?.message || String(e)));
       setTypedWords(x.file, []);
+      setInfo(x.file, null);
       setPicked(lorasPicked().filter((p) => p.file !== x.file));
       await loadLibrary();
       renderLibrary();
     };
+    const civ = civBox(x);
+    if (civ.childNodes.length) row.append(civ);
     box.append(row);
   }
 }
@@ -205,6 +413,25 @@ async function importOne() {
     await loadLibrary();
     if (lorasPicked().length < MAX_LORAS && !lorasPicked().some((p) => p.file === r.file)) setPicked([...lorasPicked(), { file: r.file, strength: 1 }]);
     renderLibrary();
+    // decision 489: looked up on Civitai at once (unless turned off) – not left for you to find in the list
+    const x = (library || []).find((e) => e.file === r.file);
+    if (autoLookUp() && x && !x.why && !looking) {
+      const added = status.textContent;
+      looking = true;
+      lookUpButton();
+      try {
+        const got = await lookUp(x, (w) => (status.textContent = `${added} Civitai: ${w}`));
+        await attachCivitai();
+        const civ = infoOf(x)?.civitai;
+        status.textContent = `${added} ${got === 'found' ? `On Civitai: ${civ?.model || ''}${civ?.version ? ` · ${civ.version}` : ''}.` : 'Not on Civitai.'}`;
+      } catch (e) {
+        status.textContent = `${added} Could not look it up on Civitai: ${e?.message || e}`;
+      } finally {
+        looking = false;
+        renderLibrary();
+        showLoras();
+      }
+    }
   } catch (e) {
     status.textContent = /cancelled/.test(e?.message || '') ? 'Stopped.' : e?.message || String(e);
   } finally {
@@ -215,9 +442,182 @@ async function importOne() {
   }
 }
 
+/** A LoRA added is looked up on Civitai at once (decision 489) – on unless turned off under Look up. */
+const autoLookUp = () => od().loraAutoLookUp !== false;
+
+// ---------- decision 485: finding Anima LoRAs on Civitai, and downloading them here ----------
+let found = []; // the result cards' models, as parseCivitaiModelItem makes them
+let nextPage = '';
+const civKey = () => String(state.settings.civitaiKey || '').trim();
+const civJson = async (url) => {
+  const r = await civGet(url);
+  if (r.status === 404) throw new Error('Civitai has no such model');
+  if (r.status === 429) throw new Error('Civitai is busy – try again in a minute');
+  if (r.status < 200 || r.status >= 300) throw new Error(`Civitai answered ${r.status}`);
+  try {
+    return JSON.parse(r.body);
+  } catch {
+    throw new Error('Civitai answered something that is not its usual reply');
+  }
+};
+/** On this phone already: a file whose fingerprint is that file's. */
+const haveSha = (sha) => Object.values(infoAll()).some((i) => i?.sha256 === sha);
+
+async function findOnCivitai(more = false) {
+  const status = $('#od-civ-status');
+  const q = $('#od-civ-q').value.trim();
+  $('#od-civ-go').disabled = true;
+  try {
+    if (!more) {
+      found = [];
+      nextPage = '';
+    }
+    const ref = more ? null : parseCivitaiRef(q);
+    if (ref) {
+      // a link: that model (a download link names a version only: its model is asked for first)
+      status.textContent = 'Asking Civitai for that model…';
+      const modelId = ref.modelId || (await civJson(`${CIVITAI}/api/v1/model-versions/${ref.versionId}`)).modelId;
+      const item = parseCivitaiModelItem(await civJson(`${CIVITAI}/api/v1/models/${modelId}`));
+      if (!item) throw new Error('That model has no .safetensors file to download');
+      if (ref.versionId) item.versions.sort((a, b) => (b.versionId === ref.versionId) - (a.versionId === ref.versionId));
+      found = [item];
+    } else {
+      status.textContent = more ? 'Asking Civitai for more…' : q ? `Looking for “${q}” among Anima LoRAs…` : 'Asking Civitai for the most downloaded Anima LoRAs…';
+      const r = parseCivitaiSearch(await civJson(more ? nextPage : civitaiSearchUrl(q)));
+      found = [...found, ...r.items];
+      nextPage = r.next;
+    }
+    status.textContent = found.length ? '' : 'Nothing found.';
+  } catch (e) {
+    status.textContent = `Could not ask Civitai: ${e?.message || e}`;
+  } finally {
+    $('#od-civ-go').disabled = false;
+    $('#od-civ-more').hidden = !nextPage;
+    renderFound();
+  }
+}
+
+const downloading = new Map(); // versionId → what it says while it downloads
+function renderFound() {
+  const box = $('#od-civ-results');
+  box.innerHTML = '';
+  for (const item of found) {
+    const card = el('div', 'od-lora-item od-civ-item');
+    let v = item.versions[0];
+    const info = el('div', 'od-lora-info');
+    info.append(el('b', 'od-lora-name', item.name), el('span', 'dim od-lora-meta', [item.creator && `by ${item.creator}`, `${item.downloads.toLocaleString()} downloads`].filter(Boolean).join(' · ')));
+    card.append(info);
+    const body = el('div', 'od-lora-civ');
+    const draw = () => {
+      body.innerHTML = '';
+      if (item.versions.length > 1) {
+        const sel = el('select', 'field small od-civ-ver');
+        sel.setAttribute('aria-label', `Version of ${item.name}`);
+        for (const x of item.versions) sel.append(new Option(`${x.name || x.versionId}${x.baseModel ? ` · ${x.baseModel}` : ''}`, String(x.versionId)));
+        sel.value = String(v.versionId);
+        sel.onchange = () => {
+          v = item.versions.find((x) => String(x.versionId) === sel.value) || v;
+          draw();
+        };
+        body.append(sel);
+      }
+      const im = v.info?.images?.[0];
+      if (im) {
+        const fig = el('figure', 'od-lora-civ-pic');
+        const img = el('img');
+        img.alt = `An example made with ${item.name}`;
+        img.loading = 'lazy';
+        img.referrerPolicy = 'no-referrer';
+        img.src = civitaiThumb(im.url);
+        if (im.nsfw >= BLUR_FROM) fig.classList.add('blur');
+        img.onclick = () => fig.classList.remove('blur');
+        fig.append(img);
+        body.append(fig);
+      }
+      const note = baseModelNote(v.baseModel);
+      body.append(el('span', note ? 'od-lora-civ-base warn' : 'dim od-lora-civ-base', [note || `Base model: ${v.baseModel || 'not said'}`, fmtBytes(v.file.bytes)].join(' · ')));
+      if (v.info?.words?.length) body.append(el('span', 'dim od-civ-words', `Trigger words: ${v.info.words.join(', ')}`));
+      const row = el('div', 'row gap-sm');
+      const have = haveSha(v.file.sha256);
+      const busy = downloading.get(v.versionId);
+      const get = el('button', 'ghost-btn small od-civ-get', have ? '✓ On this phone' : busy ? 'Stop' : '⬇ Download');
+      get.type = 'button';
+      get.disabled = have;
+      get.onclick = () => (busy ? Store?.cancel?.({ id: `civ-${v.versionId}` }) : download(item, v));
+      const page = el('button', 'ghost-btn small', '↗ Civitai');
+      page.type = 'button';
+      page.onclick = () => openPage(`${CIVITAI}/models/${item.modelId}?modelVersionId=${v.versionId}`);
+      row.append(get, page);
+      body.append(row);
+      if (busy) body.append(el('span', 'dim od-civ-progress', busy));
+    };
+    draw();
+    card.append(body);
+    box.append(card);
+  }
+}
+
+async function download(item, v) {
+  if (!Store?.download) return toast('Downloading runs in the Android app');
+  if (!civKey()) {
+    $('#od-civ-key').focus();
+    return toast('Civitai asks for an API key to download: paste yours under the search (civitai.com › Account settings › API keys)', 7000);
+  }
+  if (!library) await loadLibrary();
+  const id = `civ-${v.versionId}`;
+  const name = loraFileName(v.file.name, (library || []).map((x) => x.file));
+  downloading.set(v.versionId, 'starting…');
+  renderFound();
+  const subs = [];
+  const done = new Promise((resolve) => {
+    subs.push(Store.addListener('progress', (e) => e.id === id && (downloading.set(v.versionId, `${fmtBytes(e.done)}${e.total > 0 ? ` of ${fmtBytes(e.total)}` : ''}`), renderFound())));
+    subs.push(Store.addListener('finished', (e) => e.id === id && resolve(e)));
+  });
+  try {
+    await Store.download({ id, url: withCivitaiKey(v.file.url, civKey()), name, folder: 'anima-loras', size: v.file.exact ? v.file.bytes : 0, sha256: v.file.sha256 });
+    const end = await done;
+    if (!end.ok) {
+      const err = String(end.error || 'it did not finish');
+      throw new Error(/HTTP 40[13]/.test(err) ? 'Civitai did not take the API key (check it, or that the model may be downloaded)' : /sha|checksum|size/i.test(err) ? 'what came was not the file Civitai lists – nothing was kept' : err);
+    }
+    // the file: what Civitai says of it is kept with it, as a lookup would (its fingerprint is Civitai's own)
+    await loadLibrary();
+    const x = (library || []).find((e) => e.file === name);
+    setInfo(name, { sha256: v.file.sha256, bytes: x?.bytes ?? v.file.bytes, mtime: x?.mtime, civitai: v.info || undefined, notFound: undefined });
+    await attachCivitai();
+    renderLibrary();
+    toast(x?.why ? `${item.name} is on this phone, but Anima Turbo cannot use it: ${x.why}` : `${item.name} is on this phone – ＋ Use it in the list`, 5000);
+  } catch (e) {
+    toast(`Could not download ${item.name}: ${e?.message || e}`, 7000);
+  } finally {
+    downloading.delete(v.versionId);
+    for (const s2 of subs) (await s2)?.remove?.();
+    renderFound();
+  }
+}
+
 export function wireLoras() {
   if (!$('#od-lora-sec')) return;
   $('#od-lora-add').onclick = () => openLibrary();
   $('#od-lora-import').onclick = () => importOne();
   $('#od-lora-cancel').onclick = () => Dream?.cancelImport?.({ folder: 'anima-loras' });
+  $('#od-lora-civ-all').onclick = () => lookUpAll();
+  const auto = $('#od-lora-civ-auto');
+  auto.checked = autoLookUp();
+  auto.onchange = () => {
+    od().loraAutoLookUp = auto.checked;
+    saveSettings(state.settings);
+  };
+  $('#od-civ-go').onclick = () => findOnCivitai();
+  $('#od-civ-more').onclick = () => findOnCivitai(true);
+  $('#od-civ-q').addEventListener('keydown', (e) => e.key === 'Enter' && (e.preventDefault(), findOnCivitai())); // a listener: a property returning false ate every other key (340)
+  // opened the first time: the most downloaded ones, to look through
+  $('#od-civ-find').addEventListener('toggle', () => $('#od-civ-find').open && !found.length && findOnCivitai());
+  const key = $('#od-civ-key');
+  key.value = civKey();
+  key.onchange = () => {
+    state.settings.civitaiKey = key.value.trim();
+    saveSettings(state.settings);
+    toast(key.value.trim() ? 'Civitai key kept on this phone' : 'Civitai key removed');
+  };
 }

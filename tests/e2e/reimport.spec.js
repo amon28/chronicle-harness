@@ -40,7 +40,8 @@ test('a character imported from a chub link can be re-imported: changes are list
   await app.evaluate(() => globalThis.__ocmClearReimportChecks());
   await app.click('.persona-pick:has-text("Seraphina")');
   const btn = app.locator('.cv-reimport button', { hasText: 'Update from chub.ai' });
-  await expect(btn).toBeVisible();
+  // the check reads the card from the site again: on a busy CI runner that took more than the usual 5 s
+  await expect(btn).toBeVisible({ timeout: 15000 });
   await expect(app.locator('.cv-reimport')).toContainText('Changed there: description, +1 greeting');
   await btn.click();
   await expect(app.locator('#toast')).toContainText('Updated Seraphina: description, +1 greeting');

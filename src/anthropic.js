@@ -3,6 +3,7 @@
 // Chronicle speaks OpenAI chat format inside (system/user/assistant/tool messages, tool_calls, image_url parts);
 // this file converts that to the Messages API and the SDK's stream events back to streamChat's callbacks.
 // Everything here except runAnthropicStream / listAnthropicModels / goStreamFetch is pure.
+import { plainNetworkError } from './transient.js';
 
 export const ANTHROPIC_DEFAULT_MODEL = 'claude-opus-5-5';
 export const ANTHROPIC_BASE = 'https://api.anthropic.com';
@@ -288,7 +289,8 @@ export function describeAnthropicError(e, A) {
   if (A && e instanceof A.RateLimitError) return `HTTP 429 – Anthropic rate limit reached: ${detail()}. Wait a moment, or check your limits at platform.claude.com.`;
   if (A && e instanceof A.OverloadedError) return `HTTP 529 – Anthropic is overloaded right now (${detail()}); retry shortly.`;
   // SDK 1.17 wraps the network's own error (a dropped connection mid-reply, an SSL reset) as `cause`, with a fixed message
-  if (A && e instanceof A.APIConnectionError) return `Network error talking to Anthropic (${e.cause?.message || e.message}).`;
+  // (decision 488: a TLS error said plainly – the library's own words told nothing of what to do)
+  if (A && e instanceof A.APIConnectionError) return plainNetworkError(e.cause?.message || e.message, 'Anthropic') || `Network error talking to Anthropic (${e.cause?.message || e.message}).`;
   if (A && e instanceof A.APIError && e.status) return `HTTP ${e.status} – ${detail()}`;
   if (A && e instanceof A.APIError) return detail() || 'Anthropic API error';
   return e?.message || String(e);

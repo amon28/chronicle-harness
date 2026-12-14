@@ -3,6 +3,7 @@
 import { localParts } from '../localfigures.js';
 import { Capacitor } from '@capacitor/core';
 import { isCcModel, setModelRoutes } from '../api.js';
+import { withOwnContext } from '../modelcaps.js';
 import { isErrorText, logError } from '../errorlog.js';
 import { loadSettings, saveSettings, cache, setSaveErrorHandler, setSecretsLostHandler } from '../store.js';
 import { renderMarkdown as mdRender } from '../markdown.js';
@@ -35,9 +36,11 @@ const el = (tag, cls, text) => {
 };
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
+const settingsAtStart = loadSettings();
 const state = {
-  settings: loadSettings(),
-  models: cache('models') || [],
+  settings: settingsAtStart,
+  // decision 502: the cached list with each endpoint's typed context (an endpoint whose list does not answer keeps these)
+  models: withOwnContext(cache('models') || [], settingsAtStart.providers),
   convs: [],
   current: null, // conversation object
   runs: new Map(), // chat id → { cancel } for every chat that is writing right now (they keep going in the background)
@@ -249,7 +252,13 @@ async function copyText(text) {
 
 const currentModel = () => state.models.find((m) => m.id === state.settings.model);
 /** Can this model see images? As the model list says. */
-const supportsImages = (m) => !!m?.modalities?.input?.some((x) => x.startsWith('image'));
+// what the list says, unless you said otherwise with 👁 on the model's row (decision 42, built in 507: it was written
+// down and never made)
+const listedImages = (m) => !!m?.modalities?.input?.some((x) => x.startsWith('image'));
+const supportsImages = (m) => {
+  const o = m?.id != null ? state.settings?.visionOverride?.[m.id] : undefined;
+  return typeof o === 'boolean' ? o : listedImages(m);
+};
 /**
  * The 🧠 levels a model takes, as OpenCode's list gives them. "off" too for an OpenCode Go model that can switch its
  * thinking off (reasoning.toggle) and runs on the Anthropic-style API – the way OpenCode's own client switches it off

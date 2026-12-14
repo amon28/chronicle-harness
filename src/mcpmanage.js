@@ -5,6 +5,7 @@
 // through the assistant: it cannot set a token, a header or a secret value – a server that needs one is added by the
 // user in Settings (or signed in there); what it lists hides values in commands and addresses.
 import { slug } from './mcp.js';
+import { stopBridge } from './mcpstdio.js';
 
 const fn = (name, description, properties, required = []) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
 
@@ -133,7 +134,7 @@ export async function runMcpManageTool(name, args, ctx) {
       if (!opt) throw new Error(`${reg} has ${h.options.length} way(s) to run it (option 0–${h.options.length - 1})`);
       const vars = opt.kind === 'remote' ? opt.headers : opt.env;
       const secret = vars.filter((v) => v.secret && v.required);
-      if (secret.length) return { ok: false, result: `${h.title} needs ${secret.map((v) => v.name).join(', ')}, which ${secret.length === 1 ? 'is a secret' : 'are secrets'} – those are the user's to enter. Ask them to add it in Settings › Connections › MCP servers › Find servers (search "${reg.split('/').pop()}"), where it asks for ${secret.length === 1 ? 'it' : 'them'}.`, display: { error: 'needs a secret' } };
+      if (secret.length) return { ok: false, result: `${h.title} needs ${secret.map((v) => v.name).join(', ')}, which ${secret.length === 1 ? 'is a secret' : 'are secrets'} – those are the user's to enter. Ask them to add it in Settings › Connections › MCP servers › Find a server in the MCP registry (search "${reg.split('/').pop()}"), where it asks for ${secret.length === 1 ? 'it' : 'them'}.`, display: { error: 'needs a secret' } };
       const values = {};
       for (const v of vars) {
         const given = args.values?.[v.name];
@@ -204,6 +205,7 @@ export async function runMcpManageTool(name, args, ctx) {
     if (no) return declined(no);
     sv.enabled = on;
     mm.commit();
+    if (!on) stopBridge(sv);
     const tested = on ? (await connect(sv)).text : '';
     await reload();
     return { ok: true, result: on ? `${sv.name} is on. ${tested}` : `${sv.name} is off; its tools are no longer offered.`, display: { path: sv.name } };
@@ -249,6 +251,7 @@ export async function runMcpManageTool(name, args, ctx) {
     if (no) return declined(no);
     s.mcpServers = list.filter((x) => x !== sv);
     mm.commit();
+    stopBridge(sv);
     await reload();
     return { ok: true, result: `Removed ${sv.name}.`, display: { path: sv.name } };
   }

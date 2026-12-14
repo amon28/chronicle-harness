@@ -17,7 +17,7 @@ import { upkeepShown, wireUpkeep } from './upkeep-ui.js';
 import { cancelOther, lanEngineNow, lanOffered, makeOnOther, paintEngineChoice, wireLanEngine } from './lanengine-ui.js';
 import { cleanPath, getWorkspace, shotName, wsPut } from '../sandbox.js';
 import { ASR_MODELS, asrBroken } from '../asr.js';
-import { chatImageAsk, turboSizes, mirrorUrl, engineOf, chipFit, chroniclePick, turboMemNote, IMAGE_MODELS, samplersFor, samplerFor, cutFrom1024, ownId, ownKind, ownModel, speedLines, MAX_REFS, ULTRAFIX_PROMPT, ultrafixSettings, ultrafixStrength, ultrafixable, ultrafixWhyNot, isDitFamily, customDims, editsWithPictures, startsFromPictures, guidesWithPictures, TURBO_GUIDE, guideWhyNot, clampGuide, strideFor, OUT_STEPS, THINK_STEPS, UPSCALERS, clampCfg, cleanCfgPart, cfgStepsFor, clampSteps, clampStrength, cleanSampler, cleanSeed, imageDims, npuVariant, shapeOf, upscalerBuild, upscalerFor, npuCanMake, SAMPLERS, familyOf, samplerName, sidesFor, TEXT_MODELS, allTextModels, ctxChoices, customFromHf, deviceLine, fileName, fmtBytes, ggufFiles, isHelperGguf, customHelpers, memoryWarning, modelIdOf, moeShare, streamsHere, npuBuild, picksFor, ramFor, ramGb, searchGguf, settingsOf, HELPERS, helperFor, helperOn, nearestSteps, stepName, stepsFor, stepsForHeat, suggestedFile, timingLine, tuned, urlOf, whyNot } from '../ondevice.js';
+import { chatImageAsk, turboSizes, mirrorUrl, engineOf, chipFit, chroniclePick, turboMemNote, IMAGE_MODELS, samplersFor, samplerFor, cutFrom1024, ownId, ownKind, ownModel, speedLines, MAX_REFS, ULTRAFIX_PROMPT, ultrafixSettings, ultrafixStrength, ultrafixable, ultrafixWhyNot, isDitFamily, customDims, editsWithPictures, startsFromPictures, guidesWithPictures, turboStarts, startWhyNot, SHARED_ENCODER, TURBO_ENCODER, TURBO_GUIDE, guideWhyNot, clampGuide, strideFor, OUT_STEPS, THINK_STEPS, UPSCALERS, clampCfg, cleanCfgPart, cfgStepsFor, clampSteps, clampStrength, cleanSampler, cleanSeed, imageDims, npuVariant, shapeOf, upscalerBuild, upscalerFor, npuCanMake, SAMPLERS, familyOf, samplerName, sidesFor, TEXT_MODELS, allTextModels, ctxChoices, customFromHf, deviceLine, draftFor, fileName, fmtBytes, ggufFiles, isHelperGguf, customHelpers, memoryWarning, modelIdOf, moeShare, streamsHere, npuBuild, picksFor, ramFor, ramGb, searchGguf, settingsOf, HELPERS, helperFor, helperOn, nearestSteps, stepName, stepsFor, stepsForHeat, suggestedFile, timingLine, tuned, urlOf, whyNot } from '../ondevice.js';
 import { checkLoaded, llamaSpeedTest, loadedLocal, localBusy, npuMathInUse, onLocalChange, retryGpu, setBeforeNative, setOnLengthRefused, setOnModelInfo, syncOnDevice, unloadLocal } from '../localllm.js';
 
 const native = Capacitor.isNativePlatform();
@@ -37,9 +37,25 @@ const progress = new Map(); // catalogue id → { done, total }
 let listening = null;
 const od = () => (state.settings.ondevice ||= { installed: {} });
 const installed = (m) => !!od().installed?.[m.id];
+/**
+ * Decision 495: one picture encoder for all Anima Turbo models (the shared one, at the sizes each makes); a model's own
+ * (in its zip, or added on its card before 495) first.
+ */
+function withEnc(m, kept) {
+  if (familyOf(m) !== 'animaturbo') return m;
+  const shared = od().encShared?.length ? od().encShared : od().installed?.[TURBO_ENCODER.id] ? TURBO_ENCODER.sizes : [];
+  const sizes = kept?.length ? kept : shared.filter((x) => turboSizes(m).includes(x));
+  if (sizes.length) m.encSizes = sizes;
+  else delete m.encSizes;
+  return m;
+}
+const ownModels = () => (od().own || []).map((e) => withEnc(ownModel(e), e.encSizes));
 /** Image models: the catalogue's, and your own (decision 318: converted here, or unpacked from a zip). */
-const ownModels = () => (od().own || []).map(ownModel);
-const imageModels = () => [...IMAGE_MODELS, ...ownModels()];
+function imageModels() {
+  const enc = od().encSizes || {};
+  for (const m of IMAGE_MODELS) withEnc(m, enc[m.id]);
+  return [...IMAGE_MODELS, ...ownModels()];
+}
 
 function listen() {
   if (!Store || listening) return listening;
@@ -219,6 +235,14 @@ async function getGuideReader() {
   od().installed[g.id] = { at: Date.now(), bytes: g.size, file: g.file };
   saveSettings(state.settings);
 }
+/** Decision 496: the picture encoder, downloaded once for every Anima Turbo model (13.8 MB, checked by its SHA-256). */
+async function getEncoder() {
+  const g = TURBO_ENCODER;
+  const r = await fetchOne(`enc:${g.id}`, { url: g.url, name: g.file, size: g.size, sha256: g.sha256 }, g.size);
+  if (!r.ok) throw new Error(r.cancelled ? 'cancelled' : `the picture encoder could not be downloaded: ${r.error}`);
+  od().installed[g.id] = { at: Date.now(), bytes: g.size, file: g.file };
+  saveSettings(state.settings);
+}
 async function removeUpscaler(u) {
   const b = upOf(u);
   if (!confirm(`Delete ${u.name} from this phone (${fmtBytes(b?.size || 0)})?`)) return;
@@ -264,6 +288,7 @@ async function remove(m) {
   else await Dream?.stop().catch(() => {});
   await Store?.remove({ name: fileName(m) }).catch(() => {});
   delete od().installed[m.id];
+  if (od().encSizes) delete od().encSizes[m.id]; // decision 494: its enc.bin went with its folder
   // its NPU build goes with it (the shared NPU runtime stays for the others)
   for (const id of Object.keys(od().installed)) if (id === `${m.id}-npu`) {
     await Store?.remove({ name: id }).catch(() => {});
@@ -276,7 +301,8 @@ async function remove(m) {
   }
   // a helper: the models it guessed for write without it at once, and what the speed test found with it goes (347 review)
   if (m.engine === 'helper') {
-    for (const [id, d] of Object.entries(od().draft || {})) if (d?.helper === true) od().draft[id] = { ...d, draft: 0, helper: false, helperWhy: 'it was deleted' };
+    // only the models this helper guessed for (decision 471: every model with any helper was switched off)
+    for (const [id, d] of Object.entries(od().draft || {})) if (d?.helper === true && helperFor(byId(id))?.id === m.id) od().draft[id] = { ...d, draft: 0, helper: false, helperWhy: 'it was deleted' };
     syncCustom();
   }
   // one added from Hugging Face goes from the list with its file
@@ -305,7 +331,7 @@ async function useInChat(m) {
   const id = modelIdOf(m);
   if (!state.models.some((x) => x.id === id)) await refreshModels(true);
   // as the picker (decision 303): a chat whose preset or character picks the model keeps this one for itself
-  hooks.ccLeave?.(); // a chat that had picked Claude Code is a normal chat again
+  if (hooks.ccLeave?.() === false) return; // a chat that had picked Claude Code is a normal chat again (not while it writes)
   const here = hooks.modelHere?.();
   if (here?.decides && state.current) {
     if (id === here.base) delete state.current.modelPin;
@@ -415,6 +441,7 @@ function row(m) {
       acts.append(g);
     }
     if (m.family === 'anima') acts.append(animaOptions(m));
+    if (familyOf(m) === 'animaturbo') acts.append(encoderButton(m));
     if (m.engine === 'asr' && !asrBroken(m)) {
       const t = el('button', 'primary-btn small', '🎙 Transcribe');
       t.onclick = () => hooks.openTranscribe?.();
@@ -509,6 +536,9 @@ function saveModelSettings(m, patch, { keepLoaded = false } = {}) {
   if (r) r.textContent = summaryLine(m, tuned(m));
   const where = document.querySelector(`#models-sheet .od-row[data-id="${m.id}"] .od-where`);
   if (where) whereBadge(m, where);
+  // decision 471: and the guessing line, which says ⚙'s On or Off now
+  const mtpEl = document.querySelector(`#models-sheet .od-row[data-id="${m.id}"] .od-mtp`);
+  if (mtpEl && 'mtp' in patch) mtpEl.textContent = mtpLine(m);
   // its ⚙ open: shown as now set
   const panel = document.querySelector(`#models-sheet .od-row[data-id="${m.id}"] .od-set`);
   if (panel && 'ctxRefused' in patch) panel.replaceWith(settingsPanel(m));
@@ -852,6 +882,11 @@ function render() {
   allTextModels()
     .filter((m) => m.engine === 'llama')
     .forEach((m) => gl.append(row(m)));
+  // a helper GGUF added from a repo (decision 459) while it comes in or is on the phone: its progress, Pause and Delete
+  // (decision 471: it had no row of its own – it could be deleted only from the ⚙ of a model from its repo)
+  customHelpers()
+    .filter((h) => installed(h) || progress.has(h.id))
+    .forEach((h) => gl.append(row(h)));
   const il = $('#od-image-list');
   il.innerHTML = '';
   // Chronicle's picks for this phone first (decision 383), then the ones on this phone (decision 335), each group in
@@ -1029,9 +1064,13 @@ function showImageChoices() {
 function editChoices(m) {
   const edits = editsWithPictures(m);
   $('#od-refs').hidden = !edits;
-  // Anima Turbo's engine has no picture encoder (decision 324): its picture is a guide to follow (decision 359)
-  const guides = guidesWithPictures(m);
-  $('#od-init-pick').textContent = edits ? '🖼 Edit a picture' : guides ? '🖼 Follow a picture’s layout' : '🖼 Start from a picture';
+  // Anima Turbo's engine without a picture encoder (decision 324): its picture is a guide to follow (decision 359);
+  // with one (decision 493) it starts from the picture, or follows its layout when that is picked
+  const both = turboStarts(m);
+  $('#od-turbo-pic-f').hidden = !both;
+  if (both) $('#od-turbo-pic').value = picMode();
+  const guides = guidesWithPictures(m, picMode());
+  $('#od-init-pick').textContent = edits ? '🖼 Edit a picture' : guides && !both ? '🖼 Follow a picture’s layout' : '🖼 Start from a picture';
   $('#od-init-pick').hidden = !!initPic || !startsFromPictures(m);
   $('#od-strength-f').hidden = guides;
   $('#od-guide-f').hidden = !guides;
@@ -1046,6 +1085,15 @@ function editChoices(m) {
   if (!edits && Number(st.value) > 0.95) st.value = '0.95';
   strengthLabel();
 }
+/** Decision 493: on an Anima Turbo model with a picture encoder, what its picture is: a start ('start') or a guide. */
+function picMode() {
+  return od().image?.turboPic === 'guide' ? 'guide' : 'start';
+}
+$('#od-turbo-pic').addEventListener('change', () => {
+  od().image = { ...(od().image || {}), turboPic: $('#od-turbo-pic').value === 'guide' ? 'guide' : 'start' };
+  saveSettings(state.settings);
+  editChoices(imageModels().find((x) => x.id === $('#od-img-model').value));
+});
 function strengthLabel() {
   const v = $('#od-strength').value;
   $('#od-strength-val').textContent = Number(v) >= 1 ? (initPic?.painted ? '1 – the painted part is made anew' : '1 – edit: the picture is a guide, the prompt says what changes') : v;
@@ -1182,7 +1230,7 @@ initImageTemplates({ current: studioParams, apply: applyParams, samplerName });
 function studioDims(m) {
   return $('#od-shape').value === 'custom' ? customDims(m, $('#od-w').value, $('#od-h').value) : imageDims($('#od-shape').value, $('#od-size').value, m);
 }
-initLoras({ Dream, model: () => imageModels().find((x) => x.id === $('#od-img-model').value), dims: () => studioDims(imageModels().find((x) => x.id === $('#od-img-model').value)) });
+initLoras({ Dream, Store, model: () => imageModels().find((x) => x.id === $('#od-img-model').value), dims: () => studioDims(imageModels().find((x) => x.id === $('#od-img-model').value)) });
 function sizeNote() {
   const m = imageModels().find((x) => x.id === $('#od-img-model').value);
   const custom = $('#od-shape').value === 'custom';
@@ -1242,17 +1290,18 @@ async function reconcile() {
   const r = await Store.list().catch(() => null);
   if (!r?.models) return;
   const have = new Map(r.models.map((f) => [f.name, f]));
-  onPhone = have;
+  // a one-file model downloaded part of the way (decision 509): known for its row's Resume / Delete – not as installed
+  onPhone = new Map([...(r.partial || []).filter((p) => !have.has(p.name)).map((p) => [p.name, { name: p.name, bytes: p.bytes, partial: true }]), ...have]);
   // the NPU runtime ships in the app since decision 312: the one earlier versions downloaded is gone
   if (od().qnn) delete od().qnn;
   // the upscalers too (decision 310 review): one deleted outside the app is no longer offered as on the phone
   // the guide reader too (359 review): one gone (a restored backup, a cleared folder) is fetched at the next guide
-  const entries = [...all(), TURBO_GUIDE, ...(device ? [...IMAGE_MODELS.map((m) => npuBuild(m, device)), ...UPSCALERS.map((u) => upscalerBuild(u, device))].filter(Boolean) : [])];
+  const entries = [...all(), TURBO_GUIDE, TURBO_ENCODER, ...(device ? [...IMAGE_MODELS.map((m) => npuBuild(m, device)), ...UPSCALERS.map((u) => upscalerBuild(u, device))].filter(Boolean) : [])];
   let changed = false;
   for (const m of entries) {
     const f = have.get(fileName(m));
     const ok = !!f && (m.files ? f.folder && f.bytes >= m.size : m.unzip ? f.folder : f.bytes === m.size);
-    const busy = progress.has(m.id) || progress.has(`up:${m.id}`) || progress.has(`guide:${m.id}`);
+    const busy = progress.has(m.id) || progress.has(`up:${m.id}`) || progress.has(`guide:${m.id}`) || progress.has(`enc:${m.id}`);
     if (ok && !od().installed[m.id] && !busy) {
       od().installed[m.id] = { at: Date.now(), bytes: m.size, found: true, ...(m.variant ? { variant: m.variant, file: fileName(m) } : {}) };
       changed = true;
@@ -1260,6 +1309,11 @@ async function reconcile() {
       delete od().installed[m.id];
       changed = true;
     }
+  }
+  // decision 495: the shared picture encoder deleted outside the app (or a cleared folder): no longer offered
+  if (od().encShared && !have.has(SHARED_ENCODER) && ownBusy !== SHARED_ENCODER) {
+    delete od().encShared;
+    changed = true;
   }
   // NPU builds from before decision 312 on a phone the app now has no NPU runtime for: they cannot run, so they are named
   // with their size and can be deleted (Image tab)
@@ -1351,8 +1405,12 @@ $('#od-asr-open').onclick = () => {
 let speedBusy = '';
 function mtpLine(m) {
   const d = od().draft?.[m.id];
-  if (!d) return 'MTP head: off until a speed test shows it is faster on this phone.';
-  return speedLines(m, d).join(' ');
+  // decision 471: ⚙'s On or Off wins over what the speed test chose, and the line says so (it told only the test's choice)
+  const mode = settingsOf(m).mtp;
+  const head = m.mtp && !helperFor(m) ? 'MTP head' : 'Helper model';
+  const set = mode === 'off' ? `${head}: off (set in ⚙).` : mode === 'on' ? `${head}: on (set in ⚙), guessing ${draftFor(m) || 2} ahead.` : '';
+  if (!d) return set || 'MTP head: off until a speed test shows it is faster on this phone.';
+  return [set, ...speedLines(m, d)].filter(Boolean).join(' ');
 }
 async function speedTest(m) {
   if (speedBusy) return;
@@ -1495,6 +1553,12 @@ setBeforeNative(() => {
   clearIdleStop();
   return letGo('text');
 });
+// decision 509: a transcription gets the memory too – the image engine lets go first, as for a text model
+hooks.freeForSpeech = async () => {
+  if (generating) throw new Error('an image is being made on this phone – wait for it, then transcribe');
+  clearIdleStop();
+  await letGo('speech');
+};
 // the engine that ran last (its key: kind, model, size patch…), for why the next start happens
 let lastEngine = '';
 /**
@@ -1590,7 +1654,7 @@ async function makeRemote(use, { prompt, negative = '', modelId = '', steps = 0,
     onProgress?.(null);
   }
 }
-async function makeHere({ prompt, negative = '', modelId = '', steps = 0, quality = 0, size = 0, shape = '', width = 0, height = 0, cfg = null, cfgPart = null, seed, sampler = '', start = null, startFrom = '', maskFrom = '', maskAreas = [], strength = null, guide = null, references = [], loras = [], convId = '', workspace = null, onStatus = () => {}, onProgress = null, signal = null, chat = false, forOther = false } = {}) {
+async function makeHere({ prompt, negative = '', modelId = '', steps = 0, quality = 0, size = 0, shape = '', width = 0, height = 0, cfg = null, cfgPart = null, seed, sampler = '', start = null, startFrom = '', maskFrom = '', maskAreas = [], strength = null, guide = null, turboPic = 'start', references = [], loras = [], convId = '', workspace = null, onStatus = () => {}, onProgress = null, signal = null, chat = false, forOther = false } = {}) {
   if (!Dream) throw new Error('Image making runs in the Android app');
   if (generating) throw new Error('a picture is being made on this phone already – wait for it');
   if (convertingNow) throw new Error('a model is being converted on this phone – wait for it'); // decision 318 review
@@ -1614,12 +1678,15 @@ async function makeHere({ prompt, negative = '', modelId = '', steps = 0, qualit
   const kind = familyOf(m);
   if ((start || references.some(Boolean)) && !startsFromPictures(m)) throw new Error(`${m.name} draws from a prompt only – it cannot start from a picture`);
   // decision 359: Anima Turbo follows a whole picture's layout and pose – nothing of it is kept as it is
-  const guided = !!start && guidesWithPictures(m);
-  if (guided && start.mask) throw new Error(`${m.name} cannot change only a part of a picture: it follows a whole picture's layout and pose, and draws it anew. Leave out the mask, or pick another model`);
+  const guided = !!start && guidesWithPictures(m, turboPic);
+  if (guided && start.mask) throw new Error(turboStarts(m) ? `${m.name} follows a picture's layout here, so a part of it cannot be kept – pick "Start from it" to change only the painted part` : `${m.name} cannot change only a part of a picture: it follows a whole picture's layout and pose, and draws it anew. Leave out the mask, or pick another model (or add a picture encoder to it: decision 493)`);
   // a chat model's steps, CFG, sampler and size as this model takes them (decision 435): what it cannot take is the
   // Studio's, and said in the tool's result
   let notUsed = [];
   let askedDims = null;
+  // decision 471: a chat model that asks for a size and no shape gets a square, not the Studio's own size – that one
+  // takes its width and height and dropped the size, with no word in the result
+  if (chat && Number(size) > 0 && !shape && pref.shape === 'custom') shape = 'square';
   if (chat) ({ steps, cfg, sampler, size, notUsed, dims: askedDims = null } = chatImageAsk(m, { steps, quality, cfg, sampler, size, shape: shape || pref.shape || 'square' }, sidesFor(m, npuInstalled(m))));
   if (signal?.aborted) throw new Error('cancelled');
   generating = true;
@@ -1637,6 +1704,8 @@ async function makeHere({ prompt, negative = '', modelId = '', steps = 0, qualit
     const dims = want === 'custom' ? customDims(m, width || pref.cw, height || pref.ch) : askedDims || imageDims(want, sides.includes(Number(size)) ? Number(size) : pref.size, m);
     device = (await Store?.device().catch(() => null)) || device; // how hot the phone is now
     if (guided && guideWhyNot(dims)) throw new Error(`${m.name}: ${guideWhyNot(dims)}`);
+    // decision 493: a start picture at a size the model's picture encoder has
+    if (start && !guided && startWhyNot(m, dims)) throw new Error(`${m.name} cannot start from a picture at this size: ${startWhyNot(m, dims)}`);
     // decision 369: LoRAs through the size's slot graph – only a build that has one for this size
     const useLoras = kind === 'animaturbo' ? lorasInUse(loras) : [];
     if (useLoras.length && loraWhyNot(m, dims)) throw new Error(`LoRAs: ${loraWhyNot(m, dims)}`);
@@ -1713,7 +1782,7 @@ async function makeHere({ prompt, negative = '', modelId = '', steps = 0, qualit
         saveSettings(state.settings);
       }
       // Low RAM off (decision 334): the engine stopping is most likely all of it not fitting at once – not said after
-      // a Stop (the Image tab's has no signal), for a missing file or a refusal, nor to a phone borrowing this one;
+      // a Stop (the Image tab passes its signal too since decision 471), for a missing file or a refusal, nor to a phone borrowing this one;
       // read from the message's start, not the engine's log after it
       if (anima && !anima.lowram && !forOther && !signal?.aborted && err instanceof Error && !/cancelled|not complete|no NPU runtime|not part of this build|answered 4\d\d/i.test(err.message.slice(0, 60))) err.message = `${err.message} – Low RAM is off for this model; turn it back on if this happens again`;
       throw err;
@@ -1978,8 +2047,9 @@ function clearInit() {
 function initNote() {
   const n = $('#od-init-note');
   if (!initPic) return (n.textContent = '');
-  if (guidesWithPictures(imageModels().find((x) => x.id === $('#od-img-model').value))) {
-    n.textContent = 'The new picture keeps this one’s layout and pose; its colours and details come from the prompt.';
+  const m = imageModels().find((x) => x.id === $('#od-img-model').value);
+  if (guidesWithPictures(m, picMode())) {
+    n.textContent = 'The new picture keeps this one’s layout and pose; its colours and details come from the prompt.' + (turboStarts(m) ? '' : ` To start from it (and paint a part), get the picture encoder on the model’s card (${fmtBytes(TURBO_ENCODER.size)}).`);
     return;
   }
   n.textContent = initPic.painted ? 'Only the painted part changes; the rest is kept.' : 'The whole picture changes by this much. Paint over a part to change only that.';
@@ -2194,7 +2264,8 @@ hooks.makeImage = async (o) => {
     // decision 458: a 4× copy that could not be saved is said – the file named is the 1× one then
     let saveErr = '';
     const saved = r.convId ? await keepInWorkspace(r.convId, u.b64, r.seed, o.workspace, { suffix: '-4x', ext: 'jpg' }).catch((e) => ((saveErr = e?.message || 'it could not be written'), '')) : '';
-    await remember({ ...r, b64: u.b64, width: u.width, height: u.height }, { kind: '4x', prompt: o.prompt, negative: o.negative });
+    // decision 510: with the LoRAs' trigger words, as the 1× copy has them
+    await remember({ ...r, b64: u.b64, width: u.width, height: u.height }, { kind: '4x', prompt, negative: o.negative });
     return { ...r, url: await chatCopy(u.url), b64: u.b64, width: u.width, height: u.height, upscaled: true, saved: saved || r.saved, ...(saveErr ? { upscaleNote: `The 4× picture could not be saved in the workspace (${saveErr}); the file named is the picture before it was made sharper (${r.width}×${r.height}).` } : {}) };
   } catch (err) {
     return { ...r, upscaleNote: `It was not made 4× sharper: ${err.message}.` };
@@ -2224,11 +2295,12 @@ hooks.imageChoices = () => {
   const have = imageModels().filter(installed);
   if (!Dream || !have.length) return null;
   const def = (have.find((x) => x.id === od().image?.model) || have[0]).id;
-  return { models: have.map((m) => ({ id: m.id, name: m.name, style: m.style || '', family: familyOf(m), loraSizes: Array.isArray(m.loraSizes) ? m.loraSizes : [], picked: m.id === def, set: settingsLine(m) })), loras: loraLibrary().map(({ file, triggers, tags, why }) => ({ file, triggers, tags, why })), words: od().loraWords || {} };
+  return { models: have.map((m) => ({ id: m.id, name: m.name, style: m.style || '', family: familyOf(m), loraSizes: Array.isArray(m.loraSizes) ? m.loraSizes : [], picked: m.id === def, set: settingsLine(m) })), loras: loraLibrary().map(({ file, triggers, tags, why, civWords, brief }) => ({ file, triggers, tags, why, ...(civWords ? { civWords } : {}), ...(brief ? { brief } : {}) })), words: od().loraWords || {} };
 };
 // the LoRA files are listed once at start for it (the Studio reads them again when opened, and after an import)
 if (Dream) setTimeout(() => refreshLoraLibrary().catch(() => {}), 3000);
 
+let genAbort = null; // the Studio's Generate: aborted by Stop (decision 471)
 async function generate() {
   if (!Dream) return toast('Image making runs in the Android app');
   if (generating) return;
@@ -2256,14 +2328,17 @@ async function generate() {
   };
   const made = [];
   stopBatch = false;
+  // decision 471: a Stop before the engine had the request (a text model unloading first) was forgotten and the picture
+  // made anyway – the engine's own flag is set again when the request arrives. The batch's own signal is checked first
+  genAbort = new AbortController();
   try {
     const seed0 = cleanSeed($('#od-seed').value);
     // what was set when Generate was pressed, for every picture of the batch (decision 315 review)
     const m = imageModels().find((x) => x.id === $('#od-img-model').value);
-    const ask = { prompt, negative: $('#od-negative').value.trim(), modelId: $('#od-img-model').value, steps: clampSteps($('#od-steps').value), size: Number($('#od-size').value) || 512, shape: initPic?.shape || $('#od-shape').value, width: Number($('#od-w').value) || 0, height: Number($('#od-h').value) || 0, cfg: clampCfg($('#od-cfg').value), cfgPart: cleanCfgPart($('#od-cfg-part').value), sampler: $('#od-sampler').value, start: initPic ? { canvas: initPic.canvas, mask: initPic.painted && !guidesWithPictures(m) ? initPic.mask : null } : null, strength: $('#od-strength').value, guide: $('#od-guide').value, references: editsWithPictures(m) ? refPics.map((x) => x.b64) : [], loras: familyOf(m) === 'animaturbo' ? lorasPicked() : [], convId: state.current?.messages?.length ? state.current.id : '' };
+    const ask = { prompt, negative: $('#od-negative').value.trim(), modelId: $('#od-img-model').value, steps: clampSteps($('#od-steps').value), size: Number($('#od-size').value) || 512, shape: initPic?.shape || $('#od-shape').value, width: Number($('#od-w').value) || 0, height: Number($('#od-h').value) || 0, cfg: clampCfg($('#od-cfg').value), cfgPart: cleanCfgPart($('#od-cfg-part').value), sampler: $('#od-sampler').value, start: initPic ? { canvas: initPic.canvas, mask: initPic.painted && !guidesWithPictures(m, picMode()) ? initPic.mask : null } : null, turboPic: picMode(), strength: $('#od-strength').value, guide: $('#od-guide').value, references: editsWithPictures(m) ? refPics.map((x) => x.b64) : [], loras: familyOf(m) === 'animaturbo' ? lorasPicked() : [], convId: state.current?.messages?.length ? state.current.id : '' };
     for (; at <= count && !stopBatch; at++) {
       // past the largest seed: from 0 again, so each picture still has its own
-      const r = await makeImage({ ...ask, seed: seed0 === undefined ? '' : (seed0 + at - 1) % 2147483648, onStatus: (t) => (status.textContent = !live.hidden && /^Step \d/.test(t) ? `${tag(at)}Making the picture…` : t), onProgress });
+      const r = await makeImage({ ...ask, signal: genAbort.signal, seed: seed0 === undefined ? '' : (seed0 + at - 1) % 2147483648, onStatus: (t) => (status.textContent = !live.hidden && /^Step \d/.test(t) ? `${tag(at)}Making the picture…` : t), onProgress });
       const how = r.change != null ? ` · changed ${Math.round(r.change * 100)}% of the ${r.painted ? 'painted part' : 'start picture'}` : r.guide != null ? ` · following the guide picture's layout (${r.guide})` : '';
       const refs = r.references ? ` · took from ${r.references} more picture${r.references === 1 ? '' : 's'}` : '';
       r.line = `Made ${r.width} × ${r.height} ${r.where} in ${r.seconds} s${timingLine(r.parts, r.seconds * 1000)} · ${r.steps} steps · CFG ${r.cfg}${r.cfgSteps ? ` on the first ${r.cfgSteps}` : ''} · ${r.samplerName} · seed ${r.seed}${r.loras?.length ? ` · LoRA ${loraLine(r.loras)}${r.loraNote ? ` (${r.loraNote})` : ''}` : ''}${how}${refs}${r.saved ? ` · saved in this chat's workspace as ${r.saved}` : ''}${r.npuSkipped ? ` (not on the NPU: ${r.npuSkipped})` : r.npuName && r.backend !== 'npu' ? ` (the NPU refused: ${String(r.npuError || 'no reason given').slice(0, 120)})` : ''}`;
@@ -2319,6 +2394,7 @@ hooks.stopLocalWork = () => {
   for (const id of progress.keys()) Store?.cancel({ id }).catch(() => {});
   if (generating) {
     stopBatch = true;
+    genAbort?.abort();
     Dream?.cancel().catch(() => {});
   }
 };
@@ -2542,6 +2618,72 @@ function animaOptions(m) {
   return box;
 }
 
+/**
+ * Decision 493: an Anima Turbo model of your own gets its picture encoder (enc.bin, built on the PC: the tiny Wan 2.1
+ * encoder, the same for every Anima build) – then it starts from a picture and redraws a painted part.
+ */
+function encoderButton(m) {
+  if (IMAGE_MODELS.includes(m)) withEnc(m, od().encSizes?.[m.id]);
+  const has = turboStarts(m);
+  // decision 496: the published one, downloaded; a file of one's own stays the other way
+  if (!has) {
+    const box = el('span', 'od-enc');
+    const dl = el('button', 'ghost-btn small od-enc-get', progress.has(`enc:${TURBO_ENCODER.id}`) ? 'Getting the picture encoder…' : `⬇ Picture encoder · ${fmtBytes(TURBO_ENCODER.size)}`);
+    dl.title = 'Optional: lets every Anima Turbo model start from a picture and change only a painted part (the tiny Wan 2.1 encoder, MIT licence, built for the 8 Elite). One download for all of them.';
+    dl.disabled = progress.has(`enc:${TURBO_ENCODER.id}`);
+    dl.onclick = async () => {
+      if (generating) return toast('A picture is being made – wait for it');
+      dl.disabled = true;
+      dl.textContent = 'Getting the picture encoder…';
+      try {
+        await getEncoder();
+        const n = imageModels().filter((x) => familyOf(x) === 'animaturbo' && installed(x) && turboStarts(x)).length;
+        toast(`${n === 1 ? '1 Anima Turbo model' : `${n} Anima Turbo models`} now start${n === 1 ? 's' : ''} from a picture`, 5000);
+      } catch (err) {
+        if (!/cancelled/.test(err.message)) toast(err.message, 6000);
+      }
+      render();
+      showImageChoices();
+    };
+    box.append(dl, fileEncoderButton(m, false));
+    return box;
+  }
+  return fileEncoderButton(m, true);
+}
+function fileEncoderButton(m, has) {
+  const b = el('button', 'ghost-btn small od-enc-add', has ? '🖼 Picture encoder ✓' : '📂 From a file');
+  b.title = has ? `Starts from a picture at ${m.encSizes.map((x) => x.replace('x', ' × ')).join(', ')}. One file serves all your Anima Turbo models; tap to replace it.` : 'The picture encoder, built once on a PC (the guide: docs/anima-start-picture.md in Chronicle’s repository): one file for all your Anima Turbo models – with it they start from a picture and change only a painted part';
+  b.onclick = async () => {
+    if (ownBusy) return toast('Another model is being added – wait for it');
+    if (generating) return toast('A picture is being made – wait for it');
+    ownBusy = SHARED_ENCODER;
+    b.disabled = true;
+    const status = { textContent: '' };
+    try {
+      // decision 495: into the shared folder; copies added on cards before (the same file) are deleted there
+      const r = await pickInto(SHARED_ENCODER, 'enc.bin', status);
+      if (!r) return;
+      const sizes = (r.encSizes || []).filter((x) => /^[0-9]{3,4}x[0-9]{3,4}$/.test(x));
+      if (!sizes.length) return toast('That is not a picture encoder for Anima Turbo');
+      od().encShared = sizes;
+      od().encSizes = {}; // the per-model copies were the same file: the shared one serves them now
+      for (const e of od().own || []) if (e.encSizes && !e.encFromZip) delete e.encSizes;
+      saveSettings(state.settings);
+      const turbo = imageModels().filter((x) => familyOf(x) === 'animaturbo' && installed(x));
+      const n = turbo.filter(turboStarts).length;
+      toast(`${n === 1 ? turbo.find(turboStarts)?.name || '1 model' : `${n} Anima Turbo models`} now start${n === 1 ? 's' : ''} from a picture (${sizes.map((x) => x.replace('x', ' × ')).join(', ')})${r.freed > 0 ? ` · ${fmtBytes(r.freed)} of copies freed` : ''}`, 6000);
+      render();
+      showImageChoices();
+    } catch (err) {
+      toast(`Could not add it: ${err.message || err}`, 5000);
+    } finally {
+      ownBusy = '';
+      b.disabled = false;
+    }
+  };
+  return b;
+}
+
 /** A model made or unpacked: kept in the list, on the phone, and picked in the Image tab. */
 function keepOwn(entry) {
   od().own = [...(od().own || []).filter((x) => x.id !== entry.id), entry];
@@ -2638,14 +2780,14 @@ function ownForm(kind) {
         return;
       }
       if (zip) {
-        const k = ownKind(r.files || [], r.sizes || [], r.loraSizes || []);
+        const k = ownKind(r.files || [], r.sizes || [], r.loraSizes || [], r.encSizes || []);
         if (k.why) {
           await drop();
           folder = '';
           status.textContent = `This is not a model the image engine runs: ${k.why}.`;
           return;
         }
-        keepOwn({ id: folder, ...meta(), ...k, bytes: r.bytes, from: 'zip', at: Date.now() });
+        keepOwn({ id: folder, ...meta(), ...k, ...(k.encSizes ? { encFromZip: true } : {}), bytes: r.bytes, from: 'zip', at: Date.now() });
         toast(`${meta().name} is on this phone – pick it in the 🎨 Image Studio`);
         done();
         return;
@@ -2781,6 +2923,7 @@ $('#od-emb-btn').onclick = () => showEmbeddings();
 $('#od-generate').onclick = () => !generating && generate();
 $('#od-gen-cancel').onclick = () => {
   stopBatch = true;
+  genAbort?.abort();
   // the guide reader being fetched for the first guided picture (359 review): Stop ends that too
   if (progress.has(`guide:${TURBO_GUIDE.id}`)) Store?.cancel({ id: `guide:${TURBO_GUIDE.id}` }).catch(() => {});
   ultrafixStopped = true;

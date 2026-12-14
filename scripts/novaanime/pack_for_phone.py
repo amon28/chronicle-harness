@@ -9,6 +9,7 @@ The folder must hold: part0.bin part1.bin part2.bin part3.bin (the drawing model
 dec.bin, qwen_embed_q8.raw (or qwen_embed_f16.raw), t5_embed_f16.raw, qwen_tokenizer.json, t5_tokenizer.json.
 Decision 369: pieces built with LoRA slots (scripts/novaanime/build_lora_slots.sh) also name l<W>x<H>; their
 lora_slots.json, when it is in the folder, goes in too (the engine reads the build's residual scale from it).
+Decision 493: enc.bin, the picture encoder, goes in when it is there (the model then starts from a picture).
 Only standard-library Python.
 """
 import os
@@ -128,6 +129,18 @@ def main():
         files.append("lora_slots.json")
     elif slotted:
         print("note: no lora_slots.json here – the engine takes the build's usual scale (256)")
+    # decision 493: the picture encoder (export_enc.py + build_small_ms.sh enc), when it is in the folder
+    if os.path.isfile(os.path.join(d, "enc.bin")):
+        enc = sizes_in(os.path.join(d, "enc.bin")) & every
+        if enc:
+            files.append("enc.bin")
+            print("starts from a picture at: " + ", ".join(sorted(enc, key=area)))
+            if every - enc:
+                print("  not at: " + ", ".join(sorted(every - enc, key=area)) + " (the encoder lacks them)")
+        else:
+            print("note: enc.bin names none of these sizes - left out")
+    else:
+        print("starts from a picture: no (no enc.bin here - it can be added on the model's card later)")
     total = sum(os.path.getsize(os.path.join(d, f)) for f in files)
     tmp = out + ".tmp"
     # stored, not compressed: the files are already dense, and the phone unpacks it faster

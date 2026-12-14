@@ -260,6 +260,11 @@ public class GoStreamPlugin extends Plugin {
                 }
                 return;
             }
+            // the headers, for an error too (decision 476: an MCP server's 401 says in WWW-Authenticate how to sign in)
+            JSObject hdrs = new JSObject();
+            for (Map.Entry<String, java.util.List<String>> h : conn.getHeaderFields().entrySet()) {
+                if (h.getKey() != null && h.getValue() != null && !h.getValue().isEmpty()) hdrs.put(h.getKey().toLowerCase(), h.getValue().get(0));
+            }
             if (status >= 400) {
                 InputStream es = conn.getErrorStream();
                 String err = "";
@@ -272,6 +277,7 @@ public class GoStreamPlugin extends Plugin {
                 e.put("id", id);
                 e.put("status", status);
                 e.put("body", err);
+                e.put("headers", hdrs);
                 notifyListeners("error", e);
                 return;
             }
@@ -280,10 +286,6 @@ public class GoStreamPlugin extends Plugin {
             JSObject resp = new JSObject();
             resp.put("id", id);
             resp.put("status", status);
-            JSObject hdrs = new JSObject();
-            for (Map.Entry<String, java.util.List<String>> h : conn.getHeaderFields().entrySet()) {
-                if (h.getKey() != null && h.getValue() != null && !h.getValue().isEmpty()) hdrs.put(h.getKey().toLowerCase(), h.getValue().get(0));
-            }
             resp.put("headers", hdrs);
             notifyListeners("response", resp);
             try (BufferedReader r = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {

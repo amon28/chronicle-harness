@@ -77,6 +77,117 @@ std::vector<float> sigmas(int steps) {
     return out;
 }
 
+// decision 493: the way down from the point `change` of the way (t = change), in `steps` even steps of t, on the same
+// shift-3 curve as sigmas(). ComfyUI's KSampler cuts a longer schedule instead (int(steps / denoise) steps), which at 8
+// steps moves in jumps: denoise 0.9 there is the whole schedule. change 1 is sigmas(steps) exactly.
+std::vector<float> startSchedule(int steps, float change) {
+    if (!(change < 1.f)) return sigmas(steps);
+    const double c = std::max(change, 0.01f), shift = 3.0;
+    std::vector<float> out;
+    for (int k = 0; k < steps; k++) {
+        const double t = c * (1.0 - (double)k / steps);
+        out.push_back((float)(shift * t / (1.0 + (shift - 1.0) * t)));
+    }
+    out.push_back(0.f);
+    return out;
+}
+
+std::vector<float> encoderInput(const std::vector<float> &rgb, int w, int h, bool channelsLast) {
+    const size_t N = (size_t)w * h;
+    std::vector<float> img(3 * N);
+    for (size_t p = 0; p < N; p++)
+        for (int c = 0; c < 3; c++) {
+            const float v = std::min(1.f, std::max(0.f, rgb[c * N + p]));
+            if (channelsLast) img[3 * p + c] = v;
+            else img[c * N + p] = v;
+        }
+    return img;
+}
+
+std::vector<float> latentFromChannelsLast(const std::vector<float> &out, int lw, int lh) {
+    const size_t P = (size_t)lw * lh;
+    std::vector<float> lat(16 * P);
+    for (size_t p = 0; p < P; p++)
+        for (int c = 0; c < 16; c++) lat[c * P + p] = out[p * 16 + c];
+    return lat;
+}
+
+std::vector<float> latentMask(const std::vector<float> &mask, int w, int h) {
+    const int lw = w / 8, lh = h / 8;
+    std::vector<float> m((size_t)lw * lh);
+    for (int y = 0; y < lh; y++)
+        for (int x = 0; x < lw; x++) {
+            double sum = 0;
+            for (int dy = 0; dy < 8; dy++)
+                for (int dx = 0; dx < 8; dx++) sum += std::min(1.f, std::max(0.f, mask[(size_t)(8 * y + dy) * w + 8 * x + dx]));
+            m[(size_t)y * lw + x] = (float)(sum / 64.0);
+        }
+    return m;
+}
+
+void noised(const std::vector<float> &x0, const std::vector<float> &eps, float s, std::vector<float> &x) {
+    x.resize(x0.size());
+    for (size_t i = 0; i < x0.size(); i++) x[i] = (1.f - s) * x0[i] + s * eps[i];
+}
+
+void keepOutside(std::vector<float> &x, const std::vector<float> &x0, const std::vector<float> &eps, const std::vector<float> &m, float s) {
+    const size_t P = m.size();
+    for (size_t i = 0; i < x.size(); i++) {
+        const float k = m[i % P];
+        x[i] = k * x[i] + (1.f - k) * ((1.f - s) * x0[i] + s * eps[i]);
+    }
+}
+
+void keepOutsideVelocity(std::vector<float> &v, const std::vector<float> &x, const std::vector<float> &x0, const std::vector<float> &m, float s) {
+    if (s <= 0.f) return;
+    const size_t P = m.size();
+    for (size_t i = 0; i < v.size(); i++) {
+        const float k = m[i % P];
+        v[i] = k * v[i] + (1.f - k) * (x[i] - x0[i]) / s;
+    }
+}
+
+void keepOutsideEnd(std::vector<float> &x, const std::vector<float> &x0, const std::vector<float> &m) {
+    const size_t P = m.size();
+    for (size_t i = 0; i < x.size(); i++) {
+        const float k = m[i % P];
+        x[i] = k * x[i] + (1.f - k) * x0[i];
+    }
+}
+
+void pasteBack(std::vector<uint8_t> &rgba, const std::vector<float> &rgb, const std::vector<float> &mask, int w, int h) {
+    const size_t N = (size_t)w * h;
+    for (size_t p = 0; p < N; p++) {
+        const float k = std::min(1.f, std::max(0.f, mask[p]));
+        if (k >= 1.f) continue;
+        for (int c = 0; c < 3; c++) {
+            const float o = std::min(1.f, std::max(0.f, rgb[c * N + p])) * 255.f;
+            rgba[4 * p + c] = (uint8_t)std::lround(k * rgba[4 * p + c] + (1.f - k) * o);
+        }
+    }
+}
+
+std::vector<float> featherMask(const std::vector<float> &mask, int w, int h, int r) {
+    // a box blur of radius r (rows, then columns), doubled and cut at 1: inside stays 1, outside ramps down over r
+    std::vector<float> a(mask.size()), b(mask.size());
+    for (size_t i = 0; i < mask.size(); i++) a[i] = std::min(1.f, std::max(0.f, mask[i]));
+    if (r < 1) return a;
+    const float n = 2.f * r + 1.f;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            float sum = 0;
+            for (int k = -r; k <= r; k++) sum += a[(size_t)y * w + std::min(w - 1, std::max(0, x + k))];
+            b[(size_t)y * w + x] = sum / n;
+        }
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            float sum = 0;
+            for (int k = -r; k <= r; k++) sum += b[(size_t)std::min(h - 1, std::max(0, y + k)) * w + x];
+            a[(size_t)y * w + x] = std::min(1.f, 2.f * sum / n);
+        }
+    return a;
+}
+
 void timestepEmbedding(float sigma, float *out) {
     const int half = DRAW / 2;
     for (int i = 0; i < half; i++) {
@@ -616,6 +727,38 @@ bool Pipeline::readGuide(const Request &req, int L, std::vector<float> *cemb, st
     return true;
 }
 
+// decision 493: the start picture → the latent it is, through the picture encoder for this size (loaded, run, let go)
+bool Pipeline::readStart(const Request &req, std::vector<float> *x0, std::vector<float> *rgb, std::string *err) {
+    const std::string key = std::to_string(w_) + "x" + std::to_string(h_);
+    const size_t N = (size_t)w_ * h_;
+    rgb->assign(3 * N, 0.f);
+    FILE *f = fopen(req.initPath.c_str(), "rb");
+    const size_t got = f ? fread(rgb->data(), sizeof(float), 3 * N, f) : 0;
+    if (f) fclose(f);
+    if (got != 3 * N) {
+        *err = "the start picture could not be read";
+        return false;
+    }
+    Graph g;
+    if (!g.load(rt_, req.encBin, "s" + key, err)) {
+        *err = "the picture encoder has nothing for " + key + " pictures (" + *err + ")";
+        return false;
+    }
+    const auto &gi = g.inputs(), &go = g.outputs();
+    const uint32_t lw = (uint32_t)w_ / 8, lh = (uint32_t)h_ / 8;
+    const std::vector<uint32_t> first = { 1, 3, (uint32_t)h_, (uint32_t)w_ }, last = { 1, (uint32_t)h_, (uint32_t)w_, 3 };
+    const std::vector<uint32_t> latFirst = { 1, 16, lh, lw }, latLast = { 1, lh, lw, 16 };
+    if (gi.size() != 1 || go.size() != 1 || (gi[0].dims != first && gi[0].dims != last) || (go[0].dims != latFirst && go[0].dims != latLast)) {
+        *err = "the picture encoder is laid out differently from what this engine knows";
+        return false;
+    }
+    std::vector<float> img = encoderInput(*rgb, w_, h_, gi[0].dims == last);
+    std::vector<float> out((size_t)16 * lw * lh);
+    if (!g.run({{gi[0].name, &img}}, {{go[0].name, &out}}, err)) return false;
+    *x0 = go[0].dims == latLast ? latentFromChannelsLast(out, (int)lw, (int)lh) : std::move(out);
+    return true;
+}
+
 bool Pipeline::decode(const std::vector<float> &lat, std::vector<uint8_t> *rgba, std::string *err) {
     const size_t N = (size_t)w_ * h_;
     std::vector<float> rgb(3 * N);
@@ -748,10 +891,34 @@ Result Pipeline::generate(const Request &req, const std::function<void(int, int)
     res.msLoad = t2 - t1;
 
     const int hp = h_ / 16, wp = w_ / 16, L = hp * wp;
-    std::vector<float> sig = sigmas(req.steps);
+    // decision 493: a start picture starts part of the way down (how much: `change`); a mask keeps the rest
+    const bool started = !req.initPath.empty();
+    const bool masked = started && !req.maskPath.empty();
+    std::vector<float> sig = started ? startSchedule(req.steps, req.change) : sigmas(req.steps);
     std::vector<float> lat((size_t)16 * (h_ / 8) * (w_ / 8)), v(lat.size()), vU(guidedByCfg ? lat.size() : 0), d;
     Noise noise(req.seed), fresh(req.seed ^ 0xA5A5A5A5DEADBEEFull);
-    for (auto &x : lat) x = noise.next() * sig[0];
+    std::vector<float> x0, eps, startRgb, pixMask, mLat;
+    if (started) {
+        const double te = now();
+        if (!readStart(req, &x0, &startRgb, &err)) return res;
+        if (masked) {
+            pixMask.assign((size_t)w_ * h_, 0.f);
+            FILE *f = fopen(req.maskPath.c_str(), "rb");
+            const size_t got = f ? fread(pixMask.data(), sizeof(float), pixMask.size(), f) : 0;
+            if (f) fclose(f);
+            if (got != pixMask.size()) {
+                err = "the mask could not be read";
+                return res;
+            }
+            mLat = latentMask(pixMask, w_, h_);
+        }
+        fprintf(stderr, "anima: start picture encoded in %.0f ms (change %.2f%s)\n", now() - te, (double)req.change, masked ? ", masked" : "");
+        fflush(stderr);
+        eps.resize(lat.size());
+        for (auto &e : eps) e = noise.next();
+    } else {
+        for (auto &x : lat) x = noise.next() * sig[0];
+    }
     std::vector<float> x((size_t)L * 68), emb(DRAW), out((size_t)L * 64), cemb((size_t)L * GUIDE, 0.f), st(1, 0.f);
     // decision 359: a guide picture is read once, then followed for the first part of the way (st 0 after: no guide)
     const bool guided = !req.guidePath.empty();
@@ -763,6 +930,7 @@ Result Pipeline::generate(const Request &req, const std::function<void(int, int)
     const float endSigma = guideEndSigma(req.guideEnd);
     Stepper stepper(samplerOf(req.sampler), sig); // decision 362
     const std::vector<float> &lv = stepper.levels();
+    if (started) noised(x0, eps, lv[0], lat); // decision 493: the start picture at the first level
     // decision 372: what every run of a piece reads unchanged (the contexts, the guide embedding) is put in its own type
     // once a picture, and the hidden state goes from piece to piece as the pieces write it
     Bytes ctxB[4], ctxNB[4], cembB[4], hA, hB, embB, loraB;
@@ -776,6 +944,7 @@ Result Pipeline::generate(const Request &req, const std::function<void(int, int)
     for (int i = 0; i < req.steps; i++) {
         const float s = lv[(size_t)i];
         st[0] = guided && guideAt(s, endSigma) ? req.guideStrength : 0.f;
+        if (masked) keepOutside(lat, x0, eps, mLat, s); // decision 493: outside the mask, the start picture at this level
         timestepEmbedding(s, emb.data());
         patchify(lat.data(), x.data(), hp, wp);
         // the drawing model's velocity with a context (the prompt's, or what to leave out)
@@ -806,6 +975,7 @@ Result Pipeline::generate(const Request &req, const std::function<void(int, int)
             if (!model(true, &vU)) return res;
             cfgMix(v, vU, cfg);
         }
+        if (masked) keepOutsideVelocity(v, lat, x0, mLat, s);
         if (cancel) {
             err = "cancelled";
             return res;
@@ -828,7 +998,11 @@ Result Pipeline::generate(const Request &req, const std::function<void(int, int)
     fprintf(stderr, "anima: %d steps in %.0f ms (%d piece runs: in the NPU %.0f ms, this engine's packing %.0f ms)%s; decoding the picture\n", req.steps, res.msDraw, rs.runs, rs.execMs, rs.hostMs,
             guidedByCfg && guidedSteps < req.steps ? (", guided " + std::to_string(guidedSteps) + " of " + std::to_string(req.steps) + " steps").c_str() : "");
     fflush(stderr);
+    if (masked) keepOutsideEnd(lat, x0, mLat);
     if (!decode(lat, &res.rgba, &err)) return res;
+    // decision 493: the unpainted part is the start picture's own pixels (the tiny encoder and decoder soften it a little),
+    // blended over a few pixels outside the painted edge so no seam shows
+    if (masked) pasteBack(res.rgba, startRgb, featherMask(pixMask, w_, h_, 6), w_, h_);
     fprintf(stderr, "anima: decoded in %.0f ms\n", now() - t3);
     fflush(stderr);
     res.width = w_;

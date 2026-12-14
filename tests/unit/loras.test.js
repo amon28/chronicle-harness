@@ -68,10 +68,10 @@ describe('LoRA trigger words (decision 370)', () => {
   });
   it('takes the words typed on this phone over the file’s, and leaves triggers out of the tags', () => {
     const entry = { triggers: ['zzzdefault', 'zzzmoon'], tags: ['pink hair', 'ZZZMOON', 'wings'] };
-    expect(loraWords(entry)).toEqual({ triggers: ['zzzdefault', 'zzzmoon'], tags: ['pink hair', 'wings'], typed: false });
-    expect(loraWords(entry, ['mine', 'pink hair'])).toEqual({ triggers: ['mine', 'pink hair'], tags: ['ZZZMOON', 'wings'], typed: true });
+    expect(loraWords(entry)).toEqual({ triggers: ['zzzdefault', 'zzzmoon'], tags: ['pink hair', 'wings'], typed: false, civitai: false });
+    expect(loraWords(entry, ['mine', 'pink hair'])).toEqual({ triggers: ['mine', 'pink hair'], tags: ['ZZZMOON', 'wings'], typed: true, civitai: false });
     expect(loraWords(entry, [])).toMatchObject({ triggers: ['zzzdefault', 'zzzmoon'], typed: false });
-    expect(loraWords(undefined)).toEqual({ triggers: [], tags: [], typed: false });
+    expect(loraWords(undefined)).toEqual({ triggers: [], tags: [], typed: false, civitai: false });
   });
   it('adds a word at the end of the prompt once', () => {
     expect(promptWithWord('', 'zzzA')).toBe('zzzA');
@@ -80,5 +80,30 @@ describe('LoRA trigger words (decision 370)', () => {
     expect(promptWithWord('1girl, ZZZA, smile', 'zzzA')).toBe('1girl, ZZZA, smile');
     expect(promptWithWord('a zzzA b', 'zzzA')).toBe('a zzzA b, zzzA'); // only a whole tag counts as there
     expect(promptWithWord('x', '  ')).toBe('x');
+  });
+});
+
+describe('Anima Turbo with a picture encoder (decision 493)', () => {
+  const files = ['part0.bin', 'part1.bin', 'part2.bin', 'part3.bin', 'text.bin', 'dec.bin', 'qwen_embed_q8.raw', 't5_embed_f16.raw', 'qwen_tokenizer.json', 't5_tokenizer.json', 'enc.bin'];
+  it('a build keeps its encoder sizes (only among its sizes), and its model has them', async () => {
+    const { turboStarts, guidesWithPictures, startWhyNot } = await import('../../src/ondevice.js');
+    const k = ownKind(files, ['512x512', '768x768'], [], ['768x768', '1024x1024', 'junk']);
+    expect(k.encSizes).toEqual(['768x768']);
+    expect(ownKind(files, ['512x512']).encSizes).toBeUndefined();
+    const m = ownModel({ id: 'own-e', name: 'Nova', ...k });
+    expect(m.encSizes).toEqual(['768x768']);
+    expect(turboStarts(m)).toBe(true);
+    // it starts from a picture; it follows a layout only when that is asked
+    expect(guidesWithPictures(m)).toBe(false);
+    expect(guidesWithPictures(m, 'guide')).toBe(true);
+    expect(startWhyNot(m, { width: 768, height: 768 })).toBe('');
+    expect(startWhyNot(m, { width: 512, height: 512 })).toBe('its picture encoder has 768 × 768 – not 512 × 512');
+    // without one: a guide always, and no size question
+    const old = ownModel({ id: 'own-o', name: 'Old', ...ownKind(files.slice(0, -1), ['768x768']) });
+    expect(turboStarts(old)).toBe(false);
+    expect(guidesWithPictures(old)).toBe(true);
+    expect(guidesWithPictures(old, 'start')).toBe(true);
+    expect(startWhyNot(old, { width: 512, height: 512 })).toBe('');
+    expect(turboStarts({ family: 'sdxl', encSizes: ['768x768'] })).toBe(false);
   });
 });

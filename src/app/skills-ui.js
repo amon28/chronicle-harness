@@ -2,7 +2,7 @@
 import { saveSettings } from '../store.js';
 import { builtinFor } from '../personas.js';
 import { looksText, bytesToText } from '../sandbox.js';
-import { newSkill, skillFromFiles, skillToMd, slugName, SKILL_NAME } from '../skills.js';
+import { MAX_FILE, newSkill, putSkillFile, removeSkillFile, skillFromFiles, skillToMd, slugName, SKILL_NAME } from '../skills.js';
 import { uninstallPack } from '../packs.js';
 import { importPluginZip } from './packs-ui.js';
 import { newChat, openSheet, setMode } from './chatlist.js';
@@ -80,9 +80,7 @@ function item(k) {
   const ins = el('textarea', 'field');
   ins.rows = 12;
   ins.value = k.instructions;
-  const files = el('div', 'hint');
-  const fileNames = Object.keys(k.files || {});
-  files.textContent = fileNames.length ? `Files: ${fileNames.join(', ')}` : 'No extra files.';
+  const files = fileBox(k);
   const row = el('div', 'row gap-sm wrap');
   const sv = el('button', 'primary-btn small', 'Save');
   sv.onclick = () => {
@@ -95,7 +93,7 @@ function item(k) {
   const ex = el('button', 'ghost-btn small', '⤴ Export');
   ex.onclick = async () => {
     try {
-      if (!fileNames.length) return await shareBytes(`${k.name}.SKILL.md`, new TextEncoder().encode(skillToMd(k)));
+      if (!Object.keys(k.files || {}).length) return await shareBytes(`${k.name}.SKILL.md`, new TextEncoder().encode(skillToMd(k)));
       const { zipSync } = await import('fflate');
       const enc = (s) => new TextEncoder().encode(s);
       const z = { [`${k.name}/SKILL.md`]: enc(skillToMd(k)) };
@@ -115,6 +113,90 @@ function item(k) {
   row.append(sv, ex, del);
   d.append(el('div', 'label', 'Description'), desc, el('div', 'label', 'Instructions'), ins, files, row);
   return d;
+}
+
+/**
+ * A skill's extra files (decision 491): each name opens it to read and edit; the name can be changed, the file
+ * deleted, and a new one added. Saved on its own – the skill's other fields are left as they are on screen.
+ */
+function fileBox(k) {
+  const box = el('div', 'skill-files');
+  const names = el('div', 'row gap-sm wrap');
+  let editor = null;
+  const close = () => {
+    editor?.remove();
+    editor = null;
+    show();
+  };
+  const show = () => {
+    names.innerHTML = '';
+    const list = Object.keys(k.files || {});
+    names.append(el('span', 'hint', list.length ? 'Files:' : 'No extra files.'));
+    for (const f of list) {
+      const b = el('button', 'ghost-btn small skill-file' + (editor?.dataset.path === f ? ' active' : ''), '📄 ' + f);
+      b.title = `Open ${f}`;
+      b.onclick = () => open(f);
+      names.append(b);
+    }
+    const add = el('button', 'ghost-btn small skill-file-new', '＋ New file');
+    add.onclick = () => open('');
+    names.append(add);
+  };
+  const open = (path) => {
+    editor?.remove();
+    editor = el('div', 'skill-file-editor');
+    editor.dataset.path = path;
+    const name = el('input', 'field mono skill-file-name');
+    name.value = path;
+    name.placeholder = 'File name, e.g. notes.md or scripts/run.py';
+    name.setAttribute('aria-label', 'File name');
+    const text = el('textarea', 'field mono skill-file-text');
+    text.rows = 16;
+    text.spellcheck = false;
+    text.value = path ? k.files[path] : '';
+    text.setAttribute('aria-label', path ? `Contents of ${path}` : 'Contents of the new file');
+    const size = el('span', 'hint skill-file-size');
+    const count = () => (size.textContent = `${text.value.length.toLocaleString()} characters${text.value.length > MAX_FILE ? ` – only the first ${MAX_FILE.toLocaleString()} are kept` : ''}`);
+    text.addEventListener('input', count);
+    count();
+    const row = el('div', 'row gap-sm wrap');
+    const sv = el('button', 'primary-btn small skill-file-save', path ? 'Save file' : 'Add file');
+    sv.onclick = () => {
+      const from = editor.dataset.path;
+      try {
+        const p = putSkillFile(k, { from, path: name.value, content: text.value });
+        save();
+        editor.dataset.path = p;
+        name.value = p;
+        sv.textContent = 'Save file';
+        toast(from ? (from === p ? `Saved ${p}` : `Saved as ${p}`) : `Added ${p}`);
+        show();
+        del.hidden = false;
+      } catch (e) {
+        toast(e.message, 4000);
+      }
+    };
+    const del = el('button', 'danger-btn small skill-file-del', 'Delete file');
+    del.hidden = !path;
+    del.onclick = () => {
+      const p = editor.dataset.path;
+      if (!p || !confirm(`Delete ${p} from the skill “${k.name}”?`)) return;
+      removeSkillFile(k, p);
+      save();
+      toast(`Deleted ${p}`);
+      close();
+    };
+    const cl = el('button', 'ghost-btn small skill-file-close', 'Close');
+    cl.onclick = close;
+    row.append(sv, cl, del);
+    editor.append(name, text, size, row);
+    box.append(editor);
+    show();
+    (path ? text : name).focus();
+  };
+  show();
+  box.append(names);
+  return box;
 }
 
 export function openSkillsManager() {

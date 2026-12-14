@@ -1,6 +1,7 @@
 // Pictures in replies (decision 413): each picture tag in a reply becomes a card – the picture once drawn, else a
 // Draw button (or "waiting", when they are drawn by themselves) – and the look editor of characters and personas.
 // The pictures are drawn on the phone one at a time and kept with the message, under the tag's key.
+import { picDataUrl, setPicImg } from '../picstore.js';
 import { el, groupMembers, hooks, personaById, pref, state, toast, userPersona } from './core.js';
 import { persist } from './chatlist.js';
 import { openImageViewer } from './extras.js';
@@ -162,10 +163,10 @@ function picCard(conv, msg, tag) {
   const waiting = queued.has(jobId(msg, tag.key));
   if (got?.url) {
     const img = el('img');
-    img.src = got.url;
+    setPicImg(img, got.url); // decision 486: a picture kept apart is read when shown
     img.alt = tag.caption || tag.prompt;
     img.loading = 'lazy';
-    img.onclick = () => openImageViewer(got.url, tag.caption || 'Picture');
+    img.onclick = async () => openImageViewer(await picDataUrl(got.url), tag.caption || 'Picture');
     fig.append(img);
   }
   const cap = el('figcaption', 'rp-pic-cap');
@@ -397,7 +398,7 @@ function portraitBox(id, read, getDrawn, setDrawn, seedInput, canDraw, setExprs)
     wrap.append(el('p', 'hint', 'Save the character first, then draw a portrait for each mood here.'));
     return wrap;
   }
-  wrap.append(el('p', 'hint', 'A portrait for each mood, drawn from the appearance above with one seed so they match. A reply shows the one for its mood (Settings › Roleplay › Portraits).'));
+  wrap.append(el('p', 'hint', 'A portrait for each mood, drawn from the appearance above with one seed so they match. A reply shows the one for its mood (Settings › Roleplay › Expression portraits).'));
   const grid = el('div', 'look-moods');
   const status = el('div', 'hint look-mood-status');
   let busy = false;
@@ -591,10 +592,10 @@ export function openGallery(conv) {
   for (const p of pics) {
     const f = el('figure', 'pic-gallery-item ' + p.kind);
     const img = el('img');
-    img.src = p.url;
     img.loading = 'lazy';
+    setPicImg(img, p.url);
     img.alt = p.caption || 'Picture';
-    img.onclick = () => openImageViewer(p.url, p.caption || 'Picture');
+    img.onclick = async () => openImageViewer(await picDataUrl(p.url), p.caption || 'Picture');
     f.append(img, el('figcaption', null, `${p.kind === 'scene' ? '🏞' : p.kind === 'photo' ? '📷' : '🖼'} ${p.caption || ''}`));
     grid.append(f);
   }

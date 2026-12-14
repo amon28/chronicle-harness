@@ -117,3 +117,35 @@ describe('exitNotes', () => {
     expect(llamaDoing({ model: 'x', phase: 'odd' }, { at: 1 })).toBeNull();
   });
 });
+
+// decision 487: the image engine's record – what it was doing, and how short of memory the phone was
+describe('what the image engine was doing when the app ended', async () => {
+  const { dreamDoing } = await import('../../src/exits.js');
+  const fmt = () => 'then';
+  const rec = { pid: 42, model: 'Nova Anime Turbo', kind: 'animaturbo', w: 1024, h: 1024, loras: 2, phase: 'drawing', step: 5, total: 8, availMb: 3400, minAvailMb: 310, totalMb: 11468 };
+  it('the model, size, step, LoRAs, and the memory free when it began and at the least', () => {
+    expect(dreamDoing(rec)).toEqual({
+      what: 'drawing with Nova Anime Turbo at 1024 × 1024 (step 5 of 8), with 2 LoRAs',
+      text: ' The image engine was drawing with Nova Anime Turbo at 1024 × 1024 (step 5 of 8), with 2 LoRAs. The phone had 3.3 GB free of 11.2 GB when it began, and 310 MB at the least while it worked.',
+    });
+    expect(dreamDoing({ ...rec, phase: 'starting' }).what).toBe('loading the image model Nova Anime Turbo at 1024 × 1024');
+    expect(dreamDoing({ ...rec, phase: 'loaded' }).text).toBe(' The image engine was keeping Nova Anime Turbo loaded between pictures.');
+    expect(dreamDoing({ ...rec, phase: 'ended' })).toBeNull();
+    expect(dreamDoing(null)).toBeNull();
+  });
+  it("goes with Android's record of that process, and is told at once when a picture was being made", () => {
+    const r = { exits: [{ at: 100, reason: 3, importance: 100, pid: 42, rssKb: 900 * 1024 }], dream: [rec, { ...rec, pid: 7 }] };
+    const out = exitNotes(r, 0, fmt);
+    expect(out.notes).toEqual(['Chronicle stopped at then: Android closed it to free memory. It was in front and held 900 MB. The image engine was drawing with Nova Anime Turbo at 1024 × 1024 (step 5 of 8), with 2 LoRAs. The phone had 3.3 GB free of 11.2 GB when it began, and 310 MB at the least while it worked.']);
+    expect(out.told).toEqual(['Chronicle closed while the image engine was drawing with Nova Anime Turbo at 1024 × 1024 (step 5 of 8), with 2 LoRAs: Android closed it to free memory. The phone had 3.3 GB free of 11.2 GB when it began, and 310 MB at the least while it worked. More in the error log.']);
+    // another process's record is not this one's
+    expect(exitNotes({ exits: [{ at: 100, reason: 3, pid: 9 }], dream: [rec] }, 0, fmt).notes[0]).not.toContain('image engine');
+  });
+  it("the screen's WebView ended while a picture was being made says so", () => {
+    const out = exitNotes({ screen: `200 memory dream ${JSON.stringify(rec)}\n150 crashed` }, 0, fmt);
+    expect(out.notes).toEqual([
+      "Chronicle's screen (its WebView) crashed at then, and was started again.",
+      "Chronicle's screen (its WebView) was ended by Android to free memory at then, and was started again. The image engine was drawing with Nova Anime Turbo at 1024 × 1024 (step 5 of 8), with 2 LoRAs. The phone had 3.3 GB free of 11.2 GB when it began, and 310 MB at the least while it worked.",
+    ]);
+  });
+});

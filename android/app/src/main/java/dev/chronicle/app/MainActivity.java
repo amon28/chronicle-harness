@@ -77,7 +77,9 @@ public class MainActivity extends BridgeActivity {
                     // noted for the page (decision 406): the newest few, "time crashed|memory" a line, read by PhonePlugin.lastExits
                     try {
                         android.content.SharedPreferences sp = getSharedPreferences("ocm_diag", MODE_PRIVATE);
-                        String line = System.currentTimeMillis() + " " + (detail != null && detail.didCrash() ? "crashed" : "memory");
+                        // decision 487: with what the image engine was doing then (its record), when it was doing anything
+                        String dream = DreamState.nowLine();
+                        String line = System.currentTimeMillis() + " " + (detail != null && detail.didCrash() ? "crashed" : "memory") + (dream.isEmpty() ? "" : " dream " + dream);
                         String[] old = sp.getString("rendererGone", "").split("\n");
                         StringBuilder b = new StringBuilder(line);
                         for (int i = 0; i < old.length && i < 7; i++) if (!old[i].isEmpty()) b.append('\n').append(old[i]);

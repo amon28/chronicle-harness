@@ -68,6 +68,10 @@ const CUES = {
   scared: ['trembl', 'shiver', 'flinch', 'fear', 'afraid', 'scared', 'terrif', 'panic', 'cower', 'shak', 'whimper', 'frighten', 'nervous', 'anxious', 'dread'],
   thinking: ['ponder', 'think', 'thought', 'consider', 'musing', 'muse', 'tilt', 'hmm', 'wonder', 'contemplat', 'curious', 'puzzl', 'frown in thought', 'tap her chin', 'tap his chin', 'taps her chin', 'taps his chin'],
 };
+// words that start like a cue but are not one (decision 506: "human" read as humming – happy; "shakes hands" and
+// "shakes her head" as shaking with fear), and a cue word that mostly means something else
+const NOT_CUE = /^(?:human\w*|humble?\w*|humbl\w*|humid\w*|humor\w*|humour\w*|humili\w*|humdrum|crystal\w*|crypt\w*|saddle\w*|sober\w*|stunning\w*|snapshot\w*)$/;
+const NOT_AFTER = { shak: /^\w*\s+(?:[\w']+\s+){0,2}(?:hands?|heads?|off|out|it)\b/ };
 const NEGATED = /\b(?:not|no|never|without|doesn't|does not|didn't|did not|isn't|wasn't|stops?|stopped|holds? back|holding back)\s+(?:\w+\s+){0,2}$/i;
 
 /**
@@ -95,6 +99,11 @@ export function guessMood(text, expressions = []) {
       while ((i = t.indexOf(s, i + 1)) >= 0) {
         // a stem starts a word ("smil" in "smiles", not in "resmiled"); phrases are taken as they are
         if (/[a-z]/.test(t[i - 1] || '') && !s.includes(' ')) continue;
+        if (!s.includes(' ')) {
+          const word = t.slice(i).match(/^[a-z']+/)?.[0] || '';
+          if (NOT_CUE.test(word) && word !== s) continue;
+          if (NOT_AFTER[s]?.test(t.slice(i))) continue;
+        }
         if (NEGATED.test(t.slice(Math.max(0, i - 40), i))) continue;
         // later in the reply weighs more: the mood the character ends up in
         const w = (inAction(i) ? 2 : 1) * (1 + i / t.length);

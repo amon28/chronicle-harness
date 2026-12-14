@@ -138,7 +138,9 @@ export function unsafe(url) {
   const h = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
   if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal') || !h.includes('.') && !h.includes(':')) return 'local address';
   if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(h)) return 'local address';
-  if (h === '::1' || /^f[cd]|^fe80|^::ffff:(127|10|192\.168)\./i.test(h)) return 'local address';
+  // IPv6 literals only (decision 505: a bare /^f[cd]/ refused fdic.gov, f-droid… and fcbayern.com as "local"): loopback,
+  // unique-local fc00::/7, link-local fe80::/10, and IPv4-mapped local ones (the URL parser writes these in hex)
+  if (h.includes(':') && (h === '::1' || h === '::' || /^f[cd][0-9a-f]{0,2}:|^fe[89ab][0-9a-f]?:|^::ffff:(127|10|192\.168)\.|^::ffff:(7f[0-9a-f]{2}|a[0-9a-f]{2}|c0a8):/i.test(h))) return 'local address';
   return null;
 }
 

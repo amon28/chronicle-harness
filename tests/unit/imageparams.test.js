@@ -165,3 +165,14 @@ describe('decision 320 review', () => {
     expect(pictureSize(new Uint8Array([1, 2, 3]))).toBeNull();
   });
 });
+
+describe('Anima Turbo settings in the text (decision 510)', () => {
+  it('keep ER SDE / Res Multistep with their CFG, the CFG part and the LoRAs, and read them back', () => {
+    const p = { prompt: 'a fox', steps: 8, sampler: 'er_sde', cfg: 2.5, cfgPart: 0.5, seed: 7, width: 1024, height: 1024, model: 'Anima Turbo', loras: [{ file: 'ink_style.safetensors', strength: 0.8 }, { file: 'fox_girl_v2.safetensors', strength: 1 }] };
+    const t = paramsText(p);
+    expect(t).toContain('Sampler: ER SDE, CFG scale: 2.5, CFG part: 0.5');
+    expect(t).toContain('LoRAs: "ink_style.safetensors:0.8; fox_girl_v2.safetensors:1"');
+    expect(parseParams(t)).toEqual({ ...p, negative: '' });
+    expect(samplerFromText('Res Multistep')).toBe('res_multistep');
+  });
+});

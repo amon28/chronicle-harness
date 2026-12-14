@@ -32,6 +32,8 @@ const fakes = () => {
   const kept = keep && JSON.parse(sessionStorage.getItem('__fakeFiles') || 'null');
   const files = kept || [...(globalThis.__files0 || [])];
   if (keep) addEventListener('pagehide', () => sessionStorage.setItem('__fakeFiles', JSON.stringify(files)));
+  // decision 489: a LoRA added is looked up on Civitai – never the real one from a test (a test's own stand-in stays)
+  globalThis.__ocmCivitaiGet ||= async () => ({ status: 404, body: '{"error":"Model not found"}' });
   globalThis.__ocmModelStore = {
     // a Snapdragon 8 Elite: the chip the app carries Qualcomm's NPU runtime for (decision 312)
     device: async () => ({ totalMem: (globalThis.__ramGb || 7.6) * GB, availMem: 3 * GB, abi: 'arm64-v8a', soc: globalThis.__soc || 'SM8750', freeBytes: 80 * GB, opencl: true }),
@@ -134,7 +136,7 @@ const fakes = () => {
       const dir = files.find((f) => f.name === o.folder);
       if (dir) dir.bytes += p.bytes;
       else files.push({ name: o.folder, bytes: p.bytes, folder: true });
-      return { name: p.name, bytes: p.bytes, files: p.files || [o.as], ...(p.sizes ? { sizes: p.sizes } : {}), ...(p.loraSizes ? { loraSizes: p.loraSizes } : {}) };
+      return { name: p.name, bytes: p.bytes, files: p.files || [o.as], ...(p.sizes ? { sizes: p.sizes } : {}), ...(p.loraSizes ? { loraSizes: p.loraSizes } : {}), ...(p.encSizes ? { encSizes: p.encSizes } : {}) };
     },
     // decision 369: LoRA files for Anima Turbo, kept on the phone; the picker hands over what the test queued (__loraPicks)
     listLoras: async () => ({ loras: (globalThis.__loras ||= []).slice() }),
@@ -148,6 +150,12 @@ const fakes = () => {
       return { ...e, name: p.file };
     },
     deleteLora: async (o) => (globalThis.__loras = (globalThis.__loras || []).filter((e) => e.file !== o.file)),
+    // decision 482: a file's SHA-256, for its Civitai lookup (the test's __loraSha, by file)
+    hashLora: async (o) => {
+      (globalThis.__calls.hashes ||= []).push(o.file);
+      const e = (globalThis.__loras || []).find((x) => x.file === o.file);
+      return { sha256: (globalThis.__loraSha || {})[o.file] || 'f'.repeat(64), bytes: e?.bytes, mtime: e?.mtime };
+    },
     dropImportFile: async (o) => (globalThis.__calls.drops ||= []).push(o),
     convert: async (o) => {
       (globalThis.__calls.converts ||= []).push(o);
@@ -2104,6 +2112,220 @@ test('an Anima Turbo zip of one\'s own offers the sizes its build holds, 1024 ×
   await expect(app.locator('#od-size option')).toHaveText(['Largest (1024)', 'Larger (768)', 'Large (512)']);
 });
 
+// decision 493: an Anima Turbo model of one's own gets its picture encoder (enc.bin) – then it starts from a picture and
+// redraws a painted part; following a picture's layout stays a choice
+test('Anima Turbo with a picture encoder: added on its card, starts from a picture, paints a part, or follows the layout', async ({ app }) => {
+  await app.addInitScript(() => {
+    globalThis.__picks = [
+      { name: 'nova.zip', bytes: 3.6e9, files: ['part0.bin', 'part1.bin', 'part2.bin', 'part3.bin', 'text.bin', 'dec.bin', 'qwen_embed_q8.raw', 't5_embed_f16.raw', 'qwen_tokenizer.json', 't5_tokenizer.json'], sizes: ['384x672', '672x384', '512x512', '1024x576', '576x1024', '768x768'] },
+      { name: 'enc.bin', bytes: 3.1e6, files: ['enc.bin'], encSizes: ['512x512', '768x768', '1024x1024'] },
+    ];
+    globalThis.__keepFiles = true;
+  });
+  await app.addInitScript(fakes);
+  await app.addInitScript(() => (globalThis.__ramGb = 11.2));
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await app.click('#od-own-zip');
+  await app.locator('#od-own-form .od-own-name').fill('Nova');
+  await app.locator('#od-own-form .od-own-pick').click();
+  await expect(app.locator('#toast')).toContainText('Nova is on this phone');
+  const row = app.locator('#od-own-list .od-row', { hasText: 'Nova' });
+  const id = await row.getAttribute('data-id');
+  // without an encoder: a picture is a guide only
+  await toStudio(app);
+  await app.selectOption('#od-img-model', id);
+  await expect(app.locator('#od-init-pick')).toHaveText('🖼 Follow a picture’s layout');
+  await expect(app.locator('#od-turbo-pic-f')).toBeHidden();
+  await closeStudio(app);
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  // the encoder added on its card: the sizes it has among the model's (1024 × 1024 is not one of them)
+  await row.locator('.od-enc-add').click();
+  await expect(app.locator('#toast')).toContainText('Nova now starts from a picture (512 × 512, 768 × 768, 1024 × 1024)');
+  // decision 495: one file for all Anima Turbo models, in its own folder
+  expect(await app.evaluate(() => globalThis.__calls.imports.at(-1))).toEqual({ folder: 'anima-encoder', as: 'enc.bin' });
+  await expect(row.locator('.od-enc-add')).toHaveText('🖼 Picture encoder ✓');
+  await toStudio(app);
+  await app.selectOption('#od-img-model', id);
+  await expect(app.locator('#od-init-pick')).toHaveText('🖼 Start from a picture');
+  const png = (w, h) =>
+    app.evaluate(
+      ([w, h]) => {
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const g = c.getContext('2d');
+        g.fillStyle = '#3a6';
+        g.fillRect(0, 0, w, h);
+        return c.toDataURL('image/png').split(',')[1];
+      },
+      [w, h],
+    );
+  await app.setInputFiles('#od-init-file', { name: 'start.png', mimeType: 'image/png', buffer: Buffer.from(await png(800, 800), 'base64') });
+  await expect(app.locator('#od-init-box')).toBeVisible();
+  // a start: how much to change, and painting; the choice of how the picture is used
+  await expect(app.locator('#od-turbo-pic-f')).toBeVisible();
+  await expect(app.locator('#od-turbo-pic')).toHaveValue('start');
+  await expect(app.locator('#od-strength-f')).toBeVisible();
+  await expect(app.locator('#od-guide-f')).toBeHidden();
+  await expect(app.locator('#od-mask-toggle')).toBeVisible();
+  await app.selectOption('#od-size', '768');
+  await app.fill('#od-prompt', '1girl, garden');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 768 × 768');
+  let g = await app.evaluate(() => globalThis.__calls.gens.at(-1));
+  expect(g).toMatchObject({ kind: 'animaturbo', name: id, width: 768, height: 768, denoise: 0.6 });
+  expect(g.image.length).toBeGreaterThan(100);
+  expect(g.guideFile).toBeUndefined();
+  expect(g.mask).toBeUndefined();
+  // a painted part: the mask goes with it
+  await app.click('#od-mask-toggle');
+  await app.locator('#od-mask').scrollIntoViewIfNeeded();
+  const box = await app.locator('#od-mask').boundingBox();
+  await app.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.3);
+  await app.mouse.down();
+  await app.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.4, { steps: 5 });
+  await app.mouse.up();
+  await expect(app.locator('#od-init-note')).toContainText('Only the painted part changes');
+  await app.click('#od-mask-toggle');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('of the painted part');
+  g = await app.evaluate(() => globalThis.__calls.gens.at(-1));
+  expect(g.mask.length).toBeGreaterThan(100);
+  expect(g.guideFile).toBeUndefined();
+  // a size its encoder lacks is refused with the reason
+  await app.selectOption('#od-size', '512');
+  await app.selectOption('#od-shape', 'portrait');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('its picture encoder has 512 × 512, 768 × 768 – not 384 × 672');
+  await app.selectOption('#od-shape', 'square');
+  // following the layout instead: the guide, as before (no paint, no change amount)
+  await app.selectOption('#od-turbo-pic', 'guide');
+  await expect(app.locator('#od-guide-f')).toBeVisible();
+  await expect(app.locator('#od-strength-f')).toBeHidden();
+  await expect(app.locator('#od-mask-toggle')).toBeHidden();
+  await app.selectOption('#od-size', '768');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText("following the guide picture's layout");
+  g = await app.evaluate(() => globalThis.__calls.gens.at(-1));
+  expect(g).toMatchObject({ kind: 'animaturbo', guideFile: 'anima-guide.bin' });
+  expect(g.denoise).toBeUndefined();
+  expect(g.mask).toBeUndefined();
+});
+
+// decision 494: a listed Anima Turbo model (downloaded in the app) takes the picture encoder on its card too;
+// decision 495: one encoder serves every Anima Turbo model on the phone
+test('one picture encoder, added on a listed Anima Turbo model\'s card, serves every Anima Turbo model, kept after a reload', async ({ app }) => {
+  await app.addInitScript(() => {
+    globalThis.__files0 = [{ name: 'anima-turbo-11', bytes: 4305539620, folder: true }, { name: 'anima-turbo-11-low', bytes: 3660000000, folder: true }];
+    globalThis.__picks = [{ name: 'enc.bin', bytes: 1.38e7, files: ['enc.bin'], encSizes: ['512x512', '768x768', '576x1024', '1024x1024'] }];
+    globalThis.__keepFiles = true;
+  });
+  await app.addInitScript(fakes);
+  await app.addInitScript(() => (globalThis.__ramGb = 11.2));
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  const row = app.locator('.od-row[data-id="anima-turbo-11"]');
+  await expect(row).toContainText('on this phone', { timeout: 10000 });
+  const low = app.locator('.od-row[data-id="anima-turbo-11-low"]');
+  await expect(low.locator('.od-enc-add')).toHaveText('📂 From a file');
+  await expect(low.locator('.od-enc-get')).toHaveText('⬇ Picture encoder · 13 MB');
+  await row.locator('.od-enc-add').click();
+  // into the shared folder, once; both models start from a picture, at the sizes each makes (no 1024 × 1024 here)
+  expect(await app.evaluate(() => globalThis.__calls.imports.filter((x) => x.as === 'enc.bin'))).toEqual([{ folder: 'anima-encoder', as: 'enc.bin' }]);
+  await expect(app.locator('#toast')).toContainText('2 Anima Turbo models now start from a picture (512 × 512, 768 × 768, 576 × 1024, 1024 × 1024)');
+  await expect(row.locator('.od-enc-add')).toHaveText('🖼 Picture encoder ✓');
+  await expect(low.locator('.od-enc-add')).toHaveText('🖼 Picture encoder ✓');
+  expect(await row.locator('.od-enc-add').getAttribute('title')).toContain('Starts from a picture at 512 × 512, 768 × 768, 576 × 1024.');
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await closeStudio(app);
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await expect(app.locator('.od-row[data-id="anima-turbo-11"] .od-enc-add')).toHaveText('🖼 Picture encoder ✓');
+  await expect(app.locator('.od-row[data-id="anima-turbo-11-low"] .od-enc-add')).toHaveText('🖼 Picture encoder ✓');
+  await toStudio(app);
+  await app.selectOption('#od-img-model', 'anima-turbo-11');
+  await expect(app.locator('#od-init-pick')).toHaveText('🖼 Start from a picture');
+  const b64 = await app.evaluate(() => {
+    const c = document.createElement('canvas');
+    c.width = c.height = 700;
+    c.getContext('2d').fillRect(0, 0, 700, 700);
+    return c.toDataURL('image/png').split(',')[1];
+  });
+  await app.setInputFiles('#od-init-file', { name: 'start.png', mimeType: 'image/png', buffer: Buffer.from(b64, 'base64') });
+  await expect(app.locator('#od-turbo-pic')).toHaveValue('start');
+  await app.selectOption('#od-size', '768');
+  await app.fill('#od-prompt', '1girl, beach');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 768 × 768');
+  const g = await app.evaluate(() => globalThis.__calls.gens.at(-1));
+  expect(g).toMatchObject({ kind: 'animaturbo', name: 'anima-turbo-11', denoise: 0.6 });
+  expect(g.guideFile).toBeUndefined();
+});
+
+// decision 496: the picture encoder as an optional download, from Chronicle's public repository, once for all
+test('the picture encoder downloaded once from the card, pinned by its hash, for every Anima Turbo model', async ({ app }) => {
+  await app.addInitScript(() => {
+    globalThis.__files0 = [{ name: 'anima-turbo-11', bytes: 4305539620, folder: true }, { name: 'anima-turbo-11-low', bytes: 3660000000, folder: true }];
+    globalThis.__keepFiles = true;
+  });
+  await app.addInitScript(fakes);
+  await app.addInitScript(() => (globalThis.__ramGb = 11.2));
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  const row = app.locator('.od-row[data-id="anima-turbo-11"]');
+  await expect(row).toContainText('on this phone', { timeout: 10000 });
+  // without it: the Studio says where to get it
+  await toStudio(app);
+  await app.selectOption('#od-img-model', 'anima-turbo-11');
+  const b64 = await app.evaluate(() => {
+    const c = document.createElement('canvas');
+    c.width = c.height = 600;
+    c.getContext('2d').fillRect(0, 0, 600, 600);
+    return c.toDataURL('image/png').split(',')[1];
+  });
+  await app.setInputFiles('#od-init-file', { name: 'a.png', mimeType: 'image/png', buffer: Buffer.from(b64, 'base64') });
+  await expect(app.locator('#od-init-note')).toContainText('get the picture encoder on the model’s card (13 MB)');
+  await closeStudio(app);
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await row.locator('.od-enc-get').click();
+  await expect(app.locator('#toast')).toContainText('2 Anima Turbo models now start from a picture');
+  const dl = await app.evaluate(() => globalThis.__calls.downloads.filter((d) => /encoder/.test(d.url || '')));
+  expect(dl).toHaveLength(1);
+  expect(dl[0]).toMatchObject({ url: 'https://github.com/amon28/chronicle-harness/releases/download/anima-encoder-v1/anima-turbo-picture-encoder-8elite.bin', name: 'anima-encoder.bin', size: 13799424, sha256: '2c868c2540d24ebcfb2b8829f1356724fd63a147b354df63f40dbb53199c9a0d' });
+  await expect(row.locator('.od-enc-add')).toHaveText('🖼 Picture encoder ✓');
+  await expect(app.locator('.od-row[data-id="anima-turbo-11-low"] .od-enc-add')).toHaveText('🖼 Picture encoder ✓');
+  // kept after a reload, found on the phone
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await closeStudio(app);
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await expect(app.locator('.od-row[data-id="anima-turbo-11"] .od-enc-add')).toHaveText('🖼 Picture encoder ✓');
+  await toStudio(app);
+  await app.selectOption('#od-img-model', 'anima-turbo-11');
+  await app.setInputFiles('#od-init-file', { name: 'a.png', mimeType: 'image/png', buffer: Buffer.from(b64, 'base64') });
+  await expect(app.locator('#od-turbo-pic')).toHaveValue('start');
+  await app.selectOption('#od-size', '768');
+  await app.fill('#od-prompt', '1girl, snow');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made 768 × 768');
+  const g = await app.evaluate(() => globalThis.__calls.gens.at(-1));
+  expect(g).toMatchObject({ kind: 'animaturbo', denoise: 0.6 });
+  expect(g.guideFile).toBeUndefined();
+  // not fetched again after the reload (the record starts afresh with the page)
+  expect(await app.evaluate(() => globalThis.__calls.downloads.filter((d) => /encoder/.test(d.url || '')).length)).toBe(0);
+});
+
 // decision 324: Anima Turbo v1.1 on the app's own engine – its six sizes, Euler or Euler a, no CFG, no start picture
 test('Anima Turbo: its sizes, its samplers, its CFG, no start picture, and the engine asked for kind animaturbo', async ({ app }) => {
   await app.addInitScript(() => (globalThis.__files0 = [{ name: 'anima-turbo-11', bytes: 4305539620, folder: true }, { name: 'anima-wai-turbo', bytes: 5734000000, folder: true }]));
@@ -2426,6 +2648,213 @@ test('Anima Turbo LoRAs: added to the phone, used at a strength at the size with
   await app.click('#od-tpl-open');
   await app.locator('#od-tpl-list .tpl-use', { hasText: 'Plain desert' }).click();
   await expect(app.locator('#od-lora-list .od-lora')).toHaveCount(0);
+});
+
+// decision 482: the LoRA manager – each file looked up on Civitai by its SHA-256: its name, base model, trigger words,
+// example pictures (a blurred one shown on a tap) and their prompt; one not there says so; the fingerprint is kept
+test.describe('LoRA manager (decision 482)', () => {
+test.use({ appSettings: { prefs: { tools: true } } });
+test('LoRA manager: looked up on Civitai by fingerprint – names, base model, trigger words, examples and their prompt', async ({ app, request }) => {
+  const A = 'a'.repeat(64);
+  const B = 'b'.repeat(64);
+  await app.addInitScript(({ A, B }) => {
+    globalThis.__picks = [{ name: 'nova-lora.zip', bytes: 2.4e9, files: ['part0.bin', 'part1.bin', 'part2.bin', 'part3.bin', 'text.bin', 'dec.bin', 'qwen_embed_q8.raw', 't5_embed_f16.raw', 'qwen_tokenizer.json', 't5_tokenizer.json'], sizes: ['768x768'], loraSizes: ['768x768'] }];
+    globalThis.__loras = [
+      { file: 'colorfix.safetensors', bytes: 22e6, mtime: 1000, layers: 280, rank: 8, format: 'kohya', triggers: ['fromfile'] },
+      { file: 'homemade.safetensors', bytes: 9e6, mtime: 2000, layers: 280, rank: 4, format: 'kohya' },
+    ];
+    globalThis.__loraSha = { 'colorfix.safetensors': A, 'homemade.safetensors': B };
+    globalThis.__keepFiles = true;
+    globalThis.__civAsked = [];
+    globalThis.__ocmCivitaiGet = async (url) => {
+      globalThis.__civAsked.push(url);
+      if (url.endsWith(A))
+        return {
+          status: 200,
+          body: JSON.stringify({
+            id: 11, modelId: 22, name: 'v1.0', baseModel: 'Anima', trainedWords: ['colorfix, vivid colors'], model: { name: 'Anima Colorfix', type: 'LORA' },
+            images: [
+              { url: 'https://image.civitai.com/x/one/original=true/1.jpeg', nsfwLevel: 1, type: 'image', width: 832, height: 1216, meta: { prompt: '1girl, colorfix, vivid colors, sunset', negativePrompt: 'lowres', steps: 8, cfgScale: 1, sampler: 'euler', seed: 7 } },
+              { url: 'https://image.civitai.com/x/two/original=true/2.jpeg', nsfwLevel: 8, type: 'image', meta: { prompt: 'second' } },
+            ],
+          }),
+        };
+      // decision 483: the model's page – its tags, description and the strength its author suggests
+      if (url.endsWith('/api/v1/models/22')) return { status: 200, body: JSON.stringify({ id: 22, tags: ['style', 'anime'], description: '<p>Fixes <b>washed-out</b> colors.</p><p>Recommended weight: 0.8-1</p>' }) };
+      return { status: 404, body: '{"error":"Model not found"}' };
+    };
+  }, { A, B });
+  await app.addInitScript(fakes);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await app.click('#od-own-zip');
+  const form = app.locator('#od-own-form');
+  await form.locator('.od-own-name').fill('Nova LoRA');
+  await form.locator('.od-own-pick').click();
+  await expect(app.locator('#toast')).toContainText('Nova LoRA is on this phone');
+  const id = await app.locator('#od-own-list .od-row', { hasText: 'Nova LoRA' }).getAttribute('data-id');
+  await toStudio(app);
+  await studioSettings(app);
+  await app.selectOption('#od-img-model', id);
+  await app.selectOption('#od-shape', 'square');
+  await app.selectOption('#od-size', '768');
+  await app.click('#od-lora-add');
+  const items = app.locator('#od-lora-lib .od-lora-item');
+  await expect(items).toHaveCount(2);
+  await expect(items.first().locator('.od-lora-civ-ask')).toHaveText('🔎 Look up on Civitai');
+  // decision 489: the button says how many are new
+  await expect(app.locator('#od-lora-civ-all')).toHaveText('🔎 Look up 2 new on Civitai');
+  // nothing is sent until asked
+  expect(await app.evaluate(() => globalThis.__civAsked.length)).toBe(0);
+  await app.click('#od-lora-civ-all');
+  await expect(app.locator('#od-lora-status')).toContainText('Found 1 on Civitai · 1 not there');
+  const civ = items.first().locator('.od-lora-civ');
+  await expect(civ.locator('.od-lora-civ-head b')).toHaveText('Anima Colorfix · v1.0');
+  await expect(civ.locator('.od-lora-civ-base')).toHaveText('Base model: Anima');
+  await expect(civ.locator('.od-lora-civ-facts')).toHaveText('style, anime · strength 0.8–1 suggested');
+  await expect(civ.locator('.od-lora-civ-about')).toHaveText('Fixes washed-out colors. Recommended weight: 0.8-1');
+  await expect(civ.locator('.od-lora-word.trig')).toHaveText(['colorfix', 'vivid colors']);
+  await expect(civ.locator('img')).toHaveAttribute('src', 'https://image.civitai.com/x/one/width=450/1.jpeg');
+  await expect(civ.locator('figcaption')).toHaveText('1/2 · 8 steps · CFG 1 · euler · seed 7');
+  await expect(items.nth(1).locator('.od-lora-civ-none')).toContainText('Not on Civitai');
+  // looked up, found or not: nothing left for Look up all (the one not on Civitai has its own Look again)
+  await expect(app.locator('#od-lora-civ-all')).toHaveText('✓ All looked up on Civitai');
+  await expect(app.locator('#od-lora-civ-all')).toBeDisabled();
+  // the second example is an adult one: blurred until tapped
+  await civ.locator('img').click();
+  await expect(civ.locator('figure')).toHaveClass(/blur/);
+  await civ.locator('img').click();
+  await expect(civ.locator('figure')).not.toHaveClass(/blur/);
+  await civ.locator('img').click(); // back to the first
+  await civ.locator('.od-lora-civ-prompt').click();
+  await expect(app.locator('#od-prompt')).toHaveValue('1girl, colorfix, vivid colors, sunset');
+  await expect(app.locator('#od-negative')).toHaveValue('lowres');
+  // in use: the Studio shows Civitai's words (over what the file says)
+  await items.first().locator('.od-lora-use').click();
+  await app.evaluate(() => document.querySelector('#od-lora-sheet.open [data-close]')?.click());
+  await expect(app.locator('#od-lora-list .od-lora-wlabel').first()).toHaveText('Civitai trigger words:');
+  await expect(app.locator('#od-lora-list .od-lora-word.trig')).toHaveText(['colorfix', 'vivid colors']);
+  // the fingerprint is kept: looked up again, the file is not read again
+  await app.click('#od-lora-add');
+  await items.nth(1).locator('.od-lora-civ-ask').click();
+  await expect(app.locator('#toast')).toContainText('homemade is not on Civitai');
+  expect(await app.evaluate(() => globalThis.__calls.hashes)).toEqual(['colorfix.safetensors', 'homemade.safetensors']);
+  expect(await app.evaluate(() => globalThis.__civAsked.map((u) => u.split('/').pop().slice(0, 4)))).toEqual(['aaaa', '22', 'bbbb', 'bbbb']);
+  // decision 489: a LoRA added is looked up at once – only it
+  await app.evaluate((A) => {
+    globalThis.__loraPicks = [{ file: 'colorfix-copy.safetensors', bytes: 23e6, layers: 280, rank: 8 }];
+    globalThis.__loraSha['colorfix-copy.safetensors'] = A;
+  }, A);
+  await app.click('#od-lora-import');
+  await expect(app.locator('#od-lora-status')).toContainText('colorfix-copy added', { timeout: 10000 });
+  await expect(app.locator('#od-lora-status')).toContainText('On Civitai: Anima Colorfix · v1.0');
+  await expect(app.locator('#od-lora-lib .od-lora-item', { hasText: 'colorfix-copy' }).locator('.od-lora-civ-head b')).toHaveText('Anima Colorfix · v1.0');
+  expect((await app.evaluate(() => globalThis.__calls.hashes)).slice(2)).toEqual(['colorfix-copy.safetensors']);
+  await expect(app.locator('#od-lora-civ-all')).toHaveText('✓ All looked up on Civitai');
+  // turned off: a LoRA added is not looked up
+  await app.locator('#od-lora-civ-auto').uncheck();
+  await app.evaluate(() => (globalThis.__loraPicks = [{ file: 'later.safetensors', bytes: 5e6, layers: 280, rank: 4 }]));
+  await app.click('#od-lora-import');
+  await expect(app.locator('#od-lora-status')).toContainText('later added');
+  await expect(app.locator('#od-lora-civ-all')).toHaveText('🔎 Look up 1 new on Civitai');
+  expect((await app.evaluate(() => globalThis.__calls.hashes)).length).toBe(3);
+  // decision 483: a chat model is told what each LoRA is, from its page, with its words
+  await app.evaluate(() => document.querySelectorAll('.sheet.open [data-close]').forEach((x) => x.click()));
+  await closeStudio(app);
+  await app.fill('#input', 'hello');
+  await app.click('#send-btn');
+  await expect(app.locator('.msg.assistant').last()).not.toBeEmpty({ timeout: 20000 });
+  const reqs = (await (await request.get(MOCK + '/__requests')).json()).filter((r) => r.messages);
+  const desc = reqs.at(-1).tools.find((t) => t.function.name === 'make_image').function.description;
+  expect(desc).toContain('"colorfix" (Anima Colorfix; style, anime; strength 0.8–1 suggested; its page says: “Fixes washed-out colors. Recommended weight: 0.8-1”; trigger words: colorfix, vivid colors)');
+  expect(desc).toContain('"homemade"');
+});
+});
+
+// decision 485: Anima LoRAs found on Civitai and downloaded into the phone's LoRA folder – with the user's key, only to
+// Civitai; the file checked by Civitai's SHA-256 and kept with what Civitai says of it
+test.describe('LoRAs from Civitai (decision 485)', () => {
+test('browse and search Civitai, a link, the key asked for, downloaded into the LoRA folder with what Civitai says', async ({ app }) => {
+  const SHA = 'c'.repeat(64);
+  await app.addInitScript((SHA) => {
+    globalThis.__keepFiles = true;
+    globalThis.__loras = [];
+    globalThis.__civAsked = [];
+    const ver = (id, file, base = 'Anima') => ({ id, name: `v${id}`, baseModel: base, trainedWords: ['zzzcolor'], files: [{ name: file, sizeKB: 1024, type: 'Model', primary: true, hashes: { SHA256: SHA.toUpperCase() } }], images: [{ url: 'https://image.civitai.com/x/p/original=true/1.jpeg', nsfwLevel: 1, type: 'image', meta: { prompt: 'p' } }] });
+    const colorfix = { id: 501, name: 'Anima Colorfix', type: 'LORA', nsfwLevel: 1, creator: { username: 'Volnovik' }, stats: { downloadCount: 12317 }, tags: ['style'], description: '<p>Weight 0.8</p>', modelVersions: [ver(5011, 'Anima colorfix (v1).safetensors')] };
+    const noFile = { id: 502, name: 'Pickle only', type: 'LORA', modelVersions: [{ id: 5021, name: 'v1', baseModel: 'Anima', files: [{ name: 'x.pt', type: 'Model', hashes: { SHA256: SHA } }] }] };
+    const linked = { id: 77, name: 'Linked one', type: 'LORA', stats: { downloadCount: 3 }, modelVersions: [ver(87, 'linked.safetensors'), ver(88, 'linked-v2.safetensors')] };
+    globalThis.__ocmCivitaiGet = async (url) => {
+      globalThis.__civAsked.push(url);
+      if (url.includes('/api/v1/models?')) return { status: 200, body: JSON.stringify({ items: [colorfix, noFile], metadata: {} }) };
+      if (url.endsWith('/api/v1/models/77')) return { status: 200, body: JSON.stringify(linked) };
+      return { status: 404, body: '{}' };
+    };
+  }, SHA);
+  await app.addInitScript(fakes);
+  // the fake downloader puts the file in the LoRA list too, as the phone's folder would have it
+  await app.addInitScript(() => {
+    const d = globalThis.__ocmModelStore.download;
+    globalThis.__ocmModelStore.download = async (o) => {
+      if (o.folder === 'anima-loras') (globalThis.__loras ||= []).push({ file: o.name, bytes: 1048576, mtime: 5, layers: 280, rank: 8, format: 'kohya' });
+      return d({ ...o, size: o.size || 1048576 });
+    };
+  });
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await app.click('#od-own-zip');
+  await app.locator('#od-own-form .od-own-name').fill('Nova LoRA');
+  await app.evaluate(() => (globalThis.__picks = [{ name: 'nova-lora.zip', bytes: 2.4e9, files: ['part0.bin', 'part1.bin', 'part2.bin', 'part3.bin', 'text.bin', 'dec.bin', 'qwen_embed_q8.raw', 't5_embed_f16.raw', 'qwen_tokenizer.json', 't5_tokenizer.json'], sizes: ['768x768'], loraSizes: ['768x768'] }]));
+  await app.locator('#od-own-form .od-own-pick').click();
+  await expect(app.locator('#toast')).toContainText('Nova LoRA is on this phone');
+  const id = await app.locator('#od-own-list .od-row', { hasText: 'Nova LoRA' }).getAttribute('data-id');
+  await toStudio(app);
+  await studioSettings(app);
+  await app.selectOption('#od-img-model', id);
+  await app.selectOption('#od-shape', 'square');
+  await app.selectOption('#od-size', '768');
+  await app.click('#od-lora-add');
+  // opened: the most downloaded Anima LoRAs; a model with no .safetensors file is left out
+  await app.locator('#od-civ-find summary').click();
+  const cards = app.locator('#od-civ-results .od-civ-item');
+  await expect(cards).toHaveCount(1);
+  expect(await app.evaluate(() => globalThis.__civAsked[0])).toBe('https://civitai.com/api/v1/models?types=LORA&baseModels=Anima&limit=20&sort=Most%20Downloaded');
+  await expect(cards.first()).toContainText('Anima Colorfix');
+  await expect(cards.first()).toContainText('by Volnovik · 12,317 downloads');
+  await expect(cards.first().locator('.od-lora-civ-base')).toHaveText('Base model: Anima · 1 MB');
+  await expect(cards.first().locator('.od-civ-words')).toHaveText('Trigger words: zzzcolor');
+  // search words go to Civitai as asked – typed, with Backspace working (a key handler must not eat keys), and Enter
+  await app.locator('#od-civ-q').pressSequentially('color fixx');
+  await app.locator('#od-civ-q').press('Backspace');
+  await expect(app.locator('#od-civ-q')).toHaveValue('color fix');
+  await app.locator('#od-civ-q').press('Enter');
+  await expect.poll(() => app.evaluate(() => globalThis.__civAsked.at(-1))).toContain('&query=color%20fix');
+  // no key: asked for, nothing downloaded
+  await cards.first().locator('.od-civ-get').click();
+  await expect(app.locator('#toast')).toContainText('Civitai asks for an API key');
+  expect(await app.evaluate(() => globalThis.__calls.downloads.filter((d) => d.folder === 'anima-loras').length)).toBe(0);
+  await app.fill('#od-civ-key', 'KEY123');
+  await app.locator('#od-civ-key').dispatchEvent('change');
+  await cards.first().locator('.od-civ-get').click();
+  await expect(app.locator('#toast')).toContainText('Anima Colorfix is on this phone', { timeout: 5000 });
+  const dl = await app.evaluate(() => globalThis.__calls.downloads.find((d) => d.folder === 'anima-loras'));
+  expect(dl).toMatchObject({ id: 'civ-5011', url: 'https://civitai.com/api/download/models/5011?token=KEY123', name: 'Anima_colorfix_v1_.safetensors', folder: 'anima-loras', size: 1048576, sha256: SHA });
+  // in the library with what Civitai says of it, and the result says it is here
+  await expect(cards.first().locator('.od-civ-get')).toHaveText('✓ On this phone');
+  const item = app.locator('#od-lora-lib .od-lora-item', { hasText: 'Anima_colorfix_v1_' });
+  await expect(item.locator('.od-lora-civ-head b')).toHaveText('Anima Colorfix · v5011');
+  await expect(item.locator('.od-lora-word.trig')).toHaveText(['zzzcolor']);
+  // a link: that model, the version it names first
+  await app.fill('#od-civ-q', 'https://civitai.com/models/77/linked-one?modelVersionId=88');
+  await app.click('#od-civ-go');
+  await expect(cards).toHaveCount(1);
+  await expect(cards.first()).toContainText('Linked one');
+  await expect(cards.first().locator('.od-civ-ver')).toHaveValue('88');
+});
 });
 
 // decision 413: pictures in replies – a tag drawn on the phone, with the character's look; web pictures as Chub uses them

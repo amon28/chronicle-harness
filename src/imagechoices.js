@@ -34,7 +34,9 @@ export function imageChoicesText(choices) {
   if (loras.length && models.some(takesLoras)) {
     const ls = loras.slice(0, MAX_LORAS_SHOWN).map((x) => {
       const t = loraWords(x, choices?.words?.[x.file]).triggers;
-      return `${quote(loraLabel(x.file))}${t.length ? ` (trigger words: ${t.join(', ')})` : ''}`;
+      // decision 483: what it is, from its Civitai page when it was looked up
+      const bits = [x.brief, t.length && `trigger words: ${t.join(', ')}`].filter(Boolean);
+      return `${quote(loraLabel(x.file))}${bits.length ? ` (${bits.join('; ')})` : ''}`;
     });
     lines.push(`LoRAs on this phone (loras, for a model that takes them): ${ls.join(', ')}${loras.length > MAX_LORAS_SHOWN ? `, and ${loras.length - MAX_LORAS_SHOWN} more` : ''}.`);
   }

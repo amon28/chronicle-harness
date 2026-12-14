@@ -207,7 +207,8 @@ export function officeToText(bytes, kind) {
     return { text: '', note: '' };
   }
   const get = (n) => (z[n] ? new TextDecoder().decode(z[n]) : '');
-  const paras = (xml, p, t) => [...xml.matchAll(new RegExp(`<${p}[ >][\\s\\S]*?</${p}>`, 'g'))].map((m) => [...m[0].matchAll(new RegExp(`<${t}(?: [^>]*)?>([^<]*)</${t}>`, 'g'))].map((x) => xmlText(x[1])).join('')).filter((x) => x.trim());
+  const allParas = (xml, p, t) => [...xml.matchAll(new RegExp(`<${p}(?:\\s[^<>]*)?/>|<${p}[ >][\\s\\S]*?</${p}>`, 'g'))].map((m) => [...m[0].matchAll(new RegExp(`<${t}(?: [^>]*)?>([^<]*)</${t}>`, 'g'))].map((x) => xmlText(x[1])).join(''));
+  const paras = (xml, p, t) => allParas(xml, p, t).filter((x) => x.trim());
   if (kind === 'docx') {
     const body = get('word/document.xml').replace(/<w:tab\/>/g, '<w:t>\t</w:t>');
     const ps = paras(body, 'w:p', 'w:t');
@@ -219,7 +220,9 @@ export function officeToText(bytes, kind) {
     return { text: out.join('\n\n'), note: `PowerPoint, ${slides.length} slide${slides.length === 1 ? '' : 's'}` };
   }
   if (kind === 'xlsx') {
-    const shared = paras(get('xl/sharedStrings.xml'), 'si', 't');
+    // every entry kept, blank ones too: a cell names its string by its place in this list (decision 512 – blank ones
+    // were dropped, and every string after one went to the wrong cell)
+    const shared = allParas(get('xl/sharedStrings.xml'), 'si', 't');
     const names = [...get('xl/workbook.xml').matchAll(/<sheet [^>]*name="([^"]*)"/g)].map((m) => xmlText(m[1]));
     const files = Object.keys(z).filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/.test(n)).sort((a, b) => +a.match(/\d+/)[0] - +b.match(/\d+/)[0]);
     const col = (ref) => [...ref.replace(/\d+/g, '')].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1;

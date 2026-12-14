@@ -85,6 +85,12 @@ describe('managing what the user saved', () => {
   });
   it('mods ask before removing; lorebooks can be listed and read', async () => {
     const { ctx, calls } = mk();
+    // decision 505: no one to ask (a scheduled reply) – not removed
+    delete ctx.ask;
+    const alone = await runManageTool('manage_mod', { id: 'hello', action: 'remove' }, ctx);
+    expect(alone.ok).toBe(false);
+    expect(calls).not.toContainEqual(['remove', 'hello']);
+    ctx.ask = async () => 'Remove it';
     await runManageTool('manage_mod', { id: 'hello', action: 'remove' }, ctx);
     expect(calls).toContainEqual(['remove', 'hello']);
     ctx.ask = async () => 'Keep it';

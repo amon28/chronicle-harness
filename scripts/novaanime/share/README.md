@@ -113,6 +113,13 @@ repository, under `scripts/novaanime/`. They build on sebekblessing's 8 Elite bu
   scripts. The app must also carry Qualcomm's NPU runtime for that chip; Chronicle carries only the 8 Elite's today.
   Builds for other chips are untested.
 
+### Starting from a picture, and painting a part
+
+Out of the box, a picture only guides the layout and pose. To start from a picture (img2img) or redraw only a painted
+part (inpaint), tap "⬇ Picture encoder · 13 MB" on the model's card in Chronicle: an optional download (the tiny Wan
+2.1 encoder, MIT, built for the 8 Elite), one for all Anima Turbo models. To build your own, see
+`docs/anima-start-picture.md` in Chronicle's repository.
+
 ## Licence
 
 - **Non-commercial use only,** under the [CircleStone Labs Non-Commercial License](LICENSE.md). The rights come
@@ -128,5 +135,5 @@ repository, under `scripts/novaanime/`. They build on sebekblessing's 8 Elite bu
 - Crody: Nova Anime.
 - sebekblessing: the 8 Elite build and its scripts (`sebekblessing/anima-qnn-8elite`), and the prompt reader files.
 - kohya-ss: Anima-LLLite, the guide adapter.
-- Ollin Boer Bohan: taew2_1, the decoder.
+- Ollin Boer Bohan: taew2_1, the decoder (and the picture encoder, when you add one).
 - Alibaba Cloud: Qwen3-0.6B; Google: T5.

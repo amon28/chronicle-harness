@@ -46,7 +46,9 @@ export function skillMd(k) {
     '',
     `<!-- Written by Chronicle from its skill "${k.name}" – edit it in Chronicle (Settings › Tools & agent › Skills); changes here are replaced. Chronicle's own tools named below (browser, phone_read, memory…) are the mcp__chronicle__* tools in Claude Code. -->`,
     '',
-    String(k.instructions || '').trim(),
+    // a skill's files are in its folder here, not where Chronicle's own runner puts them (decision 508: an imported
+    // plugin's CLAUDE_SKILL_DIR became /workspace/skills/<name>, which does not exist in Claude Code's Linux)
+    String(k.instructions || '').trim().replace(/\/workspace\/skills\/([A-Za-z0-9_.-]+)/g, `${SKILLS_DIR}/$1`),
     '',
   ].join('\n');
 }

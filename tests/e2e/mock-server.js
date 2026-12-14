@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 const PORT = Number(process.env.MOCK_PORT || 8788);
 const models = readFileSync(new URL('./fixtures/models.json', import.meta.url));
 const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*' };
+let localpcDown = false; // decision 502: the PC server's model list stops answering
 let requests = [];
 const seen = new Map(); // per-scenario counters
 let n = 0;
@@ -142,7 +143,7 @@ http
         }
         await stopBridge('acp' + q.get('port')); // the old one must let go of the port first, or the new one cannot listen
         // store: the fake agent keeps its sessions in this file, as Claude Code keeps them on disk (decision 234)
-        const env = q.get('store') ? { ...process.env, FAKE_ACP_STORE: q.get('store') } : process.env;
+        const env = { ...process.env, ...(q.get('store') ? { FAKE_ACP_STORE: q.get('store') } : {}), ...(q.get('usage') ? { FAKE_ACP_USAGE: q.get('usage') } : {}) };
         const p = spawn('python3', [fileURLToPath(new URL('../../scripts/acp-bridge.py', import.meta.url)), '--host', '127.0.0.1', '--port', q.get('port'), '--secret', q.get('secret'), '--', 'python3', fileURLToPath(new URL('./fixtures/fake_acp_agent.py', import.meta.url))], { stdio: 'ignore', env });
         bridges.set('acp' + q.get('port'), p);
         await listening(Number(q.get('port')));
@@ -158,12 +159,20 @@ http
       }
       if (req.url === '/__requests') return json(200, requests);
       if (req.url === '/__reset') {
+        localpcDown = false;
         requests = [];
         seen.clear();
         n = 0;
         limitedUntil = 0;
         return json(200, { ok: true });
       }
+      // decision 500: a server on the PC whose list states its own context (vLLM's max_model_len), and one that answers late
+      if (req.url === '/__localpc-down') return (localpcDown = true), json(200, { ok: true });
+      if (req.url === '/localpc/v1/models' && localpcDown) return json(500, { error: 'down' });
+      // decision 507: an endpoint with a reasoning model
+      if (req.url === '/reasonpc/v1/models') return json(200, { object: 'list', data: [{ id: 'think-pc', object: 'model', supported_parameters: ['tools', 'reasoning'] }] });
+      if (req.url === '/localpc/v1/models') return json(200, { object: 'list', data: [{ id: 'local-pc', object: 'model', max_model_len: 32768 }] });
+      if (req.url === '/slowpc/v1/models') return void setTimeout(() => json(200, { object: 'list', data: [{ id: 'slow-pc', object: 'model' }] }), 6000);
       if (req.url === '/v1/models') {
         res.writeHead(200, { ...cors, 'content-type': 'application/json' });
         return res.end(models);
@@ -226,6 +235,12 @@ http
           ev({ type: 'content_block_stop', index: idx++ });
           return finish('tool_use');
         }
+        if (/ANTHVARY/.test(said)) {
+          const n = requests.filter((r) => r._anthropic && /ANTHVARY/.test(JSON.stringify(r.messages?.at(-1) || ''))).length;
+          think(`Take ${n} thinking.`);
+          text(`Version ${n} of the answer.`);
+          return finish('end_turn');
+        }
         think('A friendly greeting fits.');
         text(`Hello from ${ab.model}! You said: ${said.slice(0, 40)}`);
         return finish('end_turn');
@@ -242,6 +257,13 @@ http
       // --- flaky provider: Cloudflare 520 (Chub's "unknown origin error") – once, or always – and an empty reply
       const lt = String((jb.messages || []).at(-1)?.content || '');
       const nth = (key) => (seen.set(key, (seen.get(key) || 0) + 1), seen.get(key));
+      // decision 507: a server that does not know stream_options refuses the whole request
+      if (/NOSTREAMOPTS/.test(lt) && 'stream_options' in jb) return json(400, { error: { type: 'invalid_request_error', message: 'Unrecognized request argument supplied: stream_options' } });
+      // decision 507: Continue meets a provider hiccup once
+      if (lt.includes('last message from exactly where it stopped') && (jb.messages || []).some((m) => m.role === 'user' && /CONTFLAKY/.test(String(m.content))) && nth('contflaky') === 1) {
+        res.writeHead(520, { ...cors, 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ title: 'Error 520: Web server is returning an unknown error', status: 520, error_code: 520, cloudflare_error: true, retryable: true }));
+      }
       if (/CF520/.test(lt) && (/ALWAYS/.test(lt) || nth('cf') === 1)) {
         res.writeHead(520, { ...cors, 'content-type': 'application/json' });
         return res.end(JSON.stringify({ type: 'https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-520/', title: 'Error 520: Web server is returning an unknown error', status: 520, error_code: 520, cloudflare_error: true, retryable: true, retry_after: 60, zone: 'inference.chub.ai' }));
@@ -259,9 +281,29 @@ http
       if (/NOREASONBACK/.test(userTextR) && (jb.messages || []).some((m) => m.role === 'assistant' && ('reasoning_content' in m || 'reasoning' in m))) return json(400, { error: { type: 'invalid_request_error', message: "'messages.2' : for 'role:assistant' the following must be satisfied[('messages.2' : property 'reasoning_content' is unsupported)]" } });
       // a provider that does not know min_p (decision 286): it refuses the whole request
       if (/NOMINP/.test(lt) && 'min_p' in jb) return json(400, { error: { type: 'invalid_request_error', message: 'Upstream request failed: [unsupported_parameter] Unrecognized request argument supplied: min_p.' } });
+      // a custom endpoint's own per-minute limit (decision 503), in Anthropic-style wording
+      if (/MINUTELIMIT/.test(lt)) return json(429, { error: { type: 'rate_limit_error', message: 'Rate limit exceeded (minute window). Retry after 26s.' } });
       if (/LIMITME/.test(lt) && nth('limit') === 1) {
         limitedUntil = Date.now() + 1000;
         return json(429, { error: { type: 'rate_limit_error', message: 'Usage limit reached for the 5-hour window' } });
+      }
+      // decision 507: the first model stays overloaded through a tool-using reply; the fallback calls a tool, then answers
+      if ((jb.messages || []).some((m) => m.role === 'user' && /FALLBACKTOOLS/.test(JSON.stringify(m.content || '')))) {
+        if (jb.model === 'glm-5.3') {
+          res.writeHead(429, { ...cors, 'content-type': 'application/json' });
+          return res.end(JSON.stringify({ error: { type: 'server_error', message: 'Upstream request failed: [overloaded] the server is overloaded; retry shortly' } }));
+        }
+        res.writeHead(200, { ...cors, 'content-type': 'text/event-stream' });
+        const sse = (o) => res.write('data: ' + JSON.stringify(o) + '\n\n');
+        if (!(jb.messages || []).some((m) => m.role === 'tool') && (jb.tools || []).some((t) => t.function?.name === 'list_files')) {
+          sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_fb1', type: 'function', function: { name: 'list_files', arguments: '{}' } }] } }] });
+          sse({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
+        } else {
+          sse({ choices: [{ delta: { content: `Done by ${jb.model} after the tool.` } }] });
+          sse({ choices: [{ delta: {}, finish_reason: 'stop' }] });
+        }
+        res.write('data: [DONE]\n\n');
+        return res.end();
       }
       if (/FALLBACKTEST/.test(lt) && jb.model === 'glm-5.3') {
         res.writeHead(429, { ...cors, 'content-type': 'application/json' });
@@ -291,6 +333,19 @@ http
       const last = msgs.at(-1) || {};
       const sys = typeof msgs[0]?.content === 'string' ? msgs[0].content : '';
       const lastText = typeof last.content === 'string' ? last.content : (last.content || []).map((p) => p.text || '').join(' ');
+      // decision 509: a roleplay reply streamed in small pieces – narration, an action over two sentences, dialogue
+      if (/VOICERP/.test(lastText)) {
+        const text = 'She walks to the door and sighs. *She looks back. She shrugs.* "Fine, suit yourself." Then she is gone.';
+        const piece = (i) => {
+          if (i >= text.length) {
+            send({ choices: [{ delta: {}, finish_reason: 'stop' }] });
+            return done();
+          }
+          send({ choices: [{ delta: { content: text.slice(i, i + 6) } }] });
+          setTimeout(() => piece(i + 6), 20);
+        };
+        return void piece(0);
+      }
       // a summary written slowly (decision 398: leaving the chat while it compacts)
       if (/summar/i.test(sys) && /SLOWSUM/.test(lastText)) return void setTimeout(() => say('Summary: they talked about SLOWSUM things.'), 2500);
       // a roleplay test reply (decision 387): long and cut at the max length, and it says what it was sent
@@ -558,6 +613,13 @@ http
           { index: 0, id: 'call_p1', type: 'function', function: { name: 'phone_write', arguments: JSON.stringify({ path: 'a.txt', content: 'hello v2' }) } },
           { index: 1, id: 'call_p2', type: 'function', function: { name: 'phone_write', arguments: JSON.stringify({ path: 'new/c.txt', content: 'brand new' }) } },
         ] } }] });
+        send({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
+        return done();
+      }
+      // decision 513: a job handed to one of the user's personas
+      if (/DELEGATEPERSONA/.test(lastText) && offered(jb, 'delegate') && noToolYet) {
+        const who = /RESEARCHER/.test(lastText) ? 'researcher' : 'poet ivy';
+        send({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_dp', type: 'function', function: { name: 'delegate', arguments: JSON.stringify({ task: 'HELPERJOB2 write one line about rain. Reply in one sentence.', persona: who, tools: 'read' }) } }] } }] });
         send({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
         return done();
       }

@@ -208,28 +208,33 @@ export async function mcpToolDefs(servers, { force = false } = {}) {
   const defs = [];
   const route = {};
   const errors = [];
-  await Promise.all(
-    servers
-      .filter((s) => s.enabled !== false && (s.url || isStdio(s)))
-      .map(async (s) => {
-        try {
-          const tools = await listTools(s, { force });
-          for (const t of tools) {
-            if ((s.disabledTools || []).includes(t.name)) continue; // switched off in the server's tool list
-            const name = `mcp_${slug(s.name)}_${t.name}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
-            route[name] = { server: s, tool: t.name };
-            noteMcpTool(name, t.annotations, s.trusted === true);
-            const schema = t.inputSchema && typeof t.inputSchema === 'object' ? { ...t.inputSchema } : { type: 'object', properties: {} };
-            delete schema.$schema;
-            if (schema.type !== 'object') schema.type = 'object';
-            schema.properties ||= {};
-            defs.push({ type: 'function', function: { name, description: `[${s.name}] ${(t.description || t.title || t.name).slice(0, 900)}`, parameters: schema } });
-          }
-        } catch (e) {
-          errors.push(e.message);
-        }
+  const on = servers.filter((s) => s.enabled !== false && (s.url || isStdio(s)));
+  const lists = await Promise.all(
+    on.map((s) =>
+      listTools(s, { force }).catch((e) => {
+        errors.push(e.message);
+        return [];
       }),
+    ),
   );
+  // named in the servers' own order (not whichever answered first), so a name means the same tool on every request;
+  // two servers whose names cut to the same slug, or two long names cut at 64, get _2, _3… (decision 505 – the second
+  // one overwrote the first's route, and a request with the same function name twice is refused by many providers)
+  on.forEach((s, i) => {
+    for (const t of lists[i]) {
+      if ((s.disabledTools || []).includes(t.name)) continue; // switched off in the server's tool list
+      const base = `mcp_${slug(s.name)}_${t.name}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+      let name = base;
+      for (let n = 2; route[name]; n++) name = base.slice(0, 64 - String(n).length - 1) + '_' + n;
+      route[name] = { server: s, tool: t.name };
+      noteMcpTool(name, t.annotations, s.trusted === true);
+      const schema = t.inputSchema && typeof t.inputSchema === 'object' ? { ...t.inputSchema } : { type: 'object', properties: {} };
+      delete schema.$schema;
+      if (schema.type !== 'object') schema.type = 'object';
+      schema.properties ||= {};
+      defs.push({ type: 'function', function: { name, description: `[${s.name}] ${(t.description || t.title || t.name).slice(0, 900)}`, parameters: schema } });
+    }
+  });
   return { defs, route, errors };
 }
 

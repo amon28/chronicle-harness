@@ -187,6 +187,7 @@ export async function runPhoneTool(name, args, ctx) {
       const f = needFolder(ctx);
       const path = cleanPath(args.path || '');
       let entries = await listFolder(f, path, !!args.recursive);
+      const cut = entries.length >= 1000; // the listing stopped at its limit (decision 477: it read as the whole folder)
       // your own staged changes show up (new files appear, deleted ones go)
       for (const [sp, st] of staged(ctx)) {
         const inside = path ? sp.startsWith(path + '/') : true;
@@ -194,7 +195,8 @@ export async function runPhoneTool(name, args, ctx) {
         entries = entries.filter((e) => e.path !== sp);
         if (st.kind !== 'delete') entries.push({ path: sp, isDir: false, size: st.after.byteLength });
       }
-      const text = entries.length ? entries.map((e) => (e.isDir ? `${e.path}/` : `${e.path}\t${fmtKB(e.size)}`)).join('\n') : path ? `Nothing in ${path}` : 'The folder is empty.';
+      let text = entries.length ? entries.map((e) => (e.isDir ? `${e.path}/` : `${e.path}\t${fmtKB(e.size)}`)).join('\n') : path ? `Nothing in ${path}` : 'The folder is empty.';
+      if (cut) text += `\n(only the first 1000 entries – there are more; list a sub-folder${args.recursive ? ', or without recursive' : ''})`;
       return { ok: true, result: text, display: { path: path || f.name, count: entries.length } };
     }
     case 'phone_read': {
@@ -213,7 +215,12 @@ export async function runPhoneTool(name, args, ctx) {
       const ex = src ? await existsOverlay(ctx, f, src) : { exists: true, isDir: true };
       if (!ex.exists) throw new Error(`Not found in the phone folder: ${src}`);
       let files;
-      if (ex.isDir) files = (await listFolder(f, src, true)).filter((e) => !e.isDir);
+      if (ex.isDir) {
+        const all = await listFolder(f, src, true);
+        // more than one listing holds: not a part of it copied as if it were all (decision 477)
+        if (all.length >= 1000) throw new Error(`${src || 'That folder'} has over 1000 files and folders – import a sub-folder or single files.`);
+        files = all.filter((e) => !e.isDir);
+      }
       else files = [{ path: src, size: ex.size }];
       // big files (and everything, with to_shell) go into the shell's /phone, streamed by Android (decision 224)
       const toShell = files.filter((e) => !staged(ctx).has(e.path) && (args.to_shell || (e.size || 0) > LIMITS.phoneFile));
@@ -237,7 +244,7 @@ export async function runPhoneTool(name, args, ctx) {
       const done = [];
       for (const e of files) {
         ctx.onStatus?.(`copying ${e.path.split('/').pop()}… (${done.length + 1}/${files.length})`);
-        const bytes = await readOverlay(ctx, f, e.path);
+        const bytes = await readOverlay(ctx, f, e.path, LIMITS.phoneFile); // up to what goes this way (477: Android stopped at 25 MB)
         const rel = ex.isDir ? (src ? e.path.slice(src.length).replace(/^\//, '') : e.path) : e.path.split('/').pop();
         const dest = ex.isDir ? [to, rel].filter(Boolean).join('/') : args.to && to ? (namesFile(to, rel) ? to : `${to}/${rel}`) : e.path;
         done.push(wsPut(ctx.workspace, dest, bytes));

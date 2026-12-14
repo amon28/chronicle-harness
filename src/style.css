@@ -691,6 +691,13 @@ select.field { appearance: auto; }
 .skill-item summary { display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none; min-width: 0; }
 .skill-item summary .persona-desc { flex: 1; min-width: 0; }
 .skill-item .danger-btn { margin-top: 8px; }
+.skill-files { margin-top: 8px; }
+.skill-files .row { align-items: center; }
+.skill-file { font-family: var(--mono); font-size: 0.75rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skill-file.active { border-color: var(--accent); }
+.skill-file-editor { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 10px; }
+.skill-file-editor textarea { min-height: 40vh; resize: vertical; }
+.skill-file-editor .danger-btn { margin-top: 0; }
 .mcp-item { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
 .mcp-item input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
 .mcp-status { margin: -2px 4px 6px; word-break: break-word; }
@@ -1638,6 +1645,11 @@ html, body { overflow-x: hidden; }
 /* favourite models (decision 176): the ☆ at the row's end, gold when on; the chip in the same gold */
 .model-top .fav-star { margin-left: auto; padding: 2px 4px 2px 10px; font-size: 1.125rem; line-height: 1; color: var(--text-3); cursor: pointer; }
 .model-top .fav-star.on { color: #e0a43a; }
+/* decision 507: says whether the model sees images – dim when it does not; ✎ when you set it */
+.model-top .vision-toggle { margin-left: auto; padding: 2px 4px 2px 10px; font-size: 1rem; line-height: 1; cursor: pointer; opacity: 0.35; filter: grayscale(1); }
+.model-top .vision-toggle.on { opacity: 1; filter: none; }
+.model-top .vision-toggle.own::after { content: '✎'; font-size: 0.7em; margin-left: 1px; }
+.model-top .vision-toggle + .fav-star { margin-left: 0; }
 .filter-chip.fav.active { border-color: #e0a43a; }
 /* the error log (decision 177) */
 .errlog-list { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 12px; }
@@ -1911,3 +1923,30 @@ textarea.od-prompt-box { resize: vertical; min-height: 4.5em; line-height: 1.4; 
 /* tool kits in the persona editor (decision 453): the list below is read-only while the kits decide */
 .toolset-kits .kit-chip { border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; }
 .toolset-list.from-kits { opacity: 0.7; }
+/* Claude Code's /usage answer that could not be read, shown as it came (decision 481) */
+.ccu-raw { white-space: pre-wrap; font-size: 12px; max-height: 240px; overflow: auto; background: var(--bg-2, #1a1a1a); padding: 8px; border-radius: 8px; margin: 6px 0 10px; }
+/* the LoRA manager's Civitai part (decision 482) */
+.od-lora-item { flex-wrap: wrap; }
+.od-lora-civ { flex-basis: 100%; display: flex; flex-direction: column; gap: 6px; border-top: 1px dashed var(--line); padding-top: 8px; margin-top: 2px; }
+.od-lora-civ:empty { display: none; }
+.od-lora-civ-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.od-lora-civ-head b { overflow-wrap: anywhere; }
+.od-lora-civ-base { font-size: 0.85em; }
+.od-lora-civ-base.warn { color: var(--danger); }
+.od-lora-civ-pic { margin: 0; position: relative; }
+.od-lora-civ-pic img { width: 100%; max-height: 360px; object-fit: contain; border-radius: 8px; background: var(--bg-2); cursor: pointer; display: block; }
+.od-lora-civ-pic.blur img { filter: blur(24px); }
+.od-lora-civ-pic.blur::after { content: 'Tap to show'; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-weight: 600; pointer-events: none; }
+.od-lora-civ-pic figcaption { font-size: 0.8em; margin-top: 3px; }
+.od-lora-civ-none { font-size: 0.85em; }
+.od-lora-civ-prompt { align-self: flex-start; }
+.od-lora-civ-facts { font-size: 0.85em; }
+.od-lora-civ-about { font-size: 0.85em; margin: 0; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; }
+.od-lora-civ-about.open { display: block; -webkit-line-clamp: unset; }
+/* decision 485: Civitai's Anima LoRAs, to download */
+.od-civ-find { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; margin: 8px 0; }
+.od-civ-find summary { cursor: pointer; font-weight: 600; }
+.od-civ-row { margin: 8px 0; }
+.od-civ-row .field { flex: 1; min-width: 0; }
+.od-civ-item .od-lora-civ-pic img { max-height: 240px; }
+.od-civ-words, .od-civ-progress { font-size: 0.85em; overflow-wrap: anywhere; }

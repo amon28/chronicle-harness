@@ -114,7 +114,7 @@ const http = async (url, o = {}) => {
   return { status: r.status, body: await r.text(), headers: Object.fromEntries(r.headers) };
 };
 async function bridge(env = {}) {
-  const port = 39000 + Math.floor(Math.random() * 900);
+  const port = 29000 + Math.floor(Math.random() * 900); // below 32768: no outgoing connection holds it (decision 469)
   const p = spawn('python3', [BRIDGE, '--host', '127.0.0.1', '--port', String(port), '--secret', 'the-bridge-secret-123', '--', 'python3', AGENT], { stdio: 'ignore', env: { ...process.env, ...env } });
   const url = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 50; i++) {

@@ -190,6 +190,14 @@ export async function runCodeTool(name, args, ctx, w) {
     for (const o of ops) {
       const p = cleanPath(o.path);
       if (!p) throw new Error(`Bad path in the patch: ${o.path}`);
+      // decision 505: the same file in two sections – each was worked out from the file as it is, and the second write
+      // replaced the first; now the second section goes on from the first one's result
+      const prev = planned.find((x) => x.op !== 'delete' && (x.to || x.p) === p);
+      if (prev) {
+        if (o.op !== 'update' || o.moveTo || (prev.to && prev.to !== prev.p)) throw new Error(`The patch was not applied: ${p} is in it twice. Put all of its changes in one "*** Update File: ${p}" section.`);
+        prev.after = applyHunks(prev.after, o.hunks, p);
+        continue;
+      }
       const before = textOf(w, p);
       if (o.op === 'add') {
         if (w.files[p] && !o.unified) throw new Error(`${p} already exists – use "*** Update File: ${p}" to change it.`);

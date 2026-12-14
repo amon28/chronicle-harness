@@ -52,5 +52,11 @@ export function idbSource(db) {
       }),
     artKeys: async () => ((await req(db.transaction(KV_STORE).objectStore(KV_STORE).getAllKeys())) || []).map(String).filter((k) => k.startsWith('art:')).map((k) => k.slice(4)),
     art: async (id) => (await req(db.transaction(KV_STORE).objectStore(KV_STORE).get('art:' + id))) || null,
+    // decision 486: the pictures made in chats (a Blob each)
+    picKeys: async () => ((await req(db.transaction(KV_STORE).objectStore(KV_STORE).getAllKeys(IDBKeyRange.bound('pic:', 'pic:\uffff')))) || []).map((k) => String(k).slice(4)),
+    pic: async (id) => {
+      const b = await req(db.transaction(KV_STORE).objectStore(KV_STORE).get('pic:' + id));
+      return b && typeof b.arrayBuffer === 'function' ? new Uint8Array(await b.arrayBuffer()) : null;
+    },
   };
 }

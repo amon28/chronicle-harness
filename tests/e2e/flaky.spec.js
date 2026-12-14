@@ -55,3 +55,13 @@ test.describe('fallback model', () => {
     expect(reqs.map((r) => r.model)).toEqual(['glm-5.3', 'glm-5.3', 'glm-5.3', 'kimi-k3']);
   });
 });
+
+test.describe('fallback model in a reply with tool steps', () => {
+  test.use({ appSettings: { model: 'glm-5.3', prefs: { fallbackModel: 'kimi-k3', tools: true } } });
+  test('the fallback answers the rest of the reply – the overloaded model is not asked again at every step (decision 507)', async ({ app, request }) => {
+    await send(app, 'FALLBACKTOOLS list the files');
+    await expect(app.locator('.msg.assistant').last()).toContainText('Done by kimi-k3 after the tool.', { timeout: 30000 });
+    const reqs = await chatRequests(request);
+    expect(reqs.map((r) => r.model)).toEqual(['glm-5.3', 'glm-5.3', 'glm-5.3', 'kimi-k3', 'kimi-k3']);
+  });
+});

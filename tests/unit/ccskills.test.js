@@ -96,3 +96,12 @@ describe('Claude Code skills from Chronicle skills', () => {
     expect(() => skillsPlanCmd([{ name: 'x; rm -rf /', hash: 'abc' }], { dir: '/x' })).toThrow();
   });
 });
+
+describe('skill files named in the instructions (decision 508)', () => {
+  it('point at the skill’s folder in Claude Code’s Linux, not Chronicle’s /workspace/skills', () => {
+    const md = skillMd({ name: 'pdf-tools', description: 'd', instructions: 'Run /workspace/skills/pdf-tools/scripts/run.sh, then see /workspace/skills/other_one/README.md.' });
+    expect(md).toContain('/root/.claude/skills/pdf-tools/scripts/run.sh');
+    expect(md).toContain('/root/.claude/skills/other_one/README.md');
+    expect(md).not.toContain('/workspace/skills/');
+  });
+});

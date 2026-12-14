@@ -1,7 +1,7 @@
 // Rendering the chat: message bubbles, character art, tool cards, lazy loading, in-chat search,
 // the context meter and the HTML preview.
-import { phoneToolDefs, toolBlock } from '../localtools.js';
-import { isLocalModel } from '../localllm.js';
+import { isPicRef, picDataUrl, picSrc, releasePicUrls, setPicImg } from '../picstore.js';
+import { toolBlock } from '../localtools.js';
 import { mcpDestructive } from '../mcphints.js';
 import { fmtResume } from '../autoresume.js';
 import { parseChoices, stripChoices } from '../choices.js';
@@ -17,14 +17,14 @@ import { renderUserText, previewDoc, hydrateRich, richBlocks } from '../markdown
 import { cardPicKey } from '../cardpics.js';
 import { memoryBlock } from '../memory.js';
 import { groupBlock } from '../group.js';
-import { toolDefs, toolsSystemPrompt, TOOL_LABELS, skillDefs } from '../tools.js';
+import { toolsSystemPrompt, TOOL_LABELS } from '../tools.js';
 import { expandMacros, DEFAULT_MAIN, RP_GUIDE } from '../rp.js';
 import { avatarEl } from '../personas.js';
 import { openSheet, persist } from './chatlist.js';
 import { makeSortable } from './sortable.js';
 import { fileChip, openModels } from './composer.js';
 import { applyRegexScripts } from '../regexscripts.js';
-import { $, appMode, cardFor, chatPersona, chatPrompt, convIsRp, copyText, el, enabledTools, fmtTokens, fmtUsage, groupMembers, hooks, isGroup, mdOpts, memoryOn, personaById, personas, pref, renderMarkdown, rpPersonaFlag, state, toast, toolsOn, userPersona } from './core.js';
+import { $, appMode, cardFor, chatPersona, chatPrompt, convIsRp, copyText, el, fmtTokens, fmtUsage, groupMembers, hooks, isGroup, mdOpts, memoryOn, personaById, personas, pref, renderMarkdown, rpPersonaFlag, state, toast, toolsOn, userPersona } from './core.js';
 import { undoFileChanges, apiMessages, autoGrow, contextLimit, continueReply, undoMemory, openMsgMenu, editMessage, editReply, loreFor, nextSpeaker, pager, regenerate, rpCtx, storyOn, switchAlt, switchVersion } from './engine.js';
 import { openExternal, openImageViewer, openMemory, openWsFile, wsCacheSync } from './extras.js';
 import { isCreditsOut } from '../anthropic.js';
@@ -114,9 +114,11 @@ const scrollBottom = (force) => {
 
 function emptyState() {
   const wrap = el('div', 'empty');
-  if (!state.settings.apiKey) {
+  // decision 504: only when nothing else can answer either – your own endpoint, an on-device model or Claude Code works
+  // without an OpenCode Go key
+  if (!state.settings.apiKey && !state.models.some((m) => m.source && m.source !== 'claudecode' && m.source !== 'zen') && !hooks.ccModelCount?.()) {
     wrap.append(el('div', 'empty-logo', 'opencode'));
-    wrap.append(el('p', null, 'Add your OpenCode Go API key to start chatting.'));
+    wrap.append(el('p', null, 'Add an OpenCode Go API key, your own endpoint, an on-device model or Claude Code to start chatting.'));
     const b = el('button', 'primary-btn', 'Open settings');
     b.onclick = () => openSettings('account');
     wrap.append(b);
@@ -349,7 +351,8 @@ function addGreeting(conv) {
   const p = isGroup(conv) ? groupMembers(conv).find((x) => x.id === conv.group.sceneId) || groupMembers(conv).find((x) => x.id === conv.group.mainId) : chatPersona(conv);
   if (!p) return;
   const pc = cardFor(p, conv);
-  const greetings = [pc.first_mes, ...(pc.alternate_greetings || [])].filter((g) => g && g.trim());
+  // a V3 card's group-only greetings (decision 506) are swipes of a group's opening, not of a one-on-one chat
+  const greetings = [pc.first_mes, ...(pc.alternate_greetings || []), ...(isGroup(conv) ? pc.group_only_greetings || [] : [])].filter((g) => g && g.trim());
   if (!greetings.length) return;
   const ctx = rpCtx(conv, p);
   const mk = (g) => ({ content: expandMacros(g, ctx), personaId: p.id, model: '' });
@@ -428,7 +431,8 @@ function applyChatArt() {
   };
   // "Scene" (decision 414): the newest place drawn in the story; before the first, the character's art
   const scene = kind === 'scene' && state.current ? latestScene(state.current) : null;
-  if (scene) return set(scene, 'scene:' + state.current.id);
+  // (decision 486: a picture kept apart, read first – the key stays its reference, so a resized copy is found again)
+  if (scene) return isPicRef(scene) ? picSrc(scene).then((u) => t === artToken && set(u || null, 'scene:' + state.current?.id)) : set(scene, 'scene:' + state.current.id);
   if (!p) return kind === 'image' && state.settings.bgImage ? set(state.settings.bgImage, 'photo') : set(null);
   // "Character avatar": the picture you gave the character; "Character art": its full card picture if it has one
   if ((kind === 'card' || kind === 'scene') && p.hasArt) {
@@ -707,10 +711,11 @@ function messageNode(msg, index, reuse = null) {
       const imgs = el('div', 'msg-images shown-images');
       for (const x of d.shown) {
         const i = el('img');
-        i.src = x.url;
+        setPicImg(i, x.url); // decision 486: a picture kept apart is read when shown
         i.alt = x.name;
         i.title = x.path;
-        i.onclick = () => openImageViewer(x.url, x.name);
+        i.loading = 'lazy';
+        i.onclick = async () => openImageViewer(await picDataUrl(x.url), x.name);
         imgs.append(i);
       }
       col.append(imgs);
@@ -1416,6 +1421,8 @@ function renderMessages({ all = false } = {}) {
     const m = b.closest('.msg[data-mi]');
     if (m) before.set(m.dataset.mi, m);
   });
+  // another chat: the last one's pictures are let go from memory (decision 486; they stay in the picture store)
+  if (renderedConv !== state.current) releasePicUrls();
   renderedConv = state.current;
   messagesEl.innerHTML = '';
   messagesEl.classList.toggle('rp-on', !!(pref('rpColors') && state.current && convIsRp(state.current)));
@@ -1554,9 +1561,11 @@ function contextBreakdown(conv = state.current) {
     parts.persona = estTokens([DEFAULT_MAIN, RP_GUIDE, c.system_prompt, c.description, c.personality, c.scenario, c.mes_example, c.depth_prompt?.prompt, c.post_history_instructions].filter(Boolean).join('\n'));
   }
   parts.persona += estTokens(userPersona(conv)?.description || '') + estTokens(conv.authorsNote?.text || '');
-  const phone = isLocalModel(hooks.modelFor?.(conv) ?? conv.model ?? state.settings.model);
-  if (agent && phone) parts.tools = estTokens(toolBlock(phoneToolDefs(toolDefs(enabledTools())))); // a phone model's small set (decision 299)
-  else if (agent) parts.tools = estTokens(toolsSystemPrompt({ ...enabledTools(), bypass: state.current.permMode === 'bypass' }, wsCount, state.current.phoneFolder, hooks.agentMode?.(state.current), state.current.lastReview) + JSON.stringify(toolDefs(enabledTools(), enabledTools().python ? skillDefs(state.settings.skills) : [])));
+  // decision 499: the tools as the request sends them (the persona's single tools, and the ones waiting in load_tools)
+  // – not every tool of every group on
+  const est = agent ? hooks.toolsEstimate?.(conv) : null;
+  if (agent && est?.phone) parts.tools = estTokens(toolBlock(est.tools)); // a phone model's small set (decision 299)
+  else if (agent && est) parts.tools = estTokens(toolsSystemPrompt(est.opts, wsCount, conv.phoneFolder, hooks.agentMode?.(conv), conv.lastReview) + JSON.stringify(est.tools));
   parts.story = estTokens(conv.story?.text);
   for (const m of conv.messages.slice(Math.max(conv.summary?.upto || 0, conv.windowStart || 0))) {
     if (m.role === 'user') {

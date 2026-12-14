@@ -51,7 +51,7 @@ async function applySsh(note) {
 
 $('#gh-ssh-make').onclick = async () => {
   const exec = await testShell();
-  if (!exec) return toast('Install the Linux terminal first (Settings › Connections › Linux terminal)');
+  if (!exec) return toast('Install Linux first (Settings › Connections › Linux terminal › Install Linux)');
   $('#gh-ssh-status').textContent = 'Making a key…';
   // made in a temporary folder and read back; nothing stays on the shell's disk
   const r = await exec(`(umask 077; ${ensureCmd('ssh-keygen', { apt: 'openssh-client', apk: 'openssh-keygen' })}; d=$(mktemp -d); ssh-keygen -q -t ed25519 -N '' -C 'chronicle-phone' -f "$d/k" >/dev/null 2>&1 && { echo KEYSTART; cat "$d/k"; echo PUBSTART; cat "$d/k.pub"; echo FPSTART; ssh-keygen -lf "$d/k.pub"; echo KEYEND; }; rm -rf "$d")`, 120000).catch((e) => ({ output: String(e?.message || e) }));
@@ -255,7 +255,7 @@ $('#gh-test').onclick = async () => {
       }
     }
     const exec = await testShell();
-    if (!exec) lines.push('The Linux shell is not installed, so git there was not tested (Settings › Connections › Linux terminal).');
+    if (!exec) lines.push('Linux is not installed, so git there was not tested (Settings › Connections › Linux terminal).');
     else {
       const note = await syncShellGithub(exec);
       if (note) lines.push(note);

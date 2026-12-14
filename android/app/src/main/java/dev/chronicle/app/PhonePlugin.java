@@ -338,6 +338,8 @@ public class PhonePlugin extends Plugin {
         } catch (Exception ignored) {
         }
         r.put("llama", llama);
+        // what the image engine was doing when each process ended (decision 487: DreamState's "dream-ended")
+        r.put("dream", DreamState.ended(getContext()));
         // the Java stack traces behind them (decision 411)
         try {
             r.put("java", new JSArray(CrashLog.noted(getContext())));

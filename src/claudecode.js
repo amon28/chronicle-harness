@@ -198,11 +198,55 @@ export function statusCmd({ dir = DIR } = {}) {
     'command -v python3 >/dev/null 2>&1 && echo "@@PY yes"',
     // a tiny filter in Node: the full JSON never leaves Linux
     'if command -v claude >/dev/null 2>&1; then claude auth status --json 2>/dev/null | node -e \'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);const k=(v)=>String(v||"").replace(/[^\\w.-]/g,"").slice(0,24);console.log("@@AUTH "+(j.loggedIn?"yes":"no")+" "+(k(j.authMethod)||"-")+" "+(k(j.apiKeySource)||"-"))}catch{console.log("@@AUTH unknown")}})\' 2>/dev/null; fi',
+    // Claude Code's idle compaction (decision 492) and memory (498) settings: only those values leave Linux
+    `F=${CC_SETTINGS}; if [ -f "$F" ] && command -v node >/dev/null 2>&1; then node -e ${q(IDLE_READ)} "$F" 2>/dev/null; fi`,
     'if [ -f "$D/install.pid" ] && [ ! -f "$D/install.exit" ] && kill -0 "$(cat "$D/install.pid")" 2>/dev/null; then echo "@@INSTALLING"; fi',
     'if [ -f "$D/bridge.pid" ] && P=$(cat "$D/bridge.pid") && [ -d "/proc/$P" ] && tr "\\0" " " < "/proc/$P/cmdline" 2>/dev/null | grep -q acp-bridge; then echo "@@RUNNING $P $(cat "$D/port" 2>/dev/null)"; fi',
     'echo "@@END"',
   ].join('\n');
 }
+
+// ---------- idle compaction (decision 492) ----------
+/** Claude Code's user settings file in Linux (its CLAUDE_CONFIG_DIR when one is set). */
+const CC_SETTINGS = '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"';
+const q = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
+// "on" / "off" as set in the file, "default" when it is not (Claude Code's default: on), "unreadable" for bad JSON –
+// for idle compaction (492) and Claude's own memory (498)
+const IDLE_READ = 'const fs=require("fs");const v=(j,k)=>j&&j[k]===false?"off":j&&j[k]===true?"on":"default";try{const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8")||"{}");console.log("@@IDLECOMPACT "+v(j,"idleCompaction"));console.log("@@AUTOMEMORY "+v(j,"autoMemoryEnabled"))}catch{console.log("@@IDLECOMPACT unreadable");console.log("@@AUTOMEMORY unreadable")}';
+// sets or clears one key (argv[3]), keeping everything else in the file; a file that is not JSON is left alone
+const SET_WRITE = [
+  'const fs=require("fs"),f=process.argv[1],on=process.argv[2]==="on",k=process.argv[3];let j={};',
+  'const fail=(w)=>{console.log("@@SETFAIL "+w);process.exit(0)};',
+  'if(fs.existsSync(f)){const t=fs.readFileSync(f,"utf8");if(t.trim()){try{j=JSON.parse(t)}catch{fail("its settings.json is not valid JSON")}}}',
+  'if(!j||typeof j!=="object"||Array.isArray(j))fail("its settings.json is not a JSON object");',
+  'if(on)delete j[k];else j[k]=false;',
+  'const tmp=f+".ocm-tmp";fs.writeFileSync(tmp,JSON.stringify(j,null,2)+"\\n");fs.renameSync(tmp,f);',
+  'console.log("@@SET "+(on?"default":"off"))',
+].join('');
+/** The Claude Code settings this card may switch: only these, each off (false) or back to Claude Code's default. */
+const SWITCHES = { idleCompaction: '# ocm-claude idle-compact', autoMemoryEnabled: '# ocm-claude auto-memory' };
+
+/** Off writes "<key>": false into Claude Code's settings.json; on removes the key (Claude Code's default, on). */
+export function ccSettingCmd(key, on) {
+  if (!SWITCHES[key]) throw new Error('not a setting this card switches: ' + key);
+  return [SWITCHES[key], `F=${CC_SETTINGS}`, 'mkdir -p "$(dirname "$F")"', 'command -v node >/dev/null 2>&1 || { echo "@@SETFAIL Node is not installed"; exit 0; }', `node -e ${q(SET_WRITE)} "$F" ${on ? 'on' : 'off'} ${key}`].join('\n');
+}
+/**
+ * Switch Claude Code's idle compaction (a long chat left alone for about an hour is compacted before its cache runs
+ * out) on or off in its settings.json (decision 492).
+ */
+export const idleCompactCmd = (on) => ccSettingCmd('idleCompaction', on);
+/** Decision 498: Claude's own memory (auto memory: notes it keeps per working folder and reads at each session's start). */
+export const autoMemoryCmd = (on) => ccSettingCmd('autoMemoryEnabled', on);
+/** The answer of ccSettingCmd → { state } or { error }. */
+export function parseCcSetting(out) {
+  const t = String(out || '');
+  const fail = /^@@(?:SETFAIL|IDLEFAIL) (.*)$/m.exec(t);
+  if (fail) return { error: fail[1].trim() };
+  const ok = /^@@(?:SET|IDLECOMPACT) (\w+)$/m.exec(t);
+  return ok ? { state: ok[1] } : { error: 'Linux did not answer' };
+}
+export const parseIdleCompact = parseCcSetting;
 
 /** Lines "@@KEY value" → the state the card shows. */
 export function parseStatus(out) {
@@ -221,7 +265,9 @@ export function parseStatus(out) {
       const [yes, method, source] = v.split(/\s+/);
       s.auth = yes === 'yes' ? 'yes' : yes === 'no' ? 'no' : 'unknown';
       s.authMethod = method && method !== '-' ? method : source && source !== '-' ? source : '';
-    } else if (m[1] === 'INSTALLING') s.installing = true;
+    } else if (m[1] === 'IDLECOMPACT') s.idleCompact = ['on', 'off', 'default', 'unreadable'].includes(v) ? v : 'unreadable';
+    else if (m[1] === 'AUTOMEMORY') s.autoMemory = ['on', 'off', 'default', 'unreadable'].includes(v) ? v : 'unreadable';
+    else if (m[1] === 'INSTALLING') s.installing = true;
     else if (m[1] === 'RUNNING') {
       const [pid, port] = v.split(/\s+/);
       s.running = { pid: Number(pid), port: Number(port) || 0 };

@@ -82,6 +82,26 @@ public class ModelStorePlugin extends Plugin {
         return "raw.githubusercontent.com".equals(u.getHost()) && u.getPath().startsWith("/off-grid-ai/OGAM/bf30b4248a44ce77baed509fce6a120b8901ce83/") && !u.getPath().contains("..");
     }
 
+    /**
+     * Decision 485: a LoRA from Civitai – its download link only (civitai.com/api/download/models/<version>, which sends
+     * on to Civitai's file host), into the LoRA folder only, and only with the file's SHA-256 from Civitai: what comes is
+     * checked against it, so it cannot be anything else.
+     */
+    static boolean civitaiLora(URL u, String sha, String folder) {
+        return "https".equals(u.getProtocol()) && "civitai.com".equals(u.getHost()) && u.getPath().matches("/api/download/models/\\d{1,12}")
+                && sha != null && sha.matches("[0-9a-f]{64}") && "anima-loras".equals(folder);
+    }
+
+    /**
+     * Decision 496: the Anima Turbo picture encoder, published as a release of Chronicle's public repository – that
+     * release path only, and only with the file's SHA-256 (what comes is checked against it).
+     */
+    static boolean encoderRelease(URL u, String sha) {
+        return "https".equals(u.getProtocol()) && "github.com".equals(u.getHost()) && u.getQuery() == null
+                && u.getPath().matches("/amon28/chronicle-harness/releases/download/anima-encoder-v[0-9]{1,3}/[A-Za-z0-9._-]{1,120}\\.bin")
+                && sha != null && sha.matches("[0-9a-f]{64}");
+    }
+
     /** A plain file or folder name inside the models folder – never a path. */
     static File inDir(Context ctx, String name) {
         if (name == null || !name.matches("[A-Za-z0-9._-]{1,160}") || name.startsWith(".")) throw new IllegalArgumentException("bad model name");
@@ -128,8 +148,20 @@ public class ModelStorePlugin extends Plugin {
     @PluginMethod
     public void list(PluginCall call) {
         JSArray a = new JSArray();
+        // decision 509: a one-file model downloaded part of the way is its "name.part" here – said apart, so the app can
+        // offer "Resume · N to go" and "Delete the N downloaded" (only folder models could)
+        JSArray partial = new JSArray();
         File[] fs = dir(getContext()).listFiles();
         if (fs != null) for (File f : fs) {
+            if (f.isFile() && f.getName().endsWith(".part")) {
+                String base = f.getName().substring(0, f.getName().length() - 5);
+                if (!new File(f.getParentFile(), base).exists() && f.length() > 0) {
+                    JSObject p = new JSObject();
+                    p.put("name", base);
+                    p.put("bytes", f.length());
+                    partial.put(p);
+                }
+            }
             if (tempName(f.getName())) continue;
             JSObject o = new JSObject();
             o.put("name", f.getName());
@@ -140,6 +172,7 @@ public class ModelStorePlugin extends Plugin {
         }
         JSObject r = new JSObject();
         r.put("models", a);
+        r.put("partial", partial);
         r.put("dir", dir(getContext()).getAbsolutePath());
         call.resolve(r);
     }
@@ -367,7 +400,7 @@ public class ModelStorePlugin extends Plugin {
             target = target(getContext(), call.getString("folder", ""), name, internal);
             URL u = new URL(url);
             // models come from Hugging Face (its CDN is reached by its own redirect), the NPU runtime from one pinned commit
-            if (!allowed(u, sha)) throw new IllegalArgumentException("models are downloaded from huggingface.co only (or its mirror, for a file with a checksum)");
+            if (!allowed(u, sha) && !civitaiLora(u, sha, call.getString("folder", "")) && !encoderRelease(u, sha)) throw new IllegalArgumentException("models are downloaded from huggingface.co only (or its mirror, for a file with a checksum; LoRAs from Civitai with theirs)");
         } catch (Exception e) {
             call.reject(e.getMessage());
             return;
@@ -591,7 +624,7 @@ public class ModelStorePlugin extends Plugin {
     }
 
     /** The SHA-256 of a whole file, read start to end. */
-    private static String hashOf(File f, AtomicBoolean stop) throws Exception {
+    static String hashOf(File f, AtomicBoolean stop) throws Exception {
         MessageDigest md = MessageDigest.getInstance("SHA-256");
         try (InputStream in = new FileInputStream(f)) {
             byte[] b = new byte[1 << 20];

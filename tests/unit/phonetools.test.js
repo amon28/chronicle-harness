@@ -207,3 +207,27 @@ describe('paths that leave the folder', () => {
     expect(disk['sub/ok.txt']).toBeTruthy();
   });
 });
+
+describe('phone folder limits (decision 477)', () => {
+  it('a listing that stopped at 1000 entries says there are more', async () => {
+    globalThis.__ocmPhoneFolder.list = async () => ({ entries: Array.from({ length: 1000 }, (_, i) => ({ path: `f${i}.txt`, isDir: false, size: 1 })) });
+    const { ctx } = mk();
+    const r = await runTool(call('phone_list', {}), ctx);
+    expect(r.result).toMatch(/only the first 1000 entries/);
+  });
+  it('a folder too big to list whole is not imported in part', async () => {
+    const { ctx } = mk();
+    globalThis.__ocmPhoneFolder.list = async () => ({ entries: Array.from({ length: 1000 }, (_, i) => ({ path: `photos/p${i}.jpg`, isDir: false, size: 1 })) });
+    const r = await runTool(call('phone_import', { path: 'photos' }), ctx);
+    expect(r.ok).toBe(false);
+    expect(r.result || r.error).toMatch(/over 1000/);
+  });
+  it('a file between 25 and 32 MB is read with the 32 MB limit', async () => {
+    const asked = [];
+    const read = globalThis.__ocmPhoneFolder.read;
+    globalThis.__ocmPhoneFolder.read = async (a) => (asked.push(a.maxBytes), read(a));
+    const { ctx } = mk();
+    await runTool(call('phone_import', { path: 'readme.md' }), ctx);
+    expect(asked).toEqual([32 * 1024 * 1024]);
+  });
+});

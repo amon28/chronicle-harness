@@ -6,7 +6,7 @@ import { wsPut } from './sandbox.js';
 import { sha256Hex } from './hash.js';
 
 export const SKILL_NAME = /^[a-z0-9][a-z0-9-]{1,48}$/;
-const MAX_FILE = 200000;
+export const MAX_FILE = 200000;
 const fn = (name, description, properties, required = []) => ({
   type: 'function',
   function: { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } },
@@ -72,8 +72,10 @@ export function parseSkillMd(text) {
       const kv = line.match(/^([A-Za-z_-]+):\s*(.*)$/);
       if (kv) {
         key = kv[1].toLowerCase();
-        meta[key] = kv[2].replace(/^["']|["']$/g, '').trim();
-      } else if (key && /^\s+\S/.test(line)) meta[key] += ' ' + line.trim(); // folded continuation
+        // a YAML block (`description: >-` or `|`): its text is on the lines below (decision 512 – the marker was kept
+        // as the start of the description)
+        meta[key] = /^[>|][+-]?\d?\s*$/.test(kv[2].trim()) ? '' : kv[2].replace(/^["']|["']$/g, '').trim();
+      } else if (key && /^\s+\S/.test(line)) meta[key] += (meta[key] ? ' ' : '') + line.trim(); // folded continuation
     }
   }
   return { name: slugName(meta.name || ''), description: (meta.description || '').trim(), body: body.trim() };
@@ -174,6 +176,36 @@ export function editSkill(list, args) {
   if (!String(next.instructions || '').trim()) throw new Error('A skill cannot end up without instructions');
   Object.assign(k, next, { updatedAt: Date.now() });
   return { skill: k, changed, deleted: false };
+}
+
+/** A skill's file path as typed: forward slashes, no leading slash, no "../". */
+export const cleanSkillPath = (p) => String(p || '').replace(/\\/g, '/').replace(/^\/+/, '').replace(/\.\.\//g, '').trim();
+
+/**
+ * Save one of a skill's extra files from the Skills screen (decision 491): a new file, a changed one, or one renamed
+ * (from → path). Returns the saved path; throws with words for the user when the name will not do.
+ */
+export function putSkillFile(k, { from = '', path, content }) {
+  const p = cleanSkillPath(path);
+  if (!p || p.endsWith('/')) throw new Error('Give the file a name, e.g. notes.md or scripts/run.py');
+  if (p.toLowerCase() === 'skill.md') throw new Error('SKILL.md is the skill’s instructions – edit them above');
+  const files = { ...(k.files || {}) };
+  if (p !== from && files[p] != null) throw new Error(`The skill already has a file called ${p}`);
+  const next = {};
+  // a renamed file keeps its place in the list
+  for (const [f, c] of Object.entries(files)) next[f === from ? p : f] = f === from ? '' : c;
+  next[p] = String(content ?? '').slice(0, MAX_FILE);
+  k.files = next;
+  k.updatedAt = Date.now();
+  return p;
+}
+
+export function removeSkillFile(k, path) {
+  if (k.files?.[path] == null) return false;
+  const { [path]: _gone, ...rest } = k.files;
+  k.files = rest;
+  k.updatedAt = Date.now();
+  return true;
 }
 
 export function skillDefs(skills) {

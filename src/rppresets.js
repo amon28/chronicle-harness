@@ -205,7 +205,12 @@ export function planPresetChange(s, action, args = {}, { standard = {}, starters
     const changed = [];
     for (const [k, v] of Object.entries(set)) {
       const c = cleanField(k, v);
-      if (c === undefined || c === '') delete p[k];
+      if (k === 'samplers' && c) {
+        // decision 506: the samplers named change, the others stay (an imported stop list among them); null clears one
+        const merged = { ...(p.samplers || {}) };
+        for (const [sk, sv] of Object.entries(v)) if (sv === null || sv === '') delete merged[sk];
+        p.samplers = { ...merged, ...c };
+      } else if (c === undefined || c === '') delete p[k];
       else p[k] = c;
       changed.push(k);
     }

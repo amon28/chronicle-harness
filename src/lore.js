@@ -65,6 +65,7 @@ export function activeLore(books, scanText, { budgetTokens = 2048, turn = null, 
     let added = false;
     for (const h of all) {
       if (picked.has(h)) continue;
+      if (step > 0 && h.entry.excludeRecursion) continue; // only the messages can start it, not another entry's text
       if (delayed(h.entry)) continue;
       if (!stuck(h.entry)) {
         if (cooling(h.entry)) continue;
@@ -85,12 +86,15 @@ export function activeLore(books, scanText, { budgetTokens = 2048, turn = null, 
   }
   // budget: constants first, then by insertion order
   const ordered = [...picked].sort((a, b) => (b.entry.constant ? 1 : 0) - (a.entry.constant ? 1 : 0) || (a.entry.order ?? 100) - (b.entry.order ?? 100));
-  const budget = Math.min(...books.map((b) => b.budgetTokens || budgetTokens)) * 3.6;
+  // each book within its own budget (decision 475: the smallest book's budget held the entries of all of them – a
+  // 300-token character book cut a 4000-token world book to 300)
+  const budget = (b) => (b.budgetTokens || budgetTokens) * 3.6;
   const kept = [];
-  let used = 0;
+  const used = new Map();
   for (const h of ordered) {
-    if (used + h.entry.content.length > budget) continue;
-    used += h.entry.content.length;
+    const u = used.get(h.book) || 0;
+    if (u + h.entry.content.length > budget(h.book)) continue;
+    used.set(h.book, u + h.entry.content.length);
     kept.push(h);
   }
   kept.sort((a, b) => (a.entry.order ?? 100) - (b.entry.order ?? 100));
@@ -132,7 +136,9 @@ const ST_LOGIC = { 0: 'and_any', 1: 'not_all', 2: 'not_any', 3: 'and_all' };
 /** One entry from a V2/V3 card character_book (incl. SillyTavern's extensions) or an ST World Info file. */
 export function importEntry(e, i, prefix) {
   const ext = e.extensions || {};
-  const stPos = e.position ?? ext.position;
+  // decision 506: SillyTavern's number (4 = at a depth) first – a V2 card's own string only says before/after, and it
+  // hid the depth of every such entry (Chronicle's own export writes both too)
+  const stPos = typeof ext.position === 'number' ? ext.position : e.position ?? ext.position;
   let position = 'before';
   if (typeof stPos === 'number') position = ST_POSITION[stPos] || 'before';
   else if (stPos === 'after_char') position = 'after';
@@ -161,7 +167,45 @@ export function importEntry(e, i, prefix) {
     sticky: Number(ext.sticky ?? e.sticky) || 0,
     cooldown: Number(ext.cooldown ?? e.cooldown) || 0,
     delay: Number(ext.delay ?? e.delay) || 0,
+    // SillyTavern's recursion switches (decision 506): its text starts no other entry / only the messages start it
+    ...(ext.prevent_recursion || e.preventRecursion ? { recurse: false } : {}),
+    ...(ext.exclude_recursion || e.excludeRecursion ? { excludeRecursion: true } : {}),
   };
+}
+
+/**
+ * A lorebook as a SillyTavern World Info file (decision 506: FEATURES listed World Info export, and only a character's
+ * own book could leave the app, inside its card). Read back by importLorebook as it is.
+ */
+export function worldInfoJson(book) {
+  const entries = {};
+  (book.entries || []).forEach((e, uid) => {
+    entries[uid] = {
+      uid,
+      key: e.keys || [],
+      keysecondary: e.secondaryKeys || [],
+      comment: e.name || '',
+      content: e.content || '',
+      constant: !!e.constant,
+      selective: !!e.selective,
+      selectiveLogic: { and_any: 0, not_all: 1, not_any: 2, and_all: 3 }[e.logic || 'and_any'],
+      order: e.order ?? 100,
+      position: e.position === 'depth' ? 4 : e.position === 'after' ? 1 : 0,
+      depth: e.depth ?? 4,
+      role: { system: 0, user: 1, assistant: 2 }[e.role || 'system'],
+      disable: e.enabled === false,
+      probability: e.probability ?? 100,
+      useProbability: (e.probability ?? 100) < 100,
+      caseSensitive: !!e.caseSensitive,
+      matchWholeWords: e.wholeWords !== false,
+      preventRecursion: e.recurse === false,
+      excludeRecursion: !!e.excludeRecursion,
+      sticky: Number(e.sticky) || 0,
+      cooldown: Number(e.cooldown) || 0,
+      delay: Number(e.delay) || 0,
+    };
+  });
+  return { name: book.name || 'Lorebook', entries };
 }
 
 /** A lorebook from a card's character_book, an ST World Info JSON ({entries:{…}}), or a V2 book JSON. */

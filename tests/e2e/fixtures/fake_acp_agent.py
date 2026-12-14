@@ -10,6 +10,7 @@
 import json, os, sys, threading, time, urllib.request, urllib.error
 # FAKE_ACP_STORE (decision 234): like Claude Code, sessions are kept on disk – a restarted agent can session/resume them
 STORE = os.environ.get("FAKE_ACP_STORE", "")
+USAGE_PLAIN = "Current session\n\u2588\u2588\u2588\u258c          27% used\nResets 11:59pm (UTC)\n\nCurrent week (all models)\n\u2588\u2588\u2588\u2588\u258c          44% used\nResets Dec 30, 5am (UTC)\n" 
 def stored():
     try:
         with open(STORE) as f:
@@ -276,7 +277,10 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
             continue
         if raw == "/usage":
-            for i in range(0, len(USAGE), 90): chunk(sid, USAGE[i:i + 90])
+            # FAKE_ACP_USAGE=plain: the adapter's structured read failed, so it passes on Claude Code's own text (decision 481)
+            mode = os.environ.get("FAKE_ACP_USAGE")
+            ans = USAGE_PLAIN if mode == "plain" else "Usage is shown at claude.ai.\nAccount: alex@example.com\n" if mode == "junk" else USAGE
+            for i in range(0, len(ans), 90): chunk(sid, ans[i:i + 90])
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
             continue
         if text.split("\n")[-1].startswith("echo "):

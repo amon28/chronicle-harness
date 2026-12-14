@@ -7,7 +7,7 @@ import { saveSettings } from '../store.js';
 import { openSheet } from './chatlist.js';
 import { canPty, canUseShell, LOGIN_SHELL, plain, runShell, shellStatus } from '../shell.js';
 import { MEM_SCRIPT, memText, parseMem } from '../memreport.js';
-import { AGENT_ID, DIR, NODE_MIN, agentEntry, authLabel, bridgeHealthy, bridgeState, ccExec, diagnoseBridge, cleanCwd, pollInstall, readStatus, setChatsMount, startBridge, startInstall, stopBridge } from '../claudecode.js';
+import { AGENT_ID, DIR, NODE_MIN, agentEntry, autoMemoryCmd, idleCompactCmd, parseCcSetting, authLabel, bridgeHealthy, bridgeState, ccExec, diagnoseBridge, cleanCwd, pollInstall, readStatus, setChatsMount, startBridge, startInstall, stopBridge } from '../claudecode.js';
 import { ccSkills, syncCcSkills } from '../ccskills.js';
 import { hostPath } from '../shellfs.js';
 import { cache } from '../store.js';
@@ -38,6 +38,10 @@ function log(text) {
   if (near) pre.scrollTop = pre.scrollHeight;
 }
 
+// decision 498: the card's switches for Claude Code's own settings (made before render() first runs)
+const renderIdle = ccSwitch({ row: '#cc-idle-row', box: '#cc-idle-compact', note: '#cc-idle-note', field: 'idleCompact', cmd: idleCompactCmd, what: 'Idle compaction', offSaid: 'Claude Code no longer compacts chats left alone.', onSaid: 'Claude Code compacts long chats left alone again.' });
+const renderAutoMemory = ccSwitch({ row: '#cc-automem-row', box: '#cc-automem', note: '#cc-automem-note', field: 'autoMemory', cmd: autoMemoryCmd, what: 'Auto memory', offSaid: 'Claude Code no longer keeps or reads its own memory notes.', onSaid: 'Claude Code keeps its own memory notes again.' });
+
 /** The status line and which buttons make sense now. */
 function render() {
   const line = $('#cc-status');
@@ -51,6 +55,8 @@ function render() {
   $('#cc-install').textContent = installed ? (upd ? `Update to ${upd.latest}` : 'Update') : 'Install';
   $('#cc-start').disabled = !installed || !!starting;
   $('#cc-start').textContent = run.running ? 'Restart' : 'Start';
+  renderIdle(installed);
+  renderAutoMemory(installed);
   if (!st) return;
   const parts = [];
   if (st.unavailable) parts.push(st.unavailable);
@@ -58,13 +64,50 @@ function render() {
     if (st.installing || polling) parts.push('Installing…');
     else if (installed) parts.push(`✓ Claude Code ${st.claude} installed (Node ${st.node})`);
     if (installed && upd && !st.installing && !polling) parts.push(`⬆ Update available: ${upd.latest} (you have ${upd.installed})`);
-    else if (st.nodeMajor && st.nodeMajor < NODE_MIN) parts.push(`Node ${st.node} is too old: Claude Code needs Node ${NODE_MIN} or newer. Remove and install Linux again (Settings › Connections › Linux terminal) to get the newest Alpine.`);
+    else if (st.nodeMajor && st.nodeMajor < NODE_MIN) parts.push(`Node ${st.node} is too old: Claude Code needs Node ${NODE_MIN} or newer. Settings › Connections › Linux terminal › Switch to Debian (or remove and install Linux again) gives a newer one.`);
     else if (!installed) parts.push('Not installed yet.');
     if (installed) parts.push(st.auth === 'yes' ? `✓ ${authLabel(st)} (in Claude Code)` : `${authLabel(st)} – sign in inside Claude Code (step 2)`);
     if (run.running) parts.push(`● running on 127.0.0.1:${run.port} in ${run.cwd}`);
     else if (st.running) parts.push('● running from before – Restart to connect');
   }
   line.textContent = parts.join(' · ');
+}
+
+// ---------- Claude Code's own settings: idle compaction (decision 492), its memory (498) ----------
+/** A switch on the card for one of Claude Code's settings.json values: shown as the file has it, written there. */
+function ccSwitch({ row, box, note, field, cmd, what, offSaid, onSaid }) {
+  let busy = false;
+  const render = (installed) => {
+    if (!$(row)) return;
+    $(row).hidden = !installed;
+    const v = st?.[field];
+    if (!busy) $(box).checked = v !== 'off';
+    $(box).disabled = busy || v === 'unreadable';
+    $(note).textContent = v === 'unreadable' ? "Claude Code's settings.json could not be read – fix it in the 🐧 terminal first" : '';
+  };
+  const set = async (on) => {
+    if (busy) return;
+    busy = true;
+    render(true);
+    let r;
+    try {
+      r = parseCcSetting((await ccExec(cmd(on), { timeoutMs: 30000 }))?.output);
+    } catch (e) {
+      r = { error: e.message || String(e) };
+    }
+    busy = false;
+    if (r.error) {
+      logError('claudecode', `${what} setting: ${r.error}`);
+      toast('Could not change it: ' + r.error, 5000);
+    } else {
+      if (st) st[field] = r.state;
+      const again = bridgeState().running ? ' Restart above so open chats use it.' : '';
+      toast((on ? onSaid : offSaid) + again, 5000);
+    }
+    render(true);
+  };
+  $(box)?.addEventListener('change', (e) => set(e.target.checked));
+  return render;
 }
 
 // ---------- update notice (decision 248) ----------
@@ -281,7 +324,7 @@ $('#cc-terminal').onclick = async () => {
   // the user's own terminal with `claude` typed at the prompt: the user presses Enter and does the sign-in there
   if (canPty() && hooks.openFullTerminal) return hooks.openFullTerminal(LOGIN_SHELL, 'Terminal', { prefill: 'claude' });
   hooks.openSimpleTerminal?.();
-  toast('Signing in needs the full terminal (☰ › Terminal) – the command box cannot show Claude Code');
+  toast('Signing in needs the full terminal (Settings › Connections › Linux terminal › 🖥 Full terminal) – the command box cannot show Claude Code');
 };
 $('#cc-start').onclick = async () => {
   try {

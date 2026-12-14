@@ -35,3 +35,27 @@ describe('🛡 Ask first: which calls wait for an OK', () => {
     expect(asksFirst('read_file', '{"path":')).toBe(false);
   });
 });
+
+import { isWriteCall as iwc505 } from '../../src/planmode.js';
+describe('pc_job kill (decision 505)', () => {
+  it('counts as a write, like shell_job kill; polling does not', () => {
+    expect(iwc505('pc_job', { action: 'kill' })).toBe(true);
+    expect(iwc505('pc_job', { action: 'poll' })).toBe(false);
+    expect(iwc505('shell_job', { action: 'kill' })).toBe(true);
+  });
+});
+
+import { planAnswer } from '../../src/planmode.js';
+import { applySnippet } from '../../src/snippets.js';
+describe('plan answers and snippets (decision 512)', () => {
+  it('"Approve, but …" is a change asked for; a bare approve or reject is what it says', () => {
+    expect(planAnswer('Approve, but use TypeScript instead', {}).plan).toMatchObject({ status: 'revise', feedback: 'Approve, but use TypeScript instead' });
+    expect(planAnswer('Rejected step 3 – change it', {}).plan.status).toBe('revise');
+    expect(planAnswer('approve', {}).plan.status).toBe('approved');
+    expect(planAnswer('Approved!', {}).plan.status).toBe('approved');
+    expect(planAnswer('reject', {}).plan.status).toBe('rejected');
+  });
+  it('a snippet takes $ patterns in what you typed as they are', () => {
+    expect(applySnippet({ text: 'Fix this: {{text}}' }, "echo $$ and s/a/$&$&/ $' $`")).toBe("Fix this: echo $$ and s/a/$&$&/ $' $`");
+  });
+});

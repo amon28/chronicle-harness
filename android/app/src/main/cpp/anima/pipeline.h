@@ -83,6 +83,34 @@ float guideEndSigma(float endPercent);
 /** Whether the guide is followed at noise level s (from the start down to guideEndSigma, as ComfyUI's range). */
 bool guideAt(float s, float endSigma);
 
+// ---- decision 493: starting from a picture, and redrawing only a painted part ----
+/**
+ * The noise levels of a picture started from a picture: `steps` levels from the point `change` of the way (0..1) down,
+ * on the same curve as sigmas(), then 0. change 1 (or more) is sigmas(steps).
+ */
+std::vector<float> startSchedule(int steps, float change);
+/** A picture (3 planes of h rows of w, 0..1) as the encoder's input, (1, 3, h, w) or (1, h, w, 3). */
+std::vector<float> encoderInput(const std::vector<float> &rgb, int w, int h, bool channelsLast);
+/** The encoder's output (1, h/8, w/8, 16) as the latent (16, h/8, w/8); channels-first is taken as it is. */
+std::vector<float> latentFromChannelsLast(const std::vector<float> &out, int lw, int lh);
+/** A mask (h rows of w, 1 where the picture is redrawn) at the latent's size: the mean of each 8 × 8 block. */
+std::vector<float> latentMask(const std::vector<float> &mask, int w, int h);
+/** x = (1 − σ)·x0 + σ·ε: the picture x0 with noise ε at level σ (the start, and the kept part at each step). */
+void noised(const std::vector<float> &x0, const std::vector<float> &eps, float s, std::vector<float> &x);
+/**
+ * Before the model at level σ: outside the mask the latent is the start picture noised to σ (ComfyUI's
+ * KSamplerX0Inpaint). m has one value per latent position; the 16 channels share it.
+ */
+void keepOutside(std::vector<float> &x, const std::vector<float> &x0, const std::vector<float> &eps, const std::vector<float> &m, float s);
+/** After the model: the picture estimate outside the mask is the start picture's (v = m·v + (1 − m)·(x − x0)/σ). */
+void keepOutsideVelocity(std::vector<float> &v, const std::vector<float> &x, const std::vector<float> &x0, const std::vector<float> &m, float s);
+/** The end: the latent outside the mask is the start picture's. */
+void keepOutsideEnd(std::vector<float> &x, const std::vector<float> &x0, const std::vector<float> &m);
+/** The mask softened outward over r pixels for the paste-back: 1 inside the painted part, down to 0 r pixels out. */
+std::vector<float> featherMask(const std::vector<float> &mask, int w, int h, int r);
+/** The drawn picture (RGBA) back onto the start picture outside the mask, softly where the mask is between 0 and 1. */
+void pasteBack(std::vector<uint8_t> &rgba, const std::vector<float> &rgb, const std::vector<float> &mask, int w, int h);
+
 struct TextInputs {
     std::vector<float> qwen, t5, srcBias, tgtBias, keep;
     bool cut = false; // the prompt was longer than the model reads
@@ -115,6 +143,11 @@ struct Request {
     float guideStrength = 1.f, guideEnd = 0.5f;
     // decision 369: LoRA files and their strengths; any: the size's slot graph l<W>x<H> instead of s<W>x<H>
     std::vector<LoraUse> loras;
+    // decision 493: a picture to start from – a file of 3 planes (R, G, B) of width × height floats 0..1 – the
+    // encoder's file (enc.bin), how much changes (ComfyUI's denoise: 1 redraws all), and optionally a mask file of
+    // width × height floats, 1 where the picture is redrawn (the rest kept). No initPath: none.
+    std::string initPath, encBin, maskPath;
+    float change = 0.6f;
 };
 
 struct Result {
@@ -179,6 +212,8 @@ class Pipeline {
     bool encode(const std::string &prompt, const std::string *negative, Result *res);
     bool decode(const std::vector<float> &lat, std::vector<uint8_t> *rgba, std::string *err);
     bool readGuide(const Request &req, int L, std::vector<float> *cemb, std::string *err);
+    /** Decision 493: the start picture → its latent, through the encoder for this size (and the picture, for the end). */
+    bool readStart(const Request &req, std::vector<float> *x0, std::vector<float> *rgb, std::string *err);
     // decision 372: the caches
     std::string promptFile(const std::string &text) const;
     bool loadPrompt(const std::string &text, std::vector<float> *ctx, bool *cut) const;

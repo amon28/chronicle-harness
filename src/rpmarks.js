@@ -56,7 +56,8 @@ function fixBold(p) {
 function fixQuotes(p) {
   // straight quotes
   const idx = [];
-  for (let i = 0; i < p.length; i++) if (p[i] === '"') idx.push(i);
+  // an inch mark (5'6", a 6" blade) is no speech quote (decision 506: its odd count closed the paragraph with a stray ")
+  for (let i = 0; i < p.length; i++) if (p[i] === '"' && !/\d/.test(p[i - 1] || '')) idx.push(i);
   if (idx.length % 2) {
     const f = idx[0];
     const closer = !isSpace(p[f - 1]) && (isSpace(p[f + 1]) || /[*.,!?]/.test(p[f + 1] || ''));

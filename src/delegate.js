@@ -43,6 +43,20 @@ export function findModel(models = [], q = '') {
   );
 }
 
+/**
+ * One of the user's personas for a helper (decision 513), by its id or name in any case. → { persona } when one fits,
+ * { candidates } when several do, {} when none.
+ */
+export function findPersona(personas = [], q = '') {
+  const want = String(q || '').trim().toLowerCase();
+  if (!want) return {};
+  const by = (f) => personas.filter((p) => p && f(p));
+  const one = (l) => (l.length === 1 ? { persona: l[0] } : l.length ? { candidates: l } : null);
+  return one(by((p) => String(p.id).toLowerCase() === want)) || one(by((p) => String(p.name || '').trim().toLowerCase() === want)) || {};
+}
+/** The personas a helper can be given, for a tool's description: "Name (id)", at most 40. */
+export const personaLines = (personas = []) => personas.slice(0, 40).map((p) => `${p.name}${p.id && p.id !== p.name ? ` (${p.id})` : ''}`);
+
 export function modelLines(models = []) {
   return models.slice(0, 40).map((m) => {
     const c = m.cost?.text;
@@ -52,7 +66,7 @@ export function modelLines(models = []) {
   });
 }
 
-export function delegateDefs(agents = [], models = [], helper = '') {
+export function delegateDefs(agents = [], models = [], helper = '', personas = []) {
   const d = [
     fn(
       'delegate',
@@ -74,6 +88,14 @@ export function delegateDefs(agents = [], models = [], helper = '') {
       // no fixed list of values (decision 267): its id, its name or words that fit one model are all taken (findModel) –
       // a provider that checks a list refused "Claude Opus 5.5" before the app could match it
       description: `Leave out for the user's helper model${helper ? ` (${helper})` : ''} - right for most jobs. Name one when the user asks for it, or the job needs it: a stronger model for hard reasoning or code, one that sees images, a bigger context. Give its id from this list (its name works too). These ids are also what a project agent file's "model:" takes. Available${models.length > 40 ? ` (40 of ${models.length}; any other of theirs works too)` : ''}:\n${modelLines(models).join('\n')}`,
+    };
+  }
+  // decision 513: one of the user's personas can do the job – its prompt as the helper's role, its model when none is
+  // named, its tools within "tools"; never its memories. Leaving it out (the default) is a plain helper.
+  if (personas.length) {
+    d[0].function.parameters.properties.persona = {
+      type: 'string',
+      description: `Optional – leave out (the default) for a plain helper. One of the user's personas to do the job in its own character and way of working: its instructions become the helper's role, its own model is used unless you name one, and its tools are limited to the ones it has (within "tools"). Its memories are not given. Use it when the user asks for a persona, or the job fits one. Name it (or its id): ${personaLines(personas).join('; ')}${personas.length > 40 ? ' …' : ''}`,
     };
   }
   // the project's own named agents (.chronicle/agents/*.md): their prompt, tools and model come from the file
@@ -143,17 +165,25 @@ export async function runDelegate(args, ctx) {
   const { missing } = built;
   const fork = args.context === 'fork' && ctx.forkContext ? ctx.forkContext() : '';
   const prompt = fork ? `## Background: the conversation so far (you are a helper forked from it; do not continue it, do only your task)\n${fork}\n\n## Your task\n${built.prompt}` : built.prompt;
-  ctx.onStatus?.(named ? `${named.name} is working…` : 'Helper is working…');
+  // decision 513: a persona of the user's does the job (its role, model and tools – not its memories)
+  let as = null;
+  if (args.persona && !named) {
+    as = ctx.personaHelper ? ctx.personaHelper(String(args.persona)) : { error: 'Personas cannot do helper jobs here.' };
+    if (as.error) return { ok: false, result: as.error, display: { error: 'no such persona' } };
+  }
+  ctx.onStatus?.(named ? `${named.name} is working…` : as ? `${as.name} is working…` : 'Helper is working…');
   const onStep = (steps) => {
     // the step going on now (the calls after it in the same turn are listed as waiting)
     const at = steps.findLastIndex((x) => x.status !== 'waiting');
     const s = steps[Math.max(0, at)];
     ctx.onStatus?.(`Helper · step ${Math.max(0, at) + 1}: ${s.name}${s.label ? ' ' + s.label.slice(0, 40) : ''}`);
   };
-  const r = await ctx.delegate(prompt, ctx.signal, { mode, maxSteps, onStep, ...(args.model ? { model: String(args.model) } : {}), ...(named ? { system: named.prompt, model: named.model || args.model, allow: named.allow, label: named.name } : {}) });
+  const persona = as ? { system: as.system, systemLabel: as.label, model: args.model || as.model, allow: as.allow, label: as.name, ...(as.noTools ? { mode: 'none' } : {}) } : {};
+  const r = await ctx.delegate(prompt, ctx.signal, { mode, maxSteps, onStep, ...(args.model ? { model: String(args.model) } : {}), ...(named ? { system: named.prompt, model: named.model || args.model, allow: named.allow, label: named.name } : {}), ...persona });
   const steps = r.steps || [];
   const notes = [];
   if (r.modelId || r.model) notes.push(`helper model: ${r.modelId || r.model}`); // which model really did the work
+  if (as) notes.push(`done as the persona ${as.name}${as.noTools && mode !== 'none' ? ' (it has no tools, so it answered without any)' : ''}`);
   if (missing.length) notes.push(`Could not give the helper: ${missing.join(', ')}`);
   if (steps.length) notes.push(`The helper took ${steps.length} tool step${steps.length === 1 ? '' : 's'}: ${steps.map((s) => s.name + (s.status === 'error' ? ' (failed)' : '')).join(', ')}`);
   if (fork) notes.push('It was given this conversation as background');

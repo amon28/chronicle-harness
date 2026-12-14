@@ -2,12 +2,13 @@
 // and workspaces/<chatId>/<path> for every chat's sandbox files.
 import { unzipSync, strToU8, strFromU8 } from 'fflate';
 import { writeBackupZip, concat } from './backupzip.js';
-import { conversations, workspaces, art, kvMove } from './store.js';
+import { conversations, workspaces, art, kvMove, pics } from './store.js';
+import { picIdOk, picType } from './picstore.js';
 import { encodeValue, decodeValue, localEntries, putLocalEntries } from './movedata.js';
 import { openZip, isGzip } from './zipread.js';
 import { deleteWorkspace } from './sandbox.js';
 
-const SECRET_KEYS = ['apiKey', 'exaKey', 'ghToken', 'microlinkKey', 'githubToken', 'githubRefresh', 'githubSshKey'];
+const SECRET_KEYS = ['apiKey', 'exaKey', 'ghToken', 'microlinkKey', 'githubToken', 'githubRefresh', 'githubSshKey', 'civitaiKey'];
 /**
  * Settings without any key or token: the top-level ones, each provider's key, each MCP server's token, sign-in, extra
  * headers (where an API key goes) and the secret of its local bridge (decision 273: those two were exported as they
@@ -45,6 +46,11 @@ export async function streamBackup(settings, { includeKeys = false, everything =
     ws: (id) => workspaces.get(id),
     artKeys: () => art.keys(),
     art: (id) => art.read(id),
+    picKeys: () => pics.keys(),
+    pic: async (id) => {
+      const b = await pics.get(id);
+      return b && typeof b.arrayBuffer === 'function' ? new Uint8Array(await b.arrayBuffer()) : null;
+    },
     extras: async function* () {
       for (const k of await kvMove.keys().catch(() => [])) {
         const v = await kvMove.get(k).catch(() => null);
@@ -142,9 +148,12 @@ export function readBackup(bytes) {
     (ws[m[1]] ||= Object.create(null))[m[2]] = wsFile(meta, m[1], m[2], d);
   }
   const artFiles = {};
+  const picFiles = {};
   for (const [name, d] of Object.entries(entries)) {
     const m = name.match(/^art\/([^/]+)\.txt$/);
     if (m) artFiles[m[1]] = strFromU8(d);
+    const p = name.match(/^pics\/([^/]+)$/); // decision 486
+    if (p && picIdOk(p[1])) picFiles[p[1]] = d;
   }
   // "Export everything": git histories, search indexes, the app's own lists (decision 218)
   const kv = {};
@@ -158,7 +167,7 @@ export function readBackup(bytes) {
   } catch {
     /* damaged: left out */
   }
-  return { data, ws, art: artFiles, ...(meta ? { meta } : {}), ...(Object.keys(kv).length || local ? { extra: { kv, local } } : {}) };
+  return { data, ws, art: artFiles, pics: picFiles, ...(meta ? { meta } : {}), ...(Object.keys(kv).length || local ? { extra: { kv, local } } : {}) };
 }
 
 /** A workspace file from the zip, with its mode, exec bit, date and writer from workspaces.json. */
@@ -201,6 +210,7 @@ export async function readBackupFile(blob) {
   }
   const byChat = new Map();
   const artFiles = {};
+  const picFiles = {}; // decision 486: read when they are put back
   const kv = {};
   let local = null;
   // a file damaged in the zip (a checksum that does not match) is left out and named, the rest still comes back
@@ -226,6 +236,11 @@ export async function readBackupFile(blob) {
       if (d) artFiles[m[1]] = strFromU8(d);
       continue;
     }
+    m = name.match(/^pics\/([^/]+)$/);
+    if (m && picIdOk(m[1])) {
+      picFiles[m[1]] = () => getOr(name);
+      continue;
+    }
     m = name.match(/^extra\/kv\/(.+)\.json$/);
     if (m) kv[decodeURIComponent(m[1])] = () => getOr(name).then((d) => (d ? strFromU8(d) : null)); // read when it is put back
   }
@@ -244,7 +259,7 @@ export async function readBackupFile(blob) {
     }
     return files;
   };
-  return { data, ws, wsCount: byChat.size, damaged, art: artFiles, ...(meta ? { meta } : {}), ...(Object.keys(kv).length || local ? { extra: { kv, local } } : {}) };
+  return { data, ws, wsCount: byChat.size, damaged, art: artFiles, pics: picFiles, ...(meta ? { meta } : {}), ...(Object.keys(kv).length || local ? { extra: { kv, local } } : {}) };
 }
 
 /**
@@ -262,7 +277,7 @@ export function mergeMemories(mine = [], theirs = []) {
   return [...ms.values()];
 }
 
-export async function applyBackup({ data, ws, art: artFiles = {}, extra = null, damaged = null }, mode, current) {
+export async function applyBackup({ data, ws, art: artFiles = {}, pics: picFiles = {}, extra = null, damaged = null }, mode, current) {
   const b = data.settings || {};
   let settings;
   if (mode === 'replace') {
@@ -294,7 +309,9 @@ export async function applyBackup({ data, ws, art: artFiles = {}, extra = null, 
     for (const p of b.personas || []) if (!ps.has(p.id)) ps.set(p.id, p);
     settings.personas = [...ps.values()];
     settings.memories = mergeMemories(current.memories, b.memories);
-    for (const key of ['snippets', 'lorebooks', 'skills', 'mcpServers']) {
+    // decision 511: the Skills page's skills, recipes, regex scripts, hooks and mods too – Replace brought them back,
+    // Merge left them behind without a word
+    for (const key of ['snippets', 'lorebooks', 'skills', 'mcpServers', 'userPersonas', 'rpPresets', 'folders', 'toolKits', 'agentSkills', 'recipes', 'regexScripts', 'hooks', 'mods']) {
       const map = byId(current[key]);
       for (const x of b[key] || []) if (!map.has(x.id)) map.set(x.id, x);
       settings[key] = [...map.values()];
@@ -326,6 +343,12 @@ export async function applyBackup({ data, ws, art: artFiles = {}, extra = null, 
   }
   for (const [id, url] of Object.entries(artFiles)) {
     if (mode === 'replace' || !(await art.get(id))) await art.put(id, url).catch(() => {});
+  }
+  // decision 486: the chats' pictures (the same picture is the same id: one already here is that picture)
+  for (const [id, d] of Object.entries(picFiles)) {
+    if (await pics.get(id).catch(() => null)) continue;
+    const bytes = typeof d === 'function' ? await d() : d;
+    if (bytes?.length) await pics.put(id, new Blob([bytes], { type: picType(id) })).catch(() => {});
   }
   // the extras of "Export everything": a chat's git history and index come back with the chat (decision 218)
   let extras = 0;

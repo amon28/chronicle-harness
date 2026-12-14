@@ -343,13 +343,24 @@ async function addTrigger(args, prompt, ctx) {
 export function takeDue(tasks, now = Date.now()) {
   const due = [];
   const keep = [];
-  for (const t of tasks) {
+  for (let t of tasks) {
     if (t.when) {
       if (t.pending?.length) {
         due.push({ ...t, event: t.pending[0] });
         keep.push({ ...t, pending: t.pending.slice(1) });
       } else keep.push(t);
       continue;
+    }
+    // ▶ Run now (decision 512): due once now; a repeating one keeps its own time of day (next was set to now, and every
+    // later run moved to it); a one-off is done, as before
+    if (t.runNow) {
+      const { runNow: _r, ...rest } = t;
+      if (rest.every && rest.next > now) {
+        due.push(rest);
+        keep.push(rest);
+        continue;
+      }
+      t = { ...rest, next: Math.min(rest.next, now) };
     }
     if (t.next > now) {
       keep.push(t);

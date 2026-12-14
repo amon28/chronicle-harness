@@ -1,9 +1,12 @@
 // The phone's speech-to-text engine (../asr_engine.cpp) on a computer (decision 421):
 //   scripts/test-asr-host.sh <model.gguf> <mmproj.gguf> <audio.f32> [language]
 // audio.f32: 16 kHz mono float samples (ffmpeg -i x.mp3 -ac 1 -ar 16000 -f f32le x.f32) – what the app's decoder makes.
+#include "ggml-backend.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
+#include <cstdlib>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -86,6 +89,25 @@ static void pure_checks() {
         CHECK(c4.size() > 2 && longest <= (size_t) 5 * RATE);
     }
 
+    {
+        // decision 474: a pause of 3 s inside a piece is cut to 0.6 s; one of 0.8 s, and the sound, are kept
+        std::vector<float> sp(10 * RATE, 0.f), sq;
+        auto loud = [&](size_t a, size_t b) {
+            for (size_t i = a; i < b; i++) sp[i] = 0.2f * std::sin((float) i * 0.05f);
+        };
+        loud(0, 2 * RATE);                     // 2 s of sound
+        loud(5 * RATE, 7 * RATE);              // 3 s of quiet, then 2 s of sound
+        loud(7 * RATE + RATE * 4 / 5, 10 * RATE); // 0.8 s of quiet, then the rest
+        size_t m = squeeze_pauses(sp.data(), sp.size(), 0.005f, sq);
+        CHECK(m == sq.size());
+        CHECK(m == sp.size() - (3 * RATE - RATE * 3 / 5)); // only the long pause lost 2.4 s
+        CHECK(sq[0] == sp[0] && sq[m - 1] == sp.back());
+        CHECK(is_silent(sq.data() + 2 * RATE, RATE * 3 / 5)); // what is left of it is still quiet
+        CHECK(!is_silent(sq.data() + 2 * RATE + RATE * 3 / 5, RATE / 2)); // and the sound follows it
+        std::vector<float> none;
+        CHECK(squeeze_pauses(sp.data(), 2 * RATE, 0.005f, none) == 0 && none.empty()); // no pause: untouched
+    }
+
     std::vector<float> quiet(RATE * 3, 0.001f);
     CHECK(is_silent(quiet.data(), quiet.size()));
     CHECK(!is_silent(pcm.data(), RATE * 3));
@@ -119,7 +141,12 @@ int main(int argc, char **argv) {
     f.seekg(0);
     f.read(reinterpret_cast<char *>(pcm.data()), (std::streamsize) (pcm.size() * sizeof(float)));
     std::string err;
-    Asr *a = load(argv[1], argv[2], 4, err);
+    // decision 472: lanes (pieces written at once) and the piece length can be given, to compare against one lane
+    const int lanes = argc > 7 ? std::max(1, atoi(argv[7])) : 1;
+    // decision 484: argv[10] "cpu" puts the audio part on a device of its own – the CPU here (no GPU on this machine),
+    // which goes through the same path the phone's GPU does
+    void *hear = argc > 10 && std::string(argv[10]) == "cpu" ? (void *) ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) : nullptr;
+    Asr *a = load(argv[1], argv[2], 4, err, nullptr, lanes, hear);
     if (!a) {
         fprintf(stderr, "load failed: %s\n", err.c_str());
         return 1;
@@ -128,6 +155,9 @@ int main(int argc, char **argv) {
     if (argc > 4) o.language = argv[4]; // "" = found from the audio
     if (argc > 5) o.kind = argv[5];
     if (argc > 6) o.words = argv[6];
+    o.lanes = lanes;
+    if (argc > 8) o.piece_s = std::max(2, atoi(argv[8]));
+    if (argc > 9) o.squeeze = atoi(argv[9]) != 0; // decision 474: 0 reads the long pauses too
 
     int n = 0;
     std::string figures = transcribe(a, pcm.data(), pcm.size(), o, [&](const Piece &p) {
@@ -136,6 +166,7 @@ int main(int argc, char **argv) {
         n++;
     });
     printf("%s\n", figures.c_str());
+    if (hear) printf("ran: %s\n", where(a).c_str());
     CHECK(figures.find("error") == std::string::npos);
     CHECK(n > 0);
     free_asr(a);

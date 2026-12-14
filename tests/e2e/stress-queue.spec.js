@@ -124,3 +124,53 @@ test('a quiet check the app was closed during is gone on the next start', async 
   await openChat(app, 'Quiet two'); // it finished and found something: it stays
   await expect(app.locator('#messages > .msg')).toHaveCount(4);
 });
+
+// decision 475: on screen, a scheduled task waited behind a reply that had failed (each tick queued it again, none ran)
+// – in a chat not on screen it ran; now it runs in both
+test('a scheduled task in the chat on screen runs after a failed reply, and is queued once', async ({ app }) => {
+  const t = Date.now();
+  await putConv(app, { id: 'sf1', title: 'Failed before', createdAt: t, updatedAt: t, personaId: 'general', messages: [{ role: 'user', content: 'x', at: t }, { role: 'assistant', content: '', error: '429 Too Many Requests', personaId: 'general', model: 'glm-5.3', at: t }], schedules: [{ id: 'st_f1', prompt: 'say hello after the failure', next: t - 1000, created: t }] });
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openChat(app, 'Failed before');
+  await expect(app.locator('.msg.user', { hasText: 'Scheduled task' })).toHaveCount(1, { timeout: 20000 });
+  await idle(app);
+  await expect(app.locator('.msg.assistant').last()).not.toHaveClass(/error/);
+  await expect(app.locator('#queue-bar .queue-item')).toHaveCount(0);
+});
+
+test.describe('queue with a picture, chat left', () => {
+  test.use({ appSettings: { model: 'kimi-k3' } });
+  // decision 475: sent from a chat not on screen, it went out as its text alone; it now waits for the chat to be opened
+  test('a queued message with a picture waits for its chat to be opened, and goes then with the picture', async ({ app, request }) => {
+    const t = Date.now();
+    await putConv(app, { id: 'pq2', title: 'Elsewhere', createdAt: t, updatedAt: t, personaId: 'general', messages: [{ role: 'user', content: 'x', at: t }, { role: 'assistant', content: 'y', personaId: 'general', model: 'kimi-k3', at: t }] });
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    await app.fill('#input', 'LONGTHINK first');
+    await app.click('#send-btn');
+    await expect(app.locator('body')).toHaveClass(/streaming/);
+    await app.evaluate(() => {
+      const c = document.createElement('canvas');
+      c.width = c.height = 8;
+      return globalThis.__ocmCommit('image/png', c.toDataURL('image/png').split(',')[1]);
+    });
+    await app.fill('#input', 'PICQUEUED what is in this picture');
+    await app.click('#send-btn'); // = queue
+    await expect(app.locator('#queue-bar .queue-item')).toHaveCount(1);
+    await openChat(app, 'Elsewhere');
+    const reqs = async () => (await (await request.get(`${globalThis.__MOCK}/__requests`)).json()).filter((r) => r.messages);
+    const sentWith = async () => (await reqs()).filter((r) => JSON.stringify(r.messages).includes('PICQUEUED'));
+    // the first reply ends while you are elsewhere; the picture message is not sent without its picture
+    await expect.poll(async () => {
+      const all = await app.evaluate(() => new Promise((res) => { const r = indexedDB.open('chronicle'); r.onsuccess = () => { const g = globalThis.__ocmChatsReq(); g.onsuccess = () => res(g.result); }; }));
+      const c = all.find((x) => x.messages[0]?.content === 'LONGTHINK first');
+      return !!c && c.messages.at(-1).role === 'assistant' && !c.messages.at(-1).streaming && !!c.messages.at(-1).content;
+    }, { timeout: 60000 }).toBe(true);
+    await app.waitForTimeout(4000);
+    expect(await sentWith()).toHaveLength(0);
+    await openChat(app, 'LONGTHINK');
+    await expect.poll(async () => (await sentWith()).length, { timeout: 30000 }).toBe(1);
+    expect(JSON.stringify((await sentWith())[0].messages.at(-1))).toContain('image');
+  });
+});

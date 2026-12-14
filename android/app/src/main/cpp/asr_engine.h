@@ -19,7 +19,8 @@ struct Asr;
  * The model and its audio encoder (mmproj); nullptr on failure, with why in err. `device`: a ggml_backend_dev_t to run
  * them on (the NPU, decision 425) or nullptr for the CPU; when they cannot be loaded there, the CPU, and where() says so.
  */
-Asr *load(const std::string &model, const std::string &mmproj, int n_threads, std::string &err, void *device = nullptr);
+// hear_device (decision 484): the audio encoder on this device (the GPU, or the NPU) while the text is written on the CPU
+Asr *load(const std::string &model, const std::string &mmproj, int n_threads, std::string &err, void *device = nullptr, int lanes = 1, void *hear_device = nullptr);
 /** Where it runs: "cpu", "npu (HTP0)", or "cpu (the NPU could not load it: …)". */
 std::string where(const Asr *a);
 void set_where(Asr *a, const std::string &backend);
@@ -33,6 +34,12 @@ struct Opts {
     bool context = true; // the end of the piece before as context for the next
     std::string kind = "talk"; // what the recording is (decision 423): talk, soft, song – see tuning()
     std::string words; // names and terms to expect, given to the model as context (it spells them so)
+    // decision 472: pieces written at once, each its own sequence, one token of each per step – the CPU reads the
+    // weights once for all of them (writing is bound by reading them). Up to the lanes the model was loaded with
+    int lanes = 1;
+    // a pause longer than a second inside a piece is cut to 0.6 s before the audio encoder reads it (decision 474): the
+    // encoder's time goes with the audio's length, and a pause has nothing to write
+    bool squeeze = true;
 };
 
 /** What a kind of recording changes (decision 423). */
@@ -63,6 +70,11 @@ float level_gain(const float *pcm, size_t n, float max_gain = 30.f);
 
 /** Too quiet to hold speech (a piece of silence is not given to the model: it would make words up). */
 bool is_silent(const float *pcm, size_t n, float silence = 0.005f);
+/**
+ * A piece with its long pauses cut short (decision 474): each run of quiet 20 ms frames of at least `min_ms` keeps its
+ * first and last `keep_ms`. Into `out`, and its length; 0 (and `out` untouched) when there is no such pause.
+ */
+size_t squeeze_pauses(const float *pcm, size_t n, float silence, std::vector<float> &out, int min_ms = 1000, int keep_ms = 300);
 
 /**
  * The recording → its text, piece by piece (on_piece with each one as it is done). Returns a JSON object of figures,

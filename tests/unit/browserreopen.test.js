@@ -30,6 +30,12 @@ describe('a page opened again keeps the window it had', () => {
     expect(r.result).toMatch(/opened again/);
     expect(opened.at(-1)).toMatchObject({ url: 'https://example.com/', width: 1024, height: 768, mobile: false });
   });
+  it('a viewport of 412.5 is opened at 413, not at the phone default (decision 477)', async () => {
+    await runBrowser({ action: 'open', url: 'https://example.com/' }, { convId: ID });
+    await runBrowser({ action: 'viewport', width: 412.5, height: 900.2 }, { convId: ID });
+    expect(opened.at(-1)).toMatchObject({ width: 413, height: 900 });
+    expect(Number.isInteger(opened.at(-1).width) && Number.isInteger(opened.at(-1).height)).toBe(true);
+  });
   it('a new open starts from the view asked for, not from an older viewport', async () => {
     await runBrowser({ action: 'open', url: 'https://example.com/' }, { convId: ID });
     await runBrowser({ action: 'viewport', width: 1024, height: 768 }, { convId: ID });

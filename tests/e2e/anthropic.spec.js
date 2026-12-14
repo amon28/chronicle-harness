@@ -97,4 +97,22 @@ test.describe('agent mode', () => {
     const prev = third.messages.filter((m) => m.role === 'assistant').at(-1);
     expect(prev.content[0]).toEqual({ type: 'thinking', thinking: 'The file is written.', signature: 'sig-0' });
   });
+
+  test('a version swiped back to keeps its own thinking block; the discarded version is not sent (decision 490)', async ({ app, request }) => {
+    await send(app, 'ANTHVARY hello');
+    const reply = () => app.locator('.msg.assistant').last();
+    await expect(reply()).toContainText('Version 1 of the answer.');
+    await reply().locator('button[aria-label="Retry"]').click();
+    await expect(reply()).toContainText('Version 2 of the answer.');
+    await reply().locator('.pager-btn >> nth=0').click(); // ‹ back to the first version
+    await expect(reply()).toContainText('Version 1 of the answer.');
+    await send(app, 'thanks');
+    await expect(app.locator('.msg.assistant').last()).toContainText('You said: thanks');
+    const last = (await claudeReqs(request)).at(-1);
+    const prev = last.messages.filter((m) => m.role === 'assistant').at(-1);
+    expect(prev.content[0]).toEqual({ type: 'thinking', thinking: 'Take 1 thinking.', signature: 'sig-0' });
+    expect(prev.content[1]).toEqual({ type: 'text', text: 'Version 1 of the answer.' });
+    expect(JSON.stringify(last.messages)).not.toContain('Version 2');
+    expect(JSON.stringify(last.messages)).not.toContain('Take 2');
+  });
 });

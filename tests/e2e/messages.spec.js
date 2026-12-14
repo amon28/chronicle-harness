@@ -19,6 +19,8 @@ test('delete a message, and delete everything after a message', async ({ app }) 
   app.once('dialog', (d) => d.accept());
   await app.click('#mm-delete-after');
   await expect(app.locator('#messages > .msg')).toHaveCount(2);
+  // the toast comes once the chat is saved: the messages are drawn before that, and a reload at once could beat it
+  await expect(app.locator('#toast')).toContainText('messages deleted');
 
   // stays deleted after a reload
   await app.reload();

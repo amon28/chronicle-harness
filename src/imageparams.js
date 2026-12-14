@@ -19,6 +19,9 @@ const SAMPLER_TEXT = [
   ['euler_a', 'Euler a'],
   ['euler', 'Euler'],
   ['lcm', 'LCM'],
+  // decision 510: Anima Turbo's newer samplers (decision 362) – the settings text left them out, and its CFG with them
+  ['er_sde', 'ER SDE'],
+  ['res_multistep', 'Res Multistep'],
 ];
 export const samplerText = (id) => SAMPLER_TEXT.find(([k]) => k === id)?.[1] || '';
 /** A sampler name as a web UI writes it → our id ('' when we have none like it). */
@@ -31,6 +34,8 @@ export function samplerFromText(t) {
   if (/^euler[ _]a(ncestral)?$/.test(s)) return 'euler_a';
   if (s === 'euler') return 'euler';
   if (s === 'lcm') return 'lcm';
+  if (/^er[ _-]?sde$/.test(s)) return 'er_sde';
+  if (/^res[ _-]?multistep$/.test(s)) return 'res_multistep';
   return '';
 }
 
@@ -49,13 +54,18 @@ export function paramsText(p = {}) {
   if (p.steps) kv.push(`Steps: ${p.steps}`);
   const sm = samplerText(p.sampler);
   if (sm) kv.push(`Sampler: ${sm}`);
-  if (p.cfg != null && p.cfg !== '' && sm) kv.push(`CFG scale: ${p.cfg}`);
+  if (p.cfg != null && p.cfg !== '' && (sm || p.sampler)) kv.push(`CFG scale: ${p.cfg}`);
+  // decision 510: Anima Turbo's CFG on part of the steps, and its LoRAs (file:strength; …) – kept in the history, they
+  // were not in the copied text or the exported PNG
+  if (p.cfgPart != null && p.cfgPart !== '' && Number(p.cfgPart) < 1) kv.push(`CFG part: ${p.cfgPart}`);
   if (p.seed != null && p.seed !== '') kv.push(`Seed: ${p.seed}`);
   if (p.width && p.height) kv.push(`Size: ${p.width}x${p.height}`);
   if (p.strength != null && p.strength !== '') kv.push(`Denoising strength: ${p.strength}`);
   const q = (v) => (/[,:"]/.test(v) ? JSON.stringify(v) : v);
   if (p.model) kv.push(`Model: ${q(clip(p.model, 120))}`);
   if (p.modelId) kv.push(`Model id: ${q(clip(p.modelId, 120))}`);
+  const ls = cleanLoraPicks(p.loras);
+  if (ls.length) kv.push(`LoRAs: ${JSON.stringify(ls.map((l) => `${l.file}:${l.strength}`).join('; '))}`);
   if (kv.length) lines.push(kv.join(', '));
   return lines.join('\n');
 }
@@ -137,6 +147,16 @@ export function parseParams(text) {
       } else if (key === 'denoising strength') out.strength = num(v, 0, 1);
       else if (key === 'model') out.model = clip(v, 120);
       else if (key === 'model id') out.modelId = clip(v, 120);
+      else if (key === 'cfg part') out.cfgPart = num(v, 0.25, 1);
+      else if (key === 'loras') {
+        const picks = String(v)
+          .split(';')
+          .map((x) => /^\s*(.+?):\s*(-?\d+(?:\.\d+)?)\s*$/.exec(x))
+          .filter(Boolean)
+          .map((m) => ({ file: m[1].trim(), strength: Number(m[2]) }));
+        const ls = cleanLoraPicks(picks);
+        if (ls.length) out.loras = ls;
+      }
     }
     for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
   }

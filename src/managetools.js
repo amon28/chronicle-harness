@@ -147,7 +147,9 @@ export async function runManageTool(name, args, ctx) {
     if (!rec) throw new Error(`No mod "${args.id}" – call list_mods`);
     const a = String(args.action || '');
     if (a === 'remove' || a === 'disable' || a === 'enable') {
-      if (a === 'remove' && ctx.ask) {
+      // decision 505: with no one to ask (a scheduled or background reply) a mod and its data are not removed
+      if (a === 'remove' && !ctx.ask) return { ok: false, result: 'Removing a mod needs the user’s approval, which is not available here – switch it off instead (action disable), or ask them to remove it.', display: { error: 'needs approval' } };
+      if (a === 'remove') {
         const ans = await ctx.ask(`Remove the mod “${rec.name}” and its saved data?`, ['Remove it', 'Keep it']);
         if (!/^remove/i.test(String(ans))) return { ok: false, result: `The user kept the mod (${ans}).`, display: { error: 'kept' } };
       }

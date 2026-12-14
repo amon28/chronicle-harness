@@ -352,6 +352,7 @@ export function applyMemoryChanges(memories, { add, update, remove }, source, sc
     const m = allowed(u.id) && memories.find((x) => x.id === u.id);
     if (m && u.text.trim() && norm(m.text) !== norm(u.text)) {
       m.text = clip(u.text, MAX_FACT);
+      delete m.vec; // decision 511: smart memory ranked it by its old wording
       m.updatedAt = now;
       notes.push(`Updated: ${m.text}`);
     }
@@ -362,8 +363,26 @@ export function applyMemoryChanges(memories, { add, update, remove }, source, sc
     memories.push({ id: uid(), text: t, createdAt: now, updatedAt: now, source, scope, ...extra });
     notes.push(`Learned: ${t}`);
   }
-  while (memories.length > MAX_MEMORIES) memories.shift();
+  trimMemories(memories);
   return notes;
+}
+
+/**
+ * Over the cap, the least wanted go first (decision 475: it was the oldest, whatever it was – often a fact you wrote or
+ * pinned): what was learned before what you wrote, each the longest unchanged first; a pinned one never.
+ */
+export function trimMemories(memories, max = MAX_MEMORIES) {
+  // decision 511: a chat's notes go before learned facts – one per chat, they pushed out long-standing facts ("allergic
+  // to …") as chats piled up
+  const rank = (m) => (m.kind === 'event' ? -1 : m.source === 'manual' ? 1 : 0);
+  const at = (m) => m.updatedAt || m.createdAt || 0;
+  const order = memories
+    .filter((m) => !m.pinned)
+    .sort((a, b) => rank(a) - rank(b) || at(a) - at(b));
+  const drop = new Set(order.slice(0, Math.max(0, memories.length - max)));
+  if (!drop.size) return 0;
+  for (let i = memories.length - 1; i >= 0; i--) if (drop.has(memories[i])) memories.splice(i, 1);
+  return drop.size;
 }
 
 export const newMemory = (text, scope = GLOBAL) => ({ id: uid(), text: text.trim().slice(0, 300), createdAt: Date.now(), updatedAt: Date.now(), source: 'manual', scope });
@@ -436,7 +455,7 @@ export function applyEpisode(memories, { personaId, convId, title, notes, rp = f
   if (!text) return false;
   if (i >= 0) Object.assign(memories[i], { text, title, rp, updatedAt: now });
   else memories.push({ id: uid(), kind: 'event', scope: personaId, conv: convId, title, text, rp, source: 'learned', createdAt: now, updatedAt: now });
-  while (memories.length > MAX_MEMORIES) memories.shift();
+  trimMemories(memories);
   return true;
 }
 
@@ -564,7 +583,7 @@ export function revertMemoryLog(memories, log) {
   }
   for (const u of log.updated || []) {
     const m = memories.find((x) => x.id === u.id);
-    if (m && m.text === u.after) (Object.assign(m, { text: u.before }), (changed = true));
+    if (m && m.text === u.after) (Object.assign(m, { text: u.before }), delete m.vec, (changed = true)); // its vector was of the other wording (decision 511)
   }
   for (const r of log.removed || []) if (!memories.some((m) => m.id === r.id)) (memories.push({ ...r }), (changed = true));
   return changed;
@@ -577,7 +596,7 @@ export function applyMemoryLog(memories, log) {
   for (const a of log.added || []) if (!memories.some((m) => m.id === a.id)) (memories.push({ ...a }), (changed = true));
   for (const u of log.updated || []) {
     const m = memories.find((x) => x.id === u.id);
-    if (m && m.text === u.before) (Object.assign(m, { text: u.after }), (changed = true));
+    if (m && m.text === u.before) (Object.assign(m, { text: u.after }), delete m.vec, (changed = true));
   }
   for (const r of log.removed || []) {
     const i = memories.findIndex((m) => m.id === r.id);

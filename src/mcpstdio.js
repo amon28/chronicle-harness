@@ -8,12 +8,18 @@ import { canUseShell, ensureShellToolkit, runShell } from './shell.js';
 import { httpRequest } from './api.js';
 
 export const isStdio = (s) => s?.transport === 'stdio';
-/** A port per server, stable across restarts: 39100–39899. */
-export function bridgePort(server) {
+const portHash = (server) => {
   let h = 0;
   for (const c of String(server.id)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return 39100 + (h % 800);
-}
+  return h % 800;
+};
+/**
+ * A port per server, stable across restarts: 19100–19899. Below Linux's range for outgoing connections (32768–60999,
+ * decision 469): there any connection may hold the port, and the bridge then cannot listen. It was 39100–39899.
+ */
+export const bridgePort = (server) => 19100 + portHash(server);
+/** Where an app before decision 469 started it: stopped too, so an update leaves no bridge running there. */
+export const oldBridgePort = (server) => 39100 + portHash(server);
 export const bridgeUrl = (server) => `http://127.0.0.1:${bridgePort(server)}/mcp`;
 const q = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 
@@ -49,6 +55,17 @@ async function health(server) {
 }
 
 const starting = new Map();
+const started = new Set(); // servers whose bridge this run of the app started (decision 505)
+const killCmd = (server) => [bridgePort(server), oldBridgePort(server)].map((p) => `pkill -f ${q(`mcp-bridge --port ${p} `)} 2>/dev/null`).join('; ') + '; true';
+/**
+ * A stdio server removed or switched off (decision 505): its bridge and program were left running in Linux. Stopped
+ * when this run of the app started it – Linux is not started just for this.
+ */
+export async function stopBridge(server, { exec = runShell } = {}) {
+  if (!isStdio(server) || !started.has(server.id)) return;
+  started.delete(server.id);
+  await exec(killCmd(server), { id: 'mcp', timeoutMs: 15000 }).catch(() => {});
+}
 /** Make sure the bridge for this server is up (start it, or start it again after the app or the server stopped). */
 export function ensureBridge(server, { exec = runShell, wait = 60000 } = {}) {
   if (starting.has(server.id)) return starting.get(server.id);
@@ -56,8 +73,8 @@ export function ensureBridge(server, { exec = runShell, wait = 60000 } = {}) {
     if ((await health(server)) === 'up') return;
     if (!globalThis.__ocmShell && !canUseShell()) throw new Error(`${server.name}: stdio servers need the built-in Linux (Settings › Connections › Linux terminal)`);
     await ensureShellToolkit('mcp').catch(() => {});
-    const kill = `pkill -f ${q(`mcp-bridge --port ${bridgePort(server)} `)} 2>/dev/null; true`;
-    await exec(`${kill}\n${startCommand(server)}`, { id: 'mcp', timeoutMs: 300000 });
+    started.add(server.id);
+    await exec(`${killCmd(server)}\n${startCommand(server)}`, { id: 'mcp', timeoutMs: 300000 });
     const until = Date.now() + wait;
     for (;;) {
       const h = await health(server);

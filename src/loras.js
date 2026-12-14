@@ -73,9 +73,11 @@ export function cleanLoraWords(v) {
  */
 export function loraWords(entry, own) {
   const typed = cleanLoraWords(own);
-  const triggers = typed.length ? typed : cleanLoraWords(entry?.triggers);
+  // decision 482: the words its Civitai page lists come before what the file says (its author's own list)
+  const civ = cleanLoraWords(entry?.civWords);
+  const triggers = typed.length ? typed : civ.length ? civ : cleanLoraWords(entry?.triggers);
   const tags = cleanLoraWords(entry?.tags).filter((t) => !triggers.some((x) => x.toLowerCase() === t.toLowerCase()));
-  return { triggers, tags, typed: typed.length > 0 };
+  return { triggers, tags, typed: typed.length > 0, civitai: !typed.length && civ.length > 0 };
 }
 /** The prompt with a word added at its end (", " between); the same prompt when the word is in it already as a tag. */
 export function promptWithWord(prompt, word) {

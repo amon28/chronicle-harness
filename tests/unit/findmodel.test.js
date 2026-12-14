@@ -36,3 +36,25 @@ describe('finding a model by what it was called', () => {
     expect(d.description).toContain('anthropic:claude-opus-5-5 (Claude Opus 5.5)');
   });
 });
+
+import { findPersona, delegateDefs as dd513 } from '../../src/delegate.js';
+import { crossTools as ct513, listModelsText as lmt513 } from '../../src/cctools.js';
+describe('a persona for a helper job (decision 513)', () => {
+  const ps = [{ id: 'poet', name: 'Poet Ivy' }, { id: 'p2', name: 'Coder' }, { id: 'p3', name: 'coder' }];
+  it('is found by id or name in any case; two of a name need the id', () => {
+    expect(findPersona(ps, 'POET IVY').persona.id).toBe('poet');
+    expect(findPersona(ps, 'poet').persona.id).toBe('poet');
+    expect(findPersona(ps, 'coder').candidates).toHaveLength(2);
+    expect(findPersona(ps, 'nobody')).toEqual({});
+  });
+  it('is an optional choice of delegate and ask_model, and list_models names the personas', () => {
+    const d = dd513([], [], '', ps)[0].function;
+    expect(d.parameters.properties.persona.description).toMatch(/leave out \(the default\)/i);
+    expect(d.parameters.required).toEqual(['task']);
+    expect(dd513([], [], '', [])[0].function.parameters.properties.persona).toBeUndefined();
+    const ask = ct513({ delegate: true }).find((t) => t.name === 'ask_model');
+    expect(ask.inputSchema.properties.persona).toBeTruthy();
+    expect(ask.inputSchema.required).toEqual(['task']);
+    expect(lmt513([{ id: 'm', name: 'M' }], 'm', { personas: ps })).toContain('Poet Ivy (poet)');
+  });
+});

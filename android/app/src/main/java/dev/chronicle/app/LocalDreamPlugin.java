@@ -54,6 +54,9 @@ import androidx.activity.result.ActivityResult;
  */
 @CapacitorPlugin(name = "LocalDream")
 public class LocalDreamPlugin extends Plugin {
+    /** A LoRA being copied in from the file picker (decision 509). */
+    private static final String IMPORTING = ".importing";
+
     private static final int PORT = 18081;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private Process server;
@@ -70,6 +73,19 @@ public class LocalDreamPlugin extends Plugin {
             engineLog.append(line).append('\n');
             if (engineLog.length() > 131072) engineLog.delete(0, engineLog.length() - 98304);
         }
+    }
+
+    /** What went wrong, said: a Java out-of-memory error plainly (decision 487), else its message. */
+    static String failWords(Throwable e) {
+        if (e instanceof OutOfMemoryError) return "the app ran out of its own memory handling the picture – try a smaller size";
+        return String.valueOf(e.getMessage());
+    }
+
+    @Override
+    public void load() {
+        super.load();
+        // decision 487: what the engine was doing when the last process ended, kept for the error log
+        DreamState.keepLast(getContext());
     }
 
     @Override
@@ -277,6 +293,7 @@ public class LocalDreamPlugin extends Plugin {
     private void stopServer() {
         turbo.stop();
         stopLocalDream();
+        DreamState.clear(getContext()); // decision 487: nothing of the engine in memory now
     }
 
     /**
@@ -522,7 +539,7 @@ public class LocalDreamPlugin extends Plugin {
                     }
                     noteLog(line);
                 }
-            } catch (Exception ignored) {
+            } catch (Throwable ignored) { // decision 487: an Error too – on its own thread it closed the app
             }
         }, "local-dream-log").start();
         long until = System.currentTimeMillis() + waitMs;
@@ -582,7 +599,7 @@ public class LocalDreamPlugin extends Plugin {
                     r.put("backend", startServer(kind, name, npuName, Math.max(128, w / step * step), Math.max(128, h / step * step)));
                 }
                 call.resolve(r);
-            } catch (Exception e) {
+            } catch (Throwable e) { // decision 487: an Error too (out of memory) – on this worker it closed the app
                 call.reject(e.getMessage());
             }
         });
@@ -803,7 +820,7 @@ public class LocalDreamPlugin extends Plugin {
     /** Marker and part files that say what an unpacked model is (local-dream's own markers among them). */
     private static final String[] KNOWN = { "finished", "npucustom", "SDXL", "ANIMA", "ZIMAGE", "KLEIN", "QWEN_IMAGE_2_1", "KREA_2_TURBO", "V_PRED", "unet.bin", "unet.mnn", "unet_part1.bin", "unet_part2.bin", "vae_decoder.bin", "vae_decoder.mnn", "vae_encoder.bin", "vae_encoder.mnn", "clip.bin", "clip.mnn", "clip_2.mnn", "clip_v2.mnn", "pos_emb.bin", "token_emb.bin", "pos_emb_2.bin", "token_emb_2.bin", "tokenizer.json", "tokenizer_t5.json", "dit.safetensors", "dit.gguf", "llm.gguf", "llm_vision.gguf", "vae.safetensors", "qnn_context.txt",
             // an Anima Turbo build for the 8 Elite (decision 352: one made at home, as the handoff describes)
-            "part0.bin", "part1.bin", "part2.bin", "part3.bin", "text.bin", "dec.bin", "qwen_embed_q8.raw", "qwen_embed_f16.raw", "t5_embed_f16.raw", "qwen_tokenizer.json", "t5_tokenizer.json" };
+            "part0.bin", "part1.bin", "part2.bin", "part3.bin", "text.bin", "dec.bin", "qwen_embed_q8.raw", "qwen_embed_f16.raw", "t5_embed_f16.raw", "qwen_tokenizer.json", "t5_tokenizer.json", "enc.bin" };
 
     /** Imports the user cancelled (by folder): the copy stops at its next block and the folder goes. */
     private final java.util.Set<String> importCancelled = java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -956,7 +973,7 @@ public class LocalDreamPlugin extends Plugin {
         try {
             ModelStorePlugin.inDir(getContext(), call.getString("folder", "")); // a plain name
             String as = call.getString("as", "");
-            if (!as.isEmpty() && !as.matches("(model|lora-[0-9]{1,2})\\.safetensors")) throw new IllegalArgumentException("bad file name");
+            if (!as.isEmpty() && !as.matches("(model|lora-[0-9]{1,2})\\.safetensors") && !"enc.bin".equals(as)) throw new IllegalArgumentException("bad file name");
             importCancelled.remove(call.getString("folder", ""));
         } catch (Exception e) {
             call.reject(e.getMessage());
@@ -1002,8 +1019,16 @@ public class LocalDreamPlugin extends Plugin {
                     if (!name.toLowerCase(java.util.Locale.ROOT).endsWith(".zip")) throw new Exception("pick a .zip of a converted model (this is " + name + ")");
                     done = unzipFlat(cr, uri, dir, folder, -1); // the zip's size is not what it unpacks to
                 } else {
-                    if (!name.toLowerCase(java.util.Locale.ROOT).endsWith(".safetensors")) throw new Exception("pick a .safetensors file (this is " + name + ")");
-                    File out = new File(dir, as);
+                    // decision 493: an Anima Turbo model's picture encoder (enc.bin from the PC build), else a .safetensors
+                    File into = dir;
+                    if ("enc.bin".equals(as)) {
+                        if (!name.toLowerCase(java.util.Locale.ROOT).endsWith(".bin")) throw new Exception("pick the picture encoder, a .bin file (this is " + name + ")");
+                        // decision 495: the one all Anima Turbo models share, in its own folder (494: beside a model's
+                        // drawing pieces, which a listed model's zip unpacks a folder or two down)
+                        into = StartInput.SHARED.equals(folder) ? dir : find(dir, "part0.bin", 3);
+                        if (into == null) throw new Exception("a picture encoder goes with an Anima Turbo model");
+                    } else if (!name.toLowerCase(java.util.Locale.ROOT).endsWith(".safetensors")) throw new Exception("pick a .safetensors file (this is " + name + ")");
+                    File out = new File(into, as);
                     try (InputStream in = cr.openInputStream(uri); OutputStream o = new FileOutputStream(out)) {
                         if (in == null) throw new Exception("could not open the file");
                         done = copy(in, o, folder, total[0], 0);
@@ -1029,14 +1054,34 @@ public class LocalDreamPlugin extends Plugin {
                     r.put("sizes", sz);
                     r.put("loraSizes", lz);
                 }
+                // decision 493: the sizes the picture encoder has (in a zip, or added on its own)
+                File encDir = StartInput.SHARED.equals(folder) ? dir : find(dir, "part0.bin", 3);
+                File enc = new File(encDir != null ? encDir : dir, "enc.bin");
+                if ((as.isEmpty() || "enc.bin".equals(as)) && enc.isFile()) {
+                    java.util.List<String> es = TurboSizes.of(() -> importCancelled.contains(folder), enc);
+                    if (es.isEmpty()) {
+                        enc.delete();
+                        if ("enc.bin".equals(as)) throw new Exception("this is not a picture encoder for Anima Turbo: it names no picture sizes");
+                    } else {
+                        JSArray ez = new JSArray();
+                        for (String s : es) ez.put(s);
+                        r.put("encSizes", ez);
+                        // decision 495: the copies added on each model's card before it was shared go
+                        if (StartInput.SHARED.equals(folder) && "enc.bin".equals(as)) r.put("freed", StartInput.dropCopies(dir.getParentFile(), enc));
+                    }
+                }
                 if (importCancelled.remove(folder)) throw new InterruptedException("cancelled");
                 call.resolve(r);
-            } catch (Exception e) {
+            } catch (Throwable e) { // decision 487: an Error too (out of memory) – on this worker it closed the app
                 // what came in is not left half there: a zip's folder goes (the next pick starts clean), a file goes
                 boolean stopped = importCancelled.remove(folder);
                 try {
                     File dir = ModelStorePlugin.inDir(getContext(), folder);
-                    if (stopped || as.isEmpty()) deleteTree(dir);
+                    if ("enc.bin".equals(as)) {
+                        // decision 494: only the encoder goes – never the model it was added to
+                        File d = StartInput.SHARED.equals(folder) ? dir : find(dir, "part0.bin", 3);
+                        if (d != null) new File(d, "enc.bin").delete();
+                    } else if (stopped || as.isEmpty()) deleteTree(dir);
                     else new File(dir, as).delete();
                 } catch (Exception ignored) {
                 }
@@ -1115,7 +1160,7 @@ public class LocalDreamPlugin extends Plugin {
             if (!as.matches("lora-[0-9]{1,2}\\.safetensors")) throw new IllegalArgumentException("bad file name");
             new File(ModelStorePlugin.inDir(getContext(), call.getString("folder", "")), as).delete();
             call.resolve();
-        } catch (Exception e) {
+        } catch (Throwable e) { // decision 487: an Error too (out of memory) – on this worker it closed the app
             call.reject(e.getMessage());
         }
     }
@@ -1409,7 +1454,7 @@ public class LocalDreamPlugin extends Plugin {
                     }
                     noteLog("[upscaler] " + line);
                 }
-            } catch (Exception ignored) {
+            } catch (Throwable ignored) { // decision 487: an Error too – on its own thread it closed the app
             }
         }, "local-dream-upscaler-log").start();
         long until = System.currentTimeMillis() + 30000;
@@ -1474,8 +1519,8 @@ public class LocalDreamPlugin extends Plugin {
                     res = upscaleOnce(model, rgb, w, h);
                 }
                 call.resolve(res);
-            } catch (Exception e) {
-                call.reject(cancelled ? "cancelled" : String.valueOf(e.getMessage()));
+            } catch (Throwable e) { // decision 487: an Error too (out of memory) – on this worker it closed the app
+                call.reject(cancelled ? "cancelled" : failWords(e));
             }
         });
     }
@@ -1600,6 +1645,7 @@ public class LocalDreamPlugin extends Plugin {
         o.put("layers", i.layers);
         o.put("rank", i.rank);
         o.put("format", i.format);
+        o.put("mtime", f.lastModified()); // decision 482: its hash is kept by size and date
         if (!i.why.isEmpty()) o.put("why", i.why);
         if (!i.triggers.isEmpty()) o.put("triggers", jsArray(i.triggers));
         if (!i.tags.isEmpty()) o.put("tags", jsArray(i.tags));
@@ -1615,13 +1661,43 @@ public class LocalDreamPlugin extends Plugin {
             java.util.Arrays.sort(fs, (x, y) -> x.getName().compareToIgnoreCase(y.getName()));
             for (File f : fs) {
                 // a copy the app was closed during: not a LoRA, and never finished
-                if (!loraImporting && f.isFile() && f.getName().endsWith(".safetensors.part")) f.delete();
+                // (a download's .part is left alone: it may be running, or be resumed – decision 509)
+                if (!loraImporting && f.isFile() && f.getName().endsWith(IMPORTING)) f.delete();
                 else if (f.isFile() && loraName(f.getName())) a.put(loraEntry(f));
             }
         }
         JSObject r = new JSObject();
         r.put("loras", a);
         call.resolve(r);
+    }
+
+    /**
+     * The SHA-256 of a LoRA file, the whole of it (decision 482: what Civitai finds a file by): { file } →
+     * { sha256, bytes, mtime }. On a thread of its own – a 300 MB file takes a few seconds.
+     */
+    @PluginMethod
+    public void hashLora(PluginCall call) {
+        String n = call.getString("file", "");
+        if (!loraName(n)) {
+            call.reject("bad file name");
+            return;
+        }
+        File f = new File(loraDir(), n);
+        if (!f.isFile()) {
+            call.reject("No such LoRA on this phone: " + n);
+            return;
+        }
+        new Thread(() -> {
+            try {
+                JSObject r = new JSObject();
+                r.put("bytes", f.length());
+                r.put("mtime", f.lastModified());
+                r.put("sha256", ModelStorePlugin.hashOf(f, new java.util.concurrent.atomic.AtomicBoolean(false)));
+                call.resolve(r);
+            } catch (Throwable e) { // decision 487: an Error too (out of memory) – on this worker it closed the app
+                call.reject(e.getMessage() == null ? "Could not read the file" : e.getMessage());
+            }
+        }, "lora-hash").start();
     }
 
     /** Deletes one: { file }. */
@@ -1675,7 +1751,9 @@ public class LocalDreamPlugin extends Plugin {
                 File dir = loraDir();
                 if (!dir.isDirectory() && !dir.mkdirs()) throw new Exception("no room in the models folder");
                 File out = loraTarget(dir, loraFileNameOf(name), total[0]);
-                part = new File(dir, out.getName() + ".part");
+                // decision 509: a name of its own – a download's "<name>.safetensors.part" is not ours to delete (listing
+                // the folder deleted every such file, a Civitai download still running among them)
+                part = new File(dir, "." + out.getName() + IMPORTING);
                 long done;
                 try (InputStream in = cr.openInputStream(uri)) {
                     if (in == null) throw new Exception("could not open the file");
@@ -1801,6 +1879,7 @@ public class LocalDreamPlugin extends Plugin {
         AnimaTurbo.Events ev = new AnimaTurbo.Events() {
             @Override
             public void progress(int step, int total, String jpeg) {
+                DreamState.step(getContext(), "drawing", step, total, availRam()); // decision 487
                 JSObject p = new JSObject();
                 p.put("id", id);
                 p.put("step", step);
@@ -1833,35 +1912,45 @@ public class LocalDreamPlugin extends Plugin {
         final String negative = call.getString("negative", "");
         final Integer cfgSteps = call.getInt("cfgSteps"); // decision 372
         // decision 359: a guide picture (its layout and pose followed), the guide reader's file and how strongly
-        final String guideImage = call.getString("image", "");
         final String guideFile = call.getString("guideFile", "");
+        final String guideImage = guideFile.isEmpty() ? "" : call.getString("image", "");
+        // decision 493: else the picture is a start picture (through the model's picture encoder), with a mask maybe
+        final String startImage = guideFile.isEmpty() ? call.getString("image", "") : "";
+        final String startMask = startImage.isEmpty() ? "" : call.getString("mask", "");
+        final double change = StartInput.change(call.getDouble("denoise"));
         final double guideStrength = GuideInput.strength(call.getDouble("guide"));
         // decision 369: LoRAs through the size's slot graph
         final JSONArray loraPicks = call.getData().optJSONArray("loras");
         cancelled = false;
         worker.execute(() -> {
             File guideRaw = new File(getContext().getCacheDir(), "anima-turbo-guide.raw");
+            File startRaw = new File(getContext().getCacheDir(), "anima-turbo-start.raw");
+            File maskRaw = new File(getContext().getCacheDir(), "anima-turbo-mask.raw");
             try {
                 if (prompt.trim().isEmpty()) throw new IllegalArgumentException("Anima Turbo needs a prompt");
                 File guideReader = null;
                 if (!guideImage.isEmpty()) {
                     guideReader = guideFile.matches("[a-z0-9-]{1,60}\\.bin") ? ModelStorePlugin.inDir(getContext(), guideFile) : null;
                     if (guideReader == null || !guideReader.isFile()) throw new IllegalStateException("the guide reader is not on this phone");
-                    byte[] png = android.util.Base64.decode(guideImage, android.util.Base64.DEFAULT);
-                    android.graphics.Bitmap bm = android.graphics.BitmapFactory.decodeByteArray(png, 0, png.length);
-                    if (bm == null) throw new IllegalArgumentException("the guide picture could not be read");
-                    if (bm.getWidth() != w || bm.getHeight() != h) {
-                        android.graphics.Bitmap s = android.graphics.Bitmap.createScaledBitmap(bm, w, h, true);
-                        if (s != bm) bm.recycle();
-                        bm = s;
+                    java.nio.file.Files.write(guideRaw.toPath(), GuideInput.grey(pixelsAt(guideImage, w, h, "the guide picture")));
+                }
+                // decision 493: the start picture and its mask, at the picture's size, for the model's own encoder
+                File encoder = null;
+                if (!startImage.isEmpty()) {
+                    // decision 495: its own (from its zip), else the one all Anima Turbo models share
+                    encoder = StartInput.encoderFor(modelDir(name, "part0.bin"), ModelStorePlugin.inDir(getContext(), StartInput.SHARED), ModelStorePlugin.inDir(getContext(), StartInput.DOWNLOADED));
+                    if (encoder == null) throw new IllegalStateException("no picture encoder (enc.bin) is on this phone, so Anima Turbo cannot start from a picture – get it on an Anima Turbo model's card in the image models");
+                    java.nio.file.Files.write(startRaw.toPath(), StartInput.rgb(pixelsAt(startImage, w, h, "the start picture")));
+                    if (!startMask.isEmpty()) {
+                        int[] m = pixelsAt(startMask, w, h, "the mask");
+                        if (!StartInput.paints(m)) throw new IllegalArgumentException("the mask paints nothing to redraw");
+                        java.nio.file.Files.write(maskRaw.toPath(), StartInput.mask(m));
                     }
-                    int[] px = new int[w * h];
-                    bm.getPixels(px, 0, w, 0, 0, w, h);
-                    bm.recycle();
-                    java.nio.file.Files.write(guideRaw.toPath(), GuideInput.grey(px));
                 }
                 final JSONArray loras = turboLoras(loraDir(), loraPicks);
+                DreamState.begin(getContext(), name, "animaturbo", w, h, loras.length(), "starting", availRam(), totalRam()); // decision 487
                 AnimaTurbo.Events ev = startTurbo(name, id);
+                DreamState.step(getContext(), "drawing", 0, 0, availRam());
                 long seed = asked != null && asked >= 0 ? Math.min(asked, 2147483647L) : (long) (Math.random() * 2147483647L);
                 // marked while a picture is drawn with the reader kept: an app that ends meanwhile (Android closing it
                 // for memory) is found on the next start, and the reader is not kept from then on
@@ -1870,6 +1959,7 @@ public class LocalDreamPlugin extends Plugin {
                 try {
                     JSONObject req = withCfg(turboRequest(prompt, w, h, steps, seed, scheduler, preview, stride), cfg, negative, cfgSteps);
                     if (guideReader != null) GuideInput.add(req, guideRaw.getAbsolutePath(), guideReader.getAbsolutePath(), guideStrength);
+                    if (encoder != null) StartInput.add(req, startRaw.getAbsolutePath(), encoder.getAbsolutePath(), change, startMask.isEmpty() ? null : maskRaw.getAbsolutePath());
                     if (loras.length() > 0) req.put("loras", loras);
                     res = turbo.generate(req, getContext().getCacheDir(), () -> cancelled, ev);
                 } catch (IllegalStateException e) {
@@ -1893,16 +1983,36 @@ public class LocalDreamPlugin extends Plugin {
                 r.put("backend", "npu");
                 if (res.optBoolean("cut")) r.put("promptCut", true);
                 if (guideReader != null) r.put("guided", guideStrength);
+                if (encoder != null) r.put("started", change);
                 if (loras.length() > 0) r.put("lora", res.optString("lora", ""));
                 call.resolve(r);
             } catch (InterruptedException e) {
                 call.reject("cancelled");
-            } catch (Exception e) {
-                call.reject(cancelled ? "cancelled" : String.valueOf(e.getMessage()));
+            } catch (Throwable e) { // decision 487: an Error too (out of memory) – on this worker it closed the app
+                call.reject(cancelled ? "cancelled" : failWords(e));
             } finally {
                 guideRaw.delete();
+                startRaw.delete();
+                maskRaw.delete();
+                DreamState.step(getContext(), turbo.running() ? "loaded" : "ended", 0, 0, 0); // decision 487: between pictures
             }
         });
+    }
+
+    /** A picture sent as base64 PNG/JPEG, at w × h (the app cuts it to the shape first), as ARGB pixels. */
+    private static int[] pixelsAt(String b64, int w, int h, String what) {
+        byte[] png = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+        android.graphics.Bitmap bm = android.graphics.BitmapFactory.decodeByteArray(png, 0, png.length);
+        if (bm == null) throw new IllegalArgumentException(what + " could not be read");
+        if (bm.getWidth() != w || bm.getHeight() != h) {
+            android.graphics.Bitmap s = android.graphics.Bitmap.createScaledBitmap(bm, w, h, true);
+            if (s != bm) bm.recycle();
+            bm = s;
+        }
+        int[] px = new int[w * h];
+        bm.getPixels(px, 0, w, 0, 0, w, h);
+        bm.recycle();
+        return px;
     }
 
     private void generateOnce(PluginCall call, String id, String kind, String name, String npuName, String npuSkip, JSONObject body, boolean mayRetry) {
@@ -1919,7 +2029,10 @@ public class LocalDreamPlugin extends Plugin {
                 // the 4× upscaler (a process of its own) goes before SDXL or a DiT model is loaded beside it: "4× sharper"
                 // then UltraFix is the usual way, and both on the NPU at 4096² is the most memory this app asks for
                 if ("sdxl".equals(kind) || "anima".equals(kind) || isDit(kind)) stopUpscaler();
+                // decision 487: what the engine does, for the next start if the app ends meanwhile
+                DreamState.begin(getContext(), npuName.isEmpty() ? name : npuName, kind, body.optInt("width"), body.optInt("height"), 0, "starting", availRam(), totalRam());
                 backend = startServer(kind, name, npuName, body.getInt("width"), body.getInt("height"));
+                DreamState.step(getContext(), "drawing", 0, 0, availRam());
                 up = android.os.SystemClock.elapsedRealtime();
                 if (body.has("image") && "cpu".equals(backend)) {
                     File d = modelDir(name, "unet.mnn");
@@ -1988,6 +2101,7 @@ public class LocalDreamPlugin extends Plugin {
                                 lastStep = step;
                                 tLast = now;
                             }
+                            DreamState.step(getContext(), "drawing", shown[0], shown[1], availRam()); // decision 487
                             JSObject p = new JSObject();
                             p.put("id", id);
                             p.put("step", shown[0]);
@@ -2063,7 +2177,7 @@ public class LocalDreamPlugin extends Plugin {
                 call.resolve(r);
             } catch (InterruptedException e) {
                 call.reject("cancelled");
-            } catch (Exception e) {
+            } catch (Throwable e) { // decision 487: an Error too (out of memory) – on this worker it closed the app
                 if (c != null) c.disconnect();
                 c = null;
                 // the engine died with the GPU on (OpenCL on an old Adreno or a Mali): once more on the CPU, and the
@@ -2079,10 +2193,11 @@ public class LocalDreamPlugin extends Plugin {
                     generateOnce(call, id, kind, name, npuName, npuSkip, body, false);
                     return;
                 }
-                call.reject(cancelled ? "cancelled" : String.valueOf(e.getMessage()));
+                call.reject(cancelled ? "cancelled" : failWords(e));
             } finally {
                 active = null;
                 if (c != null) c.disconnect();
+                DreamState.step(getContext(), server != null && server.isAlive() ? "loaded" : "ended", 0, 0, 0); // decision 487
             }
         }
     }

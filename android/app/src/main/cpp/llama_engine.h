@@ -99,6 +99,8 @@ void init_backends(const std::string &lib_dir, const std::string &state_dir = ""
  * opaque ggml_backend_dev_t, or nullptr with why: this build has none, or this phone's NPU did not answer.
  */
 void *npu_device(std::string &why);
+/** The phone's GPU (the OpenCL backend's Adreno), or nullptr (decision 484: the speech engine's audio part may run there). */
+void *gpu_device_any();
 /** What the CPU's pieces take and give back, from the scheduler's GGML_SCHED_DEBUG lines (decision 429); "" for none. */
 std::string split_summary(const std::string &log);
 /** The NPU sessions a model file of this size is split across, of the `have` there are (decision 428). */

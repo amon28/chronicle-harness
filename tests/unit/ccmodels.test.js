@@ -137,8 +137,8 @@ describe('subscription usage from /usage', () => {
       { key: 'opus', label: 'Weekly · Opus', pct: 12, resetsAt: Date.UTC(2026, 10, 18, 9, 0) },
       { key: 'sonnet', label: 'Weekly · Sonnet', pct: 0, resetsAt: null },
     ]);
-    expect(usageSummary(u)).toBe('5 h: 32% · week: 62%');
-    expect(usageSummary(u, ' ')).toBe('5 h 32% · week 62%');
+    expect(usageSummary(u, ': ', NOW)).toBe('5 h: 32% · week: 62%');
+    expect(usageSummary(u, ' ', NOW)).toBe('5 h 32% · week 62%');
   });
   it('model-scoped windows, escaped names, a GMT+1 Linux', () => {
     const u = parseUsageMarkdown(USAGE_SCOPED, NOW);
@@ -217,5 +217,78 @@ describe('the chat so far, for a new Claude Code session (decision 252)', () => 
     expect(rp).toContain('Alex: Again'); // a message of the user that did not reach it is still part of the chat
     expect(rp).toContain('Mira: *smiles*');
     expect(rp).not.toContain('Hello'); // the reply that never reached it is not
+  });
+});
+
+describe('usage after a reset (decision 479)', async () => {
+  const { usageNow, resetSinceAsked, nextReset, usageSummary: summary } = await import('../../src/ccmodels.js');
+  const H = 36e5;
+  const at = Date.UTC(2026, 11, 11, 20, 0);
+  const u = { at, windows: [{ key: '5h', label: '5-hour limit', pct: 63, resetsAt: at + 2 * H }, { key: 'week', label: 'Weekly', pct: 52, resetsAt: at + 30 * H }] };
+  it('before a reset the figures stand', () => {
+    expect(usageNow(u, at + H).windows.map((w) => w.pct)).toEqual([63, 52]);
+    expect(resetSinceAsked(u, at + H)).toBe(false);
+    expect(nextReset(u, at + H)).toBe(at + 2 * H);
+  });
+  it('a window whose reset passed since it was asked is back at 0, and the answer is out of date', () => {
+    const now = at + 3 * H;
+    expect(usageNow(u, now).windows.map((w) => [w.pct, !!w.wasReset])).toEqual([[0, true], [52, false]]);
+    expect(resetSinceAsked(u, now)).toBe(true);
+    expect(nextReset(u, now)).toBe(at + 30 * H);
+    expect(nextReset(u, at + 40 * H)).toBe(0);
+  });
+  it('an answer given after the reset time is taken as it is', () => {
+    const late = { ...u, at: at + 3 * H };
+    expect(usageNow(late, at + 4 * H).windows[0].pct).toBe(63);
+    expect(resetSinceAsked(late, at + 4 * H)).toBe(false);
+  });
+  it('the picker summary uses the figures as they stand now', () => {
+    expect(summary({ ...u, at: Date.now() - 10 * H, windows: u.windows.map((w) => ({ ...w, resetsAt: Date.now() - H })) })).toBe('5 h: 0% · week: 0%');
+  });
+});
+
+describe("Claude Code's own /usage text (decision 481)", async () => {
+  const { parseUsagePlain, parseResetLoose, parseUsageAnswer } = await import('../../src/ccmodels.js');
+  const NOW2 = Date.UTC(2026, 11, 12, 5, 0); // Dec 12, 1:00 PM in Manila (UTC+8)
+  it('the blocks of the terminal /usage: label, bar with "% used", reset line', () => {
+    const text = [
+      '\x1b[1mCurrent session\x1b[22m',
+      '███████▌                                           15% used',
+      'Resets 2pm (Asia/Manila)',
+      '',
+      'Current week (all models)',
+      '█████████████████████████▌                         51% used',
+      'Resets Dec 18, 5am (Asia/Manila)',
+      '',
+      'Current week (Fable)',
+      '██▌                                                5% used',
+      'Resets Dec 18, 5am (Asia/Manila)',
+    ].join('\n');
+    const u = parseUsagePlain(text, NOW2);
+    expect(u.windows.map((w) => [w.key, w.label, w.pct])).toEqual([
+      ['5h', '5-hour limit', 15],
+      ['week', 'Weekly · all models', 51],
+      ['model', 'Weekly · Fable', 5],
+    ]);
+    expect(u.windows[0].resetsAt).toBe(Date.UTC(2026, 11, 12, 6, 0)); // 2 PM Manila today
+    expect(u.windows[1].resetsAt).toBe(Date.UTC(2026, 11, 17, 21, 0)); // Dec 18, 5 AM Manila
+  });
+  it('one line per window, and a time already past today is tomorrow', () => {
+    const u = parseUsagePlain('Current session: 63% used · Resets 11am (Asia/Manila)\nCurrent week (all models): 52% used · Resets Dec 18 at 5:00 AM (Asia/Manila)', NOW2);
+    expect(u.windows.map((w) => w.pct)).toEqual([63, 52]);
+    expect(u.windows[0].resetsAt).toBe(Date.UTC(2026, 11, 13, 3, 0)); // 11 AM Manila tomorrow
+    expect(u.windows[1].resetsAt).toBe(Date.UTC(2026, 11, 17, 21, 0));
+  });
+  it('reset times in the other forms', () => {
+    expect(parseResetLoose('Dec 18, 5:00 AM GMT+8', NOW2)).toBe(Date.UTC(2026, 11, 17, 21, 0));
+    expect(parseResetLoose('5pm (UTC)', NOW2)).toBe(Date.UTC(2026, 11, 12, 17, 0));
+    expect(parseResetLoose('3:30 PM (America/Los_Angeles)', NOW2)).toBe(Date.UTC(2026, 11, 12, 23, 30));
+    expect(parseResetLoose('whenever', NOW2)).toBeNull();
+    expect(parseResetLoose('2pm (Not/AZone)', NOW2)).toBeNull();
+  });
+  it('the adapter markdown is still read first, and text with no figures is nothing', () => {
+    expect(parseUsageAnswer('**5-hour limit** — **32%** · Resets Nov 14, 3:00 PM UTC', NOW2).windows[0].pct).toBe(32);
+    expect(parseUsageAnswer('Usage is not available for API-key sign-ins.', NOW2)).toBeNull();
+    expect(parseUsagePlain('', NOW2)).toBeNull();
   });
 });

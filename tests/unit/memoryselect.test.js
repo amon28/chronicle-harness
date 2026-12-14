@@ -196,3 +196,41 @@ describe('2. your past words from other chats', () => {
     expect(await pastWords(convs, '', { store, embed })).toEqual([]);
   });
 });
+
+describe('6. the memory cap (decision 475)', () => {
+  it('drops what was learned longest ago first, then what you wrote, never a pinned one', async () => {
+    const { trimMemories } = await import('../../src/memory.js');
+    const ms = [
+      { id: 'pin', text: 'pinned', pinned: true, source: 'manual', updatedAt: 1 },
+      { id: 'man', text: 'yours', source: 'manual', updatedAt: 2 },
+      { id: 'old', text: 'learned long ago', source: 'learned', updatedAt: 3 },
+      { id: 'new', text: 'learned now', source: 'learned', updatedAt: 9 },
+    ];
+    expect(trimMemories(ms, 3)).toBe(1);
+    expect(ms.map((m) => m.id)).toEqual(['pin', 'man', 'new']);
+    trimMemories(ms, 2);
+    expect(ms.map((m) => m.id)).toEqual(['pin', 'man']);
+    trimMemories(ms, 0);
+    expect(ms.map((m) => m.id)).toEqual(['pin']); // pinned stays over the cap
+  });
+});
+
+describe('memory changes and the cap (decision 511)', () => {
+  it('a chat’s notes go before learned facts when over the cap', async () => {
+    const { trimMemories } = await import('../../src/memory.js');
+    const ms = [
+      { id: 'f', text: 'allergic to nuts', source: 'learned', updatedAt: 1 },
+      { id: 'e1', text: '- met at the inn', source: 'learned', kind: 'event', updatedAt: 50 },
+      { id: 'e2', text: '- the duel', source: 'learned', kind: 'event', updatedAt: 60 },
+    ];
+    trimMemories(ms, 2);
+    expect(ms.map((m) => m.id)).toEqual(['f', 'e2']);
+  });
+  it('a learned update forgets the old wording’s vector', async () => {
+    const { applyMemoryChanges } = await import('../../src/memory.js');
+    const ms = [{ id: 'm1', text: 'lives in Berlin', vec: [1, 2], source: 'learned', scope: 'global' }];
+    applyMemoryChanges(ms, { add: [], update: [{ id: 'm1', text: 'moved to Lisbon' }], remove: [] });
+    expect(ms[0].text).toBe('moved to Lisbon');
+    expect(ms[0].vec).toBeUndefined();
+  });
+});

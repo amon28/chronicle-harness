@@ -195,10 +195,117 @@ export function parseUsageMarkdown(md, now = Date.now()) {
   return windows.length ? { windows, at: now } : null;
 }
 
+/**
+ * The usage as it stands now (decision 479): a window whose reset time passed after Claude Code was last asked is back
+ * at 0 (`wasReset`) – before, it kept the old figure with "resets now" until Claude Code was asked again, which in the
+ * background happens only while it runs.
+ */
+export function usageNow(u, now = Date.now()) {
+  if (!u?.windows) return u;
+  return { ...u, windows: u.windows.map((w) => (w.resetsAt && w.resetsAt <= now && (u.at || 0) < w.resetsAt ? { ...w, pct: 0, wasReset: true } : w)) };
+}
+/** A reset has passed since Claude Code was last asked: what it said is out of date. */
+export const resetSinceAsked = (u, now = Date.now()) => !!u?.windows?.some((w) => w.resetsAt && w.resetsAt <= now && (u.at || 0) < w.resetsAt);
+/** The next reset still to come, or 0. */
+export function nextReset(u, now = Date.now()) {
+  const t = Math.min(...(u?.windows || []).map((w) => w.resetsAt).filter((x) => x > now));
+  return Number.isFinite(t) ? t : 0;
+}
+
+/** Minutes east of UTC of a zone at a time: "" = the phone's own, GMT+8 / PST / an IANA name (Asia/Manila); null if unknown. */
+function zoneOffset(zone, at) {
+  if (!zone) return -new Date(at).getTimezoneOffset();
+  const g = /^(?:GMT|UTC)\s*([+-])(\d{1,2})(?::?(\d{2}))?$/i.exec(zone);
+  if (g) return (g[1] === '-' ? -1 : 1) * (Number(g[2]) * 60 + Number(g[3] || 0));
+  if (zone.toUpperCase() in ZONES) return ZONES[zone.toUpperCase()] * 60;
+  try {
+    const p = new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' }).formatToParts(new Date(at));
+    const v = (k) => Number(p.find((x) => x.type === k)?.value);
+    const wall = Date.UTC(v('year'), v('month') - 1, v('day'), v('hour') % 24, v('minute'));
+    return Math.round((wall - Math.floor(at / 6e4) * 6e4) / 6e4);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A reset time as Claude Code's own /usage writes it (decision 481): "2pm (Asia/Manila)", "Dec 18, 5am (Asia/Manila)",
+ * "Dec 18 at 5:00 AM", and the adapter's "Dec 18, 5:00 AM GMT+8". A time with no day is the next time it comes.
+ */
+export function parseResetLoose(text, now = Date.now()) {
+  const strict = parseResetText(text, now);
+  if (strict) return strict;
+  let t = String(text || '').trim().replace(/\.$/, '');
+  let zone = '';
+  const z = /\(([^)]+)\)\s*$/.exec(t) || /\s+((?:GMT|UTC)\s*[+-]\d{1,2}(?::?\d{2})?|[A-Za-z]+\/[A-Za-z_/+-]+|[A-Z]{2,5})$/.exec(t);
+  if (z) {
+    zone = z[1].trim();
+    t = t.slice(0, z.index).trim();
+  }
+  const m = /^(?:(?:on\s+)?(?:[A-Za-z]{3}[a-z]*,?\s+)?([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s*(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s*m\.?$/i.exec(t) || /^(?:(?:on\s+)?([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s*(?:at\s+)?)?(\d{1,2}):(\d{2})()$/i.exec(t);
+  if (!m) return null;
+  let h = Number(m[3]) % (m[5] ? 12 : 24);
+  if (m[5] && /^p/i.test(m[5])) h += 12;
+  const min = Number(m[4] || 0);
+  if (zoneOffset(zone, now) == null) return null;
+  // the wall-clock time in that zone → UTC (looked at twice, for a summer-time change in between)
+  const toUtc = (wall) => {
+    let u = wall - zoneOffset(zone, wall) * 6e4;
+    const o = zoneOffset(zone, u);
+    if (o != null) u = wall - o * 6e4;
+    return u;
+  };
+  if (m[1]) {
+    const mon = MONTHS.indexOf(m[1].toLowerCase());
+    if (mon < 0) return null;
+    const y = new Date(now).getUTCFullYear();
+    return [y - 1, y, y + 1].map((yr) => toUtc(Date.UTC(yr, mon, Number(m[2]), h, min))).sort((a, b) => Math.abs(a - now) - Math.abs(b - now))[0];
+  }
+  const here = new Date(now + zoneOffset(zone, now) * 6e4); // the date in that zone now
+  const day = (d) => toUtc(Date.UTC(here.getUTCFullYear(), here.getUTCMonth(), here.getUTCDate() + d, h, min));
+  return day(0) > now - 6e4 ? day(0) : day(1);
+}
+
+/**
+ * Claude Code's own /usage text (decision 481): the adapter sends it when its structured read of the usage fails or
+ * takes over 5 s – likely in the phone's Linux. "Current session ███ 15% used Resets 2pm (Asia/Manila)", "Current week
+ * (all models)", "Current week (Fable)"; the label, the figure and the reset on one line or on lines of their own.
+ */
+export function parseUsagePlain(text, now = Date.now()) {
+  const lines = String(text || '')
+    .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+    .split('\n')
+    .map((l) => l.replace(/[█▉▊▋▌▍▎▏░▒▓│▕▐■□]+/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  const windows = [];
+  let cur = null;
+  for (const l of lines) {
+    const reset = /\bResets?\s+(?:at\s+)?(.+)$/i.exec(l);
+    const pct = /(\d+(?:\.\d+)?)\s*%/.exec(reset ? l.slice(0, reset.index) : l);
+    const head = (pct ? l.slice(0, pct.index) : reset ? l.slice(0, reset.index) : l).replace(/[·:—–|-]+\s*$/, '').replace(/^[#*>\s-]+|\**$/g, '').trim();
+    const w = /^(?:current\s+)?(session|5-hour(?:\s+limit)?|five-hour(?:\s+limit)?|week(?:ly)?)\b(?:\s*[·(]\s*([^)]+?)\)?)?$/i.exec(head);
+    if (w) {
+      const weekly = /^week/i.test(w[1]);
+      const which = (w[2] || '').trim();
+      const label = !weekly ? '5-hour limit' : !which || /^all/i.test(which) ? 'Weekly · all models' : `Weekly · ${which}`;
+      cur = { key: windowKey(label), label, pct: null, resetsAt: null };
+      windows.push(cur);
+    }
+    if (!cur) continue;
+    if (pct && cur.pct == null) cur.pct = Math.max(0, Math.min(100, Number(pct[1])));
+    if (reset && cur.resetsAt == null) cur.resetsAt = parseResetLoose(reset[1], now);
+  }
+  const got = windows.filter((x) => x.pct != null);
+  return got.length ? { windows: got, at: now } : null;
+}
+/** The usage from either form of Claude Code's answer, or null. */
+export const parseUsageAnswer = (text, now = Date.now()) => parseUsageMarkdown(text, now) || parseUsagePlain(text, now);
+
 const pctText = (p) => `${Math.round(p)}%`;
 /** "5 h: 32% · week: 61%" for the picker's section header (sep ': '), "5 h 32% · week 61%" for the drawer (sep ' '). */
-export function usageSummary(u, sep = ': ') {
+export function usageSummary(u, sep = ': ', now = Date.now()) {
   if (!u?.windows?.length) return '';
+  u = usageNow(u, now);
   const five = u.windows.find((w) => w.key === '5h');
   const week = u.windows.find((w) => w.key === 'week');
   return [five && `5 h${sep}${pctText(five.pct)}`, week && `week${sep}${pctText(week.pct)}`].filter(Boolean).join(' · ');

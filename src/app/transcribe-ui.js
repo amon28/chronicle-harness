@@ -1,8 +1,9 @@
 // 🎙 Transcribe audio (decision 421): pick a recording (or share one to Chronicle), turn it into text on the phone with
 // Qwen3-ASR, then copy it, save it as text or subtitles, ask about it in a chat, or translate it with any model.
 import { streamChat } from '../api.js';
-import { ASR_KINDS, asrBroken, backendsFor, ASR_LANGUAGES, ASR_MODELS, TRANSLATE_TO, cleanAsrBackend, cleanAsrKind, cleanAsrWords, isLitertAsr, runtimeOf, audioInfo, canTranscribe, cancelTranscribe, etaSeconds, fmtTime, mainLanguage, outName, parseTimed, pickAudio, transcribe, transcriptSrt, transcriptText, translateMessages, translateParts } from '../asr.js';
+import { ASR_KINDS, BACKEND_LABEL, asrBroken, backendsFor, ASR_LANGUAGES, ASR_MODELS, TRANSLATE_TO, cleanAsrBackend, cleanAsrKind, cleanAsrWords, isLitertAsr, runtimeOf, audioInfo, canTranscribe, cancelTranscribe, etaSeconds, fmtTime, mainLanguage, outName, parseTimed, pickAudio, transcribe, transcriptSrt, transcriptText, translateMessages, translateParts } from '../asr.js';
 import { canCallModel } from '../models.js';
+import { localBusy, unloadLocal } from '../localllm.js';
 import { transcripts } from '../store.js';
 import { logError } from '../errorlog.js';
 import { newChat, openSheet } from './chatlist.js';
@@ -14,6 +15,7 @@ let source = null; // { uri, name, seconds, size, mime }
 let rec = null; // the transcript shown: { id, name, source, seconds, model, language, pieces, at, done, translation? }
 let job = null; // { id, started } while transcribing
 let trHandle = null; // the translation request being written
+let translating = null; // the transcript being translated (decision 471)
 let trStop = false;
 let trSettle = null; // ends the part being written when Stop is tapped (a cancelled request may not call back)
 
@@ -41,7 +43,7 @@ function fillBackends() {
   be.title = {
     litert: "Where LiteRT-LM runs the model's text part (it hears the audio on the CPU either way); the GPU falls back to the CPU when it cannot start",
     'litert-npu': "This model is built for the Snapdragon 8 Elite's NPU and runs there only",
-  }[runtimeOf(m)] || "The NPU: a Snapdragon's, through llama.cpp's Hexagon backend – experimental; when it will not take the model, the CPU runs it and the Done line says why";
+  }[runtimeOf(m)] || "CPU + GPU for hearing: the audio – most of the time – is heard on the GPU while the CPU writes the text. NPU: a Snapdragon's, through llama.cpp's Hexagon backend – experimental. When a device will not take it, the CPU runs it and the Done line says why";
 }
 
 hooks.asrBusyWith = (m) => !!job && job.model === m.id;
@@ -151,7 +153,7 @@ async function paintHistory() {
     const item = el('div', 'asr-hist-item');
     const b = el('button', 'menu-item');
     const words = transcriptText(t.pieces).slice(0, 90);
-    b.append(el('b', null, t.name || 'Recording'), el('span', 'dim choose-sub', [fmtTime(t.seconds), new Date(t.at).toLocaleDateString(), t.kind && t.kind !== 'talk' ? ASR_KINDS.find((k) => k.id === t.kind)?.name.split(',')[0] : '', t.translation?.to ? `→ ${t.translation.to}` : '', t.done ? '' : 'stopped part-way'].filter(Boolean).join(' · ')), el('span', 'dim choose-sub', words));
+    b.append(el('b', null, t.name || 'Recording'), el('span', 'dim choose-sub', [fmtTime(t.seconds), new Date(t.at).toLocaleDateString(), t.kind && t.kind !== 'talk' ? ASR_KINDS.find((k) => k.id === t.kind)?.name.split(',')[0] : '', t.translation?.to ? `→ ${t.translation.to}` : '', t.done ? '' : job?.id === t.id ? 'transcribing…' : 'stopped part-way'].filter(Boolean).join(' · ')), el('span', 'dim choose-sub', words));
     b.onclick = () => {
       if (job) return toast('Wait for the transcription to finish, or stop it.');
       rec = t;
@@ -161,6 +163,8 @@ async function paintHistory() {
     const x = el('button', 'icon-btn small', '✕');
     x.title = 'Delete this transcript';
     x.onclick = async () => {
+      // decision 471: not the one being written or translated – its pieces had nowhere to go, and the job failed
+      if (job?.id === t.id || translating?.id === t.id) return toast('Stop it first, then delete it.');
       if (!confirm(`Delete the transcript of ${t.name}?`)) return;
       await transcripts.remove(t.id);
       if (rec?.id === t.id) rec = null;
@@ -252,6 +256,15 @@ $('#asr-to').onchange = () => setPref('asrTo', $('#asr-to').value.trim());
 $('#asr-tr-model').onchange = () => setPref('asrTrModel', $('#asr-tr-model').value);
 
 let saveTimer = null;
+/**
+ * Where the time went (decision 472): hearing the audio (its encoder and the prompt) and writing the text, and how many
+ * pieces were written at a time – what says whether the engine's next speed-up belongs to one or the other.
+ */
+export const speedSplit = (r) => {
+  if (!(r?.audioMs > 0 && r?.textMs > 0)) return '';
+  return ` Hearing the audio took ${fmtTime(r.audioMs / 1000)}, writing the text ${fmtTime(r.textMs / 1000)}${r.lanes > 1 ? ` (${r.lanes} pieces at a time)` : ''}.`;
+};
+
 const saveSoon = () => {
   clearTimeout(saveTimer);
   const r = rec;
@@ -277,6 +290,10 @@ $('#asr-start').onclick = async () => {
   const bar = $('#asr-bar i');
   status.textContent = 'Reading the file…';
   try {
+    // decision 509: the speech model and the recording's sound get the memory – a chat model left loaded and the image
+    // engine stayed beside them, and a long file could have Android close the app
+    await hooks.freeForSpeech?.();
+    if (!localBusy()) await unloadLocal();
     const r = await transcribe(id, source.uri, {
       model: m,
       language,
@@ -307,13 +324,13 @@ $('#asr-start').onclick = async () => {
     });
     rec.done = !r?.cancelled;
     if (r?.seconds) rec.seconds = r.seconds;
-    if (r?.engine) rec.engine = `${r.engine}${r.backend ? ` · ${String(r.backend).toUpperCase()}` : ''}`;
+    if (r?.engine) rec.engine = `${r.engine}${r.backend ? ` · ${BACKEND_LABEL[r.backend] || String(r.backend).toUpperCase()}` : ''}`;
     // asked for the GPU or the NPU and the CPU ran it: said, with why, so the time is not read as theirs
-    const fellBack = backend !== 'cpu' && r?.backend === 'cpu' ? r.fallback || `the ${backend.toUpperCase()} could not run it` : '';
+    const fellBack = backend !== 'cpu' && r?.backend === 'cpu' ? r.fallback || `the ${(BACKEND_LABEL[backend] || backend).replace(/^CPU, heard on the /, '')} could not run it` : '';
     const lang = mainLanguage(rec.pieces);
     status.textContent = r?.cancelled
       ? `Stopped at ${fmtTime(rec.pieces.at(-1)?.end || 0)} – what was transcribed is kept.`
-      : `Done: ${fmtTime(rec.seconds)} of audio in ${fmtTime((r?.ms || Date.now() - job.started) / 1000)}${lang ? ` · ${lang}` : ''}${rec.engine ? ` · ${rec.engine}` : ''}.${fellBack ? ` The CPU ran it: ${fellBack}.` : ''}${r?.readMs >= 2000 ? ` Reading the file took ${fmtTime(r.readMs / 1000)}.` : ''}${r?.freedNpu ? ' The image engine waiting on the NPU was stopped first.' : ''}`;
+      : `Done: ${fmtTime(rec.seconds)} of audio in ${fmtTime((r?.ms || Date.now() - job.started) / 1000)}${lang ? ` · ${lang}` : ''}${rec.engine ? ` · ${rec.engine}` : ''}.${fellBack ? ` The CPU ran it: ${fellBack}.` : ''}${r?.readMs >= 2000 ? ` Reading the file took ${fmtTime(r.readMs / 1000)}.` : ''}${speedSplit(r)}${r?.freedNpu ? ' The image engine waiting on the NPU was stopped first.' : ''}`;
     bar.style.width = '100%';
   } catch (e) {
     // the NPU engine's error carries what LiteRT and Qualcomm's runtime said (decision 455): shown whole, and logged
@@ -344,44 +361,57 @@ $('#asr-chat').onclick = async () => {
   newChat();
   await attachFiles([new File([text], outName(rec.name, 'txt'), { type: 'text/plain' })]);
   const input = $('#input');
+  // for this chat only (decision 471): it stayed in every chat after; set back when another chat is opened or on send
   input.placeholder = 'Ask about the recording – summarise it, list the action items…';
+  input.dataset.placeholderFor = state.current?.id || '';
   input.focus();
 };
 
 // ---------- translate ----------
 $('#asr-tr-go').onclick = async () => {
-  if (!rec?.pieces?.length || trHandle) return;
+  if (!rec?.pieces?.length || trHandle || translating) return;
   const to = $('#asr-to').value.trim() || 'English';
   const model = $('#asr-tr-model').value;
   if (!model || !canCallModel(state.settings, state.models, model)) return toast('Pick a model you can use (an OpenCode Go key, your own endpoint, an on-device model or Claude Code).', 5000);
   setPref('asrTo', to);
   setPref('asrTrModel', model);
-  const parts = translateParts(rec.pieces);
-  const from = mainLanguage(rec.pieces);
+  // decision 471: the transcript it was started for, whatever is opened meanwhile (it wrote into the one on screen)
+  const r = rec;
+  translating = r;
+  // decision 509: an on-device model gets smaller parts and room to write each one out – a part longer than its reply
+  // length was cut, and the rest of it never translated (Japanese or Thai take many more tokens than the English)
+  const local = state.models.find((x) => x.id === model)?.source === 'local';
+  const parts = translateParts(r.pieces, local ? 1200 : 3500);
+  const from = mainLanguage(r.pieces);
   const done = [];
+  const cut = [];
   trStop = false;
   const status = $('#asr-tr-status');
-  rec.translation = { to, model, text: '', pieces: null, at: Date.now() };
+  r.translation = { to, model, text: '', pieces: null, at: Date.now() };
   const show = (now = '') => {
-    rec.translation.text = [...done, now].filter(Boolean).join('\n\n');
+    r.translation.text = [...done, now].filter(Boolean).join('\n\n');
+    if (rec !== r) return; // another transcript is on screen: its own translation stays there
     $('#asr-tr-out').hidden = false;
-    $('#asr-tr-out').textContent = rec.translation.text;
+    $('#asr-tr-out').textContent = r.translation.text;
     $('#asr-tr-out').scrollTop = $('#asr-tr-out').scrollHeight;
   };
   try {
     for (const [i, part] of parts.entries()) {
       if (trStop) break;
-      status.textContent = parts.length > 1 ? `Translating part ${i + 1} of ${parts.length}…` : 'Translating…';
+      if (rec === r) status.textContent = parts.length > 1 ? `Translating part ${i + 1} of ${parts.length}…` : 'Translating…';
       let text = '';
       await new Promise((resolve, reject) => {
         trSettle = resolve;
-        trHandle = streamChat(state.settings, { model, messages: translateMessages(part, to, { times: true, from }), sessionId: `${rec.id}-translate-${i}`, temperature: 0.2, kind: 'helper' }, {
+        trHandle = streamChat(state.settings, { model, messages: translateMessages(part, to, { times: true, from }), sessionId: `${r.id}-translate-${i}`, temperature: 0.2, kind: 'helper', ...(local ? { samplers: { max_tokens: 2048 } } : {}) }, {
           onContent: (t) => {
             text += t;
             show(text);
           },
           onReasoning: () => {},
-          onDone: () => resolve(),
+          onDone: (reason) => {
+            if (/length|max_tokens/i.test(String(reason || ''))) cut.push(i + 1); // said, not passed off as the whole part
+            resolve();
+          },
           onError: (e) => reject(e),
         });
         paintResult();
@@ -391,14 +421,16 @@ $('#asr-tr-go').onclick = async () => {
       if (text.trim()) done.push(text.trim());
       show();
     }
-    rec.translation.pieces = parseTimed(rec.translation.text, rec.pieces);
-    status.textContent = trStop ? 'Stopped – what was translated is kept.' : `Translated into ${to}.`;
+    r.translation.pieces = parseTimed(r.translation.text, r.pieces);
+    const cutNote = cut.length ? ` Part${cut.length > 1 ? 's' : ''} ${cut.join(', ')} hit the model's reply length and ${cut.length > 1 ? 'are' : 'is'} cut short at the end – a model with a longer reply length translates ${cut.length > 1 ? 'them' : 'it'} whole.` : '';
+    if (rec === r) status.textContent = (trStop ? 'Stopped – what was translated is kept.' : `Translated into ${to}.`) + cutNote;
   } catch (e) {
     show();
-    status.textContent = `The translation stopped: ${e.message || e}`;
+    if (rec === r) status.textContent = `The translation stopped: ${e.message || e}`;
   } finally {
     trHandle = null;
-    await transcripts.put(rec).catch(() => {});
+    translating = null;
+    await transcripts.put(r).catch(() => {});
     paintResult();
     paintHistory();
   }

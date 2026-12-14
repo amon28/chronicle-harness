@@ -8,10 +8,11 @@ import { openSheet, persist } from './chatlist.js';
 import { AGENT_ID, readStatus } from '../claudecode.js';
 import { canUseShell, shellStatus } from '../shell.js';
 import { readUpdate } from '../acp.js';
+import { logError } from '../errorlog.js';
 import { CC_MODEL, isCcModel } from '../api.js';
 import { activePreset } from '../rppresets.js';
 import { ccTaskInfo } from '../cctask.js';
-import { CC_SECTION, ccModelEntries, ccModelFor, mergeModelCache, parseUsageMarkdown, routeToClaudeCode, usageSummary } from '../ccmodels.js';
+import { CC_SECTION, ccModelEntries, ccModelFor, mergeModelCache, nextReset, parseUsageAnswer, resetSinceAsked, routeToClaudeCode, usageNow, usageSummary } from '../ccmodels.js';
 
 const USAGE_FRESH = 4 * 60 * 1000; // a background refresh at most this often
 const MODELS_FRESH = 12 * 60 * 60 * 1000; // the plan's model list is asked again after this
@@ -113,6 +114,11 @@ hooks.ccRoute = (conv) => routeToClaudeCode(conv, state.settings, opts(conv));
 /** A normal model was picked: a chat that picked Claude Code goes back to being a normal chat. */
 hooks.ccLeave = () => {
   const conv = state.current;
+  // decision 473: not while it writes – its end needs the session it ran in
+  if (conv?.acp?.cc && state.runs.has(conv.id)) {
+    toast('Wait for Claude Code to finish (or stop it), then pick another model');
+    return false; // the pick does not happen – and nothing else changes (decision 508: "start new chats on Claude Code" was cleared first)
+  }
   if (state.settings.ccPick && !rpHere(conv)) {
     state.settings.ccPick = null;
     saveSettings(state.settings);
@@ -236,7 +242,23 @@ hooks.ccModelCount = () => (isReady() && !groupHere() ? entries().length : 0);
 // ---------- subscription usage ----------
 /** "/usage" in a session of the app's own (in no chat), closed afterwards. → the parsed usage or null. */
 const usageOn = () => pref('showClaudeUsage') !== false;
+// the last refresh that did not give figures (decision 481): what went wrong, and the answer that could not be read
+let usageProblem = null;
+/** An answer to show as it came: without any line that looks like an e-mail address (none is expected). */
+const showable = (t) => String(t || '').split('\n').filter((l) => !/\S@\S+\.\S/.test(l)).join('\n').trim().slice(0, 4000);
 async function fetchUsage() {
+  const text = await askUsage();
+  if (!usageOn()) return null;
+  let u = parseUsageAnswer(text);
+  // the adapter reads the figures from Claude Code with a 5-second limit; past it, it sends Claude Code's own text.
+  // Asked once more (Claude Code is warm now) before saying it could not be read
+  let again = '';
+  if (!u) u = parseUsageAnswer((again = await askUsage()));
+  usageProblem = u ? null : { kind: 'unreadable', text: showable(again || text) };
+  if (!u) logError('claudecode', `Claude Code's /usage answer could not be read – the meters keep the last figures. It said:\n${showable(again || text).slice(0, 1500) || '(nothing)'}`);
+  return u;
+}
+async function askUsage() {
   const { client, watch } = await hooks.ccClient();
   const cwd = state.settings.acpAgents?.find((a) => a.id === AGENT_ID)?.cwd || '/root';
   const sid = await client.newSession(cwd);
@@ -254,7 +276,7 @@ async function fetchUsage() {
     watch(sid, null);
     client.closeSession(sid).catch(() => {});
   }
-  return usageOn() ? parseUsageMarkdown(text) : null;
+  return text;
 }
 
 /**
@@ -264,7 +286,8 @@ async function fetchUsage() {
 async function refreshUsage({ background = false } = {}) {
   if (!isReady()) return null;
   if (background && !usageOn()) return null; // nothing to show: Claude Code is not asked in the background
-  if (background && (!hooks.ccRunning?.() || (usage && Date.now() - usage.at < USAGE_FRESH))) return usage;
+  // (a reset since the last answer makes it out of date at once – decision 479)
+  if (background && (!hooks.ccRunning?.() || (usage && Date.now() - usage.at < USAGE_FRESH && !resetSinceAsked(usage)))) return usage;
   if (fetching) return fetching;
   fetching = fetchUsage()
     .then((u) => {
@@ -274,7 +297,7 @@ async function refreshUsage({ background = false } = {}) {
       }
       return usage;
     })
-    .catch(() => usage)
+    .catch((e) => ((usageProblem = { kind: 'failed', text: String(e?.message || e).slice(0, 300) }), usage))
     .finally(() => {
       fetching = null;
       renderUsageSheet();
@@ -290,14 +313,22 @@ function renderUsageSheet() {
   if (!box) return;
   box.innerHTML = '';
   $('#ccu-status').textContent = fetching ? 'Asking your Claude Code…' : usage ? `As of ${fmtTime(usage.at)}` : '';
+  // the last refresh gave no figures: said, with what came back – not the old figures as if they were new (decision 481)
+  if (usageProblem && !fetching) {
+    const p = el('div', 'hint warn');
+    p.append(el('p', null, usageProblem.kind === 'failed' ? `Could not ask Claude Code: ${usageProblem.text}` : `Claude Code answered, but not in a form Chronicle can read${usage ? ' – the figures below are older' : ''}. Its answer:`));
+    if (usageProblem.kind === 'unreadable') p.append(el('pre', 'ccu-raw', usageProblem.text || '(nothing)'));
+    box.append(p);
+  }
   if (!usage) {
-    if (!fetching) box.append(el('p', 'hint', 'No usage to show (yet).'));
+    if (!fetching && !usageProblem) box.append(el('p', 'hint', 'No usage to show (yet).'));
     return;
   }
-  for (const w of usage.windows) {
+  for (const w of usageNow(usage).windows) {
     const row = el('div', 'meter' + (w.pct >= 100 ? ' limited' : w.pct >= 80 ? ' high' : ''));
     const top = el('div', 'meter-top');
-    top.append(el('span', null, w.label), el('span', 'dim', `${Math.round(w.pct)}%${w.resetsAt ? ' · resets ' + fmtTime(w.resetsAt) : ''}`));
+    const when = w.wasReset ? ` · reset ${fmtTime(w.resetsAt)}, not asked since` : w.resetsAt ? ' · resets ' + fmtTime(w.resetsAt) : '';
+    top.append(el('span', null, w.label), el('span', 'dim', `${Math.round(w.pct)}%${when}`));
     const bar = el('div', 'meter-bar');
     const fill = el('i');
     fill.style.width = w.pct + '%';
@@ -330,6 +361,7 @@ function resetIn(t) {
  * The drawer's Claude Code usage: the same title row and meters as the OpenCode Go card, and joined to it as one
  * card when both show (decision 168). Only when Claude Code is set up and has answered.
  */
+let resetTimer = null;
 function renderDrawerLine() {
   const box = $('#cc-usage-line');
   if (!box) return;
@@ -350,12 +382,18 @@ function renderDrawerLine() {
   title.append(more);
   box.append(title);
   const LABEL = { '5h': '5-hour', week: 'Weekly' };
-  hooks.setUsageSum?.('cc', usage.windows.filter((x) => LABEL[x.key]).map((w) => `${w.key === '5h' ? '5h' : 'wk'} ${Math.round(Math.max(0, Math.min(100, w.pct)))}%`).join(' · '));
-  for (const w of usage.windows.filter((x) => LABEL[x.key])) {
+  const cur = usageNow(usage);
+  // drawn again when the next reset comes (the drawer may stay open across it), and asked again if Claude Code runs
+  clearTimeout(resetTimer);
+  const next = nextReset(usage);
+  if (next && next - Date.now() < 864e5) resetTimer = setTimeout(() => (renderDrawerLine(), refreshUsage({ background: true })), next - Date.now() + 1000);
+  hooks.setUsageSum?.('cc', cur.windows.filter((x) => LABEL[x.key]).map((w) => `${w.key === '5h' ? '5h' : 'wk'} ${Math.round(Math.max(0, Math.min(100, w.pct)))}%`).join(' · '));
+  for (const w of cur.windows.filter((x) => LABEL[x.key])) {
     const pct = Math.max(0, Math.min(100, w.pct));
     const r = el('div', 'meter' + (pct >= 100 ? ' limited' : pct >= 80 ? ' high' : ''));
     const top = el('div', 'meter-top');
-    const when = w.resetsAt ? ` · resets ${resetIn(w.resetsAt)}` : '';
+    // reset since Claude Code was asked: 0 from then (Details asks it again)
+    const when = w.wasReset ? ` · reset ${new Date(w.resetsAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : w.resetsAt ? ` · resets ${resetIn(w.resetsAt)}` : '';
     top.append(el('span', null, LABEL[w.key]), el('span', 'dim', `${Math.round(pct)}%${when}`));
     const bar = el('div', 'meter-bar');
     const fill = el('i');

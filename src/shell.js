@@ -546,7 +546,7 @@ export async function runShellTool(args, ctx) {
   const { prep, notes: setupNotes } = await prepare({ shellId, mount, ctx, refresh: !!args.restart });
   notes.push(...setupNotes);
 
-  const hardMs = args.timeout_s != null ? Math.min(600, Math.max(1, Number(args.timeout_s) || 60)) * 1000 : 600000;
+  const hardMs = args.timeout_s != null ? Math.round(Math.min(600, Math.max(1, Number(args.timeout_s) || 60)) * 1000) : 600000; // whole ms: Java's getInt takes 1100.0000000000002 as missing (decision 476)
   const soft = softDeadline();
   const softMs = Math.min(soft, Math.max(0, hardMs - 1000));
   const useJobs = hardMs > soft + 5000;

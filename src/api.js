@@ -2,6 +2,7 @@
 // On Android (Capacitor) requests go through the native GoStream plugin, which
 // streams over HttpURLConnection and so isn't subject to browser CORS rules.
 // In a plain browser, requests go to an optional proxy (see /proxy).
+import { plainNetworkError } from './transient.js';
 import { bridgeBytes } from './bridgebytes.js';
 import { modelAbilities } from './modelcaps.js';
 import { Capacitor, registerPlugin, CapacitorHttp } from '@capacitor/core';
@@ -257,10 +258,14 @@ export async function listProviderModels(p) {
         providerName: p.name,
         description: m.description || `${p.name} · ${m.id}`,
         limit: { context: a.context, output: a.output },
-        capabilities: { tools: { supported: a.tools }, reasoning: { supported: a.reasoning } },
+        // a reasoning model offers the usual three 🧠 levels (decision 507: none were offered, and none were sent)
+        capabilities: { tools: { supported: a.tools }, reasoning: a.reasoning ? { supported: true, effort: ['low', 'medium', 'high'] } : { supported: false } },
         modalities: { input: a.vision ? ['text', 'image/jpeg', 'image/png'] : ['text'] },
         // the price the provider lists (OpenRouter's pricing) – usage priced these at $0 before (decision 275)
         ...(a.cost ? { cost: a.cost } : {}),
+        // decision 507: which abilities the endpoint's switches decided, and a name only typed in (not listed by it)
+        switches: a.switches,
+        ...(!fetched.some((f) => f.id === m.id) ? { typed: true } : {}),
         type: 'chat',
       };
     }),
@@ -354,7 +359,8 @@ export function httpRequest(url, { method = 'GET', headers = {}, body = null, ti
     let meta = { status: 0, headers: {} };
     const subs = [];
     const cleanup = () => subs.forEach((s) => s.then((h) => h.remove()));
-    const timer = setTimeout(() => end(() => reject(new Error('Request timed out'))), timeoutMs);
+    // timed out: the request on the phone is let go too (decision 476: it held a connection for up to 5 minutes)
+    const timer = setTimeout(() => end(() => (GoStream.cancel?.({ id })?.catch?.(() => {}), reject(new Error('Request timed out')))), timeoutMs);
     function end(fn) {
       clearTimeout(timer);
       cleanup();
@@ -363,7 +369,7 @@ export function httpRequest(url, { method = 'GET', headers = {}, body = null, ti
     subs.push(GoStream.addListener('response', (e) => e.id === id && (meta = { status: e.status, headers: e.headers || {} })));
     subs.push(GoStream.addListener('chunk', (e) => e.id === id && (out += e.data)));
     subs.push(GoStream.addListener('done', (e) => e.id === id && end(() => resolve({ ...meta, body: out }))));
-    subs.push(GoStream.addListener('error', (e) => e.id === id && end(() => (e.status ? resolve({ status: e.status, headers: {}, body: e.body || '' }) : reject(new Error(e.message || 'Network error'))))));
+    subs.push(GoStream.addListener('error', (e) => e.id === id && end(() => (e.status ? resolve({ status: e.status, headers: e.headers || {}, body: e.body || '' }) : reject(new Error(e.message || 'Network error'))))));
     const h = { ...headers };
     if (method !== 'GET' && method !== 'POST') h['X-Http-Method'] = method;
     Promise.all(subs)
@@ -539,7 +545,8 @@ export function refusedParam(text, sent) {
   const t = String(text || '');
   if (!/\b4(00|22)\b|unsupported|unrecogni[sz]ed|unknown|not supported|not permitted|not allowed|extra (inputs|fields)|invalid/i.test(t)) return null;
   if (!/unsupported|unrecogni[sz]ed|unknown|not supported|not permitted|not allowed|extra (inputs|fields)|invalid param|invalid argument|does not support/i.test(t)) return null;
-  return sent.find((k) => new RegExp(`(^|[^a-z_])${k}([^a-z_]|$)`, 'i').test(t)) || null;
+  const named = (k) => new RegExp(`(^|[^a-z_])${k}([^a-z_]|$)`, 'i').test(t);
+  return sent.find((k) => named(k) || (k === 'stream_options' && named('include_usage'))) || null;
 }
 let onParamDropped = null;
 /** The app is told when a parameter was left out, to say so once (decision 286). */
@@ -559,6 +566,15 @@ export function streamChat(settings, opts, handlers) {
     const samplers = opts.samplers ? Object.fromEntries(Object.entries(opts.samplers).filter(([k]) => !skip.has(k))) : opts.samplers;
     const o = { ...opts, samplers, temperature: skip.has('temperature') ? undefined : opts.temperature };
     const sent = DROPPABLE.filter((k) => (k === 'temperature' ? typeof o.temperature === 'number' : k === 'stop' ? o.samplers?.stop?.length : typeof o.samplers?.[k] === 'number'));
+    // an OpenAI-compatible endpoint is asked for its token counts and given the 🧠 level (decision 507); one that does not
+    // know them refuses the request, which is then sent without them – and without them for that model from then on
+    const r = routeOf(opts.model);
+    const own = !!r?.providerId && !r.missing && !isAnthropic(providersById[r.providerId]);
+    if (own) {
+      o.skipParams = skip;
+      if (!skip.has('stream_options')) sent.push('stream_options');
+      if (opts.reasoningEffort && opts.reasoningEffort !== 'off' && !skip.has('reasoning_effort')) sent.push('reasoning_effort');
+    }
     inner = streamChatOnce(settings, o, {
       ...handlers,
       onContent: seen(handlers.onContent),
@@ -583,7 +599,7 @@ export function streamChat(settings, opts, handlers) {
   };
 }
 
-function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort, temperature, samplers, tools, kind, source }, handlers) {
+function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort, temperature, samplers, tools, kind, source, skipParams }, handlers) {
   if (isCcModel(model)) {
     if (ccTextRunner) return ccTextRunner({ value: model.slice(CC_MODEL.length), messages, sessionId }, handlers);
     queueMicrotask(() => handlers.onError?.(new Error('Claude Code is not set up on this phone')));
@@ -595,7 +611,7 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
   }
   const route = routeOf(model);
   if (route?.missing) {
-    queueMicrotask(() => handlers.onError?.(new Error(`This model's custom endpoint is no longer in Settings › Custom endpoints – pick another model`)));
+    queueMicrotask(() => handlers.onError?.(new Error(`This model's custom endpoint is no longer in Settings › Account & models › Custom endpoints – pick another model`)));
     return { cancel() {} };
   }
   const provider = route?.providerId ? providersById[route.providerId] : null;
@@ -608,11 +624,13 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
     messages,
     stream: true,
   };
-  if (!provider || provider.streamUsage) body.stream_options = { include_usage: true };
+  // token counts: OpenCode always, an endpoint of your own unless it refused them (decision 507 – it never asked, so
+  // OpenAI, DeepSeek… sent none: no figures under the reply, nothing in the usage history or the daily budget)
+  if (!provider || (provider.streamUsage !== false && !skipParams?.has('stream_options'))) body.stream_options = { include_usage: true };
   if (provider && provider.maxTokens) body.max_tokens = Number(provider.maxTokens);
   // "off" (decision 204): OpenCode Go's switch for models that can stop thinking – what OpenCode's own client sends them
   if (reasoningEffort === 'off' && !provider) body.thinking = { type: 'disabled' };
-  else if (reasoningEffort && !provider) body.reasoning_effort = reasoningEffort;
+  else if (reasoningEffort && reasoningEffort !== 'off' && (!provider || !skipParams?.has('reasoning_effort'))) body.reasoning_effort = reasoningEffort;
   if (typeof temperature === 'number') body.temperature = temperature;
   // per character / per chat sampler overrides – only sent when set
   for (const k of SAMPLER_KEYS) if (typeof samplers?.[k] === 'number' && Number.isFinite(samplers[k])) body[k] = samplers[k];
@@ -698,7 +716,7 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
       GoStream.addListener('error', (e) => {
         if (e.id !== id) return;
         cleanup();
-        finish(new Error((e.status ? describeError(e.status, e.body || '') : e.message || 'Network error') + (body.thinking && e.status === 400 ? ' – OpenCode Go may not take 🧠 off for this model: tap 🧠 back to default.' : '')));
+        finish(new Error((e.status ? describeError(e.status, e.body || '') : plainNetworkError(e.message) || e.message || 'Network error') + (body.thinking && e.status === 400 ? ' – OpenCode may not take 🧠 off for this model: tap 🧠 back to default.' : '')));
       }),
     );
     Promise.all(subs)
@@ -720,7 +738,7 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
   (async () => {
     try {
       const res = await fetch(url, { method: 'POST', headers: hdrs, body: payload, signal: ctrl.signal });
-      if (!res.ok) throw new Error(describeError(res.status, await res.text()) + (body.thinking && res.status === 400 ? ' – OpenCode Go may not take 🧠 off for this model: tap 🧠 back to default.' : ''));
+      if (!res.ok) throw new Error(describeError(res.status, await res.text()) + (body.thinking && res.status === 400 ? ' – OpenCode may not take 🧠 off for this model: tap 🧠 back to default.' : ''));
       const reader = res.body.getReader();
       const dec = new TextDecoder();
       for (;;) {

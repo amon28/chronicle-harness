@@ -182,7 +182,8 @@ final class AnimaTurbo {
                     }
                     ev.log(line);
                 }
-            } catch (Exception ignored) {
+            } catch (Throwable ignored) {
+                // decision 487: an Error too – on this thread of its own it closed the app (the engine's end is seen by its owner)
             }
         }, name).start();
     }

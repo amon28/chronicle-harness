@@ -1,7 +1,7 @@
 // The backup zip itself (decision 410): backup.json a chat at a time, each chat's files, workspaces.json, the pictures.
 // No app imports (only fflate and the sign-in check), so the same code runs on the screen's thread (backup.js: Backup
 // now, Export everything) and in a worker (backup.worker.js: the automatic backup). Where the chats and files come from
-// is the caller's: src = { chatIds(), chat(id), wsIds(), ws(id), artKeys(), art(id), extras?() }.
+// is the caller's: src = { chatIds(), chat(id), wsIds(), ws(id), artKeys(), art(id), picKeys?(), pic(id) → bytes, extras?() }.
 import { strToU8, Zip, ZipDeflate, ZipPassThrough } from 'fflate';
 import { isClaudeSignInCopy } from './claudesecrets.js';
 
@@ -121,6 +121,15 @@ export async function writeBackupZip(src, { head, everything = false, onProgress
     }
   } catch {
     /* no art */
+  }
+  // decision 486: the pictures made in chats, kept apart from them – a file each, read one at a time
+  try {
+    for (const id of (await src.picKeys?.()) || []) {
+      const bytes = await src.pic(id);
+      if (bytes?.length) await add(`pics/${id}`, bytes);
+    }
+  } catch {
+    /* no pictures */
   }
   let extras = 0;
   if (everything && src.extras) {

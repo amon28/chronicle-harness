@@ -43,7 +43,7 @@ describe('a custom endpoint model without a listed route', () => {
     setModelRoutes([], []);
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
-    expect((await send('pvd9d002:local-pc')).error).toMatch(/no longer in Settings › Custom endpoints/);
+    expect((await send('pvd9d002:local-pc')).error).toMatch(/no longer in Settings › Account & models › Custom endpoints/);
     expect(fetch).not.toHaveBeenCalled();
   });
 });

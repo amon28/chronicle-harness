@@ -416,6 +416,8 @@ static ggml_backend_dev_t gpu_device() {
     return nullptr;
 }
 
+void *gpu_device_any() { return gpu_device(); }
+
 static std::string g_npu_why;
 static const int NPU_SESSIONS = 4;
 // the weights one NPU session is given (decision 428): its window is about 3.5 GB, less room for the context's memory

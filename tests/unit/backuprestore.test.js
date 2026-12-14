@@ -7,7 +7,8 @@ const db = vi.hoisted(() => {
     const m = new Map();
     return { m, all: async () => [...m.values()], get: async (id) => m.get(id) ?? null, put: async (x) => void m.set(x.id, x), remove: async (id) => void m.delete(id), clear: async () => m.clear(), ids: async () => [...m.keys()], keys: async () => [...m.keys()] };
   };
-  return { conversations: table(), workspaces: table(), art: { ...table(), read: async () => null } };
+  const pm = new Map();
+  return { conversations: table(), workspaces: table(), art: { ...table(), read: async () => null }, pics: { m: pm, keys: async () => [...pm.keys()], get: async (id) => pm.get(id) || null, put: async (id, b) => void pm.set(id, b), remove: async (id) => void pm.delete(id) } };
 });
 vi.mock('../../src/store.js', () => db);
 
@@ -64,6 +65,47 @@ describe('restoring a backup', () => {
     db.conversations.m.get('c1').updatedAt = 1; // the phone's copy is older: merge takes the backup's
     await applyBackup(parsed, 'merge', {});
     expect((await workspaceSummaries()).find((s) => s.id === 'c1').n).toBe(2);
+  });
+
+  it('the pictures kept apart from the chats go into the backup a file each, and come back (decision 486)', async () => {
+    const id = '0123456789abcdef0123456789abcdef.jpg';
+    db.pics.m.clear();
+    db.pics.m.set(id, new Blob([new Uint8Array([255, 216, 255, 1, 2, 3])], { type: 'image/jpeg' }));
+    db.conversations.m.set('c1', { id: 'c1', title: 'one', updatedAt: 10, messages: [{ role: 'assistant', content: 'x', pics: { k: { url: 'ocmpic:' + id } } }] });
+    const { zip } = await buildBackup({ personas: [] });
+    expect(Object.keys(unzipSync(zip))).toContain('pics/' + id);
+    const parsed = await readBackup(zip);
+    db.pics.m.clear();
+    await applyBackup(parsed, 'replace', {});
+    const back = db.pics.m.get(id);
+    expect([...new Uint8Array(await back.arrayBuffer())]).toEqual([255, 216, 255, 1, 2, 3]);
+    expect(back.type).toBe('image/jpeg');
+    expect(db.conversations.m.get('c1').messages[0].pics.k.url).toBe('ocmpic:' + id);
+  });
+
+  it('merge adds the your-personas, roleplay presets, folders and tool kits the phone does not have', async () => {
+    db.conversations.m.set('c1', { id: 'c1', title: 'one', updatedAt: 10, messages: [] });
+    const s = { personas: [], userPersonas: [{ id: 'u1', name: 'Alex' }, { id: 'u2', name: 'Sam' }], rpPresets: [{ id: 'r1' }], folders: [{ id: 'f1', name: 'Work' }], toolKits: [{ id: 'k1', name: 'Web' }] };
+    const parsed = await readBackup((await buildBackup(s)).zip);
+    const current = { personas: [], userPersonas: [{ id: 'u1', name: 'Alex (edited here)' }], folders: [] };
+    const { settings } = await applyBackup(parsed, 'merge', current);
+    expect(settings.userPersonas.map((p) => p.name)).toEqual(['Alex (edited here)', 'Sam']); // yours stays
+    expect(settings.rpPresets.map((p) => p.id)).toEqual(['r1']);
+    expect(settings.folders.map((f) => f.id)).toEqual(['f1']);
+    expect(settings.toolKits.map((k) => k.id)).toEqual(['k1']);
+  });
+
+  it('merge also adds skills, recipes, regex scripts, hooks and mods (decision 511)', async () => {
+    db.conversations.m.set('c1', { id: 'c1', title: 'one', updatedAt: 10, messages: [] });
+    const s = { personas: [], agentSkills: [{ id: 'sk1', name: 'pdf' }], recipes: [{ id: 'rc1', name: 'Morning' }], regexScripts: [{ id: 'rx1', name: 'Trim' }], hooks: [{ id: 'hk1', name: 'Lint' }], mods: [{ id: 'md1', name: 'Clock', code: 'x' }] };
+    const parsed = await readBackup((await buildBackup(s)).zip);
+    const current = { personas: [], agentSkills: [{ id: 'sk0', name: 'mine' }] };
+    const { settings } = await applyBackup(parsed, 'merge', current);
+    expect(settings.agentSkills.map((x) => x.id)).toEqual(['sk0', 'sk1']);
+    expect(settings.recipes.map((x) => x.id)).toEqual(['rc1']);
+    expect(settings.regexScripts.map((x) => x.id)).toEqual(['rx1']);
+    expect(settings.hooks.map((x) => x.id)).toEqual(['hk1']);
+    expect(settings.mods.map((x) => x.id)).toEqual(['md1']);
   });
 
   it("the shell's old /workspace of the same chat does not bring back files that are not in the backup", async () => {

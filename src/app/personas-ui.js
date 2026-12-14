@@ -13,7 +13,7 @@ import { readCard, cardLorebook, cardPrompt, exportCardPng, fillMacros, personaT
 import { cardSource, sourceSite, applyReimport, undoReimport, cardChanges } from '../reimport.js';
 import { askText, chooseOne, confirmSheet } from './choose.js';
 import { sha256Hex, shortHash } from '../hash.js';
-import { newLorebook, newEntry, importLorebook } from '../lore.js';
+import { newLorebook, newEntry, importLorebook, worldInfoJson } from '../lore.js';
 import { ensurePersonas, restoreBuiltins, builtinFor, avatarEl, imageToAvatar, imageToArt, newPersonaId, AVATAR_COLORS } from '../personas.js';
 import { openDrawer, openSheet, persist, renderConvList, selectConv, setMode } from './chatlist.js';
 import { $, appMode, hooks, cardFor, chatPersona, chatPrompt, convIsRp, currentModel, defaultChatPersona, defaultRpPersona, el, enabledToolsAll, fmtTokens, groupMembers, isGroup, lorebookById, memoryOn, personaById, personas, pref, rpPersonaFlag, state, toast, uid, userPersona, userPersonaById } from './core.js';
@@ -174,7 +174,7 @@ $('#chat-proactive').onchange = (e) => {
   else delete state.current.proactive;
   if (state.current.messages.length) persist();
   hooks.syncWakePlan?.();
-  if (h && !pref('proactive')) toast('Also switch on Settings › Notifications › Characters can message me first', 4000);
+  if (h && !pref('proactive')) toast('Also switch on Settings › Notifications & background › Characters can message me first', 4000);
 };
 $('#chat-memory').onchange = (e) => {
   state.current.noMemory = !e.target.checked;
@@ -1531,6 +1531,7 @@ async function picHash(img) {
   return shortHash(await sha256Hex(data));
 }
 const checks = new Map(); // persona id → { at, result }
+let checksGen = 0; // decision 473: a check that started before the list was cleared does not write its old answer back
 /**
  * Download the newest version and compare it with what you have (nothing is changed yet).
  * → { card, image, book, changes: [...], picture: 'same' | 'changed' | 'unknown' | 'none', link }
@@ -1538,6 +1539,7 @@ const checks = new Map(); // persona id → { at, result }
 async function checkReimport(p, { fresh = false } = {}) {
   const c = checks.get(p.id);
   if (!fresh && c && Date.now() - c.at < 10 * 60 * 1000) return c.result;
+  const gen = checksGen;
   const link = cardSource(p);
   if (!link) throw new Error('This character has no link to download it from');
   const { bytes, name } = await downloadCardFromLink(link);
@@ -1550,7 +1552,7 @@ async function checkReimport(p, { fresh = false } = {}) {
   const h = await picHash(image);
   const picture = !image ? 'none' : !p.sourcePicHash ? 'unknown' : p.sourcePicHash === h ? 'same' : 'changed';
   const result = { card, image, book, changes, picture, picHash: h, link };
-  checks.set(p.id, { at: Date.now(), result });
+  if (gen === checksGen) checks.set(p.id, { at: Date.now(), result });
   return result;
 }
 /** Apply a check: the text and lorebook, and the picture when usePicture. → the list of changes. */
@@ -1585,7 +1587,7 @@ async function reimportCharacter(p, { force = false } = {}) {
   return applyReimportCheck(p, chk, usePicture);
 }
 hooks.checkReimport = checkReimport;
-globalThis.__ocmClearReimportChecks = () => checks.clear(); // tests: the source changed
+globalThis.__ocmClearReimportChecks = () => (checks.clear(), checksGen++); // tests: the source changed
 hooks.reimportCharacter = reimportCharacter;
 hooks.undoReimport = (p) => {
   const ok = undoReimport(p, lorebookById);
@@ -2185,6 +2187,16 @@ $('#lb-save').onclick = () => {
   toast('Lorebook saved');
   if (loreFrom === 'pe') return openSheet('#lore-sheet', false); // back to the character
   openLorebooks();
+};
+// decision 506: a lorebook on its own, as a SillyTavern World Info file (what is on the page, saved or not)
+$('#lb-export').onclick = async () => {
+  const book = { ...loreBook, name: $('#lb-name').value.trim() || loreBook.name || 'Lorebook' };
+  const base = book.name.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_').slice(0, 60) || 'lorebook';
+  try {
+    await shareBytes(`${base}.json`, new TextEncoder().encode(JSON.stringify(worldInfoJson(book), null, 2)));
+  } catch (e) {
+    if (!/cancel/i.test(e.message || '')) toast(`Couldn’t export it: ${e.message}`);
+  }
 };
 $('#lb-delete').onclick = () => {
   if (!confirm(`Delete lorebook “${loreBook.name}”?`)) return;

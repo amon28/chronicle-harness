@@ -117,6 +117,9 @@ export function plan(recipe, args, lookup, depth = 0, seen = new Set()) {
       if (s.text) out.push({ label: `${recipe.name} ${i + 1}/${n}`, text: fill(s.text, values) });
     } else out.push({ label: `${recipe.name} ${i + 1}/${n} · ${s.title}`, text: fill(s.text, values) });
   });
+  // what is written above the first "## step" (how to go about it all) goes with the first step (decision 512: it was
+  // read and never sent)
+  if (recipe.intro && out.length) out[0] = { ...out[0], text: `${fill(recipe.intro, values)}\n\n${out[0].text}` };
   return out;
 }
 

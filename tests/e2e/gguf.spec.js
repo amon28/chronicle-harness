@@ -116,6 +116,15 @@ test('GGUF models: the catalogue, a model found on Hugging Face, a chat with it,
   // decision 344: 4, 6 and 8 threads tried on the loaded model, the fastest kept
   await expect(mtp.locator('.od-mtp')).toContainText('With 6 threads: 15.0 tokens/s writing, 120 reading the chat. Threads tried: 4 → 10.0, 6 → 12.0, 8 → 11.0.');
   await expect(mtp.locator('.od-tuned')).toContainText('6 threads');
+  // decision 471: ⚙'s On or Off is said first – the line told only what the speed test chose
+  if (!(await mtp.locator('.od-set').count())) await mtp.locator('.od-gear').click();
+  const mtpPick = mtp.locator('.od-set-row', { hasText: /^MTP head/ }).locator('select');
+  await mtpPick.selectOption('off');
+  await expect(mtp.locator('.od-mtp')).toContainText('MTP head: off (set in ⚙). ');
+  await mtpPick.selectOption('on');
+  await expect(mtp.locator('.od-mtp')).toContainText('MTP head: on (set in ⚙), guessing 3 ahead. ');
+  await mtpPick.selectOption('');
+  await expect(mtp.locator('.od-mtp')).not.toContainText('set in ⚙');
   const runs = await app.evaluate(() => globalThis.__calls.chats.slice(-10).map((c) => ({ draft: c.draft, side: c.side, name: c.name, try: c.tryThreads || 0 })));
   // a warm-up, a long chat read once, the thread counts, without the head, a warm-up with it, then 2, 3 and 4 ahead
   const q = (draft, t) => ({ draft, side: true, name: 'qwen3.5-2b-mtp.gguf', try: t });

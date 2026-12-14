@@ -109,6 +109,7 @@ public class BrowserPlugin extends Plugin {
         volatile boolean loopback;
         volatile String mainError;
         volatile int httpStatus;
+        volatile String httpStatusUrl; // the page the status is about (decision 477: kept after going on to another page)
         /** The <label>.workspace.localhost this session's pages were last served from (to route service-worker requests). */
         volatile String siteHostSeen;
         /** The page opened its file picker while the assistant was driving it (what it accepts), until status reports it. */
@@ -202,6 +203,8 @@ public class BrowserPlugin extends Plugin {
         } else {
             sizeWeb(s, s.heightPx);
         }
+        // from the WebView's own (decision 477: it was rewritten from the current one, so a desktop view stayed desktop)
+        s.web.getSettings().setUserAgentString(null);
         String ua = s.web.getSettings().getUserAgentString();
         if (!mobile) ua = ua.replace("Mobile Safari", "Safari").replaceAll("; wv", "").replaceAll("Linux; Android [^)]*", "X11; Linux x86_64");
         s.web.getSettings().setUserAgentString(ua);
@@ -433,11 +436,16 @@ public class BrowserPlugin extends Plugin {
                     s.console.clear(); // a new page: its own console, like the page script's log
                 }
                 if (v == s.web) s.mainError = null;
+                // another page: the last one's 404 is not about it (a local page's status is set before this, for its URL)
+                if (v == s.web && s.httpStatus != 0 && !String.valueOf(url).equals(s.httpStatusUrl)) s.httpStatus = 0;
             }
 
             @Override
             public void onReceivedHttpError(WebView v, WebResourceRequest r, android.webkit.WebResourceResponse resp) {
-                if (r.isForMainFrame() && v == s.web) s.httpStatus = resp.getStatusCode();
+                if (r.isForMainFrame() && v == s.web) {
+                    s.httpStatusUrl = String.valueOf(r.getUrl());
+                    s.httpStatus = resp.getStatusCode();
+                }
             }
 
             @Override
@@ -466,7 +474,10 @@ public class BrowserPlugin extends Plugin {
                 }
             }
         });
-        if (s.web != null) w.getSettings().setUserAgentString(s.web.getSettings().getUserAgentString());
+        if (s.web != null) {
+            w.getSettings().setUserAgentString(s.web.getSettings().getUserAgentString());
+            w.getSettings().setUseWideViewPort(s.web.getSettings().getUseWideViewPort()); // a desktop view's popup is one too (477)
+        }
         return w;
     }
 
@@ -590,6 +601,7 @@ public class BrowserPlugin extends Plugin {
     }
 
     private android.webkit.WebResourceResponse serveSite(Sess s, android.net.Uri uri, boolean main) {
+        if (main) s.httpStatusUrl = uri.toString();
         try {
             java.io.File root = new java.io.File(s.siteRoot).getCanonicalFile();
             String p = uri.getPath();
@@ -1205,7 +1217,10 @@ public class BrowserPlugin extends Plugin {
                 return;
             }
             awake(s);
-            final float k = vw > 0 ? (float) (s.web.getWidth() / vw) : s.web.getResources().getDisplayMetrics().density;
+            // the scale the page is drawn at, as for screenshots (decision 477: width / innerWidth was off on a page wider
+            // than the window – the tap landed up and to the left)
+            final float sc = drawScale(s);
+            final float k = sc > 0 ? sc : vw > 0 ? (float) (s.web.getWidth() / vw) : s.web.getResources().getDisplayMetrics().density;
             final float px = (float) (x * k), py = (float) (y * k);
             if (px < 0 || py < 0 || px > s.web.getWidth() || py > s.web.getHeight()) {
                 call.reject("That point is outside the page view (" + Math.round(px) + "," + Math.round(py) + " in a " + s.web.getWidth() + "×" + s.web.getHeight() + " view)");
@@ -1756,6 +1771,7 @@ public class BrowserPlugin extends Plugin {
     private void activate(Sess s, WebView w) {
         WebView old = s.web;
         if (old == w || w == null) return;
+        s.httpStatus = 0; // the other tab's status is not this one's (decision 477)
         boolean onScreen = s.overlay != null && old != null && old.getParent() == s.overlay;
         if (onScreen) {
             int at = s.overlay.indexOfChild(old);

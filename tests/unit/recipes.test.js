@@ -53,3 +53,12 @@ describe('recipes', () => {
     expect(r.clean).toBe('Summarise this');
   });
 });
+
+describe('a recipe’s text above the first step (decision 512)', () => {
+  it('goes with the first step', () => {
+    const r = parseRecipe('---\nname: fr\n---\nBe terse. Answer in French.\n\n## Look\nList the files.\n\n## Sum up\nSay what they are.');
+    const steps = plan(r, {}, () => null);
+    expect(steps[0].text).toBe('Be terse. Answer in French.\n\nList the files.');
+    expect(steps[1].text).toBe('Say what they are.');
+  });
+});

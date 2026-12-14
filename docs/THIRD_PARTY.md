@@ -46,6 +46,15 @@ Downloaded by you from Hugging Face (`sebekblessing/anima-qnn-8elite`, commit
 - It is built against Qualcomm's QNN headers from the Qualcomm AI Runtime SDK 2.51 (Qualcomm's own terms). They are
   fetched at build time by `scripts/fetch-qnn.sh` and are not in this repository.
 
+### The Anima Turbo picture encoder (decisions 493–496)
+An optional download (`anima-turbo-picture-encoder-8elite.bin`, from the `anima-encoder-v1` release of
+github.com/amon28/chronicle-harness, checked by SHA-256); not shipped in the app.
+- What: the encoder half of the tiny Wan 2.1 autoencoder, taew2_1, by Ollin Boer Bohan
+  (https://github.com/madebyollin/taehv). Licence: **MIT**, Copyright (c) 2025 Ollin Boer Bohan; the licence text is
+  published beside the file.
+- Compiled for the Snapdragon 8 Elite's NPU with Qualcomm QAIRT 2.50.40, using the export script of our own
+  (`scripts/novaanime/export_enc.py`) and sebekblessing's `build_small_ms.sh`.
+
 ### llama.cpp – the GGUF text engine (decision 296)
 - What: llama.cpp and ggml, built from source into the app (`libllama.so`, `libggml*.so`, `libllama-common.so`), with a small engine of our own around it (`android/app/src/main/cpp/llama_engine.cpp`).
 - Authors: Georgi Gerganov and the ggml authors – https://github.com/ggml-org/llama.cpp

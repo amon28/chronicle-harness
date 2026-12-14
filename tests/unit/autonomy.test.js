@@ -105,3 +105,13 @@ describe('scheduled tasks', () => {
     expect(list).toEqual([]);
   });
 });
+
+describe('▶ Run now on a repeating task (decision 512)', () => {
+  it('runs it once and keeps its time of day; a one-off is done', () => {
+    const now = 1_000_000_000;
+    const daily = { id: 'd', next: now + 7 * 3600000, every: 1440, runNow: true };
+    const { due, keep } = takeDue([daily, { id: 'o', next: now + 3600000, runNow: true }], now);
+    expect(due.map((t) => t.id)).toEqual(['d', 'o']);
+    expect(keep).toEqual([{ id: 'd', next: now + 7 * 3600000, every: 1440 }]);
+  });
+});

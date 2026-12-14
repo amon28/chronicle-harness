@@ -67,7 +67,7 @@ describe('manage_mcp', () => {
     expect(settings.mcpServers.at(-1)).toMatchObject({ name: 'Weather', url: 'https://weather.example/mcp', headers: 'X-Units: metric', registry: 'io.github.acme/weather' });
     const r = await call({ action: 'add', registry: 'io.github.acme/mail' });
     expect(r.ok).toBe(false);
-    expect(r.result).toMatch(/needs Authorization, which is a secret – those are the user's to enter. Ask them to add it in Settings › Connections › MCP servers › Find servers/);
+    expect(r.result).toMatch(/needs Authorization, which is a secret – those are the user's to enter. Ask them to add it in Settings › Connections › MCP servers › Find a server in the MCP registry/);
     expect(settings.mcpServers.some((x) => x.name === 'Mail')).toBe(false);
     const s = await call({ action: 'search', query: 'mail' });
     expect(s.result).toMatch(/Authorization \(secret – the user enters it\)/);

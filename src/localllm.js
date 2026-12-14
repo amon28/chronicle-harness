@@ -62,7 +62,7 @@ export function localSamplers(m, temperature, samplers) {
   const ask = num(samplers?.max_tokens, m.maxOut || undefined);
   return {
     temperature: num(temperature, s.temperature, 0.8),
-    topK: num(samplers?.top_k, s.topK, 40),
+    topK: Math.round(num(samplers?.top_k, s.topK, 40)), // whole: Java's getInt takes 40.5 as missing (decision 476)
     topP: num(samplers?.top_p, s.topP, 0.95),
     minP: num(samplers?.min_p, s.minP, 0.05),
     repeatPenalty: num(samplers?.repetition_penalty, s.repeatPenalty, 1.0),
@@ -93,6 +93,8 @@ function listenLlm() {
     LocalLlm.addListener('done', (e) => {
       const h = llmRuns.get(e.id);
       llmRuns.delete(e.id);
+      // a real error mid-reply (decision 509): said as one, not as a reply cut at its length (Continue failed the same way)
+      if (e.stopped && e.error && !h?.cancelled) return h?.onError?.(new Error(`On-device model: ${e.stopped}`));
       // stopped before its end: by you (Stop), or by the model's limit – said as a cut reply, not as a finished one
       h?.onDone?.(e.stopped ? (h.cancelled ? 'cancelled' : 'length') : 'stop', { backend: e.backend, tokens: e.tokens, prompt: e.prefillTokens, decodeTps: e.decodeTps, prefillTps: e.prefillTps, ttft: e.ttft });
     }),
@@ -274,7 +276,8 @@ function streamLlama(m, { messages, temperature, sessionId, samplers, thinking }
   const fail = (e) => end(() => handlers.onError?.(e));
   const sp = localSamplers(m, temperature, samplers);
   // thinking needs room for the thought as well as the answer (with a budget, the thought's and 1.5K more)
-  const maxOut = sp.maxOutput ? Math.max(16, Math.min(sp.maxOutput, m.ctx / 2)) : thinking ? Math.min(Math.max(3072, (m.thinkBudget || 0) + 1536), m.ctx / 2) : Math.min(1024, m.ctx / 4);
+  // (whole numbers: an odd context made x.5, which Java's getInt took as missing – decision 476)
+  const maxOut = Math.floor(sp.maxOutput ? Math.max(16, Math.min(sp.maxOutput, m.ctx / 2)) : thinking ? Math.min(Math.max(3072, (m.thinkBudget || 0) + 1536), m.ctx / 2) : Math.min(1024, m.ctx / 4));
   const send = (squeeze) => {
     id = `l${++llmSeq}`;
     llamaRuns.set(id, {
@@ -319,7 +322,7 @@ function streamLlama(m, { messages, temperature, sessionId, samplers, thinking }
       thinking: !!thinking,
       // the longest thought (decision 348): then the model is told to answer; -1, no limit. Never all of the reply's
       // room – 512 tokens are kept for the closing line and the answer (348 review: 2K in a 4K chat left none)
-      thinkBudget: thinking && m.thinkBudget > 0 ? Math.max(64, Math.min(m.thinkBudget, maxOut - 512)) : -1,
+      thinkBudget: thinking && m.thinkBudget > 0 ? Math.floor(Math.max(64, Math.min(m.thinkBudget, maxOut - 512))) : -1,
       side: isSideRequest(sessionId),
     }).catch(fail);
   };

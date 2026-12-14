@@ -3996,7 +3996,7 @@ The owner's phone (RedMagic 11 Air, 8 Elite) ran the ⚡ speed test on Huihui Ge
 with its helper model, on the GPU. The app closed. The next start put the model on the CPU with:
 
 > the GPU closed the app the last time this model ran on it (Android: a crash in the engine:
-> /home/user/opencode-mobile/…/ggml-opencl.cpp:1401: GGML_ASSERT(0) failed, with its helper model loaded – switching
+> ~/chronicle-harness/…/ggml-opencl.cpp:1401: GGML_ASSERT(0) failed, with its helper model loaded – switching
 > the helper off in its settings may let it run on the GPU)
 
 Line 1401 is `CL_CHECK(clEnqueueNDRangeKernel(...))`: the driver refused to run a GPU job. `CL_CHECK` logs the error
@@ -8103,3 +8103,1503 @@ again stuck at "starting Claude Code…", though its port (41800) was its own.
 skipped. Every earlier gate in this session had two to five of these failures.
 
 **Gate (468):** lint 0; unit 2099 passed; e2e 629 passed, 1 skipped, 0 failed.
+
+## 469. The app's MCP bridges listen below Linux's range for outgoing connections
+
+**Asked:** after 468 (the test ports): "keep improving the app". 468 had found that the app's own stdio-MCP bridge
+ports, 39100–39899 (src/mcpstdio.js), are inside Linux's range for outgoing connections (32768–60999, Android's too).
+There a connection in the app's Linux may hold the port, and the bridge then cannot listen. The server shows "did not
+start" until it is tried again. Rare on a phone, but the same flaw the tests had.
+
+**Changed:**
+- `bridgePort` gives 19100–19899: the same hash, 20000 lower.
+- Starting a bridge also stops one on the server's old port (`oldBridgePort`), so after an update no bridge is left
+  running there.
+- The unit tests that start real bridges (acp, ccmcp) pick random ports in 29000–29899, not 39000–39899.
+
+**How it was checked:**
+- Unit test (mcpstdio.test.js): the port is stable per server, in 19100–19899, and 20000 below the old one. The start
+  command stops a bridge on both ports.
+- acp and ccmcp unit tests and the e2e mcpstdio test pass.
+
+## 470. Two tests that raced a slow CI runner
+
+**Asked:** after 468 the public CI passed (1182d39: tests and APK). Two tests had failed on their first try in both
+earlier CI runs and passed on the retry; each was looked at.
+
+**Found:**
+- **messages.spec.js:5** reloaded as soon as the 2 messages left were on screen. Deleting messages redraws them first
+  and then saves the chat. On the runner the reload beat the save, and all 5 came back. In the app the gap is the
+  time one save takes. The test now waits for the "messages deleted" toast, which comes after the save.
+- **reimport.spec.js:19** waited the default 5 s for "⟳ Update from chub.ai". The check reads the card from the site
+  again, and on the runner the button still said "Checking chub.ai…". The wait for it is now 15 s.
+
+**How it was checked:** both pass here. They are tests only; the app is unchanged.
+
+**Gate (469–470):** lint 0; unit 2101 passed. e2e 628 passed, 1 skipped, 1 failed: ondevice:321 (another toast was on
+screen when it looked; not touched here), which passed again alone.
+
+## 471. Fixes from a review of the on-device areas (Fable)
+
+**Asked:** "keep improving the app … You can use fable … take a look if there are any inconsistencies in the UI front
+end side or back end side". A read-only review covered Transcribe, the Models sheet, the Image Studio and the phone
+tools. Each finding was checked in the code before fixing. The review found that the JS↔Java argument names and types
+all matched.
+
+**Changed:**
+1. **A translation wrote into whichever transcript was on screen.** Opening another past transcript (or picking a
+   file) during a long translation sent the rest of it there, saved over that one's translation, and threw on one
+   without a translation. The handler now keeps the transcript it started for. The text and status are drawn only
+   while that one is on screen, and a second Translate waits for the first.
+2. **Image Studio: a Stop before the engine had the request was forgotten**, while a text model was let go first, and
+   the picture was made anyway (the engine's own stop flag is reset when a request arrives). Generate now gives
+   makeImage an abort signal, and Stop and "stop local work" abort it, as UltraFix already did.
+3. **Deleting one helper model turned guessing off for every model with any helper.** Now only for the models that
+   helper guessed for (`helperFor(model) === it`).
+4. **The model row's MTP/helper line ignored ⚙'s On/Off.** It said "off until a speed test…" with On set, and the test's
+   choice with Off set. It now starts "MTP head: on (set in ⚙), guessing N ahead." or "…: off (set in ⚙).". The line is
+   also redrawn when that setting changes; it was redrawn only when the change happened to unload the model.
+5. **A helper GGUF added on its own** (decision 459) had no row: no progress, no Pause, and Delete only in the ⚙ of a
+   model from its repo. It now has a row in the GGUF list while it comes in or is on the phone.
+6. **A running transcription showed as "stopped part-way" in Past transcripts, and its ✕ broke the job** (every later
+   piece threw). It shows "transcribing…", and ✕ on it (or on one being translated) says to stop it first.
+7. **"Ask about it in a chat" left its placeholder in every chat.** The hint now belongs to that chat: opening or
+   starting another chat, or sending, sets "Message…" back.
+8. **AsrPlugin.run caught Exception, not Throwable.** An Error (LiteRT-LM's LinkageError, OutOfMemoryError) left the
+   call unanswered, and the page waited with Start hidden until the app restarted. It now catches Throwable.
+9. **make_image: a chat model's size was dropped when the Studio was on "Your own size",** with nothing said. A size
+   with no shape now gets a square, the size's own shape.
+
+**How it was checked:**
+- e2e for 6 and 7: a transcription is reopened while it runs, shows "transcribing…", and ✕ refuses; after 💬, a new
+  chat has "Message…".
+- e2e for 4: ⚙ Off, On and the default change the line at once.
+- The fake engine in transcribe.spec takes a delay (`slowMs`).
+- 1, 2, 3, 5, 8 and 9 were checked by reading. Each is a narrow guard, and triggering them would need a slower fake
+  stream, a slow unload or two helpers on the phone. The Java side compiled.
+
+**Gate (471):** lint 0; unit 2101 passed; e2e 629 passed, 1 skipped, 0 failed.
+
+## 472. Speech to text writes four pieces at a time on the CPU, and says where its time went
+
+**Asked:** "keep improving the app … Deep Research for methods … we can add, fix, optimize". A research pass (llama.cpp
+source, Qwen3-ASR's paper, Qualcomm's notes) ranked faster transcription first. A 2-hour recording took 31 minutes on
+the owner's phone's CPU. Its first item: decode several pieces at once. On a phone's CPU, writing is bound by reading
+the weights, and a batch of N sequences reads them once (llama-batched-bench on this machine, Qwen3-ASR 0.6B: 42 tok/s
+with one sequence, 72–76 with four).
+
+**Changed:**
+- **Lanes** (`asr_engine.cpp`, `transcribe_lanes`):
+  - The speech model is loaded with up to N sequences, each with its own 1536-token memory (`kv_unified` off, they
+    share nothing).
+  - Each lane reads its piece alone (audio and prompt, `mtmd_helper_eval_chunks` with its sequence id). Every step
+    then decodes one token of each lane in one batch, greedy, as before.
+  - A lane takes the next piece when its own is done, and pieces are handed on in order.
+  - A piece's context is the end of the text handed on so far, so with lanes it can be from a piece or two back.
+  - Loops, the most tokens, silence and a forced language work as in the single path, which is unchanged for one
+    lane.
+- **The phone:** 4 lanes on the CPU (`ASR_LANES` in asr_jni.cpp). The NPU keeps one lane, since its path is untried
+  with several; a model that falls back from the NPU to the CPU gets the lanes. Memory: about 700 MB more for the 0.6B
+  or 1.7B (4 × 1536 tokens at 16 bits).
+- **Where the time goes:** the engine sums the time spent hearing each piece (its audio encoder and the prompt) and
+  writing its text. The figures carry `audioMs` and `textMs` (and `lanes`), and the Done line says "Hearing the audio
+  took A, writing the text B (4 pieces at a time)". Not `readMs`: that name is already the app's time to read the
+  file.
+
+**How it was checked**, on this machine (a 4-core server CPU, not the phone), with the real Qwen3-ASR 0.6B Q8_0, on 95 s
+of the owner's Japanese clip and an English clip, twice each:
+- **Text:** the same with 1 and 4 lanes, except "the"/"The" and one "？"/"。", from the context being a piece further
+  back.
+- **Time with 15 s pieces:** 107.9 s with one lane (81.6 s hearing, 26.2 s writing), 102.4 s with four (84.5 s and
+  17.7 s). Writing is a third faster.
+- **But this machine spends most of its time hearing:** the audio encoder took 2.7–3.9 s per 13 s slice. The phone,
+  with its faster matrix units, is expected to be the other way round, though that is not measured. The Done line's
+  new figures will say it.
+- **With 30 s pieces** (4 pieces): 106.0 s with one lane, 97.2 s with 2, 95.5 s with 4.
+- e2e: the Done line shows the split.
+- scripts/test-llama-host.sh: ALL PASSED.
+
+**Not tested on a phone:** the gain there, and the memory. If four lanes are not faster on the phone, `ASR_LANES` goes
+back to 1. If hearing is most of the time there too, the next step is the research's item 3: the audio encoder on the
+GPU or NPU, overlapped with the CPU's writing.
+
+**Gate (472):** lint 0; unit 2101 passed. e2e 628 passed, 1 skipped, 1 failed: reimport:19, which waited 15 s and still
+saw the old answer. The cause was a check from before the test changed the card, which wrote its result back after
+the test cleared the list; fixed in 473. It passed alone.
+
+## 473. Fixes from a second review: Claude Code chats, roleplay pictures, backups (Fable)
+
+**Asked:** the owner went to sleep and asked for the app to keep improving, with Fable used to look for issues. A
+second Fable review covered Claude Code chats, roleplay pictures and backups. Each finding was checked in the code
+before it was fixed.
+
+**Changed:**
+- **An edited Claude Code reply:** the edit is what the chat shows. Before, the reply's saved parts (its tool calls
+  and text) were drawn instead, so the edit seemed lost. Swipes now keep each version's parts and pictures (`acpParts`,
+  `pics` in ALT_FIELDS); before, a swipe showed another version's pictures.
+- **Another model is not picked while Claude Code writes:** the toast says to wait or stop it. Before, the pick went
+  through mid-reply, and the reply's end could not find the session it ran in, so the chat stayed "writing".
+- **A new Claude Code session that never got its first message** (Stop, an error before the send) is closed and
+  forgotten. Before, the next turn took it for a session that had the chat so far and sent only the last message, so
+  the story was lost. A copied session (a retry or swipe) that never got its message is closed too, not left open.
+- **Send with nothing typed** after a message of yours that has no reply asks Claude Code in a Claude Code chat.
+  Before, it went to the chat's normal model. **Retry with guidance** in a Claude Code chat passes the guidance on.
+- **Roleplay pictures:** a chat whose reply ended while another chat was still writing now gets its pictures when all
+  are done. Before, it was skipped.
+- **Merge from a backup** adds your personas, roleplay presets, folders and tool kits the phone does not have. Before,
+  only chats, characters, memories, snippets, lorebooks, skills and MCP servers were merged.
+- **Restore stops the replies running in every chat**, not only the one on screen. With Replace, those chats are not
+  saved back over the restored ones.
+- **Delete all chats closes their Claude Code sessions**, as deleting one chat does.
+- **Reimport check race (from 472's gate):** a check from before the list was cleared no longer writes its old answer
+  back (`checksGen`).
+
+**How it was checked:**
+- New e2e tests/e2e/ccguards.spec.js:
+  - another model refused while Claude Code writes, and the reply then ends in its session;
+  - Send with nothing typed after an unanswered message goes to Claude Code.
+  - Both failed on the previous code.
+- Unit: merge adds the four kinds and keeps the phone's own copy of each.
+- reimport.spec passed 4 times in a row.
+
+**Not tested on a phone:** all of it. These paths have no native part.
+
+**Gate (473):** lint 0; unit 2102 passed; e2e 631 passed, 1 skipped, 0 failed.
+
+## 474. Speech: long pauses cut short before the audio is heard
+
+**Asked:** the owner asked for the app to keep improving overnight, from research. This is item 4 of the speech
+research: voice activity trimming.
+
+**Changed:** a pause of a second or more inside a piece is cut to 0.6 s before the audio encoder reads it. The first
+and last 0.3 s of the pause stay. The encoder's time goes with the audio's length, and a pause has nothing to write.
+- A frame is quiet by the same measure as a silent piece: 20 ms frames at or below the recording kind's silence level,
+  after the gain.
+- A piece that is all silence is still skipped, as before.
+- The pieces' times in the transcript are unchanged: they are cut before anything is squeezed.
+- In both paths (one lane and several); `Opts.squeeze`, on by default. The host test takes it as its 9th argument.
+
+**How it was checked**, on this machine with the real Qwen3-ASR 0.6B Q8_0, 4 lanes, 30 s pieces:
+- **88 s clip with three 6 s pauses** (an English clip four times, with room hiss between):
+  - text the same with and without squeezing, in all four runs;
+  - hearing took 58.2 and 58.2 s squeezed, against 64.8 and 71.3 s not squeezed.
+  - The second pair shared the CPU with a browser test, so the figures are rough. The gain is about 10–18% of hearing
+    the audio there.
+- **70 s of speech with only natural pauses:** the text is the same. Hearing took 51.4 s squeezed, against 55.2 s.
+- **Host checks:** new pure checks in asr_test (a 3 s pause becomes 0.6 s, a 0.8 s one and the sound are kept, and no
+  pause leaves the audio alone). scripts/test-llama-host.sh: ALL PASSED.
+
+**Not tested on a phone:** the gain there. It is largest for voice notes and meetings with long silences.
+
+## 475. Fixes from a third review: group chats, queues, schedules, memories, lorebooks (Fable)
+
+**Asked:** as 473, overnight. Fable reviewed the parts earlier reviews had not covered. All 12 findings were checked in
+the code and fixed.
+
+**Changed:**
+- **A queued message with pictures or files** in a chat you left now waits for you to open the chat, and goes then
+  with them. Before, it went out as its text alone, or as an empty message. An edit queued there waits too.
+- **A scheduled task in the chat on screen** runs after a reply that failed, as it does in a chat not on screen. Before,
+  it waited, while the task list said "sent to the chat". Each tick queued it again, and they all ran after your next
+  message. A task still waiting in the queue is not queued again.
+- **Memories are not learned from scheduled task prompts or the app's own notes** (a shell job finished…). They are
+  not things you said about yourself.
+- **A chat deleted while its memories were being learned** gets no new memories or story notes afterwards.
+- **Group chats answered while off screen** (a queued message, a notification reply, a scheduled task) now answer as on
+  screen: @mentions, who speaks next, everyone in turn. Before, only the first member answered.
+- **The living lorebook in a group:** the request named all the members but the last, and could add you as an entry.
+  Now it names all the characters, and you are known as you.
+- **▶ Next in a group** goes on from the last member who spoke. Before, a reply from an @mentioned guest (or a member
+  since removed) started over at the first member.
+- **The memory cap (200):** what was learned and unchanged longest goes first, then what you wrote, never a pinned
+  one. Before, it was the oldest entry, whatever it was.
+- **Lorebook timers (cooldown, sticky, delay)** are kept from the request a reply was really made with. Before, the
+  context chip's estimate, which runs while a reply streams, re-rolled them and its result was kept. A real reply no
+  longer scans the draft in the box, which is the next message or another chat's; the previews still do.
+- **A fork gets its own copy of the living lorebook.** Before, the fork shared it: it got what the original story
+  added later, lost its lore when the original was deleted, and its undo edited the original's book.
+- **Each lorebook keeps its own token budget.** Before, the smallest book's budget held the entries of all of them.
+
+**How it was checked:**
+- e2e (stress-queue.spec): a scheduled task after a failed reply runs on screen and is queued once; a queued picture
+  message waits for its chat and then goes with the picture. Both failed on the previous code.
+- Unit: lore budgets per book; the memory cap's order.
+- The group answer off screen, the living lore names, ▶ Next, the fork's book and the learning guards were checked by
+  reading the code paths, and by the gate's existing group, lore and fork tests.
+
+**Not tested on a phone:** all of it. These paths have no native part.
+
+**Gate (474–475):** lint 0; unit 2104 passed; e2e 633 passed, 1 skipped, 0 failed. scripts/test-llama-host.sh: ALL PASSED.
+
+## 476. The app and its Android side agree (Fable review)
+
+**Asked:** as 473, overnight. The owner asked to look for inconsistencies between the front end and the back end. Fable
+compared each JavaScript call into the Android plugins with what the Java side reads and returns. The chat, model
+download, local models, speech, pictures, shell and keep-alive calls all agree. Four mismatches were found and checked,
+and are fixed here.
+
+**Changed:**
+- **An HTTP error answer on the phone keeps its headers.** The GoStream plugin sent them only for answers below 400.
+  So an MCP server's 401 never showed its `WWW-Authenticate`, and a server that asks you to sign in was reported as
+  "not authorized – check the token". The sign-in hints (resource metadata, scope) were lost too.
+- **A request that times out is cancelled on the phone.** Before, it gave up in the app but held a connection and a
+  thread for up to 5 minutes (MCP and registry calls).
+- **Whole numbers where Java reads whole numbers.** Capacitor's `getInt` takes 1100.0000000000002 or 40.5 as missing,
+  and uses its default:
+  - a shell command's `timeout_s: 1.1` ran with a 60 s limit;
+  - a custom GGUF with an odd context gave the reply and thought limits x.5, so there was no thought limit;
+  - a top-k typed as 40.5 was ignored.
+  - These are now rounded in the app, and custom models' contexts are kept whole.
+- **An update downloaded while the app was not in front:** Android shows a notification instead of the install screen.
+  The update bar now stays and says to tap the notification. Before, the bar went and the toast said to tap Install on
+  a screen that was not there.
+
+**How it was checked:**
+- New unit tests/unit/apinative.test.js, with a fake GoStream plugin: a 401's headers reach the app, an answer without
+  headers still works, and a timed-out request is cancelled. Two of the three failed on the previous code.
+- The Java compiles.
+
+**Not tested on a phone:** all of it. The Java change is the headers on an error answer.
+
+**Gate (476):** lint 0; unit 2107 passed; e2e 633 passed, 1 skipped, 0 failed. Java compiles.
+
+## 477. The browser and the phone folder: fixes from a review of their Android side (Fable)
+
+**Asked:** as 473, overnight; the second half of 476's check. Fable compared the browser and phone-folder plugins with
+their app side. Method names, option keys, result fields and events agree. Eight problems were found and checked, and
+seven are fixed here.
+
+**Changed:**
+- **A page's HTTP error no longer sticks.** After a link answered 404, every later click, back or reload said "the
+  page itself answered HTTP 404" until the next open. A batch of steps stopped there too. The status now belongs to the
+  page it came from: it is cleared when another page starts, and when the tab changes. A local `/workspace` page's own
+  404 is kept: it is set before the page starts, for its own address.
+- **Mobile again after a desktop view:** the user agent was rewritten from the current one, so it stayed desktop in a
+  phone-wide window. It now starts from the WebView's own each time. A popup tab gets the desktop view's wide viewport
+  as well as its user agent.
+- **phone_import of a file of 25–32 MB:** files up to 32 MB go to the workspace, but Android's read stopped at 25 MB
+  ("too big"). It now reads up to 32 MB.
+- **A delete Android refuses** (a read-only or cloud folder, a file in use) is an error. Before, it came back as
+  `ok: false`, which no caller looked at: the tool said "Deleted", and the review counted it as saved.
+- **A folder listing stops at 1000 entries.** phone_list now says when there are more. phone_import of such a folder is
+  refused (import a sub-folder), not copied in part as if it were all.
+- **A viewport of 412.5 px** is opened at 413. Android read the fraction as missing and opened at 390.
+- **A real tap on a page wider than the window** uses the scale the page is drawn at, as screenshots do. Before, it
+  landed up and to the left.
+- **Not done:** the inline page preview's fallback uses a shared browser session. Two chats falling back at once could
+  interrupt each other. This is rare, and is left as it is.
+
+**How it was checked:**
+- Unit: the viewport is rounded; phone_list says it was cut; a folder of 1000 is not imported; a file is read with the
+  32 MB limit. All four failed on the previous code.
+- The Java compiles.
+
+**Not tested on a phone:** the Java changes (HTTP status, user agent, popup viewport, delete, tap scale).
+
+**Gate (477):** lint 0; unit 2111 passed; e2e 633 passed, 1 skipped, 0 failed. Java compiles.
+
+## 478. Messages that point to a page or button use its real name (Fable check)
+
+**Asked:** as 473, overnight: inconsistencies in the front end. Fable checked every message that tells you where to go
+("Settings › … › …") against the pages, sections and buttons as they are named. Fourteen were wrong or named things
+differently. Each was checked and its text fixed:
+- the token for git push: Settings › Connections › GitHub (it said "Settings › Updates", which does not exist);
+- the full terminal: Settings › Connections › Linux terminal › 🖥 Full terminal (it said "☰ › Terminal"), in the
+  sign-in toast and in the shell's password-prompt hint;
+- Claude Code not set up: Settings › Account & models › Claude Code in Linux (it said "Settings › Claude Code");
+- a custom endpoint gone: Settings › Account & models › Custom endpoints;
+- characters writing first: Settings › Notifications & background › … (the page's full name), in the toast and the
+  chat's info text;
+- the other phone's image engine: On-device models › 📡 Lend… (it said "Models"), and 🎨 Image Studio › 📡 Another
+  phone (it said "Image", which is a tab with no such button);
+- Claude Code's update button is "Update", not "Install", once it is installed;
+- the MCP registry: "Find a server in the MCP registry" (it said "Find servers");
+- the portraits setting: "Expression portraits";
+- the daily token budget: Settings › Data › Usage history › Daily token budget ("Usage" is only a heading);
+- the chat's own settings: "“This chat”" (it said "chat sheet");
+- Linux: the terminal button no longer says "Alpine". New installs are Debian. Too old a Node points to "Switch to
+  Debian", not to "the newest Alpine". The GitHub messages say "Linux" is not installed, not "the Linux terminal" or
+  "the Linux shell".
+- **Not changed:** "Claude Code" is sometimes used for the card titled "Claude Code in Linux". The section heading
+  "Claude Code (your subscription)" makes it easy to find.
+
+**How it was checked:** the two unit tests that check these texts are updated. The gate runs the e2e tests against the
+new texts.
+
+**Not tested on a phone:** nothing native changed.
+
+**Gate (478):** lint 0; unit 2111 passed; e2e 633 passed, 1 skipped, 0 failed.
+
+## 479. Claude Code usage after a reset
+
+**Asked:** the owner sent a screenshot of the side menu: "Claude Code usage – 5-hour 63% · resets now, Weekly 52% ·
+resets now", with "Claude usage meter doesn't update properly".
+
+**Why:** the meters show what Claude Code's `/usage` said when it was last asked. In the background it is asked only
+while Claude Code is already running (it is never started for this), at most every 4 minutes. So when the limits reset
+while it was not running, the old figures stayed, with a reset time in the past ("resets now").
+
+**Changed:**
+- **A window whose reset time has passed since Claude Code was asked** shows 0%, with the time it reset ("0% · reset
+  7:00 AM"). It is out of date, not full. The Details sheet says "reset …, not asked since"; opening it asks Claude
+  Code again, as before. The model picker's summary uses the same figures.
+- **The background refresh** asks again at once when a reset has passed since the last answer, if Claude Code is
+  running, without waiting the 4 minutes.
+- **With the side menu open across a reset**, the meters are drawn again when it comes, and asked again if Claude Code
+  runs.
+- An answer given after a reset time keeps its own figure: the 0 is only for what was said before it.
+
+**How it was checked:**
+- e2e ccusagereset.spec: a cached answer from before a 5-hour reset shows 0% with the reset time and an empty bar, and
+  the weekly window, not reset yet, shows its figure. On the previous code it showed "63% · resets now", as in the
+  owner's screenshot.
+- Unit: before and after a reset, an answer given after the reset time, the next reset, and the summary.
+
+**Not tested on a phone:** the refresh while Claude Code runs (the same path as before, without the 4-minute wait).
+
+**Also from the owner's second screenshot** (not a change): the phone transcribed 2:07:10 of Japanese in 24:25, about
+5× faster than real time:
+- reading the file took 2:23;
+- hearing the audio took 19:59;
+- writing the text took 4:02, 4 pieces at a time.
+On the phone too, hearing the audio is most of the time (82%). So 472's lanes help only the smaller part. The next
+step for speed is the audio encoder on the GPU or NPU (item 3 of the speech research).
+
+**Gate (479):** lint 0; unit 2115 passed; e2e 633 passed, 1 skipped, 1 failed: ccgoon:111. Between its two reads of the last reply, the reply no longer had the session id. It passed alone 3 times out of 3, and in the five gates before this one. The usage change does not reach it: that fake Claude Code's reset dates are before its answer.
+
+## 480. Linking a phone folder no longer starts a new Claude Code session
+
+**Asked:** the owner linked a phone folder in a Claude Code chat and the next reply said "A new Claude Code session:
+this chat's persona or its prompt changed … sent, with the 182 earlier messages as context". The owner asked: "I just
+connected a phone folder and it resent the whole session?"
+
+**Why:** the session's system prompt said which phone folder was linked (`The phone folder "X" is linked to this
+chat.`, from harness report G6). Linking one changed the prompt, and a changed prompt counts as a changed persona,
+which starts a new session with the whole chat as context.
+
+**Changed:**
+- **The prompt no longer names the folder.** It says, the same every time, that a phone folder can be linked, that a
+  message from the app says when one is, and that phone_folder (status) tells which.
+- **When the linked folder changes** (linked, another one, let go) since the session was last told, the next message
+  starts with `[From the Chronicle app, not the user: the phone folder "X" is now linked to this chat.]`. This is said
+  once, in the same session. A new session is told with its first message.
+- **Sessions started before this update go on.** Their prompt had the old folder line, so it differs from the new one.
+  A prompt that matches the old form, with the folder as it is now, counts as the same persona: no new session after
+  the update.
+
+**How it was checked:** e2e ccfolderlink.spec, with the fake Claude Code:
+- the prompt has the new line;
+- linking a folder mid-chat keeps the same session, and the next message carries the note, once;
+- the message after it, in the same session, does not repeat it.
+- It failed on the previous code.
+
+**Not tested on a phone:** a session from before the update going on (the old-prompt match). It was checked by reading
+the code; it runs only once per chat.
+
+**Gate (480):** lint 0; unit 2115 passed; e2e 635 passed, 1 skipped, 0 failed.
+
+## 481. Refresh of the Claude Code usage: Claude Code's own /usage text is read too, and a failed read is said
+
+**Asked:** after 479 the owner tapped Refresh on the usage sheet. All three windows showed "0% · reset …, not asked
+since", and the sheet said "As of Wed, Dec 9, 10:13 AM", three days earlier: "I hit refresh this is what it showed".
+
+**Why:** no refresh had given figures since Dec 9; the app kept the old ones without saying so (479 only made them
+show as reset). The adapter (claude-agent-acp, read in 0.117.1) gets the figures from Claude Code through an
+experimental call, `usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET`, with a 5-second limit
+(`STRUCTURED_USAGE_TIMEOUT_MS`). When the call fails or takes longer, which is likely in the phone's Linux, it passes on
+Claude Code's own `/usage` text instead of its markdown. Chronicle read only the markdown. The markdown itself is
+unchanged since 0.112.
+
+**Changed:**
+- **Claude Code's own text is read** (`parseUsagePlain`). It reads "Current session" / "Current week (all models)" /
+  "Current week (Fable)", then "N% used" and "Resets …". These may be on one line or on lines of their own; bars and
+  terminal colours are ignored. Reset times may be "2pm (Asia/Manila)" (the next time it comes), "Dec 18, 5am
+  (Asia/Manila)", "Dec 18 at 5:00 AM", or the adapter's "Dec 18, 5:00 AM GMT+8". Zones are IANA names, GMT±h, UTC or
+  the short US names, and the phone's own zone when none is given.
+- **Asked once more** when the first answer cannot be read: Claude Code is warm by then, so the adapter's read may
+  finish in time.
+- **A refresh that gives no figures is said** on the usage sheet:
+  - an answer that cannot be read is shown as it came (lines that look like an e-mail address are left out), and
+    kept in the error log, so it can be sent to fix the reader;
+  - a failed ask says why.
+  - The older figures stay below, marked as older.
+
+**How it was checked:**
+- Unit: the terminal's blocks, one-line windows, a reset time past today becoming tomorrow, each reset form, and an
+  answer with no figures.
+- e2e ccusagereset.spec, with the fake Claude Code answering in plain text (`usage=plain`) and with an unreadable
+  answer (`usage=junk`): Refresh shows 27% and 44% from the plain text, and the unreadable answer is shown without its
+  e-mail line. Both failed on the previous code (the sheet kept the old figures).
+
+**Not tested on a phone:** the exact text Claude Code's /usage gives on the phone. The format read here is Claude
+Code's terminal /usage as known, not seen from the owner's phone. If it differs, the sheet now shows the answer, to
+send for a fix.
+
+**Gate (481):** lint 0; unit 2119 passed; e2e 636 passed, 1 skipped, 1 failed: pcfiles:86, the PC-files list row with the Tailscale address not found in time. It passed alone 3 times out of 3; nothing in it is touched here.
+
+## 482. A LoRA manager: each file looked up on Civitai
+
+**Asked:** "we should improve loras, a lora manager. I remember comfyui has something like that. It checks our loras
+and get the lora details, trigger words from civitai including an example image."
+
+**What it is like:** ComfyUI's LoRA Manager finds each LoRA on Civitai by its file's hash. This is the same idea, made
+from Civitai's public API, not from that project's code.
+- `GET https://civitai.com/api/v1/model-versions/by-hash/<sha256>` needs no key.
+- A file Civitai does not have answers 404 `{"error":"Model not found"}`.
+- Both were checked against the live API: a real LoRA's answer, and an unknown hash.
+
+**Changed:**
+- **The LoRA library** (Studio › LoRAs › Add) has **🔎 Look up all on Civitai**, and **Look up on Civitai** on each
+  file. Nothing is sent until asked. The sheet says what is sent: each file's SHA-256 to civitai.com, nothing else.
+- **The fingerprint** is read on the phone (`hashLora`, the whole file, on its own thread). It is kept with the file's
+  size and date: a file is read once, and again only when it changes. listLoras now gives each file's date (`mtime`).
+- **What is kept per file** (`ondevice.loraInfo`):
+  - the model and version names, and the base model it was made for;
+  - the trigger words its page lists (a comma list is split);
+  - its page;
+  - up to 6 example pictures, with the prompt, negative, steps, CFG, sampler and seed they were made with.
+  - Only pictures from Civitai's own image host are kept; videos are left out.
+- **Each card** shows:
+  - the name and version, with ↗ Civitai to open its page;
+  - the base model ("Base model: Anima"). Made for another model ("Made for Pony, not Anima – Anima Turbo may not take
+    it…") or for "Other", it is said;
+  - the trigger words, each put into the prompt with a tap;
+  - the example picture, a 450 px copy: a tap shows the next one. Civitai's R and up (nsfwLevel ≥ 4) are blurred until
+    tapped. Under it, the settings it was made with, and **Use its prompt**, which puts its prompt and negative in the
+    Studio.
+  - A file not on Civitai says so, with the date it was looked up, and "Look again".
+- **Trigger words:** the ones Civitai lists come before what the file says. Words you typed still come before both.
+  The Studio's LoRA rows say "Civitai trigger words:". A chat model's make_image gets the same words, through the
+  library entry (`civWords`).
+- Deleting a LoRA drops what was kept for it.
+
+**How it was checked:**
+- Unit (civitai.test): the lookup address takes a SHA-256 only; what is kept from an answer shaped like the real one
+  (words split, videos and other hosts left out, adult level kept); the 450 px copy; the base-model note; the settings
+  line; found, 404, 429 and not-JSON; the order of words.
+- e2e (ondevice.spec), with the fake engine and a fake Civitai:
+  - nothing is sent before asking;
+  - Look up all finds one file and not the other;
+  - the card's name, base model, words, picture address and settings;
+  - the adult example blurred, then shown on a tap;
+  - Use its prompt fills the prompt and negative;
+  - the Studio row shows Civitai's words;
+  - a second lookup does not read the file again.
+- The Java compiles.
+
+**Not tested on a phone:** the real fingerprint of a big file (Java), Civitai answering from the phone (the app's
+native request), and its pictures loading there.
+
+**Gate (482):** lint 0; unit 2126 passed; e2e 638 passed, 1 skipped, 0 failed. Java compiles.
+
+## 483. A chat model is told what each LoRA is
+
+**Asked:** "In the chat the agent can see the loras? the brief description, trigger words?"
+
+**Before:** make_image's description listed each LoRA by its file name, with its trigger words (Civitai's, since 482).
+What a LoRA is was not said: a chat model had only "colorfix" to go on.
+
+**Changed:**
+- **A lookup also reads the model's page** (`GET /api/v1/models/<id>`). Nothing more is sent: the id comes from the
+  first answer. It keeps:
+  - its tags (style, character, anime…, up to 8);
+  - its description as plain text (600 characters; HTML, scripts and entities handled);
+  - the strength its author suggests, read from the description ("Recommended weight: 0.8-1" → 0.8–1; "strength
+    0.7 ~ 0.9"; "weights 1 to 1.2").
+  - The page failing leaves the lookup as it was.
+- **make_image's list** now gives each looked-up LoRA as `"colorfix" (Anima Colorfix; style, anime; strength 0.8–1
+  suggested; its page says: “Fixes washed-out colors…”; trigger words: colorfix, vivid colors)`.
+  - The Civitai name is given when it differs from the file's.
+  - The description is cut to 140 characters, on one line, in quotes, as "its page says". It is the author's text,
+    not instructions.
+- **The card** shows the tags and the suggested strength, and the description: 3 lines, tap for all of it. A ↻ button
+  looks a LoRA up again.
+- **Look up all** also looks again at LoRAs looked up before this version, which have no page details yet.
+
+**How it was checked:**
+- Unit:
+  - the page as it came for a real LoRA (text, tags, "0.8-1"), and HTML entities;
+  - the forms a strength is written in, and numbers that are not one;
+  - the chat model's line, cut and quoted;
+  - a lookup asking the version, then the page, and a page that fails;
+  - imageChoicesText with the line.
+- e2e (ondevice.spec): the card's tags, strength and description. After the lookup, a chat message's make_image
+  description has `"colorfix" (Anima Colorfix; style, anime; strength 0.8–1 suggested; its page says: “…”; trigger
+  words: colorfix, vivid colors)`, and the LoRA not on Civitai by its name only.
+
+**Not tested on a phone:** Civitai's model page from the phone.
+
+**Gate (483):** lint 0; unit 2130 passed; e2e 638 passed, 1 skipped, 0 failed.
+
+## 484. Speech: the audio heard on the GPU while the CPU writes the text
+
+**Asked:** "okay add those" (faster transcription), and "is this unrelated to what we did with the npu that is broken?"
+
+**Why:** the owner's phone took 24:25 for 2:07:10 of Japanese (479's note). Of that, 19:59 was hearing the audio
+(the audio encoder) and 4:02 was writing the text. The four lanes (472) speed up the writing only. Hearing is the
+part to move.
+
+**How it differs from the NPU run that gave wrong text (425):** "NPU (experimental)" puts all of the model, both the
+encoder and the text decoder, on llama.cpp's Hexagon backend. Its text was wrong, and which part broke is not known.
+This change keeps the text part on the CPU, as for a plain CPU run, and moves only the encoder:
+- **CPU + GPU for hearing** (new): the encoder on the Adreno, through llama.cpp's OpenCL backend. The chat models use
+  that backend already (decision 309). The encoder's operations are all ones it has: the 2-D convolutions (im2col and
+  matrix products), GELU, norms, softmax and attention.
+- **CPU + NPU for hearing** (new, experimental): the encoder alone on the NPU. Run beside the CPU, it also tells which
+  half the NPU broke: right text here means the decoder was the broken part.
+
+**Changed:**
+- **The engine** (`asr::load`, `hear_device`) gives the encoder its own device (`mtmd` `device`). The text part stays on
+  the CPU with its 4 lanes.
+  - A device that will not take the encoder at load: the CPU does it, and the Done line says why.
+  - One that fails while reading a piece: the encoder is made again on the CPU (`hear_on_cpu`) and that piece is read
+    again, in both the one-lane and the lanes paths. The Done line then says so.
+- **JNI and the plugin:** where it runs is now one of four (0 CPU, 1 all on the NPU, 2 hearing on the GPU, 3 hearing
+  on the NPU), in place of yes/no NPU. The engine names it ("cpu+gpu (hearing on GPUOpenCL)"). The plugin answers
+  `gpu-hear` or `npu-hear`, with the device.
+- **Run on** lists: CPU, CPU + GPU for hearing, CPU + NPU for hearing (experimental), NPU (experimental). The CPU
+  stays the default until the GPU is seen to give the same text. The Done line says "llama.cpp · CPU, heard on the
+  GPU", or the CPU and why.
+
+**How it was checked:**
+- **Host:** asr_test takes a hearing device (its 10th argument). This machine has no GPU, so the CPU device stood in.
+  This goes through the same path the phone's GPU takes: the encoder on a device of its own, the text on the CPU.
+  With the real Qwen3-ASR 0.6B, the text was the same as without. The engine said "cpu+cpu (hearing on CPU)".
+  scripts/test-llama-host.sh: ALL PASSED.
+- **App:** unit asr.test (the four choices, kept per model); e2e transcribe.spec (the choice reaches the engine, the
+  Done line names it, and a GPU that cannot take it says why).
+- The Java compiles.
+
+**Not tested on a phone:** all of the GPU and NPU part – the encoder on the Adreno, its speed, and whether its text is
+the same as the CPU's. To compare, transcribe the same clip with CPU and with CPU + GPU for hearing, and read the Done
+lines: "Hearing the audio took …". If the GPU's text is wrong or slower, it stays an option, not the default.
+
+## 485. Anima LoRAs from Civitai, downloaded in the app
+
+**Asked:** "okay add those" (482's next step: download LoRAs from Civitai in the app, by search or a pasted link).
+
+**Checked against the live API first:**
+- `GET /api/v1/models?types=LORA&baseModels=Anima&query=…` finds Anima LoRAs. Each has its versions, each version its
+  files with their size and SHA-256.
+- A download (`/api/download/models/<version>`) answers 401 without a key: Civitai asks for an API key to download.
+  Looking up and searching need none.
+
+**Changed:**
+- **Studio › LoRAs › 🌐 Find LoRAs for Anima on Civitai:**
+  - Opened, it shows the most downloaded ones; the box searches.
+  - A pasted link finds that model, its version first: a model page with or without modelVersionId, a download link,
+    or an AIR (`urn:air:…:civitai:123@456`).
+  - Each result has its example picture (blurred from R up), its name, author and downloads, a version picker, the
+    base model (said when it is not Anima) and size, and its trigger words. Then ⬇ Download, or ✓ On this phone, and
+    ↗ Civitai.
+- **The API key** is kept in the app's settings (`civitaiKey`), and left out of a backup without keys, like the other
+  keys. Without one, Download says where to get one (civitai.com › Account settings › API keys). It is put on the
+  download link as Civitai's `?token=`, which goes to civitai.com only, not to the file host it sends on to. Error
+  messages never carry the link.
+- **The download** is the app's own model downloader (resumable). It newly takes a Civitai download link only:
+  - into the LoRA folder only (`anima-loras`);
+  - only with the file's SHA-256 from Civitai, so what arrives is checked against it and nothing else can be kept;
+  - with Civitai's size given in KB, checked as bytes when exact, else the SHA-256 alone checks it.
+- **The file:** its name is made plain (letters, digits, . _ -), and taken names get -2, -3…. It is kept with what
+  Civitai says of it, as a lookup would (482–483): its words, examples, tags and strength. A chat model is told what
+  it is. A file Anima Turbo cannot use is said to be so.
+- **Errors:** a 401 or 403 says the key was not taken. A checksum or size mismatch says what came was not the file,
+  and nothing is kept.
+
+**How it was checked:**
+- Unit (civitai.test): the search address, a next page kept only when Civitai's, links and AIRs (and a look-alike host
+  refused), a version's file (exact and inexact sizes, no SHA-256 → none), a model's versions with what each says, the
+  file name, and the key on the link.
+- JVM (CivitaiLoraTest): the downloader takes a Civitai LoRA link with its checksum into the LoRA folder. It refuses
+  one without the checksum, into another folder, over http, from a look-alike host, or another Civitai path. Hugging
+  Face is as before.
+- e2e (ondevice.spec), with a fake Civitai and downloader:
+  - opened, the most downloaded; a model without a .safetensors left out; a search's words sent;
+  - no key: asked for, nothing downloaded;
+  - with one: the download link with `?token=`, the plain name, the LoRA folder, the SHA-256;
+  - the library card with Civitai's name and words; ✓ On this phone;
+  - a pasted link with its version picked.
+
+**Not tested on a phone:** a real download from Civitai (the key, its redirect to the file host, and the checksum
+check of the real file).
+
+**Gate (484–485):** lint 0; unit 2135 passed; e2e 640 passed, 1 skipped, 0 failed. JVM CivitaiLoraTest passed; the Java compiles; scripts/test-llama-host.sh: ALL PASSED. A first gate stopped on the key-handler rule (decision 340): the search box had an `onkeydown` property, which would have eaten every key but Enter. It is a listener now, and the e2e types into the box with Backspace.
+
+## 486. Pictures in chats kept apart from the chats: a picture-heavy chat no longer fills the page's memory
+
+**Asked:** "A chat has about 292 generated images. Now I am in that chat … just chatting. I am using claude. While it
+is generating a response. I back out of app to another different app. A few minutes I go back and I see the app has
+crashed so I need to resume claude again."
+
+**Why:** every picture made in a chat was a data URL inside its message (the picture of a message, make_image and
+show_image results, roleplay pictures, a swipe's versions). A chat of ~300 of them held its pictures as text in the
+page's memory, and every chat's messages are loaded into memory in the background after start (decision 260). The
+page's memory is the WebView's process, which Android ends first when an app is in the background and memory is
+short. The app then starts its screen again (MainActivity's renderer handler), so the reply being written is cut off.
+Every save of the chat (the end of a run, learning, an edit) also copied the whole chat, pictures and all, while the
+reply was running.
+
+**Changed:**
+- **The picture store** (`store.pics`, `picstore.js`):
+  - a picture made in a chat is a Blob in the database, under its fingerprint ("pic:<sha-256 prefix>.jpg"), so the
+    same picture is kept once, a forked chat's too;
+  - its message holds `ocmpic:<id>`, a few dozen bytes. Pictures under 4 KB stay inside the message.
+  - Pictures you attach stay inside your message: the model reads them from there.
+- **When it moves:** a chat is saved with its new pictures moved out first (persist). A chat saved by an earlier
+  version is moved over when its messages are read, at start or in the background, and saved again. So the 292-picture
+  chat shrinks the first time the app reads it.
+- **Showing:** a picture is read when it is shown, as an object URL. The chat's are let go when another chat is
+  opened. The picture of a message, pictures under replies, roleplay pictures, the gallery and the roleplay scene
+  background all read it this way. The viewer gets the picture itself.
+- **Exports** (the Chronicle .json chat file, the illustrated .html page) carry the pictures inside them again.
+- **Backups:**
+  - **Making one:** each picture goes in as a file of its own (`pics/<id>`), read one at a time, by Backup now and by
+    the automatic backup's worker (backupsource.js).
+  - **Restoring:** both backup readers put them back; one already on the phone is that picture.
+  - **Older backups:** ones with pictures inside their chats restore as before, and are moved over when read.
+- **Pictures no chat refers to** (a deleted chat or reply, a picture drawn again) are deleted, at most once a day:
+  - only once every chat's messages are in memory;
+  - not at all when a chat could not be read;
+  - never one kept this run.
+- **Also (485's key):** the Civitai key is one of the keys kept in the Android Keystore (TOP_SECRETS), not in the
+  database, like the others.
+
+**How it was checked:**
+- **Memory, in Chromium:** the page's JavaScript memory with a chat of 120 pictures of 116 KB each, opened. The
+  earlier version: 29.8 MB. This one: 11.3 MB, the app's baseline: the pictures are no longer in the page's memory at
+  all.
+- **Unit (picstore.test):**
+  - a picture becomes a reference, kept once, and reads back the same;
+  - small pictures, references and web addresses are left;
+  - every place a message keeps one (roleplay pictures, shown pictures, make_image, a swipe's versions) is moved, and
+    your attached pictures are not;
+  - an export copy gets them back;
+  - a picture drawn again during the move is not overwritten;
+  - the sweep deletes what no chat refers to, but not what was kept this run;
+  - a missing picture reads as nothing.
+- **Unit (backuprestore.test):** a backup has `pics/<id>`, and restoring puts the same bytes and type back.
+- **e2e (picstore.spec):**
+  - a chat saved with its picture inside (as the earlier version did) is shown, and saved again with a reference
+    (the stored chat under 1.5 KB, the picture in the store);
+  - opened again, the picture comes from the store as an object URL and draws at its size;
+  - the viewer gets the picture itself;
+  - the .json export has the picture inside it and no reference.
+
+**Not tested on a phone:** the background run itself – that Android no longer ends the WebView while Claude writes
+with this chat open. The memory it held is gone, which was the cause seen. If it still happens, the error log's
+"renderer gone" lines (decision 406) say whether Android ended it for memory.
+
+**Gate (486):** lint 0; unit 2141 passed; e2e 641 passed, 1 skipped, 0 failed.
+
+## 487. The app ending while a picture is made: what the image engine was doing is recorded, and an Error no longer closes the app
+
+**Asked:** "figure out what causes the app to crash when it is in the foreground while generating an image."
+
+**What can end it, from the code** (no record from the phone yet):
+1. **Memory.** The image engine runs as processes the app starts (local-dream's server, the Anima Turbo engine), with
+   several GB on the NPU. Android's low-memory killer knows only the processes Android registered: when memory runs
+   out, it ends the app's own process, and the engine and the rest of the app's process group go with it. Decision 346
+   saw this with Anima Turbo keeping its prompt reader loaded. Claude Code in the app's Linux and an on-device text
+   model add to the same budget.
+2. **The screen's WebView ended alone** (for memory): the app starts its screen again, which looks like a crash.
+3. **A Java Error on the image plugin's own threads.** The worker that makes pictures, and the threads that read the
+   engines' output, caught `Exception`, not `Error`. An `OutOfMemoryError`, for example while turning a big picture
+   into base64 text (a 2048² picture is copied several times there), escaped the thread, and on Android that closes
+   the whole app. Decision 471 fixed the same in the speech plugin.
+
+**Changed:**
+- **What the image engine is doing is recorded** (`DreamState`, like the text model's record, decision 433), in a
+  small file written as it changes (a few times a picture): the model, the kind, the size, the LoRAs, the phase
+  (loading the model, drawing step n of m, loaded between pictures), and the phone's free memory when the picture
+  began and the least it had while it was drawn. Letting the engine go removes it.
+  - **At the next start** the last process's record is kept ("dream-ended", the last 6). PhonePlugin.lastExits hands
+    it to the page with Android's record of why the app ended, matched by process id.
+  - **In the error log**, the line about why Chronicle stopped then says, e.g.: "… Android closed it to free memory.
+    It was in front and held 900 MB. The image engine was drawing with Nova Anime Turbo at 1024 × 1024 (step 5 of 8),
+    with 2 LoRAs. The phone had 3.3 GB free of 11.2 GB when it began, and 310 MB at the least while it worked." A
+    picture cut off this way is also said at once, in a toast.
+  - **When only the screen's WebView was ended**, its note carries the same record.
+- **Errors on the image plugin's threads** (making a picture, starting the engine, upscaling, imports, and the threads
+  reading the engines' output) are caught: the picture fails with a message, and the app stays. An out-of-memory error
+  says "the app ran out of its own memory handling the picture – try a smaller size".
+
+**How it was checked:**
+- Unit (exits.test):
+  - the record worded for each phase, and none for an ended engine;
+  - it goes with Android's record of the same process, not another's, and is told at once while drawing;
+  - the WebView's note with the record.
+- The Java compiles. The record and the error-catching run only on the phone.
+
+**Not tested on a phone:** which of the three it is on the owner's phone. The next time it happens, the error log
+(Settings › Data › 🧾 Error log) says why Android ended the app, what the image engine was doing, and how much memory
+was free. That tells which fix comes next: a smaller budget for the engine, the prompt reader not kept, or something
+else.
+
+**Gate (487):** lint 0; unit 2144 passed; e2e 641 passed, 1 skipped, 0 failed. The Java compiles.
+
+## 488. A damaged secure connection said plainly
+
+**Asked:** a screenshot of a Claude Opus reply that ended in "Network error talking to Anthropic (SSLProtocolException:
+Read error: ssl=0x…: Failure in SSL library, usually a protocol error error:1e000065:Cipher functions:
+OPENSSL_internal:BAD_DECRYPT … DECRYPTION_FAILED_OR_BAD_RECORD_MAC …)", with "bug? I ask it to search online and image
+gen".
+
+**What it is:** the phone's TLS library (BoringSSL) found that a record of the encrypted reply arrived altered: its
+integrity check (the MAC) failed. That is the network path – unsteady Wi-Fi, a switch between Wi-Fi and mobile data
+(the owner's status bar showed both, and Wi-Fi calling), a middlebox. It is not the app's own code:
+- each request has its own connection, read on its own thread;
+- Stop aborts only that request's connection;
+- Android's HTTP stack takes a connection that failed out of use, so a retry has a new one;
+- the web search and the picture ran between Anthropic requests and touch no connection of theirs.
+
+The app already reads this as a network error and tries the request twice more (after 4 s and 12 s) before it says so.
+Here all three failed.
+
+**Changed:** the message is said plainly ("Network error: the connection to Anthropic was damaged on the way – the
+encrypted data arrived altered (BAD_RECORD_MAC). That is the network, not Anthropic or the app: usually unsteady Wi-Fi,
+or a switch between Wi-Fi and mobile data while the reply came. Tap Retry; if it keeps happening on this Wi-Fi, try
+mobile data.") in place of a screenful of OpenSSL, for Anthropic and for the other providers' streams. A secure
+connection a network intercepts (SSLHandshakeException, Trust anchor) is said plainly too. Both are still network
+errors, so they are still tried again.
+
+**How it was checked:** unit (transient.test): the owner's own text worded plainly and still retryable; a handshake
+intercepted; other errors left as they are.
+
+**Not tested on a phone:** nothing native changed.
+
+**Gate (488):** lint 0; unit 2146 passed; e2e 639 passed, 1 skipped, 2 failed: perf:9 and perf:80, two timing tests of the page while a reply streams. They passed alone twice. Nothing here touches that path: only an error message's words.
+
+## 489. LoRAs: a LoRA added is looked up on Civitai at once; Look up all does only what is new
+
+**Asked:** "when adding new lora I have to find to look it up on civitai. We only have a look up all button. It should
+skip the already looked up and only do the things it hadn't done yet"
+
+**Before:** Look up all skipped the LoRAs found on Civitai, but not the ones Civitai did not have: those were looked up
+again every time. A LoRA you added was not looked up until you found it in the list, or used Look up all.
+
+**Changed:**
+- **A LoRA added** (＋ Add a LoRA file) is looked up on Civitai at once. The line under Add says what was added and
+  what Civitai has of it ("On Civitai: Anima Colorfix · v1.0", or "Not on Civitai"). It can be turned off: "Look up
+  each LoRA I add on Civitai", on by default. A LoRA downloaded from Civitai (485) comes looked up already.
+- **Look up all does only what is new:** the LoRAs not looked up yet. A LoRA found on Civitai is done, and so is one it
+  did not have, which has its own Look again. One found before decision 483 still gets its page details.
+- **The button says it:** "🔎 Look up 2 new on Civitai", or "✓ All looked up on Civitai" with nothing to do.
+
+**How it was checked:** e2e (ondevice.spec, the LoRA manager test):
+- "Look up 2 new" before, "✓ All looked up" and disabled after (one found, one not);
+- a LoRA added is looked up at once, only it (its fingerprint read once), and the line says what Civitai has;
+- turned off, one added is not looked up, and the button says "Look up 1 new".
+- The tests' fake image engine now has a fake Civitai, so a LoRA added in any test never asks the real one.
+
+**Not tested on a phone:** nothing native changed.
+
+**Gate (489):** lint 0; unit 2146 passed; e2e 641 passed, 1 skipped, 0 failed.
+
+## 490. A swiped-back version keeps its own Claude thinking
+
+**Asked:** "agent chat. regenerating, going back to previous message. Claude still remembers the previous message?"
+
+**Answer:** No. Claude is sent only the version on screen:
+- Claude Code chats fork the session to before the message (253, 389).
+- API chats send the chat as it is, and memories follow the version on screen.
+
+One gap was found. The thinking blocks Claude's API hands back (kept so the next turn can show them again) were not saved per version. After swiping back, the message still held the newer version's blocks. Those blocks were never sent, because they are replayed only when their text matches the message. But the version swiped back to went without its own thinking.
+
+**Changed:** `anthropic` and `reasoningKey` are saved with each version (ALT_FIELDS in engine.js), like the text and rounds.
+
+**How it was checked:** e2e (anthropic.spec, new test):
+- send, Retry, then swipe back to version 1, then send again;
+- the request carries version 1's thinking block and text, and nothing from version 2.
+
+**Not tested on a phone:** nothing native changed.
+
+**Gate (490):** lint 0; unit 2146 passed; e2e 642 passed, 1 skipped, 0 failed.
+
+## 491. Skill files open and edit in the Skills screen
+
+**Asked:** "skill files can I also open and edit them? right now they are just texts."
+
+**Changed:**
+- **Files open:** Settings › Skills lists each file of a skill as a button (📄 style.md). Tapping it opens the file under the list, with:
+  - its name (editable, so the file can be renamed or moved into a folder, e.g. notes/style.md);
+  - its text;
+  - its size;
+  - Save file, Close and Delete file.
+- **New files:** "＋ New file" adds one.
+- **Saving:** a file is saved on its own; the skill's description and instructions are left as they are.
+- **Names:** cleaned like the agent's `edit_skill` does (no leading /, no ../). SKILL.md and names already used are refused with a reason. A renamed file keeps its place in the list.
+- **Size:** files over 200,000 characters are cut, the same limit as the agent's.
+- **Claude Code:** sees the change on the next message, because the skills sync compares a hash of every file.
+
+**How it was checked:**
+- unit (skills.test): edit, rename in place, a path cleaned, names refused, the size cut, delete;
+- e2e (skills.spec, new test): open, edit and save, rename, a used name refused, close, add, delete; reopening the screen shows the saved files and text.
+- A phone-width screenshot was looked at.
+
+**Not tested on a phone:** nothing native changed.
+
+**Gate (491):** lint 0; unit 2147 passed; e2e 643 passed, 1 skipped, 0 failed.
+
+## 492. A switch for Claude Code's idle compaction
+
+**Asked:** "it does idle auto compact so I want to stop it in chronicles. Can you put a toggle or button somewhere in the settings?"
+
+**Changed:**
+- **The switch:** Settings › Account & models › Claude Code in Linux has "Compact a long chat when it is left alone", shown once Claude Code is installed. It is Claude Code's own setting: with it on, a chat of about 200K tokens or more left alone for about an hour is compacted before its cache runs out.
+- **What it writes:** only `idleCompaction` in Claude Code's settings.json (`${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json`):
+  - off writes `"idleCompaction": false`;
+  - on removes the key, which is Claude Code's default.
+  - Everything else in the file is kept, and the file is written through a temporary file.
+  - A file that is not a JSON object is left alone, and the reason is shown.
+- **What it shows:** the file, not a setting kept in Chronicle. The status check reads that one value with a small Node filter, so a value set by hand shows too, and nothing else from the file leaves Linux. An unreadable file disables the switch with a note.
+- **Open chats:** Claude Code reads its settings when it starts, so with Claude Code running, the message says to Restart.
+- **Not touched:** compacting when the context is full stays on, and DISABLE_AUTO_COMPACT is not used, since it would turn both off.
+
+**How it was checked:**
+- unit (ccidlecompact.test): the real bash and Node scripts on a temporary HOME:
+  - off creates the file;
+  - on removes the key;
+  - other keys, including a quote in a value, are kept;
+  - a value set by hand is read;
+  - bad JSON and a JSON array are left untouched;
+  - no temporary file is left behind.
+- e2e (ccidlecompact.spec): the switch on the card off then on, read back on Check again, a refusal sets the box back, and an unreadable file disables it.
+
+**Not tested on a phone:** that Claude Code, run through its ACP adapter, honours `idleCompaction` from settings.json. The docs say the setting needs Claude Code 2.1.290 or newer, and that user settings apply to every session. Whether a running Claude Code picks the change up without a restart is also not checked, so the message asks for a Restart.
+
+**Gate (492):** lint 0; unit 2151 passed; e2e 645 passed, 1 skipped, 0 failed.
+
+## 493. Anima Turbo starts from a picture and paints a part (a picture encoder built on the PC)
+
+**Asked:** "what should I do if I want to rebuild my anima model to support masking and full on reference image to start with?", then "sure" to the plan: an encoder built on the PC, and the engine and app side made ready for it.
+
+**Why no model rebuild:** the phone's Turbo engine had only the decoder (`dec.bin`: the tiny Wan 2.1 decoder, taew2_1). The encoder half of the same small MIT model turns a picture into the latent the drawing model starts from. It does not depend on the drawing model, so one `enc.bin` with a build's sizes serves every Anima Turbo build.
+
+**Changed:**
+- **The PC script** (`scripts/novaanime/export_enc.py`, our own code):
+  - It writes one ONNX per size in the layout `build_small_ms.sh enc` reads, as for the decoder and the guide reader.
+  - A single picture is encoded as TAEHV encodes a one-frame video: the frame repeated to the four frames that fold into one latent frame. With four equal frames this reduces to an explicit form (two frame streams after the first time pooling, one after the second), and that form is what is exported.
+  - `check` compares it with the general time-parallel computation and, with `--comfyui`, with ComfyUI's own encoder.
+  - `shapes` checks every exported file in onnxruntime.
+  - `pack_for_phone.py` packs `enc.bin` when it is in the folder, and says at which sizes the model will start from a picture.
+- **The engine** (`pipeline.cpp`, `engine_main.cpp`):
+  - A request may carry `init` (R, G, B planes of floats), `encBin`, `change` (0.05–1) and `mask` (floats, 1 = redraw).
+  - The encoder's graph for the size is loaded, run once and let go. Both layouts of its input and output are taken.
+  - **The steps:** `change` sets the start, t = change on the same shift-3 curve, and the steps are spread evenly from there down. ComfyUI's KSampler instead cuts `int(steps / denoise)` steps, which at 8 steps moves in jumps; its denoise 0.9 is the whole schedule. change 1 is the usual schedule exactly.
+  - **The start:** the encoded picture noised to the first level with the seed's noise.
+  - **A mask,** as ComfyUI's KSamplerX0Inpaint:
+    - before each step, outside the mask is the start picture noised to that level;
+    - after the model, the picture estimate outside it is the start picture's;
+    - at the end, the latent outside it is the start picture's;
+    - after decoding, the unpainted pixels are pasted back from the original. The app's mask is hard-edged, so the paste-back mask is softened over 6 pixels outside the painted edge: the painted part is all new, and there is no seam.
+    - The mask at the latent's size is the mean of each 8 × 8 block.
+  - A start picture with a guide picture, or a mask without a start picture, is refused.
+- **Java:**
+  - `StartInput` writes the picture's three planes and the mask (grey times alpha); a mask that paints nothing is refused.
+  - `generateTurbo` treats the picture as a guide when `guideFile` is sent, else as a start through the model folder's `enc.bin`. The error says where to add one.
+  - `importFile` takes `as: "enc.bin"` (a .bin, for an Anima Turbo folder only) and reads its sizes (TurboSizes). A file naming none is deleted and refused.
+  - A zip with `enc.bin` reports its sizes too.
+- **The app:**
+  - A model with `encSizes` (`turboStarts`) shows "Use the picture": **Start from it** (the default: how much to change, and painting) or **Follow its layout only** (the guide picture of 359).
+  - The model's card has "🖼 Add picture encoder (enc.bin)". It keeps the sizes the encoder has among the model's own, and then shows "🖼 Picture encoder ✓".
+  - A size the encoder lacks is refused with the sizes it has.
+  - The chat's `make_image` starts from the picture (with `mask_areas` or a mask file) on such a model. Its description says so.
+- **The PC guide:** `docs/anima-start-picture-handoff.md`.
+
+**How it was checked:**
+- **The script:** run here with CPU torch on the real taew2_1 weights (from madebyollin/taehv, loaded as tensors only).
+  - The export form equals the time-parallel encoder exactly (0 difference).
+  - A test picture's encode → decode round trip was 35.9 dB at 512 and 36.2 dB at 768.
+  - The ONNX files matched torch to 1e-6 at 512², 384 × 672 and 1024².
+  - The comparison with the taehv repository's own encoder was not run: running downloaded code was refused here. The PC check against ComfyUI's encoder takes its place.
+- **The engine:** host test (`scripts/test-anima-host.sh`):
+  - the start levels;
+  - the encoder's input and output layouts;
+  - the latent mask's means;
+  - a toy run in which the kept part stays exactly on the start picture's noised path at every step and ends on it, while the painted part reaches the model's picture;
+  - the softened paste-back mask (1 over the painted part, ramping down outside it);
+  - the pixel paste-back.
+- **Java:** `StartInputTest` (JVM): the planes, the mask's grey times alpha, "paints nothing", the change range, and the request.
+- **The app:**
+  - unit tests (`loras.test`): encoder sizes kept among the model's, start versus guide, and the size refusal;
+  - an e2e test (`ondevice.spec`): an imported build is a guide only; the encoder is added on its card; a start picture is sent with its change; a painted part is sent with its mask; a size the encoder lacks is refused; "Follow its layout only" sends the guide as before.
+
+**Not tested on a phone:** all of it on the NPU, namely:
+- whether the encoder converts and runs (QNN);
+- how the pictures look, and the seam at a painted part's edge;
+- how long the encoding takes.
+The PC steps have not been run.
+
+**Gate (493):** lint 0; unit 2152 passed; e2e 645 passed, 1 skipped, 1 failed: voicemode:29, which then passed alone twice (a timing test, untouched here). Host test (`scripts/test-anima-host.sh`): all passed. JVM `StartInputTest`: passed.
+
+## 494. The picture encoder for every Anima Turbo model, and a guide for other users
+
+**Asked:** the owner built `enc.bin` (check: 0 difference from ComfyUI's encoder, 27–30 dB round trip on a real picture, 14 MB, the PC's NPU simulator at correlation 0.9999994), asked "why does it had to be built on my pc?" and "can't be built in?", then "no need just add instructions for other users".
+
+**Answer given:** the compile step needs Qualcomm's QAIRT tools, which need a Qualcomm sign-in and licence and run on x86 Linux. The file must also match the runtime version the app carries (2.50.40), and the owner's PC is the setup proven to make files the phone loads. The file is not tied to that PC: it runs on any 8 Elite phone. The owner chose not to host it, so the app gets no download for it.
+
+**Changed:**
+- **A guide for anyone:** `docs/anima-start-picture.md`. It covers:
+  - what is needed: QAIRT 2.50.40, sebekblessing's build scripts, a Python, taew2_1, and ComfyUI optionally;
+  - the check, export and compile steps;
+  - adding the file on the phone, and what to expect, with the owner's numbers as reference.
+- The NovaAnime model card (`scripts/novaanime/share/README.md`) has a short section pointing to it. The card button's tooltip points to it too.
+- **Every Anima Turbo model takes the encoder,** not only models added from a zip. That includes the listed ones (Anima Turbo v1.1, NovaAnime), which other users download in the app.
+  - A listed model's encoder sizes are kept by its id (`od().encSizes`) and dropped when the model is deleted.
+  - The sizes kept are those the model makes.
+- **Java:** `enc.bin` goes beside the drawing pieces, which a listed model's zip unpacks a folder or two down.
+  - A failed or cancelled encoder import deletes only `enc.bin`, never the model's folder. The old cleanup would have deleted the whole folder on a cancel.
+
+**How it was checked:** e2e (`ondevice.spec`, new test). The listed Anima Turbo v1.1 gets the encoder on its card:
+- it goes into its own folder;
+- only its sizes are kept (not 1024 × 1024);
+- it is still there after a reload;
+- a start picture is then sent with its change and without the guide.
+
+The 493 test still passes.
+
+**Not tested on a phone:** the encoder on a listed model's nested folder, and everything of 493 on the NPU.
+
+**Gate (494):** lint 0; unit 2152 passed; e2e 647 passed, 1 skipped, 0 failed.
+
+## 495. One picture encoder for all Anima Turbo models
+
+**Asked:** "I have to attach the encoder per model? I have 3 anima model so 3 x 14mb is big"
+
+**Changed:**
+- **Where it lives:** the card button puts `enc.bin` in a folder of its own, `anima-encoder` in the models folder.
+- **Every Anima Turbo model uses it,** at the sizes each makes: listed models and models added from a zip.
+- **A model's own encoder comes first,** for one that came in its zip (`encFromZip`).
+- **Java:**
+  - `StartInput.encoderFor(modelDir, sharedDir)` picks the model's own encoder, else the shared one; the error names neither.
+  - `StartInput.dropCopies`: after the shared encoder is added, copies of it inside model folders (added on each card by 494's build) are deleted when byte for byte the same, up to three folders down. A different encoder (from a zip) is kept, and so is a file outside a model's folder. The bytes freed are said.
+  - It reads a byte at a time through buffers: `readNBytes` and ranged `Arrays.equals` are newer than the app's minimum Android.
+- **The app:**
+  - The sizes are `od().encShared`. `withEnc` gives each Anima Turbo model the shared sizes it makes, for the catalogue's and one's own; the rows of one's own models go through it too.
+  - Adding the shared encoder clears the per-model sizes of 494 (they were the same file). It says how many models now start from a picture, and what was freed.
+  - Deleting a model leaves the shared encoder for the others. A shared folder deleted outside the app is forgotten at the next list.
+- **The guide** (`docs/anima-start-picture.md`) says: add it once on any card.
+
+**How it was checked:**
+- **JVM** (`StartInputTest`, two new tests):
+  - the own-then-shared order;
+  - copies deleted beside a model's pieces and two folders down;
+  - one byte different kept, a non-model folder untouched, and the shared file kept;
+  - a second run frees nothing.
+- **e2e:**
+  - Two listed Anima Turbo models: the encoder is added once, on one card, into `anima-encoder`, and both show "Picture encoder ✓" with the sizes each makes, after a reload too. A start picture on one is sent without the guide.
+  - A zip model: the encoder goes to the shared folder, and the 493 flow (start, paint, size refused, layout) still holds.
+
+**Not tested on a phone:** as 493, and the deleting of copies on the phone's storage.
+
+**Gate (495):** lint 0; unit 2152 passed; e2e 647 passed, 1 skipped, 0 failed. JVM `StartInputTest`: passed.
+
+## 496. The picture encoder as an optional download
+
+**Asked:** the owner sent the `enc.bin` built on their PC: "I think you can attach this one in GitHub as an optional download when they have anima". Asked where, they picked a release on the public `chronicle-harness` repository; `opencode-mobile` is private, so phones could not download from it.
+
+**Changed:**
+- **The file:**
+  - 13,799,424 bytes, SHA-256 `2c868c25…c9a0d` (the owner's PC reported the same).
+  - It names the seven sizes 384 × 672, 672 × 384, 512², 1024 × 576, 576 × 1024, 768² and 1024², and the ports `rgb` and `lat` (checked with `pack_for_phone.py`'s own reader).
+- **The release:** creating it from this session was refused ("Creating, editing, or deleting releases is not permitted for this session type"), so nothing was published. The owner makes it by hand: tag `anima-encoder-v1`, asset `anima-turbo-picture-encoder-8elite.bin`, plus taew2_1's MIT licence text. The release notes and licence file were handed over. Until it exists, the download fails with the error the downloader gives, and the file button still works.
+- **The app** (`TURBO_ENCODER` in `ondevice.js`):
+  - It is pinned: URL, size, SHA-256 and sizes.
+  - Each Anima Turbo card without an encoder shows "⬇ Picture encoder · 13 MB" beside "📂 From a file". It is downloaded once (as `anima-encoder.bin` in the models folder), and every Anima Turbo model then starts from a picture at the sizes it makes.
+  - It is found again on the phone after a reload, like the guide reader.
+  - Without it, a picture on an Anima Turbo model is still a guide, and the note under it says where to get the encoder.
+- **Java:**
+  - `ModelStorePlugin.encoderRelease` allows that one release path on github.com (`/amon28/chronicle-harness/releases/download/anima-encoder-vN/<name>.bin`, no query), only with a SHA-256. GitHub's redirect to its file host is followed, and the content is checked against the hash.
+  - `StartInput.encoderFor` looks for a model's own encoder, then one added from a file, then the downloaded one.
+- **Docs:**
+  - `docs/anima-start-picture.md` says most people just tap the download.
+  - The NovaAnime card and THIRD_PARTY.md credit taew2_1 (MIT, Ollin Boer Bohan).
+
+**How it was checked:**
+- **JVM** (`StartInputTest`):
+  - the order own → from a file → downloaded;
+  - the release check: only https, this owner and repo, an `anima-encoder-vN` tag and a `.bin`, with a hash. It refuses another owner, the `latest` tag, an `.apk`, `..` and a look-alike host.
+- **e2e** (`ondevice.spec`, new test):
+  - without it, the note names the download;
+  - one download from a card, pinned (URL, name, size, hash), and both listed Anima Turbo models show ✓;
+  - kept after a reload and not fetched again;
+  - a start picture is sent without the guide.
+- The 493–495 tests still pass.
+
+**Not tested on a phone:** the download itself (the release does not exist yet), and everything of 493 on the NPU.
+
+**Gate (496):** lint 0; unit 2152 passed; e2e 648 passed, 1 skipped, 0 failed. JVM `StartInputTest`: passed.
+
+## 497. Files attached in a Claude Code chat reach Claude Code
+
+**Asked:** (screenshots: four files attached, "Read the handoff… do the handoff", and Claude Code searching the PC for a handoff) "Looks like it didn't see it but the files are in the workspace. I had to say the files are here. Is it how the messages are sent that it doesn't see I sent files?"
+
+**Why:**
+- Yes, it was how the message was sent. Every other model gets a message's attachments as `<file>` blocks before the typed text (`engine.js`, `fileToPrompt`).
+- The Claude Code path (`acp-ui.js`) sent the typed text only, plus the paths of attached pictures.
+- So the files were saved in the chat's folder, and their size was even counted under the message, but Claude Code was never told about them. It went looking for "the handoff" on the PC.
+
+**Changed:**
+- A message's attachments now go with it to Claude Code (and to a PC agent), first, as they do to any model:
+  - a text file is read in;
+  - a big file in the chat's folder is named with where it is;
+  - a binary file is a short note with its path.
+- `/workspace/` in those blocks (the Python workspace's name for the chat's folder) becomes the chat's folder as Claude Code sees it.
+- The same applies to:
+  - messages that were stopped before reaching Claude Code and go with the next one;
+  - earlier messages sent as context to a new session.
+- Claude Code's own slash commands go as typed, without attachments.
+
+**How it was checked:** e2e (`ccfiles.spec`, new; the real acp-bridge with the fake agent). Two files (`handoff.md`, `notes.txt`) were attached with a typed line. The prompt Claude Code received holds both files' blocks and contents before the typed line, and no `/workspace/` path. The test fails on the code before this change.
+
+**Not tested on a phone:** nothing native changed; the real Claude Code reading a 13 MB file's note and finding it in its folder.
+
+**Gate (497):** lint 0; unit 2152 passed; e2e 649 passed, 1 skipped, 0 failed.
+
+**Also (496 follow-up):** the owner's PC agent published the release from `docs/anima-encoder-release-handoff.md`. GitHub's record of the asset, read from here: `anima-turbo-picture-encoder-8elite.bin`, 13,799,424 bytes, digest sha256:2c868c25…c9a0d (the app's pin). `LICENSE-taew2_1.txt` is beside it, and `latest` is still the APK's release.
+
+## 498. A switch for Claude Code's own memory (auto memory)
+
+**Asked:** after seeing `~/.claude/projects/*/memory/` in the terminal: "can I disable memories? the claude memories. Like the automatic idle compaction. perhaps a toggle too."
+
+**Changed:**
+- **The switch:** the Claude Code card has a second one, "Let Claude keep its own memory notes". It is Claude Code's `autoMemoryEnabled` in its settings.json, not Chronicle's memories.
+  - On is Claude Code's default: Claude writes notes in `~/.claude/projects/<folder>/memory/` and reads `MEMORY.md` at each session's start.
+  - Off: nothing is written or read. The notes already there are kept; the info text says they can be deleted in the terminal.
+- **The writer is shared** with 492: `ccSettingCmd(key, on)` switches only the keys it knows (`idleCompaction`, `autoMemoryEnabled`).
+  - Off writes `false`; on removes the key.
+  - Everything else in the file is kept, through a temporary file.
+  - A file that is not a JSON object is left alone.
+- **The status check** reads both values with the same Node filter, so only those values leave Linux.
+- **The answers** are `@@SET` and `@@SETFAIL`. 492's `@@IDLECOMPACT` and `@@IDLEFAIL` are still read.
+- **The card's code:** both switches are made by one `ccSwitch`, created before the card is first drawn.
+
+**How it was checked:**
+- **unit** (`ccidlecompact.test`, the real bash and Node on a temporary HOME):
+  - memory off, then idle off, both keys in the file, then memory on again, which leaves only idle's key;
+  - an unreadable file shows unreadable for both, and is not written;
+  - an unknown key is refused;
+  - 492's answers are still read.
+- **e2e** (`ccidlecompact.spec`): the memory switch off and on, with the command naming its key; idle compaction untouched; both read back on Check again. 492's tests are updated for the key named in the command.
+
+**Not tested on a phone:** whether Claude Code, through its ACP adapter, stops writing and reading its notes when the key is false. The Agent SDK docs list auto memory as read whatever the setting sources, and `autoMemoryEnabled: false` as the way to turn it off.
+
+**Gate (498):** lint 0; unit 2154 passed; e2e 650 passed, 1 skipped, 0 failed.
+
+## 499. A persona's single tools: counted right by the context meter, and kept for Claude Code
+
+**Asked:** (screenshot: a persona's "Create personas, characters…" group on, 1 of its 12 tools ticked) "my context goes to 13k to 23k. I tested with all tools enabled under it. same 23k context. So it sends all even I only enabled one?"
+
+**What was found:**
+- **Ordinary model chats** (the owner's "local-pc" is a custom endpoint) already sent only the ticked tool. Checked against the mock server:
+  - "Load seldom-used tools only when needed" off: one creator tool 39K characters of tools, all twelve 71K.
+  - On: the creator tools wait in load_tools either way, about 27–28K.
+- **The context meter** counted otherwise. Its estimate (`contextBreakdown`) took every tool of every group that is on, in full. It ignored the persona's single tools and load_tools, and wrote the tool guidance without the load_tools and picks options. So it showed the same ~10K extra (the creator tools' ~35K characters) whether one or twelve were ticked.
+- **Claude Code chats** really did get all of a group's tools. The "chronicle" MCP server's list (`hooks.ccTools`) applied the persona's groups but not its single tools, and calls were checked against that same list, so a tool taken away could be called too.
+
+**Changed:**
+- **`toolsAsSent(conv, model, { extra, more })`** in engine.js is the request's tool list, taken out of `currentTools` unchanged: groups, single tools, a phone model's small set, load_tools and loaded-tool order. The request uses it.
+- **The meter** uses it through `hooks.toolsEstimate`, with the tool guidance written with the same options as the request's system prompt (load_tools, a small model's set, picked tools, Bypass).
+- **`hooks.ccTools`** applies the persona's single tools: one given from a group that is off, one taken from a group that is on. So Claude Code and PC agents are listed only those, and a call to one taken away is refused ("not available in this chat").
+
+**How it was checked:**
+- **e2e `cctoolpicks.spec`** (the real acp-bridge with the fake agent listing and calling Chronicle's tools):
+  - with one of twelve creator tools ticked, only `roleplay_presets` of them is listed;
+  - a tool given on its own from a group that is off is listed, and the rest of that group is not;
+  - `save_persona` is refused.
+  - It failed before the change, listing all twelve.
+- **e2e `ctxtoolpicks.spec`:** the meter's tool part with load_tools off and on, one tool versus twelve. One is over 6K tokens less than twelve without load_tools; nearly the same with it; and far less than all sent in full. Its comparison failed before the change.
+- `ccbridge.spec` still passes.
+
+**Not tested on a phone:** the owner's custom endpoint's own token count.
+
+**Gate (499):** lint 0; unit 2154 passed; e2e 656 passed, 1 skipped, 0 failed.
+
+## 500. A custom endpoint: Save at once, and the context typed is the one used
+
+**Asked:** (screenshots: an endpoint at a PC's address with Context 60000, its model list timing out; the model picker showing its "local-pc" at 33K) "pressing save on this takes a long time for some reason. I set context to 60k but why in the model picker it shows 33k?"
+
+**Why:**
+- **Save** waited for the endpoint's model list (`listProviderModels`) before it closed. A server that does not answer `/models` kept it waiting until the request timed out.
+- **The picker's context** came from the server's own model list when it gives one (vLLM's `max_model_len`, OpenRouter's `context_length`…). The endpoint's Context field came only after it.
+  - The field was also saved as 32768 when left empty, so a typed number could not be told from the default.
+  - "local-pc" is the name the server lists (the typed name was "local"), with its 32,768: 33K.
+
+**Changed:**
+- **Save** stores the endpoint and closes at once ("… saved – reading its models…"). The model list is read after, with the same toast when it comes ("N models in the model picker") and the picker refreshed.
+- **The context field:**
+  - A typed context is marked (`contextSet`), and `ownContext(p)` puts it first in `modelAbilities`: the user knows the server they started.
+  - Left empty, the model list's figure counts, else 32K. An empty field shows "from the server".
+  - Endpoints saved before have no mark: any number but 32768 counts as typed.
+- If the server really has less room, a request it refuses as too long still teaches the app its limit (the learned limits, as before).
+
+**How it was checked:**
+- **unit** (`modelcaps.test`): typed beats the list; empty lets the list say it; the old records.
+- **e2e** (`provctx.spec`, two new mock endpoints: one listing "local-pc" with `max_model_len` 32768, one whose list answers after 6 s):
+  - 33K with the field empty; 60K once 60000 is typed, and shown again in the form; 33K again when emptied;
+  - Save with the slow list is back in under 3 s, and its "1 model in the model picker" comes later.
+
+**Not tested on a phone:** the owner's endpoint itself.
+
+## 501. A turn Claude Code took by itself is kept when it ends
+
+**Asked:** (screenshot: two "Claude Code went on by itself" replies) "This session has finished responding earlier. I closed the app and the new replies suddenly disappeared."
+
+**Why (reproduced):** such a turn starts as a message whose first part is the note "(Claude Code went on by itself …)". Claude Code's text goes on in that same part. When the turn ended, `finishAuto` read "one part" as "nothing came after the note" and took the message out: from the screen as soon as it ended, and from the chat that is saved.
+- The reproduction: the fake agent's turn after a background command. The stored chat had 2 messages, and after a reload the reply was gone.
+
+**Changed:**
+- **The end of the turn:** the turn remembers its note's length. It is empty only when there is no other part and its text is no longer than the note.
+- **Restoring on start:** a reply saved on its own (decision 258) is put back on start only as the chat's last message. A later one in the stored chat was saved after that copy, for example a second turn Claude Code took while the first was still open, and the chat is no longer cut after the restored reply.
+
+**How it was checked:** e2e (`ccbg.spec`, new). A text-only turn Claude Code took by itself is still there when it ends, and after a reload with the chat opened again. The test failed before the change (1 reply instead of 2).
+
+**Not tested on a phone:** the owner's turns with tool cards. They were not taken out by this check (more than one part), so the restore change is the one meant for them, and it is not reproduced here.
+
+**Gate (500, 501):** lint 0; unit 2155 passed; e2e 658 passed, 1 skipped, 0 failed.
+
+## 502. The typed context also reaches a model kept from an earlier list
+
+**Asked:** "you didn't fix the local pc context?" (after 500, the model picker still showed 33K for the owner's endpoint with 60000 typed).
+
+**Why:** decision 500 put the typed context into the abilities of each model read from the endpoint's list. When the endpoint's list does not answer (the PC asleep, or the server not started), the picker keeps that endpoint's models from the last list that did answer (decision 193/420). The kept entries were left as they were, still with the 32K the server had stated then. A restart had the same problem: the cached list was used before the endpoint was asked.
+
+**Changed:**
+- `withOwnContext(models, providers)` (modelcaps.js): gives every model of an endpoint that has a typed context that context. This covers models just listed, kept ones and cached ones.
+- It is applied in three places:
+  - after every model list;
+  - to the cached list on start;
+  - right on Save, so the picker shows the new figure before the list is read again.
+- **Stale lists:** a model list that answers after a newer one was asked for (a second Save, or a slow endpoint) is not used. It was read with the old settings and would put the old context back.
+
+**How it was checked:**
+- **unit:** `modelcaps.test`, `withOwnContext`.
+- **e2e:** `provctx.spec`, new test. The mock endpoint answers once with 32K, then its list fails. 60000 typed shows 60K in the picker, and still 60K after a restart, from the cache.
+  - The slow-list test (500) now runs on its own. With both endpoints in one test, every refresh waited 6 s behind the slow one, and the "emptied → 33K" step timed out.
+
+**Not tested on a phone:** the owner's endpoint itself.
+
+**Gate (502):** lint 0; unit 2156 passed; e2e 660 passed, 1 skipped, 0 failed.
+
+## 503. A rate limit is named for the provider that set it
+
+**Asked:** (error on a reply) "HTTP 429 – rate_limit_error: Rate limit exceeded (minute window). Retry after 26s. / You hit an OpenCode Go usage limit — open the menu to see when it resets." – "not using opencode go model".
+
+**Why:** after a failed reply, any error with "429" or "rate limit" in it got the OpenCode Go note. That included the models of a custom endpoint, Zen and others. Go's usage was then read and a resume was planned at Go's reset, which says nothing about that provider.
+
+**Changed:**
+- `rateLimitNote(model, error)` (transient.js) decides the note:
+  - **An OpenCode Go model:** as before. The note, Go's usage read again, and auto-resume at its reset.
+  - **Any other model:** "<endpoint name> (or OpenCode Zen, or the provider) is limiting how often it can be asked – its own limit, not OpenCode Go. Tap Retry in N s, or switch model."
+    - The wait comes from the provider's own "retry after / try again in" figure (s, ms or minutes). Without one, it reads "in a moment".
+    - Nothing of Go's is read, and no resume is planned.
+
+**How it was checked:**
+- **unit:** `transient.test`, the Go and non-Go notes and the wait figures.
+- **e2e:** `ratelimitnote.spec`, new. The mock endpoint answers with the owner's exact error. The note names "My PC" with "Tap Retry in 26 s", with no Go words and no planned resume. A Go model's limit still gets Go's note. `autoresume.spec` is unchanged and passes.
+
+**Not tested on a phone:** the owner's endpoint itself.
+- **Also** (owner: "ctx for it is now 90k, I hit save. still 33k here. Is it the favorite keeping cache?"): favourites keep only the model's id. The Favorites tab shows the same model entries as All. `provctx.spec` gained that exact case: a favourite on an endpoint saved at 60000, changed to 90000, shows 90K in the Favorites tab. It passes. Its "saved" toast check also accepts the "1 model in the model picker" toast that can replace it first, and the file's tests now run one at a time (one switches the mock endpoint's list off).
+
+**Gate (503):** lint 0; unit 2158 passed; e2e 663 passed, 1 skipped, 0 failed.
+
+## 504. Every error and notice checked for OpenCode Go words on other providers
+
+**Asked:** "can you check all the errors and check if they are all tied to opencode go" (after 503).
+
+**Checked:** every message in src that names OpenCode Go or "Go", and every place that reacts to a limit or a busy provider.
+
+**Already right:**
+- The Zen note checks for a Zen model.
+- The browser CORS note is only for OpenCode's own route.
+- The auto-resume notice only follows a Go limit (since 503).
+- The usage panel is Go's own.
+- Anthropic's rate limit has its own wording.
+
+**Changed:**
+- **"The provider is busy"** (an overloaded 429/5xx) said "this is not your OpenCode Go limit" for every model. Now that clause appears only on a Go model.
+- **The 🧠-off refusal** ("OpenCode Go may not take 🧠 off…") is only sent on OpenCode's route, which serves Zen models too. It now says "OpenCode".
+- **The start screen:** with no Go key, every chat showed "Add your OpenCode Go API key to start chatting", even with your own endpoint, an on-device model or Claude Code ready.
+  - Now that screen only appears when nothing can answer, and it names all four ways in.
+  - Otherwise the chat's usual start screen shows.
+
+**How it was checked:** e2e `ratelimitnote.spec`, 4 new tests:
+- a busy custom endpoint: no Go words;
+- a busy Go model: still says it is not the Go limit;
+- no Go key with an endpoint of your own: the persona's start screen;
+- no key and nothing else: the new wording.
+
+**Not tested on a phone:** these come from the mock provider only.
+
+**Gate (504):** lint 0; unit 2158 passed; e2e 667 passed, 1 skipped, 0 failed.
+
+## 505. Audit batch 1: tools, browser, Linux and files
+
+**Asked:** "go with what you want" – fix what the Sonnet audit found (8 findings in this area, each checked again in the code before fixing).
+
+**Changed:**
+- **Web addresses:**
+  - fetch_url, browser open, screenshots, downloads and redirects refused any site whose name starts with fc, fd or fe80 (fdic.gov, f-droid.org, fcbayern.com) as a "local address". The IPv6 unique-local and link-local test now only looks at IPv6 literals.
+  - IPv4-mapped local addresses are also caught in the hex form the URL parser writes them in (`[::ffff:7f00:1]`).
+- **MCP tool names:**
+  - Two servers whose names cut to the same 20-character slug ("Company Internal Docs A" and "…B") produced the same tool names. The second server took over the first's route, and many providers refuse a request with a duplicate function name.
+  - The second now gets `_2`, `_3`…, named in the servers' own order, so a name means the same tool on every request.
+- **Stopping stdio MCP servers:** removing or switching off a stdio server (in Settings, or with manage_mcp) left its mcp-bridge and program running in Linux. A bridge this run of the app started is now stopped. Linux is not started just for that.
+- **In-app git:**
+  - Restore, Pull and Clone changed the files under the chat's running Python, which kept working on the old copies. Python now reloads them on its next run.
+  - Push, Pull and Clone now renew an expiring GitHub App sign-in first, as Linux commands already did. Before, they sent the expired 8-hour token.
+- **apply_patch:** a patch naming the same file in two sections kept only the second section's change, because both were worked out from the original. The second section now goes on from the first one's result. The same file twice with a move is refused before anything is written.
+- **manage_mod remove** with no one to ask (a scheduled or background reply) deleted the mod and its data. It is now refused, as manage_mcp does.
+- **pc_job kill** stops a command on your computer, so it now counts as a write in plan mode and with Ask first, like shell_job kill.
+
+**How it was checked:** unit tests:
+- `unsafeurl.test` (new): public fc/fd/fe80 names open; loopback, private, unique-local, link-local and mapped local addresses are refused;
+- `mcpcache.test`: two same-slug servers get distinct, correctly routed names;
+- `mcpstdio.test`: stopBridge kills only a bridge this run started, once;
+- `movefile.test`: two sections for one file keep both changes; with a move the patch is refused and nothing is written;
+- `managetools.test`: remove without an asker is refused;
+- `askfirst.test`: pc_job kill is a write.
+
+**Not tested on a phone:** the git renew and the bridge stop need a real GitHub App sign-in and Linux.
+
+**Gate (505):** lint 0; unit 2165 passed; e2e 667 passed, 1 skipped, 0 failed.
+
+## 506. Audit batch 2: roleplay
+
+**Asked:** "go with what you want" – the Sonnet audit's 11 roleplay findings, each checked again in the code before fixing.
+
+**Changed:**
+- **Lorebook import:**
+  - An entry at a depth lost its depth when a Chub/SillyTavern card was imported, and when Chronicle's own export was imported again. The V2 position string ("before_char"/"after_char") was read before SillyTavern's number (4 = at a depth). The number now comes first.
+  - SillyTavern's recursion switches are read and used:
+    - "prevent recursion": the entry's text starts no other entry;
+    - "exclude recursion": only the messages can start it, not another entry.
+  - Both are written back on export.
+- **Exporting a lorebook on its own:** the lorebook editor has an ⤴ Export button that saves a SillyTavern World Info file. FEATURES listed World Info export, but only a character's own book could leave the app, inside its card. The file imports back with every setting.
+- **Card export:**
+  - An imported card's own creator notes are written, not the app's 80-character summary of them.
+  - The nickname and the group-only greetings are written too; import already read them.
+- **Group-only greetings** (V3 cards) are now swipes of a group chat's opening. Before, they were imported and never used.
+- **Picture tags:** a prompt with brackets in it, such as `a girl (smiling softly), (masterpiece:1.2)`, was cut at the first ")" and the rest showed in the reply. The tag now runs to the ")" that closes it, counting the brackets inside.
+- **Fix marks:** an inch mark (5'6", a 6" blade) counted as a speech quote, and its odd count closed the paragraph with a stray quote. A `"` right after a digit is no longer counted.
+- **Mood guesses:**
+  - "human", "humble" and "humid" no longer read as humming, so happy.
+  - "shakes hands" and "shakes her head" no longer read as shaking with fear.
+  - A few similar false starts are left out: crystal, saddle, sober, stunning, snapshot.
+- **Preset page:**
+  - A field a preset leaves to Standard was shown blank. The next save wrote the blank into the preset, so Standard's author's note, prefill and the rest stopped applying to every chat using it.
+  - Such a field now shows Standard's value and keeps following Standard unless it is changed on the preset's page.
+- **Samplers changed by the assistant** (roleplay_presets set samplers) replaced the whole set, losing an imported stop list. Only the named ones change now, and null clears one.
+
+**How it was checked:**
+- **unit:** `rpaudit506.test` (new). It covers:
+  - the depth entry from a SillyTavern card and from Chronicle's own export;
+  - the recursion switches in activeLore;
+  - the World Info round trip of every field;
+  - creator notes, nickname and group greetings on export;
+  - prompts with brackets (and an unfinished tag, and two on a line);
+  - inch marks;
+  - the moods, both the false ones and humming/shaking still counting;
+  - the sampler merge.
+- **e2e:**
+  - `rppresetfollow.spec`: a preset field left to Standard shows Standard's value, follows a change to Standard, and becomes the preset's own once changed. It fails without the fix: the field was blank.
+  - `loreexport.spec`: ⤴ Export saves the World Info file with the depth entry.
+
+**Not tested on a phone:** sharing the exported file there (Android's share sheet).
+
+**Gate (506):** lint 0; unit 2175 passed; e2e 669 passed, 1 skipped, 0 failed.
+
+## 507. Audit batch 3: chat engine and providers
+
+**Asked:** "go with what you want" – the Sonnet audit's 10 findings for the chat engine and the providers, each checked again in the code before fixing.
+
+**Changed:**
+- **Fallback model:** once it takes over, it answers the rest of the reply. Before, every later tool step went back to the model that was not answering: three tries, about 16 s of waiting, then a switch again. It also gets its own 🧠 level and prompt; one the first model took could be refused by it.
+- **Continue:**
+  - It is tried again, twice, after a provider hiccup before anything came (it was only a toast).
+  - Its tool steps go as text, since no tools are sent with it; some providers refuse tool turns without tools.
+  - Its tokens are counted.
+- **Your own (OpenAI-compatible) endpoint:**
+  - It is asked for its token counts (`stream_options.include_usage`). Before, it never was, so OpenAI, DeepSeek and the like showed nothing under the reply, in the usage history or in the daily budget.
+  - A reasoning model there offers 🧠 Low / Medium / High, and the level is sent as `reasoning_effort`.
+  - A server that does not know either parameter refuses the request. It is then sent again without it, and left out for that model from then on, as with refused samplers (decision 286).
+  - **While its model list does not answer:**
+    - Tools / Vision switched on the endpoint now reach the models kept from its earlier list, where the switches decided them (the list said nothing).
+    - A model name only typed in, then taken out, leaves the picker.
+  - A context typed anew for it replaces a limit learned from an earlier "too long" refusal. The smaller learned one kept winning after the server was started with a bigger window.
+- **The last endpoint removed or switched off** (no OpenCode Go key) now empties the picker. Its models stayed in it, pickable and failing.
+- **Anthropic (Claude) endpoint:** saving it kept its context at 32768, from the hidden field. That figure was used for models named by hand when its list could not be read. Its own context now stays.
+- **Zen's free models without a Go key** no longer count as "something to chat with". Send needs the key for them, and it opened Settings while the app said a model was there.
+- **👁 on every model row** (decision 42, written down and never built): the list says whether a model sees images, and it can be wrong or silent.
+  - The 👁 next to the ☆ says otherwise for that model (✎ marks it as yours); a second tap goes back to the list.
+  - Pictures can then be attached to it, and the picture tools hand it images directly.
+  - A tap on the row itself still picks the model.
+
+**How it was checked:**
+- **unit:**
+  - `modelcaps.test`: which abilities the switches decided, and that they follow the switches on kept models;
+  - `modelprice.test`: Zen without a key.
+- **e2e:**
+  - `flaky.spec`, new: the fallback answers every later tool step; the overloaded model is asked only on the first. It fails without the fix: 3 more requests to the first model.
+  - `cutoff.spec`, new: Continue after a 520 goes on.
+  - `ownendpoint.spec` (new): token counts asked for and shown; a server that refuses stream_options gets the request again without it, and not again; a reasoning model's 🧠 levels and the level sent; the 👁 toggle.
+  - `provctx.spec`, new:
+    - Vision switched on while the list is down reaches the kept model;
+    - a typed context clears the learned limit of that endpoint only;
+    - the last endpoint removed empties the picker.
+- A first full run caught that a tap on the middle of a model row landed on the 👁 badge, which was then among the badges. The 👁 moved next to the ☆.
+
+**Not tested on a phone:** real providers' answers to stream_options and reasoning_effort.
+
+**Gate (507):** lint 0; unit 2177 passed; e2e 678 passed, 1 skipped, 0 failed.
+
+## 508. Audit batch 4: Claude Code and agent chats
+
+**Asked:** "go with what you want" – the Sonnet audit's 6 Claude Code findings, each checked again in the code before fixing.
+
+**Changed:**
+- **Background tasks end with their session.** A command Claude Code left running stayed "running" on the helpers chip, held the keep-alive and its notification, and could not be stopped from there. This happened when its session was gone: Stop or Restart on the card, the bridge gone, or a retry, edit or persona change starting a new session or a copy. The session's tasks now end when it closes or is replaced, and an agent's tasks end when its connection goes.
+- **Stop takes away an open permission question.** It stayed on screen after Stop, and came before the next turn's questions, with an answer the agent no longer waited for. The end of the turn takes it away too.
+- **A chat started from the Claude Code card records where each message is in the session.** Before, only a chat that had picked a Claude Code model did. So Retry or an edit there always started a new session with the chat as text, not a copy of the session (decision 253).
+- **Pictures are named with every message they came with.** A message only with a picture, a picture of an earlier message (to a new session), or one that never reached Claude Code: only the last message's pictures were named. The pictures are in the chat's folder, and Claude Code opens them with Read.
+- **A picker refused while Claude Code writes changes nothing.** "Wait for Claude Code to finish" still cleared "start new chats on Claude Code" first.
+- **A skill's own files are found from Claude Code.** An imported plugin's `${CLAUDE_SKILL_DIR}` became `/workspace/skills/<name>`, Chronicle's own runner's path, which does not exist in Claude Code's Linux. The SKILL.md written for Claude Code now names `/root/.claude/skills/<name>`, where its files are.
+
+**How it was checked:**
+- **unit:**
+  - `ccbg.test`: a closed session's tasks end, and another session's stay;
+  - `ccskills.test`: the skill paths.
+- **e2e**, each failing without the fix:
+  - `acp.spec`: Stop while the agent asks; the question sheet goes.
+  - `ccsession.spec`: a card chat's edited message goes on in a copy of the session.
+  - `ccfiles.spec`: an earlier picture is named to a new session.
+
+**Not tested on a phone:** the bridge going away with a task running.
+
+**Gate (508):** lint 0; unit 2179 passed; e2e 680 passed, 1 skipped, 1 failed. The failure was `cctoolpicks.spec:12`, a send that waited 30 s in the full run. It passed alone three times in a row.
+
+## 509. Audit batch 5: on-device text and speech
+
+**Asked:** "go with what you want" – the Sonnet audit's 10 on-device findings, each checked again in the code before fixing.
+
+**Changed:**
+- **Translating a transcript with an on-device model:**
+  - It gets parts of about 1,200 characters, not 3,500, and up to 2,048 tokens to write each one out. A part longer than the reply length was cut, and the rest of it never translated; Japanese or Thai take many more tokens than English.
+  - A part that is still cut is now said in the status, not passed off as the whole translation.
+- **Voice mode in a roleplay:**
+  - With "read only dialogue" and "skip *actions*", the reply so far is filtered as one, up to where no quote and no action is left open, and what is new in it is said.
+  - Before, it was filtered a sentence at a time: narration with no quote in it was read aloud, and an action over two sentences kept its words.
+  - A reply with no dialogue at all is still read whole, as 🔊 does.
+- **A text-to-speech engine that fails to start** is let go, so the next speak tries it again and is told when it fails. Before, it was kept, and every later speak() or voices() waited forever: voice mode froze on "Speaking", and Settings › Voice on "Loading voices…".
+- **LiteRT-LM:**
+  - **"GPU only" after a GPU start once closed the app:** choosing it now tries the GPU again. The model was kept on the CPU for good, whatever was chosen.
+  - **A real error mid-reply** (for example "Input token ids are too long") is said as an error. It was shown as a reply cut at its length, with a Continue that failed the same way. Only the engine's own words for a full context ("Max number of tokens reached…") count as a cut; Stop is a stop.
+  - **A failed load is put down to the chat length** (and the length setting reset) only when a longer length than the model's own was asked for. A missing file or another failure no longer resets it.
+- **Auto read-aloud** reads only a reply of the chat on screen. A Claude Code reply finishing in another chat was read in this chat's voice.
+- **Voice mode ends when another chat is opened.** It stayed on "Thinking" or "Speaking" with nothing to stop, and holding the mic did nothing.
+- **A one-file model downloaded part of the way** (a GGUF, a LiteRT-LM file) shows "Resume · N to go" and "Delete the N downloaded", as folder models did. The model list now reports its `.part`.
+- **Transcribing** lets the image engine go and unloads a chat model left in memory (unless a reply is using it) before the speech model loads. A long file beside both could have Android close the app.
+
+**How it was checked:**
+- **unit:** `speech.test` (new): where a growing reply can be read (open quotes and actions), and strict dialogue-only.
+- **e2e:** `voicemode.spec`, new: a roleplay reply streamed in pieces is read as its dialogue only. It fails without the fix: the narration was read.
+- **Java:** compileReleaseJavaWithJavac. The LiteRT-LM limit message was taken from the library itself.
+
+**Not tested on a phone:** the TTS engine failure, the LiteRT GPU retry and error/limit wording at run time, the partial download rows, and memory during a transcription.
+
+**Gate (509):** lint 0; unit 2181 passed; e2e 682 passed, 1 skipped, 0 failed.
+
+## 510. Audit batch 6: images and LoRAs
+
+**Asked:** "go with what you want" – the Sonnet audit's 4 image findings, each checked again in the code before fixing.
+
+**Changed:**
+- **A LoRA download is no longer deleted by listing the LoRAs.** Listing them (deleting another, adding one, a chat picture with LoRAs) deleted every `*.safetensors.part` in the folder: a Civitai download still running failed, and one left by a closed app could never be resumed. A LoRA copied in from the file picker now has its own hidden name (`.<name>.importing`), and only those leftovers are cleared.
+- **The settings text** (📋 Settings, the PNGs the history exports, Use these settings) now keeps:
+  - Anima Turbo's ER SDE and Res Multistep samplers, with their CFG (both were left out);
+  - its CFG on part of the steps (`CFG part`);
+  - its LoRAs (`LoRAs: "file:strength; …"`).
+
+  All of them are read back.
+- **The 4× copy of a chat picture** is kept in the history with the LoRAs' trigger words in its prompt, as the 1× copy has them.
+
+**How it was checked:**
+- **unit:** `imageparams.test`, the round trip of sampler, CFG, CFG part and LoRAs.
+- **Java:** compileReleaseJavaWithJavac.
+
+**Not tested on a phone:** a LoRA download while the list is refreshed.
+
+## 511. Audit batch 7: memory, backup and data
+
+**Asked:** the same – the audit's 6 findings here.
+
+**Changed:**
+- **A chat's notes in the memory list** (several bullets, up to 650 characters) are no longer cut to a fact's 300 when saved, even when only moved to another persona.
+- **Smart memory finds a changed memory by its new wording.** A learned update, Shorten, and a memory change undone or redone with a reply's version kept the old wording's vector.
+- **Merge restore and sync** now also add the Skills page's skills, recipes, regex scripts, hooks and mods. Replace brought them back; Merge left them behind without a word.
+- **A stretch of chat no model could note** (offline, every model failed) is read again next time. It was marked done and never noted.
+- **Over the memory cap, a chat's notes go before learned facts.** There is one per chat, and they pushed out long-standing facts as chats piled up.
+- **Deleting a chat** removes its files' git history too; it stayed in the database for good, and in exports. **Delete all chats** also removes every chat's search index and git history, and the living lorebooks that were a chat's own, as deleting one chat does.
+
+**How it was checked:**
+- **unit:**
+  - `memoryselect.test`: notes before facts at the cap; an update drops the vector;
+  - `backuprestore.test`: Merge adds the five lists.
+
+**Not tested on a phone:** the notes stretch retried after a failure.
+
+**Gate (510, 511):** lint 0; unit 2185 passed; e2e 681 passed, 1 skipped, 1 failed.
+- The failure was `cctoolpicks.spec:12` again (also the one in 508). The cause was the pictures test added in 508 (`ccfiles.spec`): it used the same bridge port (21857), so the two clashed when they ran at the same time.
+- It moved to 21871, and both now pass run together.
+
+## 512. Audit batch 8: chat UI, skills and automation
+
+**Asked:** "go with what you want" – the Sonnet audit's last 9 findings, each checked again in the code before fixing.
+
+**Changed:**
+- **A slash command or snippet** takes what you typed as it is. `$$`, `$&`, `` $` `` and `$'` in it (shell, regex, prices) were read as replacement patterns, and the text sent was altered.
+- **An Excel attachment with a blank shared string** (a cell holding a space, an empty one) no longer shifts every string after it into the wrong cell. A cell names its string by its place in the list, and blank ones were dropped. A Word paragraph written as `<w:p …/>` no longer swallows the next one.
+- **Plan mode:** "Approve, but use TypeScript" or "Rejected step 3 – change it" is a change asked for. Before, any answer starting with "approve" ran the plan unchanged, and any starting with "reject" dropped it. Only a bare approve or reject is one now.
+- **The versions of an edited message** each keep the @file snapshot and the picture notes they were sent with. These stayed with the message whichever version was shown: lost on going back, or sent with a version that never had them.
+- **A SKILL.md with a YAML block description** (`description: >-` or `|` and indented lines, common in Claude skills) imports with the text, not the marker. This is the description the model decides by.
+- **▶ Run now on a repeating task** runs it once and keeps its time of day. It set the next run to now, and every later run moved to that time. A one-off is done after it, as before.
+- **A recipe's text above its first "## step"** (how to go about it all) goes with the first step. It was read and never sent.
+- **A scheduled recipe** leaves its runs in ⏰ Scheduled, as other tasks do. One the chat was too busy for runs on a later tick, instead of being lost for that day.
+- **Updating a mod you had switched off** keeps it off. It was switched on again and started, with whatever permissions it had.
+
+**How it was checked:** unit tests:
+- `attachpdf.test`: blank shared strings; a self-closed Word paragraph;
+- `askfirst.test`: plan answers, and $ patterns in a snippet;
+- `skills.test`: block descriptions;
+- `autonomy.test`: Run now;
+- `recipes.test`: the text above the first step.
+
+**Not tested on a phone:** a scheduled recipe in a busy chat.
+
+**Gate (512):** lint 0; unit 2192 passed; e2e 682 passed, 1 skipped, 0 failed.
+
+## 513. A helper job can be done by one of your personas
+
+**Asked:** "when calling a helper/delegate subagent. Can it be assigned a persona?" … "yes, no memories. So it can choose to assign a persona or none. default is none."
+
+**Changed:** `delegate` (Chronicle's models) and `ask_model` (Claude Code calling one of Chronicle's models) take an optional `persona`. Left out, the default, the helper is a plain one, as before. Named (its name or id, any case), the persona does the job:
+- its instructions become the helper's role (`## Who you are: <name>`, before the helper's own rules), with {{char}} / {{user}} filled in;
+- its own model is used, when it has one in the list and the call names no model;
+- its tools are the ones its chats get – its groups, single picks and kits – within the call's `tools` (none / read / full). A persona with tools off answers without any;
+- its memories are not given.
+
+The persona names (up to 40) are in delegate's description, and `list_models` lists them for Claude Code. A name two personas share asks for the id, and an unknown one says which there are. The answer says it was done as that persona.
+
+**How it was checked:**
+- **unit:** `findmodel.test`:
+  - finding a persona by id or name, and two of a name;
+  - persona is optional in both tools and absent when there are none;
+  - list_models names them.
+- **e2e:** `delegate.spec` (new):
+  - a persona with its own model and no tools: the helper's request goes to that model, with the persona's prompt as its role, and no tools though "read" was asked;
+  - a persona with files and Python off: its helper gets web_search but not read_file;
+  - the plain helper test is unchanged and passes.
+
+**Not tested on a phone:** ask_model from a real Claude Code session with a persona. It goes the same way as delegate (the helper code is shared), and is checked here through its schema only.
+
+**Gate (513):** lint 0; unit 2194 passed; e2e 684 passed, 1 skipped, 0 failed.

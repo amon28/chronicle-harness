@@ -1038,7 +1038,12 @@ public class FolderPlugin extends Plugin {
             call.reject("The folder is not empty", "NOT_EMPTY");
             return;
         }
-        call.resolve(new JSObject().put("ok", f.delete()));
+        // refused (a read-only or cloud folder, a file in use): an error, not "ok": false that no caller looked at (477)
+        if (!f.delete()) {
+            call.reject("Android could not delete it (the folder's app refused)");
+            return;
+        }
+        call.resolve(new JSObject().put("ok", true));
     }
 
     /**

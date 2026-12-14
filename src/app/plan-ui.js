@@ -101,7 +101,7 @@ function openScheduled() {
         if (t.when) {
           const r = acceptEvent(t, testEvent(t)); // a test run: its message says nothing happened
           if (!r.ok) return toast(r.why.replace(/^skipped – /, 'Not now – '));
-        } else t.next = Date.now() - 1;
+        } else t.runNow = true; // decision 512: once now – its time of day stays (next was set to now, and every later run moved to it)
         persist(c);
         hooks.runSchedulesNow?.();
         if (state.runs.has(c.id)) toast('The chat is busy – it runs as soon as the current reply is done');

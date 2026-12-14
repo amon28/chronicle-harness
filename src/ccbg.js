@@ -98,6 +98,20 @@ export function endConvTasks(convId, state = 'stopped') {
   if (changed) emit();
 }
 
+/** A session closed or replaced (decision 508): the tasks it ran went with it, whichever chat showed them. */
+export function endSessionTasks(sid, state = 'stopped') {
+  if (!sid) return;
+  let changed = false;
+  for (const m of byConv.values())
+    for (const t of m.values()) {
+      if (t.sid !== sid || !bgLive(t)) continue;
+      t.state = state;
+      t.endedAt = Date.now();
+      changed = true;
+    }
+  if (changed) emit();
+}
+
 export function _resetBg() {
   byConv.clear();
 }

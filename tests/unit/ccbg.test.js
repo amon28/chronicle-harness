@@ -49,3 +49,15 @@ describe("Claude Code's background tasks (decision 284)", () => {
     expect(bgOf('c2')[0].state).toBe('stopped');
   });
 });
+
+import { endSessionTasks, noteTask as nt508, bgOf as bo508, bgLive as bl508 } from '../../src/ccbg.js';
+describe('a session closed or replaced (decision 508)', () => {
+  it('ends the reported tasks it ran, in whichever chat, and leaves other sessions’ tasks running', () => {
+    nt508('c508', 'sOld', { id: 't1', reported: true });
+    nt508('c508', 'sNew', { id: 't2', reported: true });
+    endSessionTasks('sOld');
+    const ts = bo508('c508');
+    expect(bl508(ts.find((t) => t.id === 't1'))).toBe(false);
+    expect(bl508(ts.find((t) => t.id === 't2'))).toBe(true);
+  });
+});

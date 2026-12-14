@@ -36,3 +36,20 @@ describe('Word, Excel and PowerPoint files are read (decision 270)', async () =>
     expect(officeToText(p, 'pptx').text).toBe('--- Slide 1 ---\nTitle\n\n--- Slide 2 ---\nSecond');
   });
 });
+
+describe('a spreadsheet with blank shared strings (decision 512)', async () => {
+  const { zipSync, strToU8 } = await import('fflate');
+  const { officeToText } = await import('../../src/files.js');
+  it('keeps every cell on its own string', () => {
+    const x = zipSync({
+      'xl/workbook.xml': strToU8('<workbook><sheets><sheet name="S" sheetId="1"/></sheets></workbook>'),
+      'xl/sharedStrings.xml': strToU8('<sst><si><t xml:space="preserve"> </t></si><si><t/></si><si><t>Name</t></si><si><t>Bob</t></si></sst>'),
+      'xl/worksheets/sheet1.xml': strToU8('<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>2</v></c><c r="B1" t="s"><v>3</v></c></row></sheetData></worksheet>'),
+    });
+    expect(officeToText(x, 'xlsx').text).toBe('--- Sheet S (1 rows) ---\nName,Bob');
+  });
+  it('a Word paragraph written as <w:p .../> does not swallow the next one', () => {
+    const doc = zipSync({ 'word/document.xml': strToU8('<w:document><w:body><w:p w:rsidR="1"/><w:p><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p></w:body></w:document>') });
+    expect(officeToText(doc, 'docx').text).toBe('One\nTwo');
+  });
+});

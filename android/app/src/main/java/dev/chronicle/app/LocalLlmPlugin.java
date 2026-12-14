@@ -66,6 +66,7 @@ public class LocalLlmPlugin extends Plugin {
     // every turn, and the whole conversation read again
     private String askedBackend = "";
     private String loadedNote = "";
+    private static final String NOT_DOWNLOADED = "the model is not downloaded";
     private int loadedTokens = 0;
     private boolean loadedDraft = false;
     private boolean askedDraft = false;
@@ -173,7 +174,7 @@ public class LocalLlmPlugin extends Plugin {
      */
     private String loadEngine(String name, String backend, int maxTokens, boolean draft, int ownTokens) throws Exception {
         File f = ModelStorePlugin.inDir(getContext(), name);
-        if (!f.exists()) throw new IllegalStateException("the model is not downloaded");
+        if (!f.exists()) throw new IllegalStateException(NOT_DOWNLOADED);
         boolean sameBackend = backend.equals(loadedBackend) || backend.equals(askedBackend) || "auto".equals(backend);
         if (engine != null && name.equals(loadedName) && sameBackend && maxTokens == loadedTokens && draft == askedDraft) return loadedBackend + loadedNote;
         release();
@@ -182,6 +183,12 @@ public class LocalLlmPlugin extends Plugin {
         ExperimentalFlags.INSTANCE.setEnableBenchmark(true); // tokens/s and time to first token, reported with each reply
         String guard = "gpu-init-running:" + name;
         boolean gpuCrashed = prefs().getBoolean(guard, false);
+        // decision 509: "GPU only" chosen for it is a request to try again – a model whose GPU start once closed the
+        // app was kept on the CPU for good, whatever was chosen (llama.cpp models have their own "Try the GPU again")
+        if (gpuCrashed && "gpu".equals(backend)) {
+            prefs().edit().remove(guard).commit();
+            gpuCrashed = false;
+        }
         Exception gpuError = null;
         if (!"cpu".equals(backend) && !gpuCrashed) {
             prefs().edit().putBoolean(guard, true).commit();
@@ -345,7 +352,9 @@ public class LocalLlmPlugin extends Plugin {
                 try {
                     loadEngine(name, backend, maxTokens, draft, ownTokens);
                 } catch (Throwable e) {
-                    loadFailed = true; // said with the error: the model did not load (decision 307)
+                    // said with the error: the model did not load at the longer chat length asked for (decision 307) –
+                    // only then (decision 509: a missing file or any load failure reset the user's length setting)
+                    loadFailed = ownTokens > 0 && maxTokens > ownTokens && !NOT_DOWNLOADED.equals(e.getMessage());
                     throw e;
                 }
                 if (cancelled.remove(id)) {
@@ -466,7 +475,12 @@ public class LocalLlmPlugin extends Plugin {
                         convSeen.add(new String[] { "assistant", out.toString() });
                     }
                 }
-                emitDone(id, out.toString(), stopped ? String.valueOf(failed[0].getMessage()) : null, bench);
+                // decision 509: a real error (not a Stop, not the reply's length) is said as one – it was shown as a cut
+                // reply with a Continue that failed the same way
+                String why = stopped ? String.valueOf(failed[0].getMessage()) : null;
+                boolean wasStop = cancelled.remove(id) || (why != null && why.toLowerCase().contains("cancel"));
+                boolean isError = stopped && !wasStop && !LIMIT.matcher(why).find();
+                emitDone(id, out.toString(), why, bench, isError);
                 // a stopped or failed turn leaves the model's state unknown: read the history again next time
                 if (stopped && !oneShot) closeConv();
             } catch (Throwable e) {
@@ -492,7 +506,17 @@ public class LocalLlmPlugin extends Plugin {
     }
 
     private void emitDone(String id, String text, String stopped, BenchmarkInfo bench) {
+        emitDone(id, text, stopped, bench, false);
+    }
+    /**
+     * What a reply stopped at its length says – LiteRT-LM's own words: "Max number of tokens reached, the context window
+     * is full" (or "… out of bounds"). Not "Input token ids are too long": that prompt never fit, an error.
+     */
+    private static final java.util.regex.Pattern LIMIT = java.util.regex.Pattern.compile("(?i)max number of tokens reached|context window (is full|out of bounds)");
+
+    private void emitDone(String id, String text, String stopped, BenchmarkInfo bench, boolean error) {
         JSObject d = new JSObject();
+        if (error) d.put("error", true);
         d.put("id", id);
         d.put("text", text);
         d.put("backend", loadedBackend + (loadedDraft ? "+draft" : ""));

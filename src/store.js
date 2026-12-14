@@ -291,7 +291,7 @@ const kvPut = (key, value) => db().then((d) => new Promise((res, rej) => {
 // API keys and tokens are kept out of IndexedDB on Android: they're encrypted with a key in the
 // Android Keystore by the native SecureStore plugin. The web build keeps them with the settings.
 const SecureStore = Capacitor.isNativePlatform() ? registerPlugin('SecureStore') : null;
-const TOP_SECRETS = ['apiKey', 'exaKey', 'ghToken', 'microlinkKey', 'githubToken', 'githubRefresh', 'githubSshKey'];
+const TOP_SECRETS = ['apiKey', 'exaKey', 'ghToken', 'microlinkKey', 'githubToken', 'githubRefresh', 'githubSshKey', 'civitaiKey'];
 let secretsJson = null; // last written blob, to skip needless writes
 let secureOk = !!SecureStore;
 let onSecretsLost = null;
@@ -532,6 +532,21 @@ export const vectors = {
   get: (id) => kvGet('vec:' + id).then((v) => v || null).catch(() => null),
   put: (id, v) => kvPut('vec:' + id, v),
   remove: (id) => kvDel('vec:' + id),
+};
+/**
+ * Pictures made in chats (decision 486), kept apart from the chats: a Blob each under "pic:<id>", the chat holding only
+ * "ocmpic:<id>" (picstore.js). A chat of hundreds of pictures was hundreds of MB in the page's memory – the WebView
+ * process Android ends in the background – and was copied again on every save.
+ */
+export const pics = {
+  keys: () => db().then((d) => new Promise((res, rej) => {
+    const r = d.transaction(KV_STORE).objectStore(KV_STORE).getAllKeys(IDBKeyRange.bound('pic:', 'pic:\uffff'));
+    r.onsuccess = () => res((r.result || []).map((k) => String(k).slice(4)));
+    r.onerror = () => rej(r.error);
+  })),
+  get: (id) => kvGet('pic:' + id).then((v) => v || null),
+  put: (id, blob) => kvPut('pic:' + id, blob),
+  remove: (id) => kvDel('pic:' + id),
 };
 export const art = {
   keys: artKeys,

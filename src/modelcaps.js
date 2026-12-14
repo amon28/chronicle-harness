@@ -34,27 +34,68 @@ export function modelCost(m = {}) {
 }
 
 /** → { tools, vision, reasoning, context, output, cost } for a raw model entry m of provider p ({ tools, vision, context }). */
+/**
+ * Decision 500: the context the user typed for an endpoint, or 0 when the field was left empty (then the endpoint's own
+ * figure counts). Saved before 500 without the flag: any number but the form's old default (32768) was typed.
+ */
+export function ownContext(p = {}) {
+  const n = Number(p.context) || 0;
+  if (p.contextSet === true) return n;
+  if (p.contextSet === false) return 0;
+  return n && n !== 32768 ? n : 0;
+}
+
+/**
+ * Decision 502: every model of an endpoint with a context typed for it takes that context – also the ones kept from its
+ * last good model list (an endpoint that does not answer /models this time keeps its earlier entries, with the
+ * figure that list gave) and the ones the app starts with from its cache. → the list, changed entries copied.
+ */
+export function withOwnContext(models = [], providers = []) {
+  const byId = new Map((providers || []).map((p) => [p.id, p]));
+  return models.map((m) => {
+    const p = m?.source === 'custom' ? byId.get(m.providerId) : null;
+    if (!p) return m;
+    let out = m;
+    const n = ownContext(p);
+    if (n && m.limit?.context !== n) out = { ...out, limit: { ...(out.limit || {}), context: n } };
+    // decision 507: the endpoint's Tools / Vision switches, where they decided it (the list said nothing), on a model
+    // kept from an earlier list too – switched while the endpoint did not answer, they changed nothing
+    const tools = p.tools !== false;
+    if (m.switches?.tools && out.capabilities?.tools?.supported !== tools) out = { ...out, capabilities: { ...(out.capabilities || {}), tools: { supported: tools } } };
+    const vision = !!p.vision;
+    if (m.switches?.vision && (out.modalities?.input || []).some((x) => /image/.test(x)) !== vision) out = { ...out, modalities: { ...(out.modalities || {}), input: vision ? ['text', 'image/jpeg', 'image/png'] : ['text'] } };
+    return out;
+  });
+}
+
 export function modelAbilities(m = {}, p = {}) {
   const params = Array.isArray(m.supported_parameters) ? m.supported_parameters.map(String) : null;
   const caps = m.capabilities && typeof m.capabilities === 'object' ? m.capabilities : {};
   const inMods = m.architecture?.input_modalities || m.modalities?.input || (typeof m.architecture?.modality === 'string' ? m.architecture.modality.split('->')[0].split('+') : null);
 
   let tools = p.tools !== false;
+  let toolsListed = true;
   if (params) tools = params.includes('tools');
   else if (typeof caps.function_calling === 'boolean') tools = caps.function_calling;
   else if (typeof caps.tools?.supported === 'boolean') tools = caps.tools.supported;
   else if (typeof caps.tool_call === 'boolean') tools = caps.tool_call;
+  else toolsListed = false;
 
   let vision = !!p.vision;
+  let visionListed = true;
   if (Array.isArray(inMods)) vision = inMods.some((x) => /image/i.test(String(x)));
   else if (typeof caps.vision === 'boolean') vision = caps.vision;
+  else visionListed = false;
 
   let reasoning = false;
   if (params) reasoning = params.includes('reasoning') || params.includes('include_reasoning');
   else if (typeof caps.reasoning?.supported === 'boolean') reasoning = caps.reasoning.supported;
   else if (typeof caps.reasoning === 'boolean') reasoning = caps.reasoning;
 
-  const context = num(m.top_provider?.context_length) || num(m.context_length) || num(m.limit?.context) || num(m.context_window) || num(m.max_context_length) || num(m.max_model_len) || num(p.context) || 32768;
+  // decision 500: a context typed for the endpoint is what it is (the user knows the server they started); else the
+  // model list's own figure, else the endpoint's field, else 32K
+  const context = ownContext(p) || num(m.top_provider?.context_length) || num(m.context_length) || num(m.limit?.context) || num(m.context_window) || num(m.max_context_length) || num(m.max_model_len) || num(p.context) || 32768;
   const output = num(m.top_provider?.max_completion_tokens) || num(m.limit?.output) || num(m.max_output_tokens) || num(m.max_completion_tokens) || undefined;
-  return { tools, vision, reasoning, context, output, cost: modelCost(m) };
+  // which came from the endpoint's own switches (decision 507): they follow the switches on models kept from an earlier list
+  return { tools, vision, reasoning, context, output, cost: modelCost(m), switches: { tools: !toolsListed, vision: !visionListed } };
 }

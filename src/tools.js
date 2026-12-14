@@ -199,7 +199,7 @@ export function toolDefs(enabled, extra = []) {
           cfg: { type: 'number', description: "Optional: how closely it follows the prompt (1–15): lower is looser, higher sticks to the words. Usual models 5–9; the fast and Turbo ones are made for 1 (1.5–3 at most, and above 1 they take twice as long). Default: the user's setting (listed above per model)" },
           seed: { type: 'integer', description: '0 to 2147483647. Leave out for a new picture. To make a variation of one you made, give its seed (in the result) with a changed prompt: the layout stays' },
           sampler: { type: 'string', enum: IMAGE_SAMPLERS, description: "dpm = DPM++ 2M, sharp; dpm_karras cleaner at few steps; dpm_sde more detail; euler steady; euler_a softer and more varied; lcm only for fast 8-step models; er_sde and res_multistep for Anima Turbo. Each model has only some (listed above). Default: the user's setting (Z-Image/FLUX use their own)" },
-          start_from: { type: 'string', description: 'Optional: a picture in the workspace to start from (e.g. images/image-42.png, a photo the user gave) – the new picture keeps its layout and changes it as the prompt says. With an Anima Turbo model it is a guide: its layout and pose are kept and everything else is drawn anew from the prompt (no change amount, no mask)' },
+          start_from: { type: 'string', description: 'Optional: a picture in the workspace to start from (e.g. images/image-42.png, a photo the user gave) – the new picture keeps its layout and changes it as the prompt says. With an Anima Turbo model that has no picture encoder it is a guide: its layout and pose are kept and everything else is drawn anew from the prompt (no change amount, no mask); one with a picture encoder starts from it like the others (change amount and mask work)' },
           change: { type: 'number', description: 'With start_from: how much to change it, 0.1 (a touch) to 0.95 (only the layout stays); default 0.6. With a mask it applies to the masked part only (default 0.85: redrawn freely; lower keeps more of it)' },
           mask: { type: 'string', description: "Optional, with start_from – inpainting: a black-and-white picture in the workspace, the start picture's shape, white where it is to be made anew and black where it is kept exactly (e.g. one you drew with the shell). The prompt should describe the whole picture as it should be" },
           mask_areas: {
@@ -218,7 +218,7 @@ export function toolDefs(enabled, extra = []) {
   if (enabled.web && enabled.delegate) t.push(...deepResearchDefs());
   // asking for addresses on the user's own network (decision 271): for the chat's own model only
   if ((enabled.web || enabled.browser) && !enabled.helper && !enabled.noLan) t.push(...lanDefs());
-  if (enabled.delegate) t.push(...delegateDefs(enabled.agents || [], enabled.models || [], enabled.helperName || ''));
+  if (enabled.delegate) t.push(...delegateDefs(enabled.agents || [], enabled.models || [], enabled.helperName || '', enabled.helperPersonas || []));
   if (enabled.claudecode) t.push(...claudeCodeDefs(enabled.claudecode)); // the user's Claude Code in Linux (decision 167)
   if (enabled.autonomy)
     t.push(

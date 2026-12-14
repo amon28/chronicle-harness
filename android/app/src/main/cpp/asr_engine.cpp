@@ -74,8 +74,15 @@ struct Asr {
     const llama_vocab *vocab = nullptr;
     llama_sampler *smpl = nullptr;
     int n_batch = 1024;
+    int lanes = 1; // sequences the context holds (decision 472)
     std::string backend = "cpu";
+    // decision 484: the audio encoder ("hearing") on a device of its own – the GPU, or the NPU – while the text is written
+    // on the CPU. What it needs to be put back on the CPU when that device fails mid-run
+    ggml_backend_dev_t hear = nullptr;
+    std::string mmproj_path;
+    int n_threads = 4;
     std::atomic<bool> stop{false};
+    long read_ms = 0, write_ms = 0; // decision 472: reading a piece (its audio and prompt) and writing its text, summed
     ~Asr() {
         if (smpl) llama_sampler_free(smpl);
         if (mtmd) mtmd_free(mtmd);
@@ -84,10 +91,28 @@ struct Asr {
     }
 };
 
-static Asr *load_on(const std::string &model, const std::string &mmproj, int n_threads, std::string &err, ggml_backend_dev_t dev);
+static Asr *load_on(const std::string &model, const std::string &mmproj, int n_threads, std::string &err, ggml_backend_dev_t dev, int lanes = 1, ggml_backend_dev_t hear = nullptr);
 
-Asr *load(const std::string &model, const std::string &mmproj, int n_threads, std::string &err, void *device) {
+/** The audio part made again on the CPU (decision 484): the device it was on failed. False when that cannot be done either. */
+static bool hear_on_cpu(Asr *a) {
+    if (!a || !a->hear) return false;
+    mtmd_context_params mcp = mtmd_context_params_default();
+    mcp.use_gpu = false;
+    mcp.print_timings = false;
+    mcp.n_threads = a->n_threads;
+    mcp.warmup = false;
+    mtmd_context *m = mtmd_init_from_file(a->mmproj_path.c_str(), a->model, mcp);
+    if (!m) return false;
+    mtmd_free(a->mtmd);
+    a->mtmd = m;
+    a->hear = nullptr;
+    a->backend = "cpu (hearing went back to the CPU: the " + std::string(a->backend.find("npu") != std::string::npos ? "NPU" : "GPU") + " failed while reading the audio)";
+    return true;
+}
+
+Asr *load(const std::string &model, const std::string &mmproj, int n_threads, std::string &err, void *device, int lanes, void *hear_device) {
     auto dev = static_cast<ggml_backend_dev_t>(device);
+    if (!dev && hear_device) return load_on(model, mmproj, n_threads, err, nullptr, lanes, static_cast<ggml_backend_dev_t>(hear_device));
     if (dev) {
         std::string why;
         Asr *a = nullptr;
@@ -98,11 +123,11 @@ Asr *load(const std::string &model, const std::string &mmproj, int n_threads, st
         }
         if (a) return a;
         // the NPU is experimental in llama.cpp: when it will not take the model, the CPU does
-        a = load_on(model, mmproj, n_threads, err, nullptr);
+        a = load_on(model, mmproj, n_threads, err, nullptr, lanes);
         if (a) a->backend = "cpu (the NPU could not load it: " + (why.empty() ? std::string("no reason given") : why) + ")";
         return a;
     }
-    return load_on(model, mmproj, n_threads, err, nullptr);
+    return load_on(model, mmproj, n_threads, err, nullptr, lanes);
 }
 
 std::string where(const Asr *a) { return a ? a->backend : ""; }
@@ -110,8 +135,11 @@ void set_where(Asr *a, const std::string &backend) {
     if (a) a->backend = backend;
 }
 
-static Asr *load_on(const std::string &model, const std::string &mmproj, int n_threads, std::string &err, ggml_backend_dev_t dev) {
+static Asr *load_on(const std::string &model, const std::string &mmproj, int n_threads, std::string &err, ggml_backend_dev_t dev, int lanes, ggml_backend_dev_t hear) {
     auto a = std::make_unique<Asr>();
+    a->mmproj_path = mmproj;
+    a->n_threads = n_threads > 0 ? n_threads : 4;
+    a->lanes = std::max(1, std::min(8, lanes));
     llama_model_params mp = llama_model_default_params();
     // on the CPU by default: a small model, and the GPU stays the chat model's; on the NPU when asked (decision 425)
     mp.n_gpu_layers = dev ? 999 : 0;
@@ -127,9 +155,12 @@ static Asr *load_on(const std::string &model, const std::string &mmproj, int n_t
     llama_context_params cp = llama_context_default_params();
     // a piece (at most 37.5 s) is about 490 audio tokens, its text at most 12 a second and 48, and the words given
     // (300 characters): under 1,300 – 2048 holds it with room. 4096 was memory set aside and cleared for nothing (437)
-    cp.n_ctx = 2048;
+    // several lanes (decision 472): each sequence its own 1536 (a piece is under 1,300), the memory kept apart per
+    // sequence – they share nothing, and a unified buffer would be read whole for each
+    cp.n_ctx = a->lanes > 1 ? 1536 * (uint32_t) a->lanes : 2048;
     cp.n_batch = cp.n_ubatch = a->n_batch;
-    cp.n_seq_max = 1;
+    cp.n_seq_max = (uint32_t) a->lanes;
+    cp.kv_unified = false;
     cp.n_threads = cp.n_threads_batch = n_threads > 0 ? n_threads : 4;
     cp.no_perf = true;
     a->ctx = llama_init_from_model(a->model, cp);
@@ -138,12 +169,28 @@ static Asr *load_on(const std::string &model, const std::string &mmproj, int n_t
         return nullptr;
     }
     mtmd_context_params mcp = mtmd_context_params_default();
-    mcp.use_gpu = dev != nullptr; // the audio encoder where the model is
-    mcp.device = dev;
+    // the audio encoder where the model is – or, decision 484, on a device of its own while the text is the CPU's
+    ggml_backend_dev_t enc = hear ? hear : dev;
+    mcp.use_gpu = enc != nullptr;
+    mcp.device = enc;
     mcp.print_timings = false;
     mcp.n_threads = cp.n_threads;
     mcp.warmup = false;
     a->mtmd = mtmd_init_from_file(mmproj.c_str(), a->model, mcp);
+    if (hear) {
+        const bool npu = std::string(ggml_backend_dev_name(hear)).rfind("HTP", 0) == 0;
+        if (a->mtmd) {
+            a->hear = hear;
+            const bool cpu = ggml_backend_dev_type(hear) == GGML_BACKEND_DEVICE_TYPE_CPU; // the host test's stand-in
+            a->backend = std::string("cpu+") + (npu ? "npu" : cpu ? "cpu" : "gpu") + " (hearing on " + ggml_backend_dev_name(hear) + ")";
+        } else {
+            // that device would not take the audio part: the CPU does, and says why
+            mcp.use_gpu = false;
+            mcp.device = nullptr;
+            a->mtmd = mtmd_init_from_file(mmproj.c_str(), a->model, mcp);
+            a->backend = std::string("cpu (the ") + (npu ? "NPU" : "GPU") + " could not take the audio part)";
+        }
+    }
     if (!a->mtmd) {
         err = "llama.cpp could not load the speech model's audio part (" + mmproj + ")";
         return nullptr;
@@ -206,6 +253,35 @@ bool is_silent(const float *pcm, size_t n, float silence) {
     for (size_t s = 0; s + frame <= n; s += frame)
         if (rms(pcm + s, frame) > silence) loud++; // 0.005: about -46 dBFS
     return loud < 5; // under 0.1 s of anything
+}
+
+size_t squeeze_pauses(const float *pcm, size_t n, float silence, std::vector<float> &out, int min_ms, int keep_ms) {
+    const size_t frame = RATE / 50; // 20 ms
+    const size_t frames = n / frame;
+    const size_t min_f = (size_t) std::max(1, min_ms / 20), keep_f = (size_t) std::max(0, keep_ms / 20);
+    if (min_f <= 2 * keep_f) return 0;
+    std::vector<std::pair<size_t, size_t>> drop; // sample ranges [a, b) taken out
+    size_t f = 0;
+    while (f < frames) {
+        if (rms(pcm + f * frame, frame) > silence) {
+            f++;
+            continue;
+        }
+        size_t g = f;
+        while (g < frames && rms(pcm + g * frame, frame) <= silence) g++;
+        if (g - f >= min_f) drop.emplace_back((f + keep_f) * frame, (g - keep_f) * frame);
+        f = g;
+    }
+    if (drop.empty()) return 0;
+    out.clear();
+    out.reserve(n);
+    size_t at = 0;
+    for (auto &d : drop) {
+        out.insert(out.end(), pcm + at, pcm + d.first);
+        at = d.second;
+    }
+    out.insert(out.end(), pcm + at, pcm + n);
+    return out.size();
 }
 
 void parse_output(const std::string &out, std::string &language, std::string &text) {
@@ -275,10 +351,23 @@ static bool run_piece(Asr *a, const float *pcm, size_t n, const Opts &o, const T
         return false;
     }
     llama_pos n_past = 0;
+    const auto r0 = std::chrono::steady_clock::now();
     if (mtmd_helper_eval_chunks(a->mtmd, a->ctx, chunks.get(), 0, 0, a->n_batch, true, &n_past)) {
-        err = "could not read the audio";
-        return false;
+        // decision 484: the device hearing it failed – once more with the audio part on the CPU
+        bool again = hear_on_cpu(a);
+        if (again) {
+            llama_memory_seq_rm(llama_get_memory(a->ctx), 0, -1, -1);
+            chunks.reset(mtmd_input_chunks_init());
+            n_past = 0;
+            again = !mtmd_tokenize(a->mtmd, chunks.get(), &txt, bitmaps, 1) && !mtmd_helper_eval_chunks(a->mtmd, a->ctx, chunks.get(), 0, 0, a->n_batch, true, &n_past);
+        }
+        if (!again) {
+            err = "could not read the audio";
+            return false;
+        }
     }
+    const auto w0 = std::chrono::steady_clock::now();
+    a->read_ms += (long) std::chrono::duration_cast<std::chrono::milliseconds>(w0 - r0).count();
     // speech is ~3 words a second; a piece's text is never near this unless the model loops
     const int max_tokens = (int) (n / RATE) * 12 + 48;
     llama_batch batch = llama_batch_init(1, 0, 1);
@@ -315,19 +404,210 @@ static bool run_piece(Asr *a, const float *pcm, size_t n, const Opts &o, const T
         }
     }
     llama_batch_free(batch);
+    a->write_ms += (long) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - w0).count();
     out = tidy(out, tu.repeats);
     if (!o.language.empty()) out = "language " + o.language + "<asr_text>" + out;
     return ok;
 }
 
+// the token with the highest score: what the greedy sampler takes, read from one row of a batch
+static llama_token best_token(const float *logits, int n_vocab) {
+    int best = 0;
+    for (int v = 1; v < n_vocab; v++)
+        if (logits[v] > logits[best]) best = v;
+    return best;
+}
+
+/**
+ * Decision 472: up to `lanes` pieces written at once. Each lane is a sequence of its own: it reads its piece (the
+ * audio and the prompt, alone), then every step decodes one token of each lane in one batch, so the weights are read
+ * once for all of them. Pieces go to lanes in order (a lane takes the next piece when its own is done), and are handed
+ * on in order. A piece's context is the end of the text before it that is done – with lanes, the piece just before may
+ * still be being written, so it can be one or two pieces back.
+ */
+static std::string transcribe_lanes(Asr *a, const float *pcm, size_t n, const Opts &o, const std::function<void(const Piece &)> &on_piece) {
+    auto t0 = std::chrono::steady_clock::now();
+    std::vector<size_t> cuts = cut_points(pcm, n, o.piece_s);
+    const Tuning tu = tuning(o.kind);
+    const float gain = level_gain(pcm, n, tu.max_gain);
+    const int L = std::max(1, std::min(o.lanes, a->lanes));
+    const int n_vocab = llama_vocab_n_tokens(a->vocab);
+    llama_memory_t mem = llama_get_memory(a->ctx);
+    const size_t P = cuts.size();
+    std::vector<size_t> from(P);
+    for (size_t i = 0; i < P; i++) from[i] = i ? cuts[i - 1] : 0;
+    std::vector<Piece> res(P);
+    std::vector<char> done(P, 0);
+    size_t emitted = 0;
+    std::string context; // the text handed on so far, in order
+    auto emit = [&]() {
+        while (emitted < P && done[emitted]) {
+            const Piece &p = res[emitted];
+            on_piece(p);
+            if (!p.text.empty()) context += (context.empty() ? "" : " ") + p.text;
+            emitted++;
+        }
+    };
+    struct Lane {
+        bool active = false;
+        size_t piece = 0;
+        llama_pos n_past = 0;
+        llama_token next = 0;
+        std::string out;
+        int count = 0, max_tokens = 0;
+    };
+    std::vector<Lane> lanes((size_t) L);
+    std::vector<float> loud, squeezed;
+    size_t next_piece = 0;
+    bool cancelled = false;
+    auto finish = [&](Lane &ln) {
+        Piece &p = res[ln.piece];
+        std::string out = tidy(ln.out, tu.repeats);
+        if (!o.language.empty()) out = "language " + o.language + "<asr_text>" + out;
+        parse_output(out, p.language, p.text);
+        done[ln.piece] = 1;
+        ln.active = false;
+        emit();
+    };
+    // a lane takes the next piece that is not silence, and reads it; "" or the error
+    auto start = [&](int l) -> std::string {
+        Lane &ln = lanes[(size_t) l];
+        while (next_piece < P) {
+            const size_t i = next_piece++;
+            Piece &p = res[i];
+            p.start = (double) from[i] / RATE;
+            p.end = (double) cuts[i] / RATE;
+            p.language = o.language;
+            const size_t len = cuts[i] - from[i];
+            const float *src = pcm + from[i];
+            if (gain != 1.f) {
+                loud.resize(len);
+                for (size_t k = 0; k < len; k++) loud[k] = std::clamp(src[k] * gain, -1.f, 1.f);
+                src = loud.data();
+            }
+            if (is_silent(src, len, tu.silence)) {
+                done[i] = 1;
+                emit();
+                continue;
+            }
+            size_t len_in = len;
+            if (o.squeeze) {
+                if (size_t m = squeeze_pauses(src, len, tu.silence, squeezed)) src = squeezed.data(), len_in = m;
+            }
+            std::string ctx;
+            if (!o.words.empty()) ctx = "Words that may come up: " + o.words;
+            if (o.context && !context.empty()) ctx += (ctx.empty() ? "" : "\n") + tail_of(context, 200);
+            std::string prompt = "<|im_start|>system\n" + ctx + "<|im_end|>\n<|im_start|>user\n" + mtmd_get_marker(a->mtmd) + "<|im_end|>\n<|im_start|>assistant\n";
+            if (!o.language.empty()) prompt += "language " + o.language + "<asr_text>";
+            llama_memory_seq_rm(mem, l, -1, -1);
+            std::unique_ptr<mtmd_bitmap, void (*)(mtmd_bitmap *)> bmp(mtmd_bitmap_init_from_audio(len_in, src), mtmd_bitmap_free);
+            std::unique_ptr<mtmd_input_chunks, void (*)(mtmd_input_chunks *)> chunks(mtmd_input_chunks_init(), mtmd_input_chunks_free);
+            mtmd_input_text txt{prompt.c_str(), prompt.size(), true, true};
+            const mtmd_bitmap *bitmaps[1] = {bmp.get()};
+            if (int r = mtmd_tokenize(a->mtmd, chunks.get(), &txt, bitmaps, 1)) return "could not prepare the audio (" + std::to_string(r) + ")";
+            llama_pos n_past = 0;
+            const auto r0 = std::chrono::steady_clock::now();
+            if (mtmd_helper_eval_chunks(a->mtmd, a->ctx, chunks.get(), 0, l, a->n_batch, true, &n_past)) {
+                // decision 484: the device hearing it failed – once more with the audio part on the CPU
+                if (!hear_on_cpu(a)) return "could not read the audio";
+                llama_memory_seq_rm(mem, l, -1, -1);
+                chunks.reset(mtmd_input_chunks_init());
+                n_past = 0;
+                if (mtmd_tokenize(a->mtmd, chunks.get(), &txt, bitmaps, 1) || mtmd_helper_eval_chunks(a->mtmd, a->ctx, chunks.get(), 0, l, a->n_batch, true, &n_past)) return "could not read the audio";
+            }
+            a->read_ms += (long) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - r0).count();
+            ln = Lane();
+            ln.active = true;
+            ln.piece = i;
+            ln.n_past = n_past;
+            ln.next = best_token(llama_get_logits_ith(a->ctx, -1), n_vocab);
+            ln.max_tokens = (int) (len / RATE) * 12 + 48;
+            return "";
+        }
+        return "";
+    };
+    llama_batch batch = llama_batch_init(L, 0, 1);
+    std::vector<int> in_batch;
+    std::string err;
+    for (;;) {
+        if (a->stop) {
+            cancelled = true;
+            break;
+        }
+        for (int l = 0; l < L && err.empty(); l++)
+            if (!lanes[(size_t) l].active) err = start(l);
+        if (!err.empty()) break;
+        // each lane's next token: the end, a loop, its most, or one more to decode with the others
+        batch.n_tokens = 0;
+        in_batch.clear();
+        for (int l = 0; l < L; l++) {
+            Lane &ln = lanes[(size_t) l];
+            if (!ln.active) continue;
+            const llama_token tok = ln.next;
+            if (llama_vocab_is_eog(a->vocab, tok)) {
+                finish(ln);
+                continue;
+            }
+            char buf[256];
+            int k = llama_token_to_piece(a->vocab, tok, buf, sizeof(buf), 0, true);
+            if (k > 0) ln.out.append(buf, (size_t) k);
+            ln.count++;
+            if ((ln.count & 15) == 0) {
+                size_t keep = loop_cut(ln.out, tu.repeats);
+                if (keep < ln.out.size()) {
+                    ln.out.resize(keep);
+                    finish(ln);
+                    continue;
+                }
+            }
+            if (ln.count >= ln.max_tokens) {
+                finish(ln);
+                continue;
+            }
+            const int b = batch.n_tokens++;
+            batch.token[b] = tok;
+            batch.pos[b] = ln.n_past++;
+            batch.n_seq_id[b] = 1;
+            batch.seq_id[b][0] = l;
+            batch.logits[b] = 1;
+            in_batch.push_back(l);
+        }
+        if (batch.n_tokens == 0) {
+            bool any = false;
+            for (const Lane &ln : lanes) any = any || ln.active;
+            if (!any && next_piece >= P) break;
+            continue; // lanes finished this step: they take their next pieces first
+        }
+        const auto w0 = std::chrono::steady_clock::now();
+        if (llama_decode(a->ctx, batch)) {
+            err = "the speech model stopped (decode)";
+            break;
+        }
+        a->write_ms += (long) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - w0).count();
+        for (int b = 0; b < (int) in_batch.size(); b++) lanes[(size_t) in_batch[(size_t) b]].next = best_token(llama_get_logits_ith(a->ctx, b), n_vocab);
+    }
+    llama_batch_free(batch);
+    if (!err.empty()) return "{\"error\":\"" + json_escape(err) + "\"}";
+    long ms = (long) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    char f[200];
+    snprintf(f, sizeof(f), "{\"pieces\":%d,\"seconds\":%.2f,\"ms\":%ld,\"audioMs\":%ld,\"textMs\":%ld,\"cancelled\":%s,\"lanes\":%d,\"backend\":\"", (int) emitted, (double) n / RATE, ms, a->read_ms, a->write_ms, cancelled ? "true" : "false", L);
+    return f + json_escape(a->backend) + "\"}";
+}
+
 std::string transcribe(Asr *a, const float *pcm, size_t n, const Opts &o, const std::function<void(const Piece &)> &on_piece) {
     if (!a) return "{\"error\":\"no speech model\"}";
+    a->read_ms = a->write_ms = 0;
+    // several pieces at once on the CPU (decision 472)
+    if (std::min(o.lanes, a->lanes) > 1) {
+        a->stop = false;
+        return transcribe_lanes(a, pcm, n, o, on_piece);
+    }
     a->stop = false;
     auto t0 = std::chrono::steady_clock::now();
     std::vector<size_t> cuts = cut_points(pcm, n, o.piece_s);
     const Tuning tu = tuning(o.kind);
     const float gain = level_gain(pcm, n, tu.max_gain); // a quiet recording is raised, or its pieces read as silence
-    std::vector<float> loud;
+    std::vector<float> loud, squeezed;
     std::string context;
     size_t from = 0;
     int pieces = 0;
@@ -347,7 +627,11 @@ std::string transcribe(Asr *a, const float *pcm, size_t n, const Opts &o, const 
             std::string out, err, ctx;
             if (!o.words.empty()) ctx = "Words that may come up: " + o.words;
             if (o.context && !context.empty()) ctx += (ctx.empty() ? "" : "\n") + tail_of(context, 200);
-            if (!run_piece(a, src, c - from, o, tu, ctx, out, err)) {
+            size_t len = c - from;
+            if (o.squeeze) {
+                if (size_t m = squeeze_pauses(src, len, tu.silence, squeezed)) src = squeezed.data(), len = m;
+            }
+            if (!run_piece(a, src, len, o, tu, ctx, out, err)) {
                 if (!err.empty()) return "{\"error\":\"" + json_escape(err) + "\"}";
                 cancelled = true;
                 break;
@@ -360,8 +644,8 @@ std::string transcribe(Asr *a, const float *pcm, size_t n, const Opts &o, const 
         from = c;
     }
     long ms = (long) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-    char f[160];
-    snprintf(f, sizeof(f), "{\"pieces\":%d,\"seconds\":%.2f,\"ms\":%ld,\"cancelled\":%s,\"backend\":\"", pieces, (double) n / RATE, ms, cancelled ? "true" : "false");
+    char f[200];
+    snprintf(f, sizeof(f), "{\"pieces\":%d,\"seconds\":%.2f,\"ms\":%ld,\"audioMs\":%ld,\"textMs\":%ld,\"cancelled\":%s,\"backend\":\"", pieces, (double) n / RATE, ms, a->read_ms, a->write_ms, cancelled ? "true" : "false");
     return f + json_escape(a->backend) + "\"}";
 }
 

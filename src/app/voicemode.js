@@ -2,7 +2,7 @@
 // by sentence while it is still being written → listen again. Tap the circle to interrupt the reply and talk,
 // or to send what you said; two silences in a row pause it.
 import { $, chatPersona, hooks, personaById, pref, state, toast } from './core.js';
-import { canListen, canListenLive, listen, listenLive, micPermission, nextSpeakable, speak, speechText, stopSpeaking } from '../speech.js';
+import { canListen, canListenLive, closedUpto, listen, listenLive, micPermission, nextSpeakable, speak, speechText, stopSpeaking } from '../speech.js';
 import { stripChoices } from '../choices.js';
 import { autoGrow, input, isRpConv, send, stopStream } from './engine.js';
 
@@ -56,19 +56,43 @@ async function converse(text) {
   show('thinking', text);
   send();
   const spoken = new Map(); // message → how much of its text has been read
+  const saidOf = new Map(); // message → how much of its filtered text (dialogue only / no actions) has been said
   let idle = 0;
   for (;;) {
-    if (!V.active || state.current !== conv) return;
+    if (!V.active) return;
+    // decision 509: another chat opened – voice mode ends (it stayed on "Thinking" or "Speaking" with nothing to stop)
+    if (state.current !== conv) {
+      end();
+      toast('Voice mode ended – another chat was opened', 3000);
+      return;
+    }
     const running = state.runs.has(conv.id);
     const msgs = conv.messages.slice(from).filter((m) => m.role === 'assistant');
     let said = false;
     for (const m of msgs) {
       const body = stripChoices(m.content || '');
       const at = spoken.get(m) || 0;
-      const chunk = m.streaming ? nextSpeakable(body, at) : { text: body.slice(at), upto: body.length };
-      if (!chunk.text.trim()) continue;
-      spoken.set(m, chunk.upto);
-      const words = speechText(chunk.text, { dialogueOnly: pref('ttsDialogue') && isRpConv(conv, personaById(m.personaId) || chatPersona(conv)), skipActions: pref('ttsSkipActions') });
+      const dialogueOnly = pref('ttsDialogue') && isRpConv(conv, personaById(m.personaId) || chatPersona(conv));
+      const skipActions = !!pref('ttsSkipActions');
+      let words;
+      if (dialogueOnly || skipActions) {
+        // decision 509: the reply so far is filtered as one, up to where no quote or *action* is open, and what is new
+        // in it is said (filtered a sentence at a time, narration was read and split *actions* kept their words)
+        const upto = m.streaming ? closedUpto(body) : body.length;
+        if (upto <= at) continue;
+        spoken.set(m, upto);
+        const all = speechText(body.slice(0, upto), { dialogueOnly, skipActions, strict: true });
+        // a reply with no dialogue at all is read whole, as tapping 🔊 on it does
+        const whole = !m.streaming && dialogueOnly && !all && !saidOf.get(m) ? speechText(body, { skipActions }) : '';
+        const before = saidOf.get(m) || 0;
+        words = (whole || all.slice(before)).replace(/^\s*…\s*/, '').trim();
+        saidOf.set(m, whole ? whole.length : all.length);
+      } else {
+        const chunk = m.streaming ? nextSpeakable(body, at) : { text: body.slice(at), upto: body.length };
+        if (!chunk.text.trim()) continue;
+        spoken.set(m, chunk.upto);
+        words = speechText(chunk.text, {});
+      }
       if (!words) continue;
       said = true;
       show('speaking', null);

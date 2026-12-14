@@ -12,6 +12,7 @@ import { openSettings } from './settings.js';
 
 const S = () => state.settings;
 let editing = ''; // the preset on the page ('' = Standard)
+let following = {}; // fields the preset on the page leaves to Standard → the value shown for them
 
 /** The values of the preset being edited (Standard: the page's own settings). */
 function valuesOf(id) {
@@ -72,17 +73,27 @@ export function fillPresetPage(id = editing) {
   for (const b of ['#rp-preset-dup', '#rp-preset-rename', '#rp-preset-del']) $(b).disabled = !editing && b !== '#rp-preset-dup';
   $('#rp-preset-standard-hint').hidden = !!editing;
   const v = valuesOf(editing);
-  $('#pref-rp-main').value = v.rpMain || '';
-  $('#pref-phi').value = v.rpPhi || '';
-  $('#pref-rp-note').value = v.rpNote || '';
-  $('#pref-rp-note-depth').value = v.rpNoteDepth ?? 4;
-  $('#pref-rp-note-role').value = v.rpNoteRole || 'system';
-  $('#pref-rp-prefill').value = v.rpPrefill || '';
-  $('#pref-rp-imp').value = v.rpImpersonate || '';
-  $('#pref-rp-names').checked = !!v.rpNames;
+  // decision 506: a field the preset leaves to Standard shows Standard's value, and stays Standard's unless it is
+  // changed here (it was filled with blanks, and the next save wrote those into the preset)
+  const std = editing ? valuesOf('') : null;
+  following = {};
+  const val = (k) => {
+    if (std && v[k] === undefined) return (following[k] = std[k]);
+    return v[k];
+  };
+  $('#pref-rp-main').value = val('rpMain') || '';
+  $('#pref-phi').value = val('rpPhi') || '';
+  $('#pref-rp-note').value = val('rpNote') || '';
+  $('#pref-rp-note-depth').value = val('rpNoteDepth') ?? 4;
+  $('#pref-rp-note-role').value = val('rpNoteRole') || 'system';
+  $('#pref-rp-prefill').value = val('rpPrefill') || '';
+  $('#pref-rp-imp').value = val('rpImpersonate') || '';
+  $('#pref-rp-names').checked = !!val('rpNames');
   fillSamplerBox('rps', v.samplers || {});
   fillModelSelects(v);
 }
+
+const same = (k, a, b) => (k === 'rpNoteDepth' ? Number(a ?? 4) === Number(b ?? 4) : k === 'rpNames' ? !!a === !!b : k === 'rpNoteRole' ? (a || 'system') === (b || 'system') : String(a ?? '') === String(b ?? ''));
 
 /**
  * After Settings read its form (the RP fields went into settings.prefs and the samplers into rpSamplers):
@@ -92,7 +103,8 @@ export function capturePreset(prefsBefore, samplersBefore) {
   const p = presetById(S(), editing);
   if (!p) return;
   for (const k of PRESET_FIELDS) {
-    p[k] = S().prefs[k];
+    if (k in following && same(k, S().prefs[k], following[k])) delete p[k]; // still Standard's: it keeps following it
+    else p[k] = S().prefs[k];
     if (prefsBefore[k] === undefined) delete S().prefs[k];
     else S().prefs[k] = prefsBefore[k];
   }

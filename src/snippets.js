@@ -62,6 +62,7 @@ export function matchCommand(input, snippets) {
 
 export function applySnippet(snippet, rest) {
   const t = snippet.text;
-  if (t.includes('{{text}}')) return t.replace(/\{\{text\}\}/g, rest.trim()).trim();
+  // a function: what you typed goes in as it is (decision 512 – "$$", "$&" in it were read as replacement patterns)
+  if (t.includes('{{text}}')) return t.replace(/\{\{text\}\}/g, () => rest.trim()).trim();
   return rest.trim() ? `${t}\n\n${rest.trim()}` : t;
 }

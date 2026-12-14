@@ -1379,8 +1379,9 @@ async function runAction(args, ctx, S, api, N) {
       await settle(api, 1000);
     } else if (action === 'viewport') {
       const cur = S.lastPage?.url || S.openUrl;
-      const w = Math.max(200, Math.min(2000, Number(args.width) || 390));
-      const h = Math.max(200, Math.min(3000, Number(args.height) || 844));
+      // whole pixels: Android reads a size of 412.5 as missing and opened at 390 (decision 477)
+      const w = Math.round(Math.max(200, Math.min(2000, Number(args.width) || 390)));
+      const h = Math.round(Math.max(200, Math.min(3000, Number(args.height) || 844)));
       const mob = args.mobile ?? w < 700;
       // the size is applied when the page loads again; check what the page really got, and apply it once more if not
       let got = null;

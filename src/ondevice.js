@@ -207,7 +207,7 @@ export const setCustomModels = (list) =>
   (customModels = (Array.isArray(list) ? list : [])
     .filter(customOk)
     .map(ownQuant)
-    .map((m) => ({ ...m, custom: true, file: `${m.id}.gguf`, ctx: Math.max(512, Math.min(4096, Number(m.ctx) || 4096)), ctxMax: Math.max(0, Number(m.ctxMax) || 0), mtp: !!m.mtp, minRam: ramFor(m.size, moeShare(m)), moe: moeShare(m) > 0, name: String(m.name || m.id).slice(0, 60), ...(isHelperGguf(m) ? { engine: 'helper', mtp: false, minRam: 1 } : {}) })));
+    .map((m) => ({ ...m, custom: true, file: `${m.id}.gguf`, ctx: Math.round(Math.max(512, Math.min(4096, Number(m.ctx) || 4096))), ctxMax: Math.round(Math.max(0, Number(m.ctxMax) || 0)), mtp: !!m.mtp, minRam: ramFor(m.size, moeShare(m)), moe: moeShare(m) > 0, name: String(m.name || m.id).slice(0, 60), ...(isHelperGguf(m) ? { engine: 'helper', mtp: false, minRam: 1 } : {}) })));
 /**
  * A small "mtp-…" GGUF (decision 459): a helper model that guesses ahead for the models of its repo – how ggml-org names
  * Gemma 4's ("mtp-gemma-4-E4B-it-Q8_0.gguf") and others copy it ("mtp-ggml-model-bf16.gguf") – not a model to chat
@@ -807,8 +807,40 @@ export const editsWithPictures = (m) => ['klein', 'qwen21'].includes(familyOf(m)
  * guide picture's layout and pose (decision 359), so it takes one too, as a guide.
  */
 export const startsFromPictures = (m) => !!m;
-/** Decision 359: a model whose picture is a guide (its layout and pose followed), not a start: Anima Turbo's engine. */
-export const guidesWithPictures = (m) => familyOf(m) === 'animaturbo';
+/**
+ * Decision 493: an Anima Turbo model with a picture encoder (enc.bin, built on the PC) starts from a picture and
+ * redraws a painted part, as the other engines do – at the sizes the encoder has.
+ */
+/** Decision 495: the folder of the one picture encoder all Anima Turbo models share (StartInput.SHARED). */
+export const SHARED_ENCODER = 'anima-encoder';
+/**
+ * Decision 496: the picture encoder as an optional download – the owner's build (the tiny Wan 2.1 encoder, taew2_1,
+ * MIT; QAIRT 2.50.40, 8 Elite), a release of Chronicle's public repository, pinned by its SHA-256. One file for every
+ * Anima Turbo model, at these sizes.
+ */
+export const TURBO_ENCODER = {
+  id: 'anima-encoder-dl',
+  name: 'Anima Turbo picture encoder',
+  url: 'https://github.com/amon28/chronicle-harness/releases/download/anima-encoder-v1/anima-turbo-picture-encoder-8elite.bin',
+  file: 'anima-encoder.bin',
+  size: 13799424,
+  sha256: '2c868c2540d24ebcfb2b8829f1356724fd63a147b354df63f40dbb53199c9a0d',
+  sizes: ['384x672', '672x384', '512x512', '1024x576', '576x1024', '768x768', '1024x1024'],
+  license: 'MIT (taew2_1, Ollin Boer Bohan)',
+};
+export const turboStarts = (m) => familyOf(m) === 'animaturbo' && Array.isArray(m?.encSizes) && m.encSizes.length > 0;
+/**
+ * Decision 359: a model whose picture is a guide (its layout and pose followed), not a start: Anima Turbo's engine –
+ * always without a picture encoder, and with one when the guide is asked for (mode 'guide', decision 493).
+ */
+export const guidesWithPictures = (m, mode = 'start') => familyOf(m) === 'animaturbo' && (!turboStarts(m) || mode === 'guide');
+/** Decision 493: why an Anima Turbo model cannot start from a picture at this size, or ''. */
+export function startWhyNot(m, dims) {
+  if (!turboStarts(m)) return '';
+  const key = `${dims?.width}x${dims?.height}`;
+  if (m.encSizes.includes(key)) return '';
+  return `its picture encoder has ${m.encSizes.map((x) => x.replace('x', ' × ')).join(', ')} – not ${dims?.width} × ${dims?.height}`;
+}
 /**
  * The guide reader (kohya's Anima-LLLite any-test-like-v2, as the 8 Elite build exports it): every Anima Turbo model
  * has the guide built into its drawing pieces, and this reads a picture for it – one file for all of them, for the six
@@ -1357,7 +1389,7 @@ export const ownId = (name, now = Date.now()) => `own-${String(name || 'model').
  * What a converted or unpacked model is, from the files in it (local-dream's markers and parts): → { family, native,
  * sides, npuOnly } or { why } when it is nothing the engine runs. native: the engine's type for it.
  */
-export function ownKind(files = [], sizes = [], loraSizes = []) {
+export function ownKind(files = [], sizes = [], loraSizes = [], encSizes = []) {
   const has = (f) => files.includes(f);
   // the parts local-dream's engine will not start without (decision 318 review): a zip short of one is refused now,
   // not at its first picture
@@ -1375,7 +1407,9 @@ export function ownKind(files = [], sizes = [], loraSizes = []) {
     const held = (Array.isArray(sizes) ? sizes : []).filter((x) => /^[0-9]{3,4}x[0-9]{3,4}$/.test(x));
     // decision 369: the sizes whose pieces also hold a LoRA slot graph (always among the sizes held)
     const slots = (Array.isArray(loraSizes) ? loraSizes : []).filter((x) => held.includes(x));
-    return missing(['text.bin', 'part1.bin', 'part2.bin', 'part3.bin', 'dec.bin', ['qwen_embed_q8.raw', 'qwen_embed_f16.raw'], 't5_embed_f16.raw', 'qwen_tokenizer.json', 't5_tokenizer.json'], 'Anima Turbo') || { family: 'animaturbo', native: 'animaturbo', sides: turboSides(held.length ? held : TURBO_SIZES), npuOnly: true, ...(held.length ? { sizes: held } : {}), ...(slots.length ? { loraSizes: slots } : {}) };
+    // decision 493: the sizes its picture encoder (enc.bin) has – among the sizes it makes
+    const enc = (Array.isArray(encSizes) ? encSizes : []).filter((x) => /^[0-9]{3,4}x[0-9]{3,4}$/.test(x) && (!held.length || held.includes(x)));
+    return missing(['text.bin', 'part1.bin', 'part2.bin', 'part3.bin', 'dec.bin', ['qwen_embed_q8.raw', 'qwen_embed_f16.raw'], 't5_embed_f16.raw', 'qwen_tokenizer.json', 't5_tokenizer.json'], 'Anima Turbo') || { family: 'animaturbo', native: 'animaturbo', sides: turboSides(held.length ? held : TURBO_SIZES), npuOnly: true, ...(held.length ? { sizes: held } : {}), ...(slots.length ? { loraSizes: slots } : {}), ...(enc.length ? { encSizes: enc } : {}) };
   }
   const dit = [['ZIMAGE', 'zimage'], ['KLEIN', 'klein'], ['QWEN_IMAGE_2_1', 'qwen21'], ['KREA_2_TURBO', 'krea2turbo']].find(([k]) => has(k));
   if (dit) {
@@ -1425,7 +1459,7 @@ export function ownModel(e) {
     ...(isDitFamily(fam) ? { defaults: { cfg: 1 } } : {}),
     ...(fam === 'anima' ? { lowram: e.lowram !== false, seqDit: !!e.seqDit } : {}),
     // as the listed Anima Turbo models (decision 352)
-    ...(fam === 'animaturbo' ? { defaults: { steps: 8, cfg: 1, sampler: 'euler' }, stepChoices: TURBO_STEPS, ...(Array.isArray(e.sizes) && e.sizes.length ? { sizes: e.sizes } : {}), ...(Array.isArray(e.loraSizes) && e.loraSizes.length ? { loraSizes: e.loraSizes } : {}) } : {}),
+    ...(fam === 'animaturbo' ? { defaults: { steps: 8, cfg: 1, sampler: 'euler' }, stepChoices: TURBO_STEPS, ...(Array.isArray(e.sizes) && e.sizes.length ? { sizes: e.sizes } : {}), ...(Array.isArray(e.loraSizes) && e.loraSizes.length ? { loraSizes: e.loraSizes } : {}), ...(Array.isArray(e.encSizes) && e.encSizes.length ? { encSizes: e.encSizes } : {}) } : {}),
   };
 }
 

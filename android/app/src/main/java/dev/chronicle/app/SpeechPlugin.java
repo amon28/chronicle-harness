@@ -63,6 +63,12 @@ public class SpeechPlugin extends Plugin {
             List<Runnable> run = new ArrayList<>(waiting);
             waiting.clear();
             for (Runnable x : run) x.run();
+            // decision 509: an engine that did not start is let go, so the next call starts it again (and is told when it
+            // fails) – it was kept, and every later speak() or voices() waited for a start that never came
+            if (!ttsReady && tts != null) {
+                try { tts.shutdown(); } catch (Exception ignored) { }
+                tts = null;
+            }
         }, wantEngine);
     }
 

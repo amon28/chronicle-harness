@@ -36,6 +36,15 @@ describe('activeLore', () => {
     const r = activeLore([book([entry({ constant: true, content: big, order: 1 }), entry({ constant: true, content: big, order: 2 })], { budgetTokens: 1500 })], '');
     expect(r.before.length).toBeLessThan(8000);
   });
+  it('holds each book to its own budget, not the smallest one (decision 475)', () => {
+    const big = 'w'.repeat(3000);
+    const small = book([entry({ constant: true, content: 'Mira is a librarian.', order: 1 })], { budgetTokens: 300 });
+    const world = book([entry({ constant: true, content: big, order: 2 }), entry({ constant: true, content: big, order: 3 })], { budgetTokens: 4000 });
+    const r = activeLore([small, world], '');
+    expect(r.hits).toHaveLength(3); // before: the 300-token book's 1080 characters held the world's entries out
+    const tiny = book([entry({ constant: true, content: big, order: 1 })], { budgetTokens: 300 });
+    expect(activeLore([tiny, world], '').hits.map((h) => h.book)).toEqual([world, world]); // the tiny one's entry is over its own
+  });
 });
 
 describe('importLorebook', () => {

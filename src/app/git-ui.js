@@ -3,7 +3,8 @@ import { $, el, hooks, state, toast } from './core.js';
 import { gitData } from '../store.js';
 import { bytesRequest } from '../api.js';
 import { repo, httpClient } from '../git.js';
-import { saveWorkspace, sessionChanges } from '../sandbox.js';
+import { sandbox, saveWorkspace, sessionChanges } from '../sandbox.js';
+import { freshGithub } from '../github.js';
 import { changeList } from '../planmode.js';
 import { lineDiff, collapseDiff } from '../diff.js';
 import { changesCard } from './render.js';
@@ -21,6 +22,16 @@ const saveStore = (id) => gitData.put(id, stores.get(id)).catch((e) => toast(`Co
 const http = httpClient(bytesRequest);
 // the GitHub sign-in (Settings › Connections › GitHub); the older update-check token still works on its own
 const token = () => (state.settings.githubToken || state.settings.ghToken || '').trim();
+// decision 505: a GitHub App sign-in lasts 8 hours and was renewed only before a Linux command – Push / Pull / Clone
+// here sent the expired one
+async function liveToken() {
+  const why = await freshGithub();
+  if (why) throw new Error(why.replace(/: ask the user to sign in again/, ' – sign in again'));
+  return token();
+}
+// decision 505: the files changed under the chat's running Python (Restore, Pull, Clone) – it reloads them on its
+// next run instead of working on the old copies
+const filesReplaced = (conv) => sandbox.convId === conv.id && sandbox.kill();
 const who = () => state.settings.prefs?.userName || 'Chronicle';
 
 async function repoFor(conv) {
@@ -54,6 +65,7 @@ async function render() {
           const { r: rr, w } = await repoFor(conv);
           await rr.restore(c.oid, c.message.split('\n')[0].slice(0, 40));
           saveWorkspace(w);
+          filesReplaced(conv);
           await saveStore(conv.id);
           hooks.filesChanged?.();
           toast(`Restored ${c.oid.slice(0, 7)}`);
@@ -147,8 +159,9 @@ $('#git-clone').onclick = async () => {
     const { r, w } = await repoFor(conv);
     if (Object.keys(w.files).length || r.has()) throw new Error('Clone into a chat whose workspace is empty (start a new chat for it)');
     status('Cloning…');
-    await r.clone(url, { http, token: token(), onProgress: (p) => status(`Cloning… ${p.phase}${p.total ? ` ${Math.round((p.loaded / p.total) * 100)}%` : ''}`) });
+    await r.clone(url, { http, token: await liveToken(), onProgress: (p) => status(`Cloning… ${p.phase}${p.total ? ` ${Math.round((p.loaded / p.total) * 100)}%` : ''}`) });
     saveWorkspace(w);
+    filesReplaced(conv);
     await saveStore(conv.id);
     conv.git = { ...(conv.git || {}), auto: true };
     persist(conv);
@@ -169,7 +182,7 @@ $('#git-push').onclick = async () => {
     await r.commitAll('Changes', { author: who() });
     if ((await r.remote()) !== url) await r.addRemote(url);
     status('Pushing…');
-    const ref = await r.push({ http, token: token() });
+    const ref = await r.push({ http, token: await liveToken() });
     await saveStore(conv.id);
     status(`✓ Pushed ${ref} to ${url.replace(/^https:\/\//, '')}`);
     render();
@@ -186,8 +199,9 @@ $('#git-pull').onclick = async () => {
     if ((await r.remote()) !== url) await r.addRemote(url);
     await r.commitAll('Changes before pulling', { author: who() });
     status('Pulling…');
-    await r.pull({ http, token: token(), author: who() });
+    await r.pull({ http, token: await liveToken(), author: who() });
     saveWorkspace(w);
+    filesReplaced(conv);
     await saveStore(conv.id);
     hooks.filesChanged?.();
     status('✓ Up to date');

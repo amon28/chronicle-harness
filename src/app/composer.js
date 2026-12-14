@@ -1,5 +1,6 @@
 // The message box: slash commands, snippets, attachments, and the model picker.
 import { listModels, setModelRoutes } from '../api.js';
+import { withOwnContext } from '../modelcaps.js';
 import { saveSettings, cache } from '../store.js';
 import { readAttachment, fmtBytes, approxTokens, MAX_FILE_BYTES } from '../files.js';
 import { canReadClipboardImages, clipboardHasImage, filesFromBase64, readClipboardImages } from '../clip.js';
@@ -115,7 +116,7 @@ function pickSnippet(s) {
     return send();
   }
   // insert the template; put the cursor where {{text}} was
-  const filled = s.text.includes('{{text}}') ? s.text.replace('{{text}}', rest) : s.text + (rest ? '\n\n' + rest : '\n\n');
+  const filled = s.text.includes('{{text}}') ? s.text.replace(/\{\{text\}\}/g, () => rest) : s.text + (rest ? '\n\n' + rest : '\n\n'); // decision 512: taken as written
   input.value = filled;
   const pos = s.text.includes('{{text}}') ? s.text.indexOf('{{text}}') + rest.length : filled.length;
   input.focus();
@@ -562,16 +563,23 @@ let modelNews = cache('modelNews');
 const isNew = (m) => !!modelNews?.fresh?.[m.id];
 
 let goRetries = 0; // OpenCode's model list asked again after it did not come
+let refreshSeq = 0; // decision 502: the latest refresh asked for – an older one that answers after it is not used
 async function refreshModels(silent) {
   let fresh = false;
+  const mine = ++refreshSeq;
   try {
     let models = await listModels(state.settings);
+    // a newer refresh was asked for meanwhile (a Save after another, a slow endpoint): its list is the one that counts –
+    // this one was read with the settings as they were, and laid over it the picker showed the older context
+    if (mine !== refreshSeq) return;
     // OpenCode did not answer this time (decision 193): its models from the last good list stay, and nobody is switched
     // away from one – they were never "no longer available", only not fetched
     const failed = new Set(models.failedProviders || []);
     const partial = !!models.goFailed || failed.size > 0;
     if (partial) {
-      const keep = (m) => (models.goFailed && !m.source) || (m.source === 'custom' && failed.has(m.providerId));
+      // a name typed for an endpoint and since taken out of it goes, though the endpoint did not answer (decision 507)
+      const typedNow = (m) => String(state.settings.providers?.find((p) => p.id === m.providerId)?.models || '').split(',').map((x) => x.trim()).includes(m.apiModel);
+      const keep = (m) => (models.goFailed && !m.source) || (m.source === 'custom' && failed.has(m.providerId) && !(m.typed && !typedNow(m)));
       const kept = state.models.filter(keep);
       // a provider that did not answer gives only stand-ins for its typed-in ids (named by the bare id, abilities
       // guessed): the last good entry for the same id wins over them, so "Claude Opus 5.5" does not turn into "claude-opus-5-5"
@@ -585,7 +593,11 @@ async function refreshModels(silent) {
     // …and it is asked again a little later (no restart needed): after 10 s, 30 s, 90 s
     if (partial && goRetries < 3) setTimeout(() => refreshModels(true), [10000, 30000, 90000][goRetries++]);
     else if (!partial) goRetries = 0;
-    if (models.length) {
+    // decision 502: an endpoint's typed context for every model of it, kept ones too
+    models = withOwnContext(models, state.settings.providers);
+    // decision 507: every source answered and none has a model (the last endpoint removed or switched off): the picker
+    // is emptied too – the removed endpoint's models stayed in it, picked and failing
+    if (models.length || !partial) {
       const before = state.models;
       state.models = models;
       cache('models', models);
@@ -594,7 +606,7 @@ async function refreshModels(silent) {
       fresh = true;
       // The selected model was removed or renamed by OpenCode → switch to the closest one.
       const sel = state.settings.model;
-      if (sel && !partial && !models.some((m) => m.id === sel)) {
+      if (sel && !partial && models.length && !models.some((m) => m.id === sel)) {
         const old = before.find((m) => m.id === sel);
         const rep = replacementFor(sel, old, models, DEFAULT_MODELS);
         state.settings.model = rep.id;
@@ -642,6 +654,31 @@ function favStar(key, name) {
     toggleFav(key);
   };
   return star;
+}
+/**
+ * The 👁 on a model row (decision 42, built in 507): the list says whether a model sees images, and it is sometimes
+ * wrong or silent (a new release, an endpoint that lists nothing) – a tap says otherwise, a second tap goes back to it.
+ */
+function visionEye(m) {
+  const sees = supportsImages(m);
+  const own = typeof state.settings.visionOverride?.[m.id] === 'boolean';
+  // next to the ☆, as a small tap of its own – a tap on the row itself still picks the model
+  const b = el('span', 'vision-toggle' + (sees ? ' on' : '') + (own ? ' own' : ''), '👁');
+  b.setAttribute('role', 'button');
+  b.setAttribute('aria-pressed', String(sees));
+  b.title = own ? 'Set by you – tap to go back to what the model list says' : sees ? 'The list says it sees images – tap if it does not' : 'The list says it does not see images – tap if it does';
+  b.setAttribute('aria-label', `${m.name}: ${sees ? 'sees images' : 'does not see images'}${own ? ' (set by you)' : ''}. ${b.title}`);
+  b.onclick = (e) => {
+    e.stopPropagation();
+    const o = { ...(state.settings.visionOverride || {}) };
+    if (own) delete o[m.id];
+    else o[m.id] = !sees;
+    state.settings.visionOverride = o;
+    saveSettings(state.settings);
+    renderModelList();
+    hooks.updateModelUI?.();
+  };
+  return b;
 }
 hooks.isFav = isFav;
 hooks.favStar = favStar;
@@ -776,7 +813,7 @@ function renderModelList() {
     const top = el('div', 'model-top');
     top.append(el('span', 'model-title', m.name));
     if (m.id === (shownModel()?.id || state.settings.model)) top.append(el('span', 'check', '✓'));
-    top.append(favStar(m.id, m.name));
+    top.append(visionEye(m), favStar(m.id, m.name));
     b.append(top);
     const badges = el('div', 'badges');
     if (isNew(m)) badges.append(el('span', 'badge new', 'NEW'));
@@ -798,7 +835,7 @@ function renderModelList() {
     if (isContributor(m)) b.append(el('div', 'model-desc warn', 'Needs “Allow paid endpoints that train on request data” in the OpenCode Console → Settings → Privacy.'));
     if (m.source === 'zen') b.append(el('div', 'model-desc', 'Free model from OpenCode Zen (not in the Go list). Often a limited-time or “stealth” preview; may log prompts for training.'));
     b.onclick = () => {
-      hooks.ccLeave?.(); // a chat that had picked Claude Code is a normal chat again
+      if (hooks.ccLeave?.() === false) return; // a chat that had picked Claude Code is a normal chat again (not while it writes)
       // a chat whose preset or character picks the model: this chat keeps the one picked here (neither is changed)
       const here = hooks.modelHere?.();
       // a preset on Claude Code decides too (decision 388): a normal model picked here is this chat's only

@@ -23,6 +23,15 @@ test.describe('auto-continue off', () => {
     await expect(app.locator('.msg-cut')).toHaveCount(0);
   });
 
+  test('Continue tries again after a provider hiccup instead of only saying it failed (decision 507)', async ({ app }) => {
+    await send(app, 'LONGREPLY CONTFLAKY please');
+    const note = app.locator('.msg-cut');
+    await note.locator('button:has-text("Continue")').click();
+    await app.waitForFunction(() => !document.body.classList.contains('streaming'));
+    await expect(app.locator('.msg.assistant').last()).toContainText('The first part of a long reply and here is the rest of it.');
+    await expect(app.locator('#toast')).not.toContainText('Continue failed');
+  });
+
   test('a dropped connection is reported too', async ({ app }) => {
     await send(app, 'DROPPED please');
     await expect(app.locator('.msg-cut')).toContainText('connection ended before the reply was finished');

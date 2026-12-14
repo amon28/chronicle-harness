@@ -7,28 +7,31 @@ export const isFree = (m) => {
   return (c?.input?.price === 0 && (c?.output?.price ?? 0) === 0) || /(^|[-:])free$/.test(m?.id || '');
 };
 
+// decision 507: Zen's free models go through OpenCode too – without a Go key they cannot be sent (Send opens Settings),
+// so they do not count as something to chat with
+const ownSource = (m) => !!m?.source && m.source !== 'claudecode' && m.source !== 'zen';
+
 /**
  * Is there any model to chat with (decision 275)? An OpenCode Go key, or – without one – a model from somewhere else
- * in the list (a custom endpoint, Zen's free models, the on-device model: they carry a source; OpenCode Go's do not,
+ * in the list (a custom endpoint or the on-device model: they carry a source; OpenCode Go's do not,
  * and a cached list can still hold them from before the key was removed), or Claude Code set up (ccModels).
  */
 export function hasUsableModel(settings = {}, models = [], ccModels = []) {
   if (settings.apiKey) return true;
-  if ((models || []).some((m) => m?.source && m.source !== 'claudecode')) return true;
+  if ((models || []).some(ownSource)) return true;
   return (ccModels || []).length > 0;
 }
 
 /**
  * Can the app call this model now (decision 391)? The same as a send: an OpenCode Go key, or a model of its own source
- * (a custom endpoint, Zen's free models, the on-device model), or a Claude Code model (its runner says when Claude Code
+ * (a custom endpoint, the on-device model), or a Claude Code model (its runner says when Claude Code
  * is not set up). Jobs the app starts by itself (titles, writing first, persona drafts) ask this, not "is there a Go key".
  */
 export function canCallModel(settings = {}, models = [], id = '') {
   if (!id) return false;
   if (String(id).startsWith('claude-code:')) return true;
   if (settings.apiKey) return true;
-  const m = (models || []).find((x) => x?.id === id);
-  return !!m?.source && m.source !== 'claudecode';
+  return ownSource((models || []).find((x) => x?.id === id));
 }
 
 /** "Contributor" models need "Allow paid endpoints that train on request data" in the OpenCode Console. */

@@ -71,7 +71,8 @@ public class AsrPlugin extends Plugin {
 
     static native float[] nativeResample(long h, float[] in, int n);
 
-    static native String nativeTranscribe(String model, String mmproj, String pcmPath, String language, String kind, String words, int threads, boolean npu, Object callback);
+    // where (decision 484): 0 CPU · 1 all on the NPU · 2 hearing on the GPU, text on the CPU · 3 hearing on the NPU, text on the CPU
+    static native String nativeTranscribe(String model, String mmproj, String pcmPath, String language, String kind, String words, int threads, int where, Object callback);
 
     static native void nativeCancel();
 
@@ -230,7 +231,7 @@ public class AsrPlugin extends Plugin {
         // LiteRT-LM: the CPU or the GPU; llama.cpp: the CPU or the Snapdragon NPU (decision 425, experimental)
         String asked = call.getString("backend", "cpu");
         // a LiteRT graph built for the 8 Elite's NPU runs there only (decision 426)
-        String backend = "litert-npu".equals(runtime) ? "npu" : "litert".equals(runtime) ? ("gpu".equals(asked) ? "gpu" : "cpu") : ("npu".equals(asked) ? "npu" : "cpu");
+        String backend = "litert-npu".equals(runtime) ? "npu" : "litert".equals(runtime) ? ("gpu".equals(asked) ? "gpu" : "cpu") : ("npu".equals(asked) || "gpu-hear".equals(asked) || "npu-hear".equals(asked) ? asked : "cpu");
         if (words.length() > 300) words = words.substring(0, 300);
         if (id.isEmpty() || source.isEmpty()) {
             call.reject("Nothing to transcribe");
@@ -313,19 +314,24 @@ public class AsrPlugin extends Plugin {
                 call.resolve(runNpu(id, model, mmproj, pcm, seconds, language, kind).put("readMs", readMs));
                 return;
             }
-            if ("npu".equals(backend)) LlamaPlugin.applyNpuMath(getContext(), ""); // the chat's choice (decision 429)
-            String out = nativeTranscribe(model.getAbsolutePath(), mmproj.getAbsolutePath(), pcm.getAbsolutePath(), language, kind, words, threads, "npu".equals(backend), new Pieces(id));
+            if ("npu".equals(backend) || "npu-hear".equals(backend)) LlamaPlugin.applyNpuMath(getContext(), ""); // the chat's choice (decision 429)
+            int whereCode = "npu".equals(backend) ? 1 : "gpu-hear".equals(backend) ? 2 : "npu-hear".equals(backend) ? 3 : 0;
+            String out = nativeTranscribe(model.getAbsolutePath(), mmproj.getAbsolutePath(), pcm.getAbsolutePath(), language, kind, words, threads, whereCode, new Pieces(id));
             JSONObject j = new JSONObject(out);
             if (j.has("error")) throw new Exception(j.getString("error"));
             // where it ran, as the engine says: "cpu", "npu (HTP0)", or "cpu (why the NPU was not used)"
             String where = j.optString("backend", "cpu");
             JSObject r = JSObject.fromJSONObject(j);
             r.put("engine", "llama.cpp");
-            r.put("backend", where.startsWith("npu") ? "npu" : "cpu");
+            // decision 484: "cpu+gpu (hearing on …)" / "cpu+npu (…)": the text on the CPU, the audio heard there
+            r.put("backend", where.startsWith("npu") ? "npu" : where.startsWith("cpu+gpu") ? "gpu-hear" : where.startsWith("cpu+npu") ? "npu-hear" : "cpu");
+            if (where.startsWith("cpu+")) r.put("device", where.substring(where.indexOf('(') + 1, where.length() - 1));
             if (where.startsWith("cpu (")) r.put("fallback", where.substring(5, where.length() - 1));
             r.put("readMs", readMs);
             call.resolve(r);
-        } catch (Exception e) {
+        } catch (Throwable e) {
+            // decision 471: an Error too (LiteRT-LM's LinkageError, OutOfMemoryError) – the call was left unanswered, and the
+            // page kept waiting with Start hidden until the app restarted
             call.reject(String.valueOf(e.getMessage()));
         } finally {
             pcm.delete();

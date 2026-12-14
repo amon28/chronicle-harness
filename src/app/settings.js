@@ -1,4 +1,5 @@
 import { portraitOf } from '../rpmoods.js';
+import { ownContext, withOwnContext } from '../modelcaps.js';
 import { isCardPicKey } from '../cardpics.js';
 import { trackSites } from '../perf.js';
 import { setIconPack } from '../icons.js';
@@ -6,12 +7,13 @@ import { setIconPack } from '../icons.js';
 // usage history, backup & restore.
 import { Capacitor } from '@capacitor/core';
 import { streamChat, needsProxy, setModelRoutes, PROVIDER_PRESETS, listProviderModels, httpRequest, hasBalance, providerBalance, hasSpend, providerSpend } from '../api.js';
-import { conversations, saveSettings, secureStorageActive, art, pictures } from '../store.js';
+import { conversations, gitData, saveSettings, secureStorageActive, art, pictures, vectors } from '../store.js';
 import { fmtBytes } from '../files.js';
 import { renderMarkdown as mdRender, hydrateRich } from '../markdown.js';
 import { cleanOsmUrl } from '../osm.js';
 import { listTools as mcpListTools, setAuthSaver } from '../mcp.js';
 import { signIn, waitRedirect } from '../mcpauth.js';
+import { stopBridge } from '../mcpstdio.js';
 import { sandbox, deleteWorkspace, workspaceSummaries } from '../sandbox.js';
 import { workspaces } from '../store.js';
 import { streamBackup, streamBackupOffThread, readBackupFile, applyBackup } from '../backup.js';
@@ -652,6 +654,7 @@ function openMcp() {
     on.onchange = () => {
       sv.enabled = on.checked;
       saveSettings(state.settings);
+      if (!on.checked) stopBridge(sv); // decision 505
       // tools are registered per session: connect now, so switching a server on takes effect at once
       if (on.checked) {
         status.textContent = 'Connecting…';
@@ -744,6 +747,7 @@ function openMcp() {
     del.onclick = () => {
       state.settings.mcpServers = state.settings.mcpServers.filter((x) => x !== sv);
       saveSettings(state.settings);
+      stopBridge(sv); // decision 505: its program stops too
       openMcp();
     };
     row.append(on, info, test, auth, del);
@@ -884,7 +888,8 @@ function editProvider(p, preset) {
   $('#pv-auth').value = provDraft.auth || 'bearer';
   $('#pv-via').value = provDraft.via || 'native';
   $('#pv-models').value = provDraft.models || '';
-  $('#pv-context').value = provDraft.context || 32768;
+  // decision 500: empty unless typed – then the endpoint's model list says the context (else 32K)
+  $('#pv-context').value = ownContext(provDraft) || '';
   $('#pv-maxtok').value = provDraft.maxTokens || '';
   $('#pv-tools').checked = provDraft.tools !== false;
   $('#pv-vision').checked = !!provDraft.vision;
@@ -912,7 +917,13 @@ function readProviderForm() {
     auth: $('#pv-auth').value,
     via: $('#pv-via').value,
     models: $('#pv-models').value.trim(),
-    context: Number($('#pv-context').value) || 32768,
+    // Claude's field is hidden: its context stays as it was (decision 507 – it became 32768, used when its list is not read)
+    ...(provDraft.kind === 'anthropic'
+      ? {}
+      : {
+          context: Number($('#pv-context').value) || 32768,
+          contextSet: Number($('#pv-context').value) > 0, // decision 500: typed – it beats what the model list says
+        }),
     maxTokens: Number($('#pv-maxtok').value) || undefined,
     tools: $('#pv-tools').checked,
     vision: $('#pv-vision').checked,
@@ -952,17 +963,30 @@ $('#pv-save').onclick = async () => {
   const p = readProviderForm();
   if (!/^https?:\/\/./.test(p.baseUrl)) return toast('Enter the base URL');
   const i = state.settings.providers.findIndex((x) => x.id === p.id);
+  // a context typed anew is the one used: a limit learned from an earlier refusal of its models goes (decision 507 – the
+  // smaller learned one kept winning over 64K typed after the server was started with a bigger window)
+  if (i >= 0 && ownContext(p) && ownContext(p) !== ownContext(state.settings.providers[i]) && state.settings.learnedLimits) {
+    for (const k of Object.keys(state.settings.learnedLimits)) if (k.startsWith(p.id + ':')) delete state.settings.learnedLimits[k];
+  }
   if (i >= 0) state.settings.providers[i] = p;
   else state.settings.providers.push(p);
   saveSettings(state.settings);
-  const r = await listProviderModels(p);
-  p.lastModels = r.models.length;
-  // the first Claude provider, nothing usable picked yet: start on Claude Opus 5.5 (else the newest model listed)
-  if (p.kind === 'anthropic' && r.models.length && !state.models.some((m) => m.id === state.settings.model)) state.settings.model = (r.models.find((m) => m.apiModel === 'claude-opus-5-5') || r.models[0]).id;
-  saveSettings(state.settings);
-  toast(r.models.length ? `${p.name}: ${r.models.length} model${r.models.length === 1 ? '' : 's'} added to the model picker` : `${p.name} saved – add a model name so it shows up`, 3500);
+  // decision 500: saved and closed at once – the model list is read after (an endpoint that does not answer /models
+  // kept Save waiting until its request timed out)
+  toast(`${p.name} saved – reading its models…`, 2500);
+  // decision 502: the typed context in the picker at once (the list may be slow, or not answer at all)
+  state.models = withOwnContext(state.models, state.settings.providers);
   openProviders();
-  refreshModels(true);
+  listProviderModels(p)
+    .then((r) => {
+      p.lastModels = r.models.length;
+      // the first Claude provider, nothing usable picked yet: start on Claude Opus 5.5 (else the newest model listed)
+      if (p.kind === 'anthropic' && r.models.length && !state.models.some((m) => m.id === state.settings.model)) state.settings.model = (r.models.find((m) => m.apiModel === 'claude-opus-5-5') || r.models[0]).id;
+      saveSettings(state.settings);
+      toast(r.models.length ? `${p.name}: ${r.models.length} model${r.models.length === 1 ? '' : 's'} in the model picker` : `${p.name} saved – add a model name so it shows up`, 3500);
+    })
+    .catch(() => {})
+    .finally(() => refreshModels(true));
 };
 $('#pv-delete').onclick = () => {
   if (!confirm(`Remove ${provDraft.name}?`)) return;
@@ -1205,6 +1229,9 @@ async function doRestore(mode) {
   if (mode === 'replace' && !confirm('Replace everything on this phone with the backup? Current chats and settings will be deleted.')) return;
   try {
     stopStream();
+    // the replies running in other chats too: one ending after the restore would save its chat over the restored one
+    hooks.stopAllWork?.();
+    if (mode === 'replace') for (const id of [...state.runs.keys()]) markDeleted(id);
     sandbox.kill();
     const { settings, stats } = await applyBackup(pendingRestore, mode, state.settings);
     ensurePersonas(settings);
@@ -1225,8 +1252,17 @@ $('#clear-all').onclick = async () => {
   if (!confirm('Delete all chats? This cannot be undone.')) return;
   // a reply still running (in any chat, on screen or not) would save its chat back when it ends
   for (const id of new Set([...state.convs.map((c) => c.id), ...state.runs.keys(), state.current?.id].filter(Boolean))) markDeleted(id);
+  // their Claude Code sessions are closed as one deleted chat's is (not left open in Claude Code until it restarts)
+  for (const c of new Set([...state.convs, state.current].filter(Boolean))) if (c.acp?.sessionId) hooks.acpCloseSession?.(c.acp.agentId, c.acp.sessionId, c);
+  // decision 511: each chat's search index and git history go too, and the living lorebooks that were a chat's own (as
+  // when one chat is deleted)
+  for (const id of await conversations.ids().catch(() => state.convs.map((c) => c.id))) {
+    vectors.remove(id).catch(() => {});
+    gitData.remove(id).catch(() => {});
+  }
   await conversations.clear();
   state.settings.memories = state.settings.memories.filter((m) => !m.conv); // roleplay memories go with their chats
+  state.settings.lorebooks = (state.settings.lorebooks || []).filter((b) => !b.chatId);
   saveSettings(state.settings);
   for (const id of await workspaces.ids().catch(() => [])) await deleteWorkspace(id); // with the shell's copy of each
   await workspaces.clear().catch(() => {});

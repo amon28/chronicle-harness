@@ -35,18 +35,19 @@ const fakeAsr = () => {
         [55, 75, 'Let us start with the budget.'],
       ];
       for (const [i, [start, end, text]] of said.entries()) {
-        await wait(me.slow ? 400 : 30);
+        await wait(me.slowMs || (me.slow ? 400 : 30));
         if (me.cancelled === o.id) return { pieces: i, seconds: 75, ms: 500, cancelled: true };
         emit('asrPiece', { id: o.id, start, end, language: text ? o.language || 'English' : '', text });
       }
       if (o.runtime === 'litert-npu' && me.npuGone) throw new Error('the NPU could not load the model (is this a Snapdragon 8 Elite?)');
       if (o.runtime === 'litert-npu' && me.encodeFails) throw new Error("the NPU could not run the model's encode graph – LiteRT: Failed to create QNN context: 1002 – Android log: E/adsprpc: skel not found");
       const engine = { litert: 'LiteRT-LM', 'litert-npu': 'LiteRT' }[o.runtime] || 'llama.cpp';
-      const fails = o.runtime !== 'litert-npu' && (o.backend === 'gpu' ? me.gpuFails : o.backend === 'npu' ? me.npuFails : false);
+      const fails = o.runtime !== 'litert-npu' && (o.backend === 'gpu' || o.backend === 'gpu-hear' ? me.gpuFails : o.backend === 'npu' ? me.npuFails : false);
       const r = { pieces: 3, seconds: 75, ms: 900, cancelled: false, engine, backend: fails ? 'cpu' : o.backend || 'cpu' };
-      if (fails) r.fallback = o.backend === 'gpu' ? 'the GPU could not start it' : 'the NPU did not answer';
+      if (fails) r.fallback = o.backend === 'gpu-hear' ? 'the GPU could not take the audio part' : o.backend === 'gpu' ? 'the GPU could not start it' : 'the NPU did not answer';
       if (o.runtime === 'litert-npu' && me.freed) r.freedNpu = true;
       if (me.readMs) r.readMs = me.readMs;
+      if (me.split) Object.assign(r, me.split);
       return r;
     },
   };
@@ -138,7 +139,7 @@ test.describe('with the speech model on the phone', () => {
     await app.addInitScript(fakeAsr);
     await app.reload();
     await app.waitForSelector('body[data-ready="1"]');
-    await app.evaluate(() => (globalThis.__ocmAsr.slow = true));
+    await app.evaluate(() => (globalThis.__ocmAsr.slowMs = 3000)); // long enough to close and open the page while it runs
     // shared from another app: only its address comes, and the page asks the engine how long it is
     await app.evaluate(() => globalThis.__ocmOnShare({ files: [{ name: 'voice note.opus', mime: 'audio/ogg', uri: 'content://whatsapp/voice1' }] }));
     await expect(app.locator('#asr-sheet')).toHaveClass(/open/);
@@ -148,6 +149,14 @@ test.describe('with the speech model on the phone', () => {
     await app.click('#asr-start');
     await expect(app.locator('#asr-out')).toContainText('Good morning', { timeout: 5000 });
     await expect(app.locator('#asr-pick')).toBeDisabled();
+    // decision 471: in the list while it runs it is "transcribing…", and its ✕ does not pull it from under the job
+    await app.waitForTimeout(2000); // it is saved 1.5 s after a piece; the next piece comes 3 s after the first
+    await app.evaluate(() => document.querySelectorAll('#asr-sheet [data-close]').forEach((x) => x.click()));
+    await open(app);
+    const running = app.locator('#asr-hist .asr-hist-item', { hasText: 'voice note.opus' });
+    await expect(running).toContainText('transcribing…');
+    await running.locator('.icon-btn').click();
+    await expect(app.locator('#toast')).toContainText('Stop it first, then delete it.');
     await app.click('#asr-stop');
     await expect(app.locator('#asr-status')).toContainText('Stopped at', { timeout: 5000 });
     expect(await app.evaluate(() => globalThis.__ocmAsr.calls[0].source)).toBe('content://whatsapp/voice1');
@@ -168,6 +177,10 @@ test.describe('with the speech model on the phone', () => {
     await expect(app.locator('#asr-sheet')).not.toHaveClass(/open/);
     await expect(app.locator('#attachments')).toContainText('interview.txt');
     await expect(app.locator('#input')).toHaveAttribute('placeholder', /Ask about the recording/);
+    // decision 471: the hint is for that chat only – another chat has the usual one
+    await app.click('#menu-btn');
+    await app.click('#drawer-new');
+    await expect(app.locator('#input')).toHaveAttribute('placeholder', 'Message…');
   });
 });
 
@@ -238,7 +251,7 @@ test.describe('with the LiteRT-LM speech model on the phone', () => {
     // the llama.cpp model: the CPU or the NPU (decision 425), words to expect taken
     await app.selectOption('#asr-model', 'asr-qwen3-0.6b');
     await expect(app.locator('#asr-backend-row')).toBeVisible();
-    await expect(app.locator('#asr-backend option')).toHaveText(['CPU', 'NPU (experimental)']);
+    await expect(app.locator('#asr-backend option')).toHaveText(['CPU', 'CPU + GPU for hearing', 'CPU + NPU for hearing (experimental)', 'NPU (experimental)']);
     await expect(app.locator('#asr-backend')).toHaveValue('cpu');
     await expect(app.locator('#asr-words')).toBeEnabled();
     await app.fill('#asr-words', 'Alex');
@@ -301,6 +314,27 @@ test.describe('a llama.cpp speech model on the NPU', () => {
   });
 });
 
+// decision 484: the text on the CPU, the audio heard on the GPU – the choice reaches the engine, the Done line says it,
+// and a GPU that cannot take it says why
+test.describe('hearing on the GPU', () => {
+  test.use({ appSettings: { ondevice: { installed: { 'asr-qwen3-0.6b': { at: 1, bytes: 1019142080 } } } } });
+
+  test('CPU + GPU for hearing reaches the engine, is named when done, and a fallback says why', async ({ app }) => {
+    await app.addInitScript(fakeAsr);
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    await open(app);
+    await app.click('#asr-pick');
+    await app.selectOption('#asr-backend', 'gpu-hear');
+    await app.click('#asr-start');
+    await expect(app.locator('#asr-status')).toContainText('llama.cpp · CPU, heard on the GPU', { timeout: 5000 });
+    expect(await app.evaluate(() => globalThis.__ocmAsr.calls[0])).toMatchObject({ runtime: 'llama', backend: 'gpu-hear' });
+    await app.evaluate(() => (globalThis.__ocmAsr.gpuFails = true));
+    await app.click('#asr-start');
+    await expect(app.locator('#asr-status')).toContainText('The CPU ran it: the GPU could not take the audio part.', { timeout: 5000 });
+  });
+});
+
 // decision 426: the 0.6B as LiteRT's graph built for the 8 Elite's NPU; 461: that build writes wrong text, so one on the
 // phone is not picked to transcribe – its row says why and it can be deleted
 test.describe("the speech model built for the 8 Elite's NPU", () => {
@@ -317,6 +351,11 @@ test.describe("the speech model built for the 8 Elite's NPU", () => {
     await app.evaluate(() => (globalThis.__ocmAsr.readMs = 12400));
     await app.click('#asr-start');
     await expect(app.locator('#asr-status')).toContainText('Reading the file took 0:12.', { timeout: 5000 });
+    // decision 472: where the engine's time went, and how many pieces it wrote at a time
+    await app.evaluate(() => (globalThis.__ocmAsr.split = { audioMs: 12000, textMs: 30500, lanes: 4 }));
+    await app.click('#asr-start');
+    await expect(app.locator('#asr-status')).toContainText('Hearing the audio took 0:12, writing the text 0:30 (4 pieces at a time).', { timeout: 5000 });
+    await app.evaluate(() => (globalThis.__ocmAsr.split = null));
     await app.evaluate(() => ((globalThis.__ocmAsr.readMs = 0), (globalThis.__ocmAsr.slowRead = true)));
     await app.click('#asr-start');
     await expect(app.locator('#asr-status')).toContainText(/Reading the file… 1:00 of 1:15 · \d+× its speed/, { timeout: 3000 });
