@@ -60,7 +60,7 @@ test('a wrong Admin key is said plainly', async ({ app }) => {
 test('the Admin key field is on the Claude endpoint editor only', async ({ app }) => {
   await app.evaluate(() => document.querySelector('#open-settings').click());
   await app.evaluate(() => document.querySelector('#open-providers').click());
-  await app.locator('#prov-list .mcp-item', { hasText: 'no admin key' }).locator('.act', { hasText: 'Edit' }).click();
+  await app.locator('#prov-list .mcp-item', { hasText: 'no admin key' }).locator('.act[aria-label="Edit"]').click();
   await expect(app.locator('#pv-admin')).toBeVisible();
   await app.click('#pv-back');
   await app.click('#prov-add-custom');

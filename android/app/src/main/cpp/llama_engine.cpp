@@ -30,6 +30,8 @@
 #include "ggml-backend.h"
 #include "gguf.h"
 #include "llama.h"
+#include "mtmd-helper.h"
+#include "mtmd.h"
 #include "sampling.h"
 #include "speculative.h"
 
@@ -119,8 +121,13 @@ struct Engine {
     // router has picked its experts, the kernel is asked to read those experts' slices of them all at once
     std::vector<std::vector<const ggml_tensor *>> experts;
     long prefetched = 0; // the expert slices asked for
+    // its vision file (decision 544): the path, the context once a picture came, and why it could not be used
+    std::string mmproj;
+    mtmd_context *mctx = nullptr;
+    std::string vision_why;
 
     ~Engine() {
+        if (mctx) mtmd_free(mctx);
         if (spec) common_speculative_free(spec);
         spec_init.reset();
         tmpls.reset();
@@ -931,6 +938,12 @@ static std::string render(Engine *e, const std::vector<ChatMsg> &chat, bool gen,
         common_chat_msg c;
         c.role = m.role;
         c.content = m.content;
+        // its pictures (decision 544): a marker each before its text, where the vision file's tokens go
+        if (!m.images.empty()) {
+            std::string marks;
+            for (size_t k = 0; k < m.images.size(); k++) marks += std::string(mtmd_default_marker()) + "\n";
+            c.content = marks + c.content;
+        }
         msgs.push_back(std::move(c));
     }
     if (e->tmpls) {
@@ -964,6 +977,111 @@ static std::vector<llama_token> tokens_of(Engine *e, const std::string &text) {
     return t;
 }
 
+// ---------- pictures (decision 544) ----------
+// A chat with pictures is read through the vision file: the prompt becomes text pieces and picture pieces. Each picture
+// takes as many places in the model's memory as it has tokens; in the list of tokens the engine keeps (to reuse what the
+// model already read) those places hold ids that no text token has, made from the picture's own SHA-256 – so the same
+// picture in the next turn matches, and the model reads only what changed, as with text. Models that place pictures in
+// two dimensions (M-RoPE: Qwen-VL and others) are not taken: their places do not run one after another.
+
+static bool vision_ready(Engine *e) {
+    if (e->mctx) return true;
+    if (e->mmproj.empty()) {
+        if (e->vision_why.empty()) e->vision_why = "this model has no vision file on the phone";
+        return false;
+    }
+    if (!e->vision_why.empty()) return false; // tried: it did not load
+    mtmd_context_params mp = mtmd_context_params_default();
+    // the GPU when the model runs there; the CPU beside the NPU or the CPU
+    mp.use_gpu = e->backend.rfind("gpu", 0) == 0;
+    mp.n_threads = std::max(1, (int) e->params.cpuparams_batch.n_threads);
+    mp.print_timings = false;
+    mp.warmup = false;
+    e->mctx = mtmd_init_from_file(e->mmproj.c_str(), e->model, mp);
+    if (!e->mctx && mp.use_gpu) {
+        mp.use_gpu = false;
+        e->mctx = mtmd_init_from_file(e->mmproj.c_str(), e->model, mp);
+    }
+    if (!e->mctx) {
+        e->vision_why = "the vision file did not load with this model (made for another model?)";
+        return false;
+    }
+    if (!mtmd_support_vision(e->mctx)) e->vision_why = "the vision file reads no pictures (audio only)";
+    else if (mtmd_decode_use_mrope(e->mctx)) e->vision_why = "this model places pictures in two dimensions (M-RoPE) – not supported yet";
+    if (!e->vision_why.empty()) {
+        mtmd_free(e->mctx);
+        e->mctx = nullptr;
+        return false;
+    }
+    return true;
+}
+
+void set_vision(Engine *e, const std::string &mmproj_path) {
+    if (!e || e->mmproj == mmproj_path) return;
+    if (e->mctx) mtmd_free(e->mctx);
+    e->mctx = nullptr;
+    e->mmproj = mmproj_path;
+    e->vision_why.clear();
+}
+
+// the place-holding id of a picture's k-th token: below zero, never a text token's
+static llama_token media_id(const char *id, size_t k) {
+    uint32_t h = 2166136261u;
+    for (const char *p = id ? id : ""; *p; p++) h = (h ^ (uint8_t) *p) * 16777619u;
+    return -1 - (llama_token) ((h + (uint32_t) k * 2654435761u) & 0x3fffffff);
+}
+
+struct Media {
+    size_t at; // where it starts among the tokens
+    size_t n;
+    const mtmd_input_chunk *chunk;
+};
+struct Tokens {
+    std::vector<llama_token> toks;
+    std::vector<Media> media;
+    std::unique_ptr<mtmd_input_chunks, void (*)(mtmd_input_chunks *)> chunks{nullptr, mtmd_input_chunks_free};
+};
+struct Pictures {
+    std::vector<mtmd_bitmap *> bmps;
+    ~Pictures() {
+        for (auto *b : bmps) mtmd_bitmap_free(b);
+    }
+};
+
+// a prompt's tokens; with pictures, read through the vision file (false: they could not be)
+static bool tokens_with(Engine *e, const std::string &text, const Pictures &pics, Tokens &out) {
+    out.toks.clear();
+    out.media.clear();
+    if (pics.bmps.empty()) {
+        out.toks = tokens_of(e, text);
+        return true;
+    }
+    out.chunks.reset(mtmd_input_chunks_init());
+    mtmd_input_text in{text.c_str(), text.size(), false, true};
+    std::vector<const mtmd_bitmap *> b(pics.bmps.begin(), pics.bmps.end());
+    if (mtmd_tokenize(e->mctx, out.chunks.get(), &in, b.data(), b.size()) != 0) return false;
+    if (llama_vocab_get_add_bos(e->vocab)) out.toks.push_back(llama_vocab_bos(e->vocab));
+    for (size_t i = 0; i < mtmd_input_chunks_size(out.chunks.get()); i++) {
+        const mtmd_input_chunk *c = mtmd_input_chunks_get(out.chunks.get(), i);
+        if (mtmd_input_chunk_get_type(c) == MTMD_INPUT_CHUNK_TYPE_TEXT) {
+            size_t n = 0;
+            const llama_token *t = mtmd_input_chunk_get_tokens_text(c, &n);
+            for (size_t k = 0; k < n; k++) {
+                // the template's own BOS, when it writes one: kept once
+                if (out.toks.size() == 1 && k == 0 && t[0] == out.toks[0] && llama_vocab_get_add_bos(e->vocab)) continue;
+                out.toks.push_back(t[k]);
+            }
+        } else {
+            const size_t n = mtmd_input_chunk_get_n_tokens(c);
+            if ((size_t) mtmd_input_chunk_get_n_pos(c) != n) return false;
+            out.media.push_back({out.toks.size(), n, c});
+            const char *id = mtmd_input_chunk_get_id(c);
+            for (size_t k = 0; k < n; k++) out.toks.push_back(media_id(id, k));
+        }
+    }
+    return true;
+}
+
 static std::string generate_inner(Engine *e, const std::vector<ChatMsg> &chat, const GenOpts &g, const std::function<void(const std::string &)> &on_text);
 
 // what is written for a model whose thought reached its budget (decision 348), in its own voice so it goes on to answer;
@@ -989,10 +1107,48 @@ std::string generate(Engine *e, const std::vector<ChatMsg> &chat, const GenOpts 
     return out;
 }
 
-static std::string generate_inner(Engine *e, const std::vector<ChatMsg> &chat, const GenOpts &g, const std::function<void(const std::string &)> &on_text) {
+static std::string generate_inner(Engine *e, const std::vector<ChatMsg> &chat_in, const GenOpts &g, const std::function<void(const std::string &)> &on_text) {
+    // the chat's pictures (decision 544): read through the vision file; without one (or one that cannot read them) they
+    // are left out, and the message says so, so the model does not answer as if it saw them
+    std::vector<ChatMsg> chat = chat_in;
+    Pictures pics;
+    size_t n_pics = 0;
+    for (auto &m : chat) n_pics += m.images.size();
+    std::string vision_note;
+    if (n_pics && vision_ready(e)) {
+        for (auto &m : chat) {
+            std::vector<std::string> kept;
+            for (auto &img : m.images) {
+                auto w = mtmd_helper_bitmap_init_from_buf(e->mctx, (const unsigned char *) img.data(), img.size(), false, mtmd_helper_init_opt_default());
+                if (w.video_ctx) mtmd_helper_video_free(w.video_ctx);
+                if (!w.bitmap || mtmd_bitmap_is_audio(w.bitmap)) {
+                    if (w.bitmap) mtmd_bitmap_free(w.bitmap);
+                    m.content = "[A picture that could not be opened was left out.]\n" + m.content;
+                    continue;
+                }
+                pics.bmps.push_back(w.bitmap);
+                kept.push_back(img);
+            }
+            m.images = std::move(kept);
+        }
+    } else if (n_pics) {
+        vision_note = e->vision_why;
+        for (auto &m : chat) {
+            if (m.images.empty()) continue;
+            m.content = "[" + std::to_string(m.images.size()) + (m.images.size() == 1 ? " picture" : " pictures") + " here that you cannot see.]\n" + m.content;
+            m.images.clear();
+        }
+    }
     std::vector<std::string> stops;
     const std::string prompt = render(e, chat, true, g.thinking, &stops);
-    std::vector<llama_token> toks = tokens_of(e, prompt);
+    Tokens tk;
+    if (!tokens_with(e, prompt, pics, tk)) return "{\"error\":\"the pictures could not be read with this model's vision file\"}";
+    std::vector<llama_token> &toks = tk.toks;
+    // the tokens of another rendering of the chat, only to compare with these (empty when it could not be read)
+    auto toks_of = [&](const std::string &text) {
+        Tokens t;
+        return tokens_with(e, text, pics, t) ? t.toks : std::vector<llama_token>();
+    };
     // thinking (decision 300): a template that opens the thought itself ("…assistant\n<think>\n") leaves the reply
     // without its opening tag – it is said first, so the app can tell the thought from the answer
     std::string opened;
@@ -1012,13 +1168,13 @@ static std::string generate_inner(Engine *e, const std::vector<ChatMsg> &chat, c
         return n;
     };
     if (e->rm != COMMON_CONTEXT_SEQ_RM_TYPE_PART) {
-        chat_end = shared(tokens_of(e, render(e, chat, false, g.thinking, nullptr)));
+        chat_end = shared(toks_of(render(e, chat, false, g.thinking, nullptr)));
         if (chat.size() >= 2 && chat[0].role == "system") {
             // the chat with its first message after the instructions blanked parts from the real one right where
             // that message starts (a template may refuse the instructions alone, so they are not rendered alone)
             auto blank = chat;
             blank[1].content = chat[1].content.empty() ? "x" : "";
-            sys_end = shared(tokens_of(e, render(e, blank, true, g.thinking, nullptr)));
+            sys_end = shared(toks_of(render(e, blank, true, g.thinking, nullptr)));
             if (sys_end < SYSTEM_CKPT_MIN || sys_end >= chat_end) sys_end = 0;
         }
     }
@@ -1034,6 +1190,12 @@ static std::string generate_inner(Engine *e, const std::vector<ChatMsg> &chat, c
     size_t lcp = 0;
     const size_t was = e->cached.size();
     while (lcp < e->cached.size() && lcp < n_pre && e->cached[lcp] == toks[lcp]) lcp++;
+    // a picture is read whole (decision 544): kept only when all of it is
+    for (auto &m : tk.media)
+        if (lcp > m.at && lcp < m.at + m.n) lcp = m.at;
+    // the last token starts the reply: a picture never ends the prompt (the template's turn markers follow it)
+    for (auto &m : tk.media)
+        if (m.at + m.n > n_pre) return "{\"error\":\"a picture ended the chat\"}";
     const size_t reused = lcp < e->cached.size() ? e->roll_back(lcp) : lcp;
     for (size_t i = e->ckpts.size(); i-- > 0;)
         if (e->ckpts[i]->n_tokens > (int64_t) reused) e->ckpts.erase(e->ckpts.begin() + (long) i);
@@ -1045,9 +1207,42 @@ static std::string generate_inner(Engine *e, const std::vector<ChatMsg> &chat, c
         e->sync(); // what was read before the failure stays usable
         return std::string("{\"error\":\"") + why + "\"}";
     };
+    size_t next_media = 0; // the first picture not yet passed
     for (size_t i = e->cached.size(); i < n_pre;) {
         if (e->stop) break;
+        while (next_media < tk.media.size() && tk.media[next_media].at + tk.media[next_media].n <= i) next_media++;
+        if (next_media < tk.media.size() && tk.media[next_media].at == i) {
+            // a picture (decision 544): its tokens from the vision file, then into the model at these places – and into
+            // the MTP head or helper as well, which guesses from what the model read
+            const Media &md = tk.media[next_media];
+            if (mtmd_decode_use_non_causal(e->mctx, md.chunk) && md.n > (size_t) e->n_batch)
+                return fail("this picture takes more tokens than the model reads at once");
+            if (mtmd_encode_chunk(e->mctx, md.chunk) != 0) return fail("the vision file could not read a picture");
+            struct Cb {
+                common_speculative *spec;
+                llama_context *ctx;
+            } cb{e->spec, e->ctx};
+            auto feed = [](const mtmd_helper_embd_batch *b, void *u) -> int32_t {
+                auto *d = static_cast<Cb *>(u);
+                common_batch sb(d->ctx);
+                for (int32_t k = 0; k < b->n_tokens; ++k) {
+                    llama_pos pos[GGML_MROPE_SECTIONS] = {0, 0, 0, 0};
+                    for (int32_t j = 0; j < b->n_pos; ++j) pos[j] = b->pos[j * b->n_tokens + k];
+                    sb.add_embd({b->embd + (size_t) k * b->n_embd, 1, (size_t) b->n_embd}, pos, b->seq_id, false);
+                }
+                return common_speculative_process(d->spec, sb) ? 0 : 1;
+            };
+            llama_pos np = 0;
+            int32_t rc = mtmd_helper_decode_image_chunk(e->mctx, e->ctx, md.chunk, mtmd_get_output_embd(e->mctx), (llama_pos) i, 0, e->n_batch, &np, e->spec ? +feed : nullptr, &cb);
+            if (rc == 2) break; // stopped
+            if (rc != 0) return fail("the model could not read a picture (out of memory?)");
+            e->cached.insert(e->cached.end(), toks.begin() + (long) i, toks.begin() + (long) (i + md.n));
+            i += md.n;
+            if (i == chat_end || i == sys_end) e->checkpoint();
+            continue;
+        }
         size_t end = std::min(n_pre, i + (size_t) e->n_batch);
+        if (next_media < tk.media.size() && tk.media[next_media].at < end) end = tk.media[next_media].at; // text up to the picture
         if (chat_end > i && chat_end < end) end = chat_end; // stop at the chat's end for a checkpoint there
         if (sys_end > i && sys_end < end) end = sys_end;
         batch.clear();
@@ -1119,7 +1314,8 @@ static std::string generate_inner(Engine *e, const std::vector<ChatMsg> &chat, c
     common_sampler_ptr smpl(common_sampler_init(e->model, sp));
     if (!smpl) return "{\"error\":\"the sampler could not start\"}";
     // the end of the chat counts for the repeat penalty
-    for (size_t i = n_pre > 64 ? n_pre - 64 : 0; i < n_pre; i++) common_sampler_accept(smpl.get(), toks[i], false);
+    for (size_t i = n_pre > 64 ? n_pre - 64 : 0; i < n_pre; i++)
+        if (toks[i] >= 0) common_sampler_accept(smpl.get(), toks[i], false); // not a picture's place (decision 544)
 
     llama_tokens prompt_tgt(e->cached.begin(), e->cached.end());
     if (e->spec) {
@@ -1154,6 +1350,12 @@ static std::string generate_inner(Engine *e, const std::vector<ChatMsg> &chat, c
                 asked = true;
                 common_speculative_get_draft_params(e->spec, 0) = {true, room, n_past, id_last, &prompt_tgt, &draft};
                 common_speculative_draft(e->spec);
+                // a guess from the chat that runs into a picture's places (decision 544): only what comes before them
+                for (size_t k = 0; k < draft.size(); k++)
+                    if (draft[k] < 0) {
+                        draft.resize(k);
+                        break;
+                    }
             }
             if (e->ctx_dft) llama_memory_seq_rm(llama_get_memory(e->ctx_dft), 0, n_past, -1);
         }
@@ -1260,7 +1462,8 @@ static std::string generate_inner(Engine *e, const std::vector<ChatMsg> &chat, c
     std::string out = "{\"prompt\":" + std::to_string(toks.size()) + ",\"reused\":" + std::to_string(reused) + ",\"generated\":" + std::to_string(generated) +
                       ",\"prefillTps\":" + std::to_string(prefill_s > 0 ? read / prefill_s : 0) + ",\"decodeTps\":" + std::to_string(decode_s > 0 ? generated / decode_s : 0) +
                       ",\"ttft\":" + std::to_string(ttft < 0 ? prefill_s : ttft) + ",\"drafted\":" + std::to_string(drafted) + ",\"accepted\":" + std::to_string(accepted) +
-                      (thought_cut ? ",\"thoughtCut\":true" : "") +
+                      (thought_cut ? ",\"thoughtCut\":true" : "") + (tk.media.empty() ? "" : ",\"pictures\":" + std::to_string(pics.bmps.size())) +
+                      (vision_note.empty() ? "" : ",\"visionWhy\":\"" + json_escape(vision_note) + "\"") +
                       (stopped.empty() ? "" : ",\"stopped\":\"" + json_escape(stopped) + "\"") + "}";
     return out;
 }
@@ -1272,7 +1475,7 @@ std::string info(Engine *e) {
     llama_model_meta_val_str(e->model, "general.architecture", arch, sizeof(arch));
     return "{\"desc\":\"" + json_escape(desc) + "\",\"ctxTrain\":" + std::to_string(llama_model_n_ctx_train(e->model)) + ",\"ctx\":" + std::to_string(e->n_ctx) +
            ",\"params\":" + std::to_string(llama_model_n_params(e->model)) + ",\"template\":" + (e->tmpls && common_chat_templates_was_explicit(e->tmpls.get()) ? "true" : "false") +
-           ",\"mtp\":" + (e->ctx_dft ? "true" : "false") + ",\"ngram\":" + std::to_string(e->ngram) + ",\"swa\":" + (llama_model_n_swa(e->model) > 0 ? "true" : "false") + ",\"memory\":\"" + memory_name(e->rm) + "\",\"kv\":\"" + e->kv + "\",\"fa\":\"" + json_escape(e->fa) + "\",\"splits\":\"" + json_escape(e->splits) + "\",\"cpuParts\":\"" + json_escape(e->cpu_parts) + "\",\"stream\":\"" + json_escape(e->stream) + "\",\"prefetched\":" + std::to_string(e->prefetched) + ",\"helper\":" + (e->helper ? "true" : "false") + ",\"ownHead\":" + (e->own_head ? "true" : "false") + ",\"helperWhy\":\"" + json_escape(e->helper_why) + "\",\"arch\":\"" + json_escape(arch) + "\",\"nEmbd\":" + std::to_string(llama_model_n_embd(e->model)) + ",\"backend\":\"" + json_escape(e->backend) + "\"}";
+           ",\"mtp\":" + (e->ctx_dft ? "true" : "false") + ",\"ngram\":" + std::to_string(e->ngram) + ",\"swa\":" + (llama_model_n_swa(e->model) > 0 ? "true" : "false") + ",\"memory\":\"" + memory_name(e->rm) + "\",\"kv\":\"" + e->kv + "\",\"fa\":\"" + json_escape(e->fa) + "\",\"splits\":\"" + json_escape(e->splits) + "\",\"cpuParts\":\"" + json_escape(e->cpu_parts) + "\",\"stream\":\"" + json_escape(e->stream) + "\",\"prefetched\":" + std::to_string(e->prefetched) + ",\"helper\":" + (e->helper ? "true" : "false") + ",\"ownHead\":" + (e->own_head ? "true" : "false") + ",\"helperWhy\":\"" + json_escape(e->helper_why) + "\",\"vision\":" + (e->mctx ? "true" : "false") + ",\"visionWhy\":\"" + json_escape(e->vision_why) + "\",\"arch\":\"" + json_escape(arch) + "\",\"nEmbd\":" + std::to_string(llama_model_n_embd(e->model)) + ",\"backend\":\"" + json_escape(e->backend) + "\"}";
 }
 
 } // namespace chronicle

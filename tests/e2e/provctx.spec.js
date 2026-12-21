@@ -13,7 +13,7 @@ async function editEndpoint(app, i) {
   await app.click('#open-settings');
   await app.click('.set-item[data-page="account"]');
   await app.click('#open-providers');
-  await app.locator('#prov-list .mcp-item').nth(i).locator('button:has-text("Edit")').click();
+  await app.locator('#prov-list .mcp-item').nth(i).locator('button[aria-label="Edit"]').click();
 }
 const chip = (app, name) => app.locator('#model-list .model-item', { hasText: name }).locator('.badge', { hasText: 'ctx' });
 
@@ -171,7 +171,7 @@ test.describe('the last endpoint removed, with no OpenCode Go key', () => {
     // without a key Settings may open on its account page already
     if (await app.locator('.set-item[data-page="account"]').isVisible()) await app.click('.set-item[data-page="account"]');
     await app.click('#open-providers');
-    await app.locator('#prov-list .mcp-item').nth(0).locator('button:has-text("Edit")').click();
+    await app.locator('#prov-list .mcp-item').nth(0).locator('button[aria-label="Edit"]').click();
     await app.click('#pv-delete');
     await expect(app.locator('#prov-list .mcp-item')).toHaveCount(0);
     await expect.poll(() => app.evaluate(() => JSON.parse(localStorage.getItem('ocm.cache.models') || '[]').length), { timeout: 15000 }).toBe(0);

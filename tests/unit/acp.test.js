@@ -364,3 +364,13 @@ describe('the real acp-bridge after it dropped events everyone had read (decisio
     }
   }, 30000);
 });
+
+// decision 534: claude-agent-acp 0.118 announces the end of each turn too ("after:<entry>") – never "before the message"
+describe('cursors', () => {
+  it('a cursor before the prompt and the one at the end of the turn are told apart', async () => {
+    const { readUpdate } = await import('../../src/acp.js');
+    expect(readUpdate({ sessionUpdate: 'cursor_update', cursorId: 'before:9f1c', capabilities: { fork: {} } })).toEqual({ cursor: 'before:9f1c' });
+    expect(readUpdate({ sessionUpdate: 'cursor_update', cursorId: 'after:7a2e', capabilities: { fork: {} } })).toEqual({ endCursor: 'after:7a2e' });
+    expect(readUpdate({ sessionUpdate: 'cursor_update', cursorId: 'after:7a2e', capabilities: null })).toEqual({}); // one a fork cannot take
+  });
+});

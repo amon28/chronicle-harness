@@ -13,6 +13,8 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import org.json.JSONObject;
+
 import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -221,6 +223,320 @@ public class ModelStorePlugin extends Plugin {
             if (fs != null) for (File c : fs) wipe(c);
         }
         f.delete();
+    }
+
+    // ---------- Settings › Storage (decision 514): what the app keeps on the phone, and taking some of it away ----------
+
+    /** Bytes under a path, symbolic links not followed (Linux's root filesystem has many) and unreadable parts skipped. */
+    static long sizeOf(File f) {
+        if (f == null || !f.exists()) return 0;
+        final long[] n = { 0 };
+        try {
+            java.nio.file.Files.walkFileTree(f.toPath(), new java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+                @Override
+                public java.nio.file.FileVisitResult visitFile(java.nio.file.Path p, java.nio.file.attribute.BasicFileAttributes a) {
+                    if (a.isRegularFile()) n[0] += a.size();
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public java.nio.file.FileVisitResult visitFileFailed(java.nio.file.Path p, IOException e) {
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (Exception ignored) {
+        }
+        return n[0];
+    }
+
+    /** Each thing directly in a folder, with its size: [{ name, bytes, folder }]. */
+    private static JSArray childrenOf(File dir, java.util.Set<String> skip) {
+        JSArray a = new JSArray();
+        File[] fs = dir == null ? null : dir.listFiles();
+        if (fs != null) for (File f : fs) {
+            if (skip != null && skip.contains(f.getName())) continue;
+            JSObject o = new JSObject();
+            o.put("name", f.getName());
+            o.put("bytes", sizeOf(f));
+            o.put("folder", f.isDirectory() && !java.nio.file.Files.isSymbolicLink(f.toPath()));
+            a.put(o);
+        }
+        return a;
+    }
+
+    /** The folder an area of Settings › Storage names; null for one that cannot be cleared item by item. */
+    private File areaDir(String area) {
+        Context c = getContext();
+        switch (String.valueOf(area)) {
+            case "models": return dir(c);
+            case "modelsInternal": return internalDir(c);
+            case "cache": return c.getCacheDir();
+            case "claude": return new File(ShellPlugin.rootfsOf(c), "root/.claude/projects");
+            case "chatWork": return new File(c.getFilesDir(), "shell/work");
+            case "chatPhone": return new File(c.getFilesDir(), "shell/phone");
+            default: return null;
+        }
+    }
+
+    /**
+     * Where the app's storage goes (decision 514). JS: usage() → { areas: { models, modelsInternal, cache, claude,
+     * chatFolders, other: [{ name, bytes, folder }] }, linux: { system, home, claude, other }, webview, total, free }
+     */
+    @PluginMethod
+    public void usage(PluginCall call) {
+        new Thread(() -> {
+            try {
+                Context c = getContext();
+                File data = new File(c.getApplicationInfo().dataDir);
+                File files = c.getFilesDir();
+                JSObject areas = new JSObject();
+                areas.put("models", childrenOf(dir(c), null));
+                File internal = internalDir(c);
+                if (!internal.getCanonicalPath().equals(dir(c).getCanonicalPath())) areas.put("modelsInternal", childrenOf(internal, null));
+                areas.put("cache", childrenOf(c.getCacheDir(), null));
+                File proj = areaDir("claude");
+                JSArray sessions = childrenOf(proj, null);
+                // a chat's Claude Code folder, with what Claude Code keeps for its sessions elsewhere (decision 516)
+                for (int i = 0; i < sessions.length(); i++) {
+                    JSONObject o = sessions.getJSONObject(i);
+                    long extra = 0;
+                    for (File x : claudeExtras(new File(proj, o.getString("name")))) extra += sizeOf(x);
+                    o.put("bytes", o.optLong("bytes", 0) + extra);
+                }
+                areas.put("claude", sessions);
+                // the chats' folders as Linux and Claude Code see them (shell/work/<chat>, shell/phone/<chat>)
+                JSArray chatFolders = new JSArray();
+                for (String side : new String[] { "work", "phone" }) {
+                    JSArray l = childrenOf(new File(files, "shell/" + side), null);
+                    for (int i = 0; i < l.length(); i++) {
+                        JSObject o = JSObject.fromJSONObject(l.getJSONObject(i));
+                        o.put("side", side);
+                        chatFolders.put(o);
+                    }
+                }
+                areas.put("chatFolders", chatFolders);
+                // Linux: the system, the home folder (without Claude Code's), Claude Code's own (sessions and the rest)
+                File rootfs = ShellPlugin.rootfsOf(c);
+                long rootfsAll = sizeOf(rootfs);
+                long home = sizeOf(new File(rootfs, "root"));
+                long claudeAll = sizeOf(new File(rootfs, "root/.claude"));
+                long linuxAll = sizeOf(new File(files, "linux"));
+                JSObject linux = new JSObject();
+                linux.put("installed", rootfs.isDirectory());
+                linux.put("system", Math.max(0, rootfsAll - home));
+                linux.put("home", Math.max(0, home - claudeAll));
+                linux.put("claude", claudeAll);
+                linux.put("other", Math.max(0, linuxAll - rootfsAll));
+                // everything else in the app's private folders, one level down
+                java.util.Set<String> known = new java.util.HashSet<>(java.util.Arrays.asList("linux", "shell", "models"));
+                JSArray other = childrenOf(files, known);
+                File ext = c.getExternalFilesDir(null);
+                if (ext != null) {
+                    JSArray e = childrenOf(ext, new java.util.HashSet<>(java.util.Collections.singletonList("models")));
+                    for (int i = 0; i < e.length(); i++) other.put(e.getJSONObject(i));
+                }
+                java.util.Set<String> dataKnown = new java.util.HashSet<>(java.util.Arrays.asList("files", "cache", "app_webview", "lib", "code_cache"));
+                JSArray d = childrenOf(data, dataKnown);
+                for (int i = 0; i < d.length(); i++) other.put(d.getJSONObject(i));
+                areas.put("other", other);
+                JSObject r = new JSObject();
+                r.put("areas", areas);
+                r.put("linux", linux);
+                r.put("webview", sizeOf(new File(data, "app_webview")));
+                r.put("codeCache", sizeOf(new File(data, "code_cache")));
+                long total = sizeOf(data) + (ext != null ? sizeOf(ext) : 0) + sizeOf(c.getExternalCacheDir());
+                r.put("total", total);
+                StatFs st = new StatFs(data.getPath());
+                r.put("free", st.getAvailableBytes());
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            }
+        }, "storage-usage").start();
+    }
+
+    /**
+     * Take away things Settings › Storage lists (decision 514): { area: models | modelsInternal | cache | claude,
+     * names: [top-level names in it] } → { freed }. A download still running is left alone.
+     */
+    @PluginMethod
+    public void removeUsage(PluginCall call) {
+        final File dir = areaDir(call.getString("area", ""));
+        final JSArray names = call.getArray("names", new JSArray());
+        if (dir == null) {
+            call.reject("that area cannot be cleared here");
+            return;
+        }
+        new Thread(() -> {
+            long freed = 0;
+            JSArray kept = new JSArray();
+            try {
+                File base = dir.getCanonicalFile();
+                for (int i = 0; i < names.length(); i++) {
+                    String n = names.getString(i);
+                    if (n == null || n.isEmpty() || n.contains("/") || n.contains("\\") || n.equals(".") || n.equals("..")) continue;
+                    File f = new File(base, n);
+                    if (!base.equals(f.getParentFile())) continue;
+                    String p = f.getAbsolutePath();
+                    boolean busy = busyPaths.contains(p) || busyPaths.contains(p.replaceAll("\\.part$", ""));
+                    if (busy) {
+                        kept.put(n);
+                        continue;
+                    }
+                    // a Claude Code project: its sessions' checkpoints, to-dos, logs and shell settings go too (decision 516)
+                    java.util.List<File> extras = "claude".equals(call.getString("area")) ? claudeExtras(f) : java.util.Collections.emptyList();
+                    long b = sizeOf(f);
+                    for (File x : extras) b += sizeOf(x);
+                    wipe(f);
+                    for (File x : extras) wipe(x);
+                    if (!f.exists()) freed += b;
+                    else kept.put(n);
+                }
+                JSObject r = new JSObject();
+                r.put("freed", freed);
+                r.put("kept", kept);
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            }
+        }, "storage-remove").start();
+    }
+
+    /**
+     * What Claude Code keeps for a project's sessions outside the project's folder (~/.claude/projects/<project>): each
+     * session (<id>.jsonl there) has file-history/<id> (its checkpoints), debug/<id>.txt, session-env/<id> and
+     * todos/<id>-*.json. Only those of this project's sessions.
+     */
+    static java.util.List<File> claudeExtras(File projDir) {
+        java.util.List<File> out = new java.util.ArrayList<>();
+        File claude = projDir.getParentFile() == null ? null : projDir.getParentFile().getParentFile();
+        File[] kids = projDir.listFiles();
+        if (claude == null || kids == null) return out;
+        File[] todos = new File(claude, "todos").listFiles();
+        for (File k : kids) {
+            String n = k.getName();
+            if (!n.endsWith(".jsonl") || java.nio.file.Files.isSymbolicLink(k.toPath())) continue;
+            String sid = n.substring(0, n.length() - 6);
+            if (sid.isEmpty() || sid.contains("/") || sid.startsWith(".")) continue;
+            for (File x : new File[] { new File(claude, "file-history/" + sid), new File(claude, "debug/" + sid + ".txt"), new File(claude, "session-env/" + sid) }) if (x.exists()) out.add(x);
+            if (todos != null) for (File t : todos) if (t.getName().startsWith(sid + "-") || t.getName().equals(sid + ".json")) out.add(t);
+        }
+        return out;
+    }
+
+    /**
+     * Copy things Settings › Storage lists out to a folder the user picked (decision 516): { area, names, uri, into: the
+     * folder in it ("Chronicle/Models") } → { copied: [names], failed: [{ name, error }] }. Each copy is checked against
+     * the original's size; the original stays (the page deletes it after). A file already there with the same size is
+     * taken as copied (a move that stopped half-way goes on). Progress: "copyOutProgress" { done, total, name }.
+     */
+    @PluginMethod
+    public void copyOut(PluginCall call) {
+        final File dir = areaDir(call.getString("area", ""));
+        final JSArray names = call.getArray("names", new JSArray());
+        final String uri = call.getString("uri", "");
+        final String into = call.getString("into", "");
+        if (dir == null || uri.isEmpty()) {
+            call.reject(dir == null ? "that area cannot be copied out" : "no folder picked");
+            return;
+        }
+        new Thread(() -> {
+            JSArray copied = new JSArray();
+            JSArray failed = new JSArray();
+            try {
+                androidx.documentfile.provider.DocumentFile dest = androidx.documentfile.provider.DocumentFile.fromTreeUri(getContext(), android.net.Uri.parse(uri));
+                if (dest == null || !dest.isDirectory()) throw new IOException("the picked folder can't be opened");
+                for (String seg : into.split("/")) {
+                    if (seg.isEmpty() || seg.equals(".") || seg.equals("..")) continue;
+                    androidx.documentfile.provider.DocumentFile next = dest.findFile(seg);
+                    if (next == null) next = dest.createDirectory(seg);
+                    if (next == null || !next.isDirectory()) throw new IOException("can't make the folder " + seg);
+                    dest = next;
+                }
+                File base = dir.getCanonicalFile();
+                java.util.List<File> srcs = new java.util.ArrayList<>();
+                long total = 0;
+                for (int i = 0; i < names.length(); i++) {
+                    String n = names.getString(i);
+                    if (n == null || n.isEmpty() || n.contains("/") || n.contains("\\") || n.equals(".") || n.equals("..")) continue;
+                    File f = new File(base, n);
+                    if (!base.equals(f.getParentFile()) || !f.exists()) {
+                        failed.put(new JSObject().put("name", n).put("error", "not there"));
+                        continue;
+                    }
+                    if (busyPaths.contains(f.getAbsolutePath())) {
+                        failed.put(new JSObject().put("name", n).put("error", "still downloading"));
+                        continue;
+                    }
+                    srcs.add(f);
+                    total += sizeOf(f);
+                }
+                long[] done = { 0, 0 };
+                for (File f : srcs) {
+                    try {
+                        copyTree(f, dest, done, total);
+                        copied.put(f.getName());
+                    } catch (Exception e) {
+                        failed.put(new JSObject().put("name", f.getName()).put("error", e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+                    }
+                }
+                JSObject r = new JSObject();
+                r.put("copied", copied);
+                r.put("failed", failed);
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            }
+        }, "storage-copy-out").start();
+    }
+
+    /** One file or folder (and what is in it) into a picked folder; links are not followed. done: { bytes, last event's time }. */
+    private void copyTree(File src, androidx.documentfile.provider.DocumentFile into, long[] done, long total) throws IOException {
+        if (java.nio.file.Files.isSymbolicLink(src.toPath())) return;
+        String name = src.getName();
+        androidx.documentfile.provider.DocumentFile there = into.findFile(name);
+        if (src.isDirectory()) {
+            if (there != null && !there.isDirectory()) throw new IOException(name + " is a file in the picked folder");
+            if (there == null) there = into.createDirectory(name);
+            if (there == null) throw new IOException("can't make the folder " + name);
+            File[] kids = src.listFiles();
+            if (kids != null) for (File k : kids) copyTree(k, there, done, total);
+            return;
+        }
+        long len = src.length();
+        if (there != null && there.isFile() && there.length() == len) { // copied before (a move that stopped)
+            done[0] += len;
+            return;
+        }
+        if (there != null && there.isDirectory()) throw new IOException(name + " is a folder in the picked folder");
+        if (there != null) there.delete(); // a part copied before
+        androidx.documentfile.provider.DocumentFile out = into.createFile("application/octet-stream", name);
+        if (out == null) throw new IOException("can't make " + name);
+        try (InputStream in = new BufferedInputStream(new FileInputStream(src), 1 << 20); java.io.OutputStream os = getContext().getContentResolver().openOutputStream(out.getUri(), "w")) {
+            if (os == null) throw new IOException("can't write " + name);
+            byte[] buf = new byte[1 << 20];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                os.write(buf, 0, n);
+                done[0] += n;
+                long now = System.currentTimeMillis();
+                if (now - done[1] > 400) {
+                    done[1] = now;
+                    JSObject p = new JSObject();
+                    p.put("done", done[0]);
+                    p.put("total", total);
+                    p.put("name", name);
+                    notifyListeners("copyOutProgress", p);
+                }
+            }
+        } catch (IOException e) {
+            out.delete(); // no half a file left there
+            throw e;
+        }
+        if (out.length() != len) {
+            out.delete();
+            throw new IOException("the copy of " + name + " came out the wrong size");
+        }
     }
 
     @PluginMethod

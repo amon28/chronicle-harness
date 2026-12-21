@@ -63,7 +63,8 @@ describe('manage_mcp', () => {
     expect(settings.mcpServers).toHaveLength(1);
   });
   it('from the registry: a non-secret value is taken, a server needing a secret is left to the user', async () => {
-    await call({ action: 'add', registry: 'io.github.acme/weather', values: { 'X-Units': 'metric' } });
+    const w = await call({ action: 'add', registry: 'io.github.acme/weather', values: { 'X-Units': 'metric', units: 'C' } });
+    expect(w.result).toMatch(/Values not used: units \(not one of its settings: X-Units\)\./); // decision 529
     expect(settings.mcpServers.at(-1)).toMatchObject({ name: 'Weather', url: 'https://weather.example/mcp', headers: 'X-Units: metric', registry: 'io.github.acme/weather' });
     const r = await call({ action: 'add', registry: 'io.github.acme/mail' });
     expect(r.ok).toBe(false);

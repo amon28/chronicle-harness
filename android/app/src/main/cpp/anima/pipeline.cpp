@@ -1,6 +1,7 @@
 // See pipeline.h (decision 324).
 #include <cstdio>
 #include "pipeline.h"
+#include "schedule.h"
 
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -542,19 +543,29 @@ bool Pipeline::useSize(int w, int h, bool slots, const std::atomic<bool> &cancel
 }
 
 bool Pipeline::fillSlots(const std::vector<LoraUse> &loras, const std::atomic<bool> &cancel, std::string *note, std::string *err) {
-    LoraSet set;
-    if (!set.load(loras, err)) return false;
-    // the residual scale the build divided its writers' weights by: lora_slots.json beside the pieces, else the build's 256
+    // the model's blocks: each piece's slots hold its blocks (checked below as they are filled)
+    int modelBlocks = 0;
+    for (int k = 0; k < 4; k++)
+        for (const Port &a : part_[k].inputs())
+            if (a.name.compare(0, 2, "a_") == 0 && !a.dims.empty()) {
+                modelBlocks += (int)a.dims[0];
+                break;
+            }
+    // the residual scale the build divided its writers' weights by: lora_slots.json beside the pieces, else the build's
+    // 256; and, for a model grown from Anima's 28 blocks, where a 28-block LoRA's blocks go (decision 554)
     float s = 256.f;
+    std::vector<int> map;
     if (FILE *f = fopen((dir_ + "/lora_slots.json").c_str(), "rb")) {
         std::string text;
         char buf[4096];
         size_t n;
         while ((n = fread(buf, 1, sizeof buf, f)) > 0 && text.size() < (1u << 20)) text.append(buf, n);
         fclose(f);
-        nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
-        if (j.is_object() && j.contains("s") && j["s"].is_number() && j["s"].get<double>() > 0) s = j["s"].get<float>();
+        if (!slotsConfig(text, modelBlocks, &s, &map, err)) return false;
     }
+    LoraSet set;
+    set.setModel(modelBlocks, map);
+    if (!set.load(loras, err)) return false;
     std::vector<std::string> targets;
     int first = 0, rank = 0, done = 0, total = 0;
     for (int k = 0; k < 4; k++)
@@ -605,6 +616,7 @@ bool Pipeline::fillSlots(const std::vector<LoraUse> &loras, const std::atomic<bo
     const int unused = set.unused(targets, first);
     *note = std::to_string(set.layers() - unused) + " layers";
     if (unused) *note += ", " + std::to_string(unused) + " with no slot in this build";
+    if (set.mapped) *note += ", " + std::to_string(set.mapped) + " made for 28 blocks, placed on this model's " + std::to_string(first);
     if (set.reduced) *note += ", " + std::to_string(set.reduced) + " reduced to rank " + std::to_string(rank);
     if (set.ignored) *note += ", " + std::to_string(set.ignored) + " tensors for other parts skipped";
     if (set.layers() == unused) {
@@ -894,7 +906,9 @@ Result Pipeline::generate(const Request &req, const std::function<void(int, int)
     // decision 493: a start picture starts part of the way down (how much: `change`); a mask keeps the rest
     const bool started = !req.initPath.empty();
     const bool masked = started && !req.maskPath.empty();
-    std::vector<float> sig = started ? startSchedule(req.steps, req.change) : sigmas(req.steps);
+    // decision 541: the schedule asked for; "simple" keeps the engine's own (and its even way down from a picture, 493)
+    const bool simple = req.schedule == "simple" || !knownSchedule(req.schedule);
+    std::vector<float> sig = simple ? (started ? startSchedule(req.steps, req.change) : sigmas(req.steps)) : started ? scheduleFrom(req.schedule, req.steps, req.change) : scheduleSigmas(req.schedule, req.steps);
     std::vector<float> lat((size_t)16 * (h_ / 8) * (w_ / 8)), v(lat.size()), vU(guidedByCfg ? lat.size() : 0), d;
     Noise noise(req.seed), fresh(req.seed ^ 0xA5A5A5A5DEADBEEFull);
     std::vector<float> x0, eps, startRgb, pixMask, mLat;

@@ -34,6 +34,7 @@ export const CC_TOOLS = new Set([
   'pc_write',
   'pc_edit',
   'pc_shell',
+  'pc_screen',
   'pc_job',
   'android_intent',
   'calendar',
@@ -52,6 +53,7 @@ export const CC_TOOLS = new Set([
   'search_chats',
   'read_chat',
   'schedule_task', // decision 390: the run comes back to this chat, answered by Claude Code
+  'start_chat', // decision 520: another chat with the same agent, its first answer back here
   // the creator tools (decision 250): personas, roleplay characters, lorebooks, snippets/recipes
   'list_personas',
   'roleplay_presets',
@@ -256,6 +258,36 @@ const norm = (k) => String(k).toLowerCase().replace(/[^a-z0-9]/g, '');
  * later with a message about the wrong thing ("No chat with id undefined").
  * → { args, note } or { error }
  */
+/**
+ * Decision 529: the fields inside an object or a list of objects that its schema does not have – a tool leaves them
+ * out without a word (an agent sent a cast member's picture under six guessed names, all dropped, and could not tell).
+ * An object whose schema says additionalProperties: true reads more than it lists. → ['look.cast[0].image', …]
+ */
+export function nestedUnknown(schema, value, path = '', out = []) {
+  if (!schema || value == null || out.length >= 12) return out;
+  const t = Array.isArray(schema.type) ? schema.type.find((x) => x !== 'null') : schema.type;
+  if ((t === 'array' || Array.isArray(value)) && Array.isArray(value) && schema.items) value.forEach((v, i) => nestedUnknown(schema.items, v, `${path}[${i}]`, out));
+  else if (schema.properties && typeof value === 'object' && !Array.isArray(value)) {
+    for (const [k, v] of Object.entries(value)) {
+      if (schema.properties[k]) nestedUnknown(schema.properties[k], v, path ? `${path}.${k}` : k, out);
+      else if (path && schema.additionalProperties !== true && out.length < 12) out.push(`${path}.${k}`);
+    }
+  }
+  return out;
+}
+/** The note a call gets for them: what was left out, and what that place takes. */
+export function nestedNote(schema, args) {
+  const bad = nestedUnknown(schema, args);
+  if (!bad.length) return '';
+  const takes = (p) => {
+    let s = schema;
+    for (const part of p.replace(/\[\d+\]/g, '.[]').split('.').slice(0, -1)) s = part === '[]' ? s?.items : s?.properties?.[part] ?? (s?.items?.properties?.[part]);
+    const keys = Object.keys((s?.items || s)?.properties || {});
+    return keys.length ? ` (it takes ${keys.join(', ')})` : '';
+  };
+  return `not used – no such field: ${bad.map((p) => `"${p}"${takes(p)}`).join('; ')}`;
+}
+
 export function checkArgs(name, schema, args, { lenient = false } = {}) {
   const props = schema?.properties || {};
   const known = Object.keys(props);
@@ -284,6 +316,12 @@ export function checkArgs(name, schema, args, { lenient = false } = {}) {
   // (an empty text is a value for Chronicle's own tools: write_file may make an empty file)
   const missing = required.filter((k) => given[k] === undefined || given[k] === null || (!lenient && given[k] === ''));
   if (missing.length) return { error: `${name}: missing ${missing.map((k) => `"${k}"`).join(', ')}. It takes: ${takes}.` };
+  // decision 529: fields inside the arguments that their schema does not have – said, not refused (MCP and mod tools
+  // may take more than they list: not checked)
+  if (!/^(mcp_|mod_)/.test(name)) {
+    const n = nestedNote(schema, given);
+    if (n) notes.push(n);
+  }
   return { args: given, note: notes.length ? `(${notes.join('; ')}.)` : '' };
 }
 

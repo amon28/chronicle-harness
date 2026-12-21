@@ -31,7 +31,8 @@ test.describe('a character with its own model', () => {
     await send(app, 'hello');
     let req = await lastRequest(request);
     expect(req.model).toBe('grok-4.7');
-    expect(req.reasoning_effort).toBe('high');
+    expect(req.reasoning).toEqual({ effort: 'high' }); // Grok is listed only under the Responses API (decision 551)
+    expect(req).not.toHaveProperty('messages');
     // the picker: Kimi K3 for this chat – the app's model and Ivy's stay as they were
     await app.click('#model-btn');
     await app.click('#model-list .model-item:has(.model-title:text-is("Kimi K3"))');

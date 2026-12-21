@@ -2,7 +2,7 @@
 // a GGUF file – on llama.cpp. They show up in the model picker under "Local".
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { hasToolTurns, parseToolCalls, toolCallFilter, withTools } from './localtools.js';
-import { HELPERS, customHelpers, allTextModels, draftFor, fileName, setHelpersOnPhone, setModelInfo, llamaMessages, modelIdOf, nativeTurns, setCustomModels, setDraftChoices, setModelSettings, textModelById, tuned } from './ondevice.js';
+import { HELPERS, VISIONS, LOCAL_MAX_PICTURES, customHelpers, customVisions, allTextModels, draftFor, fileName, setHelpersOnPhone, setModelInfo, llamaMessages, modelIdOf, nativeTurns, setCustomModels, setDraftChoices, setModelSettings, textModelById, tuned } from './ondevice.js';
 
 export const LOCAL_PREFIX = 'local:';
 export const isLocalModel = (id) => String(id || '').startsWith(LOCAL_PREFIX);
@@ -22,7 +22,7 @@ export const syncOnDevice = (od) => {
   setModelSettings(od.settings);
   // decision 347: what the engine read from each GGUF, and the helper models on the phone
   setModelInfo(od.info);
-  setHelpersOnPhone([...HELPERS, ...customHelpers()].filter((h) => od.installed?.[h.id]).map((h) => h.file)); // 459: and those added from Hugging Face
+  setHelpersOnPhone([...HELPERS, ...VISIONS, ...customHelpers(), ...customVisions()].filter((h) => od.installed?.[h.id]).map((h) => h.file)); // 459: and those added from Hugging Face; 544: vision files
   npuMath = od.npuMath === 'exact' ? 'exact' : 'fast'; // decision 433: a saved 'careful' is the default again
   const k = Number(od.keepLoaded) || 0;
   if (k !== keepFor) {
@@ -42,12 +42,13 @@ function nativeModels(installed) {
       source: 'local',
       engine: m.engine,
       size: m.size,
-      description: `${m.desc}. Runs on this phone with ${m.engine === 'llama' ? 'llama.cpp' : 'LiteRT-LM'} – works offline; a few simple tools.`,
+      description: `${m.desc}. Runs on this phone with ${m.engine === 'llama' ? 'llama.cpp' : 'LiteRT-LM'} – works offline; a few simple tools${m.vision ? '; reads pictures (its vision file is on the phone)' : ''}.`,
       limit: { context: m.ctx, output: m.maxOut || 2048 },
       // a small tool set, in the prompt (decision 299)
       // thinking: off unless the chat's 🧠 chip says on (decision 300)
       capabilities: { tools: { supported: true }, reasoning: { supported: true, effort: ['on'] } },
-      modalities: { input: ['text'] },
+      // decision 544: a GGUF with its vision file on the phone reads the chat's pictures
+      modalities: { input: m.vision ? ['text', 'image/jpeg', 'image/png'] : ['text'] },
       type: 'chat',
     }));
 }
@@ -253,6 +254,34 @@ function listenLlama() {
   return llamaListening;
 }
 
+// ---------- pictures for an on-device model (decision 544) ----------
+// the engine opens JPEG, PNG, BMP and GIF; anything else (WebP, SVG, a link) is drawn into a JPEG first, as is a very
+// big file (at most 1536 pixels on its long side – the vision files read pictures smaller than that)
+const OPENS = /^data:image\/(jpeg|jpg|png|bmp|gif);base64,/i;
+const BIG = 4 * 1024 * 1024; // base64 characters
+export async function pictureBase64(url) {
+  const u = String(url || '');
+  const m = OPENS.exec(u);
+  if (m && u.length - m[0].length <= BIG) return u.slice(m[0].length);
+  try {
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = u;
+    await img.decode();
+    const k = Math.min(1, 1536 / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(img.naturalWidth * k));
+    c.height = Math.max(1, Math.round(img.naturalHeight * k));
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff'; // a see-through picture on white, not black
+    g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(img, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.9).replace(/^data:image\/jpeg;base64,/, '');
+  } catch {
+    return ''; // it could not be drawn: left out
+  }
+}
+
 /**
  * A GGUF model on llama.cpp (decision 296): the chat's messages as they are (the model's template makes the prompt,
  * the engine reads only what changed). A chat too long for the model is sent again with less of its history.
@@ -278,7 +307,11 @@ function streamLlama(m, { messages, temperature, sessionId, samplers, thinking }
   // thinking needs room for the thought as well as the answer (with a budget, the thought's and 1.5K more)
   // (whole numbers: an odd context made x.5, which Java's getInt took as missing – decision 476)
   const maxOut = Math.floor(sp.maxOutput ? Math.max(16, Math.min(sp.maxOutput, m.ctx / 2)) : thinking ? Math.min(Math.max(3072, (m.thinkBudget || 0) + 1536), m.ctx / 2) : Math.min(1024, m.ctx / 4));
-  const send = (squeeze) => {
+  const send = async (squeeze) => {
+    // the chat's pictures (decision 544), as whole JPEG or PNG files – only for a model with its vision file
+    const msgs = llamaMessages(messages, m.ctx, maxOut, squeeze, m.vision ? LOCAL_MAX_PICTURES : 0);
+    for (const x of msgs) if (x.images) x.images = (await Promise.all(x.images.map(pictureBase64))).filter(Boolean);
+    if (done) return;
     id = `l${++llmSeq}`;
     llamaRuns.set(id, {
       onContent: (t) => !done && !cancelled && handlers.onContent?.(t),
@@ -296,7 +329,7 @@ function streamLlama(m, { messages, temperature, sessionId, samplers, thinking }
         llamaRuns.delete(e.id);
         if (cancelled) return end(() => handlers.onDone?.('cancelled', {}));
         // too long even after the trim: once more with less of the chat
-        if (e.tooLong && squeeze > 0.4) return send(squeeze * 0.6);
+        if (e.tooLong && squeeze > 0.4) return void send(squeeze * 0.6).catch(fail);
         fail(new Error(`On-device model: ${e.message}`));
       },
     });
@@ -304,7 +337,8 @@ function streamLlama(m, { messages, temperature, sessionId, samplers, thinking }
       id,
       name: fileName(m),
       ctx: m.ctx,
-      messages: llamaMessages(messages, m.ctx, maxOut, squeeze),
+      messages: msgs,
+      vision: m.vision || '', // decision 544
       temperature: sp.temperature,
       topK: sp.topK,
       topP: sp.topP,
@@ -333,7 +367,7 @@ function streamLlama(m, { messages, temperature, sessionId, samplers, thinking }
       release = r;
       if (done) return release();
       if (cancelled) return end(() => handlers.onDone?.('cancelled', {}));
-      send(1);
+      send(1).catch(fail);
     })
     .catch(fail);
   return {
@@ -361,7 +395,8 @@ let onModelInfo = () => {};
 /** Told what the engine read from a GGUF when it loaded it – its kind and width (a helper is paired by them, decision 347). */
 export const setOnModelInfo = (fn) => (onModelInfo = typeof fn === 'function' ? fn : () => {});
 function noteBackend(m, e) {
-  if (e?.arch) onModelInfo(m, { arch: String(e.arch).slice(0, 40), nEmbd: Number(e.nEmbd) || 0, ...(typeof e.ownHead === 'boolean' ? { ownHead: e.ownHead } : {}) });
+  // decision 544: why its vision file could not read the chat's pictures, kept with what the engine read (its ⚙ says it)
+  if (e?.arch) onModelInfo(m, { arch: String(e.arch).slice(0, 40), nEmbd: Number(e.nEmbd) || 0, ...(typeof e.ownHead === 'boolean' ? { ownHead: e.ownHead } : {}), ...(e.visionWhy ? { visionWhy: String(e.visionWhy).slice(0, 200) } : e.pictures ? { visionWhy: '' } : {}) });
   const b = e?.backend ? String(e.backend).replace(/ \(llama\.cpp\)$/, '') : '';
   if (e?.npuMath && /^npu/.test(b)) npuMathUsed = String(e.npuMath);
   if (loaded?.id === m.id && b && loaded.backend !== b) {

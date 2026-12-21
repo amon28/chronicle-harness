@@ -207,17 +207,42 @@ export const setCustomModels = (list) =>
   (customModels = (Array.isArray(list) ? list : [])
     .filter(customOk)
     .map(ownQuant)
-    .map((m) => ({ ...m, custom: true, file: `${m.id}.gguf`, ctx: Math.round(Math.max(512, Math.min(4096, Number(m.ctx) || 4096))), ctxMax: Math.round(Math.max(0, Number(m.ctxMax) || 0)), mtp: !!m.mtp, minRam: ramFor(m.size, moeShare(m)), moe: moeShare(m) > 0, name: String(m.name || m.id).slice(0, 60), ...(isHelperGguf(m) ? { engine: 'helper', mtp: false, minRam: 1 } : {}) })));
+    .map((m) => ({ ...m, custom: true, file: `${m.id}.gguf`, ctx: Math.round(Math.max(512, Math.min(4096, Number(m.ctx) || 4096))), ctxMax: Math.round(Math.max(0, Number(m.ctxMax) || 0)), mtp: !!m.mtp, minRam: ramFor(m.size, moeShare(m)), moe: moeShare(m) > 0, name: String(m.name || m.id).slice(0, 60), ...(isHelperGguf(m) ? { engine: 'helper', mtp: false, minRam: 1, desc: `Helper – guesses the next words for the models of ${m.repo}` } : isVisionGguf(m) ? { engine: 'vision', mtp: false, minRam: 1, desc: `Vision file – lets the models of ${m.repo} read pictures` } : {}) })));
 /**
  * A small "mtp-…" GGUF (decision 459): a helper model that guesses ahead for the models of its repo – how ggml-org names
  * Gemma 4's ("mtp-gemma-4-E4B-it-Q8_0.gguf") and others copy it ("mtp-ggml-model-bf16.gguf") – not a model to chat
  * with. The engine checks it against the model before it uses it.
  */
 export const isHelperGguf = (f) => /^mtp[-_]/i.test(String(f?.path || '').split('/').pop()) && Number(f?.size) > 0 && Number(f.size) < 1.5e9;
+/**
+ * A vision file (decision 544): the "mmproj…" GGUF beside a model that reads pictures (Gemma 3 and 4, SmolVLM…) – it
+ * turns a picture into tokens the model reads. Not a model to chat with; used with the models of its own repo.
+ */
+export const isVisionGguf = (f) => /(^|[^a-z])mmproj([^a-z]|$)/i.test(String(f?.path || '').split('/').pop()) && Number(f?.size) > 0 && Number(f.size) < 4e9;
 /** Helpers added from Hugging Face (decision 459), each for the models of its own repo. */
 export const customHelpers = () => customModels.filter((m) => m.engine === 'helper');
+/** Vision files added from Hugging Face (decision 544), each for the models of its own repo. */
+export const customVisions = () => customModels.filter((m) => m.engine === 'vision');
 /** Every text model the phone can run: LiteRT-LM's, the GGUF catalogue, and those added from Hugging Face. */
-export const allTextModels = () => [...TEXT_MODELS, ...GGUF_MODELS, ...customModels.filter((m) => m.engine !== 'helper')];
+export const allTextModels = () => [...TEXT_MODELS, ...GGUF_MODELS, ...customModels.filter((m) => m.engine !== 'helper' && m.engine !== 'vision')];
+/**
+ * The vision files that fit this GGUF (decision 544): those added from its own repo, then ggml-org's for a Gemma 4 of
+ * its size (by what the engine read from the file, else its name) – the ones on the phone first.
+ */
+export function visionsFor(m) {
+  if (m?.engine !== 'llama') return [];
+  const own = m.repo ? customModels.filter((v) => v.engine === 'vision' && v.repo === m.repo) : [];
+  const info = modelInfo[m.id];
+  const words = `${m.name || ''} ${m.path || ''} ${m.repo || ''}`;
+  const made = info?.arch ? (info.arch === 'gemma4' ? VISIONS.filter((v) => v.nEmbd === Number(info.nEmbd)) : []) : m.arch && m.arch !== 'gemma4' ? [] : VISIONS.filter((v) => v.name_re.test(words));
+  const all = [...own, ...made];
+  return [...all.filter((v) => helpersHere.has(v.file)), ...all.filter((v) => !helpersHere.has(v.file))];
+}
+/** The vision file this model reads pictures with: one that fits it and is on the phone, or null. */
+export const visionOn = (m) => {
+  const v = visionsFor(m)[0];
+  return v && helpersHere.has(v.file) ? v : null;
+};
 
 // the measured MTP choice per model (the speed test): how many tokens to draft, 0 = off
 let draftChoice = {};
@@ -245,6 +270,13 @@ const HELPER = (id, name, size, nEmbd, repo, commit, path, sha256) => ({ id, nam
 export const HELPERS = [
   { ...HELPER('helper-gemma4-e2b', 'Gemma 4 E2B helper', 97817696, 1536, 'ggml-org/gemma-4-E2B-it-GGUF', '2a8538c2e2d4687953a86c422c7c623cfd022880', 'mtp-gemma-4-E2B-it-Q8_0.gguf', 'c4fba8d43b40c9fab8c3db15ca6ef00fd28192208753f1f038269c176437068a'), name_re: /gemma[-_ ]?4[-_ ]?e2b/i },
   { ...HELPER('helper-gemma4-e4b', 'Gemma 4 E4B helper', 98653280, 2560, 'ggml-org/gemma-4-E4B-it-GGUF', '8903cb408c7df39cde2ed15fac397e6d7be92951', 'mtp-gemma-4-E4B-it-Q8_0.gguf', 'f38ae62962657c7a6303c49bbb147e9ae23634e911cfa532fac0818c2e18b665'), name_re: /gemma[-_ ]?4[-_ ]?e4b/i },
+];
+// Gemma 4's vision files as ggml-org converted them (decision 544), in 8 bits: about half the size of the BF16 ones a
+// fine-tune's repo often carries, and made for the same model – a fine-tune of its text part reads pictures with them
+const VISION = (id, name, size, nEmbd, repo, commit, path, sha256, name_re) => ({ id, name, size, nEmbd, repo, commit, path, sha256, name_re, arch: 'gemma4', file: `${id}.gguf`, license: 'Apache-2.0', engine: 'vision', minRam: 1 });
+export const VISIONS = [
+  VISION('vision-gemma4-e2b', 'Gemma 4 E2B vision', 557368096, 1536, 'ggml-org/gemma-4-E2B-it-GGUF', '2a8538c2e2d4687953a86c422c7c623cfd022880', 'mmproj-gemma-4-E2B-it-Q8_0.gguf', '042cc2561806cd3b5cb5efb25cab76911e3100c43cc09d854904f921924b1429', /gemma[-_ ]?4[-_ ]?e2b/i),
+  VISION('vision-gemma4-e4b', 'Gemma 4 E4B vision', 559874848, 2560, 'ggml-org/gemma-4-E4B-it-GGUF', '8903cb408c7df39cde2ed15fac397e6d7be92951', 'mmproj-gemma-4-E4B-it-Q8_0.gguf', '9257f21a0f5358204b4a612cff83fad2e56412f4f607f0049331ce60c0cf9d34', /gemma[-_ ]?4[-_ ]?e4b/i),
 ];
 // what the engine said about each model when it loaded it (its kind and width), and the helpers on the phone
 let modelInfo = {};
@@ -367,6 +399,9 @@ export function tuned(m) {
     // a helper model on the phone guesses ahead for it (decision 347): then it drafts as a model with an MTP head does.
     // Not on the NPU (decision 427): the engine does not load one there
     ...(m.engine === 'llama' && helperOn(m) && llamaWhere(s) !== 'npu' ? { mtp: true, helper: helperOn(m).file } : {}),
+    // its vision file on the phone (decision 544): the model reads the chat's pictures (on the NPU too – the vision file
+    // itself runs on the CPU there)
+    ...(visionOn(m) ? { vision: visionOn(m).file } : {}),
     // LiteRT-LM: GPU, CPU or the GPU else the CPU; a GGUF: the CPU unless set to the GPU (decision 309) or the NPU (427)
     backend: m.engine === 'llama' ? llamaWhere(s) : ['gpu', 'cpu'].includes(s.backend) ? s.backend : 'auto',
     mtpMode: ['on', 'off'].includes(s.mtp) ? s.mtp : 'auto',
@@ -736,6 +771,40 @@ export const samplerFor = (family, v) =>
   family === 'anima' ? (v === 'euler' ? 'euler' : 'euler_a') : family === 'animaturbo' ? (TURBO_SAMPLERS.includes(v) ? v : 'euler') : NEWER.includes(v) ? 'dpm' : cleanSampler(v);
 export const samplerName = (v) => (SAMPLERS.find(([k]) => k === v)?.[1] || SAMPLERS[0][1]).replace(/ \(.*$/, '');
 /**
+ * Decision 541: the noise schedule (ComfyUI's "scheduler", A1111's "Schedule type"). Anima Turbo's own engine has
+ * ComfyUI's six (simple is what it was made with); local-dream has Normal and Karras, as the sampler's "_karras" names
+ * (no LCM Karras); Anima and the DiT models keep their own.
+ */
+export const SCHEDULES = [
+  ['simple', 'Simple (as it was made)'],
+  ['normal', 'Normal'],
+  ['sgm_uniform', 'SGM Uniform'],
+  ['karras', 'Karras'],
+  ['exponential', 'Exponential'],
+  ['beta', 'Beta'],
+];
+const KARRAS_OK = ['dpm', 'dpm_sde', 'euler', 'euler_a'];
+export const schedulesFor = (family) => (family === 'animaturbo' ? SCHEDULES.map(([k]) => k) : family === 'anima' || isDitFamily(family) ? [] : ['normal', 'karras']);
+/** The schedule this model uses for v: one it has, else its first ('' for none). A "_karras" sampler is Karras already. */
+export function scheduleFor(family, v, sampler = '') {
+  const all = schedulesFor(family);
+  if (!all.length) return '';
+  if (family !== 'animaturbo' && /_karras$/.test(sampler)) return 'karras';
+  return all.includes(v) ? v : all[0];
+}
+export const scheduleName = (v) => (SCHEDULES.find(([k]) => k === v)?.[1] || '').replace(/ \(.*$/, '');
+/** local-dream's sampler for a sampler and schedule: Karras makes it the "_karras" one where there is one. */
+export function samplerWithSchedule(sampler, schedule) {
+  const base = String(sampler || 'dpm').replace(/_karras$/, '');
+  return schedule === 'karras' && KARRAS_OK.includes(base) ? `${base}_karras` : sampler || 'dpm';
+}
+/** A schedule name as ComfyUI or a web UI writes it ("Karras", "SGM Uniform", "sgm_uniform") → our id, or ''. */
+export function scheduleFromText(t) {
+  const s = String(t || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (s === 'automatic') return '';
+  return SCHEDULES.some(([k]) => k === s) ? s : '';
+}
+/**
  * What a chat model asked make_image for, as this model takes it (decision 435). Before, a model with its own defaults
  * (Anima, Anima Turbo, the fast SDXL builds) dropped the chat's steps, CFG and sampler for the Image Studio's, without
  * a word. Now what was asked is used where the model has it; what it cannot take is left to the Studio's setting, and
@@ -754,9 +823,9 @@ export function chatImageAsk(m, ask = {}, sides = []) {
     if (m?.defaults?.steps) notUsed.push(`quality (${name} is made for its own step counts; give steps to pick one)`);
     else steps = clampSteps(ask.quality);
   }
-  if (steps && m?.stepChoices?.length && !m.stepChoices.includes(steps)) {
+  if (steps && m?.stepChoices?.length && steps > STEPS_FREE) {
     const n = nearestSteps(m, steps);
-    notUsed.push(`${steps} steps (${name} takes ${m.stepChoices.join(', ')}: ${n} used)`);
+    notUsed.push(`${steps} steps (${name} takes 1 to ${STEPS_FREE}: ${n} used)`);
     steps = n;
   }
   let cfg = ask.cfg == null || ask.cfg === '' || !Number.isFinite(Number(ask.cfg)) ? null : Number(ask.cfg);
@@ -768,6 +837,13 @@ export function chatImageAsk(m, ask = {}, sides = []) {
   if (sampler && (dit || !samplersFor(kind).includes(sampler))) {
     notUsed.push(`sampler ${sampler} (${dit ? `${name} uses its own` : `${name} has ${samplersFor(kind).join(', ')}`})`);
     sampler = '';
+  }
+  // decision 541: a schedule the model's engine has; local-dream's Karras is its sampler's "_karras" name
+  let schedule = typeof ask.schedule === 'string' ? ask.schedule : '';
+  if (schedule && !schedulesFor(kind).includes(schedule)) {
+    const has = schedulesFor(kind);
+    notUsed.push(`schedule ${schedule} (${has.length ? `${name} has ${has.join(', ')}` : `${name} uses its own`})`);
+    schedule = '';
   }
   // a size it does not make: the nearest it does (the tool says so), not the Studio's
   let size = Number(ask.size) || 0;
@@ -783,14 +859,14 @@ export function chatImageAsk(m, ask = {}, sides = []) {
       const same = turboSizes(m).map(dimsOf).filter(([a, b]) => shapeOf(a, b) === shape);
       notUsed.push(`size ${size} ${shape} (${name} makes ${same.length ? `${shape} at ${same.sort((p, q) => Math.max(...p) - Math.max(...q)).map(([a, b]) => `${a}×${b}`).join(', ')}` : `no ${shape} size`}: ${dims.width}×${dims.height} used)`);
     }
-    return { steps, cfg, sampler, size, dims, notUsed };
+    return { steps, cfg, sampler, ...(schedule ? { schedule } : {}), size, dims, notUsed };
   }
   if (size && sides.length && !sides.includes(size)) {
     const n = [...sides].sort((a, b) => Math.abs(a - size) - Math.abs(b - size) || b - a)[0];
     notUsed.push(`size ${size} (${name} makes ${[...sides].sort((a, b) => a - b).join(', ')}: ${n} used)`);
     size = n;
   }
-  return { steps, cfg, sampler, size, notUsed };
+  return { steps, cfg, sampler, ...(schedule ? { schedule } : {}), size, notUsed };
 }
 /** How much of a start picture changes: 0.1 (a touch) … 0.95 (almost all); 0.6 when not given. */
 export function clampStrength(v, max = 0.95) {
@@ -957,14 +1033,24 @@ export function imageDims(shape, side, m = null) {
 /** Steps the engine takes (1–50), CFG (how closely it follows the prompt), and a seed it can take (or none: random). */
 export const clampSteps = (n) => Math.max(1, Math.min(50, Math.round(Number(n)) || 20));
 /**
- * The steps for this model: a model made for a few counts (Anima Turbo: 24 to 4 – decisions 346, 356, 363) takes one of them,
- * else its own; more steps than it was made for only take longer.
+ * The steps for this model (decision 541: any count from 1 to 32 for a model made for a few – Anima Turbo, the listed
+ * Anima – its named counts are only the ones it was made around; more than 32 only takes longer for them).
  */
+export const STEPS_FREE = 32;
 export const stepsFor = (m, n) => {
   const k = clampSteps(n);
-  if (!m?.stepChoices) return k;
-  return m.stepChoices.includes(k) ? k : m.defaults?.steps || m.stepChoices[0];
+  return m?.stepChoices ? Math.min(k, STEPS_FREE) : k;
 };
+/**
+ * Decision 541: the Steps menu – 1 to 32 for every model, named where the model has a name for the count; the usual
+ * models also keep 40 and 50 (their Fast/Good/Best/Finer/Finest presets keep those names). → [{ n, label }]
+ */
+const PRESET_NAMES = { 12: 'Fast (12 steps)', 20: 'Good (20 steps)', 30: 'Best (30 steps)', 40: 'Finer (40 steps)', 50: 'Finest (50 steps)' };
+export function stepMenu(m) {
+  const own = m?.stepChoices;
+  const ns = Array.from({ length: STEPS_FREE }, (_, i) => i + 1).concat(own ? [] : [40, 50]);
+  return ns.map((n) => ({ n, label: own ? (own.includes(n) ? stepName(n, m) : `${n} steps`) : PRESET_NAMES[n] || `${n} steps` }));
+}
 /**
  * Where a picture's time went, as Anima Turbo's engine says (decision 346): " (prompt 0.6 s · loading 4.1 s · drawing
  * 14.9 s · decoding 0.1 s)", or "" when the engine did not say. A part that took no time (the same prompt again, the
@@ -1009,10 +1095,10 @@ export function cfgStepsFor(steps, part, cfg) {
   const k = Math.max(1, Math.ceil(n * p));
   return k < n ? k : 0;
 }
-/** For a model made for a few counts, the one nearest to n (the larger on a tie); any other model takes n (355 review). */
+/** For a model made for a few counts, n up to 32 (decision 541; it was the nearest of its few, 355 review); any other model takes n. */
 export function nearestSteps(m, n) {
   if (!m?.stepChoices?.length) return n;
-  return [...m.stepChoices].sort((a, b) => Math.abs(a - n) - Math.abs(b - n) || b - a)[0];
+  return Math.max(1, Math.min(STEPS_FREE, Math.round(Number(n)) || 1));
 }
 /**
  * A step count's name for a model made for a few (decision 346; the listed Anima models, 355; Anima Turbo's 10 and 12,
@@ -1115,7 +1201,13 @@ export function deviceLine(d) {
   return [d.totalMem ? `${ramGb(d).toFixed(1)} GB RAM` : '', d.soc || d.hardware || '', d.freeBytes > 0 ? `${fmtBytes(d.freeBytes)} free` : ''].filter(Boolean).join(' · ');
 }
 
-const textOf = (c) => (typeof c === 'string' ? c : (c || []).map((p) => p.text || '').join('\n'));
+const textOf = (c) => (typeof c === 'string' ? c : (c || []).filter((p) => typeof p?.text === 'string').map((p) => p.text).join('\n')); // a picture's part adds no empty line (544)
+/** A message's pictures (decision 544): the addresses of its image parts (data: URLs, as the chat sends them). */
+const picturesOf = (c) => (Array.isArray(c) ? c.map((p) => (p?.type === 'image_url' ? (typeof p.image_url === 'string' ? p.image_url : p.image_url?.url) : '')).filter((u) => typeof u === 'string' && u) : []);
+/** About how many tokens a picture takes in an on-device model (Gemma 4's default is 280; others 64–300+). */
+export const PICTURE_TOKENS = 300;
+/** At most this many of the chat's newest pictures go to an on-device model (each is read again if the chat is cut). */
+export const LOCAL_MAX_PICTURES = 4;
 const CHARS_PER_TOKEN = 3;
 /**
  * The request as the phone's model takes it (decisions 292, 295), shaped so the conversation it keeps loaded can be
@@ -1202,7 +1294,8 @@ export async function searchGguf(query, fetchFn = fetch) {
 
 /**
  * A repo's GGUF files, pinned to its current commit with each file's size and SHA-256 (so the download is checked
- * like the catalogue's): one-file models only – not split parts, not vision projectors.
+ * like the catalogue's): one-file models only – not split parts. Vision files ("mmproj…") are listed too (decision 544):
+ * they go with the repo's models.
  */
 export async function ggufFiles(repo, fetchFn = fetch) {
   if (!okRepo(repo)) throw new Error('not a Hugging Face model name');
@@ -1211,7 +1304,7 @@ export async function ggufFiles(repo, fetchFn = fetch) {
   const d = await r.json();
   if (!/^[0-9a-f]{40}$/.test(d?.sha || '')) throw new Error('Hugging Face did not say which version this is');
   const files = (d.siblings || [])
-    .filter((f) => okPath(f.rfilename) && !/mmproj|-\d{5}-of-\d{5}\.gguf$/i.test(f.rfilename) && /^[0-9a-f]{64}$/.test(f.lfs?.sha256 || '') && (f.lfs?.size || f.size) > 0)
+    .filter((f) => okPath(f.rfilename) && !/-\d{5}-of-\d{5}\.gguf$/i.test(f.rfilename) && /^[0-9a-f]{64}$/.test(f.lfs?.sha256 || '') && (f.lfs?.size || f.size) > 0)
     .map((f) => ({ path: f.rfilename, size: f.lfs?.size || f.size, sha256: f.lfs.sha256, quant: quantOf(f.rfilename) }))
     .sort((a, b) => a.size - b.size);
   const card = d.cardData || {};
@@ -1220,7 +1313,7 @@ export async function ggufFiles(repo, fetchFn = fetch) {
 
 /** The file to offer first: the best quant for a phone's CPU that this phone's RAM can hold. */
 export function suggestedFile(files, device, info) {
-  files = files.filter((f) => !isHelperGguf(f)); // a helper is not a model to chat with (decision 459)
+  files = files.filter((f) => !isHelperGguf(f) && !isVisionGguf(f)); // a helper or a vision file is not a model to chat with (decisions 459, 544)
   const ok = files.filter((f) => !device?.totalMem || ramFor(f.size, moeShare(info, f.path)) <= ramGb(device));
   const pool = ok.length ? ok : files;
   for (const q of QUANT_RANK) {
@@ -1295,8 +1388,8 @@ export function customFromHf(info, f) {
  * row are joined; a reply already begun stays last, and the engine continues it. A long chat keeps its newest turns,
  * cut in steps of half the room so the start stays the same – and the engine's memory still matches – for a while.
  */
-export function llamaMessages(messages, ctx = 4096, maxOut = 1024, squeeze = 1) {
-  const all = (messages || []).filter((m) => m && m.role).map((m) => ({ role: m.role === 'assistant' ? 'assistant' : m.role === 'system' ? 'system' : 'user', content: textOf(m.content) }));
+export function llamaMessages(messages, ctx = 4096, maxOut = 1024, squeeze = 1, maxPics = 0) {
+  const all = (messages || []).filter((m) => m && m.role).map((m) => ({ role: m.role === 'assistant' ? 'assistant' : m.role === 'system' ? 'system' : 'user', content: textOf(m.content), images: m.role === 'assistant' ? [] : picturesOf(m.content) }));
   let lead = 0;
   while (lead < all.length && all[lead].role === 'system') lead++;
   const system = all.slice(0, lead).map((m) => m.content).filter(Boolean).join('\n\n');
@@ -1304,18 +1397,31 @@ export function llamaMessages(messages, ctx = 4096, maxOut = 1024, squeeze = 1) 
   const turns = [];
   for (const m of all.slice(lead)) {
     const role = m.role === 'system' ? 'user' : m.role;
-    if (!turns.length || turns.at(-1).role !== role) turns.push({ role, text: '', notes: '' });
+    if (!turns.length || turns.at(-1).role !== role) turns.push({ role, text: '', notes: '', images: [] });
     const t = turns.at(-1);
+    t.images.push(...m.images);
     if (m.role !== 'system') t.text += (t.text ? '\n\n' : '') + m.content;
     else if (m.content.trim()) t.notes += (t.notes ? '\n\n' : '') + `[Note: ${m.content}]`;
   }
   if (turns.length && turns.at(-1).role === 'assistant' && !turns.at(-1).text.trim()) turns.pop();
   // the squeeze (after a "too long") is fewer characters to a token: for the chat and for the answer's room alike
   const room = Math.floor(ctx * CHARS_PER_TOKEN * squeeze);
+  // pictures (decision 544): the newest maxPics are sent, each taking about PICTURE_TOKENS of the room; older ones
+  // (and all of them for a model without a vision file) are left out – a note in their turn says one was there
+  let pics = Math.max(0, maxPics) * (squeeze < 1 ? 0.5 : 1);
+  for (let i = turns.length; i-- > 0;) {
+    const t = turns[i];
+    const keep = Math.min(t.images.length, Math.floor(pics));
+    pics -= keep;
+    const gone = t.images.length - keep;
+    t.images = t.images.slice(t.images.length - keep);
+    if (gone) t.notes += (t.notes ? '\n\n' : '') + `[${gone === 1 ? 'A picture was' : `${gone} pictures were`} here.]`;
+  }
+  const picRoom = turns.reduce((n, t) => n + t.images.length, 0) * PICTURE_TOKENS * CHARS_PER_TOKEN * squeeze;
   const avail = Math.max(600, room - Math.min(maxOut, ctx / 2) * CHARS_PER_TOKEN * squeeze - 200);
   // the instructions: at most half the room, and they leave the chat at least 40% of what is left after the answer
   const sys = system.slice(0, Math.floor(Math.min(room * 0.5, avail * 0.6)));
-  const budget = avail - sys.length;
+  const budget = Math.max(300, avail - sys.length - picRoom);
   // this turn's notes (scene sheet, recalled moments…): at most 30% of it
   const last = turns.at(-1);
   if (last && last.notes.length > budget * 0.3) last.notes = last.notes.slice(0, Math.floor(budget * 0.3));
@@ -1339,7 +1445,7 @@ export function llamaMessages(messages, ctx = 4096, maxOut = 1024, squeeze = 1) 
     t.text = t.text.slice(c);
     over -= c;
   }
-  const out = kept.map((t) => ({ role: t.role, content: [t.text, t.notes].filter((x) => x.trim()).join('\n\n') })).filter((t) => t.content);
+  const out = kept.map((t) => ({ role: t.role, content: [t.text, t.notes].filter((x) => x.trim()).join('\n\n'), ...(t.images.length ? { images: t.images } : {}) })).filter((t) => t.content || t.images);
   if (!out.some((t) => t.role === 'user')) out.unshift({ role: 'user', content: 'Go on.' });
   return [...(sys ? [{ role: 'system', content: sys }] : []), ...out];
 }
@@ -1498,7 +1604,7 @@ const ENGINES = {
 export function engineOf(m) {
   if (!m) return null;
   if (m.engine === 'asr') return { litert: ENGINES.litert, 'litert-npu': ENGINES.litertnpu }[m.runtime] || ENGINES.llama;
-  if (m.engine === 'llama' || m.engine === 'helper' || m.custom) return ENGINES.llama;
+  if (m.engine === 'llama' || m.engine === 'helper' || m.engine === 'vision' || m.custom) return ENGINES.llama;
   if (TEXT_MODELS.includes(m)) return ENGINES.litert;
   if (UPSCALERS.includes(m)) return ENGINES.localdream;
   if (IMAGE_MODELS.includes(m)) {

@@ -5,6 +5,7 @@ import { bytesRequest } from '../api.js';
 import { repo, httpClient } from '../git.js';
 import { sandbox, saveWorkspace, sessionChanges } from '../sandbox.js';
 import { freshGithub } from '../github.js';
+import { wsKey } from '../shellfs.js';
 import { changeList } from '../planmode.js';
 import { lineDiff, collapseDiff } from '../diff.js';
 import { changesCard } from './render.js';
@@ -14,11 +15,13 @@ import { askText } from './choose.js';
 import { canUseShell, chatGitLog } from '../shell.js';
 
 const stores = new Map(); // conv id → { git: {…} }
-async function storeFor(id) {
+// decision 546: the history belongs to the workspace, so chats sharing one share it
+async function storeFor(chatId) {
+  const id = wsKey(chatId);
   if (!stores.has(id)) stores.set(id, (await gitData.get(id)) || { git: {} });
   return stores.get(id);
 }
-const saveStore = (id) => gitData.put(id, stores.get(id)).catch((e) => toast(`Couldn’t save the git history: ${e.message}`));
+const saveStore = (chatId) => gitData.put(wsKey(chatId), stores.get(wsKey(chatId))).catch((e) => toast(`Couldn’t save the git history: ${e.message}`));
 const http = httpClient(bytesRequest);
 // the GitHub sign-in (Settings › Connections › GitHub); the older update-check token still works on its own
 const token = () => (state.settings.githubToken || state.settings.ghToken || '').trim();
@@ -31,7 +34,7 @@ async function liveToken() {
 }
 // decision 505: the files changed under the chat's running Python (Restore, Pull, Clone) – it reloads them on its
 // next run instead of working on the old copies
-const filesReplaced = (conv) => sandbox.convId === conv.id && sandbox.kill();
+const filesReplaced = (conv) => sandbox.convId === wsKey(conv.id) && sandbox.kill();
 const who = () => state.settings.prefs?.userName || 'Chronicle';
 
 async function repoFor(conv) {

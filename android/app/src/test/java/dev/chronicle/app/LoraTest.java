@@ -83,7 +83,12 @@ public class LoraTest {
         assertTrue(LoraInfo.of(header("lora_unet_blocks_0_mlp_layer1.hada_w1_a", "4x4")).why.contains("LoHa"));
         // the same names on a bigger model (Cosmos 14B: 5120 wide, 36 blocks)
         assertTrue(LoraInfo.of(header("lora_unet_blocks_0_self_attn_q_proj.lora_down.weight", "8x5120", "lora_unet_blocks_0_self_attn_q_proj.lora_up.weight", "5120x8")).why.contains("another size"));
-        assertTrue(LoraInfo.of(header("lora_unet_blocks_35_mlp_layer1.lora_down.weight", "8x2048", "lora_unet_blocks_35_mlp_layer1.lora_up.weight", "8192x8")).why.contains("another size"));
+        // decision 554: up to block 39 is Anima 2.9B's (kept; the engine refuses it on a 28-block model); 40 and past are not
+        LoraInfo b40 = LoraInfo.of(header("lora_unet_blocks_35_mlp_layer1.lora_down.weight", "8x2048", "lora_unet_blocks_35_mlp_layer1.lora_up.weight", "8192x8"));
+        assertEquals("", b40.why);
+        assertEquals(40, b40.blocks());
+        assertEquals(28, LoraInfo.of(header("lora_unet_blocks_27_mlp_layer1.lora_down.weight", "8x2048", "lora_unet_blocks_27_mlp_layer1.lora_up.weight", "8192x8")).blocks());
+        assertTrue(LoraInfo.of(header("lora_unet_blocks_40_mlp_layer1.lora_down.weight", "8x2048", "lora_unet_blocks_40_mlp_layer1.lora_up.weight", "8192x8")).why.contains("another size"));
         assertTrue(LoraInfo.of("not json").why.contains("not a .safetensors"));
     }
 

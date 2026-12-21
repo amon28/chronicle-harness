@@ -1,0 +1,259 @@
+{
+ "compiled": {
+  "v": 1,
+  "block": [
+   [
+    "ads.example.net",
+    0,
+    0
+   ],
+   [
+    "tracker.example.org",
+    1,
+    0
+   ],
+   [
+    "selfads.example.com",
+    2,
+    0
+   ],
+   [
+    "strong.example.net",
+    0,
+    1
+   ]
+  ],
+  "allow": [
+   [
+    "strong.example.net",
+    0
+   ]
+  ],
+  "pats": [
+   {
+    "x": 0,
+    "re": "^[a-z][a-z0-9+.-]*://(?:[^/?#]*\\.)?cdn\\.example\\.io(?:[^a-zA-Z0-9_.%-]|$)",
+    "t": "example",
+    "tp": 0,
+    "imp": false,
+    "mc": false,
+    "d": [
+     "news.example.com"
+    ],
+    "nd": [
+     "sport.news.example.com"
+    ]
+   },
+   {
+    "x": 1,
+    "re": "^[a-z][a-z0-9+.-]*://(?:[^/?#]*\\.)?ads\\.example\\.net\\/allowed\\/",
+    "t": "example",
+    "tp": 0,
+    "imp": false,
+    "mc": false
+   },
+   {
+    "x": 0,
+    "re": "\\/banner\\/.*\\/ad_",
+    "t": "banner",
+    "tp": 0,
+    "imp": false,
+    "mc": false
+   },
+   {
+    "x": 0,
+    "re": "^[a-z][a-z0-9+.-]*://(?:[^/?#]*\\.)?shop\\.example\\.com\\/ads\\/",
+    "t": "example",
+    "tp": 0,
+    "imp": false,
+    "mc": false
+   },
+   {
+    "x": 0,
+    "re": "^https:\\/\\/pixel\\.example\\.co\\.uk\\/p\\.gif$",
+    "t": "example",
+    "tp": 0,
+    "imp": false,
+    "mc": false
+   },
+   {
+    "x": 0,
+    "re": "-ad-slot-",
+    "t": "slot",
+    "tp": 0,
+    "imp": false,
+    "mc": false
+   }
+  ],
+  "docOff": [
+   "trusted.example.com"
+  ],
+  "noHide": [
+   "plain.example.com"
+  ],
+  "noGeneric": [
+   "nogeneric.example.com"
+  ],
+  "generic": [
+   ".ad-banner",
+   "div[id^=\"google_ads_\"]"
+  ],
+  "site": {
+   "news.example.com": [
+    ".promo-box"
+   ]
+  },
+  "siteOff": {
+   "news.example.com": [
+    ".ad-banner"
+   ]
+  },
+  "counts": {
+   "hosts": 4,
+   "patterns": 5,
+   "exceptions": 2,
+   "hiding": 3,
+   "skipped": 7
+  }
+ },
+ "cases": [
+  [
+   "https://ads.example.net/x.js",
+   "https://blog.example.com/",
+   "||ads.example.net^"
+  ],
+  [
+   "https://sub.ads.example.net/x.js",
+   "https://blog.example.com/",
+   "||ads.example.net^"
+  ],
+  [
+   "https://ads.example.net/allowed/x.js",
+   "https://blog.example.com/",
+   null
+  ],
+  [
+   "https://tracker.example.org/t.js",
+   "https://blog.example.com/",
+   "||tracker.example.org^"
+  ],
+  [
+   "https://tracker.example.org/t.js",
+   "https://www.example.org/",
+   null
+  ],
+  [
+   "https://selfads.example.com/a.js",
+   "https://www.example.com/",
+   "||selfads.example.com^"
+  ],
+  [
+   "https://selfads.example.com/a.js",
+   "https://other.example.net/",
+   null
+  ],
+  [
+   "https://cdn.example.io/lib.js",
+   "https://news.example.com/",
+   "^[a-z][a-z0-9+.-]*://(?:[^/?#]*\\.)?cdn\\.example\\.io(?:[^a-zA-Z0-9_.%-]|$)"
+  ],
+  [
+   "https://cdn.example.io/lib.js",
+   "https://sport.news.example.com/",
+   null
+  ],
+  [
+   "https://cdn.example.io/lib.js",
+   "https://blog.example.com/",
+   null
+  ],
+  [
+   "https://strong.example.net/s.js",
+   "https://blog.example.com/",
+   "||strong.example.net^"
+  ],
+  [
+   "https://img.example.com/banner/728/ad_top.png",
+   "https://blog.example.com/",
+   "\\/banner\\/.*\\/ad_"
+  ],
+  [
+   "https://img.example.com/banner/ad_top.png",
+   "https://blog.example.com/",
+   null
+  ],
+  [
+   "https://shop.example.com/ads/1.js",
+   "https://shop.example.com/",
+   "^[a-z][a-z0-9+.-]*://(?:[^/?#]*\\.)?shop\\.example\\.com\\/ads\\/"
+  ],
+  [
+   "https://shop.example.com/products/1",
+   "https://shop.example.com/",
+   null
+  ],
+  [
+   "https://pixel.example.co.uk/p.gif",
+   "https://blog.example.com/",
+   "^https:\\/\\/pixel\\.example\\.co\\.uk\\/p\\.gif$"
+  ],
+  [
+   "https://pixel.example.co.uk/p.gif?x=1",
+   "https://blog.example.com/",
+   null
+  ],
+  [
+   "https://x.example.com/js/top-ad-slot-1.js",
+   "https://blog.example.com/",
+   "-ad-slot-"
+  ],
+  [
+   "https://ads.example.net/x.js",
+   "https://www.trusted.example.com/",
+   null
+  ],
+  [
+   "https://popup.example.net/x.js",
+   "https://blog.example.com/",
+   null
+  ],
+  [
+   "https://csp.example.net/x.js",
+   "https://blog.example.com/",
+   null
+  ],
+  [
+   "https://regex.example/x.js",
+   "https://blog.example.com/",
+   null
+  ],
+  [
+   "https://wild.example.net/x.js",
+   "https://example.com/",
+   null
+  ],
+  [
+   "https://ADS.Example.NET:443/x.js",
+   "https://blog.example.com/",
+   "||ads.example.net^"
+  ],
+  [
+   "https://user@ads.example.net/x.js",
+   "https://blog.example.com/",
+   "||ads.example.net^"
+  ],
+  [
+   "https://fine.example.com/app.js",
+   "https://blog.example.com/",
+   null
+  ]
+ ],
+ "css": {
+  "blog.example.com": ".ad-banner,\ndiv[id^=\"google_ads_\"]{display:none!important}",
+  "news.example.com": "div[id^=\"google_ads_\"],\n.promo-box{display:none!important}",
+  "www.news.example.com": "div[id^=\"google_ads_\"],\n.promo-box{display:none!important}",
+  "plain.example.com": "",
+  "nogeneric.example.com": "",
+  "trusted.example.com": ""
+ }
+}

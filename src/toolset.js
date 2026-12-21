@@ -20,7 +20,7 @@ export const TOOL_GROUPS = [
   ['phonectl', '📶 Phone status & controls'],
   ['private', '🔒 Sensitive phone access (notifications, texts & calls, place triggers)'],
   ['skills', '📚 Skills'],
-  ['autonomy', '🎯 Goals, schedules, scripts, searching old chats'],
+  ['autonomy', '🎯 Goals, schedules, scripts, searching old chats, starting new chats'],
   ['mcp', '🔌 MCP servers'],
   ['mods', '🧩 Mod tools'],
 ];

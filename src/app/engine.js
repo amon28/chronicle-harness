@@ -21,7 +21,8 @@ import { mentionedMembers, groupBlock, pickSpeakers, mergeSameRole } from '../gr
 import { changedGuidance, guidanceFor, guideSigs, toolDefs, toolLabel, toolsSystemPrompt, runTool, skillDefs } from '../tools.js';
 import { askableModels, ccAliasName, ccEnabled, ccSkillNote, ccToolRefusal, ccSpillHint, checkArgs, crossTools, listModelsText, mcpToolList } from '../cctools.js';
 import { ORIGIN_MODEL } from '../cctask.js';
-import { agentTurnForModel } from '../acp.js';
+import { agentReplyText, agentTurnForModel } from '../acp.js';
+import { MAX_PER_TURN, pickFiles, reportText } from '../startchat.js';
 import { onOverwrite, syncWork } from '../bridge.js';
 import { mcpToolDefs, needsConnect, reloadTools, slug as slugName } from '../mcp.js';
 import { abandonBrowser } from '../browsercontrol.js';
@@ -46,7 +47,7 @@ import { lineDiff, collapseDiff, wordDiff } from '../diff.js';
 import { repairArgs } from '../argcheck.js';
 import { mcpReadOnly } from '../mcphints.js';
 import { cacheBreak, cacheBreakText, requestShape } from '../cachediag.js';
-import { flattenToolTurns, flatToolsFor, pruneBoundary, reasoningBackRefused, reasoningEchoRefused, roundsToTrim, textToolCalls, toolTurnsRefused, trimResult, withoutReasoning, wrapUpNote } from '../context.js';
+import { flattenToolTurns, flatToolsFor, hasReasoningBack, pruneBoundary, reasoningBackRefused, reasoningEchoRefused, roundsToTrim, textToolCalls, toolTurnsRefused, trimResult, withoutReasoning, wrapUpNote } from '../context.js';
 import { chanting, cutChant, repeatGuard, goalNudge, GOAL_NUDGES, GOAL_STEPS, takeDue, QUIET_TOKEN, isNothingNew, recordRun } from '../autonomy.js';
 import { sendFileToApp } from '../phonectl.js';
 import { shellDanger } from '../shellguard.js';
@@ -91,7 +92,7 @@ import { P } from '../prompts.js';
 import { isOverloaded, isTransientError, rateLimitNote } from '../transient.js';
 import { todayKey, todayTokens, sourceOfCalls } from '../usage.js';
 import { LORE_SYSTEM, buildLoreRequest, parseLoreSuggestions } from '../lorehelp.js';
-import { LIVING_LORE_SYSTEM, applyLivingChanges, buildLivingRequest, chatBook, livingSummary, parseLivingChanges, undoLivingChanges } from '../livinglore.js';
+import { LIVING_LORE_SYSTEM, applyLivingChanges, buildLivingRequest, chatBook, hideLivingChanges, livingSummary, parseLivingChanges, showLivingChanges, undoLivingChanges } from '../livinglore.js';
 import { canSpeak, canListen, speak, stopSpeaking, listen, speechText, isSpeaking } from '../speech.js';
 import { drawNewPics, picsOffered, scenesOn } from './rppics-ui.js';
 import { cardPicText } from '../cardpics.js';
@@ -134,15 +135,19 @@ function autoLoreIds(conv, persona) {
   return [...ids, userPersona(conv)?.lorebookId].filter(Boolean); // + the world info of the persona you play as
 }
 
-/** The entries with picture words in this chat's lorebooks (decision 415): a picture that names one keeps its look. */
-hooks.chatLore = (conv) => {
+/** The entries of this chat's lorebooks that are on. */
+const chatLoreEntries = (conv) => {
   if (!conv) return [];
   const lead = leadOf(conv);
   const sc = sceneOf(conv);
   const persona = chatPersona(conv);
   const ids = (lead || sc ? [sc?.lorebookId, lead?.lorebookId, ...(conv.lorebookIds || [])] : [persona?.lorebookId, ...(conv.lorebookIds || []), ...(isGroup(conv) ? groupMembers(conv).map((p) => p.lorebookId) : [])]).concat(userPersona(conv)?.lorebookId).filter(Boolean);
-  return [...new Set(ids)].map(lorebookById).filter(Boolean).flatMap((b) => (b.entries || []).filter((e) => e.pic && e.enabled !== false));
+  return [...new Set(ids)].map(lorebookById).filter(Boolean).flatMap((b) => (b.entries || []).filter((e) => e.enabled !== false));
 };
+/** The entries with picture words in this chat's lorebooks (decision 415): a picture that names one keeps its look. */
+hooks.chatLore = (conv) => chatLoreEntries(conv).filter((e) => e.pic);
+/** Every entry that is on (decision 523: who's who shows the one that names a character). */
+hooks.chatLoreAll = chatLoreEntries;
 
 /**
  * The lore this chat's next request has. `commit`: a reply is being made – its timers are kept for when it is done
@@ -361,7 +366,12 @@ function apiMessages(conv = state.current, { agent = false, wsCount = 0, persona
   if (rp && pref('rpNoEmoji')) parts.push(P('rp_no_emoji'));
   if (rp && !agent && (conv.choices ?? pref('rpChoices'))) parts.push(X(P('rp_choices')));
   // pictures in replies (decision 413): told how to ask for one, when they are on and an image model is here
-  if (rp && picsOffered()) parts.push(X(P('rp_pictures')));
+  if (rp && picsOffered()) {
+    parts.push(X(P('rp_pictures')));
+    // decision 522: the cast of the card(s) – named in a picture's description, each is drawn as saved
+    const cast = [...new Set([chatPersona(conv), ...groupMembers(conv)].filter(Boolean).flatMap((p) => (p.look?.cast || []).map((c) => (c.aliases?.length ? `${c.name} (also called ${c.aliases.join(', ')})` : c.name))))];
+    if (cast.length) parts.push(`Characters with a saved look for pictures: ${cast.join(', ')}. In a picture's description, name each of them who is in it, so they are drawn as saved.`);
+  }
   // the story's places as the background (decision 414): asked for a scene picture when the place changes
   if (rp && picsOffered() && scenesOn()) parts.push(X(P('rp_scenes')));
   // What changes with every reply (the scene sheet, recalled moments) is NOT put here: it goes after the chat
@@ -454,7 +464,7 @@ function apiMessages(conv = state.current, { agent = false, wsCount = 0, persona
       const oldSnaps = new Set([...supersededBrowser(browserCalls)].map((i) => browserCalls[i])); // browser snapshots newer ones replaced
       for (const [ri, r] of (agentSaid != null ? [] : m.rounds || []).entries()) {
         const trim = agent && ri < trimUpTo;
-        const a = { role: 'assistant', content: r.content || '', ...(r.anthropic ? { anthropic: r.anthropic } : {}) };
+        const a = { role: 'assistant', content: r.content || '', ...(r.anthropic ? { anthropic: r.anthropic } : {}), ...(echoReasoning && r.oaiReasoning ? { oaiReasoning: r.oaiReasoning } : {}) };
         if (r.calls.length) a.tool_calls = r.calls.map((c, ci) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: dead?.args.get(`${mi}:${ri}:${ci}`) ?? (c.arguments || '{}') } }));
         else if (!a.content) a.content = '(working)'; // a goal-check round: some providers refuse an empty assistant turn
         // reasoning models (e.g. DeepSeek) want their reasoning back during a tool-calling turn
@@ -466,6 +476,9 @@ function apiMessages(conv = state.current, { agent = false, wsCount = 0, persona
         if (r.steer) push({ role: 'user', content: r.steer });
         const seen = trim ? [] : r.calls.flatMap((c) => c.images || []); // old pictures are not sent again
         const dropped = trim ? r.calls.reduce((n, c) => n + (c.images?.length || 0), 0) : 0;
+        // decision 518: pictures past their time are not kept at all
+        const gone = r.calls.reduce((n, c) => n + (c.imagesGone || 0), 0);
+        if (gone) push({ role: 'user', content: `[${gone} picture${gone === 1 ? '' : 's'} from that step ${gone === 1 ? 'was' : 'were'} temporary and ${gone === 1 ? 'is' : 'are'} deleted now – take a new screenshot if you need to see the page again]` });
         // …and that is said, so "showing N images in the next message" is not left waiting for pictures that never come
         if (dropped) push({ role: 'user', content: `[${dropped} picture${dropped === 1 ? '' : 's'} from that step ${dropped === 1 ? 'is' : 'are'} not sent again – view_images with the saved file named in the result shows ${dropped === 1 ? 'it' : 'them'} again if needed]` });
         if (seen.length)
@@ -480,7 +493,7 @@ function apiMessages(conv = state.current, { agent = false, wsCount = 0, persona
       // a model on the phone gets its own words back, as it wrote them (decision 295) – unless the reply was edited since
       const raw = String(modelId).startsWith('local:') && m.nativeRaw?.of === m.content && !agentSaid ? m.nativeRaw.raw : null;
       const said = raw ?? rxPrompt(stripChoices(agentSaid ?? m.content), 'ai', m.personaId || me.id); // the options offered are not part of the story
-      if (!m.streaming && (agentSaid ?? m.content)) push({ role: 'assistant', content: names && !group && raw == null ? `${personaById(m.personaId)?.name || ctx.char}: ${said}` : said, ...(m.anthropic ? { anthropic: m.anthropic } : {}) });
+      if (!m.streaming && (agentSaid ?? m.content)) push({ role: 'assistant', content: names && !group && raw == null ? `${personaById(m.personaId)?.name || ctx.char}: ${said}` : said, ...(m.anthropic ? { anthropic: m.anthropic } : {}), ...(echoReasoning && m.oaiReasoning && !agentSaid ? { oaiReasoning: m.oaiReasoning } : {}) });
       // the reply that just failed: the assistant is told why, so "try again" or "what went wrong?" has something to go on
       if (m.error && !m.streaming && mi === lastFailed) push({ role: 'system', content: `[Your previous reply stopped with this error: ${String(m.error).replace(/\s+/g, ' ').slice(0, 400)}]` });
       continue;
@@ -1002,6 +1015,98 @@ function flushAppNotes(conv) {
   if (state.current === conv) renderMessages();
   replyIn(conv);
 }
+// ---------- start_chat (decision 520): a chat the assistant starts for related work ----------
+const SPAWN_KEEP = ['userPersonaId', 'model', 'modelPin', 'folderId', 'agentMode', 'tools', 'toolGuides', 'outputStyle', 'ctxLimit', 'samplers', 'phoneFolder', 'noMemory'];
+/** The chat on screen can wait for a run to end without a promise from it: every second until it is free. */
+const whenIdle = (conv, max = 6 * 3600 * 1000) =>
+  new Promise((res) => {
+    const t0 = Date.now();
+    const tick = () => (!state.runs.has(conv.id) && !state.asking?.has(conv.id)) || Date.now() - t0 > max ? res() : setTimeout(tick, 1000);
+    setTimeout(tick, 1000);
+  });
+async function startChatFrom(origin, a, { canAsk = true } = {}) {
+  if (convIsRp(origin) || isGroup(origin)) return { refused: 'start_chat is not for roleplay or group chats.', short: 'not here' };
+  // at most MAX_PER_TURN for each message the user sent
+  const lastUser = [...origin.messages].reverse().find((m) => m.role === 'user' && !m.fromApp && !m.scheduled);
+  const since = lastUser?.at || 0;
+  const already = (origin.spawned || []).filter((x) => x.at >= since).length;
+  if (already >= MAX_PER_TURN) return { refused: `Not started: at most ${MAX_PER_TURN} new chats for each message from the user, and ${already} were started for this one. Do the rest here, or ask the user.`, short: 'limit' };
+  let personaId = origin.personaId;
+  let personaName = '';
+  if (a.persona) {
+    const f = findPersona(personas().filter((p) => !p.rp), a.persona);
+    if (f.candidates) return { refused: `More than one persona is called "${a.persona}": ${f.candidates.map((p) => `${p.name} (${p.id})`).join(', ')}. Name it by id.`, short: 'which persona' };
+    if (!f.persona) return { refused: `No persona "${a.persona}". There are: ${personaLines(personas().filter((p) => !p.rp)).join(', ')}.`, short: 'no such persona' };
+    personaId = f.persona.id;
+    personaName = f.persona.name;
+  }
+  let model = '';
+  if (a.model && !origin.acp) {
+    const m = findModel(state.models, a.model);
+    if (m.candidates) return { refused: `"${a.model}" fits several models: ${m.candidates.slice(0, 8).map((x) => x.id).join(', ')}. Give the id.`, short: 'which model' };
+    if (!m.id) return { refused: `No model "${a.model}" in the user's list. Leave model out to use this chat's.`, short: 'no such model' };
+    model = m.id;
+  }
+  // the user says yes first – unless the chat is in ⚡ Bypass, they set start_chat to Allow (or Ask: the gate asked), or
+  // 🛡 Ask first already asked
+  const rule = state.settings.toolPerms?.start_chat;
+  if (!(rule === 'allow' || rule === 'ask' || origin.permMode === 'bypass' || origin.permMode === 'ask' || (origin.allowedTools || []).includes('start_chat'))) {
+    if (!canAsk) return { refused: 'Not started: a new chat needs the user\'s OK, and nobody is here to answer (a scheduled or background run). Leave it for when the user is here.', short: 'needs your OK' };
+    const ans = await hooks
+      .askUser({ questions: [{ question: `Start a new chat “${a.title}”?${personaName ? ` (${personaName})` : ''}\n\n${clipShown(a.task, 700)}`, options: ['Start it', 'Not now'] }], convId: origin.id, convTitle: origin.title || 'a chat' })
+      .then((r) => String(r?.[0] || 'Not now'))
+      .catch(() => 'Not now');
+    if (ans !== 'Start it') return { refused: `The user did not want a new chat now${ans !== 'Not now' && !/^\(no preference/.test(ans) ? ` – they said: "${ans.slice(0, 400)}"` : ''}. Do not start it another way.`, short: 'you said no' };
+  }
+  const now = Date.now();
+  const child = { id: uid(), title: a.title, titleSource: 'user', createdAt: now, updatedAt: now, personaId, messages: [], startedFrom: { id: origin.id, title: origin.title || 'a chat', at: now } };
+  for (const k of SPAWN_KEEP) if (origin[k] !== undefined) child[k] = JSON.parse(JSON.stringify(origin[k]));
+  if (origin.permMode && origin.permMode !== 'bypass') child.permMode = origin.permMode; // ⚡ Bypass was said for that chat
+  // Claude Code / a PC agent: the same agent, a session of its own
+  if (origin.acp) {
+    child.acp = JSON.parse(JSON.stringify(origin.acp));
+    for (const k of ['sessionId', 'promptSig', 'seen']) delete child.acp[k];
+  }
+  if (model) {
+    child.model = model;
+    delete child.modelPin;
+  }
+  // the files it names, copied (its own copy)
+  let copied = 0;
+  let missing = [];
+  if (a.files?.length) {
+    const ws = await getWorkspace(origin.id);
+    const pick = pickFiles(ws.files, a.files);
+    missing = pick.missing;
+    if (pick.paths.length) {
+      const files = Object.fromEntries(pick.paths.map((p) => [p, { ...ws.files[p], data: new Uint8Array(ws.files[p].data) }]));
+      await workspaces.put({ id: child.id, files });
+      copied = pick.paths.length;
+    }
+  }
+  child.messages.push({ role: 'user', content: a.task, at: now, startedBy: { id: origin.id, title: origin.title || 'a chat' } });
+  await persist(child);
+  origin.spawned = [...(origin.spawned || []), { id: child.id, title: child.title, at: now }].slice(-50);
+  persist(origin);
+  if (state.current === origin) hooks.forkBoxChanged?.();
+  toast(`↗ Started “${child.title}” – it works in the background`, 3500);
+  // its first reply, in the background; then its answer back to the chat that started it
+  (async () => {
+    try {
+      await replyIn(child);
+      await whenIdle(child);
+      const last = [...child.messages].reverse().find((m) => m.role === 'assistant');
+      if (!a.reportBack) return;
+      if (!last) return hooks.sendToChat?.(origin.id, reportText(child, '', { error: 'it did not answer' }), { fromApp: true });
+      const text = last.content || (last.acpParts ? agentReplyText(last.acpParts) : '');
+      hooks.sendToChat?.(origin.id, reportText(child, text, { error: last.error ? String(last.error).slice(0, 300) : '' }), { fromApp: true });
+    } catch (e) {
+      if (a.reportBack) hooks.sendToChat?.(origin.id, reportText(child, '', { error: String(e?.message || e).slice(0, 300) }), { fromApp: true });
+    }
+  })();
+  return { id: child.id, title: child.title, persona: personaName, model, files: copied, missing, reportBack: a.reportBack };
+}
+
 function sendFromNotification(convId, text, { fromApp = false, stale = null } = {}) {
   const conv = (state.convs || []).find((c) => c.id === convId);
   const t = String(text || '').trim();
@@ -1768,7 +1873,7 @@ async function modelJobTool(conv, name, args) {
  * pre/post-tool hooks (they need the chat's shell). → { ok, result, images? }
  */
 /** Chronicle tools that never read or write the chat's own files: no workspace sync around them (decision 256). */
-const NO_FILE_TOOLS = new Set(['local_network', 'roleplay_presets', 'test_roleplay_reply', 'calendar', 'contacts', 'location', 'places', 'phone_status', 'phone_control', 'usb_storage', 'notifications', 'messages', 'memory', 'search_chats', 'read_chat', 'web_search', 'list_personas', 'read_persona', 'save_persona', 'edit_persona', 'save_lorebook', 'edit_lorebook', 'read_lorebook', 'shortcuts', 'phone_folder', 'phone_list', 'pc_list', 'pc_search', 'list_models', 'ask_model_status', 'ask_model_cancel', 'save_skill', 'edit_skill']);
+const NO_FILE_TOOLS = new Set(['local_network', 'pc_screen', 'roleplay_presets', 'test_roleplay_reply', 'calendar', 'contacts', 'location', 'places', 'phone_status', 'phone_control', 'usb_storage', 'notifications', 'messages', 'memory', 'search_chats', 'read_chat', 'web_search', 'list_personas', 'read_persona', 'save_persona', 'edit_persona', 'save_lorebook', 'edit_lorebook', 'read_lorebook', 'shortcuts', 'phone_folder', 'phone_list', 'pc_list', 'pc_search', 'list_models', 'ask_model_status', 'ask_model_cancel', 'save_skill', 'edit_skill']);
 /**
  * Chronicle's skills copied to Claude Code's folder now (decision 339 review): after a copy already under way (it may
  * have read the list before a save), once more – an unchanged set costs a hash per skill. At most 20 s: the answer
@@ -1832,6 +1937,7 @@ hooks.ccRunTool = async (conv, name, args, { signal, origin = '' } = {}) => {
       log: phoneLog,
     },
     schedules: schedulesFor(conv),
+    startChat: (o) => startChatFrom(conv, o), // decision 520: Claude Code starts a chat too
     chats: { ready: () => hooks.loadAllMessages?.(), list: () => (state.convs || []).filter((c) => !convIsRp(c)), semantic: pref('smartMemory') ? async (q, o) => (await hooks.semanticChats(q, o.max, o.exclude)).filter((h) => !convIsRp(state.convs.find((c) => c.id === h.id) || {})) : null },
     ask: (q, opts, sig) => hooks.askUser({ questions: Array.isArray(q) ? q : [{ question: q, options: opts }], convId: conv.id, convTitle: conv.title || 'a chat', signal: sig || signal }).then((a) => (Array.isArray(q) ? a : a[0])),
     modSearch: (q, o) => modHost.runSearchSources(q, o),
@@ -2086,7 +2192,8 @@ function streamOnce(run, msg, opts) {
 }
 
 /** Claude (Anthropic provider): the thinking blocks of a round, kept with it so later requests send them back unchanged. */
-const keptOf = (r) => ({ ...(r.info?.anthropic ? { anthropic: r.info.anthropic } : {}), ...(r.reasoningKey ? { reasoningKey: r.reasoningKey } : {}) });
+// …and a Responses-API model's sealed reasoning items (decision 550), sent back the same way
+const keptOf = (r) => ({ ...(r.info?.anthropic ? { anthropic: r.info.anthropic } : {}), ...(r.info?.oaiReasoning ? { oaiReasoning: r.info.oaiReasoning } : {}), ...(r.reasoningKey ? { reasoningKey: r.reasoningKey } : {}) });
 
 /** The phone says it has no network (Android's connectivity, as the WebView reports it). */
 const offline = () => (globalThis.__ocmOffline != null ? !!globalThis.__ocmOffline : typeof navigator !== 'undefined' && navigator.onLine === false);
@@ -2547,7 +2654,7 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
             continue;
           }
           // the reasoning sent back in a tool step refused (decision 444): sent again without it, and not for a week
-          if (!run.stopped && noOutput() && reasoningEchoRefused(e) && reqOpts.messages.some((x) => x.role === 'assistant' && (x.reasoning_content != null || x.reasoning != null))) {
+          if (!run.stopped && noOutput() && reasoningEchoRefused(e) && reqOpts.messages.some(hasReasoningBack)) {
             state.settings.noReasoningBack = { ...(state.settings.noReasoningBack || {}), [reqOpts.model]: Date.now() };
             saveSettings(state.settings);
             reqOpts.messages = withoutReasoning(reqOpts.messages);
@@ -2672,6 +2779,8 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
       if (run.stopped || !r.toolCalls?.length) {
         if (r.info?.anthropic) msg.anthropic = r.info.anthropic; // Claude's thinking blocks, sent back with this reply later
         else delete msg.anthropic;
+        if (r.info?.oaiReasoning) msg.oaiReasoning = r.info.oaiReasoning; // the same for a Responses-API model (decision 550)
+        else delete msg.oaiReasoning;
         break;
       }
       nudges = 0;
@@ -2735,6 +2844,7 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
           workspace: ws,
           agents: projectAgents(ws?.files, wsText),
           personaHelper: (q) => personaHelperFor(conv, q), // decision 513
+          startChat: (o) => startChatFrom(conv, o, { canAsk }), // decision 520
           vision,
           intents: Intents ? { start: (i) => Intents.start(i), apps: (o) => (Intents.apps ? Intents.apps(o) : Promise.resolve({ apps: [] })), file: globalThis.__ocmIntents ? globalThis.__ocmIntents.file : Phone ? (o) => sendFileToApp(Phone, o) : null } : null,
           device: Device,
@@ -3945,7 +4055,7 @@ async function runBang(conv, cmd) {
 const userVersion = (m) => ({ content: m.content, images: m.images, imagePaths: m.imagePaths, files: m.files, atFiles: m.atFiles, imageNotes: m.imageNotes, at: Date.now(), tail: null });
 // decision 473: a version keeps its own pictures (pics: minutes each on the phone, lost on Retry) and its own Claude Code
 // parts (acpParts: a swiped-back reply sent the newest one's text to a new session, and Continue showed it again)
-const ALT_FIELDS = ['content', 'reasoning', 'rounds', 'usage', 'model', 'personaId', 'ctx', 'memoryNotes', 'error', 'at', 'cut', 'memoryLog', 'learnRange', 'storyNote', 'storyLog', 'checkpoint', 'acpEnd', 'outside', 'pics', 'acpParts', 'anthropic', 'reasoningKey'];
+const ALT_FIELDS = ['content', 'reasoning', 'rounds', 'usage', 'model', 'personaId', 'ctx', 'memoryNotes', 'error', 'at', 'cut', 'memoryLog', 'learnRange', 'storyNote', 'storyLog', 'checkpoint', 'acpEnd', 'outside', 'pics', 'acpParts', 'anthropic', 'oaiReasoning', 'reasoningKey', 'fallbackFrom', 'backFrom', 'loreChanges'];
 const altSnapshot = (m) => Object.fromEntries(ALT_FIELDS.map((k) => [k, m[k]]));
 /**
  * A Claude Code reply edited by hand (decision 473): its parts become the edited text, so a new session given the chat
@@ -4638,8 +4748,26 @@ async function learnFrom(conv, msg) {
   }
 }
 
+/** Decision 558: the living lorebook's changes a reply made, out (show false) or back in (show true). */
+function loreFollow(msg, show) {
+  const list = msg?.loreChanges;
+  if (!list?.length) return;
+  const byBook = new Map();
+  for (const c of list) byBook.set(c.book, [...(byBook.get(c.book) || []), c]);
+  let changed = false;
+  for (const [id, done] of byBook) {
+    const book = lorebookById(id);
+    if (book && (show ? showLivingChanges : hideLivingChanges)(book, done)) changed = true;
+  }
+  if (changed) {
+    saveSettings(state.settings);
+    hooks.livingLoreChanged?.();
+  }
+}
 /** Undo / redo what a reply taught (see memory.js). */
 function undoMemoryLog(msg, { rewind = true } = {}) {
+  // (rewind: the reply is no longer the one shown – its lorebook changes go too; the memory note's own Undo leaves them)
+  if (rewind) loreFollow(msg, false);
   if (msg?.memoryLog && revertMemoryLog(state.settings.memories, msg.memoryLog)) saveSettings(state.settings);
   // the story memory update this reply triggered (only if nothing has changed it since)
   const sl = msg?.storyLog;
@@ -4656,6 +4784,7 @@ function undoMessages(list) {
   [...list].reverse().forEach((m) => undoMemoryLog(m));
 }
 function redoMemoryLog(msg) {
+  loreFollow(msg, true);
   if (msg?.memoryLog && applyMemoryLog(state.settings.memories, msg.memoryLog)) saveSettings(state.settings);
   const sl = msg?.storyLog;
   const conv = state.current;

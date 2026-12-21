@@ -9,7 +9,7 @@ const fn = (name, description, properties, required = []) => ({ type: 'function'
 export const SCRIPT_MAX_CALLS = 200;
 export const SCRIPT_TIMEOUT_S = 300;
 // what a script cannot call: talking to the user, nesting scripts or helpers, changing the plan or what is installed
-export const SCRIPT_BLOCKED = new Set(['run_script', 'claude_code', 'ask_user', 'propose_plan', 'delegate', 'ralph_loop', 'goal', 'todo_write', 'schedule_task', 'save_tool', 'save_mod', 'save_skill', 'edit_skill', 'save_persona', 'save_character', 'save_lorebook', 'edit_persona', 'edit_lorebook', 'manage_mod', 'memory', 'saved_tools', 'shortcuts', 'manage_mcp', 'phone_folder', 'reload_tools']);
+export const SCRIPT_BLOCKED = new Set(['run_script', 'claude_code', 'ask_user', 'propose_plan', 'delegate', 'ralph_loop', 'goal', 'todo_write', 'schedule_task', 'start_chat', 'save_tool', 'save_mod', 'save_skill', 'edit_skill', 'save_persona', 'save_character', 'save_lorebook', 'edit_persona', 'edit_lorebook', 'manage_mod', 'memory', 'saved_tools', 'shortcuts', 'manage_mcp', 'phone_folder', 'reload_tools']);
 
 export const scriptDefs = () => [
   fn(

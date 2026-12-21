@@ -248,6 +248,22 @@ def align_names(plain_path, slots_path):
     return len(rename), shared, len(m.graph.initializer)
 
 
+# Anima 2.9B (JANIMA): 12 blocks added to Anima's 28, at 2, 5, 8, 11, 14, 17, 21, 24, 27, 30, 33, 36; old block j is OLD2NEW[j]
+OLD2NEW = [0, 1, 3, 4, 6, 7, 9, 10, 12, 13, 15, 16, 18, 19, 20, 22, 23, 25, 26, 28, 29, 31, 32, 34, 35, 37, 38, 39]
+
+
+def lora_block_map(arg, nblocks):
+    """The map for lora_slots.json, or None for a 28-block build."""
+    if arg == "auto":
+        return OLD2NEW if nblocks == 40 else None
+    m = [int(x) for x in arg.replace(",", " ").split()]
+    if not m:
+        return None
+    if len(m) != 28 or any(b < 0 or b >= nblocks for b in m) or m != sorted(set(m)):
+        sys.exit(f"--lora-block-map: 28 rising block numbers below {nblocks} are needed")
+    return m
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--build", required=True, help="the published build's anima folder (has anima_qnn.py)")
@@ -261,6 +277,9 @@ def main():
     ap.add_argument("--skip", default="", help="decision 376: targets with no slot, e.g. 'mlp1' (names as in TARGETS)")
     ap.add_argument("--lora", action="append", default=[], help="decision 376: a real LoRA file; prints how much of its change the slots keep (repeatable)")
     ap.add_argument("--cuts", default="0 7 14 21 28")
+    ap.add_argument("--lora-block-map", default="auto",
+                    help="decision 554: where each of a 28-block LoRA's blocks is in a model with more blocks, as numbers; "
+                         "'auto': Anima 2.9B's (OLD2NEW) when the cuts end at 40, none at 28; '' for none")
     ap.add_argument("--parts", default="0 1 2 3")
     ap.add_argument("--s", type=float, default=256.0)
     ap.add_argument("--prompt-rows", type=int, default=256, help="as the build's SLOTS (cross-attention prompt rows)")
@@ -300,6 +319,12 @@ def main():
     todo = [int(k) for k in args.parts.split()]
     os.makedirs(args.out, exist_ok=True)
     report = {"size": args.size, "rank": args.rank, "s": args.s, "mods": not args.no_mods, "skip": sorted(skip), "parts": []}
+    # decision 554: the model's blocks, and for one grown from Anima's 28 where a 28-block LoRA's blocks go (the engine,
+    # lora.cpp, puts them there; a build without these is a 28-block build, as before)
+    report["nblocks"] = cuts[-1]
+    block_map = lora_block_map(args.lora_block_map, cuts[-1])
+    if block_map:
+        report["lora_block_map"] = block_map
     real = [(os.path.basename(f), load_file(f)) for f in args.lora]
     lora_in = None
     for k, (lo, hi) in enumerate(zip(cuts, cuts[1:])):

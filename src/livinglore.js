@@ -79,14 +79,15 @@ export function applyLivingChanges(book, changes, now = Date.now()) {
     if (c.op === 'update') {
       const e = book.entries.find((x) => norm(x.name) === norm(c.name));
       if (!e) continue;
-      done.push({ op: 'update', id: e.id, name: e.name, before: { content: e.content, keys: [...(e.keys || [])] } });
+      done.push({ op: 'update', id: e.id, name: e.name, before: { content: e.content, keys: [...(e.keys || [])] }, after: { content: c.content, keys: [...c.keys] } });
       e.content = c.content;
       e.keys = c.keys;
       e.updatedAt = now;
     } else {
       const e = { ...newEntry(), name: c.name, keys: c.keys, content: c.content, auto: true, addedAt: now };
       book.entries.push(e);
-      done.push({ op: 'add', id: e.id, name: e.name });
+      // decision 558: the whole entry, to bring it back when the reply that added it is shown again
+      done.push({ op: 'add', id: e.id, name: e.name, entry: JSON.parse(JSON.stringify(e)) });
     }
   }
   return done;
@@ -107,4 +108,46 @@ export function livingSummary(done) {
   const add = done.filter((c) => c.op === 'add').map((c) => c.name);
   const upd = done.filter((c) => c.op === 'update').map((c) => c.name);
   return [add.length ? `added ${add.join(', ')}` : '', upd.length ? `updated ${upd.join(', ')}` : ''].filter(Boolean).join(' · ');
+}
+
+/**
+ * Decision 558: the lorebook follows the reply you see. A reply retried, cut off by an edit or deleted takes its
+ * changes out (marked `off`, kept with that version of the reply); swiped back, they come back. An entry changed since
+ * (by hand or by a later reply) is left as it is. → whether the book changed.
+ */
+export function hideLivingChanges(book, done) {
+  let changed = false;
+  for (const c of [...done].reverse()) {
+    if (c.off) continue;
+    c.off = true;
+    const i = book.entries.findIndex((x) => x.id === c.id);
+    if (i < 0) continue;
+    const e = book.entries[i];
+    if (c.op === 'add') {
+      book.entries.splice(i, 1);
+      changed = true;
+    } else if (c.before && (!c.after || norm(e.content) === norm(c.after.content))) {
+      Object.assign(e, { content: c.before.content, keys: [...c.before.keys] });
+      changed = true;
+    }
+  }
+  return changed;
+}
+export function showLivingChanges(book, done) {
+  let changed = false;
+  for (const c of done) {
+    if (!c.off) continue;
+    delete c.off;
+    const e = book.entries.find((x) => x.id === c.id);
+    if (c.op === 'add') {
+      if (!e && c.entry) {
+        book.entries.push(JSON.parse(JSON.stringify(c.entry)));
+        changed = true;
+      }
+    } else if (e && c.after && c.before && norm(e.content) === norm(c.before.content)) {
+      Object.assign(e, { content: c.after.content, keys: [...c.after.keys] });
+      changed = true;
+    }
+  }
+  return changed;
 }

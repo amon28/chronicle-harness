@@ -233,7 +233,8 @@ test.describe('going back further in a Claude Code roleplay', () => {
     expect(await turn(app, 'echo four')).toContain(`Echo from ${forkSid}`);
   });
 
-  // …but not when turns after that reply were deleted: its session still has them, so it is not copied whole
+  // …but not when turns after that reply were deleted: its session still has them, so it is not copied whole – only up
+  // to where that reply ended (decision 534)
   test('turns deleted after a reply: the session is not copied whole with them in it', async ({ app }) => {
     await open(app, 21806);
     const sid = /Echo from (s\d+)/.exec(await turn(app, 'echo one'))[1];
@@ -245,10 +246,11 @@ test.describe('going back further in a Claude Code roleplay', () => {
     await app.fill('#input', 'echo three');
     await app.click('#send-btn');
     await expect(app.locator('.msg.user')).toHaveCount(2);
-    await expect(reply(app)).toContainText('A new Claude Code session', { timeout: 30000 });
     const next = await done(app);
-    expect(next).not.toMatch(/forked from/); // a copy would have the deleted "echo two" in it
-    expect(next).toContain('A new Claude Code session');
+    // decision 534: copied up to where the reply to "echo one" ended – "echo one" alone, never the deleted "echo two"
+    // (before, with no such point, a new session started with the chat as text)
+    expect(next).toMatch(new RegExp(`forked from ${sid} with 1 earlier turns`));
+    expect(next).not.toContain('A new Claude Code session');
   });
 
   test('editing an older message of yours forks the session before it, and the story goes on from there', async ({ app }) => {
@@ -274,5 +276,33 @@ test.describe('going back further in a Claude Code roleplay', () => {
     expect(last).toContain('echo four, again |');
     expect(last).not.toContain('A new Claude Code session');
     expect(last).toMatch(/forked from s\d+ with 2 earlier turns/);
+  });
+
+  // Decision 534 (owner, with screenshots: "I regenerated the reply and it seemed to know the previous message and it
+  // continued. I can't do a reroll"): claude-agent-acp 0.118 also announces a cursor at the END of each turn, and a turn
+  // that got no cursor before its prompt (the first one in a copied or resumed session) took that one as "before the
+  // message" – Retry then copied the session with the old reply in it
+  test('Retry twice in a row: each goes back to before the message, never after the reply asked again', async ({ app }) => {
+    await open(app, 21807);
+    const sid = /Echo from (s\d+)/.exec(await turn(app, 'echo one'))[1];
+    expect(await turn(app, 'echo two')).toContain(`Echo from ${sid}`);
+    await reply(app).locator('button[aria-label="Retry"]').click();
+    await expect(reply(app).locator('.pager')).toContainText('2/2', { timeout: 15000 });
+    expect(await done(app)).toMatch(new RegExp(`forked from ${sid} with 1 earlier turns`));
+    // the reroll of the reroll: "echo one" and its reply only – not the second version of "echo two"
+    await reply(app).locator('button[aria-label="Retry"]').click();
+    await expect(reply(app).locator('.pager')).toContainText('3/3', { timeout: 15000 });
+    const third = await done(app);
+    expect(third).toMatch(/forked from s\d+ with 1 earlier turns/);
+    expect(third).not.toContain('A new Claude Code session');
+  });
+
+
+  // Decision 538: a roleplay's session goes without idle compaction (Settings › Claude Code › Roleplays, off by default)
+  test("a roleplay's Claude Code session is started with idle compaction off", async ({ app }) => {
+    await open(app, 21809);
+    await app.fill('#input', 'mcp-info');
+    await app.click('#send-btn');
+    await expect(reply(app)).toContainText('"settings": {"idleCompaction": false}', { timeout: 30000 });
   });
 });

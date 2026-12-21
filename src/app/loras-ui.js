@@ -6,7 +6,7 @@ import { openSheet } from './chatlist.js';
 import { saveSettings } from '../store.js';
 import { askText, confirmSheet } from './choose.js';
 import { fmtBytes } from '../ondevice.js';
-import { cleanLoraPicks, cleanLoraWords, clampLoraStrength, loraLabel, loraWords, loraWhyNot, promptWithWord, LORA_STRENGTH, MAX_LORAS } from '../loras.js';
+import { cleanLoraPicks, cleanLoraWords, clampLoraStrength, loraLabel, loraMatches, loraWords, loraWhyNot, promptWithWord, LORA_STRENGTH, MAX_LORAS } from '../loras.js';
 import { BLUR_FROM, CIVITAI, baseModelNote, civitaiSearchUrl, civitaiThumb, exampleLine, loraBrief, loraFileName, lookupLora, parseCivitaiModelItem, parseCivitaiRef, parseCivitaiSearch, withCivitaiKey } from '../civitai.js';
 import { httpRequest } from '../api.js';
 
@@ -172,7 +172,7 @@ function civBox(x) {
   }
   const shown = civ.images || [];
   let at = 0;
-  const later = []; // the example goes under the name, base model and words
+  const later = []; // decision 543: the example goes first in the opened card, as the mockup has it
   if (shown.length) {
     const fig = el('figure', 'od-lora-civ-pic');
     const img = el('img');
@@ -185,14 +185,14 @@ function civBox(x) {
     const draw = () => {
       const im = shown[at];
       img.src = civitaiThumb(im.url);
-      fig.classList.toggle('blur', im.nsfw >= BLUR_FROM && !fig.dataset.seen);
+      fig.classList.toggle('blur', blurred(im));
       cap.textContent = [shown.length > 1 ? `${at + 1}/${shown.length}` : '', exampleLine(im)].filter(Boolean).join(' · ');
       use.hidden = !im.prompt;
     };
     // tapped: a blurred one is shown; then the next example
     img.onclick = () => {
       if (fig.classList.contains('blur')) {
-        fig.dataset.seen = '1';
+        revealed.add(shown[at].url);
         return draw();
       }
       at = (at + 1) % shown.length;
@@ -242,9 +242,21 @@ function civBox(x) {
     for (const w of civ.words) chips.append(wordChip(w, 'trig'));
     box.append(chips);
   } else box.append(el('span', 'dim', 'Its page lists no trigger words.'));
-  box.append(...later);
+  box.prepend(...later);
   return box;
 }
+
+// decision 540: mature examples blurred until tapped – a switch on the sheet (on, as before), and a picture once shown
+// stays shown while the app runs (the list is drawn again after every change, which blurred it again)
+const revealed = new Set();
+const blurOn = () => state.settings.prefs?.loraBlur !== false;
+const blurred = (im) => blurOn() && im.nsfw >= BLUR_FROM && !revealed.has(im.url);
+$('#od-lora-blur')?.addEventListener('change', (e) => {
+  state.settings.prefs = { ...(state.settings.prefs || {}), loraBlur: e.target.checked };
+  saveSettings(state.settings);
+  renderLibrary();
+  if (found.length) renderFound();
+});
 
 /** A word chip: tapped, the word goes at the end of the prompt. */
 function wordChip(w, cls) {
@@ -350,44 +362,135 @@ export function showLoras() {
   if (!library) loadLibrary().then(() => library && showLoras());
 }
 
+// decision 543: the library as cards, like the cast's – a picture, the name and what it is, then Use, delete and ⌄ for
+// the rest (its Civitai page: the examples, words, description; the words you typed; the file). Opened cards stay open
+// while the app runs (the list is drawn again after every change).
+const opened = new Set();
+/** The card's picture: its first Civitai example (blurred as the examples are), else a plain mark. */
+function cardThumb(x, open) {
+  const civ = infoOf(x)?.civitai;
+  const im = civ?.images?.[0];
+  const t = el('button', 'od-lora-thumb');
+  t.type = 'button';
+  if (!im) {
+    t.classList.add('none');
+    t.textContent = '🧩';
+    t.setAttribute('aria-label', `Show more about ${loraLabel(x.file)}`);
+    t.onclick = open;
+    return t;
+  }
+  const img = el('img');
+  img.alt = '';
+  img.loading = 'lazy';
+  img.referrerPolicy = 'no-referrer';
+  img.src = civitaiThumb(im.url);
+  t.append(img);
+  const blur = blurred(im);
+  t.classList.toggle('blur', blur);
+  t.setAttribute('aria-label', blur ? 'Show the blurred picture' : `Show more about ${loraLabel(x.file)}`);
+  // tapped: a blurred one is shown; else the card opens
+  t.onclick = () => {
+    if (t.classList.contains('blur')) {
+      revealed.add(im.url);
+      return renderLibrary();
+    }
+    open();
+  };
+  return t;
+}
+/** The words you typed for a file (they come before its own), and a way to type them. */
+function yourWords(x) {
+  const row = el('div', 'od-lora-chips od-lora-yours');
+  const typed = typedWords(x.file);
+  row.append(el('span', 'dim od-lora-wlabel', 'Your words:'));
+  for (const w of typed || []) row.append(wordChip(w, 'trig'));
+  const edit = el('button', 'ghost-btn small od-lora-edit', typed?.length ? '✎' : '✎ Type them');
+  edit.type = 'button';
+  edit.setAttribute('aria-label', `Trigger words of ${loraLabel(x.file)}`);
+  edit.onclick = async () => {
+    const v = await askText(`Trigger words of ${loraLabel(x.file)}`, (typed || loraWords(x, null).triggers).join(', '), { hint: 'Separated by commas, as the page you got it from lists them. Empty: the file’s own.', placeholder: 'word, another word', max: 1000 });
+    if (v == null) return;
+    setTypedWords(x.file, cleanLoraWords(v));
+    renderLibrary();
+    showLoras();
+  };
+  row.append(edit);
+  return row;
+}
+
 function renderLibrary() {
   const box = $('#od-lora-lib');
   box.innerHTML = '';
   lookUpButton();
   const picked = lorasPicked();
   $('#od-lora-empty').hidden = !!library?.length;
-  for (const x of library || []) {
+  // decision 555: the search above the list (shown once there are a few)
+  const search = $('#od-lora-search');
+  if (search) search.hidden = (library?.length || 0) < 2 && !search.value;
+  const q = search && !search.hidden ? search.value : '';
+  const shown = (library || []).filter((x) => loraMatches(x, infoOf(x)?.civitai, typedWords(x.file), q));
+  if (q.trim() && !shown.length) box.append(el('p', 'hint od-lora-nomatch', `No LoRA here matches “${q.trim()}”.`));
+  for (const x of shown) {
     const row = el('div', 'od-lora-item');
-    row.innerHTML = `<div class="od-lora-info"><b class="od-lora-name"></b><span class="dim od-lora-meta"></span></div><div class="row gap-sm"><button type="button" class="ghost-btn small od-lora-use"></button><button type="button" class="icon-btn small od-lora-del" aria-label="Delete this LoRA">🗑</button></div>`;
-    row.querySelector('.od-lora-name').textContent = loraLabel(x.file);
+    const isOpen = opened.has(x.file);
+    row.classList.toggle('open', isOpen);
+    const toggle = () => {
+      if (opened.has(x.file)) opened.delete(x.file);
+      else opened.add(x.file);
+      renderLibrary();
+    };
+    const head = el('div', 'od-lora-card-head');
+    const info = el('div', 'od-lora-info');
+    info.append(el('b', 'od-lora-name', loraLabel(x.file)));
+    info.append(el('span', 'dim od-lora-meta', x.why ? `${fmtBytes(x.bytes)} · cannot be used: ${x.why}` : `${fmtBytes(x.bytes)} · rank ${x.rank} · ${x.layers} layers · ${x.format}${x.blocks === 40 ? ' · for Anima 2.9B (40 blocks)' : ''}`));
     const trig = loraWords(x, typedWords(x.file)).triggers;
-    row.querySelector('.od-lora-meta').textContent = x.why ? `${fmtBytes(x.bytes)} · cannot be used: ${x.why}` : `${fmtBytes(x.bytes)} · rank ${x.rank} · ${x.layers} layers · ${x.format}${trig.length ? ` · triggers: ${trig.join(', ')}` : ''}`;
-    const use = row.querySelector('.od-lora-use');
-    const on = picked.some((p) => p.file === x.file);
-    use.textContent = on ? '✓ In use' : '＋ Use';
-    use.disabled = on || !!x.why || picked.length >= MAX_LORAS;
+    if (trig.length && !x.why) info.append(el('span', 'od-lora-trig', `Triggers: ${trig.join(', ')}`));
+    head.append(cardThumb(x, toggle), info);
+    const acts = el('div', 'od-lora-acts');
+    const pick = picked.find((p) => p.file === x.file);
+    const use = el('button', `ghost-btn small od-lora-use${pick ? ' on' : ''}`, pick ? `✓ In use · ${pick.strength}` : '＋ Use');
+    use.type = 'button';
+    use.disabled = !!pick || !!x.why || picked.length >= MAX_LORAS;
     use.onclick = () => {
       setPicked([...lorasPicked(), { file: x.file, strength: 1 }]);
       renderLibrary();
       toast(`${loraLabel(x.file)} is used for the next pictures`);
     };
-    row.querySelector('.od-lora-del').onclick = async () => {
+    const del = el('button', 'icon-btn small od-lora-del', '🗑');
+    del.type = 'button';
+    del.setAttribute('aria-label', 'Delete this LoRA');
+    del.onclick = async () => {
       if (!(await confirmSheet(`Delete ${loraLabel(x.file)} from this phone?`, 'Pictures made with it stay.'))) return;
       await Dream.deleteLora({ file: x.file }).catch((e) => toast(e?.message || String(e)));
       setTypedWords(x.file, []);
       setInfo(x.file, null);
       setPicked(lorasPicked().filter((p) => p.file !== x.file));
+      opened.delete(x.file);
       await loadLibrary();
       renderLibrary();
     };
-    const civ = civBox(x);
-    if (civ.childNodes.length) row.append(civ);
+    const more = el('button', 'icon-btn small od-lora-more', isOpen ? '⌃' : '⌄');
+    more.type = 'button';
+    more.setAttribute('aria-expanded', String(isOpen));
+    more.setAttribute('aria-label', isOpen ? `Less about ${loraLabel(x.file)}` : `More about ${loraLabel(x.file)}`);
+    more.onclick = toggle;
+    acts.append(use, del, el('span', 'od-lora-gap'), more);
+    const details = el('div', 'od-lora-details');
+    details.hidden = !isOpen;
+    if (isOpen) {
+      const civ = civBox(x);
+      if (civ.childNodes.length) details.append(civ);
+      if (!x.why) details.append(yourWords(x));
+      details.append(el('span', 'dim od-lora-file', x.file));
+    }
+    row.append(head, acts, details);
     box.append(row);
   }
 }
 
 async function openLibrary() {
   $('#od-lora-status').textContent = '';
+  if ($('#od-lora-blur')) $('#od-lora-blur').checked = blurOn();
   openSheet('#od-lora-sheet', true);
   await loadLibrary();
   renderLibrary();
@@ -529,8 +632,8 @@ function renderFound() {
         img.loading = 'lazy';
         img.referrerPolicy = 'no-referrer';
         img.src = civitaiThumb(im.url);
-        if (im.nsfw >= BLUR_FROM) fig.classList.add('blur');
-        img.onclick = () => fig.classList.remove('blur');
+        if (blurred(im)) fig.classList.add('blur');
+        img.onclick = () => (revealed.add(im.url), fig.classList.remove('blur'));
         fig.append(img);
         body.append(fig);
       }
@@ -602,6 +705,7 @@ export function wireLoras() {
   $('#od-lora-import').onclick = () => importOne();
   $('#od-lora-cancel').onclick = () => Dream?.cancelImport?.({ folder: 'anima-loras' });
   $('#od-lora-civ-all').onclick = () => lookUpAll();
+  $('#od-lora-search')?.addEventListener('input', () => renderLibrary());
   const auto = $('#od-lora-civ-auto');
   auto.checked = autoLookUp();
   auto.onchange = () => {

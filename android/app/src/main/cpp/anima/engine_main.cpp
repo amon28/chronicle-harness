@@ -141,6 +141,7 @@ int main(int argc, char **argv) {
             r.steps = job.value("steps", 8);
             r.seed = job.value("seed", (uint64_t)0);
             r.sampler = job.value("sampler", "euler");
+            r.schedule = job.value("schedule", "simple"); // decision 541
             r.cfg = job.value("cfg", 1.0f); // decision 365
             r.negative = job.value("negative", "");
             r.cfgSteps = std::max(0, std::min(job.value("cfgSteps", 0), r.steps)); // decision 372

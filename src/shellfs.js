@@ -338,8 +338,17 @@ export async function removeFile(dir, path) {
 
 /** Where a chat's /workspace and its copy of the phone folder (/phone, when it cannot be bound) live under ROOT. */
 const safe = (s) => String(s || 'main').replace(/[^\w.-]/g, '_').slice(0, 48) || 'main';
-export const workDir = (convId) => 'work/' + safe(convId);
-export const phoneDir = (convId) => 'phone/' + safe(convId);
+/**
+ * Decision 546: a chat can work in another chat's workspace (its files, its Linux /workspace, its Claude Code folder).
+ * fn(chatId) → the id of the workspace it uses (its own id when none is chosen). Set by the app, which knows the chats.
+ */
+let keyOf = (id) => id;
+export const setWorkspaceOf = (fn) => (keyOf = fn);
+export const wsKey = (convId) => keyOf(convId) || convId;
+const ownWork = (id) => 'work/' + safe(id);
+const ownPhone = (id) => 'phone/' + safe(id);
+export const workDir = (convId) => ownWork(wsKey(convId));
+export const phoneDir = (convId) => ownPhone(wsKey(convId));
 
 /**
  * A chat's files were deleted (Delete all files, Delete chat, Storage › Delete files): the shell's copies go too.
@@ -347,8 +356,9 @@ export const phoneDir = (convId) => 'phone/' + safe(convId);
  * its copy of the linked phone folder - stayed in the app's storage for good.
  */
 export async function forgetChat(convId) {
-  await removeDir(workDir(convId));
-  await removeDir(phoneDir(convId));
+  // the workspace's own folders, by its id – never the one a chat points at (that is another chat's)
+  await removeDir(ownWork(convId));
+  await removeDir(ownPhone(convId));
 }
 
 /** Remove a whole directory tree (when a chat's shell workspace is thrown away). */

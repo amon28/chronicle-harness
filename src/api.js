@@ -8,10 +8,12 @@ import { modelAbilities } from './modelcaps.js';
 import { Capacitor, registerPlugin, CapacitorHttp } from '@capacitor/core';
 import { recordUsage, chatIdOf, sourceOf } from './usage.js';
 import { isLocalModel, localModels, streamLocal, syncOnDevice } from './localllm.js';
+import { responsesBody, responsesEvents, responsesOnly } from './responses.js';
 import { ANTHROPIC_BASE, ANTHROPIC_DEFAULT_MODEL, anthropicBase, anthropicModel, anthropicParams, goStreamFetch, listAnthropicModels, runAnthropicStream, describeAnthropicError } from './anthropic.js';
 
 export const GO_BASE = import.meta.env.VITE_GO_BASE || 'https://opencode.ai/inference/go';
 const CHAT_PATH = '/openai/v1/chat/completions';
+const RESPONSES_PATH = '/openai/v1/responses';
 const MODELS_PATH = '/v1/models';
 // Same usage endpoint the opencode CLI polls for the Go allowance meters.
 const USAGE_URL = import.meta.env.VITE_GO_USAGE_URL || 'https://opencode.ai/zen/go/v1/usage';
@@ -78,10 +80,16 @@ const ZEN_MODELS_URL = 'https://opencode.ai/zen/v1/models';
 const ZEN_CHAT_BASE = 'https://opencode.ai/inference/openai/v1';
 const modelRoutes = {}; // model id -> chat completions base URL (Zen) or { provider, apiModel } (custom endpoints)
 let providersById = {};
+// OpenCode Go models offered only through the Responses API (decision 550) -> the thinking levels they take
+const responsesModels = new Map();
+/** Whether this model's requests go to OpenCode Go's Responses API. */
+export const usesResponses = (model) => responsesModels.has(String(model || ''));
 export function setModelRoutes(models, providers) {
   if (providers) providersById = Object.fromEntries(providers.map((p) => [p.id, p]));
   for (const k of Object.keys(modelRoutes)) delete modelRoutes[k];
+  responsesModels.clear();
   for (const m of models || []) {
+    if (!m.source && responsesOnly(m)) responsesModels.set(m.id, m.capabilities?.reasoning?.effort || []);
     if (m.source === 'zen') modelRoutes[m.id] = m.api?.['chat-completions']?.base_url || ZEN_CHAT_BASE;
     else if (m.source === 'custom') modelRoutes[m.id] = { providerId: m.providerId, apiModel: m.apiModel, ...(m.anthropic ? { anthropic: m.anthropic } : {}) };
   }
@@ -599,7 +607,29 @@ export function streamChat(settings, opts, handlers) {
   };
 }
 
+/** The chat-completions request's optional fields: token counts, max tokens, 🧠 level, samplers, tools. */
+function chatBodyExtras(body, { provider, skipParams, reasoningEffort, temperature, samplers, tools }) {
+  // token counts: OpenCode always, an endpoint of your own unless it refused them (decision 507 – it never asked, so
+  // OpenAI, DeepSeek… sent none: no figures under the reply, nothing in the usage history or the daily budget)
+  if (!provider || (provider.streamUsage !== false && !skipParams?.has('stream_options'))) body.stream_options = { include_usage: true };
+  if (provider && provider.maxTokens) body.max_tokens = Number(provider.maxTokens);
+  // "off" (decision 204): OpenCode Go's switch for models that can stop thinking – what OpenCode's own client sends them
+  if (reasoningEffort === 'off' && !provider) body.thinking = { type: 'disabled' };
+  else if (reasoningEffort && reasoningEffort !== 'off' && (!provider || !skipParams?.has('reasoning_effort'))) body.reasoning_effort = reasoningEffort;
+  if (typeof temperature === 'number') body.temperature = temperature;
+  // per character / per chat sampler overrides – only sent when set
+  for (const k of SAMPLER_KEYS) if (typeof samplers?.[k] === 'number' && Number.isFinite(samplers[k])) body[k] = samplers[k];
+  if (samplers?.stop?.length) body.stop = samplers.stop;
+  if (tools?.length && !(provider && provider.tools === false)) {
+    body.tools = tools;
+    body.tool_choice = 'auto';
+  }
+}
+
 function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort, temperature, samplers, tools, kind, source, skipParams }, handlers) {
+  // a model offered only through the Responses API (decision 550); every other way gets no sealed reasoning items
+  const viaResponses = !isCcModel(model) && !isLocalModel(model) && usesResponses(model) && !routeOf(model);
+  if (!viaResponses && messages?.some((m) => m && m.oaiReasoning)) messages = messages.map(({ oaiReasoning: _o, ...m }) => m);
   if (isCcModel(model)) {
     if (ccTextRunner) return ccTextRunner({ value: model.slice(CC_MODEL.length), messages, sessionId }, handlers);
     queueMicrotask(() => handlers.onError?.(new Error('Claude Code is not set up on this phone')));
@@ -619,26 +649,14 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
   if (isAnthropic(provider)) return streamAnthropicChat({ provider, route, messages, reasoningEffort, samplers, tools, longCache: settings?.prefs?.cacheHour === true, record: (u) => recordUsage(model, u, usageKind(), chatIdOf(sessionId), sourceOf(source, sessionId, kind)) }, handlers);
   // the Claude thinking blocks kept on a stored reply mean nothing to other providers (and some refuse unknown fields)
   if (messages?.some((m) => m && m.anthropic)) messages = messages.map(({ anthropic: _a, ...m }) => m);
-  const body = {
-    model: provider ? route.apiModel : model,
-    messages,
-    stream: true,
-  };
-  // token counts: OpenCode always, an endpoint of your own unless it refused them (decision 507 – it never asked, so
-  // OpenAI, DeepSeek… sent none: no figures under the reply, nothing in the usage history or the daily budget)
-  if (!provider || (provider.streamUsage !== false && !skipParams?.has('stream_options'))) body.stream_options = { include_usage: true };
-  if (provider && provider.maxTokens) body.max_tokens = Number(provider.maxTokens);
-  // "off" (decision 204): OpenCode Go's switch for models that can stop thinking – what OpenCode's own client sends them
-  if (reasoningEffort === 'off' && !provider) body.thinking = { type: 'disabled' };
-  else if (reasoningEffort && reasoningEffort !== 'off' && (!provider || !skipParams?.has('reasoning_effort'))) body.reasoning_effort = reasoningEffort;
-  if (typeof temperature === 'number') body.temperature = temperature;
-  // per character / per chat sampler overrides – only sent when set
-  for (const k of SAMPLER_KEYS) if (typeof samplers?.[k] === 'number' && Number.isFinite(samplers[k])) body[k] = samplers[k];
-  if (samplers?.stop?.length) body.stop = samplers.stop;
-  if (tools?.length && !(provider && provider.tools === false)) {
-    body.tools = tools;
-    body.tool_choice = 'auto';
-  }
+  const body = viaResponses
+    ? responsesBody({ model, messages, tools, reasoningEffort, temperature, samplers, efforts: responsesModels.get(model) })
+    : {
+        model: provider ? route.apiModel : model,
+        messages,
+        stream: true,
+      };
+  if (!viaResponses) chatBodyExtras(body, { provider, skipParams, reasoningEffort, temperature, samplers, tools });
   // Tool calls arrive as fragments (index, id, name, argument chunks) across many deltas.
   const toolCalls = [];
 
@@ -657,11 +675,30 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
       if (calls.length) handlers.onToolCalls?.(calls);
       // why it ended: the provider's finish_reason ('stop', 'length' = hit the max-tokens limit …), or
       // 'incomplete' when the connection ended without a finish reason or [DONE] marker
-      handlers.onDone?.(finishReason || (sawDone ? 'stop' : 'incomplete'), { maxTokens: body.max_tokens });
+      handlers.onDone?.(finishReason || (sawDone ? 'stop' : 'incomplete'), { maxTokens: body.max_tokens ?? body.max_output_tokens, ...(resp.reasoning?.length ? { oaiReasoning: resp.reasoning } : {}) });
     }
   };
 
+  // the Responses API's events (decision 550): its tool calls fill the same list, its sealed reasoning items go to onDone
+  const resp = { toolCalls };
+  const onResp = viaResponses ? responsesEvents(resp, handlers) : null;
   const parse = sseParser((data) => {
+    if (onResp) {
+      let j;
+      try {
+        j = JSON.parse(data);
+      } catch {
+        return;
+      }
+      onResp(j);
+      if (resp.error) return finish(new Error(resp.error));
+      if (resp.finishReason) finishReason = resp.finishReason;
+      if (resp.usage && resp.usage !== lastUsage) {
+        lastUsage = resp.usage;
+        handlers.onUsage?.(resp.usage);
+      }
+      return;
+    }
     if (data === '[DONE]') {
       sawDone = true;
       return;
@@ -696,7 +733,7 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
     if (j.usage || j.opencode) handlers.onUsage?.(j.usage, j.opencode);
   });
 
-  const url = provider ? trimBase(provider.baseUrl) + '/chat/completions' : typeof route === 'string' ? route + '/chat/completions' : baseUrl(settings) + CHAT_PATH;
+  const url = viaResponses ? baseUrl(settings) + RESPONSES_PATH : provider ? trimBase(provider.baseUrl) + '/chat/completions' : typeof route === 'string' ? route + '/chat/completions' : baseUrl(settings) + CHAT_PATH;
   const hdrs = provider ? providerHeaders(provider) : headers(settings, sessionId);
   const payload = JSON.stringify(body);
 

@@ -106,8 +106,14 @@ describe('chatImageAsk', () => {
       'quality (Nova is made for its own step counts; give steps to pick one)',
       'sampler dpm_karras (Nova has dpm, euler, euler_a, er_sde, res_multistep)',
     ]);
-    expect(chatImageAsk(turbo, { steps: 7 }, []).notUsed).toEqual(['7 steps (Nova takes 24, 20, 16, 12, 10, 8, 6, 4: 8 used)']);
-    expect(chatImageAsk(turbo, { steps: 7 }, []).steps).toBe(8);
+    // decision 541: any count from 1 to 32
+    expect(chatImageAsk(turbo, { steps: 7 }, [])).toMatchObject({ steps: 7, notUsed: [] });
+    expect(chatImageAsk(turbo, { steps: 40 }, [])).toMatchObject({ steps: 32, notUsed: ['40 steps (Nova takes 1 to 32: 32 used)'] });
+    // a schedule it has is taken; one it does not is said
+    expect(chatImageAsk(turbo, { schedule: 'beta' }, [])).toMatchObject({ schedule: 'beta', notUsed: [] });
+    expect(chatImageAsk(sd, { schedule: 'beta' }, []).notUsed).toEqual(['schedule beta (Anything V5 has normal, karras)']);
+    expect(chatImageAsk(sd, { schedule: 'karras' }, [])).toMatchObject({ schedule: 'karras', notUsed: [] });
+    expect(chatImageAsk({ id: 'z', name: 'Z-Image', family: 'zimage', defaults: { steps: 8, cfg: 1 } }, { schedule: 'karras' }, []).notUsed).toEqual(['schedule karras (Z-Image uses its own)']);
   });
   // decision 458: the agent asked 1024 portrait, got 576×1024 as asked, and was told "768 used"
   it('a Turbo model takes size as the long side of the shape asked, from the sizes its build holds', () => {

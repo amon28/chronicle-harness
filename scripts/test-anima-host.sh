@@ -14,5 +14,6 @@ Q=android/app/src/main/cpp/qnn-sdk/include/QNN
 [ -d "$Q" ] || scripts/fetch-qnn.sh
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
-g++ -std=c++17 -O1 -I"$L/vendor" -I"$Q" -o "$OUT/anima_test" "$A/host-test/anima_test.cpp" "$A/pipeline.cpp" "$A/lora.cpp" "$A/diskcache.cpp" "$A/qnn.cpp" "$A/tokenize.cpp" "$L/src/unicode.cpp" "$L/src/unicode-data.cpp" -ldl -pthread
+g++ -std=c++17 -O1 -o "$OUT/schedule_test" "$A/host-test/schedule_test.cpp" "$A/schedule.cpp" && "$OUT/schedule_test" # decision 541
+g++ -std=c++17 -O1 -I"$L/vendor" -I"$Q" -o "$OUT/anima_test" "$A/host-test/anima_test.cpp" "$A/pipeline.cpp" "$A/schedule.cpp" "$A/lora.cpp" "$A/diskcache.cpp" "$A/qnn.cpp" "$A/tokenize.cpp" "$L/src/unicode.cpp" "$L/src/unicode-data.cpp" -ldl -pthread
 "$OUT/anima_test" "$TOK/qwen_tokenizer.json" "$TOK/t5_tokenizer.json" "$A/host-test/fixture.json"

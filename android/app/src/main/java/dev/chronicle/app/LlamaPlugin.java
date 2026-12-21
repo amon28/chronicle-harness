@@ -55,9 +55,11 @@ public class LlamaPlugin extends Plugin {
 
     static native void nativeArm(long h);
 
-    static native String nativeGenerate(long h, String[] roles, byte[][] contents, float temp, int topK, float topP, float minP, float repeatPenalty, int seed, int maxOut, boolean thinking, int thinkBudget, int draft, int ngram, boolean side, Object callback);
+    static native String nativeGenerate(long h, String[] roles, byte[][] contents, float temp, int topK, float topP, float minP, float repeatPenalty, int seed, int maxOut, boolean thinking, int thinkBudget, int draft, int ngram, boolean side, byte[][] images, int[] owners, Object callback);
 
     static native String nativeInfo(long h);
+    /** Decision 544: the model's vision file (its mmproj), or null for none – loaded with the chat's first picture. */
+    static native void nativeSetVision(long h, String mmprojPath);
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Set<String> cancelled = ConcurrentHashMap.newKeySet();
@@ -709,6 +711,30 @@ public class LlamaPlugin extends Plugin {
             roles[i] = o == null ? "user" : o.optString("role", "user");
             contents[i] = (o == null ? "" : o.optString("content", "")).getBytes(StandardCharsets.UTF_8);
         }
+        // decision 544: the pictures – {images: [base64 …]} on a message – each a whole JPEG or PNG file; at most 8
+        java.util.List<byte[]> picList = new java.util.ArrayList<>();
+        java.util.List<Integer> picOwner = new java.util.ArrayList<>();
+        for (int i = 0; i < msgs.length() && picList.size() < 8; i++) {
+            JSONObject o = msgs.optJSONObject(i);
+            org.json.JSONArray im = o == null ? null : o.optJSONArray("images");
+            for (int k = 0; im != null && k < im.length() && picList.size() < 8; k++) {
+                try {
+                    byte[] b = android.util.Base64.decode(im.optString(k, ""), android.util.Base64.DEFAULT);
+                    if (b.length > 0 && b.length <= 20 * 1024 * 1024) {
+                        picList.add(b);
+                        picOwner.add(i);
+                    }
+                } catch (IllegalArgumentException ignored) {
+                    // not base64: left out
+                }
+            }
+        }
+        final byte[][] images = picList.toArray(new byte[0][]);
+        final int[] owners = new int[picOwner.size()];
+        for (int k = 0; k < owners.length; k++) owners[k] = picOwner.get(k);
+        // the model's vision file in the models folder (a name the app gave it), or none
+        final String visionAsked = call.getString("vision", "");
+        final String vision = visionAsked != null && visionAsked.matches("[a-z0-9][a-z0-9.-]{0,80}\\.gguf") ? visionAsked : "";
         queued.add(id);
         call.resolve();
         worker.execute(() -> {
@@ -723,6 +749,11 @@ public class LlamaPlugin extends Plugin {
                 }
                 if ("npu".equals(accel)) applyNpuMath(getContext(), npuMath);
                 ensureModel(name, ctx, draft > 0, threads, accel, gpuThreads, helperName, ngram > 0);
+                // decision 544: its vision file, when it is on the phone (the engine loads it with the first picture)
+                File vf = vision.isEmpty() ? null : ModelStorePlugin.inDir(getContext(), vision);
+                synchronized (hLock) {
+                    nativeSetVision(handle, vf != null && vf.exists() ? vf.getAbsolutePath() : null);
+                }
                 noteState(loadedName, loadedBackend, "reading");
                 // an earlier Stop is cleared now; one from here on reaches the engine (or the check just below)
                 synchronized (hLock) {
@@ -737,7 +768,7 @@ public class LlamaPlugin extends Plugin {
                 if (trying) nativeSetThreads(handle, tryThreads);
                 String figures;
                 try {
-                    figures = nativeGenerate(handle, roles, contents, temp, topK, topP, minP, rep, ThreadLocalRandom.current().nextInt(1, Integer.MAX_VALUE), maxOut, thinking, thinkBudget, draft, ngram, side, sink);
+                    figures = nativeGenerate(handle, roles, contents, temp, topK, topP, minP, rep, ThreadLocalRandom.current().nextInt(1, Integer.MAX_VALUE), maxOut, thinking, thinkBudget, draft, ngram, side, images, owners, sink);
                 } finally {
                     if (trying) nativeSetThreads(handle, loadedThreads);
                 }

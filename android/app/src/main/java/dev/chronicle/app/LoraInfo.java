@@ -22,6 +22,11 @@ import org.json.JSONObject;
  */
 final class LoraInfo {
     final int layers, rank, maxBlock;
+
+    /** Decision 554: the blocks of the model the LoRA was made for: 28 (Anima) or 40 (Anima 2.9B). */
+    int blocks() {
+        return maxBlock >= 28 ? 40 : 28;
+    }
     final String format, why;
     /**
      * Decision 370: the words the file says it was trained with: its trigger words (at most MAX_TRIGGERS), then the
@@ -159,8 +164,10 @@ final class LoraInfo {
             if (p[0] > 0 && p[1] == 1) layers++;
         String format = kohya >= peft ? "kohya" : "diffusion-pipe";
         if (layers == 0) return new LoraInfo(0, 0, -1, "", "it has nothing for Anima's drawing layers – a LoRA for another model?");
-        // Anima's blocks are 2048 wide and 28 deep: a LoRA for a bigger model of the same names (Cosmos 14B) is not ours
-        if ((qIn > 0 && qIn != 2048) || maxBlock >= 28) return new LoraInfo(layers, rank, maxBlock, format, "it is for a model of another size than Anima (layers " + (qIn > 0 ? qIn : "?") + " wide, " + (maxBlock + 1) + " blocks)");
+        // Anima's blocks are 2048 wide and 28 deep: a LoRA for a bigger model of the same names (Cosmos 14B) is not ours.
+        // Decision 554: Anima 2.9B (JANIMA) has 40 blocks of the same width; its LoRAs are kept, and the engine refuses
+        // them on a 28-block model (lora.cpp) – the app does not know a model's blocks before it is loaded
+        if ((qIn > 0 && qIn != 2048) || maxBlock >= 40) return new LoraInfo(layers, rank, maxBlock, format, "it is for a model of another size than Anima (layers " + (qIn > 0 ? qIn : "?") + " wide, " + (maxBlock + 1) + " blocks)");
         LoraInfo ok = new LoraInfo(layers, rank, maxBlock, format, "");
         words(h.optJSONObject("__metadata__"), ok);
         return ok;

@@ -1,20 +1,19 @@
-import { portraitOf } from '../rpmoods.js';
 import { ownContext, withOwnContext } from '../modelcaps.js';
-import { isCardPicKey } from '../cardpics.js';
+import { flatToolsFor } from '../context.js';
 import { trackSites } from '../perf.js';
 import { setIconPack } from '../icons.js';
 // The Settings sheet and its sub-screens: appearance, saved tools, MCP, OpenCode on PC, custom endpoints,
 // usage history, backup & restore.
 import { Capacitor } from '@capacitor/core';
 import { streamChat, needsProxy, setModelRoutes, PROVIDER_PRESETS, listProviderModels, httpRequest, hasBalance, providerBalance, hasSpend, providerSpend } from '../api.js';
-import { conversations, gitData, saveSettings, secureStorageActive, art, pictures, vectors } from '../store.js';
+import { conversations, gitData, saveSettings, secureStorageActive, vectors } from '../store.js';
 import { fmtBytes } from '../files.js';
 import { renderMarkdown as mdRender, hydrateRich } from '../markdown.js';
 import { cleanOsmUrl } from '../osm.js';
 import { listTools as mcpListTools, setAuthSaver } from '../mcp.js';
 import { signIn, waitRedirect } from '../mcpauth.js';
 import { stopBridge } from '../mcpstdio.js';
-import { sandbox, deleteWorkspace, workspaceSummaries } from '../sandbox.js';
+import { sandbox, deleteWorkspace } from '../sandbox.js';
 import { workspaces } from '../store.js';
 import { streamBackup, streamBackupOffThread, readBackupFile, applyBackup } from '../backup.js';
 import { usageSummary, clearUsage, chatSpend, sourceSpend, todayTokens } from '../usage.js';
@@ -26,7 +25,8 @@ import { canUseShell, runShell, shellStatus } from '../shell.js';
 import { HOME_TAR, MOVE_DIR, cleanHomeCmd, homeStatusCmd, packHomeCmd, parseHomeStatus, unpackHomeCmd } from '../movedata.js';
 import { markDeleted, newChat, openDrawer, openSheet, refreshUsage, selectConv } from './chatlist.js';
 import { refreshModels } from './composer.js';
-import { $, hooks, ACCENTS, rpColor, applyPrefs, defaultChatPersona, defaultPersona, defaultRpPersona, el, fmtTokens, pref, renderMarkdown, rpPersonaFlag, state, toast, uid, userName, userPersona } from './core.js';
+import { askText } from './choose.js';
+import { $, ACCENTS, applyPrefs, defaultChatPersona, defaultPersona, defaultRpPersona, el, fmtTokens, hooks, iconOnly, pref, renderMarkdown, rpColor, rpPersonaFlag, state, toast, uid, userName, userPersona } from './core.js';
 import { canExportLinux, canPickToCache, canUsePhoneFolder, exportLinuxFile, pickFileToCache, pickIntoLinux } from '../phonefolder.js';
 import { fillSamplerBox, readSamplerBox, stopStream } from './engine.js';
 import { capturePreset, fillPresetPage } from './rppresets-ui.js';
@@ -38,12 +38,13 @@ import { labelFastModelOption } from './info.js';
 
 // ---------- settings ----------
 // ---------- settings navigation: a menu of categories → one page at a time ----------
-const SET_TITLES = { account: '🔑 Account & models', chat: '💬 Chats', shortcuts: '⚡ Shortcuts & recipes', rp: '🎭 Roleplay', rppreset: '🎛 Roleplay presets', memory: '🧠 Memory', tools: '🛠 Tools & agent', connect: '🔌 Connections', voice: '🔊 Voice', notify: '🔔 Notifications & background', look: '🎨 Appearance', prompts: '📝 Prompts', data: '💾 Data' };
+const SET_TITLES = { storage: '📦 Storage', account: '🔑 Account & models', chat: '💬 Chats', shortcuts: '⚡ Shortcuts & recipes', rp: '🎭 Roleplay', rppreset: '🎛 Roleplay presets', memory: '🧠 Memory', tools: '🛠 Tools & agent', connect: '🔌 Connections', voice: '🔊 Voice', notify: '🔔 Notifications & background', look: '🎨 Appearance', prompts: '📝 Prompts', data: '💾 Data' };
 let setPage = null;
 function showSettingsPage(page) {
   setPage = page || null;
   if (setPage === 'prompts') renderPromptsPage();
   if (setPage === 'voice') hooks.openVoiceSettings?.();
+  if (setPage === 'storage') hooks.openStoragePage?.(); // decision 514
   $('#set-nav').hidden = !!setPage;
   document.querySelectorAll('.set-page').forEach((x) => (x.hidden = x.dataset.page !== setPage));
   $('#set-back').hidden = !setPage;
@@ -315,6 +316,14 @@ function fillSettingsForm({ refresh = false } = {}) {
   for (const k of ['tiles', 'overpass', 'photon']) $('#osm-' + k).value = state.settings.osm?.[k] || '';
   $('#pref-agent-mode').value = pref('agentMode');
   $('#pref-perf').checked = pref('perfTrace');
+  $('#pref-shot-hours').value = String(pref('shotHours'));
+  // decision 533: the ad blocker
+  $('#pref-adblock').checked = pref('adBlock') !== false;
+  $('#pref-ad-off').value = pref('adOffSites') || '';
+  $('#pref-ad-custom').value = pref('adCustom') || '';
+  hooks.renderAdLists?.();
+  renderFlatTools();
+  $('#pref-rp-name-links').checked = pref('rpNameLinks') !== false;
   globalThis.__ocmAutoBackup?.render();
   $('#pref-tool-phone-row').hidden = !canUsePhoneFolder();
   $('#pref-tool-intents-row').hidden = !(globalThis.__ocmIntents || globalThis.Capacitor?.isNativePlatform?.());
@@ -462,6 +471,12 @@ function readSettingsForm() {
     helperModel: $('#pref-helper').value || 'auto',
     agentMode: $('#pref-agent-mode').value,
     perfTrace: $('#pref-perf').checked,
+    shotHours: Number($('#pref-shot-hours').value) || 0,
+    adBlock: $('#pref-adblock').checked,
+    adOffSites: $('#pref-ad-off').value.trim(),
+    adCustom: $('#pref-ad-custom').value,
+    ...(document.querySelector('#adblock-lists .adlist-on') ? { adLists: Object.fromEntries([...document.querySelectorAll('#adblock-lists .adlist-on')].map((x) => [x.dataset.id, x.checked])) } : {}),
+    rpNameLinks: $('#pref-rp-name-links').checked,
     maxSteps: Number($('#pref-max-steps').value) || 20,
     checkWork: $('#pref-check-work').checked,
     shellGuard: $('#pref-shell-guard').checked,
@@ -491,6 +506,7 @@ function readSettingsForm() {
   trackSites(pref('perfTrace')); // 🩺 follows the setting at once (decision 247)
   hooks.updateModelUI?.();
   hooks.ccUsagePref?.();
+  hooks.adblockSync?.(); // the browsers follow the ad blocker's settings at once
 }
 
 $('#save-settings').onclick = () => {
@@ -743,7 +759,7 @@ function openMcp() {
         status.textContent = '✗ ' + e.message;
       }
     };
-    const del = el('button', 'act', 'Remove');
+    const del = iconOnly('🗑', 'Remove', 'act act-icon');
     del.onclick = () => {
       state.settings.mcpServers = state.settings.mcpServers.filter((x) => x !== sv);
       saveSettings(state.settings);
@@ -780,18 +796,28 @@ function openPc() {
   const list = $('#pc-list');
   list.innerHTML = '';
   for (const sv of state.settings.pcServers) {
-    const row = el('div', 'mcp-item');
+    const row = el('div', 'mcp-item conn-item');
     const info = el('div', 'persona-text');
     info.append(el('div', 'persona-title', sv.name), el('div', 'persona-desc', sv.url + (sv.pairedAt ? ` · paired ${new Date(sv.pairedAt).toLocaleDateString()}` : '')));
     const open = el('button', 'primary-btn small', 'Open');
     open.onclick = () => openPcUrl(sv.url);
-    const del = el('button', 'act', 'Remove');
+    const ren = iconOnly('✏', 'Rename', 'act act-icon');
+    ren.onclick = async () => {
+      const v = await askText('Rename this computer', sv.name, { ok: 'Rename', max: 60 });
+      if (!v?.trim()) return;
+      sv.name = v.trim().slice(0, 60);
+      saveSettings(state.settings);
+      openPc();
+    };
+    const del = iconOnly('🗑', 'Remove', 'act act-icon');
     del.onclick = () => {
       state.settings.pcServers = state.settings.pcServers.filter((x) => x !== sv);
       saveSettings(state.settings);
       openPc();
     };
-    row.append(info, open, del);
+    const acts = el('div', 'conn-acts');
+    acts.append(open, ren, del);
+    row.append(info, acts);
     list.append(row);
   }
   openDrawer(false);
@@ -869,7 +895,7 @@ function openProviders() {
         })
         .catch((e) => (sp.textContent = `Spent: could not read it (${String(e?.message || e).slice(0, 120)})`));
     }
-    const edit = el('button', 'act', 'Edit');
+    const edit = iconOnly('✏', 'Edit', 'act act-icon');
     edit.onclick = () => editProvider(p);
     row.append(on, info, edit);
     list.append(row);
@@ -1254,6 +1280,8 @@ $('#clear-all').onclick = async () => {
   for (const id of new Set([...state.convs.map((c) => c.id), ...state.runs.keys(), state.current?.id].filter(Boolean))) markDeleted(id);
   // their Claude Code sessions are closed as one deleted chat's is (not left open in Claude Code until it restarts)
   for (const c of new Set([...state.convs, state.current].filter(Boolean))) if (c.acp?.sessionId) hooks.acpCloseSession?.(c.acp.agentId, c.acp.sessionId, c);
+  // and the phone's Claude Code's folders for them (decision 516)
+  hooks.forgetClaudeChats?.(await conversations.ids().catch(() => state.convs.map((c) => c.id)));
   // decision 511: each chat's search index and git history go too, and the living lorebooks that were a chat's own (as
   // when one chat is deleted)
   for (const id of await conversations.ids().catch(() => state.convs.map((c) => c.id))) {
@@ -1271,6 +1299,38 @@ $('#clear-all').onclick = async () => {
   newChat();
   openSheet('#settings-sheet', false);
 };
+
+/**
+ * Decision 535: the models whose tool results go back as text (they refused the usual form once – decision 408), and
+ * a way to try the usual form again. It was only in the error log, so it could not be told why a model behaved oddly.
+ */
+function renderFlatTools() {
+  const box = $('#flat-tools');
+  if (!box) return;
+  const now = Date.now();
+  const list = Object.entries(state.settings.flatToolTurns || {}).filter(([m]) => flatToolsFor(state.settings, m, now));
+  box.hidden = !list.length;
+  box.replaceChildren();
+  if (!list.length) return;
+  box.append(el('p', 'hint', 'These models refused tool results in the usual form, so the app sends them as text for a week. A model may read them less well that way (greeting you again, restating its plan).'));
+  for (const [m, at] of list) {
+    const row = el('div', 'row gap-sm flat-tools-row');
+    const name = state.models.find((x) => x.id === m)?.name || m;
+    row.append(el('span', 'flat-tools-name', `${name}`), el('span', 'dim small', `since ${new Date(at).toLocaleDateString()}`));
+    const b = el('button', 'ghost-btn small flat-tools-reset', 'Use the usual form again');
+    b.type = 'button';
+    b.onclick = () => {
+      const next = { ...(state.settings.flatToolTurns || {}) };
+      delete next[m];
+      state.settings.flatToolTurns = next;
+      saveSettings(state.settings);
+      toast(`${name}: tool results go the usual way again – if it refuses them, the app switches back by itself`, 5000);
+      renderFlatTools();
+    };
+    row.append(b);
+    box.append(row);
+  }
+}
 
 export { openSettings, openUsageHistory, setPage, showSettingsPage };
 
@@ -1292,113 +1352,8 @@ export function approxSize(o, seen = new Set()) {
   else for (const k in o) n += k.length + 4 + approxSize(o[k], seen);
   return n;
 }
-const breath = () => new Promise((r) => setTimeout(r, 0));
-async function renderStorage() {
-  const box = $('#storage-view');
-  box.hidden = false;
-  box.innerHTML = '';
-  box.append(el('p', 'hint', 'Measuring…'));
-  // the chats as the app has them, sized a few at a time so the page stays responsive; the files from the workspace index
-  // (count and size per chat) – not every chat and every file read from the database at once (decision 258)
-  await hooks.loadAllMessages?.(); // the chats whose messages are not loaded yet (decision 260)
-  const [wss, arts, est, pics] = await Promise.all([workspaceSummaries().catch(() => []), art.all().catch(() => ({})), navigator.storage?.estimate?.().catch(() => null), pictures.list().catch(() => [])]);
-  const convs = [...state.convs];
-  const chats = [];
-  for (let i = 0; i < convs.length; i++) {
-    chats.push({ c: convs[i], bytes: approxSize(convs[i]) });
-    if (i % 10 === 9) await breath();
-  }
-  if (!box.isConnected || box.hidden) return;
-  chats.sort((a, b) => b.bytes - a.bytes);
-  const byId = new Map(convs.map((c) => [c.id, c]));
-  const files = wss
-    .map((w) => ({ id: w.id, c: byId.get(w.id), count: w.n || 0, bytes: w.size || 0 }))
-    .filter((x) => x.count)
-    .sort((a, b) => b.bytes - a.bytes);
-  const arts2 = Object.entries(arts)
-    .filter(([, url]) => url)
-    .map(([id, url]) => {
-      // an expression portrait (decision 414) belongs to its character
-      const pt = portraitOf(id);
-      // a picture in a character's texts (decision 430): the first character whose texts show it
-      if (isCardPicKey(id)) return { id, p: state.settings.personas.find((p) => JSON.stringify([p.card, p.description]).includes('card-pic:' + id.slice(8))), textPic: true, bytes: Math.round(url.length * 0.75) };
-      return { id, p: state.settings.personas.find((p) => p.id === (pt ? pt.personaId : id)), mood: pt?.mood, bytes: Math.round(url.length * 0.75) };
-    })
-    .sort((a, b) => b.bytes - a.bytes);
-  const sum = (l) => l.reduce((n, x) => n + x.bytes, 0);
-  const settingsBytes = approxSize(state.settings);
-  box.innerHTML = '';
-  // the Image tab's picture history (decision 320 review): its pictures, and their small copies (about 8 KB each)
-  const picBytes = pics.reduce((n, r) => n + (r.bytes || 0) + 8192, 0);
-  const total = sum(chats) + sum(files) + sum(arts2) + settingsBytes + picBytes;
-  box.append(el('p', 'hint', `About ${fmtBytes(total)} in total${est?.usage ? ` (the phone reports ${fmtBytes(est.usage)} used by the app's storage)` : ''}.`));
-
-  const section = (title, list, size, row, empty) => {
-    const d = el('details', 'storage-group');
-    d.append(el('summary', null, `${title} · ${fmtBytes(size)}`));
-    if (!list.length) d.append(el('p', 'hint', empty));
-    list.slice(0, 12).forEach((x) => d.append(row(x)));
-    if (list.length > 12) d.append(el('p', 'hint', `…and ${list.length - 12} more`));
-    box.append(d);
-    return d;
-  };
-  const line = (label, bytes, ...btns) => {
-    const r = el('div', 'storage-row');
-    r.append(el('span', 'storage-name', label), el('span', 'storage-size', fmtBytes(bytes)), ...btns);
-    return r;
-  };
-  const btn = (text, fn, danger) => {
-    const b = el('button', danger ? 'act danger-text' : 'act', text);
-    b.onclick = fn;
-    return b;
-  };
-  section(`💬 Chats (${chats.length})`, chats, sum(chats), (x) =>
-    line(x.c.title || 'Untitled chat', x.bytes, btn('Open', () => {
-      openSheet('#settings-sheet', false);
-      selectConv(x.c.id);
-    })), 'No saved chats.');
-  section(`📁 Chat files (${files.length} chats)`, files, sum(files), (x) =>
-    line(`${x.c ? x.c.title || 'Untitled chat' : '(deleted chat)'} – ${x.count} file${x.count === 1 ? '' : 's'}`, x.bytes, btn('Delete files', async () => {
-      if (!confirm(`Delete the ${x.count} file(s) of “${x.c?.title || 'a deleted chat'}”? The chat itself stays.`)) return;
-      await deleteWorkspace(x.id);
-      toast('Files deleted');
-      renderStorage();
-    }, true)), 'No files in any chat.');
-  section(`🖼 Full-size character art (${arts2.length})`, arts2, sum(arts2), (x) =>
-    line(x.textPic ? (x.p ? `${x.p.name} – picture in its texts` : '(picture no character shows now)') : x.p ? x.p.name + (x.mood ? ` – ${x.mood} portrait` : '') : '(deleted character)', x.bytes, btn(x.p ? (x.mood || x.textPic ? 'Remove' : 'Remove art') : 'Delete', async () => {
-      if (x.p && !confirm(x.textPic ? `Remove this picture from ${x.p.name}'s texts? Its place shows a note instead.` : x.mood ? `Remove ${x.p.name}'s ${x.mood} portrait?` : `Remove ${x.p.name}'s full-size art? The small avatar stays.`)) return;
-      if (!x.p && x.textPic && !confirm('Delete this picture? An older chat that opened with it shows a note in its place.')) return;
-      await art.remove(x.id);
-      // a picture in texts: the texts keep its address, which shows a note now
-      if (x.textPic) {
-        /* nothing else to change */
-      } else if (x.p && x.mood) {
-        if (x.p.look?.portraits) x.p.look.portraits = x.p.look.portraits.filter((m) => m !== x.mood);
-        saveSettings(state.settings);
-      } else if (x.p) {
-        delete x.p.hasArt;
-        saveSettings(state.settings);
-      }
-      toast(x.textPic ? 'Picture removed' : x.p ? 'Full art removed' : 'Deleted');
-      renderStorage();
-    }, true)), 'No full-size art saved.');
-  if (pics.length)
-    box.append(
-      line(`🕘 Picture history (${pics.length} picture${pics.length === 1 ? '' : 's'})`, picBytes, btn('Open', () => {
-        openSheet('#settings-sheet', false);
-        hooks.openPictureHistory?.();
-      }), btn('Delete all', async () => {
-        if (!confirm(`Delete all ${pics.length} pictures in the history? This cannot be undone.`)) return;
-        await pictures.remove(pics.map((r) => r.id));
-        toast('Picture history deleted');
-        hooks.paintPictureCount?.();
-        renderStorage();
-      }, true)),
-    );
-  const mem = state.settings.memories?.length || 0;
-  box.append(line(`⚙ Settings, personas, ${mem} memories, lorebooks`, settingsBytes));
-}
-$('#storage-show').onclick = renderStorage;
+// decision 514: the full Storage page (models, Linux, Claude Code sessions, caches… with the chats and pictures)
+$('#storage-show').onclick = () => showSettingsPage('storage');
 
 $('#pref-proactive').addEventListener('change', (e) => ($('#proactive-opts').hidden = !e.target.checked));
 $('#exact-allow').onclick = () => globalThis.__ocmSchedulerAskExact?.();

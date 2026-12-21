@@ -764,9 +764,10 @@ public class LocalDreamPlugin extends Plugin {
             String image = ultrafix ? "" : call.getString("image", "");
             if (!image.isEmpty()) {
                 body.put("image", image);
-                // an editing model takes 1: the start picture only as a guide (the engine's edit mode)
-                body.put("denoise_strength", Math.max(0.1, Math.min(edits ? 1.0 : 0.95, call.getDouble("denoise", 0.6))));
+                // an editing model takes 1: the start picture only as a guide (the engine's edit mode); so does a masked
+                // part (decision 542: redrawn freely, the rest kept by the mask)
                 String mask = call.getString("mask", "");
+                body.put("denoise_strength", denoiseFor(call.getDouble("denoise", 0.6), edits, !mask.isEmpty()));
                 if (!mask.isEmpty()) body.put("mask", mask);
             }
             // more pictures to take from (decision 315): the editing models (FLUX Klein, Qwen Image 2.1), at most 3, each a JPEG or PNG in base64
@@ -1584,7 +1585,13 @@ public class LocalDreamPlugin extends Plugin {
     static final java.util.Set<String> TURBO_SAMPLERS = new java.util.HashSet<>(java.util.Arrays.asList("euler", "euler_a", "dpm", "er_sde", "res_multistep"));
 
     /** Anima Turbo's request: 8 steps is what it is made for (1–50 taken); its sampler; a look every `stride` steps. */
-    static JSONObject turboRequest(String prompt, int w, int h, int steps, long seed, String scheduler, boolean preview, int stride) throws Exception {
+/** Decision 542: local-dream's change, 0.1–0.95, or up to 1 for an editing model or a masked part. */
+    static double denoiseFor(Double asked, boolean edits, boolean masked) {
+        double n = asked == null || asked.isNaN() || asked.isInfinite() ? 0.6 : asked;
+        return Math.max(0.1, Math.min(edits || masked ? 1.0 : 0.95, n));
+    }
+
+        static JSONObject turboRequest(String prompt, int w, int h, int steps, long seed, String scheduler, boolean preview, int stride) throws Exception {
         JSONObject j = new JSONObject();
         j.put("prompt", prompt);
         j.put("width", w);
@@ -1593,6 +1600,15 @@ public class LocalDreamPlugin extends Plugin {
         j.put("seed", seed);
         j.put("sampler", TURBO_SAMPLERS.contains(scheduler) ? scheduler : "euler");
         j.put("previewEvery", preview ? (stride > 0 ? stride : 2) : 0);
+        return j;
+    }
+
+    /** Decision 541: the noise schedules Anima Turbo's engine has (anima/schedule.h); anything else is its own "simple". */
+    static final java.util.Set<String> TURBO_SCHEDULES = new java.util.HashSet<>(java.util.Arrays.asList("simple", "normal", "sgm_uniform", "karras", "exponential", "beta"));
+
+    /** The schedule into a request – only a known one, and only when it is not the engine's own. */
+    static JSONObject withSchedule(JSONObject j, String schedule) throws Exception {
+        if (schedule != null && TURBO_SCHEDULES.contains(schedule) && !"simple".equals(schedule)) j.put("schedule", schedule);
         return j;
     }
 
@@ -1645,6 +1661,7 @@ public class LocalDreamPlugin extends Plugin {
         o.put("layers", i.layers);
         o.put("rank", i.rank);
         o.put("format", i.format);
+        if (i.why.isEmpty()) o.put("blocks", i.blocks());
         o.put("mtime", f.lastModified()); // decision 482: its hash is kept by size and date
         if (!i.why.isEmpty()) o.put("why", i.why);
         if (!i.triggers.isEmpty()) o.put("triggers", jsArray(i.triggers));
@@ -1906,6 +1923,7 @@ public class LocalDreamPlugin extends Plugin {
         final int steps = call.getInt("steps", 8);
         final Long asked = Args.whole(call, "seed");
         final String scheduler = call.getString("scheduler", "euler");
+        final String schedule = call.getString("schedule", "simple"); // decision 541
         final boolean preview = Boolean.TRUE.equals(call.getBoolean("preview", false));
         final int stride = call.getInt("stride", 0);
         final Double cfg = call.getDouble("cfg");
@@ -1957,7 +1975,7 @@ public class LocalDreamPlugin extends Plugin {
                 if (turboKeepsText) java.nio.file.Files.write(keptTextDrawing().toPath(), String.valueOf(android.os.Process.myPid()).getBytes(StandardCharsets.UTF_8));
                 JSONObject res;
                 try {
-                    JSONObject req = withCfg(turboRequest(prompt, w, h, steps, seed, scheduler, preview, stride), cfg, negative, cfgSteps);
+                    JSONObject req = withSchedule(withCfg(turboRequest(prompt, w, h, steps, seed, scheduler, preview, stride), cfg, negative, cfgSteps), schedule);
                     if (guideReader != null) GuideInput.add(req, guideRaw.getAbsolutePath(), guideReader.getAbsolutePath(), guideStrength);
                     if (encoder != null) StartInput.add(req, startRaw.getAbsolutePath(), encoder.getAbsolutePath(), change, startMask.isEmpty() ? null : maskRaw.getAbsolutePath());
                     if (loras.length() > 0) req.put("loras", loras);

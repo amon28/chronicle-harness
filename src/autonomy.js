@@ -40,7 +40,10 @@ export function runGoalTool(args, ctx) {
     const text = String(args.text || '').trim();
     if (!text) throw new Error('text is required: the goal, with what "done" means');
     g.set({ text: text.slice(0, 2000), status: 'active', steps: 0, startedAt: Date.now(), by: 'assistant' });
-    return { ok: true, result: `Goal set: ${text}\nYou may now work past the usual step limit (up to ${GOAL_STEPS} steps a turn). Close it with goal done or blocked.`, display: { path: text.slice(0, 80) } };
+    // decision 529: an open goal it replaces, and a cut, are said
+    const was = cur?.status === 'active' && cur.text !== text ? `\n(It replaces the open goal: "${String(cur.text).slice(0, 200)}".)` : '';
+    const cutNote = text.length > 2000 ? `\n(Kept the first 2000 of ${text.length} characters.)` : '';
+    return { ok: true, result: `Goal set: ${text.slice(0, 2000)}${was}${cutNote}\nYou may now work past the usual step limit (up to ${GOAL_STEPS} steps a turn). Close it with goal done or blocked.`, display: { path: text.slice(0, 80) } };
   }
   if (action === 'status') return { ok: true, result: cur ? `Goal (${cur.status}): ${cur.text}\nSteps: ${cur.steps || 0}${cur.summary ? `\n${cur.summary}` : ''}` : 'No goal is set.', display: { path: cur?.status || 'none' } };
   if (action === 'done' || action === 'blocked') {
@@ -319,7 +322,11 @@ export function runScheduleTool(args, ctx) {
   if (s.list().length >= 20) throw new Error('This chat already has 20 scheduled tasks – cancel some first.');
   const t = { id: 'st_' + Math.random().toString(36).slice(2, 8), prompt: prompt.slice(0, 4000), next: firstRun(args), every: every || undefined, left: every && Number(args.times) > 0 ? Math.floor(Number(args.times)) : undefined, quiet: args.quiet === true || undefined, ...(args.vibrate === false ? { buzz: false } : {}), created: Date.now() };
   s.add(t);
-  const clamped = args.every_minutes != null && args.every_minutes !== '' && Number(args.every_minutes) < 5 ? ' (every_minutes was raised to 5, the shortest allowed)' : '';
+  const clamped =
+    (args.every_minutes != null && args.every_minutes !== '' && Number(args.every_minutes) < 5 ? ' (every_minutes was raised to 5, the shortest allowed)' : '') +
+    // decision 529: what was not used is said
+    (!every && Number(args.times) > 0 ? ' (times was not used: it counts the runs of a repeating task – give every_minutes with it)' : '') +
+    (prompt.length > 4000 ? ` (the prompt was cut to its first 4000 of ${prompt.length} characters)` : '');
   return { ok: true, result: `Scheduled ${describeTask(t)}.${clamped} ${nowLine()}. The app is woken for it (if Android closed the app, a notification asks the user to open it).`, display: { path: when(t.next) } };
 }
 

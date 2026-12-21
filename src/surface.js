@@ -27,6 +27,7 @@ export const SURFACES = {
   pc_write: 'pc',
   pc_edit: 'pc',
   pc_shell: 'pc',
+  pc_screen: 'pc',
   pc_job: 'pc',
   read_file: 'workspace',
   write_file: 'workspace',

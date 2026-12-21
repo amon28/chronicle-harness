@@ -360,17 +360,19 @@ test.describe('a chat model draws with the phone (decision 298)', () => {
     // what the chat model was told: the models on the phone and the LoRA it can use (not the one for another model)
     const reqs = (await (await request.get(MOCK + '/__requests')).json()).filter((r) => r.messages);
     const desc = reqs.at(-1).tools.find((t) => t.function.name === 'make_image').function.description;
-    expect(desc).toContain('"Nova LoRA" (anime; takes LoRAs at 768×768; used when you leave model out; set to 8 steps (takes 24, 20, 16, 12, 10, 8, 6, 4), CFG 1, sampler euler (has dpm, euler, euler_a, er_sde, res_multistep), sizes 512×512, 768×768 (size is the long side))');
-    expect(desc).toMatch(/"Anything V5" \(anime; set to \d+ steps, CFG [\d.]+, sampler \w+ \(has dpm, dpm_karras, dpm_sde, euler, euler_a, lcm\), sizes 256, 384, 512\)/);
+    expect(desc).toContain('"Nova LoRA" (anime; takes LoRAs at 768×768; used when you leave model out; set to 8 steps (takes 1–32; made for 8), CFG 1, sampler euler (has dpm, euler, euler_a, er_sde, res_multistep), schedule simple (has simple, normal, sgm_uniform, karras, exponential, beta), sizes 512×512, 768×768 (size is the long side))');
+    expect(desc).toMatch(/"Anything V5" \(anime; set to \d+ steps, CFG [\d.]+, sampler \w+ \(has dpm, dpm_karras, dpm_sde, euler, euler_a, lcm\), schedule (normal|karras) \(has normal, karras\), sizes 256, 384, 512\)/);
     expect(desc).toContain('LoRAs on this phone (loras, for a model that takes them): "wuklamat" (trigger words: zzzwuk).');
     expect(desc).not.toContain('other-model');
     // decision 435: the CFG, sampler and steps a chat model asks for, with a Turbo model (the Studio's were used before);
     // what it cannot take is said
-    await app.fill('#input', 'DOCALLS [["make_image",{"prompt":"a lighthouse","model":"nova lora","size":768,"cfg":2.5,"sampler":"er_sde","steps":7}]]');
+    // decision 541: any step count up to 32, and a schedule
+    await app.fill('#input', 'DOCALLS [["make_image",{"prompt":"a lighthouse","model":"nova lora","size":768,"cfg":2.5,"sampler":"er_sde","steps":7,"schedule":"sgm_uniform"}]]');
     await app.click('#send-btn');
     await expect(app.locator('.msg.assistant').last()).toContainText('CFG 2.5', { timeout: 20000 });
-    await expect(app.locator('.msg.assistant').last()).toContainText('Not used as asked: 7 steps (Nova LoRA takes 24, 20, 16, 12, 10, 8, 6, 4: 8 used)');
-    expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ kind: 'animaturbo', cfg: 2.5, scheduler: 'er_sde', steps: 8 });
+    await expect(app.locator('.msg.assistant').last()).toContainText('on the sgm_uniform schedule');
+    await expect(app.locator('.msg.assistant').last()).not.toContainText('Not used as asked');
+    expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ kind: 'animaturbo', cfg: 2.5, scheduler: 'er_sde', steps: 7, schedule: 'sgm_uniform' });
     await app.fill('#input', 'DOCALLS [["make_image",{"prompt":"a lighthouse","model":"nova lora","size":1024,"sampler":"dpm_karras","quality":"best"}]]');
     await app.click('#send-btn');
     await expect(app.locator('.msg.assistant').last()).toContainText('Not used as asked: quality (Nova LoRA is made for its own step counts; give steps to pick one); sampler dpm_karras (Nova LoRA has dpm, euler, euler_a, er_sde, res_multistep); size 1024 square (Nova LoRA makes square at 512×512, 768×768: 768×768 used)', { timeout: 20000 });
@@ -445,6 +447,18 @@ test.describe('a chat model draws with the phone (decision 298)', () => {
       gen.mask,
     );
     expect(px).toEqual({ w: 512, mid: 255, corner: 0, offOval: 0, edge: 255 });
+    // decision 542: a preview of a small part first – nothing made, the red part and the close-up area said
+    const made = await app.evaluate(() => globalThis.__calls.gens.length);
+    await app.fill('#input', 'DOCALLS [["make_image",{"prompt":"a girl in a garden, a red hat","start_from":"images/image-42.png","mask_areas":[{"x":0.4,"y":0.1,"w":0.15,"h":0.12}],"preview_mask":true}]]');
+    await app.click('#send-btn');
+    await expect(app.locator('.msg.assistant').last()).toContainText('Nothing was made', { timeout: 20000 });
+    await expect(app.locator('.msg.assistant').last()).toContainText('made close up: the dashed yellow box');
+    expect(await app.evaluate(() => globalThis.__calls.gens.length)).toBe(made);
+    // then made: fully anew (1), close up, put back
+    await app.fill('#input', 'DOCALLS [["make_image",{"prompt":"a girl in a garden, a red hat","start_from":"images/image-42.png","mask_areas":[{"x":0.4,"y":0.1,"w":0.15,"h":0.12}],"change":1}]]');
+    await app.click('#send-btn');
+    await expect(app.locator('.msg.assistant').last()).toContainText('made close up at', { timeout: 20000 });
+    expect(await app.evaluate(() => globalThis.__calls.gens.at(-1).denoise)).toBe(1);
     // a mask file is cut at mid-grey: the fake's green picture (just under it) has no white part, so nothing is made
     const before = await app.evaluate(() => globalThis.__calls.gens.length);
     await app.fill('#input', 'DOCALLS [["make_image",{"prompt":"x","start_from":"images/image-42.png","mask":"images/image-42.png"}]]');
@@ -1127,6 +1141,19 @@ test('image extras: Euler a, change a picture, paint what to change, and make it
   await expect(app.locator('#od-gen-status')).toContainText('Euler a · seed 42');
   expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ scheduler: 'euler_a', width: 512, height: 512 });
   expect(await app.evaluate(() => globalThis.__calls.gens.at(-1).image)).toBeUndefined();
+  // decision 541: the Karras schedule – local-dream's own "_karras" sampler; with DPM++ 2M Karras it is Karras already, and fixed
+  await expect(app.locator('#od-schedule option')).toHaveText(['Normal', 'Karras']);
+  await expect(app.locator('#od-schedule')).toHaveValue('normal');
+  await app.selectOption('#od-schedule', 'karras');
+  await app.click('#od-generate');
+  await expect.poll(() => app.evaluate(() => globalThis.__calls.gens.at(-1).scheduler)).toBe('euler_a_karras');
+  await expect(app.locator('#od-gen-status')).toContainText('Euler a · Karras schedule · seed 42');
+  await app.selectOption('#od-sampler', 'dpm_karras');
+  await expect(app.locator('#od-schedule')).toHaveValue('karras');
+  await expect(app.locator('#od-schedule')).toBeDisabled();
+  await app.selectOption('#od-sampler', 'euler_a');
+  await expect(app.locator('#od-schedule')).toBeEnabled();
+  await app.selectOption('#od-schedule', 'normal');
   // ✏️ Change this: the picture becomes the start of the next one, changed by the strength set
   await app.click('#od-gen-out .od-change');
   await expect(app.locator('#od-init-box')).toBeVisible();
@@ -1151,28 +1178,58 @@ test('image extras: Euler a, change a picture, paint what to change, and make it
   await app.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.25, { steps: 5 });
   await app.mouse.up();
   await expect(app.locator('#od-init-note')).toContainText('Only the painted part changes');
+  // decision 542: a painted part may change fully, the close-up switch is offered (on)
+  await expect(app.locator('#od-strength')).toHaveAttribute('max', '1');
+  await expect(app.locator('#od-mask-focus-f')).toBeVisible();
+  await expect(app.locator('#od-mask-focus')).toBeChecked();
   await app.click('#od-mask-toggle');
+  const maskOf = (b64) =>
+    app.evaluate(
+      (b64) =>
+        new Promise((res) => {
+          const i = new Image();
+          i.onload = () => {
+            const c = document.createElement('canvas');
+            c.width = i.width;
+            c.height = i.height;
+            const x = c.getContext('2d');
+            x.drawImage(i, 0, 0);
+            const d = x.getImageData(0, 0, i.width, i.height).data;
+            let white = 0, other = 0, x0 = i.width, x1 = -1;
+            for (let p = 0; p < i.width * i.height; p++) {
+              const v = d[4 * p];
+              if (v === 255) {
+                white++;
+                x0 = Math.min(x0, p % i.width);
+                x1 = Math.max(x1, p % i.width);
+              } else if (v !== 0) other++;
+            }
+            const at = (fx, fy) => x.getImageData(Math.floor(i.width * fx), Math.floor(i.height * fy), 1, 1).data[0];
+            res({ w: i.width, painted: at(0.25, 0.22), away: at(0.8, 0.8), white: white / (i.width * i.height), other, span: (x1 - x0 + 1) / i.width });
+          };
+          i.src = 'data:image/png;base64,' + b64;
+        }),
+      b64,
+    );
+  // a small part: made close up – the engine gets it enlarged (its mask covers much more of the picture), hard-edged
   await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('changed 40% of the painted part (made close up at');
+  g = await app.evaluate(() => globalThis.__calls.gens.at(-1));
+  const near = await maskOf(g.mask);
+  expect(near.w).toBe(512);
+  expect(near.other).toBe(0);
+  expect(near.away).toBe(0);
+  expect(near.span).toBeGreaterThan(0.25);
+  // close-up off: the picture at its own scale, the paint where it was (grown a little)
+  await app.locator('#od-mask-focus').uncheck();
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).not.toContainText('made close up');
   await expect(app.locator('#od-gen-status')).toContainText('changed 40% of the painted part');
   g = await app.evaluate(() => globalThis.__calls.gens.at(-1));
-  const px = await app.evaluate(
-    (b64) =>
-      new Promise((res) => {
-        const i = new Image();
-        i.onload = () => {
-          const c = document.createElement('canvas');
-          c.width = i.width;
-          c.height = i.height;
-          const x = c.getContext('2d');
-          x.drawImage(i, 0, 0);
-          const at = (fx, fy) => x.getImageData(Math.floor(i.width * fx), Math.floor(i.height * fy), 1, 1).data[0];
-          res({ w: i.width, painted: at(0.25, 0.22), away: at(0.8, 0.8) });
-        };
-        i.src = 'data:image/png;base64,' + b64;
-      }),
-    g.mask,
-  );
-  expect(px).toEqual({ w: 512, painted: 255, away: 0 });
+  const px = await maskOf(g.mask);
+  expect(px).toMatchObject({ w: 512, painted: 255, away: 0, other: 0 });
+  expect(px.span).toBeLessThan(near.span / 1.4);
+  await app.locator('#od-mask-focus').check();
   // the start picture's shape (decision 310 review): chosen for it, it stays when the sheet is drawn again, and the
   // saved choice is not changed by it
   await app.selectOption('#od-shape', 'portrait');
@@ -1441,7 +1498,7 @@ test('your own models: convert an SD 1.5 file with a LoRA, add a converted zip, 
   await openOnDevice(app);
   await app.click('#models-sheet .od-tab[data-tab="image"]');
   await expect(app.locator('#od-own-list .od-row')).toHaveCount(2);
-  await mine.locator('.od-acts button', { hasText: 'Delete' }).click();
+  await mine.locator('.od-acts button[aria-label="Delete"]').click();
   await expect(app.locator('#od-own-list .od-row')).toHaveCount(1);
   expect(await app.evaluate((f) => globalThis.__ocmModelStore.list().then((r) => r.models.some((x) => x.name === f)), conv.folder)).toBe(false);
 });
@@ -1515,8 +1572,13 @@ test('Anima from the list: downloaded, made at 1024 with Euler, 10 steps, CFG 1,
   await toStudio(app);
   await expect(app.locator('#od-img-model')).toHaveValue('anima-base-turbo');
   await expect(app.locator('#od-steps')).toHaveValue('10');
-  // decision 355: a Turbo build takes 12 to 6 steps, not the usual 20 to 50
-  await expect(app.locator('#od-steps option')).toHaveText(['Finer (12 steps)', 'Standard (10 steps, as it was made)', 'Faster (8 steps)', 'Fastest (6 steps)']);
+  // decision 355: a Turbo build's named counts are 12 to 6; decision 541: any from 1 to 32
+  await expect(app.locator('#od-steps option')).toHaveCount(32);
+  await expect(app.locator('#od-steps option[value="10"]')).toHaveText('Standard (10 steps, as it was made)');
+  await expect(app.locator('#od-steps option[value="6"]')).toHaveText('Fastest (6 steps)');
+  await expect(app.locator('#od-steps option[value="23"]')).toHaveText('23 steps');
+  // its engine (local-dream's Anima) has no schedule to pick
+  await expect(app.locator('#od-schedule-f')).toBeHidden();
   await expect(app.locator('#od-sampler')).toHaveValue('euler');
   // its engine has Euler and Euler a only: the others are not offered
   await expect(app.locator('#od-sampler option')).toHaveCount(2); // only these are in the list (decision 362)
@@ -1719,7 +1781,8 @@ test('picture history: kept with its settings, searched, used again, exported an
   await app.click('#odp-use');
   await app.click('#od-generate');
   await expect(app.locator('#od-gen-status')).toContainText('seed 99');
-  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ prompt: 'cat ears, smile', negative: 'lowres', steps: 20, cfg: 5, scheduler: 'euler_a', seed: 99, width: 512, height: 384 });
+  // decision 541: its "Schedule type: Karras" is taken too – local-dream's Euler a Karras
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ prompt: 'cat ears, smile', negative: 'lowres', steps: 20, cfg: 5, scheduler: 'euler_a_karras', seed: 99, width: 512, height: 384 });
 
   // export: a zip with each PNG carrying its settings and history.json; deleted, then imported back
   await app.click('#od-hist-open');
@@ -2355,9 +2418,16 @@ test('Anima Turbo: its sizes, its samplers, its CFG, no start picture, and the e
   await expect(app.locator('#od-cfg-note')).toContainText('made for 1');
   // decision 359: a picture is a guide to follow, not a start
   await expect(app.locator('#od-init-pick')).toHaveText('🖼 Follow a picture’s layout');
-  // decision 346: the step counts it was made for, 8 by default
-  await expect(app.locator('#od-steps option')).toHaveText(['Finest (24 steps)', 'Finer (20 steps)', 'Finer (16 steps)', 'Finer (12 steps)', 'Finer (10 steps)', 'Standard (8 steps, as it was made)', 'Faster (6 steps)', 'Fastest (4 steps)']);
+  // decision 346: the step counts it was made for, 8 by default; decision 541: any from 1 to 32, its own named
+  await expect(app.locator('#od-steps option')).toHaveCount(32);
+  await expect(app.locator('#od-steps option[value="8"]')).toHaveText('Standard (8 steps, as it was made)');
+  await expect(app.locator('#od-steps option[value="24"]')).toHaveText('Finest (24 steps)');
+  await expect(app.locator('#od-steps option[value="13"]')).toHaveText('13 steps');
   await expect(app.locator('#od-steps')).toHaveValue('8');
+  // decision 541: the noise schedules its engine has, Simple (as it was made) by default – not sent when Simple
+  await expect(app.locator('#od-schedule-f')).toBeVisible();
+  await expect(app.locator('#od-schedule option')).toHaveText(['Simple (as it was made)', 'Normal', 'SGM Uniform', 'Karras', 'Exponential', 'Beta']);
+  await expect(app.locator('#od-schedule')).toHaveValue('simple');
   await app.selectOption('#od-shape', 'portrait');
   await app.selectOption('#od-size', '512');
   await app.fill('#od-prompt', '1girl, rain, city lights');
@@ -2366,7 +2436,17 @@ test('Anima Turbo: its sizes, its samplers, its CFG, no start picture, and the e
   // where the time went: the prompt, loading the drawing model, the steps, the decoder
   await expect(app.locator('#od-gen-status')).toContainText('(prompt 0.6 s · loading 4.1 s · drawing 14.9 s · decoding 0.1 s)');
   expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ kind: 'animaturbo', name: 'anima-turbo-11', width: 384, height: 672, steps: 8, cfg: 1, scheduler: 'er_sde' });
+  expect(await app.evaluate(() => 'schedule' in globalThis.__calls.gens.at(-1))).toBe(false);
   await expect(app.locator('#od-gen-status')).toContainText('ER-SDE');
+  // decision 541: 13 steps on the Beta schedule – sent, said, and kept for this model
+  await app.selectOption('#od-steps', '13');
+  await app.selectOption('#od-schedule', 'beta');
+  await app.click('#od-generate');
+  await expect.poll(() => app.evaluate(() => globalThis.__calls.gens.at(-1).steps)).toBe(13);
+  expect(await app.evaluate(() => globalThis.__calls.gens.at(-1))).toMatchObject({ schedule: 'beta', scheduler: 'er_sde' });
+  await expect(app.locator('#od-gen-status')).toContainText('· 13 steps ·');
+  await expect(app.locator('#od-gen-status')).toContainText('ER-SDE · Beta schedule');
+  await app.selectOption('#od-schedule', 'simple');
   // 4 steps: asked for, and kept for next time; the drawing model already loaded is not mentioned
   await app.selectOption('#od-steps', '4');
   await app.click('#od-generate');
@@ -2376,6 +2456,7 @@ test('Anima Turbo: its sizes, its samplers, its CFG, no start picture, and the e
   await app.selectOption('#od-img-model', 'anima-wai-turbo');
   await expect(app.locator('#od-steps option', { hasText: 'Finer (12 steps)' })).toHaveCount(1);
   await expect(app.locator('#od-steps option', { hasText: 'Fastest (4 steps)' })).toHaveCount(0);
+  await expect(app.locator('#od-steps option', { hasText: 'Fastest (6 steps)' })).toHaveCount(1);
   await expect(app.locator('#od-steps')).toHaveValue('10');
   await app.selectOption('#od-img-model', 'anima-turbo-11');
   await expect(app.locator('#od-steps')).toHaveValue('4');
@@ -2572,9 +2653,10 @@ test('Anima Turbo LoRAs: added to the phone, used at a strength at the size with
   await expect(app.locator('#od-lora-empty')).toBeVisible();
   await app.click('#od-lora-import');
   await expect(app.locator('#od-lora-status')).toContainText('wuklamat added: rank 8, 280 layers. Trigger words: zzzwuk, zzzwukalt');
-  await expect(app.locator('#od-lora-lib .od-lora-meta')).toContainText('triggers: zzzwuk, zzzwukalt');
+  // decision 543: a card – its triggers under its name, Use with the strength in use
+  await expect(app.locator('#od-lora-lib .od-lora-trig')).toHaveText('Triggers: zzzwuk, zzzwukalt');
   await expect(app.locator('#od-lora-lib .od-lora-item')).toHaveCount(1);
-  await expect(app.locator('#od-lora-lib .od-lora-use')).toHaveText('✓ In use');
+  await expect(app.locator('#od-lora-lib .od-lora-use')).toHaveText(/^✓ In use · [\d.]+$/);
   await app.click('#od-lora-import');
   await expect(app.locator('#od-lora-status')).toContainText('a LoRA for another model');
   await expect(app.locator('#od-lora-lib .od-lora-item')).toHaveCount(1);
@@ -2703,6 +2785,16 @@ test('LoRA manager: looked up on Civitai by fingerprint – names, base model, t
   await app.click('#od-lora-add');
   const items = app.locator('#od-lora-lib .od-lora-item');
   await expect(items).toHaveCount(2);
+  // decision 543: cards closed – a plain mark for a picture, nothing of Civitai's until ⌄ opens one
+  await expect(items.first().locator('.od-lora-thumb')).toHaveText('🧩');
+  await expect(items.first().locator('.od-lora-details')).toBeHidden();
+  await expect(items.first().locator('.od-lora-more')).toHaveAttribute('aria-expanded', 'false');
+  await items.first().locator('.od-lora-more').click();
+  await expect(items.first().locator('.od-lora-more')).toHaveAttribute('aria-expanded', 'true');
+  await expect(items.first().locator('.od-lora-details')).toBeVisible();
+  await expect(items.first().locator('.od-lora-file')).toHaveText('colorfix.safetensors');
+  await expect(items.first().locator('.od-lora-yours .od-lora-edit')).toHaveText('✎ Type them');
+  await items.nth(1).locator('.od-lora-more').click();
   await expect(items.first().locator('.od-lora-civ-ask')).toHaveText('🔎 Look up on Civitai');
   // decision 489: the button says how many are new
   await expect(app.locator('#od-lora-civ-all')).toHaveText('🔎 Look up 2 new on Civitai');
@@ -2718,16 +2810,46 @@ test('LoRA manager: looked up on Civitai by fingerprint – names, base model, t
   await expect(civ.locator('.od-lora-word.trig')).toHaveText(['colorfix', 'vivid colors']);
   await expect(civ.locator('img')).toHaveAttribute('src', 'https://image.civitai.com/x/one/width=450/1.jpeg');
   await expect(civ.locator('figcaption')).toHaveText('1/2 · 8 steps · CFG 1 · euler · seed 7');
+  // the card's own picture is its first example; the cards stayed open when drawn again
+  await expect(items.first().locator('.od-lora-thumb img')).toHaveAttribute('src', 'https://image.civitai.com/x/one/width=450/1.jpeg');
+  await expect(items.first().locator('.od-lora-thumb')).not.toHaveClass(/blur/);
+  // decision 540: a long name and an unbroken word stay inside the screen – the card, and its picture with it
+  await app.evaluate(() => {
+    const it = document.querySelector('#od-lora-lib .od-lora-item');
+    it.querySelector('.od-lora-name').textContent = 'Very_Long_LoRA_Name_With_No_Spaces_'.repeat(5) + 'v2.safetensors';
+    it.querySelector('.od-lora-civ-head b').textContent = 'AnUnbrokenModelTitleThatGoesOnAndOn'.repeat(3);
+    it.querySelector('.od-lora-civ-facts').textContent = 'https://civitai.com/models/' + 'x'.repeat(200);
+  });
+  const wider = await app.evaluate(() => [...document.querySelectorAll('#od-lora-lib .od-lora-item, #od-lora-lib .od-lora-item *')].filter((e) => e.getBoundingClientRect().right > window.innerWidth + 1).map((e) => e.className || e.tagName));
+  expect(wider).toEqual([]);
   await expect(items.nth(1).locator('.od-lora-civ-none')).toContainText('Not on Civitai');
   // looked up, found or not: nothing left for Look up all (the one not on Civitai has its own Look again)
   await expect(app.locator('#od-lora-civ-all')).toHaveText('✓ All looked up on Civitai');
   await expect(app.locator('#od-lora-civ-all')).toBeDisabled();
+  // decision 555: the search finds a LoRA by its Civitai trigger words, name or the words the file holds; none says so
+  const search = app.locator('#od-lora-search');
+  await expect(search).toBeVisible();
+  await search.fill('VIVID');
+  await expect(items).toHaveCount(1);
+  await expect(items.first().locator('.od-lora-name')).toHaveText('colorfix');
+  await search.fill('fromfile color');
+  await expect(items).toHaveCount(1);
+  await search.fill('nothing-like-it');
+  await expect(items).toHaveCount(0);
+  await expect(app.locator('#od-lora-lib .od-lora-nomatch')).toHaveText('No LoRA here matches “nothing-like-it”.');
+  await search.fill('');
+  await expect(items).toHaveCount(2);
   // the second example is an adult one: blurred until tapped
   await civ.locator('img').click();
   await expect(civ.locator('figure')).toHaveClass(/blur/);
   await civ.locator('img').click();
   await expect(civ.locator('figure')).not.toHaveClass(/blur/);
   await civ.locator('img').click(); // back to the first
+  // decision 540: the blur is a switch (on, as before), kept in the settings
+  await expect(app.locator('#od-lora-blur')).toBeChecked();
+  await app.locator('#od-lora-blur').uncheck();
+  expect(await app.evaluate(() => new Promise((res) => { const r = indexedDB.open('chronicle'); r.onsuccess = () => { const q = r.result.transaction('kv').objectStore('kv').get('settings'); q.onsuccess = () => res(q.result.prefs.loraBlur); }; }))).toBe(false);
+  await app.locator('#od-lora-blur').check();
   await civ.locator('.od-lora-civ-prompt').click();
   await expect(app.locator('#od-prompt')).toHaveValue('1girl, colorfix, vivid colors, sunset');
   await expect(app.locator('#od-negative')).toHaveValue('lowres');
@@ -2750,7 +2872,10 @@ test('LoRA manager: looked up on Civitai by fingerprint – names, base model, t
   await app.click('#od-lora-import');
   await expect(app.locator('#od-lora-status')).toContainText('colorfix-copy added', { timeout: 10000 });
   await expect(app.locator('#od-lora-status')).toContainText('On Civitai: Anima Colorfix · v1.0');
-  await expect(app.locator('#od-lora-lib .od-lora-item', { hasText: 'colorfix-copy' }).locator('.od-lora-civ-head b')).toHaveText('Anima Colorfix · v1.0');
+  const copy = app.locator('#od-lora-lib .od-lora-item', { hasText: 'colorfix-copy' });
+  await expect(copy.locator('.od-lora-thumb img')).toHaveAttribute('src', 'https://image.civitai.com/x/one/width=450/1.jpeg');
+  await copy.locator('.od-lora-more').click();
+  await expect(copy.locator('.od-lora-civ-head b')).toHaveText('Anima Colorfix · v1.0');
   expect((await app.evaluate(() => globalThis.__calls.hashes)).slice(2)).toEqual(['colorfix-copy.safetensors']);
   await expect(app.locator('#od-lora-civ-all')).toHaveText('✓ All looked up on Civitai');
   // turned off: a LoRA added is not looked up
@@ -2846,6 +2971,7 @@ test('browse and search Civitai, a link, the key asked for, downloaded into the 
   // in the library with what Civitai says of it, and the result says it is here
   await expect(cards.first().locator('.od-civ-get')).toHaveText('✓ On this phone');
   const item = app.locator('#od-lora-lib .od-lora-item', { hasText: 'Anima_colorfix_v1_' });
+  await item.locator('.od-lora-more').click();
   await expect(item.locator('.od-lora-civ-head b')).toHaveText('Anima Colorfix · v5011');
   await expect(item.locator('.od-lora-word.trig')).toHaveText(['zzzcolor']);
   // a link: that model, the version it names first
@@ -2884,6 +3010,40 @@ const rpWithLook = async (app, { style = '' } = {}) => {
 };
 
 test.describe('pictures in roleplay replies (decision 413)', () => {
+  // decision 522: a card's cast – a picture that names one of them is drawn with their look, not the card's
+  test('a character of the cast is drawn with their own look; the model is told who they are', async ({ app, request }) => {
+    await rpWithLook(app);
+    await app.click('#menu-btn');
+    await app.click('#open-personas');
+    await app.locator('#persona-list .persona-item', { hasText: 'Seraphina' }).click();
+    await app.evaluate(() => (document.querySelector('#pe-look-box').open = true));
+    await app.click('#pe-look-box .look-cast > summary');
+    await app.click('#pe-look-box .cast-add');
+    const row = app.locator('#pe-look-box .cast-row').last();
+    await row.locator('.cast-name').fill('Midori');
+    await row.locator('.cast-words').fill('1girl, long green hair, glasses');
+    await row.locator('.cast-seed').fill('99');
+    await app.click('#pe-save');
+    // kept
+    await app.evaluate(() => document.querySelectorAll('.sheet.open [data-close]').forEach((x) => x.click()));
+    await app.click('#menu-btn');
+    await app.click('#open-personas');
+    await app.locator('#persona-list .persona-item', { hasText: 'Seraphina' }).click();
+    await app.evaluate(() => (document.querySelector('#pe-look-box').open = true));
+    await expect(app.locator('#pe-look-box .look-cast > summary')).toContainText('(1)');
+    await expect(app.locator('#pe-look-box .cast-row .cast-name')).toHaveValue('Midori');
+    await app.evaluate(() => document.querySelectorAll('.sheet.open [data-close]').forEach((x) => x.click()));
+    await send(app, 'CASTREPLY'); // in the Seraphina chat rpWithLook opened
+    const reqs = (await (await request.get(MOCK + '/__requests')).json()).filter((r) => r.messages);
+    expect(String(reqs.at(-1).messages[0].content)).toContain('Characters with a saved look for pictures: Midori.');
+    const reply = app.locator('.msg.assistant').last();
+    await reply.locator('.rp-pic-draw').click();
+    await expect(reply.locator('.rp-pic-card img')).toHaveCount(1, { timeout: 15000 });
+    const g = await app.evaluate(() => globalThis.__calls.gens.at(-1));
+    expect(g.prompt).toBe('1girl, long green hair, glasses, Midori, sitting by a campfire, night');
+    expect(g.prompt).not.toContain('auburn');
+    expect(g.seed).toBe(99);
+  });
   test('a tag is a card with Draw; drawn with the look, kept with the message; the model is told how; a web picture shows', async ({ app, request }) => {
     await rpWithLook(app);
     await send(app, 'PICREPLY');

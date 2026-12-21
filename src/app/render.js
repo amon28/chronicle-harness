@@ -20,11 +20,12 @@ import { groupBlock } from '../group.js';
 import { toolsSystemPrompt, TOOL_LABELS } from '../tools.js';
 import { expandMacros, DEFAULT_MAIN, RP_GUIDE } from '../rp.js';
 import { avatarEl } from '../personas.js';
-import { openSheet, persist } from './chatlist.js';
+import { openSheet, persist, selectConv } from './chatlist.js';
 import { makeSortable } from './sortable.js';
 import { fileChip, openModels } from './composer.js';
 import { applyRegexScripts } from '../regexscripts.js';
-import { $, appMode, cardFor, chatPersona, chatPrompt, convIsRp, copyText, el, fmtTokens, fmtUsage, groupMembers, hooks, isGroup, mdOpts, memoryOn, personaById, personas, pref, renderMarkdown, rpPersonaFlag, state, toast, toolsOn, userPersona } from './core.js';
+import { schedParts, whenWords } from '../schedmsg.js';
+import { $, appMode, cardFor, chatPersona, chatPrompt, convIsRp, copyText, el, fmtTokens, fmtUsage, groupMembers, hooks, iconOnly, isGroup, mdOpts, memoryOn, personaById, personas, pref, renderMarkdown, rpPersonaFlag, state, toast, toolsOn, userPersona } from './core.js';
 import { undoFileChanges, apiMessages, autoGrow, contextLimit, continueReply, undoMemory, openMsgMenu, editMessage, editReply, loreFor, nextSpeaker, pager, regenerate, rpCtx, storyOn, switchAlt, switchVersion } from './engine.js';
 import { openExternal, openImageViewer, openMemory, openWsFile, wsCacheSync } from './extras.js';
 import { isCreditsOut } from '../anthropic.js';
@@ -602,9 +603,39 @@ function messageNode(msg, index, reuse = null) {
     node.append(el('div', 'app-note-text', `🔔 Chronicle → ${agent}: ${String(msg.content || '').replace(/^\[Message from the Chronicle app, not from the user\]\s*/, '')}`));
     return node;
   }
+  // decision 521: a scheduled task, check or trigger is a small card – what it is, how often, the first lines of its
+  // prompt (tap for all of it) – not its whole prompt in a bubble every time it runs; the model still gets the text
+  const sched = msg.role === 'user' && msg.scheduled ? schedParts(msg.content) : null;
+  if (sched?.length) {
+    node.className = 'msg user sched-note';
+    const tasks = state.current?.schedules || [];
+    for (const p of sched) {
+      const card = el('div', 'sched-card');
+      const live = tasks.some((t) => t.id === p.id);
+      const head = el('div', 'sched-head');
+      head.append(el('span', 'sched-kind', p.kind === 'trigger' ? '⚡ Trigger' : p.kind === 'check' ? '⏰ Scheduled check' : '⏰ Scheduled task'), el('span', 'sched-when', [whenWords(p.when), live ? '' : 'no longer scheduled'].filter(Boolean).join(' · ')));
+      const manage = iconOnly('⚙', 'Scheduled tasks', 'act act-icon sched-manage');
+      manage.onclick = () => hooks.openScheduled?.();
+      head.append(manage);
+      const body = el('button', 'sched-prompt', p.prompt);
+      body.type = 'button';
+      body.setAttribute('aria-expanded', 'false');
+      body.onclick = () => body.setAttribute('aria-expanded', String(card.classList.toggle('open')));
+      card.append(head, body);
+      if (p.detail) card.append(el('div', 'sched-detail', p.detail));
+      node.append(card);
+    }
+    return node;
+  }
   if (msg.role === 'user') {
     const bubble = el('div', 'bubble');
     if (msg.recipe) bubble.append(el('div', 'recipe-tag', `🧪 ${msg.recipe.label}`));
+    // the brief of a chat the assistant started (decision 520): where it came from
+    if (msg.startedBy) {
+      const tag = el('div', 'recipe-tag started-by', '↗ Started by the assistant in ');
+      tag.append(chatLink(msg.startedBy.id, msg.startedBy.title, 'back to'));
+      bubble.append(tag);
+    }
     if (msg.images?.length) {
       const imgs = el('div', 'msg-images');
       msg.images.forEach((src, n) => {
@@ -647,7 +678,7 @@ function messageNode(msg, index, reuse = null) {
     node.append(col);
     const who = el('div', 'msg-model');
     who.append(el('b', null, p.name));
-    if (msg.model) who.append(document.createTextNode(' · ' + modelName(msg.model) + (msg.fallbackFrom ? ` (instead of ${modelName(msg.fallbackFrom)})` : '')));
+    if (msg.model) who.append(document.createTextNode(' · ' + modelName(msg.model) + (msg.fallbackFrom ? ` (instead of ${modelName(msg.fallbackFrom)})` : '') + (msg.backFrom ? ` (back from the ${msg.backFrom} fallback)` : '')));
     if (msg.at && !msg.streaming) who.append(timeEl(msg.at));
     col.append(who);
     // the portrait for the reply's mood (decision 414), once it is written
@@ -699,6 +730,7 @@ function messageNode(msg, index, reuse = null) {
       const slots = withPicSlots(rxShow(stripChoices(msg.content), 'ai', msg.personaId), nonce);
       setReplyHtml(body, renderMarkdown(slots.text));
       markWsPaths(body);
+      hooks.markNames?.(body); // decision 523: the story's people, tappable
       if (slots.tags.length) fillPics(body, msg, slots.tags, nonce);
     }
     const busyTool = (msg.rounds || []).some((r) => r.calls.some((c) => c.status === 'running')) || msg.live?.length;
@@ -1215,6 +1247,8 @@ function lazySrc(img, make) {
 
 /** Images one tool call made or changed (run_python, saved tools, screenshots). */
 function callGallery(c) {
+  // start_chat (decision 520): the chat it started, a tap away
+  if (c.name === 'start_chat') return c.status === 'done' && c.display?.chatId ? chatLink(c.display.chatId, c.display.path) : null;
   const ws = state.current && wsCacheSync(state.current.id);
   if (!ws || c.status === 'error' || c.status === 'cancelled' || c.status === 'running' || c.status === 'writing') return null;
   if (!(c.name === 'run_python' || c.name === 'screenshot_page' || c.name === 'take_photo' || c.name.startsWith('tool_'))) return null;
@@ -1224,6 +1258,15 @@ function callGallery(c) {
     if (IMG_EXT.test(p) && ws.files[p] && !paths.includes(p)) paths.push(p);
   }
   return paths.length ? imageGallery(paths) : null;
+}
+/** A button that opens another chat (one start_chat started, or the one that started this). */
+function chatLink(id, title, label = 'Open') {
+  const there = (state.convs || []).find((x) => x.id === id);
+  const b = el('button', 'ghost-btn small chat-link', there ? `↗ ${label} “${there.title || title || 'chat'}”` : `↗ “${title || 'chat'}” (deleted)`);
+  b.type = 'button';
+  b.disabled = !there;
+  b.onclick = () => selectConv(id);
+  return b;
 }
 function imageGallery(all) {
   const paths = all.slice(-8); // a long session can write dozens of intermediate pictures: show the newest

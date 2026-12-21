@@ -89,3 +89,33 @@ test('a Claude Code background job that never answers does not hold up the next 
   await app.click('#send-btn');
   await expect(app.locator('#input')).toHaveValue(/^CC-JOB\(model sonnet, tools \[\]\): .*i has went to the shop/, { timeout: 25000 });
 });
+
+// Decision 553: a background job runs in a folder of its own, and Claude Code's record of it is deleted before and after
+// – it is never reopened, and Claude Code never deletes it (the owner's /root row had reached 1.7 GB)
+test('a Claude Code background job runs in its own folder, and its session record is deleted afterwards', async ({ app }) => {
+  await app.addInitScript(() => {
+    const removed = (globalThis.__removed = []);
+    globalThis.__ocmModelStore = { usage: async () => ({ total: 0, free: 0, areas: {} }), removeUsage: async ({ area, names }) => (names.forEach((n) => removed.push(`${area}:${n}`)), { freed: 1, kept: [] }) };
+  });
+  await app.addInitScript(standIn, 21776);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await app.click('#model-btn');
+  await expect(app.locator('#model-list .cc-model')).toHaveCount(2, { timeout: 20000 });
+  await app.evaluate(() => document.querySelectorAll('.sheet.open [data-close]').forEach((x) => x.click()));
+  await app.click('#menu-btn');
+  await app.click('#open-settings');
+  await app.click('.set-item[data-page="tools"]');
+  await app.locator('#pref-helper').selectOption('claude-code:sonnet');
+  await app.waitForTimeout(600);
+  await app.evaluate(() => document.querySelectorAll('.sheet.open [data-close]').forEach((x) => x.click()));
+  if (await app.evaluate(() => document.body.classList.contains('drawer-open'))) await app.click('#scrim');
+  // the picker's hidden session (the models, and /usage) had a folder of its own too, cleared after it
+  expect(await app.evaluate(() => globalThis.__removed)).toContain('claude:-chats-cc-usage');
+  await app.evaluate(() => globalThis.__removed.splice(0));
+
+  await app.fill('#input', '/polish i has went to the shop yesterday');
+  await app.click('#send-btn');
+  await expect(app.locator('#input')).toHaveValue(/^CC-JOB\(model sonnet, tools \[\]\): .*\[cwd \/chats\/cc-jobs\]$/, { timeout: 25000 });
+  await expect.poll(() => app.evaluate(() => globalThis.__removed.filter((x) => x === 'claude:-chats-cc-jobs').length)).toBe(2);
+});

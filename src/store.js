@@ -504,6 +504,11 @@ export const kvMove = {
   get: (k) => kvGet(k),
   put: (k, v) => (/^(git|vec):/.test(k) ? kvPut(k, v) : Promise.reject(new Error('not a movable key'))),
 };
+/** The ad blocker's downloaded lists (decision 533): "adlist:<id>" – never in backups (downloaded again). */
+export const adStore = {
+  get: (k) => (/^adlist:/.test(k) ? kvGet(k) : Promise.reject(new Error('not an ad list key'))),
+  put: (k, v) => (/^adlist:/.test(k) ? kvPut(k, v) : Promise.reject(new Error('not an ad list key'))),
+};
 export const gitData = {
   get: (id) => kvGet('git:' + id).then((v) => v || null).catch(() => null),
   put: (id, v) => kvPut('git:' + id, v),

@@ -38,11 +38,17 @@ each command unless that chat is in Auto or Bypass mode. Only use it with a phon
   POST /jobs   {}                      the jobs kept now: [{job, command, cwd, running, exit, seconds, timeout}]
                /exec takes the job id from the phone (j + hex): sent twice – an answer lost on the way – it runs once
   POST /preview {command, cwd}         what a kill or delete would hit: {processes: [...], files: [...]}
+  POST /screen {max_width, all}         (only with --full) a JPEG of the screen: {image, mime, width, height,
+               screen_width, screen_height, how}
+  POST /input  {type, x, y, x2, y2, button, double, dy, text, keys}   (only with --full) one mouse or keyboard action,
+               in screen pixels: click | move | drag | scroll | type | key   → {ok, how}
+               Both use pc-screen (C:\\ProgramData\\pc-screen, a helper that also reaches the UAC prompt and the lock
+               screen) when it is installed, else PowerShell on Windows, pyautogui, or the system's own tools.
 """
 import base64, fnmatch, json, os, platform, re, secrets, shutil, socket, stat, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = 6
+VERSION = 7
 MAX_READ = 8 * 1024 * 1024
 MAX_WRITE = 32 * 1024 * 1024
 MAX_LIST = 2000
@@ -1230,7 +1236,369 @@ def do_preview(b):
     return {"processes": _targets_processes(command), "files": _targets_files(command, cwd)}
 
 
-ROUTES = {"/list": do_list, "/stat": do_stat, "/read": do_read, "/search": do_search, "/write": do_write, "/exec": do_exec, "/job": do_job, "/jobs": do_jobs, "/preview": do_preview}
+# ---------- seeing and using the screen (version 7: the phone's pc_screen, like computer use) ----------
+# Every way is tried in turn: a fake for tests (PC_FILES_SCREEN_FAKE: a folder with screen.png; actions are appended to
+# inputs.jsonl), the pc-screen helper (a SYSTEM task that follows the input desktop, so it also sees the UAC prompt and
+# the lock screen), then PowerShell on Windows (nothing to install), pyautogui / Pillow when installed, then the system's
+# own tools (macOS screencapture, Linux grim / gnome-screenshot / scrot / import and xdotool / ydotool).
+SCREEN_FAKE = os.environ.get("PC_FILES_SCREEN_FAKE") or ""
+SCREEN_URL = os.environ.get("PC_SCREEN_URL") or "http://127.0.0.1:8769"
+SCREEN_TOKEN = os.environ.get("PC_SCREEN_TOKEN_FILE") or r"C:\ProgramData\pc-screen\token"
+
+
+def _helper_token():
+    try:
+        with open(SCREEN_TOKEN) as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
+def _helper(path, body):
+    import urllib.request, urllib.error
+    req = urllib.request.Request(SCREEN_URL + path, data=json.dumps(body or {}).encode(), method="POST", headers={"X-Token": _helper_token() or "", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=25) as r:
+            return r.read(), dict(r.headers)
+    except urllib.error.HTTPError as e:
+        raise Refused(502, "pc-screen: " + e.read().decode("utf-8", "replace")[:300])
+    except (urllib.error.URLError, OSError) as e:
+        raise Refused(503, f"pc-screen is installed but not answering: {e}")
+
+
+def _png_size(data):
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+    if data[:2] == b"\xff\xd8":  # JPEG: the first frame header
+        i = 2
+        while i + 9 < len(data):
+            if data[i] != 0xFF:
+                i += 1
+                continue
+            m = data[i + 1]
+            if m in (0xC0, 0xC1, 0xC2):
+                return int.from_bytes(data[i + 7 : i + 9], "big"), int.from_bytes(data[i + 5 : i + 7], "big")
+            i += 2 + int.from_bytes(data[i + 2 : i + 4], "big")
+    return 0, 0
+
+
+def _shrink(data, max_width):
+    """A screenshot made smaller (and a JPEG) with Pillow when it is there; as it is otherwise."""
+    try:
+        from PIL import Image
+        import io
+    except ImportError:
+        return data, ("image/png" if data[:4] == b"\x89PNG" else "image/jpeg")
+    im = Image.open(io.BytesIO(data)).convert("RGB")
+    if max_width and im.width > max_width:
+        im = im.resize((max_width, max(1, round(im.height * max_width / im.width))), Image.LANCZOS)
+    out = io.BytesIO()
+    im.save(out, "JPEG", quality=80)
+    return out.getvalue(), "image/jpeg"
+
+
+def _ps(script, timeout=30):
+    # -EncodedCommand (UTF-16LE base64): the whole script at once – "-Command -" reads stdin line by line, which breaks
+    # the multi-line blocks and here-strings below
+    enc = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc], capture_output=True, text=True, timeout=timeout, creationflags=0x08000000)
+    if r.returncode != 0:
+        raise Refused(500, "PowerShell: " + (r.stderr or r.stdout).strip()[:400])
+    return r.stdout
+
+
+_WIN_TYPES = r"""
+Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+if (-not ('PcU' -as [type])) { Add-Type @'
+using System; using System.Runtime.InteropServices;
+public class PcU {
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, int d, UIntPtr e);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint f, UIntPtr e);
+}
+'@ }
+[void][PcU]::SetProcessDPIAware()
+"""
+
+
+def _win_shot(max_width, every):
+    script = _WIN_TYPES + r"""
+$b = if (%s) { [System.Windows.Forms.SystemInformation]::VirtualScreen } else { [System.Windows.Forms.Screen]::PrimaryScreen.Bounds }
+$bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+$g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size); $g.Dispose()
+$w = $b.Width; $h = $b.Height
+if (%d -gt 0 -and $w -gt %d) { $w = %d; $h = [int][Math]::Round($b.Height * %d / $b.Width) }
+$out = New-Object System.Drawing.Bitmap $w, $h
+$g = [System.Drawing.Graphics]::FromImage($out); $g.InterpolationMode = 'HighQualityBicubic'; $g.DrawImage($bmp, 0, 0, $w, $h); $g.Dispose()
+$enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+$p = New-Object System.Drawing.Imaging.EncoderParameters 1
+$p.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality, [long]80)
+$ms = New-Object System.IO.MemoryStream; $out.Save($ms, $enc, $p)
+"$($b.Left) $($b.Top) $($b.Width) $($b.Height)"
+[Convert]::ToBase64String($ms.ToArray())
+""" % ("$true" if every else "$false", max_width, max_width, max_width, max_width)
+    lines = _ps(script).strip().splitlines()
+    left, top, sw, sh = (int(x) for x in lines[0].split())
+    return base64.b64decode(lines[-1]), "image/jpeg", sw, sh, (left, top)
+
+
+_ORIGIN = [0, 0]  # the top-left of the last screenshot on the virtual screen (all monitors): input is relative to it
+
+
+def do_screen(b):
+    """A picture of the screen: {image (base64), mime, width, height, screen_width, screen_height, how}."""
+    if not full:
+        raise Refused(403, "seeing the screen needs full control (start pc-files.py with --full)")
+    max_width = max(0, min(4096, int(b.get("max_width") or 1280)))
+    every = bool(b.get("all"))
+    origin = (0, 0)
+    if SCREEN_FAKE:
+        with open(os.path.join(SCREEN_FAKE, "screen.png"), "rb") as f:
+            data = f.read()
+        mime, how = "image/png", "fake"
+        sw, sh = _png_size(data)
+        try:  # the real screen's size, when the picture stands for a smaller copy of it
+            with open(os.path.join(SCREEN_FAKE, "screen.json")) as f:
+                j = json.load(f)
+            sw, sh = int(j["screen_width"]), int(j["screen_height"])
+        except (OSError, ValueError, KeyError):
+            pass
+    elif _helper_token():
+        data, h = _helper("/shot", {"scale": 1, "all": every})
+        sw, sh = _png_size(data)
+        if max_width and sw > max_width:
+            small, mime = _shrink(data, max_width)
+            if small is data:  # no Pillow: the helper scales it itself
+                data, h = _helper("/shot", {"scale": max_width / sw, "all": every})
+            else:
+                data = small
+        mime = "image/jpeg" if data[:2] == b"\xff\xd8" else "image/png"
+        how = "pc-screen" + (f" ({h.get('X-Desktop')} desktop)" if h.get("X-Desktop") else "")
+    elif IS_WIN:
+        data, mime, sw, sh, origin = _win_shot(max_width, every)
+        how = "PowerShell"
+    else:
+        data, how = None, ""
+        try:
+            from PIL import ImageGrab
+            import io
+            im = ImageGrab.grab(all_screens=every)
+            buf = io.BytesIO()
+            im.save(buf, "PNG")
+            data, how = buf.getvalue(), "Pillow"
+        except Exception:
+            pass
+        if data is None:
+            tmp = os.path.join(config_dir(), "screen.png")
+            os.makedirs(config_dir(), exist_ok=True)
+            tools = [["screencapture", "-x", "-t", "png", tmp]] if sys.platform == "darwin" else [["grim", tmp], ["gnome-screenshot", "-f", tmp], ["scrot", "-o", tmp], ["import", "-window", "root", tmp]]
+            for t in tools:
+                if not shutil.which(t[0]):
+                    continue
+                try:
+                    if subprocess.run(t, capture_output=True, timeout=20).returncode == 0 and os.path.exists(tmp):
+                        with open(tmp, "rb") as f:
+                            data, how = f.read(), t[0]
+                        os.remove(tmp)
+                        break
+                except (OSError, subprocess.SubprocessError):
+                    continue
+        if data is None:
+            raise Refused(501, "no way to take a screenshot here: install Pillow (pip install pillow)" + (" or grim / scrot" if sys.platform.startswith("linux") else ""))
+        sw, sh = _png_size(data)
+        data, mime = _shrink(data, max_width)
+    _ORIGIN[0], _ORIGIN[1] = origin
+    w, h = _png_size(data)
+    return {"image": base64.b64encode(data).decode("ascii"), "mime": mime, "width": w or sw, "height": h or sh, "screen_width": sw, "screen_height": sh, "how": how}
+
+
+# key names → Windows virtual-key codes (extended keys marked: arrows, Home/End, Insert/Delete, Page Up/Down, Win)
+_VK = {"ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B, "super": 0x5B, "cmd": 0x5B, "meta": 0x5B, "enter": 0x0D, "return": 0x0D, "esc": 0x1B, "escape": 0x1B, "tab": 0x09, "backspace": 0x08, "delete": 0x2E, "del": 0x2E, "insert": 0x2D, "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22, "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27, "space": 0x20, "capslock": 0x14, "printscreen": 0x2C, "menu": 0x5D}
+_VK.update({f"f{i}": 0x6F + i for i in range(1, 13)})
+_EXT = {0x2E, 0x2D, 0x24, 0x23, 0x21, 0x22, 0x26, 0x28, 0x25, 0x27, 0x5B, 0x5D}
+
+
+def _keys(spec):
+    """'ctrl+shift+t' → ['ctrl', 'shift', 't'] (lower case; a single + is the key itself)."""
+    s = str(spec or "").strip().lower()
+    if not s:
+        raise Refused(400, "keys is required, e.g. enter, ctrl+c, alt+tab")
+    parts = [p.strip() for p in s.replace(" ", "").split("+")]
+    return [p or "+" for p in parts if p or s == "+"]
+
+
+def _vk(k):
+    if k in _VK:
+        return _VK[k]
+    if len(k) == 1 and (k.isalnum()):
+        return ord(k.upper())
+    raise Refused(400, f"unknown key {k!r} (use names like enter, tab, esc, ctrl, alt, shift, win, f5, up, a, 1)")
+
+
+def _sendkeys_text(t):
+    special = set("+^%~(){}[]")
+    return "".join("{" + c + "}" if c in special else "{ENTER}" if c == "\n" else "{TAB}" if c == "\t" else c for c in t if c != "\r")
+
+
+def _win_input(b, t, x, y):
+    btn = str(b.get("button") or "left")
+    down, up = {"left": (2, 4), "right": (8, 0x10), "middle": (0x20, 0x40)}.get(btn, (2, 4))
+    ox, oy = _ORIGIN
+    lines = []
+    if t in ("click", "move", "drag", "scroll") and x is not None:
+        lines.append(f"[void][PcU]::SetCursorPos({x + ox}, {y + oy}); Start-Sleep -Milliseconds 40")
+    if t == "click":
+        for _ in range(2 if b.get("double") else 1):
+            lines.append(f"[PcU]::mouse_event({down},0,0,0,[UIntPtr]::Zero); [PcU]::mouse_event({up},0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 60")
+    elif t == "drag":
+        x2, y2 = int(b.get("x2")), int(b.get("y2"))
+        lines.append(f"[PcU]::mouse_event({down},0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 80")
+        for k in range(1, 11):  # in steps: a page sees the mouse move, not a jump
+            lines.append(f"[void][PcU]::SetCursorPos({round(x + (x2 - x) * k / 10) + ox}, {round(y + (y2 - y) * k / 10) + oy}); Start-Sleep -Milliseconds 25")
+        lines.append(f"[PcU]::mouse_event({up},0,0,0,[UIntPtr]::Zero)")
+    elif t == "scroll":
+        lines.append(f"[PcU]::mouse_event(0x800,0,0,{-120 * int(b.get('dy') or 0)},[UIntPtr]::Zero)")
+    elif t == "type":
+        text = str(b.get("text") or "")
+        # a single-quoted PowerShell string: nothing in it is special but the quote itself, written twice
+        lines.append("[System.Windows.Forms.SendKeys]::SendWait('" + _sendkeys_text(text).replace("'", "''") + "')")
+    elif t == "key":
+        vks = [_vk(k) for k in _keys(b.get("keys"))]
+        for v in vks:
+            lines.append(f"[PcU]::keybd_event({v},0,{1 if v in _EXT else 0},[UIntPtr]::Zero)")
+        for v in reversed(vks):
+            lines.append(f"[PcU]::keybd_event({v},0,{(1 if v in _EXT else 0) | 2},[UIntPtr]::Zero)")
+    _ps(_WIN_TYPES + "\n".join(lines))
+    return "PowerShell"
+
+
+def _tool_input(b, t, x, y):
+    """pyautogui when installed; else xdotool / ydotool (Linux) or cliclick (macOS)."""
+    try:
+        import pyautogui
+
+        pyautogui.FAILSAFE = False
+        btn = str(b.get("button") or "left")
+        if t == "click":
+            pyautogui.click(x, y, clicks=2 if b.get("double") else 1, button=btn)
+        elif t == "move":
+            pyautogui.moveTo(x, y)
+        elif t == "drag":
+            pyautogui.moveTo(x, y)
+            pyautogui.dragTo(int(b.get("x2")), int(b.get("y2")), duration=0.3, button=btn)
+        elif t == "scroll":
+            if x is not None:
+                pyautogui.moveTo(x, y)
+            pyautogui.scroll(-int(b.get("dy") or 0))
+        elif t == "type":
+            pyautogui.write(str(b.get("text") or ""), interval=0.01)
+        elif t == "key":
+            pyautogui.hotkey(*[{"win": "win", "super": "win", "cmd": "command", "meta": "command", "control": "ctrl", "escape": "esc", "return": "enter", "del": "delete"}.get(k, k) for k in _keys(b.get("keys"))])
+        return "pyautogui"
+    except ImportError:
+        pass
+    btn = {"left": "1", "middle": "2", "right": "3"}.get(str(b.get("button") or "left"), "1")
+    if shutil.which("xdotool"):
+        c = ["xdotool"]
+        if t in ("click", "move", "drag", "scroll") and x is not None:
+            c += ["mousemove", str(x), str(y)]
+        if t == "click":
+            c += ["click", "--repeat", "2" if b.get("double") else "1", btn]
+        elif t == "drag":
+            c += ["mousedown", btn, "mousemove", str(int(b.get("x2"))), str(int(b.get("y2"))), "mouseup", btn]
+        elif t == "scroll":
+            dy = int(b.get("dy") or 0)
+            c += ["click", "--repeat", str(abs(dy) or 1), "5" if dy > 0 else "4"]
+        elif t == "type":
+            c += ["type", "--", str(b.get("text") or "")]
+        elif t == "key":
+            c += ["key", "+".join({"ctrl": "ctrl", "control": "ctrl", "win": "super", "cmd": "super", "meta": "super", "esc": "Escape", "escape": "Escape", "enter": "Return", "return": "Return", "backspace": "BackSpace", "del": "Delete", "delete": "Delete", "pageup": "Prior", "pagedown": "Next", "space": "space", "tab": "Tab", "up": "Up", "down": "Down", "left": "Left", "right": "Right", "home": "Home", "end": "End"}.get(k, k) for k in _keys(b.get("keys")))]
+        r = subprocess.run(c, capture_output=True, text=True, timeout=20)
+        if r.returncode != 0:
+            raise Refused(500, "xdotool: " + (r.stderr or "failed").strip()[:300])
+        return "xdotool"
+    if sys.platform == "darwin" and shutil.which("cliclick"):
+        c = ["cliclick"]
+        if t == "click":
+            c.append(("dc:" if b.get("double") else "rc:" if btn == "3" else "c:") + f"{x},{y}")
+        elif t == "move":
+            c.append(f"m:{x},{y}")
+        elif t == "drag":
+            c += [f"dd:{x},{y}", f"du:{int(b.get('x2'))},{int(b.get('y2'))}"]
+        elif t == "type":
+            c.append("t:" + str(b.get("text") or ""))
+        elif t == "key":
+            ks = _keys(b.get("keys"))
+            mods = [{"ctrl": "ctrl", "control": "ctrl", "alt": "alt", "shift": "shift", "cmd": "cmd", "meta": "cmd", "win": "cmd"}[k] for k in ks[:-1] if k in ("ctrl", "control", "alt", "shift", "cmd", "meta", "win")]
+            last = {"enter": "return", "escape": "esc", "backspace": "delete", "delete": "fwd-delete", "up": "arrow-up", "down": "arrow-down", "left": "arrow-left", "right": "arrow-right", "pageup": "page-up", "pagedown": "page-down"}.get(ks[-1], ks[-1])
+            c += ([f"kd:{','.join(mods)}"] if mods else []) + ([f"kp:{last}"] if len(last) > 1 else [f"t:{last}"]) + ([f"ku:{','.join(mods)}"] if mods else [])
+        else:
+            raise Refused(501, "scrolling needs pyautogui on a Mac (pip install pyautogui)")
+        r = subprocess.run(c, capture_output=True, text=True, timeout=20)
+        if r.returncode != 0:
+            raise Refused(500, "cliclick: " + (r.stderr or "failed").strip()[:300])
+        return "cliclick"
+    raise Refused(501, "no way to use the mouse and keyboard here: install pyautogui (pip install pyautogui)" + (", or xdotool" if sys.platform.startswith("linux") else ""))
+
+
+def do_input(b):
+    """One mouse or keyboard action, in screen pixels: click (x, y, button, double) | move | drag (x, y, x2, y2) |
+    scroll (dy: clicks, + down) | type (text) | key (keys like ctrl+c)."""
+    if not full:
+        raise Refused(403, "using the mouse and keyboard needs full control (start pc-files.py with --full)")
+    t = str(b.get("type") or "")
+    if t not in ("click", "move", "drag", "scroll", "type", "key"):
+        raise Refused(400, "type is one of click, move, drag, scroll, type, key")
+    x = int(b["x"]) if b.get("x") is not None else None
+    y = int(b["y"]) if b.get("y") is not None else None
+    if t in ("click", "move", "drag") and (x is None or y is None):
+        raise Refused(400, f"{t} needs x and y")
+    if t == "drag" and (b.get("x2") is None or b.get("y2") is None):
+        raise Refused(400, "drag needs x2 and y2")
+    if t == "type" and len(str(b.get("text") or "")) > 5000:
+        raise Refused(413, "type at most 5000 characters at a time")
+    if t == "key":
+        _keys(b.get("keys"))
+    print(f"input: {t}" + (f" at {x},{y}" if x is not None else "") + (f" keys {b.get('keys')}" if t == "key" else ""), flush=True)
+    if SCREEN_FAKE:
+        with open(os.path.join(SCREEN_FAKE, "inputs.jsonl"), "a") as f:
+            f.write(json.dumps({k: b[k] for k in ("type", "x", "y", "x2", "y2", "button", "double", "dy", "text", "keys") if b.get(k) is not None}) + "\n")
+        return {"ok": True, "how": "fake"}
+    if _helper_token():
+        out, _ = _helper("/input", b)
+        try:
+            j = json.loads(out)
+        except ValueError:
+            j = {}
+        return {"ok": True, "how": "pc-screen", **({"answer": j} if j else {})}
+    if IS_WIN:
+        return {"ok": True, "how": _win_input(b, t, x, y)}
+    return {"ok": True, "how": _tool_input(b, t, x, y)}
+
+
+def screen_ways():
+    """What /health says about the screen: how a screenshot would be taken here, or "" when none can."""
+    if not full:
+        return ""
+    if SCREEN_FAKE:
+        return "fake"
+    if _helper_token():
+        return "pc-screen"
+    if IS_WIN:
+        return "PowerShell"
+    try:
+        import PIL.ImageGrab  # noqa: F401
+        return "Pillow"
+    except ImportError:
+        pass
+    for t in (["screencapture"] if sys.platform == "darwin" else ["grim", "gnome-screenshot", "scrot", "import"]):
+        if shutil.which(t):
+            return t
+    return ""
+
+
+ROUTES = {"/list": do_list, "/stat": do_stat, "/read": do_read, "/search": do_search, "/write": do_write, "/exec": do_exec, "/job": do_job, "/jobs": do_jobs, "/preview": do_preview, "/screen": do_screen, "/input": do_input}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1259,7 +1627,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authed():
             return
         if self.path.split("?")[0] == "/health":
-            return self.send(200, {"app": "pc-files", "version": VERSION, "write": allow_write, "full": full, "dotfiles": dotfiles, "os": f"{platform.system()} {platform.release()}", "shell": "cmd" if IS_WIN else "sh", "host": socket.gethostname(), "folders": [{"name": n} for n in roots]})
+            return self.send(200, {"app": "pc-files", "version": VERSION, "write": allow_write, "full": full, "dotfiles": dotfiles, "os": f"{platform.system()} {platform.release()}", "shell": "cmd" if IS_WIN else "sh", "host": socket.gethostname(), "folders": [{"name": n} for n in roots], "screen": screen_ways()})
         self.send(404, {"error": "not found"})
 
     def do_POST(self):

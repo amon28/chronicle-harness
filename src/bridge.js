@@ -135,10 +135,11 @@ export const onOverwrite = (fn) => (overwriteListeners.add(fn), () => overwriteL
  */
 const syncing = new Map(); // convId -> the last sync started (the next one waits for it)
 export function syncWork(w, convId, opts = {}) {
-  const run = (syncing.get(convId) || Promise.resolve()).then(() => syncOnce(w, convId, opts));
+  const key = workDir(convId); // per folder: chats sharing a workspace (decision 546) take turns too
+  const run = (syncing.get(key) || Promise.resolve()).then(() => syncOnce(w, convId, opts));
   const tail = run.catch(() => {});
-  syncing.set(convId, tail);
-  tail.then(() => syncing.get(convId) === tail && syncing.delete(convId));
+  syncing.set(key, tail);
+  tail.then(() => syncing.get(key) === tail && syncing.delete(key));
   return run;
 }
 

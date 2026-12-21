@@ -80,28 +80,40 @@ export function planLoreEdit(entries, args, newEntry) {
     changed.push(`removed “${keyOf(out[i])}”`);
     out.splice(i, 1);
   }
+  // decision 529: keys as a list or as "a, b" text; each update says which fields it changed, or that it changed nothing
+  const list = (v) => (Array.isArray(v) ? v : typeof v === 'string' ? v.split(',') : []).map((k) => String(k).trim()).filter(Boolean);
   for (const u of Array.isArray(args.update) ? args.update : []) {
     const i = findEntry(out, u.entry);
     if (i < 0) throw new Error(`No entry "${u.entry}" to update (name or one of its keys)`);
     const e = out[i];
-    if (Array.isArray(u.keys)) e.keys = u.keys.map(String);
-    if (Array.isArray(u.secondary_keys)) e.secondaryKeys = u.secondary_keys.map(String);
-    if (u.name != null) e.name = String(u.name);
-    if (u.content != null) e.content = String(u.content);
-    if (Array.isArray(u.edits) && u.edits.length) e.content = applyEdits(String(e.content || ''), u.edits, `entry “${keyOf(e)}”`).text;
-    for (const k of ['constant', 'enabled']) if (typeof u[k] === 'boolean') e[k] = u[k];
-    for (const k of ['sticky', 'cooldown', 'delay', 'probability', 'order', 'depth']) if (u[k] != null) e[k] = Number(u[k]) || 0;
-    if (u.position) e.position = String(u.position);
-    changed.push(`updated “${keyOf(e)}”`);
+    const was = JSON.stringify(e);
+    const did = [];
+    const set = (field, label, v) => {
+      if (JSON.stringify(e[field]) !== JSON.stringify(v)) did.push(label);
+      e[field] = v;
+    };
+    if (u.keys != null) set('keys', 'keys', list(u.keys));
+    const sec = u.secondary_keys ?? u.secondaryKeys;
+    if (sec != null) set('secondaryKeys', 'secondary keys', list(sec));
+    if (u.name != null) set('name', 'name', String(u.name));
+    if (u.content != null) set('content', 'content', String(u.content));
+    if (Array.isArray(u.edits) && u.edits.length) set('content', 'content (edits)', applyEdits(String(e.content || ''), u.edits, `entry “${keyOf(e)}”`).text);
+    for (const k of ['constant', 'enabled']) if (typeof u[k] === 'boolean') set(k, k, u[k]);
+    for (const k of ['sticky', 'cooldown', 'delay', 'probability', 'order', 'depth']) if (u[k] != null) set(k, k, Number(u[k]) || 0);
+    if (u.position) set('position', 'position', String(u.position));
+    changed.push(JSON.stringify(e) === was ? `“${keyOf(e)}” unchanged (what was given is what it already had)` : `updated “${keyOf(e)}” (${[...new Set(did)].join(', ')})`);
   }
   for (const a of Array.isArray(args.add) ? args.add : []) {
-    const keys = (Array.isArray(a.keys) ? a.keys : String(a.keys || '').split(',')).map((k) => String(k).trim()).filter(Boolean);
+    const keys = list(a.keys);
     if (!String(a.content || '').trim()) throw new Error('A new entry needs content');
     const e = { ...newEntry(), name: String(a.name || keys[0] || ''), keys, content: String(a.content), constant: !!a.constant };
+    const sec = list(a.secondary_keys ?? a.secondaryKeys);
+    if (sec.length) e.secondaryKeys = sec;
+    if (a.enabled === false) e.enabled = false;
     for (const k of ['sticky', 'cooldown', 'delay', 'probability', 'order', 'depth']) if (a[k] != null) e[k] = Number(a[k]) || 0;
     if (a.position) e.position = String(a.position);
     out.push(e);
-    changed.push(`added “${keyOf(e)}”`);
+    changed.push(`added “${keyOf(e)}”${e.enabled === false ? ' (off)' : ''}`);
   }
   if (!changed.length) throw new Error('Nothing to change: give add, update or remove');
   return { entries: out, changed };

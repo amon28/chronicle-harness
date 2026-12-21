@@ -41,6 +41,9 @@ import './app/extras.js';
 import './app/imgzoom.js';
 import './app/helpers-ui.js';
 import './app/models-ui.js';
+import './app/storage-ui.js';
+import './app/adblock-ui.js'; // decision 533
+import './app/whopanel.js';
 import './app/wsmanager.js';
 import './app/skills-ui.js';
 import './app/share-ui.js';

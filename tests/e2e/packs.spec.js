@@ -23,7 +23,7 @@ test('a pack: review shows everything (hidden characters, what runs), install ad
   await app.click('#open-settings');
   await app.evaluate(() => document.getElementById('settings-packs').click());
   app.once('dialog', (d) => d.accept());
-  await app.click('#pk-list .act:has-text("Remove")');
+  await app.click('#pk-list .act[aria-label="Remove"]');
   await expect(app.locator('#pk-list')).toContainText('No packs installed');
 });
 

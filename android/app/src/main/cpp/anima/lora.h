@@ -62,10 +62,29 @@ LoraKey loraKey(const std::string &name);
 /** The targets whose change is divided by the build's residual scale. */
 bool slotWriter(const std::string &target);
 
+/**
+ * lora_slots.json beside the pieces (decision 554): the residual scale s (left as it is when absent) and, for a model
+ * grown from Anima's 28 blocks (JANIMA 2.9B: 40), lora_block_map, where each of a 28-block LoRA's blocks is in the
+ * model. False with err when the file says something this engine cannot use (a map past the model's blocks, a
+ * different block count from the pieces'). blocks is the pieces' total.
+ */
+bool slotsConfig(const std::string &text, int blocks, float *s, std::vector<int> *map, std::string *err);
+
 class LoraSet {
   public:
+    /**
+     * The model the LoRAs are for, before load (decision 554): its blocks (0: not known, nothing refused) and the
+     * map a 28-block LoRA's blocks go by (empty: as they are). A LoRA whose highest block is below the map's size
+     * goes by it; one with more blocks than the model is refused.
+     */
+    void setModel(int blocks, std::vector<int> map) {
+        blocks_ = blocks;
+        map_ = std::move(map);
+    }
     /** Opens the files and finds their layers; false with err when one cannot be used. */
     bool load(const std::vector<LoraUse> &uses, std::string *err);
+    /** LoRAs whose blocks went by the map. */
+    int mapped = 0;
     /** One slot pair to fill: a target's blocks first … first+blocks−1 at the slot's sizes; a and b are filled. */
     struct Job {
         std::string target;
@@ -98,6 +117,8 @@ class LoraSet {
     };
     std::vector<std::unique_ptr<SafeTensors>> files_;
     std::map<std::pair<int, std::string>, std::vector<Term>> terms_;
+    int blocks_ = 0;
+    std::vector<int> map_;
 };
 
 /**

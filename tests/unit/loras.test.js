@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clampLoraStrength, cleanLoraPicks, cleanLoraWords, loraFileOk, loraLabel, loraLine, lorasInUse, loraWhyNot, loraWords, MAX_LORA_WORDS, MAX_LORAS, promptWithWord } from '../../src/loras.js';
+import { clampLoraStrength, cleanLoraPicks, cleanLoraWords, loraFileOk, loraLabel, loraLine, loraMatches, lorasInUse, loraWhyNot, loraWords, MAX_LORA_WORDS, MAX_LORAS, promptWithWord } from '../../src/loras.js';
 import { ownKind, ownModel } from '../../src/ondevice.js';
 import { cleanParams } from '../../src/imageparams.js';
 
@@ -105,5 +105,22 @@ describe('Anima Turbo with a picture encoder (decision 493)', () => {
     expect(guidesWithPictures(old, 'start')).toBe(true);
     expect(startWhyNot(old, { width: 512, height: 512 })).toBe('');
     expect(turboStarts({ family: 'sdxl', encSizes: ['768x768'] })).toBe(false);
+  });
+});
+
+// decision 555: the LoRA list's search
+describe('LoRA search', () => {
+  const x = { file: 'Wuk_Lamat_v2.safetensors', triggers: ['zzzwuk'], tags: ['tail', 'dark skin'] };
+  it('every word somewhere in the name, words, tags or Civitai page, case aside', () => {
+    expect(loraMatches(x, null, null, '')).toBe(true);
+    expect(loraMatches(x, null, null, '  ')).toBe(true);
+    expect(loraMatches(x, null, null, 'wuk')).toBe(true);
+    expect(loraMatches(x, null, null, 'ZZZWUK tail')).toBe(true);
+    expect(loraMatches(x, null, null, 'zzzwuk cat')).toBe(false);
+    expect(loraMatches(x, { model: 'Wuk Lamat (FFXIV)', baseModel: 'Anima', words: ['wuklamat'], tags: ['character'] }, null, 'ffxiv character')).toBe(true);
+    // a typed word replaces the file's for prompts, but the file's still find it
+    expect(loraMatches(x, null, ['mine'], 'mine')).toBe(true);
+    expect(loraMatches(x, null, ['mine'], 'zzzwuk')).toBe(true);
+    expect(loraMatches({}, null, null, 'x')).toBe(false);
   });
 });

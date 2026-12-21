@@ -454,6 +454,62 @@ static void loras() {
         CHECK(!anima::LoraSet().load({{"/nonexistent/x.safetensors", 1.f}}, &err), "missing file");
         remove(sd.c_str()), remove(dora.c_str()), remove(loha.c_str());
     }
+    // decision 554: JANIMA 2.9B (40 blocks): a 28-block LoRA's blocks go by the build's map, a 40-block one's stay
+    {
+        const std::vector<int> old2new = {0, 1, 3, 4, 6, 7, 9, 10, 12, 13, 15, 16, 18, 19, 20, 22, 23, 25, 26, 28, 29, 31, 32, 34, 35, 37, 38, 39};
+        auto q = [&](int blk, uint64_t seed) {
+            const std::string k = "lora_unet_blocks_" + std::to_string(blk) + "_self_attn_q_proj";
+            return std::vector<std::pair<std::string, Ten>>{{k + ".lora_down.weight", {"F32", {2, in}, rnd(2 * in, seed)}},
+                                                             {k + ".lora_up.weight", {"F32", {out, 2}, rnd(out * 2, seed + 1)}}};
+        };
+        auto file = [&](const char *n, std::vector<int> blks) {
+            std::map<std::string, Ten> spec;
+            for (int b : blks)
+                for (auto &kv : q(b, 700 + (uint64_t)b)) spec[kv.first] = kv.second;
+            return writeSt(n, spec);
+        };
+        std::string old28 = file("old28.safetensors", {2, 27}), new40 = file("new40.safetensors", {2, 39});
+        auto nonzero = [&](const anima::LoraSet &set, int blk) {
+            std::vector<float> a, b;
+            std::string e;
+            set.slots("sa_q", blk, 1, in, out, R, s, &a, &b, &e);
+            return *std::max_element(a.begin(), a.end()) != 0.f || *std::min_element(a.begin(), a.end()) != 0.f;
+        };
+        std::string err;
+        {
+            anima::LoraSet set;
+            set.setModel(40, old2new);
+            CHECK(set.load({{old28, 1.f}}, &err) && set.mapped == 1, "28 on 40: %s", err.c_str());
+            CHECK(nonzero(set, 3) && nonzero(set, 39) && !nonzero(set, 2) && !nonzero(set, 27), "28-block LoRA: block 2 → 3, 27 → 39");
+            CHECK(set.unused({"sa_q"}, 40) == 0, "all on the model");
+        }
+        {
+            anima::LoraSet set;
+            set.setModel(40, old2new);
+            CHECK(set.load({{new40, 1.f}}, &err) && set.mapped == 0, "40 on 40: %s", err.c_str());
+            CHECK(nonzero(set, 2) && nonzero(set, 39) && !nonzero(set, 3), "40-block LoRA: block 2 stays on 2");
+        }
+        {
+            anima::LoraSet set; // a 28-block build: no map
+            set.setModel(28, {});
+            CHECK(set.load({{old28, 1.f}}, &err) && nonzero(set, 2) && nonzero(set, 27) && set.mapped == 0, "28 on 28 as before: %s", err.c_str());
+            anima::LoraSet set2;
+            set2.setModel(28, {});
+            CHECK(!set2.load({{new40, 1.f}}, &err) && err.find("2.9B") != std::string::npos, "40 on 28 refused: %s", err.c_str());
+        }
+        // lora_slots.json
+        float sc = 256.f;
+        std::vector<int> m;
+        CHECK(anima::slotsConfig(R"({"s":128})", 28, &sc, &m, &err) && sc == 128.f && m.empty(), "a 28-block build's json");
+        std::string j40 = R"({"s":256,"nblocks":40,"lora_block_map":[)";
+        for (size_t i = 0; i < old2new.size(); i++) j40 += (i ? "," : "") + std::to_string(old2new[i]);
+        j40 += "]}";
+        CHECK(anima::slotsConfig(j40, 40, &sc, &m, &err) && m == old2new, "the 2.9B build's map: %s", err.c_str());
+        CHECK(!anima::slotsConfig(j40, 28, &sc, &m, &err) && err.find("40 blocks") != std::string::npos && m.empty(), "a 40-block json on 28 pieces: %s", err.c_str());
+        CHECK(!anima::slotsConfig(R"({"lora_block_map":[0,40]})", 40, &sc, &m, &err), "a map past the blocks");
+        CHECK(anima::slotsConfig("not json", 28, &sc, &m, &err), "an unreadable file: the defaults");
+        remove(old28.c_str()), remove(new40.c_str());
+    }
     remove(kp.c_str());
     remove(pp.c_str());
 

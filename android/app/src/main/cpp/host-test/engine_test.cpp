@@ -106,6 +106,80 @@ int main(int argc, char **argv) {
         remove(gemma.c_str());
         remove(own.c_str());
     }
+    if (argc > 4 && std::string(argv[2]) == "vision") {
+        // decision 544: pictures through the model's vision file. argv: model vision mmproj red.png blue.png [helper]
+        auto file = [](const char *p) {
+            std::string d;
+            FILE *f = fopen(p, "rb");
+            if (!f) return d;
+            char buf[65536];
+            size_t n;
+            while ((n = fread(buf, 1, sizeof buf, f)) > 0) d.append(buf, n);
+            fclose(f);
+            return d;
+        };
+        const std::string red = file(argv[4]), blue = argc > 5 ? file(argv[5]) : std::string();
+        auto low = [](std::string s) { for (auto &c : s) c = (char) tolower((unsigned char) c); return s; };
+        LoadOpts b;
+        b.n_ctx = 4096;
+        b.n_threads = 4;
+        b.draft = 3;
+        if (argc > 6) b.draft_path = argv[6];
+        draft_for_test = argc > 6 ? 3 : 0;
+        std::string err;
+        Engine *x = load(path, b, err);
+        if (!x) { printf("load failed: %s\n", err.c_str()); return 1; }
+        const std::string q = "What is the main color of this picture? Answer with one word.";
+        // no vision file: the picture is left out and said to be, the reply still comes
+        ChatMsg u{"user", q};
+        u.images = {red};
+        Turn t0 = ask(x, {u}, 24);
+        CHECK(t0.figures.find("visionWhy") != std::string::npos && t0.figures.find("\"pictures\"") == std::string::npos, "no vision file: the picture is left out, and why (%s)", t0.figures.c_str());
+        set_vision(x, argv[3]);
+        Turn t1 = ask(x, {u}, 24);
+        printf("  red: %s | %s\n", t1.text.c_str(), t1.figures.c_str());
+        CHECK(num(t1.figures, "pictures") == 1, "the picture was read");
+        CHECK(low(t1.text).find("red") != std::string::npos, "it sees red: %s", t1.text.c_str());
+        CHECK(info(x).find("\"vision\":true") != std::string::npos, "info says vision");
+        if (!blue.empty()) {
+            ChatMsg v{"user", q};
+            v.images = {blue};
+            Turn t2 = ask(x, {v}, 24);
+            CHECK(low(t2.text).find("blue") != std::string::npos, "another picture: it sees blue: %s", t2.text.c_str());
+        }
+        // a follow-up: the picture is not read again (its places match), and a warm engine answers as a cold one does
+        Turn a1 = ask(x, {u}, 24);
+        std::vector<ChatMsg> c2 = {u, {"assistant", a1.text}, {"user", "Name one fruit that has that color."}};
+        Turn w = ask(x, c2, 24);
+        printf("  follow-up: %s | %s\n", w.text.c_str(), w.figures.c_str());
+        CHECK(num(w.figures, "reused") > num(t1.figures, "prompt") - 8, "the follow-up reuses the picture (%ld of %ld)", num(w.figures, "reused"), num(w.figures, "prompt"));
+        Engine *cold = load(path, b, err);
+        set_vision(cold, argv[3]);
+        Turn c = ask(cold, c2, 24);
+        CHECK(c.text == w.text, "warm and cold answer alike: [%s] [%s]", w.text.c_str(), c.text.c_str());
+        // the same chat, guesses off: the same greedy answer (the head or helper was kept in step with the picture)
+        if (argc > 6) {
+            draft_for_test = 0;
+            Turn plain = ask(cold, c2, 24);
+            CHECK(plain.text == c.text, "with the helper guessing: the same answer [%s] [%s]", c.text.c_str(), plain.text.c_str());
+            draft_for_test = 3;
+            ChatMsg d{"user", "Describe this picture in three sentences."};
+            d.images = {red};
+            Turn long1 = ask(cold, {d}, 80);
+            printf("  described with the helper: %ld of %ld guesses kept, %.1f tok/s | %s\n", num(long1.figures, "accepted"), num(long1.figures, "drafted"), dbl(long1.figures, "decodeTps"), long1.text.c_str());
+            CHECK(num(long1.figures, "accepted") * 4 >= num(long1.figures, "drafted"), "after a picture the helper still guesses well (at least a quarter kept)");
+            CHECK(num(c.figures, "drafted") > 0, "the helper guessed in a chat with a picture (%ld drafted, %ld kept)", num(c.figures, "drafted"), num(c.figures, "accepted"));
+        }
+        free_engine(cold);
+        // bytes that are no picture: left out with a note, no failure
+        ChatMsg bad{"user", "Say hello."};
+        bad.images = {std::string("not a picture")};
+        Turn tb = ask(x, {bad}, 16);
+        CHECK(tb.figures.find("error") == std::string::npos && !tb.text.empty(), "a broken picture: left out, the reply comes (%s)", tb.figures.c_str());
+        free_engine(x);
+        printf(failures ? "VISION FAILED (%d)\n" : "vision ok\n", failures);
+        return failures ? 1 : 0;
+    }
     if (argc > 2 && std::string(argv[2]) == "bench") {
         // how fast replies come with the MTP head drafting 0–4 tokens ahead
         std::vector<ChatMsg> c = {{"user", "Explain in detail how a refrigerator works."}};

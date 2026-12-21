@@ -5,6 +5,7 @@
 // - JPEG and WebP: the EXIF user comment (A1111 and Civitai write the same "parameters" text there).
 // Pure: bytes in, plain settings out. Untrusted input: every read is bounded and a broken part is skipped.
 import { isJpeg, isPng, parseParams, pngText, samplerText } from './imageparams.js';
+import { scheduleName } from './ondevice.js';
 
 const MAX = 8000;
 const str = (v, n = MAX) => (typeof v === 'string' ? v.slice(0, n) : '');
@@ -32,7 +33,7 @@ const fromA1111 = (text) => {
   const p = parseParams(text);
   if (!p) return null;
   const { loras, prompt } = promptLoras(p.prompt);
-  return { source: 'A1111/Forge', prompt, negative: p.negative, model: p.model, loras, seed: p.seed, steps: p.steps, sampler: samplerText(p.sampler) || undefined, cfg: p.cfg, width: p.width, height: p.height };
+  return { source: 'A1111/Forge', prompt, negative: p.negative, model: p.model, loras, seed: p.seed, steps: p.steps, sampler: samplerText(p.sampler) || undefined, schedule: scheduleName(p.schedule) || undefined, cfg: p.cfg, width: p.width, height: p.height };
 };
 
 const fromFooocus = (j) => ({
@@ -92,7 +93,7 @@ export function fromComfy(g) {
     if (/Lora/i.test(n.class_type) && typeof i.lora_name === 'string' && loras.length < 8) loras.push({ name: i.lora_name.slice(0, 200), weight: num(i.strength_model) ?? num(i.strength) ?? 1 });
   }
   const size = nodes.map(([, n]) => n).find((n) => /EmptyLatent|EmptySD3Latent|EmptyHunyuanLatent/i.test(n.class_type))?.inputs || {};
-  const got = { source: 'ComfyUI', prompt: str(prompt), negative: str(negative, 4000), model: str(pick(/Checkpoint|UNETLoader|UnetLoader|DiffusionModel/i, ['ckpt_name', 'unet_name', 'model_name']), 200), loras, seed: num(si.seed) ?? num(si.noise_seed), steps: num(si.steps), sampler: str(si.sampler_name, 40) || undefined, cfg: num(si.cfg), width: num(size.width), height: num(size.height) };
+  const got = { source: 'ComfyUI', prompt: str(prompt), negative: str(negative, 4000), model: str(pick(/Checkpoint|UNETLoader|UnetLoader|DiffusionModel/i, ['ckpt_name', 'unet_name', 'model_name']), 200), loras, seed: num(si.seed) ?? num(si.noise_seed), steps: num(si.steps), sampler: str(si.sampler_name, 40) || undefined, schedule: str(si.scheduler, 40) || undefined, cfg: num(si.cfg), width: num(size.width), height: num(size.height) };
   return got.prompt || got.model || loras.length ? got : null;
 }
 

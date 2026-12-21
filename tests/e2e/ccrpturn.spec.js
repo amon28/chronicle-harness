@@ -105,3 +105,12 @@ test('the second message leaves out the world info and instructions the session 
   await app.click('#ctx-btn');
   await expect(app.locator('#ctx-rows')).toContainText('Sent again only when it changes, and in full every 10 messages');
 });
+
+// decision 552: the real date and time (decision 289's "[Sent …]" line) are not sent in a roleplay – they are the
+// owner's, not the story's
+test('a roleplay message to Claude Code does not say when it was sent', async ({ app }) => {
+  const message = await openRp(app, 21823);
+  await message('Hello. show-prompt');
+  await message('Is anyone here? show-prompt'); // a message into the running session: before 552 it began with the time
+  await expect(app.locator('.msg.assistant').last()).toContainText('SENT<<none>>');
+});

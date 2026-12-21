@@ -50,7 +50,7 @@ test('connect a PC: checked first, then the assistant has its files; paused, it 
 
   // paused: kept, but the assistant does not get it
   await openCard(app);
-  await app.locator('#pcf-list .pcf-item button', { hasText: 'Pause' }).click();
+  await app.locator('#pcf-list .pcf-item button[aria-label="Pause"]').click();
   await expect(app.locator('#pcf-list .pcf-item')).toContainText('⏸ My laptop');
   await closeSheets(app);
   await send(app, 'and now?');
@@ -154,4 +154,36 @@ test('a picture of the QR code from the gallery pairs the PC – a whole-screen 
   const blank = await app.evaluate(() => { const c = document.createElement('canvas'); c.width = 300; c.height = 200; c.getContext('2d').fillRect(0, 0, 300, 200); return c.toDataURL('image/png').split(',')[1]; });
   await app.setInputFiles('#pcf-pick-input', { name: 'cat.png', mimeType: 'image/png', buffer: Buffer.from(blank, 'base64') });
   await expect(app.locator('#pcf-status')).toContainText('No QR code found in that picture');
+});
+
+// decision 519: "I don't see the ip and let me rename connections"
+test('a connected PC shows its whole address and can be renamed', async ({ app }) => {
+  await app.addInitScript(fakePc);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openCard(app);
+  await app.fill('#pcf-name', 'DESKTOP-5MGJSJ8');
+  await app.fill('#pcf-url', 'http://192.168.1.20:8766');
+  await app.fill('#pcf-secret', 's3cret');
+  await app.click('#pcf-add');
+  const item = app.locator('#pcf-list .pcf-item');
+  await expect(item).toContainText('DESKTOP-5MGJSJ8');
+  // the address is all on screen: not cut off with "…"
+  const desc = item.locator('.persona-desc');
+  expect(await desc.evaluate((d) => getComputedStyle(d).whiteSpace)).toBe('normal');
+  await expect(desc).toBeVisible();
+  // rename
+  await item.locator('button[aria-label="Rename"]').click();
+  await app.fill('#text-input', 'Gaming PC');
+  await app.click('#text-ok');
+  await expect(item.locator('.persona-title')).toHaveText('Gaming PC');
+  // its buttons are icons with names, on a line under the address
+  for (const name of ['Test the connection', 'Pause', 'Rename', 'Remove']) await expect(item.locator(`button[aria-label="${name}"]`)).toHaveCount(1);
+  const [d, b] = await Promise.all([desc.boundingBox(), item.locator('.conn-acts').boundingBox()]);
+  expect(b.y).toBeGreaterThanOrEqual(d.y + d.height - 1);
+  // kept
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openCard(app);
+  await expect(app.locator('#pcf-list .pcf-item .persona-title')).toHaveText('Gaming PC');
 });

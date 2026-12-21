@@ -38,3 +38,45 @@ test('the story fills its own lorebook, shows what changed, and Undo takes it ba
   await app.click('#living-box summary');
   await expect(app.locator('#living-list')).not.toContainText('Daniel');
 });
+
+// decision 558: "when I also redo/regenerate/edit previous message in rp. The living lorebook keeps its new details from
+// those messages." The lorebook follows the reply you see: retried, its entries go; swiped back, they come back;
+// deleted, they go.
+test('a retried reply takes its lorebook entries with it; swiped back, they return; deleted, they go', async ({ app }) => {
+  await app.click('#menu-btn');
+  await app.click('#open-personas');
+  await app.setInputFiles('#card-file', card);
+  await expect(app.locator('#persona-list .persona-title', { hasText: 'Seraphina' })).toBeVisible();
+  await app.evaluate(() => document.querySelectorAll('.sheet.open [data-close]').forEach((x) => x.click()));
+  await app.click('.persona-pick:has-text("Seraphina")');
+  await app.click('#cv-chat');
+  await send(app, 'Who lives here?');
+  await send(app, 'Tell me about the miller.');
+  const reply = () => app.locator('#messages > .msg.assistant').last();
+  await expect(reply().locator('.lore-note')).toContainText('added Daniel', { timeout: 15000 });
+  const lore = async () => {
+    await app.click('#persona-name-btn');
+    await app.evaluate(() => (document.querySelector('#living-box').open = true)); // open, whether it was or not
+    const t = await app.locator('#living-list').innerText();
+    await app.evaluate(() => document.querySelectorAll('.sheet.open [data-close]').forEach((x) => x.click()));
+    return t;
+  };
+  expect(await lore()).toContain('Daniel');
+  // retried: the new reply has not added him (every second reply), and the old one's entry is gone
+  await reply().locator('.act-more').click();
+  await app.click('#mm-retry');
+  await app.waitForFunction(() => !document.body.classList.contains('streaming'));
+  await expect(reply().locator('.pager-num')).toHaveText('2/2');
+  await expect(reply().locator('.lore-note')).toHaveCount(0);
+  expect(await lore()).not.toContain('Daniel');
+  // ‹ back to the reply that added him: he is back
+  await reply().locator('.pager-btn >> nth=0').click();
+  await expect(reply().locator('.pager-num')).toHaveText('1/2');
+  await expect(reply().locator('.lore-note')).toContainText('added Daniel');
+  expect(await lore()).toContain('Daniel');
+  // deleted: gone again
+  app.once('dialog', (d) => d.accept());
+  await reply().locator('.act-more').click();
+  await app.click('#mm-delete');
+  await expect.poll(lore).not.toContain('Daniel');
+});

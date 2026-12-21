@@ -1,4 +1,5 @@
 import { EXPRESSIONS_MAX, MOOD_NAMES, cleanExpressions } from './rpmoods.js';
+import { cleanAliases, cleanCast } from './rppics.js';
 import { TOOL_GROUPS } from './toolset.js';
 import { planPersonaEdit, planLoreEdit, CARD_FIELDS, PERSONA_FIELDS } from './editpersona.js';
 import { newEntry } from './lore.js';
@@ -19,7 +20,7 @@ const IMAGE_PATH_ARG = { type: 'string', description: 'Optional, instead of imag
 // how pictures drawn on the phone show a character (decision 431): the look the persona editor has, set by the tools
 const LOOK_ARG = {
   type: 'object',
-  description: "Optional: how pictures drawn on this phone during roleplay show it (its look). Only the fields you give change; \"\" clears one. appearance: the character's features as comma-separated English image-model words, used in every picture that names them. style: the art style for every picture in a chat with them – scenes too (medium, rendering, line work, colours, lighting, quality words; from picture_settings). negative: what to leave out. model and loras: only ones this phone has (picture_settings lists them). seed: keeps the character looking the same.",
+  description: "Optional: how pictures drawn on this phone during roleplay show it (its look). Only the fields you give change; \"\" clears one. appearance: the character's features as comma-separated English image-model words, used in every picture that names them. style: the art style for every picture in a chat with them – scenes too (medium, rendering, line work, colours, lighting, quality words; from picture_settings). negative: what to leave out. model and loras: only ones this phone has (picture_settings lists them). seed: keeps the character looking the same. cast: a card with MORE THAN ONE character – each of the others gets a row of their own (name, appearance, their own loras and seed), so a picture that names one draws them as they look (aliases: the other names the story uses for them, like a title – \"Captain Ashby\"); do not put their looks into the card's description. cast_changes: change, rename or take out one of them (or their pictures) without sending the whole cast again.",
   properties: {
     appearance: { type: 'string', description: 'e.g. 1girl, silver hair, long braid, green eyes, black coat' },
     style: { type: 'string', description: 'e.g. anime screencap, cel shading, soft lighting, pastel colors' },
@@ -29,6 +30,50 @@ const LOOK_ARG = {
     seed: { type: 'integer' },
     shape: { type: 'string', enum: ['', 'square', 'portrait', 'landscape'] },
     size: { type: 'integer', enum: [512, 768, 1024] },
+    cast: {
+      type: 'array',
+      description: "Characters: the OTHER characters in this card (a card with two or more people), each with their own look for pictures – a picture that names one (full or first name) gets their appearance and LoRAs instead of the card's appearance; model, shape and art style stay the card's. The whole list (it replaces the one before; [] clears it), up to 100 – to change someone already in it use cast_changes instead. Pictures only: nothing here goes into the chat.",
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          aliases: { type: 'array', items: { type: 'string' }, description: 'Other names the story calls them by – a title with the surname, a nickname (e.g. "Captain Ashby" for Sasen Ashby); a picture or a reply that uses one is about them. Up to 8.' },
+          appearance: { type: 'string' },
+          loras: { type: 'array', items: { type: 'object', properties: { file: { type: 'string' }, strength: { type: 'number' } }, required: ['file'] } },
+          seed: { type: 'integer' },
+          negative: { type: 'string' },
+          // decision 527: their pictures (poses, outfits) – kept as they are unless these change them
+          add_pictures: { type: 'array', items: { type: 'object', properties: { image: { type: 'integer', description: '1 = the picture the user sent last, 2 = the one before…' }, image_path: { type: 'string', description: 'Or a picture file: a workspace path (a make_image result), /phone/<path> or a shell path' } } }, description: 'Pictures to add to this person (up to 12 each, e.g. different poses). Their pictures stay as they are when you leave this out.' },
+          remove_pictures: { type: 'array', items: { type: 'integer' }, description: 'Numbers of their pictures to take out (1 = the main one; read_persona says how many they have)' },
+          main_picture: { type: 'integer', description: 'Which of their pictures (after adding and removing) is the main one, shown first' },
+        },
+        required: ['name', 'appearance'],
+        additionalProperties: true, // decision 528: a picture under a guessed name is read; the result names what was not used
+      },
+    },
+    // decision 529: one cast member changed without sending the whole list
+    cast_changes: {
+      type: 'array',
+      description: "Characters: change the cast one person at a time – the others stay exactly as they are (use this instead of cast to edit, rename or remove someone, or their pictures). name finds them (any case); only the fields given change (\"\" clears one). A name not in the cast adds them. remove: true takes them out (and their pictures).",
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          aliases: { type: 'array', items: { type: 'string' }, description: 'Other names the story calls them by – a title with the surname, a nickname (e.g. "Captain Ashby" for Sasen Ashby); a picture or a reply that uses one is about them. Up to 8.' },
+          rename_to: { type: 'string' },
+          remove: { type: 'boolean' },
+          appearance: { type: 'string' },
+          loras: { type: 'array', items: { type: 'object', properties: { file: { type: 'string' }, strength: { type: 'number' } }, required: ['file'] } },
+          seed: { type: 'integer' },
+          negative: { type: 'string' },
+          add_pictures: { type: 'array', items: { type: 'object', properties: { image: { type: 'integer' }, image_path: { type: 'string' } } }, description: '{ image: n } (1 = the picture the user sent last) or { image_path } (a workspace path, /phone/<path> or a shell path)' },
+          remove_pictures: { type: 'array', items: { type: 'integer' }, description: 'Numbers of their pictures to take out (1 = the main one)' },
+          main_picture: { type: 'integer', description: 'Which of their pictures (after adding and removing) is the main one' },
+        },
+        required: ['name'],
+        additionalProperties: true,
+      },
+    },
     expressions: {
       type: 'array',
       description: `Characters: their own expressions (moods) for expression portraits, beside the built-in ${MOOD_NAMES.join(', ')} – the whole list (it replaces the one before; [] clears it), up to ${EXPRESSIONS_MAX}. name: one lowercase word; draw: image-model words for that face (the appearance is added); cues: word stems that show it in a reply's words ("smirk" matches smirks, smirking). A built-in name changes how that mood is drawn and adds cues to it. Draw them with draw_portraits.`,
@@ -62,8 +107,10 @@ export function picksArg(a) {
 }
 /** tool_kits → kit names to give (undefined = keep them as they are). */
 export const kitsArg = (a) => (Array.isArray(a.tool_kits) ? [...new Set(a.tool_kits.map((n) => String(n || '').trim()).filter(Boolean))] : undefined);
+// decision 529: what is applied – a group or tool name that is not one is said, not echoed as if it were
+const badNames = (x) => (Array.isArray(x) ? [...new Set(x.map(String).filter((n) => !TOOL_NAME.test(n)))] : []);
 const toolsNote = (a) =>
-  [a.tools === false ? 'tools off' : a.tools === true ? 'tools on' : '', Array.isArray(a.toolset) ? `tools: ${a.toolset.length ? a.toolset.join(', ') : 'none'}` : '', names(a.add_tools) ? `single tools given: ${names(a.add_tools).join(', ') || 'none'}` : '', names(a.remove_tools) ? `single tools taken away: ${names(a.remove_tools).join(', ') || 'none'}` : '', Array.isArray(a.tool_kits) ? `tool kits: ${a.tool_kits.join(', ') || 'none'}` : ''].filter(Boolean).join(', ');
+  [a.tools === false ? 'tools off' : a.tools === true ? 'tools on' : '', Array.isArray(a.toolset) ? `tools: ${a.toolset.filter((g) => GROUPS.includes(g)).join(', ') || 'none'}${a.toolset.some((g) => !GROUPS.includes(g)) ? ` (not tool groups, left out: ${a.toolset.filter((g) => !GROUPS.includes(g)).join(', ')} – the groups are ${GROUPS.join(', ')})` : ''}` : '', badNames(a.add_tools).length || badNames(a.remove_tools).length ? `not tool names, left out: ${[...badNames(a.add_tools), ...badNames(a.remove_tools)].join(', ')}` : '', names(a.add_tools) ? `single tools given: ${names(a.add_tools).join(', ') || 'none'}` : '', names(a.remove_tools) ? `single tools taken away: ${names(a.remove_tools).join(', ') || 'none'}` : '', Array.isArray(a.tool_kits) ? `tool kits: ${a.tool_kits.join(', ') || 'none'}` : ''].filter(Boolean).join(', ');
 
 const EDIT_LIST = { type: 'array', items: { type: 'object', properties: { field: { type: 'string' }, old_text: { type: 'string' }, new_text: { type: 'string' }, replace_all: { type: 'boolean' } }, required: ['old_text', 'new_text'] } };
 export const creatorDefs = () => [
@@ -118,7 +165,7 @@ export const creatorDefs = () => [
     'Change entries of an existing lorebook (by its name, or the name of the character it belongs to) without rewriting it: add new entries, update some (by their name or one of their keys – new keys, new content, exact text edits inside the content, timing), or remove some. The user approves first.',
     {
       lorebook: { type: 'string', description: 'Lorebook name, or the character/persona it is attached to' },
-      add: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, keys: { type: 'array', items: { type: 'string' } }, content: { type: 'string' }, constant: { type: 'boolean' }, sticky: { type: 'integer' }, cooldown: { type: 'integer' }, delay: { type: 'integer' } }, required: ['content'] } },
+      add: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, keys: { type: 'array', items: { type: 'string' } }, secondary_keys: { type: 'array', items: { type: 'string' } }, content: { type: 'string' }, constant: { type: 'boolean' }, enabled: { type: 'boolean' }, sticky: { type: 'integer' }, cooldown: { type: 'integer' }, delay: { type: 'integer' } }, required: ['content'] } },
       update: { type: 'array', items: { type: 'object', properties: { entry: { type: 'string', description: 'Its name or one of its keys' }, keys: { type: 'array', items: { type: 'string' } }, content: { type: 'string' }, edits: EDIT_LIST, constant: { type: 'boolean' }, enabled: { type: 'boolean' }, sticky: { type: 'integer' }, cooldown: { type: 'integer' }, delay: { type: 'integer' } }, required: ['entry'] } },
       remove: { type: 'array', items: { type: 'string' }, description: 'Entries to delete (name or key)' },
       delete: { type: 'boolean', description: 'Delete the whole lorebook (asks first)' },
@@ -172,7 +219,7 @@ export const creatorDefs = () => [
 ];
 
 export const creatorPrompt = () =>
-  '- Before changing something the user already has (a persona, a character, even the Persona Maker itself), call list_personas and read_persona, then change it in place – for a small change use edit_persona / edit_lorebook (only what changes; the rest stays exactly as it is), and save_persona / save_character with replace only to rewrite it completely. Never make a second copy. When roleplay replies come out wrong (too long, too short, out of character), test_roleplay_reply shows a real reply from the character with a preset and what shapes its length; change one thing, then test again with the same message. You can create things for the user: save_character (a full roleplay character card with its lorebook), save_lorebook, and save_persona (a chat assistant). Give each one only the tools it needs with tools/toolset (and single tools with add_tools / remove_tools – e.g. a light persona that keeps only memory) – a roleplay character usually needs none or just web, which keeps its prompt small. To give one a picture: image: 1 for the picture the user sent last, or image_path for a file you made or cropped (workspace path, /phone/<path> or a shell path) – also with edit_persona. To show pictures inside a greeting, the description or the creator\'s notes (shown in the chat and on the character\'s page, never sent to a model), write ![caption](path) – or <img src="path"> in a designed HTML text – with the same kinds of path: on saving, the app keeps a copy of each picture and the text then points at card-pic:…; keep those addresses as they are when you edit the text. When the user sends a reference picture for a character (or asks for pictures in a style), call picture_settings on it: it reads the prompt, model and LoRAs it was drawn with, or gets its art style described; then keep the style (and the character\'s appearance) in its look, so pictures drawn in roleplay match it. Each asks the user to approve, so make the real thing and call the tool rather than pasting it into chat. For a big character, keep each call small: save_character with the card (a short lorebook at most), then save_lorebook with attach_to for a large one – one huge call can get cut off and fail. If the user has creation skills (character-sheet, lorebook, scenario, initial-message, example-dialogue…), load them with use_skill first.\n- When the user wants a new ability from an MCP server (GitHub, a database, a service), use manage_mcp: search the registry, add the server (they approve it), then test it; switch off tools they will not need. Tokens and secret values are never yours to set – ask them to enter those in Settings › Connections › MCP servers.';
+  '- Before changing something the user already has (a persona, a character, even the Persona Maker itself), call list_personas and read_persona, then change it in place – for a small change use edit_persona / edit_lorebook (only what changes; the rest stays exactly as it is), and save_persona / save_character with replace only to rewrite it completely. Never make a second copy. When roleplay replies come out wrong (too long, too short, out of character), test_roleplay_reply shows a real reply from the character with a preset and what shapes its length; change one thing, then test again with the same message. You can create things for the user: save_character (a full roleplay character card with its lorebook), save_lorebook, and save_persona (a chat assistant). Give each one only the tools it needs with tools/toolset (and single tools with add_tools / remove_tools – e.g. a light persona that keeps only memory) – a roleplay character usually needs none or just web, which keeps its prompt small. To give one a picture: image: 1 for the picture the user sent last, or image_path for a file you made or cropped (workspace path, /phone/<path> or a shell path) – also with edit_persona. To show pictures inside a greeting, the description or the creator\'s notes (shown in the chat and on the character\'s page, never sent to a model), write ![caption](path) – or <img src="path"> in a designed HTML text – with the same kinds of path: on saving, the app keeps a copy of each picture and the text then points at card-pic:…; keep those addresses as they are when you edit the text. When the user sends a reference picture for a character (or asks for pictures in a style), call picture_settings on it: it reads the prompt, model and LoRAs it was drawn with, or gets its art style described; then keep the style (and the character\'s appearance) in its look, so pictures drawn in roleplay match it. Each asks the user to approve, so make the real thing and call the tool rather than pasting it into chat. For a big character, keep each call small: save_character with the card (a short lorebook at most), then save_lorebook with attach_to for a large one – one huge call can get cut off and fail. A card with more than one character (a duo, a family, a party): the main character\'s features go in look.appearance and each of the others gets a row in look.cast (name, aliases – the titles and other names the story calls them, e.g. Captain Ashby for Sasen Ashby – appearance as image-model words, optionally their own loras and seed, and up to 12 pictures of them with add_pictures – a picture the user sent, or a file you made) – set with edit_persona or save_character; to change, rename or take out someone already in the cast, or add or remove one of their pictures, use look.cast_changes with just that person – never resend the whole cast for it; their looks do not go into the description. If the user has creation skills (character-sheet, lorebook, scenario, initial-message, example-dialogue…), load them with use_skill first.\n- When the user wants a new ability from an MCP server (GitHub, a database, a service), use manage_mcp: search the registry, add the server (they approve it), then test it; switch off tools they will not need. Tokens and secret values are never yours to set – ask them to enter those in Settings › Connections › MCP servers.';
 
 const asObject = (v, what) => {
   let x = v;
@@ -256,21 +303,126 @@ function planLook(v, ctx) {
     out.expressions = cleanExpressions(x.expressions || []);
     if (Array.isArray(x.expressions) && x.expressions.length && !out.expressions.length) throw new Error('look.expressions: each needs a name (one word) and draw or cues');
   }
-  if (x.loras != null) {
-    if (!Array.isArray(x.loras)) throw new Error('look.loras must be a list of {file, strength}');
-    const lib = (choices?.loras || []).filter((l) => !l.why);
-    out.loras = x.loras.slice(0, 4).map((l) => {
+  const lib = (choices?.loras || []).filter((l) => !l.why);
+  const loraPicks = (list, where) => {
+    if (!Array.isArray(list)) throw new Error(`${where} must be a list of {file, strength}`);
+    if (list.length > 4) (out.lookNotes ||= []).push(`${where}: kept the first 4 of ${list.length} LoRAs (4 slots)`);
+    return list.slice(0, 4).map((l) => {
       const f = String(l?.file || l?.name || '').trim();
       const hit = lib.find((c) => c.file === f) || lib.find((c) => sameName(c.file, f));
       if (!hit) throw new Error(`No LoRA "${f}" on this phone – ${lib.length ? `it has: ${lib.map((c) => c.file).join(', ')}` : 'it has none'}. Leave it out.`);
       return { file: hit.file, strength: Number(l.strength ?? l.weight ?? 1) };
     });
+  };
+  if (x.loras != null) out.loras = loraPicks(x.loras, 'look.loras');
+  // decision 522: the other characters in the card
+  if (x.cast != null) {
+    if (x.cast !== '' && !Array.isArray(x.cast)) throw new Error('look.cast must be a list of {name, appearance, loras?, seed?, negative?}');
+    out.cast = cleanCast((x.cast || []).map((r, i) => ({ name: r?.name, aliases: r?.aliases, words: r?.appearance ?? r?.words, ...(r?.loras != null ? { loras: loraPicks(r.loras, `look.cast[${i}].loras`) } : {}), seed: r?.seed, negative: r?.negative })));
+    if (Array.isArray(x.cast) && x.cast.length && !out.cast.length) throw new Error('look.cast: each needs a name (2 letters or more)');
+    // decision 529: rows left out (no name, the same name twice) are said
+    if (Array.isArray(x.cast) && out.cast.length < x.cast.length) {
+      const seen = new Set();
+      const left = x.cast
+        .map((r, i) => {
+          const n = String(r?.name || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+          if (n.length < 2) return `row ${i + 1} (no name)`;
+          if (seen.has(n.toLowerCase())) return `row ${i + 1} ("${n}" a second time)`;
+          seen.add(n.toLowerCase());
+          return seen.size > 100 ? `row ${i + 1} (over 100)` : '';
+        })
+        .filter(Boolean);
+      (out.lookNotes ||= []).push(`cast: ${out.cast.length} of ${x.cast.length} rows kept – left out: ${left.join(', ')}`);
+    }
+    // decision 527: pictures to add or take out – the adding is read after (pickImage is async), in castPictures
+    const ops = (Array.isArray(x.cast) ? x.cast : [])
+      .map((r) => ({ name: String(r?.name || '').trim(), add: castPicsAsked(r).slice(0, 12), remove: Array.isArray(r?.remove_pictures) ? r.remove_pictures.map(Number).filter((n) => n >= 1) : [], main: Number(r?.main_picture) || 0 }))
+      .filter((o) => o.name && (o.add.length || o.remove.length || o.main));
+    if (ops.length) out.castPics = ops;
+    // what the tool did not use is said in the result (decision 528: an agent on the old schema guessed six names for
+    // the picture, all ignored without a word, and could not tell whether any had worked)
+    const ignored = [...new Set((Array.isArray(x.cast) ? x.cast : []).flatMap((r) => Object.keys(r || {}).filter((k) => !CAST_KEYS.has(k))))];
+    if (ignored.length) out.castIgnored = ignored;
+  }
+  // decision 529: one cast member at a time – only what is given changes
+  if (x.cast_changes != null) {
+    if (!Array.isArray(x.cast_changes)) throw new Error('look.cast_changes must be a list of {name, …the fields to change}');
+    const changes = [];
+    for (const [i, r] of x.cast_changes.entries()) {
+      const name = String(r?.name || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+      if (name.length < 2) throw new Error(`look.cast_changes[${i}]: name is required (who to change)`);
+      if (r.remove === true) {
+        changes.push({ name, remove: true });
+        continue;
+      }
+      const set = {};
+      if (r.appearance != null || r.words != null) set.words = String(r.appearance ?? r.words).replace(/\s+/g, ' ').trim().slice(0, 600);
+      if (r.negative != null) set.negative = String(r.negative).replace(/\s+/g, ' ').trim().slice(0, 300);
+      if (r.aliases != null) set.aliases = cleanAliases(r.aliases, r.rename_to || name); // decision 530
+      if (r.seed !== undefined) set.seed = r.seed === null || r.seed === '' ? undefined : r.seed;
+      if (r.loras != null) set.loras = r.loras === '' ? [] : loraPicks(r.loras, `look.cast_changes[${i}].loras`);
+      const rename = r.rename_to != null ? String(r.rename_to).replace(/\s+/g, ' ').trim().slice(0, 40) : '';
+      if (r.rename_to != null && rename.length < 2) throw new Error(`look.cast_changes[${i}].rename_to: a name of 2 letters or more`);
+      const add = castPicsAsked(r).slice(0, 12);
+      const remove = Array.isArray(r.remove_pictures) ? r.remove_pictures.map(Number).filter((n) => n >= 1) : [];
+      const main = Number(r.main_picture) || 0;
+      changes.push({ name, set, ...(rename ? { rename } : {}), ...(add.length || remove.length || main ? { pics: { add, remove, main } } : {}) });
+      const unused = Object.keys(r).filter((k) => !CHANGE_KEYS.has(k));
+      if (unused.length) out.castIgnored = [...new Set([...(out.castIgnored || []), ...unused])];
+    }
+    if (changes.length) out.castChanges = changes;
   }
   return Object.keys(out).length ? out : null;
 }
-const LOOK_NAMES = { words: 'appearance', style: 'art style', negative: 'leave out', model: 'model', loras: 'LoRAs', seed: 'seed', shape: 'shape', size: 'size', expressions: 'own expressions' };
-const lookLabel = (look) => (look ? `look (${Object.keys(look).map((k) => LOOK_NAMES[k] || k).join(', ')})` : '');
-const lookShown = (look) => (look?.style ? `\n\nArt style: ${look.style.slice(0, 300)}` : '') + (look?.words ? `\n\nAppearance: ${look.words.slice(0, 300)}` : '') + (look?.expressions?.length ? `\n\nOwn expressions: ${look.expressions.map((o) => o.name).join(', ')}` : '');
+
+/** The fields of a cast row the tool reads – the schema's, and the names an agent guesses for a picture (decision 528). */
+const PIC_ALIASES = ['add_pictures', 'pictures', 'images', 'image_paths', 'image', 'image_path', 'imagePath', 'picture', 'avatar', 'portrait', 'photo', 'path', 'file'];
+const CAST_KEYS = new Set(['name', 'aliases', 'appearance', 'words', 'loras', 'seed', 'negative', 'remove_pictures', 'main_picture', ...PIC_ALIASES]);
+const CHANGE_KEYS = new Set([...CAST_KEYS, 'rename_to', 'remove']);
+/** A cast row's pictures to add, under any of those names: a path is a file, a number a picture the user sent. */
+function castPicsAsked(r) {
+  const list = [];
+  for (const k of PIC_ALIASES) {
+    const v = r?.[k];
+    if (v == null || v === '' || v === false) continue;
+    for (const a of Array.isArray(v) ? v : [v]) {
+      if (typeof a === 'string' && a.trim()) list.push({ image_path: a.trim() });
+      else if (typeof a === 'number' && a >= 1) list.push({ image: a });
+      else if (a && typeof a === 'object' && (a.image_path || a.path || a.image != null)) list.push(a.image_path || a.path ? { image_path: String(a.image_path || a.path) } : { image: Number(a.image) || 1 });
+    }
+  }
+  return list;
+}
+/** What a look's cast pictures did, for the result. */
+const castPicsDone = (look) =>
+  (look?.castPics?.length ? ` Cast pictures: ${look.castPics.map((o) => `${o.name}${o.add.length ? ` +${o.add.length}` : ''}${o.remove.length ? ` −${o.remove.length}` : ''}${o.main ? ` (main: ${o.main})` : ''}`).join('; ')} – read_persona shows each one's count.` : '') +
+  (look?.lookNotes?.length ? ` Note: ${look.lookNotes.join('; ')}.` : '') +
+  (look?.castIgnored?.length ? ` Not used (no such cast field): ${look.castIgnored.join(', ')}. A cast row takes name, aliases, appearance, loras, seed, negative, add_pictures [{ image_path } or { image: n }], remove_pictures, main_picture.` : '');
+
+/** Decision 527: the pictures a look's cast adds, read (a picture the user sent, or a file) – before the user is asked. */
+async function castPictures(look, ctx, deps) {
+  const read = (list) => Promise.all(list.map((a) => pickImage({ image: a?.image ?? (a?.image_path ? undefined : 1), image_path: a?.image_path }, ctx, deps)));
+  for (const op of look?.castPics || []) op.add = await read(op.add);
+  for (const ch of look?.castChanges || []) if (ch.pics) ch.pics.add = await read(ch.pics.add);
+  return look;
+}
+/** What cast_changes does, in words – for the question and the result. had: the cast's names now (to say added / not there). */
+function castChangesText(look, had) {
+  if (!look?.castChanges?.length) return '';
+  const known = new Set((had || []).map((n) => String(n).toLowerCase()));
+  const words = { words: 'appearance', negative: 'leave out', seed: 'seed', loras: 'LoRAs', aliases: 'other names' };
+  return look.castChanges
+    .map((c) => {
+      const there = !had || known.has(c.name.toLowerCase());
+      if (c.remove) return there ? `${c.name} taken out` : `${c.name} – not in the cast, nothing to take out`;
+      const bits = [...Object.keys(c.set).map((k) => words[k] || k), c.rename ? `renamed ${c.rename}` : '', c.pics?.add.length ? `+${c.pics.add.length} picture${c.pics.add.length === 1 ? '' : 's'}` : '', c.pics?.remove.length ? `−${c.pics.remove.length} picture${c.pics.remove.length === 1 ? '' : 's'}` : '', c.pics?.main ? `main picture ${c.pics.main}` : ''].filter(Boolean);
+      return `${c.name}${there ? '' : ' added (not in the cast before)'}${bits.length ? ` (${bits.join(', ')})` : ''}`;
+    })
+    .join('; ');
+}
+const LOOK_NAMES = { words: 'appearance', style: 'art style', negative: 'leave out', model: 'model', loras: 'LoRAs', seed: 'seed', shape: 'shape', size: 'size', expressions: 'own expressions', cast: 'cast', castPics: 'cast pictures', castChanges: 'cast changes' };
+const lookLabel = (look) => (look ? `look (${Object.keys(look).filter((k) => k !== 'castIgnored' && k !== 'lookNotes').map((k) => LOOK_NAMES[k] || k).join(', ')})` : '');
+const lookShown = (look) => (look?.style ? `\n\nArt style: ${look.style.slice(0, 300)}` : '') + (look?.words ? `\n\nAppearance: ${look.words.slice(0, 300)}` : '') + (look?.expressions?.length ? `\n\nOwn expressions: ${look.expressions.map((o) => o.name).join(', ')}` : '') + (look?.cast?.length ? `\n\nCast: ${look.cast.map((c) => `${c.name}${c.words ? ` – ${c.words.slice(0, 120)}` : ''}`).join('; ')}` : '') + (look?.castPics?.length ? `\n\nCast pictures: ${look.castPics.map((o) => `${o.name}${o.add.length ? ` +${o.add.length}` : ''}${o.remove.length ? ` −${o.remove.length}` : ''}${o.main ? ` (main: ${o.main})` : ''}`).join('; ')}` : '');
 
 /** The picture picture_settings reads: its own bytes (the file as sent, settings and all) → { bytes, label, url?, path? } */
 async function pictureSource(args, ctx, deps) {
@@ -458,7 +610,7 @@ export async function runCreatorTool(name, args, ctx, deps = {}) {
     if (set) {
       const lines = [`Settings kept in ${src.label} (${set.source}):`, `Prompt: ${set.prompt || '(none)'}`];
       if (set.negative) lines.push(`Negative prompt: ${set.negative}`);
-      const more = [set.seed != null && `seed ${set.seed}`, set.steps && `${set.steps} steps`, set.sampler && `sampler ${set.sampler}`, set.cfg != null && `CFG ${set.cfg}`, set.width && set.height && `${set.width}×${set.height}`].filter(Boolean);
+      const more = [set.seed != null && `seed ${set.seed}`, set.steps && `${set.steps} steps`, set.sampler && `sampler ${set.sampler}`, set.schedule && `schedule ${set.schedule}`, set.cfg != null && `CFG ${set.cfg}`, set.width && set.height && `${set.width}×${set.height}`].filter(Boolean);
       if (more.length) lines.push(`Also: ${more.join(', ')}.`);
       lines.push(...onPhone(set, choices), '', keep, 'A seed only gives the same picture with the same model, so keep it only with a model the phone has.');
       return { ok: true, result: lines.join('\n'), display: { path: src.label } };
@@ -488,7 +640,7 @@ export async function runCreatorTool(name, args, ctx, deps = {}) {
     const card = raw.data && raw.spec ? raw : { spec: 'chara_card_v2', spec_version: '2.0', data };
     const image = await pickImage(args, ctx, deps);
     const pics = await textPics(card.data, CARD_PIC_FIELDS, deps);
-    const look = planLook(args.look, ctx);
+    const look = await castPictures(planLook(args.look, ctx), ctx, deps);
     const n = entryCount(card.data.character_book);
     const summary = `Add the character “${card.data.name}”?\n\n${String(card.data.description).replace(/\s+/g, ' ').slice(0, 220)}…\n\n${[card.data.first_mes ? 'first message' : '', card.data.alternate_greetings?.length ? `${card.data.alternate_greetings.length} extra greetings` : '', card.data.mes_example ? 'example dialogue' : '', n ? `lorebook with ${n} entries` : '', image ? picLabel(args) : '', picsLabel(pics), lookLabel(look), toolsNote(args)].filter(Boolean).join(' · ')}${lookShown(look)}`;
     const target = args.replace ? ctx.creator.find(String(args.replace), 'character') : null;
@@ -497,7 +649,7 @@ export async function runCreatorTool(name, args, ctx, deps = {}) {
     if (no) return declined(no);
     await storePics(ctx, pics);
     const r = await ctx.creator.character(card, image, target?.id, { tools: args.tools, toolset: args.toolset, toolPicks: picksArg(args), toolKits: kitsArg(args), look: look || undefined });
-    return { ok: true, result: `${r.updated ? 'Updated' : 'Added'} ${r.name}${r.lorebook ? ` with a ${r.lorebook}-entry lorebook` : ''}${image ? ` and ${picLabel(args, true)}` : ''}.${pics.length ? ` ${pics.length === 1 ? 'The picture' : `The ${pics.length} pictures`} in its texts ${pics.length === 1 ? 'is' : 'are'} kept in the app (the text now points at card-pic:… – leave those as they are).` : ''} The user finds it in their Roleplay list.`, display: { path: r.name } };
+    return { ok: true, result: `${r.updated ? 'Updated' : 'Added'} ${r.name}${r.lorebook ? ` with a ${r.lorebook}-entry lorebook` : ''}${image ? ` and ${picLabel(args, true)}` : ''}.${pics.length ? ` ${pics.length === 1 ? 'The picture' : `The ${pics.length} pictures`} in its texts ${pics.length === 1 ? 'is' : 'are'} kept in the app (the text now points at card-pic:… – leave those as they are).` : ''} The user finds it in their Roleplay list.${castPicsDone(look)}`, display: { path: r.name } };
   }
   if (name === 'edit_persona') {
     const cur = readPersona(ctx, args.persona);
@@ -511,7 +663,7 @@ export async function runCreatorTool(name, args, ctx, deps = {}) {
     const plan = planPersonaEdit(cur, args);
     const image = await pickImage(args, ctx, deps);
     const pics = plan.card ? await textPics(plan.card, CARD_PIC_FIELDS, deps, cur.card || {}) : await textPics(plan.persona, PERSONA_PIC_FIELDS, deps, cur);
-    const look = planLook(args.look, ctx);
+    const look = await castPictures(planLook(args.look, ctx), ctx, deps);
     const tsn = toolsNote(args);
     // expression portraits drawn on the phone (decision 443): which ones, checked before the user is asked
     const draw = Array.isArray(args.draw_portraits) && args.draw_portraits.length ? ctx.creator.portraitPlan?.(cur.id, args.draw_portraits, look) : null;
@@ -523,7 +675,8 @@ export async function runCreatorTool(name, args, ctx, deps = {}) {
     // the new greetings are shown in full: they are what the chats will open with
     const greet = plan.card ? [plan.card.first_mes !== cur.card?.first_mes ? plan.card.first_mes : ''] : [plan.persona.greeting !== (cur.greeting || '') ? plan.persona.greeting : ''];
     const shown = greet.filter((g) => g && g.trim()).map((g) => `\n\nGreeting: ${g.slice(0, 400)}${g.length > 400 ? '…' : ''}`).join('');
-    const no = await approve(ctx, `Change ${cur.character ? 'the character' : 'the persona'} “${cur.name}”: ${what}?${shown}${lookShown(look)}`, 'Change it');
+    const castTxt = castChangesText(look, (cur.look?.cast || []).map((c) => c.name));
+    const no = await approve(ctx, `Change ${cur.character ? 'the character' : 'the persona'} “${cur.name}”: ${what}?${shown}${lookShown(look)}${castTxt ? `\n\nCast changes: ${castTxt}` : ''}`, 'Change it');
     if (no) return declined(no);
     await storePics(ctx, pics);
     await ctx.creator.edit(cur.id, { persona: plan.persona, card: plan.card, image, look: look || undefined, tools: typeof args.tools === 'boolean' ? args.tools : undefined, toolset: Array.isArray(args.toolset) ? args.toolset.filter((g) => GROUPS.includes(g)) : undefined, toolPicks: picksArg(args), toolKits: kitsArg(args) });
@@ -536,7 +689,7 @@ export async function runCreatorTool(name, args, ctx, deps = {}) {
       const d = await ctx.creator.drawPortraits(cur.id, draw.moods);
       drew = ` Portraits: ${d.drawn.length ? `drew ${d.drawn.join(', ')}` : 'none drawn'}${d.error ? ` – stopped: ${d.error}` : ''}.`;
     }
-    return { ok: true, result: `Changed “${cur.name}”: ${what}. Everything else is as it was.${when ? ` When it shows: ${when}.` : ''}${drew}`, display: { path: cur.name } };
+    return { ok: true, result: `Changed “${cur.name}”: ${what}. Everything else is as it was.${when ? ` When it shows: ${when}.` : ''}${drew}${castTxt ? ` Cast changes: ${castTxt}.` : ''}${castPicsDone(look)}`, display: { path: cur.name } };
   }
   if (name === 'edit_lorebook') {
     const book = ctx.creator.findLorebook(String(args.lorebook || ''));
@@ -570,7 +723,7 @@ export async function runCreatorTool(name, args, ctx, deps = {}) {
     if (!title || !prompt) throw new Error('name and prompt are required');
     const texts = { description: String(args.description || '') };
     const pics = await textPics(texts, ['description'], deps);
-    const look = planLook(args.look, ctx);
+    const look = await castPictures(planLook(args.look, ctx), ctx, deps);
     const existing = ctx.creator.find(String(args.id || title), args.id ? undefined : 'persona');
     if (existing?.ambiguous) throw new Error(lookupError(args.id || title, existing, ctx, false));
     if (existing?.character) throw new Error(`“${existing.name}” (${existing.id}) is a roleplay character – change it with save_character and replace: "${existing.id}"`);
@@ -578,7 +731,7 @@ export async function runCreatorTool(name, args, ctx, deps = {}) {
     if (no) return declined(no);
     await storePics(ctx, pics);
     const r = await ctx.creator.persona({ name: title, prompt, description: texts.description.slice(0, pics.length ? 400 : 120), emoji: String(args.emoji || '').slice(0, 4), tools: typeof args.tools === 'boolean' ? args.tools : undefined, toolset: Array.isArray(args.toolset) ? args.toolset.filter((g) => GROUPS.includes(g)) : undefined, toolPicks: picksArg(args), toolKits: kitsArg(args), image, look: look || undefined, id: existing?.id });
-    return { ok: true, result: `${r.updated ? 'Updated' : 'Added'} the persona “${title}”. The user can pick it from the persona list.`, display: { path: title } };
+    return { ok: true, result: `${r.updated ? 'Updated' : 'Added'} the persona “${title}”. The user can pick it from the persona list.${castPicsDone(look)}`, display: { path: title } };
   }
   return null;
 }

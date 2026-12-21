@@ -44,6 +44,10 @@ public class BrowserPlugin extends Plugin {
         volatile java.util.Set<String> lanAllow = java.util.Collections.emptySet();
         /** The host of the page shown now (set as it starts loading): a local address is reached only from one of them. */
         volatile String mainHost = "";
+        /** Decision 533: the ad blocker – off for this page when the assistant opened it with adblock:false; what it kept out. */
+        volatile boolean adOff;
+        final java.util.concurrent.atomic.AtomicInteger adBlocked = new java.util.concurrent.atomic.AtomicInteger();
+        volatile TextView shield; // the count on the user's screen, while the page is shown
         /**
          * What the page in use wrote to its console, as Android reports it (decision 273): from its first line, before the
          * app's page script is in (a dev server's or a deployed site's errors at load were missed), with file:line.
@@ -425,12 +429,29 @@ public class BrowserPlugin extends Plugin {
                     noteRefused(s, (r.isForMainFrame() ? "page " : "frame or file ") + r.getUrl() + " (" + why + ")");
                     return new android.webkit.WebResourceResponse("text/plain", "utf-8", 403, "Blocked", new java.util.HashMap<>(), new java.io.ByteArrayInputStream(new byte[0]));
                 }
+                // ads and trackers (decision 533): what the page loads, never the page itself
+                if (!r.isForMainFrame() && !s.adOff && AdBlock.activeFor(s.mainHost) && AdBlock.check(AdBlock.rules, r.getUrl().toString(), "https://" + s.mainHost + "/") != null) {
+                    int n = s.adBlocked.incrementAndGet();
+                    TextView sh = s.shield;
+                    if (sh != null) ui.post(() -> sh.setText("\uD83D\uDEE1 " + n));
+                    return AdBlock.blocked();
+                }
                 return null;
+            }
+
+            // what is left of the ads on the page (empty boxes, "Advertisement" labels): hidden by the lists' CSS
+            @Override
+            public void onPageCommitVisible(WebView v, String url) {
+                String host = hostOf(url);
+                if (host == null || s.adOff || !AdBlock.activeFor(host)) return;
+                String css = AdBlock.css(AdBlock.rules, host);
+                if (!css.isEmpty()) v.evaluateJavascript(AdBlock.injectScript(css), null);
             }
 
             @Override
             public void onPageStarted(WebView v, String url, Bitmap icon) {
                 s.mainHost = hostOf(url) == null ? "" : hostOf(url);
+                if (v == s.web) s.adBlocked.set(0); // counted per page
                 leaveLan(s, s.mainHost);
                 if (v == s.web) synchronized (s.console) {
                     s.console.clear(); // a new page: its own console, like the page script's log
@@ -535,6 +556,8 @@ public class BrowserPlugin extends Plugin {
     @Override
     public void load() {
         super.load();
+        final android.content.Context appCtx = getContext().getApplicationContext();
+        new Thread(() -> AdBlock.loadSaved(appCtx), "adblock-load").start(); // decision 533: the lists kept from before
         try {
             // the system file picker for a page's <input type=file> while the user has the page on screen
             pickLauncher = getActivity().registerForActivityResult(new androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(), res -> {
@@ -730,6 +753,7 @@ public class BrowserPlugin extends Plugin {
         s.siteRoot = call.getString("root", null);
         s.inject = call.getString("inject", null);
         s.loopback = call.getBoolean("loopback", false);
+        s.adOff = Boolean.FALSE.equals(call.getBoolean("adblock", true)); // decision 533: this page without the ad blocker
         // the exact local addresses this chat was allowed (decision 271): only when the page opened is one of them
         java.util.Set<String> lan = new java.util.HashSet<>();
         try {
@@ -1090,6 +1114,49 @@ public class BrowserPlugin extends Plugin {
         call.resolve(r);
     }
 
+    /** Decision 533: which compiled lists the phone has (the app sends them only when they changed). */
+    @PluginMethod
+    public void adblockState(final PluginCall call) {
+        JSObject r = new JSObject();
+        r.put("version", AdBlock.version);
+        r.put("ready", AdBlock.rules != null);
+        r.put("on", AdBlock.on);
+        call.resolve(r);
+    }
+
+    /** The compiled lists (src/adblock.js compileFilters) – read and kept off the screen's thread. */
+    @PluginMethod
+    public void adblockLoad(final PluginCall call) {
+        final String json = call.getString("json", "");
+        final String ver = call.getString("version", "");
+        final android.content.Context appCtx = getContext().getApplicationContext();
+        new Thread(() -> {
+            try {
+                AdBlock.Rules r = AdBlock.parse(json);
+                AdBlock.rules = r;
+                AdBlock.version = ver;
+                AdBlock.save(appCtx, json, ver);
+                call.resolve(new JSObject().put("ok", true));
+            } catch (Exception e) {
+                call.reject("Could not read the filter lists: " + e.getMessage());
+            }
+        }, "adblock-parse").start();
+    }
+
+    /** On or off, and the sites it is off for (Settings › Tools & agent › Ad blocker). */
+    @PluginMethod
+    public void adblockSet(final PluginCall call) {
+        AdBlock.on = call.getBoolean("on", true);
+        java.util.Set<String> off = new java.util.HashSet<>();
+        try {
+            JSArray a = call.getArray("off");
+            if (a != null) for (int i = 0; i < a.length(); i++) off.add(a.getString(i).toLowerCase(java.util.Locale.ROOT));
+        } catch (Exception ignored) {
+        }
+        AdBlock.offSites = off;
+        call.resolve();
+    }
+
     @PluginMethod
     public void status(final PluginCall call) {
         // asking must not create a page (it would count towards the limit of open pages)
@@ -1105,6 +1172,8 @@ public class BrowserPlugin extends Plugin {
             r.put("tabs", s.tabs.size());
             r.put("tab", s.tabs.indexOf(s.web));
             r.put("tabSeq", s.tabSeq);
+            r.put("adBlocked", s.adBlocked.get());
+            r.put("adOff", s.adOff);
             if (s.authAsked != null) {
                 r.put("auth", s.authAsked);
                 s.authAsked = null;
@@ -1677,6 +1746,17 @@ public class BrowserPlugin extends Plugin {
             Button done = new Button(a);
             done.setText("Done");
             done.setOnClickListener(v -> endScreen(s, mine, true));
+            // decision 533: what the ad blocker kept out of this page, like Brave's shield
+            if (AdBlock.on && AdBlock.rules != null && !s.adOff) {
+                TextView sh = new TextView(a);
+                sh.setText("\uD83D\uDEE1 " + s.adBlocked.get());
+                sh.setTextColor(0xFFD1D5DB);
+                sh.setTextSize(13);
+                sh.setPadding(p, 0, p, 0);
+                sh.setContentDescription("Ads and trackers blocked on this page");
+                bar.addView(sh);
+                s.shield = sh;
+            }
             if (s.viewing) {
                 cancel.setText("Close");
                 bar.addView(cancel); // watch-only: no Done, the assistant carries on meanwhile
@@ -2138,6 +2218,7 @@ public class BrowserPlugin extends Plugin {
     }
 
     private void endShow(Sess s, boolean done) {
+        s.shield = null;
         PluginCall c = s.pendingShow;
         s.pendingShow = null;
         s.viewing = false;

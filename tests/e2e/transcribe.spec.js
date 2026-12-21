@@ -366,7 +366,7 @@ test.describe("the speech model built for the 8 Elite's NPU", () => {
     const row = app.locator('#od-asr-list .od-row[data-id="asr-qwen3-0.6b-8elite"]');
     await expect(row.locator('.od-broken')).toContainText('Not working: it writes wrong text');
     await expect(row.locator('.od-broken')).toContainText('Run on: NPU (experimental)');
-    await expect(row.locator('button', { hasText: 'Delete' })).toHaveCount(1);
+    await expect(row.locator('button[aria-label="Delete"]')).toHaveCount(1);
     await expect(row.locator('button', { hasText: 'Transcribe' })).toHaveCount(0);
     await expect(app.locator('#od-asr-list .od-row[data-id="asr-qwen3-0.6b"] button', { hasText: 'Transcribe' })).toHaveCount(1);
   });
@@ -385,7 +385,7 @@ test.describe('the 0.6B once run by LiteRT-LM Omni', () => {
     await app.click('#asr-models');
     const row = app.locator('#od-asr-list .od-row[data-id="asr-qwen3-0.6b-litert"]');
     await expect(row.locator('.od-broken')).toContainText('Chronicle no longer runs it');
-    await expect(row.locator('button', { hasText: 'Delete' })).toHaveCount(1);
+    await expect(row.locator('button[aria-label="Delete"]')).toHaveCount(1);
     await expect(row.locator('button', { hasText: 'Transcribe' })).toHaveCount(0);
   });
 });

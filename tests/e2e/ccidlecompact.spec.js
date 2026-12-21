@@ -36,38 +36,33 @@ async function openCard(app, start) {
   await app.locator('#cc-box summary').click();
   await expect(app.locator('#cc-status')).toContainText('✓ Claude Code 2.1.325 installed');
 }
-const box = (app) => app.locator('#cc-idle-compact');
+const settingsNow = (app) =>
+  app.evaluate(() => new Promise((res) => {
+    const r = indexedDB.open('chronicle');
+    r.onsuccess = () => {
+      const q = r.result.transaction('kv').objectStore('kv').get('settings');
+      q.onsuccess = () => res(q.result);
+    };
+  }));
+const agentBox = (app) => app.locator('#cc-idle-agent');
+const rpBox = (app) => app.locator('#cc-idle-rp');
 
-test('the switch turns Claude Code’s idle compaction off and on again, and shows what the file says', async ({ app }) => {
-  await openCard(app, '');
+// Decision 538 (owner: "can we do selective auto idle compaction? Claude code in agent chat, yes. Claude code roleplay chat
+// no. settings for these too."): two switches, Chronicle's own – sent with each chat's session, settings.json not touched
+test('idle compaction: on for agent chats and off for roleplays by default, each switched on its own', async ({ app }) => {
+  await openCard(app, 'off'); // what settings.json says no longer decides it
   await expect(app.locator('#cc-idle-row')).toBeVisible();
-  await expect(box(app)).toBeChecked(); // not in the file: Claude Code's default, on
-  await box(app).uncheck();
-  await expect(app.locator('#toast')).toContainText('Claude Code no longer compacts chats left alone.');
-  await expect(box(app)).not.toBeChecked();
-  const cmds = await app.evaluate(() => globalThis.__cc.cmds);
-  expect(cmds).toHaveLength(1);
-  expect(cmds[0]).toContain('${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json');
-  expect(cmds[0].trim()).toMatch(/ off idleCompaction$/);
-  // read back from Linux when the card is checked again
+  await expect(agentBox(app)).toBeChecked();
+  await expect(rpBox(app)).not.toBeChecked();
+  await rpBox(app).check();
+  await expect(app.locator('#toast')).toContainText('Idle compaction on for roleplays.');
+  await agentBox(app).uncheck();
+  await expect(app.locator('#toast')).toContainText('Idle compaction off for agent chats.');
+  await expect.poll(async () => { const p = (await settingsNow(app)).prefs; return [p.ccIdleAgent, p.ccIdleRp]; }).toEqual([false, true]);
+  expect(await app.evaluate(() => globalThis.__cc.cmds)).toEqual([]); // nothing written in Linux
   await app.click('#cc-recheck');
-  await expect(box(app)).not.toBeChecked();
-  await box(app).check();
-  await expect(app.locator('#toast')).toContainText('Claude Code compacts long chats left alone again.');
-  expect((await app.evaluate(() => globalThis.__cc.cmds)).at(-1).trim()).toMatch(/ on idleCompaction$/);
-});
-
-test('set off by hand, it shows off; a settings.json that is not JSON is not touched', async ({ app }) => {
-  await openCard(app, 'off');
-  await expect(box(app)).not.toBeChecked();
-  await app.evaluate(() => (globalThis.__ccIdleFail = true));
-  await box(app).click(); // not check(): it goes back to unchecked
-  await expect(app.locator('#toast')).toContainText('Could not change it: its settings.json is not valid JSON');
-  await expect(box(app)).not.toBeChecked(); // back to what the file says
-  await app.evaluate(() => (globalThis.__cc.idle = 'unreadable'));
-  await app.click('#cc-recheck');
-  await expect(box(app)).toBeDisabled();
-  await expect(app.locator('#cc-idle-note')).toContainText('could not be read');
+  await expect(agentBox(app)).not.toBeChecked();
+  await expect(rpBox(app)).toBeChecked();
 });
 
 // decision 498: Claude's own memory (auto memory) switched the same way, beside idle compaction
@@ -82,11 +77,11 @@ test('the switch turns Claude Code’s own memory off and on again, apart from i
   expect(cmds).toHaveLength(1);
   expect(cmds[0]).toContain('# ocm-claude auto-memory');
   expect(cmds[0].trim()).toMatch(/ off autoMemoryEnabled$/);
-  // idle compaction is untouched, and both read back from Linux
-  await expect(box(app)).toBeChecked();
+  // idle compaction is untouched (it is Chronicle's own now), and memory reads back from Linux
+  await expect(agentBox(app)).toBeChecked();
   await app.click('#cc-recheck');
   await expect(mem).not.toBeChecked();
-  await expect(box(app)).toBeChecked();
+  await expect(agentBox(app)).toBeChecked();
   await mem.check();
   await expect(app.locator('#toast')).toContainText('Claude Code keeps its own memory notes again.');
   cmds = await app.evaluate(() => globalThis.__cc.cmds);

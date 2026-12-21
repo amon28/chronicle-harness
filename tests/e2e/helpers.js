@@ -70,7 +70,7 @@ export async function send(page, text) {
   await page.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 30_000 });
 }
 
-export const lastRequest = async (request) => (await (await request.get(MOCK + '/__requests')).json()).filter((r) => r.messages).pop();
+export const lastRequest = async (request) => (await (await request.get(MOCK + '/__requests')).json()).filter((r) => r.messages || r.input).pop(); // input: a Responses-API request (decision 551)
 
 export const closeSheets = (page) => page.evaluate(() => document.querySelectorAll('.sheet.open').forEach((x) => x.querySelector('[data-close]')?.click()));
 

@@ -511,6 +511,102 @@ describe('a GGUF model on llama.cpp', () => {
     ondevice.setHelpersOnPhone([]);
     ondevice.setCustomModels([]);
   });
+  // decision 544: a vision file ("mmproj…") from the model's repo, or ggml-org's Gemma 4 one, lets it read pictures
+  it('a vision file pairs with the models of its repo (or a Gemma 4 of its size), is not a model, and makes it take pictures', () => {
+    const repo = 'huihui-ai/Huihui-gemma-4-E2B-it-qat-q4_0-unquantized-abliterated-GGUF';
+    const commit = 'c'.repeat(40);
+    const main = { id: 'hf-cccccccccccc', engine: 'llama', repo, commit, path: 'Huihui-gemma-4-E2B-it-qat-q4_0-unquantized-abliterated-Q4_K.gguf', size: 3.4e9, sha256: 'c'.repeat(64), name: 'Huihui-gemma-4-E2B-Q4_K' };
+    const vis = { id: 'hf-dddddddddddd', engine: 'llama', repo, commit, path: 'mmproj-model-bf16.gguf', size: 987e6, sha256: 'd'.repeat(64), name: 'mmproj-model-bf16' };
+    const other = { id: 'hf-eeeeeeeeeeee', engine: 'llama', repo: 'someone/Other-GGUF', commit, path: 'Other-Q4_K_M.gguf', size: 2e9, sha256: 'e'.repeat(64), name: 'Other' };
+    expect(ondevice.isVisionGguf(vis)).toBe(true);
+    expect(ondevice.isVisionGguf({ path: 'mmproj-gemma-4-E2B-it-Q8_0.gguf', size: 5e8 })).toBe(true);
+    expect(ondevice.isVisionGguf(main)).toBe(false);
+    expect(ondevice.isVisionGguf({ path: 'gemmammprojector.gguf', size: 5e8 })).toBe(false); // the word, not a part of one
+    ondevice.setCustomModels([main, vis, other]);
+    expect(ondevice.allTextModels().map((m) => m.id)).not.toContain(vis.id);
+    expect(ondevice.customVisions().map((m) => m.id)).toEqual([vis.id]);
+    expect(ondevice.customVisions()[0].desc).toMatch(/Vision file – lets the models of huihui-ai\/Huihui-gemma-4-E2B/);
+    const m = ondevice.textModelById(main.id);
+    // its own repo's first, then ggml-org's E2B one (by its name); none on the phone yet
+    expect(ondevice.visionsFor(m).map((v) => v.id)).toEqual([vis.id, 'vision-gemma4-e2b']);
+    expect(ondevice.visionOn(m)).toBeNull();
+    expect(ondevice.tuned(m).vision).toBeUndefined();
+    // ggml-org's on the phone: used (the one on the phone comes first)
+    ondevice.setHelpersOnPhone(['vision-gemma4-e2b.gguf']);
+    expect(ondevice.visionOn(m)?.id).toBe('vision-gemma4-e2b');
+    expect(ondevice.tuned(m).vision).toBe('vision-gemma4-e2b.gguf');
+    ondevice.setHelpersOnPhone([`${vis.id}.gguf`, 'vision-gemma4-e2b.gguf']);
+    expect(ondevice.visionOn(m)?.id).toBe(vis.id); // both: its own repo's
+    // by what the engine read: an E4B-wide Gemma 4 gets the E4B one, whatever its name
+    ondevice.setModelInfo({ [main.id]: { arch: 'gemma4', nEmbd: 2560 } });
+    expect(ondevice.visionsFor(m).map((v) => v.id)).toEqual([vis.id, 'vision-gemma4-e4b']);
+    ondevice.setModelInfo({});
+    // another repo's model: none of these
+    expect(ondevice.visionsFor(ondevice.textModelById(other.id))).toEqual([]);
+    // the model list says it takes pictures only with its vision file on the phone
+    const listed = (on) => {
+      ondevice.setHelpersOnPhone(on);
+      return mod.localModels({ [main.id]: { at: 1 }, [other.id]: { at: 1 } }).find((x) => x.id === `local:${main.id}`)?.modalities.input;
+    };
+    expect(listed([`${vis.id}.gguf`])).toContain('image/png');
+    expect(listed([])).toEqual(['text']);
+    // search never suggests it as the model to chat with
+    expect(ondevice.suggestedFile([{ path: vis.path, size: vis.size, quant: 'BF16' }, { path: main.path, size: main.size, quant: 'Q4_K' }], null, {}).path).toBe(main.path);
+    ondevice.setHelpersOnPhone([]);
+    ondevice.setCustomModels([]);
+  });
+  it('the chat goes with its newest pictures (decision 544): the older ones are noted, and each counts against the room', () => {
+    const pic = (n) => ({ type: 'image_url', image_url: { url: `data:image/png;base64,P${n}` } });
+    const chat = [
+      { role: 'system', content: 'Be brief.' },
+      { role: 'user', content: [{ type: 'text', text: 'Look at these.' }, pic(1), pic(2)] },
+      { role: 'assistant', content: 'Two pictures.' },
+      { role: 'user', content: [pic(3), { type: 'text', text: 'And this one?' }] },
+    ];
+    const out = ondevice.llamaMessages(chat, 4096, 512, 1, 2);
+    const users = out.filter((x) => x.role === 'user');
+    expect(users[0].images).toEqual(['data:image/png;base64,P2']); // the newest two of the chat: P2 and P3
+    expect(users[0].content).toMatch(/\[A picture was here\.\]/);
+    expect(users[1].images).toEqual(['data:image/png;base64,P3']);
+    expect(users[1].content).toBe('And this one?');
+    // no vision file: none are sent, and each turn says pictures were there
+    const none = ondevice.llamaMessages(chat, 4096, 512, 1, 0);
+    expect(none.some((x) => x.images)).toBe(false);
+    expect(none.find((x) => x.role === 'user').content).toMatch(/\[2 pictures were here\.\]/);
+    // a message that is only a picture is kept
+    const only = ondevice.llamaMessages([{ role: 'user', content: [pic(9)] }], 4096, 512, 1, 4);
+    expect(only).toEqual([{ role: 'user', content: '', images: ['data:image/png;base64,P9'] }]);
+    // the pictures take their room: a long history is cut sooner with them than without
+    const long = Array.from({ length: 40 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `Message ${i} `.repeat(30) }));
+    const withPics = [...long, { role: 'user', content: [pic(1), pic(2), pic(3), pic(4), { type: 'text', text: 'What now?' }] }];
+    expect(ondevice.llamaMessages(withPics, 4096, 512, 1, 4).length).toBeLessThan(ondevice.llamaMessages(withPics, 4096, 512, 1, 0).length);
+  });
+  it('a model with its vision file gets the pictures as files, and the vision file by name (decision 544)', async () => {
+    const repo = 'huihui-ai/Huihui-gemma-4-E2B-it-qat-q4_0-unquantized-abliterated-GGUF';
+    const commit = 'c'.repeat(40);
+    const main = { id: 'hf-cccccccccccc', engine: 'llama', repo, commit, path: 'Huihui-gemma-4-E2B-it-qat-q4_0-unquantized-abliterated-Q4_K.gguf', size: 3.4e9, sha256: 'c'.repeat(64), name: 'Huihui-gemma-4-E2B-Q4_K' };
+    const vis = { id: 'hf-dddddddddddd', engine: 'llama', repo, commit, path: 'mmproj-model-bf16.gguf', size: 987e6, sha256: 'd'.repeat(64), name: 'mmproj-model-bf16' };
+    mod.syncOnDevice({ custom: [main, vis], installed: { [main.id]: { at: 1 }, [vis.id]: { at: 1 } } });
+    const messages = [{ role: 'user', content: [{ type: 'text', text: 'What is this?' }, { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,/9j/AAAA' } }] }];
+    const p = run({ model: `local:${main.id}`, messages });
+    await new Promise((r) => setTimeout(r, 30));
+    const c = calls_().at(-1);
+    expect(c.vision).toBe(`${vis.id}.gguf`);
+    expect(c.messages.at(-1).images).toEqual(['/9j/AAAA']); // the file itself, without its data: prefix
+    emit('done', { id: c.id, text: 'A cat.', pictures: 1 });
+    await p;
+    // its vision file gone: no pictures, and no file asked for
+    mod.syncOnDevice({ custom: [main, vis], installed: { [main.id]: { at: 1 } } });
+    const p2 = run({ model: `local:${main.id}`, messages });
+    await new Promise((r) => setTimeout(r, 30));
+    const c2 = calls_().at(-1);
+    expect(c2.vision).toBe('');
+    expect(c2.messages.at(-1).images).toBeUndefined();
+    expect(c2.messages.at(-1).content).toMatch(/A picture was here/);
+    emit('done', { id: c2.id, text: 'ok' });
+    await p2;
+    mod.syncOnDevice({ custom: [], installed: {} });
+  });
   // decision 347: a helper model for a Gemma 4 GGUF without its own MTP head
   it('a Gemma 4 GGUF is paired with its helper by what the engine read, else by its name; the speed test says what fell back', () => {
     const g = { id: 'hf-111111111111', engine: 'llama', custom: true, name: 'Huihui-gemma-4-E2B-it-abliterated-Q4_0', file: 'hf-111111111111.gguf', ctx: 4096 };

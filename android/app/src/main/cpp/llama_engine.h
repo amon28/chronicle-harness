@@ -13,6 +13,9 @@ namespace chronicle {
 struct ChatMsg {
     std::string role;
     std::string content;
+    // pictures with this message (decision 544): each a whole image file (JPEG, PNG…), read by the model's vision file
+    // (its mmproj) and put before the message's text. Without a vision file they are left out, and a note says so.
+    std::vector<std::string> images = {};
 };
 
 struct LoadOpts {
@@ -86,6 +89,11 @@ void set_threads(Engine *e, int n_threads);
  * A chat that ends on the model's own message continues that message (the template's continuation), not a new one.
  */
 std::string generate(Engine *e, const std::vector<ChatMsg> &chat, const GenOpts &g, const std::function<void(const std::string &)> &on_text);
+/**
+ * The model's vision file (its mmproj GGUF, decision 544), or "" for none. Only remembered here: it is loaded the first
+ * time a chat brings a picture, so a model whose chats have none never spends its memory.
+ */
+void set_vision(Engine *e, const std::string &mmproj_path);
 /** {"desc","ctxTrain","params","template","mtp","memory","backend"} */
 std::string info(Engine *e);
 /**

@@ -55,10 +55,12 @@ const NEVER = new Set([
   'pc_write',
   'pc_edit',
   'pc_shell',
+  'pc_screen',
   'pc_job',
   'goal',
   'ralph_loop',
   'schedule_task',
+  'start_chat', // decision 520: only the chat's own assistant starts chats
   'search_chats',
   'read_chat',
   'propose_plan',

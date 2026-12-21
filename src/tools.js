@@ -1,11 +1,12 @@
 // Tools the model can call in agent mode, and how they run.
-import { cleanMaskAreas, SAMPLERS } from './ondevice.js';
+import { cleanMaskAreas, SAMPLERS, SCHEDULES } from './ondevice.js';
 const IMAGE_SAMPLERS = SAMPLERS.map(([k]) => k); // decision 435: Anima Turbo's newer ones too
 import { imageChoicesText, parseLoraArgs } from './imagechoices.js';
 import { loraLine, MAX_LORAS } from './loras.js';
 import { githubPrompt } from './github.js';
 import { oldSnippetDate, research, weakMatch } from './websearch.js';
 import { readUrl, formatRead, enforceOperators } from './webread.js';
+import { SHOT_DIR, ttlWords } from './shotttl.js';
 import { takeScreenshot, VIEWS } from './screenshot.js';
 import { canFetchAnySite } from './api.js';
 import { callTool as mcpCall } from './mcp.js';
@@ -27,6 +28,7 @@ import { doctorDefs, runDoctorTool } from './doctor.js';
 import { finishSurface } from './surface.js';
 import { sha256Hex, shortHash } from './hash.js';
 import { delegateDefs, delegatePrompt, runDelegate } from './delegate.js';
+import { runStartChat, startChatDefs, startChatPrompt } from './startchat.js';
 import { claudeCodeDefs, claudeCodePrompt, runClaudeCodeTool } from './cctask.js';
 import { modAuthorDefs, modAuthorPrompt, runModAuthorTool } from './modtools.js';
 import { skillDefs as agentSkillDefs, skillsPrompt, runSkillTool } from './skills.js';
@@ -195,18 +197,23 @@ export function toolDefs(enabled, extra = []) {
           shape: { type: 'string', enum: ['square', 'portrait', 'landscape'], description: "square, portrait (a standing figure, a phone wallpaper) or landscape (a scene, a wide view); the short side is about ¾ of the long one (9:16 on Anima Turbo models); the result says the size made. Default: the user's setting" },
           size: { type: 'integer', enum: [256, 384, 512, 768, 1024, 1152], description: "The long side in pixels. Default: the user's setting. Larger than 512 only where the phone's model makes it (its NPU build, SDXL, Z-Image, FLUX, Anima Turbo); 1152 only on an Anima Turbo build that holds 896×1152. Otherwise the nearest size it makes is used, and the result says so" },
           quality: { type: 'string', enum: ['fast', 'good', 'best', 'finest'], description: "For the usual models: fast = 12 steps, good = 20, best = 30, finest = 50 (slow). A model made for its own few steps (listed above with the counts it takes) keeps them – give steps instead. Default: the user's setting" },
-          steps: { type: 'integer', description: "Optional: the number of steps exactly; a model made for a few step counts takes the nearest of them. Default: the user's setting (listed above per model)" },
+          steps: { type: 'integer', description: "Optional: the number of steps exactly (1–50; a model made for a few step counts, like Anima Turbo, takes 1–32: more than it was made for is slower and only sometimes finer). Default: the user's setting (listed above per model)" },
           cfg: { type: 'number', description: "Optional: how closely it follows the prompt (1–15): lower is looser, higher sticks to the words. Usual models 5–9; the fast and Turbo ones are made for 1 (1.5–3 at most, and above 1 they take twice as long). Default: the user's setting (listed above per model)" },
           seed: { type: 'integer', description: '0 to 2147483647. Leave out for a new picture. To make a variation of one you made, give its seed (in the result) with a changed prompt: the layout stays' },
           sampler: { type: 'string', enum: IMAGE_SAMPLERS, description: "dpm = DPM++ 2M, sharp; dpm_karras cleaner at few steps; dpm_sde more detail; euler steady; euler_a softer and more varied; lcm only for fast 8-step models; er_sde and res_multistep for Anima Turbo. Each model has only some (listed above). Default: the user's setting (Z-Image/FLUX use their own)" },
+          schedule: { type: 'string', enum: SCHEDULES.map(([k]) => k), description: "Optional: the noise schedule (ComfyUI's scheduler, A1111's schedule type) – e.g. when a model's or LoRA's page recommends one. Anima Turbo has simple (as it was made), normal, sgm_uniform, karras, exponential and beta; the usual models normal and karras; others keep their own. Default: the user's setting" },
           start_from: { type: 'string', description: 'Optional: a picture in the workspace to start from (e.g. images/image-42.png, a photo the user gave) – the new picture keeps its layout and changes it as the prompt says. With an Anima Turbo model that has no picture encoder it is a guide: its layout and pose are kept and everything else is drawn anew from the prompt (no change amount, no mask); one with a picture encoder starts from it like the others (change amount and mask work)' },
-          change: { type: 'number', description: 'With start_from: how much to change it, 0.1 (a touch) to 0.95 (only the layout stays); default 0.6. With a mask it applies to the masked part only (default 0.85: redrawn freely; lower keeps more of it)' },
-          mask: { type: 'string', description: "Optional, with start_from – inpainting: a black-and-white picture in the workspace, the start picture's shape, white where it is to be made anew and black where it is kept exactly (e.g. one you drew with the shell). The prompt should describe the whole picture as it should be" },
+          change: { type: 'number', description: 'With start_from: how much to change it, 0.1 (a touch) to 0.95 (only the layout stays); default 0.6. With a mask it applies to the masked part only, up to 1 (default 0.85; 1 draws something new there from nothing – use it to replace or add a thing; 0.4–0.6 to restyle what is there and keep its shape and colours)' },
+          mask: { type: 'string', description: "Optional, with start_from – inpainting: a black-and-white picture in the workspace, the start picture's shape, white where it is to be made anew and black where it is kept exactly (e.g. one you drew with the shell). The prompt should describe the whole picture as it should be, with the new part in it" },
           mask_areas: {
             type: 'array',
-            description: 'Optional, with start_from – inpainting without a mask file: the parts to make anew, as fractions of the start picture (x, y from its top left; 0–1), each a box or an oval; the rest is kept exactly. E.g. a face: [{"x":0.35,"y":0.1,"w":0.3,"h":0.3,"shape":"oval"}]',
+            description: 'Optional, with start_from – inpainting without a mask file: the parts to make anew, as fractions of the start picture (x, y from its top left; 0–1), each a box or an oval; the rest is kept exactly. E.g. a face: [{"x":0.35,"y":0.1,"w":0.3,"h":0.3,"shape":"oval"}]. Cover the whole thing with a little room (a hat: the head too; a hand: the wrist) – a tight box leaves its edges in the old picture. Unsure where things are? Use preview_mask first',
             items: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' }, w: { type: 'number' }, h: { type: 'number' }, shape: { type: 'string', enum: ['box', 'oval'] } }, required: ['x', 'y', 'w', 'h'] },
           },
+          mask_grow: { type: 'integer', description: 'Optional, with a mask: pixels the mask grows by before it is made (0–64; default about 1/96 of the long side, 5–11) – more when the old thing peeks out around the new one' },
+          mask_feather: { type: 'integer', description: 'Optional, with a mask: pixels over which the new part fades into the kept picture (0–64; default the same as mask_grow) – more for a softer seam, 0 for a hard edge' },
+          close_up: { type: 'boolean', description: 'Optional, with a mask (default true): a small part (under about 70% of the picture each way) is made close up – its area cut out, enlarged to the full size, made anew and put back – so a face or a hand gets the detail of the whole picture. false makes it at the picture\'s own scale' },
+          preview_mask: { type: 'boolean', description: 'Optional, with start_from and a mask: make nothing, only show the start picture with the part to change in red (and the close-up area in yellow) to check it before making it' },
           upscale: { type: 'boolean', description: 'Also make it 4× bigger and sharper (a 512 picture becomes 2048, a 1024 one 4096; one over 1024 a side cannot be) on the NPU – only when the user asks for a big or sharp picture; needs an upscaler on the phone' },
         },
         ['prompt'],
@@ -228,6 +235,7 @@ export function toolDefs(enabled, extra = []) {
   if (enabled.autonomy) t.push(...scriptDefs());
   if (enabled.planMode) t.push(...proposePlanDefs());
   if (enabled.autonomy) t.push(...goalDefs(), ...scheduleDefs(enabled.private), ...(enabled.delegate ? ralphDefs() : []));
+  if (enabled.autonomy && !enabled.helper) t.push(...startChatDefs()); // decision 520
   if (enabled.browser) t.push(...browserDefs());
   if (enabled.shell) t.push(...shellDefs(), ...shellJobDefs());
   if (enabled.preview) t.push(previewDef());
@@ -285,6 +293,7 @@ export function deferredSections(enabled) {
   const out = [];
   if (enabled.claudecode) out.push({ key: 'claudecode', names: ['claude_code'], text: claudeCodePrompt() });
   if (enabled.autonomy) out.push({ key: 'schedule', names: ['schedule_task'], text: schedulePrompt() });
+  if (enabled.autonomy && !enabled.helper) out.push({ key: 'startchat', names: ['start_chat'], text: startChatPrompt() });
   if (enabled.autonomy && enabled.delegate) out.push({ key: 'ralph', names: ['ralph_loop'], text: RALPH_LINE });
   if (enabled.creator) out.push({ key: 'creator', names: ['roleplay_presets', 'test_roleplay_reply', 'edit_persona', 'edit_lorebook', 'list_personas', 'read_persona', 'picture_settings', 'save_character', 'save_lorebook', 'save_persona', 'shortcuts', 'manage_mcp', 'read_lorebook'], text: creatorPrompt() });
   if (enabled.web && enabled.delegate) out.push({ key: 'research', names: ['deep_research'], text: deepResearchPrompt() });
@@ -369,6 +378,7 @@ export function toolsSystemPrompt(enabled, fileCount, phoneFolder, phoneMode, la
     const g = goalPrompt(enabled.goal);
     if (g) lines.push(g);
     if (now('schedule')) lines.push(schedulePrompt());
+    if (!enabled.helper && now('startchat')) lines.push(startChatPrompt());
     if (now('script')) lines.push(scriptPrompt());
     lines.push('- When the user refers to something from another chat ("like we did before", "the script from last week"), find it with search_chats and read_chat instead of guessing.');
     if (enabled.delegate && now('ralph')) lines.push(RALPH_LINE);
@@ -807,11 +817,22 @@ export async function runTool(call, ctx) {
   const startedAt = Date.now();
   let res = await runToolInner(call, ctx);
   res = spillResult(res, call.name, ctx.workspace);
+  res = shotNote(res, ctx.settings?.prefs?.shotHours ?? 24);
   try {
     return await finishSurface(res, { tool: call.name, startedAt });
   } catch {
     return res; // evidence must never cost the result
   }
+}
+
+/**
+ * Decision 518: a result that saved a screenshot in /workspace/output/screenshots/ says it is temporary – so the agent
+ * moves one the user wants elsewhere, and does not point the user at a file that will be gone.
+ */
+export function shotNote(res, hours) {
+  const words = ttlWords(hours);
+  if (!words || !res || typeof res.result !== 'string' || !res.result.includes('/' + SHOT_DIR)) return res;
+  return { ...res, result: `${res.result}\n\n(Screenshots in /workspace/${SHOT_DIR} are temporary: deleted ${words} after they were taken. To keep one for the user, move it out of that folder, e.g. to /workspace/output/.)` };
 }
 
 const NO_SPILL = new Set(['read_file']); // it pages itself (offset / start_line)
@@ -1036,6 +1057,7 @@ async function runToolInner(call, ctx) {
         const cfg = args.cfg == null || args.cfg === '' || !Number.isFinite(Number(args.cfg)) ? null : Number(args.cfg); // else the Image tab's
         ctx.onStatus?.('making the picture on the phone…');
         const sampler = IMAGE_SAMPLERS.includes(args.sampler) ? args.sampler : '';
+        const schedule = SCHEDULES.some(([k]) => k === args.schedule) ? args.schedule : '';
         const startFrom = String(args.start_from || '').trim().slice(0, 300);
         const change = args.change == null || args.change === '' || !Number.isFinite(Number(args.change)) ? null : Number(args.change);
         // inpainting (decision 325): a mask file, or areas of the start picture; the rest is kept exactly
@@ -1057,13 +1079,24 @@ async function runToolInner(call, ctx) {
         // decision 412: the model and LoRAs by name (matched to the phone's in models-ui)
         const model = String(args.model || '').trim().slice(0, 200);
         const loras = parseLoraArgs(args.loras);
-        const r = await ctx.makeImage({ prompt, negative: String(args.negative || '').slice(0, 500), steps, quality, size, shape, cfg, seed: args.seed, sampler, startFrom, strength: change, maskFrom, maskAreas, upscale: args.upscale === true, workspace: ctx.workspace, signal: ctx.signal, onStatus: (t) => ctx.onStatus?.(t), onProgress: ctx.onProgress, ...(model ? { model } : {}), ...(loras.length ? { loras } : {}) });
+        const r = await ctx.makeImage({ prompt, negative: String(args.negative || '').slice(0, 500), steps, quality, size, shape, cfg, seed: args.seed, sampler, schedule, startFrom, strength: change, maskFrom, maskAreas, maskGrow: args.mask_grow, maskFeather: args.mask_feather, maskFocus: args.close_up !== false, maskPreview: args.preview_mask === true, upscale: args.upscale === true, workspace: ctx.workspace, signal: ctx.signal, onStatus: (t) => ctx.onStatus?.(t), onProgress: ctx.onProgress, ...(model ? { model } : {}), ...(loras.length ? { loras } : {}) });
+        // decision 542: the part to change shown first, nothing made
+        if (r.maskPreview) {
+          const how = `The mask on ${startFrom} at ${r.width}×${r.height} (as ${r.model} would make it): red is made anew – grown ${r.grow} px, its edge softened over ${r.feather} px; the rest is kept exactly.${r.area ? ` It is small, so it would be made close up: the dashed yellow box (${r.area.w}×${r.area.h} at ${r.area.x},${r.area.y}) enlarged to ${r.width}×${r.height}, then put back.` : ''} Nothing was made: call make_image again without preview_mask to make it (move or resize mask_areas first if the red is off).`;
+          const images = [{ path: `${startFrom} – mask preview`, url: r.maskPreview }];
+          if (!ctx.vision) {
+            if (!ctx.describeImages) return { ok: true, result: `${how} (This model cannot see the preview and no vision model is set.)`, display: { path: startFrom } };
+            const { text, model } = await ctx.describeImages(images, 'The red tint marks the part of this picture that will be redrawn. Say exactly what the red covers and what it misses (which parts of which objects or people), and where the dashed yellow box is.', ctx.signal);
+            return { ok: true, result: `${how}\n\nWhat the red covers, by ${model} (you cannot see images directly):\n\n${clip(text)}`, display: { path: startFrom } };
+          }
+          return { ok: true, result: `${how} Showing the preview in the next message.`, images, display: { path: startFrom, shown: [{ url: r.maskPreview, name: 'mask-preview.png', path: '' }], caption: 'The part to change (red)' } };
+        }
         const name = `image-${r.seed}${r.upscaled ? '-4x.jpg' : '.png'}`;
         // decision 359: Anima Turbo follows the picture's layout and pose instead of changing it by an amount
-        const from = r.change != null ? ` from ${startFrom}, changed ${Math.round(r.change * 100)}%${r.painted ? ' of the masked part (the rest kept as it was)' : ''}` : r.guide != null ? ` following the layout and pose of ${startFrom} (everything else drawn anew from the prompt)` : '';
+        const from = r.change != null ? ` from ${startFrom}, changed ${Math.round(r.change * 100)}%${r.painted ? ` of the masked part (the rest kept as it was${r.maskEdge != null ? `; the mask grown ${r.maskEdge} px with a soft edge` : ''}${r.closeUp ? `, and made close up at ${r.closeUp}× then put back` : ''})` : ''}` : r.guide != null ? ` following the layout and pose of ${startFrom} (everything else drawn anew from the prompt)` : '';
         return {
           ok: true,
-          result: `Made a ${r.width}×${r.height} picture${from} with ${r.model} on the phone (${r.seconds} s, ${r.steps} steps, CFG ${r.cfg}${r.cfgSteps ? ` on the first ${r.cfgSteps} steps` : ''}, ${r.samplerName || (r.sampler === 'euler_a' ? 'Euler a' : r.sampler || 'DPM++ 2M')}, seed ${r.seed}${r.loras?.length ? `, LoRA ${loraLine(r.loras)}` : ''}${r.upscaled ? ', made 4× sharper' : ''}).${r.triggersAdded?.length ? ` Trigger words added to the prompt: ${r.triggersAdded.join(', ')}.` : ''}${r.loraNote ? ` LoRA: ${r.loraNote}.` : ''} It is shown to the user under your reply now – do not describe it as if they cannot see it, and do not paste a link.${r.saved ? ` It is saved in this chat's workspace as ${r.saved}.` : ''}${r.upscaleNote ? ` ${r.upscaleNote}` : ''}${r.notUsed?.length ? ` Not used as asked: ${r.notUsed.join('; ')}.` : ''} For a variation of it, call again with seed ${r.seed} and a changed prompt; to change it, call with start_from ${r.saved || 'its path'}.`,
+          result: `Made a ${r.width}×${r.height} picture${from} with ${r.model} on the phone (${r.seconds} s, ${r.steps} steps, CFG ${r.cfg}${r.cfgSteps ? ` on the first ${r.cfgSteps} steps` : ''}, ${r.samplerName || (r.sampler === 'euler_a' ? 'Euler a' : r.sampler || 'DPM++ 2M')}${r.schedule && !/_karras$/.test(r.sampler || '') ? ` on the ${r.schedule} schedule` : ''}, seed ${r.seed}${r.loras?.length ? `, LoRA ${loraLine(r.loras)}` : ''}${r.upscaled ? ', made 4× sharper' : ''}).${r.triggersAdded?.length ? ` Trigger words added to the prompt: ${r.triggersAdded.join(', ')}.` : ''}${r.loraNote ? ` LoRA: ${r.loraNote}.` : ''} It is shown to the user under your reply now – do not describe it as if they cannot see it, and do not paste a link.${r.saved ? ` It is saved in this chat's workspace as ${r.saved}.` : ''}${r.upscaleNote ? ` ${r.upscaleNote}` : ''}${r.notUsed?.length ? ` Not used as asked: ${r.notUsed.join('; ')}.` : ''} For a variation of it, call again with seed ${r.seed} and a changed prompt; to change it, call with start_from ${r.saved || 'its path'}.`,
           display: { path: r.saved || name, shown: [{ url: r.url, name, path: r.saved || '' }], caption: `${prompt.slice(0, 200)} · ${r.width}×${r.height} · seed ${r.seed}` },
         };
       }
@@ -1276,6 +1309,7 @@ async function runToolInner(call, ctx) {
           return { ok: true, result: `Chat "${c.title || 'Untitled'}":\n` + chatTranscript(c, { from: Number(args.from) || 0, maxChars: Math.max(2000, Math.min(30000, Number(args.max_chars) || 12000)) }), display: { path: c.title || c.id } };
         }
         if (call.name === 'schedule_task') return runScheduleTool(args, ctx);
+        if (call.name === 'start_chat') return await runStartChat(args, ctx);
         if (call.name === 'ralph_loop') return await runRalph(args, ctx);
         if (call.name === 'shell') return await runShellTool(args, ctx);
         if (call.name === 'shell_job') return await runShellJobTool(args, ctx);
@@ -1418,6 +1452,7 @@ export const TOOL_LABELS = {
   search_chats: ['🗂', 'Searched your chats'],
   read_chat: ['🗂', 'Read a chat'],
   schedule_task: ['⏰', 'Scheduled'],
+  start_chat: ['↗', 'Started a chat'],
   ralph_loop: ['🔁', 'Ralph loop'],
   grep_files: ['🔎', 'Searched files'],
   glob_files: ['📁', 'Found files'],
@@ -1461,6 +1496,7 @@ export const TOOL_LABELS = {
   pc_write: ['📤', 'Saved to the PC'],
   pc_edit: ['📝', 'Edited on the PC'],
   pc_shell: ['🖥', 'Ran on the PC'],
+  pc_screen: ['🖥', 'Used the PC screen'],
   pc_job: ['🖥', 'PC job'],
   shell: ['💻', 'Shell'],
   agent_tool: ['🛠', 'Tool'],

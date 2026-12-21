@@ -204,7 +204,8 @@ describe('image extras (decision 310)', () => {
     expect(turbo.stepChoices).toEqual([24, 20, 16, 12, 10, 8, 6, 4]);
     expect(stepsFor(turbo, 4)).toBe(4);
     expect(stepsFor(turbo, 6)).toBe(6);
-    expect(stepsFor(turbo, 30)).toBe(8); // a count kept from before, or asked by the model: its own
+    expect(stepsFor(turbo, 30)).toBe(30); // decision 541: any count up to 32
+    expect(stepsFor(turbo, 33)).toBe(32);
     expect(stepsFor(IMAGE_MODELS.find((m) => m.id === 'sd-anythingv5'), 20)).toBe(20);
     expect(stepsFor(undefined, 70)).toBe(50);
     expect(timingLine({ msText: 613, msLoad: 4112, msDraw: 14883, msDecode: 54 })).toBe(' (prompt 0.6 s · loading 4.1 s · drawing 14.9 s · decoding 0.1 s)');

@@ -131,7 +131,7 @@ describe('the model list', () => {
   });
 });
 
-import { familyOf, isDitFamily, nearestSteps, npuBuild, npuVariant, sidesFor, stepName, stepsFor, stepsForHeat } from '../../src/ondevice.js';
+import { familyOf, isDitFamily, nearestSteps, npuBuild, npuVariant, scheduleFor, scheduleFromText, schedulesFor, samplerWithSchedule, sidesFor, stepMenu, stepName, stepsFor, stepsForHeat } from '../../src/ondevice.js';
 
 // decision 293: the image engine on the Snapdragon NPU, and the phone's heat
 describe('the NPU', () => {
@@ -272,17 +272,18 @@ describe('GGUF models', () => {
     });
     const info = await ggufFiles('unsloth/Qwen3.5-2B-GGUF', f);
     expect(info).toMatchObject({ commit: 'b'.repeat(40), license: 'apache-2.0', arch: 'qwen35' });
-    expect(info.files.map((x) => x.path)).toEqual(['m-Q4_0.gguf', 'm-Q8_0.gguf']);
+    // decision 544: the vision file is listed (it goes with the repo's models), never suggested as the model
+    expect(info.files.map((x) => x.path)).toEqual(['mmproj-F16.gguf', 'm-Q4_0.gguf', 'm-Q8_0.gguf']);
     expect(suggestedFile(info.files, { totalMem: 8 * 1024 ** 3 }).quant).toBe('Q4_0');
     // a phone too small for any: the smallest still offered
     expect(suggestedFile(info.files, { totalMem: 1 * 1024 ** 3 }).path).toBe('m-Q4_0.gguf');
-    const m = customFromHf(info, info.files[0]);
+    const m = customFromHf(info, info.files.find((f) => f.path === 'm-Q4_0.gguf'));
     expect(m).toMatchObject({ id: 'hf-cccccccccccc', file: 'hf-cccccccccccc.gguf', engine: 'llama', custom: true, commit: 'b'.repeat(40), minRam: ramFor(1e9) });
     // an entry from settings (imported, synced) is checked: its file name comes from its id, its room is clamped
     setCustomModels([{ ...m, file: 'qwen3.5-2b-mtp.gguf', ctx: 1e9 }, { ...m, id: 'hf-dddddddddddd' }, { ...m, repo: 'x/..' }, { ...m, path: '../m.gguf' }]);
     expect(allTextModels().filter((x) => x.custom)).toMatchObject([{ id: 'hf-cccccccccccc', file: 'hf-cccccccccccc.gguf', ctx: 4096 }]);
-    expect(customFromHf({ ...info, repo: 'a/smtp-tools', ctxTrain: 2048 }, info.files[0])).toMatchObject({ mtp: false, ctx: 2048 });
-    expect(customFromHf({ ...info, repo: 'a/Qwen-MTP-GGUF' }, info.files[0]).mtp).toBe(true);
+    expect(customFromHf({ ...info, repo: 'a/smtp-tools', ctxTrain: 2048 }, info.files[1])).toMatchObject({ mtp: false, ctx: 2048 });
+    expect(customFromHf({ ...info, repo: 'a/Qwen-MTP-GGUF' }, info.files[1]).mtp).toBe(true);
     setCustomModels([m, { id: '../bad', engine: 'llama', sha256: sha, size: 1 }]);
     expect(allTextModels().filter((x) => x.custom).map((x) => x.id)).toEqual(['hf-cccccccccccc']);
     expect(textModelById('local:hf-cccccccccccc')?.path).toBe('m-Q4_0.gguf');
@@ -680,14 +681,16 @@ describe('Anima Turbo v1.1 (decision 324)', () => {
 describe('steps of the listed Anima models', () => {
   const nova = IMAGE_MODELS.find((m) => m.id === 'anima-novaanime3-turbo');
   const turbo = IMAGE_MODELS.find((m) => m.family === 'animaturbo');
-  it('offers 12 to 6, and a count it does not take becomes its own 10', () => {
+  it('names 12 to 6, and takes any count from 1 to 32 (decision 541)', () => {
     expect(nova.stepChoices).toEqual([12, 10, 8, 6]);
     expect(nova.stepChoices.map((n) => stepName(n, nova))).toEqual(['Finer (12 steps)', 'Standard (10 steps, as it was made)', 'Faster (8 steps)', 'Fastest (6 steps)']);
     expect(stepsFor(nova, 8)).toBe(8);
-    expect(stepsFor(nova, 20)).toBe(10);
+    expect(stepsFor(nova, 20)).toBe(20);
+    expect(stepsFor(nova, 7)).toBe(7);
+    expect(stepsFor(nova, 40)).toBe(32);
     expect(IMAGE_MODELS.filter((m) => m.family === 'anima').every((m) => m.stepChoices?.length === 4)).toBe(true);
-    // pasted settings (355 review): the nearest it takes; another model takes the count as it is
-    expect([30, 20, 11, 9, 7, 1].map((n) => nearestSteps(nova, n))).toEqual([12, 12, 12, 10, 8, 6]);
+    // pasted settings (355 review; 541): up to 32; another model takes the count as it is
+    expect([30, 20, 11, 9, 7, 1, 33, 50].map((n) => nearestSteps(nova, n))).toEqual([30, 20, 11, 9, 7, 1, 32, 32]);
     expect(nearestSteps(IMAGE_MODELS.find((m) => !m.stepChoices), 30)).toBe(30);
   });
   it("Anima Turbo's own engine: 24 to 10 finer, 6 and 4 faster (decisions 356, 363)", () => {
@@ -695,8 +698,37 @@ describe('steps of the listed Anima models', () => {
     expect(stepsFor(turbo, 12)).toBe(12);
     expect(stepsFor(turbo, 20)).toBe(20);
     expect(stepsFor(turbo, 24)).toBe(24);
-    expect(stepsFor(turbo, 30)).toBe(8);
-    expect([30, 18, 14].map((n) => nearestSteps(turbo, n))).toEqual([24, 20, 16]);
+    expect(stepsFor(turbo, 30)).toBe(30);
+    expect(stepsFor(turbo, 13)).toBe(13);
+    expect([30, 18, 14, 45].map((n) => nearestSteps(turbo, n))).toEqual([30, 18, 14, 32]);
+  });
+  it('the Steps menu: 1 to 32 for every model, its own named; 40 and 50 for the usual ones (decision 541)', () => {
+    const menu = stepMenu(turbo);
+    expect(menu.map((x) => x.n)).toEqual(Array.from({ length: 32 }, (_, i) => i + 1));
+    expect(menu.find((x) => x.n === 8).label).toBe('Standard (8 steps, as it was made)');
+    expect(menu.find((x) => x.n === 24).label).toBe('Finest (24 steps)');
+    expect(menu.find((x) => x.n === 13).label).toBe('13 steps');
+    const sd = stepMenu(IMAGE_MODELS.find((m) => m.id === 'sd-anythingv5'));
+    expect(sd.length).toBe(34);
+    expect(sd.slice(-2)).toEqual([{ n: 40, label: 'Finer (40 steps)' }, { n: 50, label: 'Finest (50 steps)' }]);
+    expect(sd.find((x) => x.n === 20).label).toBe('Good (20 steps)');
+    expect(sd.find((x) => x.n === 3).label).toBe('3 steps');
+  });
+  it('schedules (decision 541): Anima Turbo has six, local-dream Normal and Karras (its "_karras" samplers), the rest none', () => {
+    expect(schedulesFor('animaturbo')).toEqual(['simple', 'normal', 'sgm_uniform', 'karras', 'exponential', 'beta']);
+    expect(schedulesFor('sd15')).toEqual(['normal', 'karras']);
+    expect(schedulesFor('sdxl')).toEqual(['normal', 'karras']);
+    expect(schedulesFor('anima')).toEqual([]);
+    expect(schedulesFor('zimage')).toEqual([]);
+    expect(scheduleFor('animaturbo', undefined)).toBe('simple');
+    expect(scheduleFor('animaturbo', 'beta')).toBe('beta');
+    expect(scheduleFor('animaturbo', 'karras', 'dpm_karras')).toBe('karras');
+    expect(scheduleFor('sd15', 'beta')).toBe('normal');
+    expect(scheduleFor('sd15', 'normal', 'dpm_karras')).toBe('karras');
+    expect(scheduleFor('anima', 'karras')).toBe('');
+    expect(['dpm', 'dpm_sde', 'euler', 'euler_a', 'lcm', 'dpm_karras'].map((x) => samplerWithSchedule(x, 'karras'))).toEqual(['dpm_karras', 'dpm_sde_karras', 'euler_karras', 'euler_a_karras', 'lcm', 'dpm_karras']);
+    expect(['dpm', 'euler_a', 'dpm_karras'].map((x) => samplerWithSchedule(x, 'normal'))).toEqual(['dpm', 'euler_a', 'dpm_karras']);
+    expect(['Karras', 'SGM Uniform', 'sgm_uniform', 'Beta', 'Automatic', 'Align Your Steps', ''].map(scheduleFromText)).toEqual(['karras', 'sgm_uniform', 'sgm_uniform', 'beta', '', '', '']);
   });
 });
 

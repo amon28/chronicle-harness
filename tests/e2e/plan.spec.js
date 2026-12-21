@@ -92,6 +92,8 @@ test('a tap outside does not answer; hiding keeps the question, and it belongs t
   await app.click('#drawer-new');
   await expect(app.locator('#ask-sheet')).not.toHaveClass(/open/);
   await expect(app.locator('#ask-chip')).toBeHidden();
+  // decision 531: ☰ has the question's dot while we are in another chat
+  await expect(app.locator('#menu-btn')).toHaveClass(/dot-ask/);
   // back in the first chat the chip is there, and it still works
   await app.click('#menu-btn');
   await app.locator('#conv-list .conv-title').first().click();

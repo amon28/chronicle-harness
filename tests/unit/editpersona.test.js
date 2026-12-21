@@ -26,7 +26,7 @@ describe('edit_lorebook', () => {
     expect(r.entries.map((e) => e.content)).toEqual(['The library is ancient.', 'A tall tower.']);
     expect(r.entries[0].sticky).toBe(2);
     expect(r.entries[1].keys).toEqual(['tower', 'spire']);
-    expect(r.changed).toEqual(['removed “river”', 'updated “library”', 'added “tower”']);
+    expect(r.changed).toEqual(['removed “river”', 'updated “library” (content (edits), sticky)', 'added “tower”']);
     expect(entries[0].content).toBe('The library is old.'); // the original is untouched
   });
 });

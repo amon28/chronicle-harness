@@ -359,6 +359,9 @@ public class ChubBrowserActivity extends Activity {
                 Uri u = req.getUrl();
                 String path = u.getPath() == null ? "" : u.getPath().toLowerCase(Locale.ROOT);
                 String host = u.getHost() == null ? "" : u.getHost().toLowerCase(Locale.ROOT);
+                // decision 533: the card sites get the same ad blocker as the assistant's browser
+                if (req.isForMainFrame()) adPageHost = host;
+                else if (AdBlock.activeFor(adPageHost) && AdBlock.check(AdBlock.rules, u.toString(), "https://" + adPageHost + "/") != null) return AdBlock.blocked();
                 if (site.equals("chub") && "GET".equalsIgnoreCase(req.getMethod()) && !req.isForMainFrame() && path.endsWith("/chara_card_v2.png") && (host.endsWith(".charhub.io") || host.endsWith(".chub.ai") || host.endsWith(".characterhub.org"))) {
                     String[] seg = u.getPath().split("/");
                     final String nm = seg.length >= 3 ? seg[seg.length - 2] + ".png" : "card.png";
@@ -369,6 +372,14 @@ public class ChubBrowserActivity extends Activity {
                     if (System.currentTimeMillis() - armedAt < 6000) new Thread(() -> download(dl, ua, referer, nm)).start();
                 }
                 return null;
+            }
+
+            @Override
+            public void onPageCommitVisible(WebView view, String url) {
+                String h = AdBlock.hostOf(url);
+                if (!AdBlock.activeFor(h)) return;
+                String css = AdBlock.css(AdBlock.rules, h);
+                if (!css.isEmpty()) view.evaluateJavascript(AdBlock.injectScript(css), null);
             }
 
             // these sites are single-page apps: opening a character from a list changes the address without loading a page
@@ -500,6 +511,7 @@ public class ChubBrowserActivity extends Activity {
     private volatile long lastTap = 0;
     private volatile long armedAt = 0; // set by the page hook when a Download / PNG button is tapped
     private volatile String userAgent = "";
+    private volatile String adPageHost = ""; // the page shown, for the ad blocker (decision 533) – pageHost above is for the message listeners
 
     private void readBlob(String url, String mime) {
         String js = "(function(){var x=new XMLHttpRequest();x.open('GET','" + url.replace("'", "") + "',true);x.responseType='blob';"

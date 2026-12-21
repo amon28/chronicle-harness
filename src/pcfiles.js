@@ -123,7 +123,7 @@ export async function pcCall(pc, path, body, { timeoutMs = 30000, running = fals
 export async function pcHealth(pc) {
   const j = await pcCall(pc, '/health', undefined, { timeoutMs: 10000 });
   if (j.app !== 'pc-files') throw new Error('That address answers, but it is not pc-files.py.');
-  return { folders: (j.folders || []).map((f) => String(f.name)), write: !!j.write, full: !!j.full, os: String(j.os || ''), host: String(j.host || ''), version: Number(j.version) || 0, ...(j.dotfiles != null ? { dotfiles: !!j.dotfiles } : {}) };
+  return { folders: (j.folders || []).map((f) => String(f.name)), write: !!j.write, full: !!j.full, os: String(j.os || ''), host: String(j.host || ''), version: Number(j.version) || 0, screen: j.full ? String(j.screen || '') : '', ...(j.dotfiles != null ? { dotfiles: !!j.dotfiles } : {}) };
 }
 
 /**
@@ -156,6 +156,31 @@ export function pcDefs(list) {
   const many = Array.isArray(list) && list.length > 1;
   const which = many ? { pc: { type: 'string', enum: list.map((p) => p.name), description: 'Which computer' } } : {};
   const fullOnes = Array.isArray(list) ? list.filter((p) => p.full) : [];
+  // decision 539: the screen, like computer use – for a full-control PC whose pc-files.py can see it
+  const screenOnes = fullOnes.filter((p) => p.screen);
+  const screen = screenOnes.length
+    ? [
+        fn(
+          'pc_screen',
+          `See and use the screen of the user's computer${many ? ` (${screenOnes.map((p) => p.name).join(', ')})` : ''}, like a person sitting at it. action screenshot shows the screen; click (x, y; button left, right or middle; double: true), move, drag (from x, y to x2, y2), scroll (amount: clicks, + down / − up; at x, y), type (text, into whatever has the focus), key (keys: enter, esc, tab, ctrl+c, alt+tab, win+r, ctrl+shift+esc…), wait (seconds). x and y are pixels in the LAST screenshot you were shown – not the screen's own size. Every action returns a new screenshot (screenshot: false for none). Start with a screenshot; aim at the middle of what you click; check the next screenshot that it worked before going on. When a command (pc_shell) or a file (pc_read / pc_edit) does the job, use that – the screen is for apps with no other way in. In review mode the user is asked once per chat before the first use; in read-only mode only screenshots are allowed.`,
+          {
+            ...which,
+            action: { type: 'string', enum: ['screenshot', 'click', 'double_click', 'right_click', 'middle_click', 'move', 'drag', 'scroll', 'type', 'key', 'wait'] },
+            x: { type: 'integer', description: 'Pixels from the left of the last screenshot' },
+            y: { type: 'integer', description: 'Pixels from the top of the last screenshot' },
+            x2: { type: 'integer', description: 'drag: where to let go' },
+            y2: { type: 'integer' },
+            amount: { type: 'integer', description: 'scroll: clicks of the wheel, + down, − up (default 3)' },
+            text: { type: 'string', description: 'type: the text' },
+            keys: { type: 'string', description: 'key: one key or a combination joined by +' },
+            seconds: { type: 'number', description: 'wait: up to 30' },
+            all_screens: { type: 'boolean', description: 'screenshot: every monitor in one picture (default the main one)' },
+            screenshot: { type: 'boolean', description: 'A new screenshot after the action (default true)' },
+          },
+          ['action'],
+        ),
+      ]
+    : [];
   const shell = fullOnes.length
     ? [
         fn(
@@ -199,13 +224,14 @@ export function pcDefs(list) {
       ['path'],
     ),
     ...shell,
+    ...screen,
   ];
 }
 
 export function pcPrompt(list, mode = 'ask') {
   const pcs = Array.isArray(list) ? list : [];
   if (!pcs.length) return '';
-  const desc = pcs.map((p) => `"${p.name}"${p.full ? ` (FULL CONTROL${p.os ? `, ${p.os}` : ''}: any file by absolute path, and pc_shell runs commands)` : p.folders?.length ? ` (shares ${p.folders.join(', ')}${p.write ? '; saving allowed' : '; read-only'})` : ''}`).join(', ');
+  const desc = pcs.map((p) => `"${p.name}"${p.full ? ` (FULL CONTROL${p.os ? `, ${p.os}` : ''}: any file by absolute path, pc_shell runs commands${p.screen ? ', and pc_screen sees and uses its screen' : ''})` : p.folders?.length ? ` (shares ${p.folders.join(', ')}${p.write ? '; saving allowed' : '; read-only'})` : ''}`).join(', ');
   const how = mode === 'readonly' ? 'This chat is read-only: pc_write and pc_edit are refused.' : mode === 'auto' ? 'pc_write and pc_edit save at once.' : 'pc_write and pc_edit ask the user before each save.';
   // a full-control PC was told "only the folders shown are reachable" right after "any file by absolute path", and
   // nothing said that hidden files (.github, .gitignore, .env) are refused without --dotfiles (decision 274)
@@ -743,7 +769,110 @@ export async function runPcTool(name, args, ctx) {
       const lines = args.lines === 0 ? 0 : Math.max(1, Math.min(5000, Number(args.lines) || 80));
       return shellResult(r, `job ${job}`, pc, { lines });
     }
+    case 'pc_screen':
+      return pcScreen(pc, args, ctx);
     default:
       return null;
   }
+}
+
+// ---------- the screen (decision 539) ----------
+const SCREEN_ACTIONS = ['screenshot', 'click', 'double_click', 'right_click', 'middle_click', 'move', 'drag', 'scroll', 'type', 'key', 'wait'];
+const shotSizes = new Map(); // PC address → the last screenshot's size and the screen's: x, y are given in the picture
+const screenOk = new Set(); // "chat|PC" the user let see and use the screen (Review mode asks once per chat)
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** The screen of a full-control PC, like computer use: a screenshot, or one mouse / keyboard action and a screenshot after it. */
+async function pcScreen(pc, args, ctx) {
+  const meta = { surface: 'pc' };
+  if (!pc.full || !pc.screen) return { ok: false, result: `${pc.name}'s screen cannot be used: ${!pc.full ? 'pc-files.py was not started with --full' : 'its pc-files.py cannot see the screen (version 7 or newer, and Pillow on Mac/Linux) – Settings › Connections › Files on my PC › 🩺 Test after updating it'}.`, display: { error: 'no screen' }, meta };
+  const action = String(args.action || 'screenshot');
+  if (!SCREEN_ACTIONS.includes(action)) throw new Error(`action is one of ${SCREEN_ACTIONS.join(', ')}`);
+  const m = mode(ctx);
+  if (m === 'readonly' && !['screenshot', 'wait'].includes(action)) return { ok: false, result: 'This chat is read-only: only screenshots of the computer are allowed, nothing was clicked or typed.', display: { error: 'read-only' }, meta };
+  // Review: asked once per chat – every click asked about would make it unusable; Auto and Bypass ask nothing
+  const key = `${ctx.convId || ''}|${pc.url}`;
+  if (m === 'ask' && !screenOk.has(key)) {
+    if (!ctx.ask) return { ok: false, result: "Using the computer's screen needs the user's OK, which is not available here.", display: { error: 'unavailable' }, meta };
+    ctx.onStatus?.('waiting for your OK…');
+    const yes = 'Allow for this chat';
+    const ans = await ctx.ask(`Let the assistant see ${pc.name}'s screen and use its mouse and keyboard for the rest of this chat?
+
+It can click and type anything you could. You can watch it on the computer; moving the mouse yourself gets in its way.`, [yes, 'Not now'], ctx.signal);
+    if (ans !== yes) return { ok: false, result: `The user said no (${ans}). Nothing was looked at or done on the screen.`, display: { error: 'declined' }, meta };
+    screenOk.add(key);
+  }
+  const last = shotSizes.get(pc.url);
+  const at = (x, y, what = 'x and y') => {
+    if (!Number.isFinite(Number(x)) || !Number.isFinite(Number(y))) throw new Error(`${action} needs ${what}: pixels in the last screenshot`);
+    if (!last) throw new Error('Take a screenshot first (action screenshot): x and y are pixels in it.');
+    if (x < 0 || y < 0 || x >= last.w || y >= last.h) throw new Error(`${x}, ${y} is outside the last screenshot (${last.w}×${last.h}).`);
+    return [Math.round((Number(x) + 0.5) * last.sw / last.w - 0.5), Math.round((Number(y) + 0.5) * last.sh / last.h - 0.5)];
+  };
+  let did = '';
+  const send = async (body) => {
+    try {
+      return await pcCall(pc, '/input', body, { timeoutMs: 30000 });
+    } catch (e) {
+      if (/\b404\b|not found/i.test(String(e?.message || e))) throw new Error(`pc-files.py on ${pc.name} is older than version 7 – update it to use the screen.`);
+      throw e;
+    }
+  };
+  if (['click', 'double_click', 'right_click', 'middle_click'].includes(action)) {
+    const [x, y] = at(args.x, args.y);
+    await send({ type: 'click', x, y, button: action === 'right_click' ? 'right' : action === 'middle_click' ? 'middle' : 'left', double: action === 'double_click' || !!args.double });
+    did = `${action.replace('_', ' ')} at ${args.x}, ${args.y}. `;
+  } else if (action === 'move') {
+    const [x, y] = at(args.x, args.y);
+    await send({ type: 'move', x, y });
+    did = `Moved the mouse to ${args.x}, ${args.y}. `;
+  } else if (action === 'drag') {
+    const [x, y] = at(args.x, args.y);
+    const [x2, y2] = at(args.x2, args.y2, 'x2 and y2');
+    await send({ type: 'drag', x, y, x2, y2 });
+    did = `Dragged from ${args.x}, ${args.y} to ${args.x2}, ${args.y2}. `;
+  } else if (action === 'scroll') {
+    const amount = Math.max(-50, Math.min(50, Math.round(Number(args.amount ?? 3)) || 3));
+    const pos = args.x != null && args.y != null ? at(args.x, args.y) : null;
+    await send({ type: 'scroll', dy: amount, ...(pos ? { x: pos[0], y: pos[1] } : {}) });
+    did = `Scrolled ${Math.abs(amount)} click${Math.abs(amount) === 1 ? '' : 's'} ${amount > 0 ? 'down' : 'up'}${pos ? ` at ${args.x}, ${args.y}` : ''}. `;
+  } else if (action === 'type') {
+    const text = String(args.text ?? '');
+    if (!text) throw new Error('type needs text');
+    if (text.length > 5000) throw new Error('type at most 5000 characters at a time');
+    await send({ type: 'type', text });
+    did = `Typed ${text.length} character${text.length === 1 ? '' : 's'}. `;
+  } else if (action === 'key') {
+    const keys = String(args.keys || '').trim();
+    if (!keys) throw new Error('key needs keys, e.g. enter, ctrl+c, alt+tab');
+    await send({ type: 'key', keys });
+    did = `Pressed ${keys}. `;
+  } else if (action === 'wait') {
+    const s = Math.max(0, Math.min(30, Number(args.seconds) || 1));
+    await pause(s * 1000);
+    did = `Waited ${s} s. `;
+  }
+  if (action !== 'screenshot' && args.screenshot === false) return { ok: true, result: did.trim(), display: { path: action }, meta };
+  if (!['screenshot', 'wait'].includes(action)) await pause(globalThis.__ocmPcSettle ?? 600); // what the click opens has a moment to draw
+  ctx.onStatus?.(`looking at ${pc.name}'s screen…`);
+  let j;
+  try {
+    j = await pcCall(pc, '/screen', { max_width: 1280, all: !!args.all_screens }, { timeoutMs: 40000 });
+  } catch (e) {
+    if (/\b404\b|not found/i.test(String(e?.message || e))) throw new Error(`pc-files.py on ${pc.name} is older than version 7 – update it to use the screen.`);
+    throw e;
+  }
+  shotSizes.set(pc.url, { w: j.width, h: j.height, sw: j.screen_width || j.width, sh: j.screen_height || j.height });
+  const images = [{ path: `${pc.name} screen`, url: `data:${j.mime || 'image/jpeg'};base64,${j.image}` }];
+  const head = `${did}Screenshot of ${pc.name}'s screen${args.all_screens ? ' (every monitor)' : ''}: ${j.width}×${j.height}${j.screen_width && j.screen_width !== j.width ? ` (the screen is ${j.screen_width}×${j.screen_height}; give x and y in this picture's pixels, they are scaled for you)` : ''}`;
+  if (!ctx.vision) {
+    if (!ctx.describeImages) return { ok: false, result: `${head}. This model cannot see pictures and no vision model is set, so the screen cannot be used from this chat.`, display: { error: 'no vision' }, meta };
+    try {
+      const { text, model } = await ctx.describeImages(images, 'Describe this computer screen for someone who cannot see it: the windows and what is in them, every button, field, link and menu with the pixel position of its middle (x, y), and any message or error shown.', ctx.signal);
+      return { ok: true, result: `${head}. Described by ${model} (you cannot see pictures directly):\n\n${text}`, display: { path: action }, meta };
+    } catch (e) {
+      return { ok: false, result: `${head}, but it could not be described (${e.message}).`, display: { error: 'not described' }, meta };
+    }
+  }
+  return { ok: true, result: `${head} – shown in the next message.`, images, display: { path: action }, meta };
 }

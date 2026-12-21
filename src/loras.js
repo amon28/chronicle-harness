@@ -79,6 +79,21 @@ export function loraWords(entry, own) {
   const tags = cleanLoraWords(entry?.tags).filter((t) => !triggers.some((x) => x.toLowerCase() === t.toLowerCase()));
   return { triggers, tags, typed: typed.length > 0, civitai: !typed.length && civ.length > 0 };
 }
+/**
+ * Decision 555: whether a LoRA in the list is one the search names: every word of the search is somewhere in its name,
+ * file name, trigger words or tags (the file's, Civitai's or typed), or its Civitai model, version and base model –
+ * case aside. An empty search names them all.
+ */
+export function loraMatches(entry, civ, typed, query) {
+  const words = String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const w = loraWords(entry, typed);
+  const text = [loraLabel(entry?.file || ''), entry?.file, ...w.triggers, ...w.tags, ...cleanLoraWords(entry?.triggers), civ?.model, civ?.version, civ?.baseModel, ...(Array.isArray(civ?.words) ? civ.words : []), ...(Array.isArray(civ?.tags) ? civ.tags : [])]
+    .filter((x) => typeof x === 'string')
+    .join('\n')
+    .toLowerCase();
+  return words.every((x) => text.includes(x));
+}
 /** The prompt with a word added at its end (", " between); the same prompt when the word is in it already as a tag. */
 export function promptWithWord(prompt, word) {
   const p = String(prompt || '');

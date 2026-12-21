@@ -2,7 +2,7 @@
 // image model draws it, in place, when tapped or by itself after the reply. A character's (or your persona's) look –
 // appearance words, model, LoRAs, seed, shape – is used for every picture that names them, so they stay recognizable.
 // Pure: finding the tags, a slot for each in the rendered reply, and the picture asked of the image model.
-import { cleanLoraPicks } from './loras.js';
+import { cleanLoraPicks, MAX_LORAS } from './loras.js';
 import { cleanExpressions, moodsOf } from './rpmoods.js';
 
 // the start of a tag; its prompt runs to the ")" that closes it, brackets inside counted (decision 506: SD-style
@@ -112,11 +112,12 @@ export const picStreamText = (text) =>
   });
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const named = (name, text) => {
+const named = (name, text, aliases = []) => {
   const n = clean(name);
   if (n.length < 2) return -1;
   const first = n.split(' ')[0];
-  const words = first.length >= 3 && first !== n ? [n, first] : [n];
+  // decision 530: a cast member's other names count too, each whole ("Captain Ashby", not "Captain")
+  const words = [...(first.length >= 3 && first !== n ? [n, first] : [n]), ...aliases.map(clean).filter((a) => a.length >= 2)];
   let at = -1;
   for (const w of words) {
     const m = new RegExp(`(?<![\\p{L}\\p{N}])${esc(w)}(?![\\p{L}\\p{N}])`, 'iu').exec(text);
@@ -124,6 +125,75 @@ const named = (name, text) => {
   }
   return at;
 };
+
+/**
+ * The cast of a card (decision 522): the other characters in it, each with their own look for pictures – a name, the
+ * words, their own LoRAs and seed (else the card's), words to leave out. At most MAX_CAST. → [rows]
+ */
+/** A cast member's pictures (decision 527): keys of the picture store, the first one their main picture. */
+export const MAX_CAST_PICS = 12;
+export const isCastPicKey = (k) => /^cp_[a-z0-9]{6,24}$/.test(String(k || ''));
+/** Every cast picture a look keeps. */
+export const castPicKeys = (look) => (look?.cast || []).flatMap((r) => r.pics || []);
+export const MAX_CAST = 100; // decisions 525–526: the owner's card has 20 (8, then 24); only names reach the chat
+/**
+ * Decision 530: the other names the story calls a cast member by – a title with the surname ("Captain Ashby" for
+ * Sasen Ashby), a nickname. A list or "a, b" text; each 2–40 letters, not the name itself, at most 8. → [aliases]
+ */
+export function cleanAliases(v, name = '') {
+  const out = [];
+  for (const a of Array.isArray(v) ? v : typeof v === 'string' ? v.split(/[,;\n]/) : []) {
+    const n = clean(a).slice(0, 40);
+    if (n.length < 2 || n.toLowerCase() === String(name).toLowerCase() || out.some((x) => x.toLowerCase() === n.toLowerCase())) continue;
+    out.push(n);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+export function cleanCast(v) {
+  const out = [];
+  for (const r of Array.isArray(v) ? v : []) {
+    const name = clean(r?.name).slice(0, 40);
+    if (name.length < 2 || out.some((x) => x.name.toLowerCase() === name.toLowerCase())) continue;
+    const words = clean(r.words).slice(0, 600);
+    const loras = cleanLoraPicks(r.loras);
+    const seed = r.seed === '' || r.seed == null || !Number.isFinite(Number(r.seed)) ? undefined : Math.max(0, Math.min(2147483647, Math.round(Number(r.seed))));
+    const negative = clean(r.negative).slice(0, 300);
+    const pics = [...new Set((Array.isArray(r.pics) ? r.pics : []).filter(isCastPicKey))].slice(0, MAX_CAST_PICS);
+    const aliases = cleanAliases(r.aliases, name);
+    out.push({ name, ...(aliases.length ? { aliases } : {}), ...(words ? { words } : {}), ...(loras.length ? { loras } : {}), ...(seed !== undefined ? { seed } : {}), ...(negative ? { negative } : {}), ...(pics.length ? { pics } : {}) });
+    if (out.length >= MAX_CAST) break;
+  }
+  return out;
+}
+
+/**
+ * Decision 529: look.cast_changes – one cast member at a time, the others as they are. A change's set fields replace
+ * the row's ("" / [] / undefined clears one); rename keeps the row and its pictures; remove takes the row out (its
+ * pictures are dropped with it when the look is saved); a name not in the cast is added. → { cast, picOps } – the
+ * picture changes by the row's name after a rename, for the picture step that follows.
+ */
+export function applyCastChanges(cast, changes) {
+  const same = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
+  let out = (cast || []).map((r) => ({ ...r }));
+  const picOps = [];
+  for (const ch of changes || []) {
+    const i = out.findIndex((r) => same(r.name, ch.name));
+    if (ch.remove) {
+      if (i >= 0) out = out.filter((_, k) => k !== i);
+      continue;
+    }
+    const row = i >= 0 ? out[i] : { name: ch.name };
+    for (const [k, v] of Object.entries(ch.set || {})) {
+      if (v === undefined || v === '' || (Array.isArray(v) && !v.length)) delete row[k];
+      else row[k] = v;
+    }
+    if (ch.rename) row.name = ch.rename;
+    if (i < 0) out.push(row);
+    if (ch.pics) picOps.push({ name: row.name, ...ch.pics });
+  }
+  return { cast: out, picOps };
+}
 
 /** A look as kept on a character or persona: what it may hold, checked. → look, or undefined when empty */
 export function cleanLook(v) {
@@ -140,8 +210,9 @@ export function cleanLook(v) {
   // the moods an expression portrait was drawn for (decision 414)
   // and the character's own expressions (decision 443)
   const expressions = cleanExpressions(v.expressions);
+  const cast = cleanCast(v.cast);
   const portraits = Array.isArray(v.portraits) ? moodsOf({ expressions }).map((m) => m[0]).filter((m) => v.portraits.includes(m)) : [];
-  const out = { ...(portraits.length ? { portraits } : {}), ...(expressions.length ? { expressions } : {}), ...(words ? { words } : {}), ...(style ? { style } : {}), ...(model ? { model } : {}), ...(loras.length ? { loras } : {}), ...(seed !== undefined ? { seed } : {}), ...(shape ? { shape } : {}), ...(size ? { size } : {}), ...(negative ? { negative } : {}) };
+  const out = { ...(cast.length ? { cast } : {}), ...(portraits.length ? { portraits } : {}), ...(expressions.length ? { expressions } : {}), ...(words ? { words } : {}), ...(style ? { style } : {}), ...(model ? { model } : {}), ...(loras.length ? { loras } : {}), ...(seed !== undefined ? { seed } : {}), ...(shape ? { shape } : {}), ...(size ? { size } : {}), ...(negative ? { negative } : {}) };
   return Object.keys(out).length ? out : undefined;
 }
 
@@ -191,22 +262,48 @@ export function picRequest(tag, people = [], lore = []) {
   const styleKit = { ...(styled?.model ? { model: styled.model } : {}), ...(styled?.loras?.length ? { loras: styled.loras.map((x) => ({ name: x.file, weight: x.strength })) } : {}) };
   // a scene: the place alone, tall like the phone's screen (it goes behind the chat)
   if (tag.scene) return { prompt: [...style, ...places, tag.prompt, 'scenery, no humans'].join(', ').slice(0, 1000), negative: `${PIC_NEGATIVE}, people, person, character`, shape: 'portrait', ...styleKit, who: [] };
-  const hits = people
-    .map((p) => ({ p, at: p?.look ? named(p.name, text) : -1 }))
+  // the cast of a card (decision 522): each of its characters is one more person a picture can name, with their own
+  // words and LoRAs (else the card's model, LoRAs, seed and shape). A card shown under two names (its nickname) is
+  // one card: its cast is added once.
+  const cardKey = (look) => JSON.stringify([look?.cast || null, look?.words || '']);
+  const seen = new Set();
+  const everyone = [];
+  for (const p of people) {
+    everyone.push(p);
+    if (!p?.look?.cast?.length || seen.has(cardKey(p.look))) continue;
+    seen.add(cardKey(p.look));
+    // decision 557: a row with the card's own character's name holds that character's pictures – the card's look draws them
+    const own = new Set([p.name, p.card?.nickname].map((n) => String(n || '').trim().toLowerCase()).filter(Boolean));
+    for (const c of p.look.cast) {
+      if (own.has(String(c.name || '').trim().toLowerCase())) continue;
+      const cl = c.loras?.length ? c.loras : p.look.loras;
+      const seed = c.seed ?? p.look.seed;
+      const look = { ...(c.words ? { words: c.words } : {}), ...(c.negative ? { negative: c.negative } : {}), ...(p.look.model ? { model: p.look.model } : {}), ...(cl?.length ? { loras: cl } : {}), ...(seed != null ? { seed } : {}), ...(p.look.shape ? { shape: p.look.shape } : {}), ...(p.look.size ? { size: p.look.size } : {}) };
+      everyone.push({ name: c.name, aliases: c.aliases || [], castOf: cardKey(p.look), ownLoras: !!c.loras?.length, look });
+    }
+  }
+  let hits = everyone
+    .map((p) => ({ p, at: p?.look ? named(p.name, text, p.aliases) : -1 }))
     .filter((x) => x.at >= 0)
     .sort((a, b) => a.at - b.at)
     .map((x) => x.p);
-  const words = hits.map((p) => p.look.words).filter(Boolean);
+  // a picture that names one of a card's cast is of them: the card's own appearance stays out (Mari's hair on Midori)
+  const castNamed = new Set(hits.filter((p) => p.castOf).map((p) => p.castOf));
+  hits = hits.filter((p) => p.castOf || !p.look?.cast || !castNamed.has(cardKey(p.look)));
+  const words = hits.map((p) => p.look.words).filter(Boolean).filter((w, i, a) => a.indexOf(w) === i);
   const lead = hits.find((p) => p.look.model || p.look.loras?.length || p.look.seed != null || p.look.shape) || hits[0];
   const l = lead?.look || {};
-  const own = l.model || l.loras?.length;
+  // two of a cast in one picture: each one's own LoRAs, together (up to the slots there are)
+  const loras = [...(l.loras || [])];
+  for (const p of hits) if (p !== lead && p.ownLoras) for (const x of p.look.loras) if (!loras.some((y) => y.file === x.file) && loras.length < MAX_LORAS) loras.push(x);
+  const own = l.model || loras.length;
   return {
     // a photo the character sends: taken with a phone, tall unless their look says otherwise
     prompt: [...(tag.photo ? ['smartphone photo, candid snapshot'] : []), ...style, ...words, ...places, tag.prompt].join(', ').slice(0, 1000),
     negative: [PIC_NEGATIVE, ...hits.map((p) => p.look.negative).filter(Boolean)].join(', ').slice(0, 500),
     ...(own ? {} : styleKit),
     ...(l.model ? { model: l.model } : {}),
-    ...(l.loras?.length ? { loras: l.loras.map((x) => ({ name: x.file, weight: x.strength })) } : {}),
+    ...(loras.length ? { loras: loras.map((x) => ({ name: x.file, weight: x.strength })) } : {}),
     ...(l.seed != null ? { seed: l.seed } : {}),
     ...(l.shape ? { shape: l.shape } : tag.photo ? { shape: 'portrait' } : {}),
     ...(l.size ? { size: l.size } : {}),

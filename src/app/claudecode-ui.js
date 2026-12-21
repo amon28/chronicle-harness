@@ -2,12 +2,13 @@
 // user sign in to it themselves in the 🐧 terminal, start it behind acp-bridge on 127.0.0.1, chat with it.
 // Chronicle offers no sign-in of its own and never touches Claude Code's credentials (claudecode.js, decision 163).
 import { logError } from '../errorlog.js';
-import { $, hooks, state, toast } from './core.js';
+import { $, hooks, pref, state, toast } from './core.js';
+import { setPref } from './extras.js';
 import { saveSettings } from '../store.js';
 import { openSheet } from './chatlist.js';
 import { canPty, canUseShell, LOGIN_SHELL, plain, runShell, shellStatus } from '../shell.js';
 import { MEM_SCRIPT, memText, parseMem } from '../memreport.js';
-import { AGENT_ID, DIR, NODE_MIN, agentEntry, autoMemoryCmd, idleCompactCmd, parseCcSetting, authLabel, bridgeHealthy, bridgeState, ccExec, diagnoseBridge, cleanCwd, pollInstall, readStatus, setChatsMount, startBridge, startInstall, stopBridge } from '../claudecode.js';
+import { AGENT_ID, DIR, NODE_MIN, agentEntry, autoMemoryCmd, parseCcSetting, authLabel, bridgeHealthy, bridgeState, ccExec, diagnoseBridge, cleanCwd, pollInstall, readStatus, setChatsMount, startBridge, startInstall, stopBridge } from '../claudecode.js';
 import { ccSkills, syncCcSkills } from '../ccskills.js';
 import { hostPath } from '../shellfs.js';
 import { cache } from '../store.js';
@@ -39,7 +40,20 @@ function log(text) {
 }
 
 // decision 498: the card's switches for Claude Code's own settings (made before render() first runs)
-const renderIdle = ccSwitch({ row: '#cc-idle-row', box: '#cc-idle-compact', note: '#cc-idle-note', field: 'idleCompact', cmd: idleCompactCmd, what: 'Idle compaction', offSaid: 'Claude Code no longer compacts chats left alone.', onSaid: 'Claude Code compacts long chats left alone again.' });
+// decision 538: idle compaction by the kind of chat – Chronicle's own settings, sent with each chat's session
+const renderIdle = (installed) => {
+  const row = $('#cc-idle-row');
+  if (!row) return;
+  row.hidden = !installed;
+  $('#cc-idle-agent').checked = pref('ccIdleAgent') !== false;
+  $('#cc-idle-rp').checked = !!pref('ccIdleRp');
+};
+for (const [box, key, what] of [['#cc-idle-agent', 'ccIdleAgent', 'agent chats'], ['#cc-idle-rp', 'ccIdleRp', 'roleplays']])
+  $(box)?.addEventListener('change', (e) => {
+    setPref(key, e.target.checked);
+    const again = bridgeState().running ? ' Open chats use it once Claude Code is restarted (Restart above).' : '';
+    toast(`Idle compaction ${e.target.checked ? 'on' : 'off'} for ${what}.${again}`, 5000);
+  });
 const renderAutoMemory = ccSwitch({ row: '#cc-automem-row', box: '#cc-automem', note: '#cc-automem-note', field: 'autoMemory', cmd: autoMemoryCmd, what: 'Auto memory', offSaid: 'Claude Code no longer keeps or reads its own memory notes.', onSaid: 'Claude Code keeps its own memory notes again.' });
 
 /** The status line and which buttons make sense now. */

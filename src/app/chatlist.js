@@ -5,7 +5,9 @@ import { streamChat, getUsage } from '../api.js';
 import { canCallModel } from '../models.js';
 import { art, conversations, gitData, liveReplies, saveSettings, vectors } from '../store.js';
 import { externalizePics, hasInlinePics, picRefsIn, sweepPics, withPicData } from '../picstore.js';
-import { getWorkspace, deleteWorkspace } from '../sandbox.js';
+import { getWorkspace, deleteWorkspace, sweepShots } from '../sandbox.js';
+import { setWorkspaceOf, wsKey } from '../shellfs.js';
+import { expireCallImages, shotTtl } from '../shotttl.js';
 import { expandMapBlocks } from '../mapblock.js';
 import { avatarEl, newPersonaId, AVATAR_COLORS } from '../personas.js';
 import { parseStChat, toStChat, toReadable } from '../stchat.js';
@@ -15,7 +17,7 @@ import { buildChatExport, chatPersonaIds, detectChatFile, parseChatExport, planC
 import { updateModelUI } from './composer.js';
 import { $, appMode, chatPersona, convIsRp, defaultPersona, el, groupMembers, hooks, isGroup, personaById, pref, setAppMode, state, toast, uid } from './core.js';
 import { confirmSheet } from './choose.js';
-import { compactChat, impersonate, openInspector, setEditing } from './engine.js';
+import { compactChat, openInspector, setEditing } from './engine.js';
 import { setPref, shareBytes, updateFilesChip, updateShortcuts, updateToolsChip } from './extras.js';
 import { addGreeting, groupAvatar, openFind, renderMessages, updateHeader } from './render.js';
 import { openUsageHistory } from './settings.js';
@@ -23,6 +25,11 @@ import { makeChatPersona } from './personas-ui.js';
 import { P } from '../prompts.js';
 import { unfinishedQuietCheck } from '../autonomy.js';
 import { perfMark, perfStart } from '../perf.js';
+
+// decision 532 (owner: "The scroll of agent chat list also affect roleplay chat list. It shouldn't."): one list, two
+// tabs – each tab keeps where you had scrolled to
+const listScroll = { chat: 0, rp: 0 };
+let scrollBackTo = null; // put back once the other tab's list is drawn (it may wait while a chat opens)
 
 // ---------- Go allowance meters ----------
 function fmtReset(ms) {
@@ -364,11 +371,39 @@ function afterLoad(c) {
     // a half-written reply says it was cut off, with Continue, instead of looking finished (decision 172)
     else if (!m.error) m.cut = { reason: 'closed' };
   }
+  // decision 518: the pictures the assistant was shown (its screenshots) are kept inside a message only for a while
+  if (expireCallImages(c.messages, shotTtl(pref('shotHours')))) changed = true;
   if (changed) conversations.put(c).catch(() => {});
   // decision 486: pictures inside its messages (saved by an earlier version) go to the picture store, and the chat is
   // saved without them – a few at a time while it is in memory anyway, so they leave the page's memory for good
   if (hasInlinePics(c.messages)) externalizePics(c.messages).then((n) => n && !deleted.has(c.id) && conversations.put(c).catch(() => {}));
 }
+/**
+ * Decision 518: the assistant's screenshots past their time – out of every chat's files, and out of the messages of
+ * the chats in memory (a chat read later drops its own when it is read). Soon after the start, then every hour.
+ */
+export async function sweepAgentShots(now = Date.now()) {
+  const ttl = shotTtl(pref('shotHours'));
+  if (!ttl) return { files: 0, pictures: 0 };
+  const files = await sweepShots(ttl, now).catch(() => 0);
+  let pictures = 0;
+  for (const c of [...(state.convs || [])]) {
+    if (unloaded.has(c) || deleted.has(c.id) || !Array.isArray(c.messages)) continue;
+    const n = expireCallImages(c.messages, ttl, now);
+    if (n) {
+      pictures += n;
+      conversations.put(c).catch(() => {});
+    }
+  }
+  if (files && state.current) updateFilesChip();
+  return { files, pictures };
+}
+hooks.sweepAgentShots = sweepAgentShots;
+setTimeout(() => {
+  sweepAgentShots();
+  setInterval(() => sweepAgentShots(), 3600 * 1000);
+}, 20000);
+
 async function loadConvs() {
   const stored = await conversations.heads();
   // a chat that is already open in the app stays the same object: the chat on screen, a reply that is being written and
@@ -416,6 +451,30 @@ let listHeld = 0;
 function convListChanged() {
   if (listShown() && !listHeld) renderConvList();
   else listStale = true;
+  syncMenuDot();
+}
+/**
+ * Decision 531 (owner: "add a little circle on the burger menu when the agent finishes or asks a question. Sometimes
+ * when the agent is working I go to the roleplay section"): a dot on ☰ while a chat you are not in has a new reply
+ * (blue) or a question waiting for you (amber) – the chat list's own marks, seen without opening it.
+ */
+function syncMenuDot() {
+  const b = $('#menu-btn');
+  if (!b) return;
+  const away = (id) => id !== state.current?.id && state.convs.some((c) => c.id === id);
+  const ask = [...state.asking].some(away);
+  const fresh = [...state.unseen].some(away);
+  b.classList.toggle('has-dot', ask || fresh);
+  b.classList.toggle('dot-ask', ask);
+  b.setAttribute('aria-label', ask ? 'Menu – a chat is waiting for your answer' : fresh ? 'Menu – a chat has a new reply' : 'Menu');
+  // decision 545: and on the Chats / Roleplay tab that holds it, so the dot on ☰ leads somewhere
+  const rpOf = (id) => convIsRp(state.convs.find((c) => c.id === id));
+  document.querySelectorAll('.mode-tab').forEach((t) => {
+    const here = (id) => away(id) && rpOf(id) === (t.dataset.mode === 'rp');
+    const a = [...state.asking].some(here);
+    t.classList.toggle('has-dot', a || [...state.unseen].some(here));
+    t.classList.toggle('dot-ask', a);
+  });
 }
 function convItem(c, nested = false) {
   const item = el('div', 'conv-item' + (state.current?.id === c.id ? ' active' : '') + (c.archived ? ' archived' : '') + (nested ? ' in-folder' : ''));
@@ -428,6 +487,9 @@ function convItem(c, nested = false) {
   if (c.forkOf) {
     title.append(el('i', 'fork-mark', '🌿'));
     title.title = `Forked from “${c.forkOf.title}”`;
+  } else if (c.startedFrom) {
+    title.append(el('i', 'fork-mark', '↗'));
+    title.title = `Started by the assistant in “${c.startedFrom.title}”`;
   }
   const t = convTime(c);
   if (t) {
@@ -468,6 +530,7 @@ function swapModelFor(from, to) {
 
 function setMode(mode, { fresh = true } = {}) {
   const from = appMode;
+  listScroll[from] = $('#conv-list').scrollTop;
   setAppMode(mode === 'rp' ? 'rp' : 'chat');
   swapModelFor(from, appMode);
   if (pref('mode') !== appMode) setPref('mode', appMode);
@@ -475,6 +538,7 @@ function setMode(mode, { fresh = true } = {}) {
   $('#drawer-new').textContent = appMode === 'rp' ? '+ New roleplay' : '+ New chat';
   document.body.classList.toggle('mode-rp', appMode === 'rp');
   if (fresh && state.current && convIsRp(state.current) !== (appMode === 'rp')) newChat();
+  if (from !== appMode) scrollBackTo = listScroll[appMode];
   renderConvList();
   hooks.renderQuickBar?.();
 }
@@ -586,6 +650,16 @@ function renderConvSearch(list) {
 
 function renderConvList() {
   if (listHeld) return void (listStale = true);
+  if (scrollBackTo != null) {
+    const top = scrollBackTo;
+    scrollBackTo = null;
+    drawConvList();
+    $('#conv-list').scrollTop = top;
+    return;
+  }
+  drawConvList();
+}
+function drawConvList() {
   listStale = false;
   const list = $('#conv-list');
   list.innerHTML = '';
@@ -643,13 +717,25 @@ function folderHeader(f, chats) {
   const count = chats.length;
   const row = el('div', 'folder-row');
   const t = el('button', 'folder-title');
-  t.append(el('span', 'folder-caret', f.collapsed ? '▸' : '▾'), el('span', 'folder-name', `📁 ${f.name}`), el('span', 'folder-count', String(count)));
+  t.append(el('span', 'folder-caret', f.collapsed ? '▸' : '▾'), el('span', 'folder-name', `📁 ${f.name}`));
+  // decision 545: a shut folder shows its chats' marks (a question, writing, a new reply), as an open one shows them on each chat
+  const mark = el('span', 'folder-mark');
+  const syncMark = () => {
+    mark.replaceChildren();
+    if (!f.collapsed) return;
+    if (chats.some((c) => state.asking.has(c.id))) mark.append(el('i', 'ask-mark', '❓'), el('span', 'sr-only', 'a chat in it is waiting for your answer'));
+    else if (chats.some((c) => state.runs.has(c.id))) mark.append(el('i', 'run-spin', ''), el('span', 'sr-only', 'a chat in it is writing'));
+    else if (chats.some((c) => state.unseen.has(c.id) && state.current?.id !== c.id)) mark.append(el('i', 'unseen-dot', ''), el('span', 'sr-only', 'a chat in it has a new reply'));
+  };
+  syncMark();
+  t.append(mark, el('span', 'folder-count', String(count)));
   // only this folder's rows go or come: the whole list was drawn again for one folder (decision 258)
   t.onclick = () => {
     f.collapsed = !f.collapsed;
     saveSettings(state.settings);
     if (!row.isConnected) return renderConvList();
     t.querySelector('.folder-caret').textContent = f.collapsed ? '▸' : '▾';
+    syncMark();
     if (f.collapsed) while (row.nextElementSibling?.classList.contains('in-folder')) row.nextElementSibling.remove();
     else {
       const frag = document.createDocumentFragment();
@@ -799,7 +885,7 @@ function openChatMenu(c, anchor = null, opts = {}) {
   $('#cm-pin').disabled = !saved || !!c.archived;
   $('#cm-archive').disabled = !saved;
   $('#cm-delete').disabled = !saved;
-  $('#cm-autoname').disabled = !c.messages?.some((m) => m.role === 'assistant' && m.content);
+  $('#cm-rename-ai').disabled = !c.messages?.some((m) => m.role === 'assistant' && m.content);
   $('#cm-compact').disabled = (c.messages?.length || 0) - (c.summary?.upto || 0) < 6;
   $('#cm-to-persona').hidden = !convIsRp(c) || isGroup(c);
   // the pictures drawn in replies (decision 451): a roleplay's, or a chat that has some – not every agent chat
@@ -809,6 +895,8 @@ function openChatMenu(c, anchor = null, opts = {}) {
   $('#cm-folder-box').hidden = true;
   $('#cm-export-box').hidden = true;
   label('#cm-folder', c.folderId && folderById(c.folderId) ? `Folder: ${folderById(c.folderId).name}…` : 'Move to a folder…');
+  $('#cm-new-here').hidden = convIsRp(c) || !saved;
+  $('#cm-workspace').hidden = convIsRp(c) || c.id !== state.current?.id; // the sheet is the open chat's
   $('#cm-character').hidden = isGroup(c);
   $('#cm-more-list').hidden = true;
   $('#cm-more').setAttribute('aria-expanded', 'false');
@@ -877,12 +965,29 @@ $('#cm-rename-cancel').onclick = () => {
   $('#cm-rename-box').hidden = true;
   $('#cm-actions').hidden = false;
 };
-$('#cm-autoname').onclick = async () => {
+// decision 537 (owner: "rename it with AI move it to rename … inside there will be like a star symbol"): ✨ in the
+// name box suggests a name – put in the box, saved with Save like a typed one (it was its own menu item, saved at once)
+$('#cm-rename-ai').onclick = async () => {
   const c = menuConv;
-  openSheet('#chat-menu', false);
-  toast('Naming…');
-  const ok = await autoTitle(c, true);
-  toast(ok ? `Named “${c.title}”` : 'Could not create a name');
+  const b = $('#cm-rename-ai');
+  const i = $('#cm-rename-input');
+  if (!c || b.classList.contains('busy')) return;
+  b.classList.add('busy');
+  b.disabled = true;
+  const before = i.placeholder;
+  i.placeholder = 'Thinking of a name…';
+  try {
+    const t = await suggestTitle(c);
+    if (menuConv !== c || $('#cm-rename-box').hidden) return; // closed meanwhile
+    if (!t) return toast('Could not create a name');
+    i.value = t;
+    i.focus();
+    i.select();
+  } finally {
+    b.classList.remove('busy');
+    b.disabled = false;
+    i.placeholder = before;
+  }
 };
 $('#cm-fork').onclick = async () => {
   const c = menuConv;
@@ -972,6 +1077,14 @@ $('#cm-gallery').onclick = () => {
 $('#cm-export-txt').onclick = () => exportChat('txt');
 $('#cm-export-st').onclick = () => exportChat('st');
 $('#cm-export-json').onclick = () => exportChat('json');
+
+/** A chat as its Chronicle file (decision 516: Settings › Storage moving it out): { name, bytes }; it imports back. */
+export async function chatFile(c) {
+  await loadMessages(c)?.catch?.(() => {});
+  const n = exportNames(c);
+  const base = (c.title || n.character || 'chat').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_').slice(0, 50) || 'chat';
+  return { name: `${base}-${String(c.id).slice(0, 8)}.chronicle.json`, bytes: new TextEncoder().encode(JSON.stringify(await chronicleExport(c))) };
+}
 
 /** The Chronicle file of a chat: the chat with copies of its characters (and their pictures), you and its lorebooks. */
 async function chronicleExport(c) {
@@ -1084,17 +1197,104 @@ $('#st-file').onchange = async (e) => {
   toast(`Imported ${n > 1 ? `${n} chats` : `“${last.title}”`}${notes.length ? ` – ${notes.join('; ')}` : ''}`, 6000);
 };
 
+// ---------- decision 546: chats that work in another chat's workspace ----------
+const chatOf = (id) => (state.current?.id === id ? state.current : (state.convs || []).find((c) => c.id === id));
+// conv.workspace: the id of the workspace the chat works in (another chat's id); none = its own
+setWorkspaceOf((id) => chatOf(id)?.workspace || id);
+/** The other chats working in a workspace (its owner included when it is another chat). */
+export const chatsIn = (key, but = '') => (state.convs || []).filter((c) => c.id !== but && !deleted.has(c.id) && wsKey(c.id) === key);
+/** Decision 547: workspaces you made yourself, not begun by a chat: state.settings.workspaces [{ id, name, createdAt }]. */
+export const namedWorkspaces = () => state.settings.workspaces || [];
+export const namedWs = (key) => namedWorkspaces().find((w) => w.id === key) || null;
+const wsName = (name) => String(name || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+/** A new workspace of your own, by name. → it, or null without a name */
+export function newWorkspace(name) {
+  const n = wsName(name);
+  if (!n) return null;
+  const w = { id: 'ws-' + uid(), name: n, createdAt: Date.now() };
+  (state.settings.workspaces ||= []).push(w);
+  saveSettings(state.settings);
+  return w;
+}
+export function renameWorkspace(key, name) {
+  const w = namedWs(key);
+  const n = wsName(name);
+  if (!w || !n) return false;
+  w.name = n;
+  saveSettings(state.settings);
+  return true;
+}
+/** A workspace of your own goes, with its files and history; the chats in it go back to their own. */
+export async function removeWorkspace(key) {
+  if (!namedWs(key)) return;
+  for (const c of chatsIn(key)) {
+    delete c.workspace;
+    if (isSaved(c)) await saveConv(c);
+  }
+  if (state.current?.workspace === key) delete state.current.workspace;
+  state.settings.workspaces = namedWorkspaces().filter((w) => w.id !== key);
+  saveSettings(state.settings);
+  gitData.remove(key).catch(() => {});
+  hooks.forgetClaudeChats?.([key]);
+  await deleteWorkspace(key);
+}
+/** What a workspace is called: its name when you made it, after the chat it began in, else after a chat that works in it. */
+export function wsLabel(key) {
+  if (namedWs(key)) return namedWs(key).name;
+  const own = chatOf(key);
+  if (own && !deleted.has(key)) return own.title || 'New chat';
+  const user = chatsIn(key)[0];
+  return user ? `${user.title || 'New chat'} (shared)` : 'a deleted chat';
+}
+/** Work in a workspace: another chat's (its key), or '' for the chat's own. The files stay where they are. */
+export async function useWorkspace(conv, key) {
+  const to = key && key !== conv.id ? wsKey(key) : '';
+  if ((conv.workspace || '') === to) return;
+  if (to) conv.workspace = to;
+  else delete conv.workspace;
+  hooks.workspaceChanged?.(conv);
+  if (isSaved(conv)) await saveConv(conv);
+  updateFilesChip();
+}
+hooks.useWorkspace = useWorkspace;
+$('#cm-new-here').onclick = () => {
+  const key = wsKey(menuConv.id);
+  openSheet('#chat-menu', false);
+  newChat({ focus: true });
+  useWorkspace(state.current, key);
+  openDrawer(false);
+  toast(namedWs(key) ? `New chat in “${wsLabel(key)}”` : `New chat in the workspace of “${wsLabel(key)}”`);
+};
+
+// decision 547: the files sheet, and its workspace line, also when the chat has no files yet (the 📁 chip is hidden then)
+$('#cm-workspace').onclick = () => {
+  openSheet('#chat-menu', false);
+  hooks.openFiles?.();
+};
+
 $('#cm-delete').onclick = async () => {
   const c = menuConv;
-  if (!confirm(`Delete “${c.title || 'New chat'}”? This also deletes its files.`)) return;
+  const others = chatsIn(c.id, c.id).length;
+  if (!confirm(`Delete “${c.title || 'New chat'}”? ${others ? `Its files stay: ${others} other chat${others === 1 ? ' works' : 's work'} in them.` : 'This also deletes its files.'}`)) return;
   openSheet('#chat-menu', false);
+  await deleteChat(c);
+  toast('Chat deleted');
+};
+/** A chat and everything that is its own (also from Settings › Storage, decision 514). The caller asks first. */
+export async function deleteChat(c, { reload = true } = {}) {
   markDeleted(c.id);
   // a Claude Code / PC agent chat: its session goes too (in Claude Code each one is a running process)
   if (c.acp?.sessionId) hooks.acpCloseSession?.(c.acp.agentId, c.acp.sessionId, c);
+  // decision 516: and the phone's Claude Code's folder for it (~/.claude/projects/-chats-<id>), its sessions' history
+  // decision 546: its workspace stays while other chats work in it (and so does Claude Code's folder for it)
+  const shared = chatsIn(c.id, c.id).length > 0;
+  if (!shared) hooks.forgetClaudeChats?.([c.id]);
   await conversations.remove(c.id);
   vectors.remove(c.id).catch(() => {}); // its search index goes with it
-  gitData.remove(c.id).catch(() => {}); // and its files' git history (decision 511: kept for good, and in exports)
-  deleteWorkspace(c.id);
+  if (!shared) {
+    gitData.remove(c.id).catch(() => {}); // and its files' git history (decision 511: kept for good, and in exports)
+    deleteWorkspace(c.id);
+  }
   forgetChatMemories(c.id);
   // its living lorebook (decision 290) is the chat's own: it goes with it
   if (state.settings.lorebooks?.some((b) => b.chatId === c.id)) {
@@ -1102,19 +1302,13 @@ $('#cm-delete').onclick = async () => {
     saveSettings(state.settings);
   }
   if (state.current?.id === c.id) newChat();
-  await loadConvs();
-  toast('Chat deleted');
-};
+  if (reload) await loadConvs();
+}
 const syncBrowserBtn = () => { $('#browser-view-btn').hidden = !browserOpen(state.current?.id); };
 hooks.syncBrowserBtn = syncBrowserBtn;
 onBrowserChange(syncBrowserBtn);
 $('#browser-view-btn').onclick = async () => { if (!(await viewBrowser(state.current?.id))) toast('No browser page is open in this chat.'); };
 $('#chat-more-btn').onclick = () => openChatMenu(state.current, $('#chat-more-btn'));
-$('#cm-impersonate').onclick = () => {
-  openSheet('#chat-menu', false);
-  if (menuConv !== state.current) selectConv(menuConv.id);
-  impersonate();
-};
 $('#cm-to-persona').onclick = () => {
   openSheet('#chat-menu', false);
   makeChatPersona(chatPersona(menuConv), menuConv.messages.some((m) => !m.greeting) ? menuConv : null);
@@ -1160,13 +1354,22 @@ function cleanTitle(t) {
 }
 
 /** Ask the chat's model for a title. force = also when one exists (but never over a user's own name unless forced). */
-function autoTitle(conv, force = false) {
-  if (!force && (conv.titleSource === 'user' || conv.titleSource === 'auto')) return Promise.resolve(false);
+async function autoTitle(conv, force = false) {
+  if (!force && (conv.titleSource === 'user' || conv.titleSource === 'auto')) return false;
+  const t = await suggestTitle(conv);
+  if (!t || (conv.titleSource === 'user' && !force)) return false;
+  conv.title = t;
+  conv.titleSource = 'auto';
+  if (isSaved(conv)) await saveConv(conv);
+  return true;
+}
+/** A name for the chat from its first exchange, or null (no reply yet, no model that can be asked, an error). */
+function suggestTitle(conv) {
   const user = conv.messages.find((m) => m.role === 'user');
   const reply = conv.messages.find((m) => m.role === 'assistant' && m.content);
   // a Claude Code chat names itself with Claude Code (decision 400)
   const model = hooks.ccJobModel?.(conv) || conv.model || state.settings.model;
-  if (!user || !reply || !canCallModel(state.settings, state.models, model)) return Promise.resolve(false); // decision 391
+  if (!user || !reply || !canCallModel(state.settings, state.models, model)) return Promise.resolve(null); // decision 391
   const userText = [user.content, ...(user.files || []).map((f) => `[file: ${f.name}]`), user.images?.length ? '[image]' : ''].filter(Boolean).join('\n');
   return new Promise((resolve) => {
     let out = '';
@@ -1184,15 +1387,8 @@ function autoTitle(conv, force = false) {
       {
         onContent: (t) => (out += t),
         onReasoning: () => {},
-        onDone: async () => {
-          const t = cleanTitle(out);
-          if (!t || (conv.titleSource === 'user' && !force)) return resolve(false);
-          conv.title = t;
-          conv.titleSource = 'auto';
-          if (isSaved(conv)) await saveConv(conv);
-          resolve(true);
-        },
-        onError: () => resolve(false),
+        onDone: () => resolve(cleanTitle(out) || null),
+        onError: () => resolve(null),
       },
     );
   });
@@ -1229,6 +1425,7 @@ function newChat({ focus = false } = {}) {
 }
 
 function selectConv(id) {
+  hooks.closeWho?.(); // decision 523: who's who belongs to the chat it was opened in
   const c0 = state.convs.find((x) => x.id === id);
   // its messages first, if they are not loaded yet (decision 260)
   if (c0 && !messagesLoaded(c0)) return loadMessages(c0).then(() => (messagesLoaded(c0) ? selectConv(id) : toast('Could not read this chat from storage')));

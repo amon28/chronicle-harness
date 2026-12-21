@@ -1,6 +1,7 @@
 // 🗂 Files on my PC (decision 223): Settings › Connections. A computer running scripts/pc-files.py, its address and
 // secret; the assistant gets the pc_* tools while one is connected and switched on.
-import { $, el, hooks, state, toast, uid } from './core.js';
+import { $, el, hooks, iconOnly, state, toast, uid } from './core.js';
+import { askText } from './choose.js';
 import { saveSettings } from '../store.js';
 import { pcHealth, parsePairing, onPcMoved } from '../pcfiles.js';
 import { canUseCamera, cameraError, takePhoto } from '../camera.js';
@@ -12,16 +13,16 @@ const where = (p) => {
   const other = (p.urls || []).filter((u) => u !== p.url);
   return other.length ? `${p.url} (in use) · also ${other.join(', ')}` : p.url;
 };
-const summary = (p) => [where(p), p.full ? '⚠ FULL CONTROL (any file, runs commands)' : p.folders?.length ? `shares ${p.folders.join(', ')}` : '', p.full ? '' : p.folders ? (p.write ? 'reads and saves' : 'read-only') : 'not checked yet', p.os].filter(Boolean).join(' · ');
+const summary = (p) => [where(p), p.full ? `⚠ FULL CONTROL (any file, runs commands${p.screen ? ', sees and uses the screen' : ''})` : p.folders?.length ? `shares ${p.folders.join(', ')}` : '', p.full ? '' : p.folders ? (p.write ? 'reads and saves' : 'read-only') : 'not checked yet', p.os].filter(Boolean).join(' · ');
 
 async function check(p, status) {
   status.textContent = `Checking ${p.name}…`;
   try {
     const h = await pcHealth(p);
-    Object.assign(p, { folders: h.folders, write: h.write, full: h.full, os: h.os, checkedAt: Date.now() });
+    Object.assign(p, { folders: h.folders, write: h.write, full: h.full, os: h.os, screen: h.screen || '', checkedAt: Date.now() });
     saveSettings(state.settings);
     status.textContent = h.full
-      ? `✓ ${p.name}${h.host ? ` (${h.host})` : ''} gives FULL CONTROL: the assistant can reach every file and run commands there (you are asked before each command unless a chat is in Auto or Bypass).`
+      ? `✓ ${p.name}${h.host ? ` (${h.host})` : ''} gives FULL CONTROL: the assistant can reach every file and run commands there (you are asked before each command unless a chat is in Auto or Bypass)${h.screen ? `, and see and use its screen (${h.screen}; asked once per chat in Review)` : h.version >= 7 ? ' – its screen cannot be seen there (install Pillow, or pyautogui)' : ' – update pc-files.py to version 7 to let it see and use the screen'}.`
       : `✓ ${p.name}${h.host ? ` (${h.host})` : ''} shares ${h.folders.join(', ') || 'nothing'} – ${h.write ? 'the assistant can read and save there' : 'read-only'}.`;
     return true;
   } catch (e) {
@@ -36,28 +37,39 @@ function render() {
   list.innerHTML = '';
   if (!pcs().length) list.append(el('p', 'hint pad', 'No computer connected yet.'));
   for (const p of pcs()) {
-    const row = el('div', 'persona-item pcf-item');
+    // decision 519: the whole address shows (it wraps), the name can be changed, and the buttons are icons under it
+    const row = el('div', 'persona-item pcf-item conn-item');
     const t = el('div', 'persona-text');
     t.append(el('div', 'persona-title', (p.enabled === false ? '⏸ ' : '') + p.name), el('div', 'persona-desc', summary(p)));
-    const test = el('button', 'act', 'Test');
+    const test = iconOnly('🩺', 'Test the connection', 'act act-icon');
     test.onclick = async () => {
       await check(p, $('#pcf-status'));
       render();
     };
-    const onoff = el('button', 'act', p.enabled === false ? 'Turn on' : 'Pause');
-    onoff.title = p.enabled === false ? 'Let the assistant use this computer again' : 'Keep it, but the assistant does not get it';
+    const onoff = p.enabled === false ? iconOnly('▶', 'Turn on', 'act act-icon') : iconOnly('⏹', 'Pause', 'act act-icon');
+    onoff.title = p.enabled === false ? 'Turn on: let the assistant use this computer again' : 'Pause: keep it, but the assistant does not get it';
     onoff.onclick = () => {
       p.enabled = p.enabled === false;
       saveSettings(state.settings);
       render();
     };
-    const rm = el('button', 'act', 'Remove');
+    const ren = iconOnly('✏', 'Rename', 'act act-icon');
+    ren.onclick = async () => {
+      const v = await askText('Rename this computer', p.name, { ok: 'Rename', max: 60 });
+      if (!v?.trim()) return;
+      p.name = v.trim().slice(0, 60);
+      saveSettings(state.settings);
+      render();
+    };
+    const rm = iconOnly('🗑', 'Remove', 'act act-icon');
     rm.onclick = () => {
       state.settings.pcFiles = pcs().filter((x) => x !== p);
       saveSettings(state.settings);
       render();
     };
-    row.append(t, test, onoff, rm);
+    const acts = el('div', 'conn-acts');
+    acts.append(test, onoff, ren, rm);
+    row.append(t, acts);
     list.append(row);
   }
 }

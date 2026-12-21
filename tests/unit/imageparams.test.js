@@ -17,7 +17,17 @@ describe('settings as text (decision 320)', () => {
   });
   it('reads a web UI\'s own line, with quoted values and settings we do not have', () => {
     const t = 'masterpiece, cat\nNegative prompt: lowres\nSteps: 28, Sampler: Euler a, Schedule type: Karras, CFG scale: 5, Seed: 42, Size: 832x1216, Model hash: abc123, Model: "anima, base", Lora hashes: "x: 1, y: 2", Version: v1.10';
-    expect(parseParams(t)).toEqual({ prompt: 'masterpiece, cat', negative: 'lowres', steps: 28, sampler: 'euler_a', cfg: 5, seed: 42, width: 832, height: 1216, model: 'anima, base' });
+    expect(parseParams(t)).toEqual({ prompt: 'masterpiece, cat', negative: 'lowres', steps: 28, sampler: 'euler_a', schedule: 'karras', cfg: 5, seed: 42, width: 832, height: 1216, model: 'anima, base' });
+  });
+  it('the schedule (decision 541): written as Forge does, read from Forge and ComfyUI names', () => {
+    const p = { prompt: 'x', steps: 12, sampler: 'er_sde', schedule: 'sgm_uniform', cfg: 1, seed: 3 };
+    const t = paramsText(p);
+    expect(t).toContain('Sampler: ER SDE, Schedule type: SGM Uniform, CFG scale: 1');
+    expect(parseParams(t)).toEqual({ ...p, negative: '' });
+    expect(parseParams('x\nSteps: 9, Schedule type: Beta').schedule).toBe('beta');
+    expect(parseParams('x\nSteps: 9, Schedule type: Automatic').schedule).toBeUndefined();
+    expect(parseParams('x\nSteps: 9, Schedule type: Align Your Steps').schedule).toBeUndefined();
+    expect(paramsText({ prompt: 'x', steps: 4, schedule: 'nonsense' })).toBe('x\nSteps: 4');
   });
   it('a model name with a comma is quoted', () => {
     const t = paramsText({ prompt: 'x', steps: 4, seed: 1, model: 'a, b' });

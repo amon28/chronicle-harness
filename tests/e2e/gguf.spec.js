@@ -81,9 +81,10 @@ test('GGUF models: the catalogue, a model found on Hugging Face, a chat with it,
   expect(await app.evaluate(() => document.activeElement?.id)).not.toBe('od-hf-q');
   await app.click('#od-hf-go');
   await app.locator('.od-hf-repo', { hasText: 'acme/Tiny-Chat-GGUF' }).click();
-  await expect(app.locator('.od-hf-file')).toHaveCount(2);
-  await expect(app.locator('.od-hf-file').first()).toContainText('Q4_0');
-  await expect(app.locator('.od-hf-file').first()).toContainText('suggested');
+  // decision 544: its vision file is listed as one, never suggested
+  await expect(app.locator('.od-hf-file')).toHaveCount(3);
+  await expect(app.locator('.od-hf-file').first()).toContainText('mmproj-Tiny-F16.gguf · vision: lets the models here read pictures');
+  await expect(app.locator('.od-hf-file', { hasText: 'Q4_0' })).toContainText('suggested');
   await app.locator('.od-hf-file .primary-btn').click();
   // a pinned, checked download under a name made from its checksum
   const row = app.locator('#od-gguf-list .od-row[data-id="hf-dddddddddddd"]');
@@ -131,7 +132,7 @@ test('GGUF models: the catalogue, a model found on Hugging Face, a chat with it,
   expect(runs).toEqual([q(0, 0), q(0, 0), q(0, 4), q(0, 6), q(0, 8), q(0, 6), q(2, 6), q(2, 6), q(3, 6), q(4, 6)]);
   // delete the added model: gone from the list
   app.once('dialog', (d) => d.accept());
-  await app.locator('#od-gguf-list .od-row[data-id="hf-dddddddddddd"] .od-acts .ghost-btn', { hasText: 'Delete' }).click();
+  await app.locator('#od-gguf-list .od-row[data-id="hf-dddddddddddd"] .od-acts .ghost-btn[aria-label="Delete"]').click();
   await expect(app.locator('#od-gguf-list .od-row[data-id="hf-dddddddddddd"]')).toHaveCount(0);
 });
 
@@ -351,6 +352,68 @@ test('a Gemma 4 E2B GGUF: its helper model downloaded from its ⚙, tried by the
   await app.click('#send-btn');
   await expect(app.locator('.msg.assistant')).toHaveCount(2, { timeout: 15000 });
   expect(await app.evaluate(() => globalThis.__calls.chats.at(-1))).toMatchObject({ draft: 0, helper: '' });
+});
+
+// decision 544: a GGUF's ⚙ lists its repo's helper and vision files (and ggml-org's smaller Gemma 4 one); with a vision
+// file on the phone the model takes pictures, and they go to the engine as files
+test("a GGUF's ⚙ shows its repo's helper and vision files; with a vision file its chat sends pictures", async ({ app }) => {
+  const repo = 'acme/Huihui-gemma-4-E2B-it-abliterated-GGUF';
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4z8DAwMDAxMDAwMDAAAANHQEDK+mmyAAAAABJRU5ErkJggg==';
+  await app.route('https://huggingface.co/api/models?**', (r) => r.fulfill({ json: [{ id: repo, downloads: 500 }], headers: { 'access-control-allow-origin': '*' } }));
+  await app.route(`https://huggingface.co/api/models/${repo}?blobs=true`, (r) =>
+    r.fulfill({
+      headers: { 'access-control-allow-origin': '*' },
+      json: {
+        sha: 'b'.repeat(40),
+        cardData: { license: 'apache-2.0' },
+        gguf: { architecture: 'gemma4' },
+        siblings: [
+          { rfilename: 'Huihui-gemma-4-E2B-it-abliterated-Q4_K.gguf', lfs: { sha256: 'a'.repeat(64), size: 3400000000 } },
+          { rfilename: 'mmproj-model-bf16.gguf', lfs: { sha256: 'd'.repeat(64), size: 986833408 } },
+          { rfilename: 'mtp-ggml-model-bf16.gguf', lfs: { sha256: 'f'.repeat(64), size: 170211808 } },
+        ],
+      },
+    }),
+  );
+  await app.addInitScript(fakes);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openOnDevice(app);
+  await app.fill('#od-hf-q', 'gemma 4 e2b');
+  await app.press('#od-hf-q', 'Enter');
+  await app.locator('.od-hf-repo', { hasText: repo }).click();
+  // the search names the two files for what they are, and suggests the model
+  await expect(app.locator('.od-hf-file', { hasText: 'mmproj-model-bf16.gguf · vision: lets the models here read pictures' })).toBeVisible();
+  await app.locator('.od-hf-file .primary-btn').click();
+  const row = app.locator('#od-gguf-list .od-row[data-id="hf-aaaaaaaaaaaa"]');
+  await expect(row).toContainText('on this phone', { timeout: 5000 });
+  // its ⚙: the repo's vision and helper files, and ggml-org's E2B vision file
+  await row.locator('.od-gear').click();
+  const extras = row.locator('.od-repo-extras');
+  await expect(extras.locator('.od-repo-file[data-kind="vision"]', { hasText: 'mmproj-model-bf16.gguf' })).toBeVisible({ timeout: 5000 });
+  await expect(extras.locator('.od-repo-file[data-kind="helper"]', { hasText: 'mtp-ggml-model-bf16.gguf' })).toBeVisible();
+  const ggml = extras.locator('.od-repo-file[data-kind="vision"]', { hasText: 'mmproj-gemma-4-E2B-it-Q8_0.gguf' });
+  await expect(ggml).toContainText('half the size');
+  await expect(extras.locator('.od-vision-state')).toContainText('does not see pictures');
+  await ggml.locator('button', { hasText: 'Download' }).click();
+  await expect(row.locator('.od-vision-state')).toContainText('Reads pictures in the chat with Gemma 4 E2B vision', { timeout: 5000 });
+  const dl = await app.evaluate(() => globalThis.__calls.downloads.at(-1));
+  expect(dl).toMatchObject({ id: 'vision-gemma4-e2b', name: 'vision-gemma4-e2b.gguf', size: 557368096, sha256: '042cc2561806cd3b5cb5efb25cab76911e3100c43cc09d854904f921924b1429' });
+  expect(dl.url).toBe('https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/2a8538c2e2d4687953a86c422c7c623cfd022880/mmproj-gemma-4-E2B-it-Q8_0.gguf');
+  // its card in the list says what it is for
+  await expect(app.locator('#od-gguf-list .od-row[data-id="vision-gemma4-e2b"] .od-extra-for')).toContainText('Reads pictures for: Huihui-gemma-4-E2B-it-abliterated-Q4_K');
+  // a chat with a picture: the picture goes as a file, with the vision file's name
+  await row.locator('.primary-btn', { hasText: 'Use this model' }).click();
+  await app.setInputFiles('#file-input', { name: 'cat.png', mimeType: 'image/png', buffer: Buffer.from(PNG, 'base64') });
+  await app.fill('#input', 'what is this?');
+  await app.click('#send-btn');
+  await expect(app.locator('.msg.assistant').last()).toContainText('Hello from llama.cpp.', { timeout: 15000 });
+  const sent = await app.evaluate(() => globalThis.__calls.chats.at(-1));
+  expect(sent.vision).toBe('vision-gemma4-e2b.gguf');
+  const last = sent.messages.at(-1);
+  expect(last.images).toHaveLength(1);
+  expect(last.images[0]).toMatch(/^[A-Za-z0-9+/=]{20,}$/); // the file, not a data: address
+  expect(last.content).toContain('what is this?');
 });
 
 // decision 348: a thinking budget set in a GGUF's ⚙ goes with a reply that thinks, and not with one that does not

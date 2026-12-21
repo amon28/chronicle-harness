@@ -113,3 +113,49 @@ test.describe('a chat saved by an earlier version', () => {
     await expect(reply(app)).not.toContainText('A new Claude Code session');
   });
 });
+
+// Decision 534: the first turn in a reopened session gets no cursor before its prompt (claude-agent-acp has nothing to
+// anchor it to), only the one at the end of the turn – Retry on its reply copied the session with that reply in it
+test('after a restart, Retry on the first reply goes back to before its message – the end of the reply before it', async ({ app }) => {
+  const store = `/tmp/fake-acp-${Date.now()}-${Math.random().toString(36).slice(2)}.json`;
+  await startCcChat(app, 21784, store);
+  await sendCc(app, 'echo one');
+  const sid = await sidOf(app);
+  await sendCc(app, 'echo two');
+  await restartAndReopen(app);
+  await sendCc(app, 'echo three');
+  expect(await sidOf(app)).toBe(sid); // reopened, not a new session
+  await reply(app).locator('button[aria-label="Retry"]').click();
+  await expect(reply(app).locator('.pager')).toContainText('2/2', { timeout: 15000 });
+  await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 60000 });
+  await expect(reply(app)).toContainText('echo three |');
+  await expect(reply(app)).toContainText(`forked from ${sid} with 2 earlier turns`); // "echo one" and "echo two" – not the first "echo three"
+  await expect(reply(app)).not.toContainText('A new Claude Code session');
+});
+
+// Decision 536: "If it decided to do a model fall back. Does it update the currently used model in the session?"
+test('Claude Code falls back to another model: the reply says which wrote it, and the next one is back on your pick', async ({ app }) => {
+  await startCcChat(app, 21785, '');
+  await sendCc(app, 'echo one');
+  const picked = await reply(app).locator('.msg-model').innerText();
+  expect(picked).not.toContain('instead of');
+  await sendCc(app, 'echo fallback please');
+  await expect(reply(app)).toContainText('Model fallback');
+  await expect(reply(app).locator('.msg-model')).toContainText('Claude Code · Sonnet (instead of Claude Code · Default');
+  // the next message: the model you picked is set again, and the reply says it is back
+  await sendCc(app, 'echo two');
+  await expect(reply(app)).toContainText('set: model=default');
+  await expect(reply(app).locator('.msg-model')).toContainText('(back from the Sonnet fallback)');
+  await expect(reply(app).locator('.msg-model')).not.toContainText('instead of');
+  // and the one after it is plain again
+  await sendCc(app, 'echo three');
+  await expect(reply(app).locator('.msg-model')).not.toContainText('back from');
+});
+
+
+// Decision 538: idle compaction goes with each session by the kind of chat – an agent chat yes, a roleplay no
+test('an agent chat\'s Claude Code session is started with idle compaction on', async ({ app }) => {
+  await startCcChat(app, 21786, '');
+  await sendCc(app, 'mcp-info');
+  await expect(reply(app)).toContainText('"settings": {"idleCompaction": true}');
+});

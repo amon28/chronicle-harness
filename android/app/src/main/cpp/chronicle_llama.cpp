@@ -111,7 +111,7 @@ JNIEXPORT void JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeArm(JNIEnv *, jc
 // callback: an object with void onToken(byte[]). → a JSON object of figures, or {"error":…}
 JNIEXPORT jstring JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeGenerate(JNIEnv *env, jclass, jlong h, jobjectArray roles, jobjectArray contents, jfloat temp,
                                                                          jint topK, jfloat topP, jfloat minP, jfloat repeatPenalty, jint seed, jint maxOut,
-                                                                         jboolean thinking, jint thinkBudget, jint draft, jint ngram, jboolean side, jobject callback) {
+                                                                         jboolean thinking, jint thinkBudget, jint draft, jint ngram, jboolean side, jobjectArray images, jintArray owners, jobject callback) {
     auto *e = reinterpret_cast<chronicle::Engine *>(h);
     try {
     std::vector<chronicle::ChatMsg> chat;
@@ -122,6 +122,17 @@ JNIEXPORT jstring JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeGenerate(JNIE
         chat.push_back({jstr(env, r), jbytes(env, c)});
         env->DeleteLocalRef(r);
         env->DeleteLocalRef(c);
+    }
+    // the pictures (decision 544): each a whole file, with the message it belongs to
+    if (images && owners) {
+        jsize ni = env->GetArrayLength(images);
+        std::vector<jint> own((size_t) env->GetArrayLength(owners));
+        if (!own.empty()) env->GetIntArrayRegion(owners, 0, (jsize) own.size(), own.data());
+        for (jsize i = 0; i < ni && (size_t) i < own.size(); i++) {
+            auto b = (jbyteArray) env->GetObjectArrayElement(images, i);
+            if (own[i] >= 0 && own[i] < n && b) chat[(size_t) own[i]].images.push_back(jbytes(env, b));
+            if (b) env->DeleteLocalRef(b);
+        }
     }
     chronicle::GenOpts g;
     g.temp = temp;
@@ -152,6 +163,15 @@ JNIEXPORT jstring JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeGenerate(JNIE
     } catch (const std::exception &x) {
         if (env->ExceptionCheck()) env->ExceptionClear();
         return utf(env, std::string("{\"error\":\"the engine failed: ") + x.what() + "\"}");
+    }
+}
+
+// decision 544: the model's vision file ("" none), loaded with the first picture
+JNIEXPORT void JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeSetVision(JNIEnv *env, jclass, jlong h, jstring path) {
+    try {
+        chronicle::set_vision(reinterpret_cast<chronicle::Engine *>(h), path ? jstr(env, path) : std::string());
+    } catch (const std::exception &x) {
+        fail(x.what());
     }
 }
 

@@ -20,7 +20,8 @@ def stored():
 def store(sid, s):
     if STORE:
         d = stored()
-        d[sid] = {k: s[k] for k in ("model", "effort", "sp", "spmode", "cwd")}
+        d[sid] = {k: s.get(k) for k in ("model", "effort", "sp", "spmode", "cwd")}
+        d[sid]["hist"] = s.get("hist", [])  # its turns, as Claude Code keeps the transcript (a fork of a resumed session copies them)
         with open(STORE, "w") as f:
             json.dump(d, f)
 out_lock = threading.Lock()
@@ -119,6 +120,12 @@ def bg_task(pid, sid, last):
     upd(sid, {"sessionUpdate": "usage_update", "used": 40000, "size": 1000000})
     if tell:
         upd(sid, {"sessionUpdate": "async_task_state_update", "asyncTaskId": "autonomous-turn-1", "state": "completed"})
+def end_cursor(sid):
+    # as claude-agent-acp 0.118 (decision 534): before the turn's response, the cursor at the end of the conversation
+    # ("after:<entry>"), which session/fork copies all of – sent also when the turn got no cursor before its prompt
+    if not CURSORS: return
+    n = len(sessions.get(sid, {}).get("hist", []))
+    if n: upd(sid, {"sessionUpdate": "cursor_update", "cursorId": "after:" + sid + "-" + str(n), "anchor": {"type": "agent_message", "messageId": "m", "position": "after"}, "capabilities": {"fork": {}}})
 def chunk(sid, text): send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
 for line in sys.stdin:
     m = json.loads(line)
@@ -148,7 +155,7 @@ for line in sys.stdin:
         if not old:
             send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32603, "message": "Session not found"}})
             continue
-        sessions[sid] = {**old, "sets": [], "mcp": m["params"].get("mcpServers") or [], "meta": m["params"].get("_meta") or {}, "resumed": True}
+        sessions[sid] = {**old, "sets": [], "mcp": m["params"].get("mcpServers") or [], "meta": m["params"].get("_meta") or {}, "resumed": True, "unanchored": True}
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"configOptions": config(sessions[sid])}})
     elif m.get("method") == "session/new":
         sid = "s" + str(len(sessions) + len(stored()) + 1)
@@ -162,12 +169,15 @@ for line in sys.stdin:
         src = sessions.get(m["params"]["sessionId"])
         hist = (src or {}).get("hist", [])
         # without a cursorId: the whole session (decision 389), as claude-agent-acp
-        at = len(hist) if "cursorId" not in m["params"] else next((i for i, h in enumerate(hist) if h["cursor"] == m["params"].get("cursorId")), None)
+        cid = m["params"].get("cursorId")
+        at = len(hist) if "cursorId" not in m["params"] else int(cid.rsplit("-", 1)[1]) if str(cid).startswith("after:") and cid.split(":", 1)[1].rsplit("-", 1)[0] == m["params"]["sessionId"] else next((i for i, h in enumerate(hist) if h["cursor"] == cid), None)
         if src is None or at is None:
             send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32602, "message": "no such cursor"}})
             continue
         sid = "s" + str(len(sessions) + len(stored()) + 1)
         sessions[sid] = {**src, "sets": [], "hist": hist[:at], "forkedFrom": m["params"]["sessionId"], "mcp": m["params"].get("mcpServers") or src.get("mcp", []), "closed": False, "unanchored": True}
+        if m["params"].get("systemPrompt"):  # a copy starts with the prompt it is handed (decision 556)
+            sessions[sid]["sp"] = "".join(b.get("text", "") for b in m["params"]["systemPrompt"].get("content", []))
         store(sid, sessions[sid])
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": sid, "configOptions": config(sessions[sid])}})
     elif m.get("method") == "session/set_config_option":
@@ -203,6 +213,7 @@ for line in sys.stdin:
         anchored = not s0.get("unanchored")
         s0["unanchored"] = False
         h.append({"cursor": cur, "text": text})
+        if STORE and s0.get("model"): store(sid, s0)
         if cur and CURSORS and anchored:
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "cursor_update", "cursorId": cur, "anchor": {"type": "agent_message", "messageId": "m", "position": "after"}, "capabilities": {"fork": {}}}}})
         if text.endswith("who are you?"):
@@ -243,10 +254,10 @@ for line in sys.stdin:
         if last.endswith("show-prompt") or "show-prompt\n\n[How to write your reply" in text:
             # decision 238: what a roleplay sends – the session's system prompt and the whole message
             s = sessions[sid]
-            chunk(sid, "SESSION<<" + s["sp"] + ">>MESSAGE<<" + text + ">>")
+            chunk(sid, "SENT<<" + (sent_at or "none") + ">>SESSION<<" + s["sp"] + ">>MESSAGE<<" + text + ">>")  # SENT: decision 552
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
             continue
-        if last == "mcp-info":
+        if last == "mcp-info" or "mcp-info" in text.split("\n"):  # (a roleplay's turn has its context after your words)
             s = sessions[sid]
             chunk(sid, "servers: " + ",".join(x.get("name", "") + ":" + x.get("type", "stdio") for x in s["mcp"]) + " | meta: " + json.dumps(s["meta"].get("claudeCode", {}).get("options", {})) + " | cwd: " + s["cwd"] + " | sp: " + s["sp"][-160:])
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
@@ -263,7 +274,7 @@ for line in sys.stdin:
                 send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
                 continue
             tools = (s["meta"].get("claudeCode") or {}).get("options", {}).get("tools")
-            chunk(sid, "CC-JOB(model " + s["model"] + ", tools " + json.dumps(tools) + "): " + text.replace("\n", " ")[:80])
+            chunk(sid, "CC-JOB(model " + s["model"] + ", tools " + json.dumps(tools) + "): " + text.replace("\n", " ")[:80] + " [cwd " + s["cwd"] + "]")  # cwd: decision 553
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
             continue
         if text.split("\n")[-1].startswith("[Message from the Chronicle app, not from the user] Your ask_model job"):
@@ -285,10 +296,17 @@ for line in sys.stdin:
             continue
         if text.split("\n")[-1].startswith("echo "):
             s = sessions[sid]
+            if text.split("\n")[-1].startswith("echo fallback"):
+                # as claude-agent-acp on Claude Code's model_refusal_fallback (decision 536): the notice as a transcript
+                # line (the app takes no notices), and the session's model moved to the fallback for good
+                chunk(sid, "\n\n> **Model fallback:** Opus 4.8 declined this request; retried with sonnet. The session will continue on sonnet.\n\n")
+                s["model"] = "sonnet"
+                upd(sid, {"sessionUpdate": "config_option_update", "configOptions": config(s)})
             chunk(sid, "Echo from " + sid + " (model " + s["model"] + ", effort " + s["effort"] + ", set: " + (",".join(s["sets"]) or "nothing") + "): ")
             chunk(sid, text.split("\n")[0] + " | prompt lines: " + str(text.count("\n") + 1) + ((" | forked from " + s["forkedFrom"] + " with " + str(len(s["hist"]) - 1) + " earlier turns") if s.get("forkedFrom") else ""))
             # like Claude Code after each turn: its own context in use and its window
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "usage_update", "used": 31500, "size": 1000000}}})
+            end_cursor(sid)
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
             continue
         for w in ["I ", "will ", "edit ", "it. "]:

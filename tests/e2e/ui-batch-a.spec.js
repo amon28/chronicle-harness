@@ -88,7 +88,7 @@ test('the menu in the side list only has what you do to a chat in the list', asy
   await app.click('#menu-btn');
   await app.click('.conv-item.active .conv-more');
   const shown = await app.locator('#chat-menu .cm-item:visible').evaluateAll((els) => els.map((e) => e.id));
-  expect(shown.sort()).toEqual(['cm-archive', 'cm-delete', 'cm-export', 'cm-folder', 'cm-fork', 'cm-pin', 'cm-rename']); // export: a chat can be saved without opening it
+  expect(shown.sort()).toEqual(['cm-archive', 'cm-delete', 'cm-export', 'cm-folder', 'cm-fork', 'cm-new-here', 'cm-pin', 'cm-rename']); // export: a chat can be saved without opening it; decision 546: a new chat in its workspace
   await app.evaluate(() => document.querySelectorAll('.sheet.open [data-close]').forEach((x) => x.click()));
   // the chat's own ⋮ in the header still has the full menu
   await app.evaluate(() => document.getElementById('scrim').click());

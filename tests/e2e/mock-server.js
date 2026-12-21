@@ -254,6 +254,15 @@ http
         /* not JSON */
       }
       requests.push(jb);
+      // decision 551: a model OpenCode Go lists only under the Responses API is asked there – a short streamed answer
+      if (req.url.endsWith('/openai/v1/responses')) {
+        res.writeHead(200, { ...cors, 'content-type': 'text/event-stream' });
+        const said = String(JSON.stringify((jb.input || []).filter((x) => x.role === 'user').at(-1)?.content || '')).slice(0, 40);
+        const ev = (o) => res.write(`event: ${o.type}\ndata: ${JSON.stringify(o)}\n\n`);
+        ev({ type: 'response.output_text.delta', output_index: 0, delta: `Hello from ${jb.model}! You said: ${said}` });
+        ev({ type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 30, output_tokens: 8 } } });
+        return res.end();
+      }
       // --- flaky provider: Cloudflare 520 (Chub's "unknown origin error") – once, or always – and an empty reply
       const lt = String((jb.messages || []).at(-1)?.content || '');
       const nth = (key) => (seen.set(key, (seen.get(key) || 0) + 1), seen.get(key));
@@ -436,6 +445,10 @@ http
       if (/TOOLONG/.test(lastText)) return say(`It fits now (${msgs.length} messages).`);
       // decision 413: a picture tag, and a picture from the web as Chub cards use
       if (/PICREPLY/.test(lastText)) return say('*Seraphina looks up.*\n\n![Seraphina by the fire](imagine: Seraphina, sitting by a campfire, night, warm light)\n\n"Sit with me." ![a web one](https://example.com/w.png)');
+      if (/\n\nTitle:$/.test(lastText) && /NAMEME/.test(lastText)) return say('"Aquarium Planning Notes"'); // decision 537: a chat name asked for
+      if (/WHOALIAS/.test(lastText)) return say('*Captain Ashby looks up from the charts.* "Captain," Seraphina says.');
+      if (/WHOREPLY/.test(lastText)) return say('*Seraphina smiles and waves Ren over.* "You came back," she says. `Ren` in code stays as it is.');
+      if (/CASTREPLY/.test(lastText)) return say('*Midori sits down.*\n\n![Midori by the fire](imagine: Midori, sitting by a campfire, night)');
       if (/PHOTOREPLY/.test(lastText)) return say('*Seraphina snaps a picture and sends it.*\n\n![photo: me at the tower](imagine: Seraphina standing at the black tower, waving)');
       if (/MOODREPLY/.test(lastText)) return say('*Seraphina grins and laughs softly.* "You made it!"');
       if (/SCENEREPLY/.test(lastText)) return say('![scene: the old mill](imagine: an old watermill at dusk, mossy stones)\n\n*Seraphina grins and laughs, waving you over.* "Here we are."');
@@ -623,6 +636,15 @@ http
         send({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
         return done();
       }
+      // start_chat (decision 520): the assistant starts a chat for related work; the new chat answers its brief
+      if (/STARTCHATME/.test(lastText) && offered(jb, 'start_chat') && noToolYet) {
+        const many = /STARTCHATME MANY/.test(lastText);
+        const calls = (many ? [1, 2, 3, 4] : [1]).map((n, i) => ({ index: i, id: 'call_sc' + n, type: 'function', function: { name: 'start_chat', arguments: JSON.stringify({ title: many ? `Side job ${n}` : 'Test writer', task: `CHILDBRIEF ${n}: write the tests for the parser. Hand back a list of the cases.`, files: ['nothere.txt'] }) } }));
+        send({ choices: [{ delta: { tool_calls: calls } }] });
+        send({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
+        return done();
+      }
+      if (/CHILDBRIEF/.test(lastText) && noToolYet) return say('CHILDANSWER: cases are empty input, one line, and a broken quote.');
       if (/DELEGATEME/.test(lastText) && offered(jb, 'delegate') && noToolYet) {
         send({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_d', type: 'function', function: { name: 'delegate', arguments: JSON.stringify({ task: 'HELPERJOB summarise notes.txt in one line', files: ['notes.txt'] }) } }] } }] });
         send({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] });

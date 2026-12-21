@@ -116,11 +116,36 @@ describe('a provider that refuses the tool turns (decision 408)', () => {
     ]);
     expect(out).toEqual([
       { role: 'user', content: 'draw it' },
-      { role: 'user', content: '[Result of your make_image call with {"prompt":"a cat"}]\nSaved output/cat.png' },
+      { role: 'user', content: '[Result of your make_image call with {"prompt":"a cat"} – from the app, not a message from the user]\nSaved output/cat.png' },
       { role: 'assistant', content: 'Now the dog.' },
-      { role: 'user', content: '[Result of your list_files call]\ncat.png' },
+      { role: 'user', content: '[Result of your list_files call – from the app, not a message from the user]\ncat.png' },
     ]);
     expect(JSON.stringify(out)).not.toContain('→');
+  });
+  // decision 535: "Is there something wrong with tool call returns? That is being interpreted as my messages? I am using
+  // Muse Ember 1.1" – it greeted the user and restated its plan after every step
+  it('as text, results say they are from the app, one step\'s results go together, and the model is told once what they are', async () => {
+    const { FLAT_NOTE } = await import('../../src/context.js');
+    const call = (id, name) => ({ id, type: 'function', function: { name, arguments: '{}' } });
+    const msgs = [
+      { role: 'system', content: 'You are Silver Wolf.' },
+      { role: 'user', content: 'fix my PC' },
+      { role: 'assistant', content: 'On it.', tool_calls: [call('a', 'pc_run'), call('b', 'todo_write')] },
+      { role: 'tool', tool_call_id: 'a', content: '97.9%' },
+      { role: 'tool', tool_call_id: 'b', content: 'To-do list updated.' },
+      { role: 'assistant', content: '', tool_calls: [call('c', 'pc_run')] },
+      { role: 'tool', tool_call_id: 'c', content: '100%' },
+    ];
+    const out = flattenToolTurns(msgs);
+    expect(out.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'user']);
+    expect(out[0].content).toBe(`You are Silver Wolf.\n\n${FLAT_NOTE}`);
+    expect(out[3].content.match(/– from the app, not a message from the user\]/g)).toHaveLength(3); // both steps' results, one message
+    expect(out[3].content).toContain('[Result of your todo_write call – from the app, not a message from the user]\nTo-do list updated.');
+    expect(out.some((m) => 'flatResult' in m)).toBe(false);
+    expect(msgs[0].content).toBe('You are Silver Wolf.'); // the request's own messages are not changed
+    // flattened again (each step of a long run): the note is not added twice; nothing flattened, no note
+    expect(flattenToolTurns(out)[0].content.split(FLAT_NOTE)).toHaveLength(2);
+    expect(flattenToolTurns(msgs.slice(0, 2))[0].content).toBe('You are Silver Wolf.');
   });
   it('a call written out as text is read back – only for a tool offered, with valid JSON', () => {
     const said = 'Drawing it now.\n→ make_image({"prompt": "a cat (tabby) {fluffy}", "size": 512})\n→ rm_rf({"path":"/"})\n-> list_files({})';

@@ -1,7 +1,8 @@
 // Per-chat workspace (files) + the Pyodide Python sandbox that works on it.
 import { sinceKey } from './typing.js';
+import { expiredShots } from './shotttl.js';
 import { workspaces } from './store.js';
-import { forgetChat } from './shellfs.js';
+import { forgetChat, wsKey } from './shellfs.js';
 import { conflictName } from './mirror.js';
 
 export const PYODIDE_URL = 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/';
@@ -55,7 +56,8 @@ function trimCache() {
   }
 }
 
-export async function getWorkspace(convId) {
+export async function getWorkspace(chatId) {
+  const convId = wsKey(chatId); // decision 546: the workspace it uses – its own, or another chat's
   if (cache.has(convId)) {
     const w = cache.get(convId);
     cache.delete(convId); // the newest used goes last
@@ -188,6 +190,7 @@ export function saveWorkspace(w) {
   saveTimers[w.id] = setTimeout(go, 300);
 }
 
+/** A workspace's files, by the workspace's id (a chat's own id; for the one a chat uses, wsKey(chatId)). */
 export async function deleteWorkspace(convId) {
   clearTimeout(saveTimers[convId]); // a save still waiting would bring it back
   cache.delete(convId);
@@ -288,6 +291,28 @@ export function shotName(w, stem, ext = 'jpg', { bare = false } = {}) {
   while (w.files[n === 1 && bare ? `${stem}.${ext}` : `${stem}-${n}.${ext}`]) n++;
   w.shotSeq[stem] = n;
   return n === 1 && bare ? `${stem}.${ext}` : `${stem}-${n}.${ext}`;
+}
+
+/**
+ * Decision 518: the agents' screenshots past their time, out of every chat's files. A chat not in memory is only read
+ * when its listing has one. → how many were deleted
+ */
+export async function sweepShots(ttl, now = Date.now()) {
+  if (!(ttl > 0)) return 0;
+  let n = 0;
+  for (const id of await workspaces.ids().catch(() => [])) {
+    if (!cache.has(id) && !expiredShots(await workspaceListing(id), ttl, now).length) continue;
+    const w = await getWorkspace(id).catch(() => null);
+    if (!w) continue;
+    const old = expiredShots(w.files, ttl, now);
+    for (const p of old) wsDelete(w, p, { exact: true });
+    if (old.length) {
+      listings.delete(id);
+      summarize(w);
+      n += old.length;
+    }
+  }
+  return n;
 }
 
 export function wsDelete(w, path, { exact = false } = {}) {

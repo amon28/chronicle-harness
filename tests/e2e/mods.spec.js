@@ -138,7 +138,7 @@ test('a mod can be switched off and removed', async ({ app }) => {
   expect(await app.evaluate(() => globalThis.__ocmMods.modHost.commands().length)).toBe(0);
   await app.locator('#mod-list .skill-item summary').click();
   app.once('dialog', (d) => d.accept());
-  await app.click('#mod-list button:has-text("Remove")');
+  await app.click('#mod-list button[aria-label="Remove"]');
   await expect(app.locator('#mod-list .skill-item')).toHaveCount(0);
 });
 

@@ -10,6 +10,7 @@
 import { Unzlib } from 'fflate';
 import { crc32 } from './zipread.js';
 import { cleanLoraPicks } from './loras.js';
+import { scheduleFromText, scheduleName } from './ondevice.js';
 
 /** Our sampler ids and the names the web UIs write. */
 const SAMPLER_TEXT = [
@@ -54,6 +55,8 @@ export function paramsText(p = {}) {
   if (p.steps) kv.push(`Steps: ${p.steps}`);
   const sm = samplerText(p.sampler);
   if (sm) kv.push(`Sampler: ${sm}`);
+  // decision 541: the schedule, as Forge writes it ("Schedule type: Karras")
+  if (p.schedule && scheduleName(p.schedule)) kv.push(`Schedule type: ${scheduleName(p.schedule)}`);
   if (p.cfg != null && p.cfg !== '' && (sm || p.sampler)) kv.push(`CFG scale: ${p.cfg}`);
   // decision 510: Anima Turbo's CFG on part of the steps, and its LoRAs (file:strength; …) – kept in the history, they
   // were not in the copied text or the exported PNG
@@ -139,6 +142,8 @@ export function parseParams(text) {
       const key = k.toLowerCase();
       if (key === 'steps') out.steps = num(v, 1, 150) && Math.round(Number(v));
       else if (key === 'sampler') out.sampler = samplerFromText(v) || undefined;
+      // decision 541: Forge's "Schedule type" (A1111 put Karras in the sampler's name: DPM++ 2M Karras is our dpm_karras)
+      else if (key === 'schedule type' || key === 'scheduler') out.schedule = scheduleFromText(v) || undefined;
       else if (key === 'cfg scale') out.cfg = num(v, 0, 30);
       else if (key === 'seed') out.seed = num(v, 0, 2 ** 32) !== undefined ? Math.floor(Number(v)) : undefined;
       else if (key === 'size') {
@@ -416,7 +421,7 @@ export function pictureSize(b) {
 export function cleanParams(p = {}) {
   const s = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
   const n = (v, lo, hi) => (typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi ? v : undefined);
-  const out = { prompt: s(p.prompt, 8000), negative: s(p.negative, 4000), steps: n(p.steps, 1, 150), sampler: s(p.sampler, 20), cfg: n(p.cfg, 0, 30), seed: n(p.seed, 0, 2 ** 32), width: n(p.width, 16, 16384), height: n(p.height, 16, 16384), model: s(p.model, 120), modelId: s(p.modelId, 120), strength: n(p.strength, 0, 1), cfgPart: n(p.cfgPart, 0.25, 1) };
+  const out = { prompt: s(p.prompt, 8000), negative: s(p.negative, 4000), steps: n(p.steps, 1, 150), sampler: s(p.sampler, 20), cfg: n(p.cfg, 0, 30), seed: n(p.seed, 0, 2 ** 32), width: n(p.width, 16, 16384), height: n(p.height, 16, 16384), model: s(p.model, 120), modelId: s(p.modelId, 120), strength: n(p.strength, 0, 1), cfgPart: n(p.cfgPart, 0.25, 1), schedule: scheduleName(p.schedule) ? p.schedule : undefined };
   // decision 369: the LoRAs an Anima Turbo picture was made with (files kept on the phone, and their strengths); an
   // empty list is kept – made with none, so "Use these settings" takes the picks off – while no list is a picture from before
   if (Array.isArray(p.loras)) out.loras = cleanLoraPicks(p.loras);

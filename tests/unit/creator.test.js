@@ -122,7 +122,7 @@ describe('creator tools', () => {
   it('assign tools: on/off and only the groups it needs, shown in the approval', async () => {
     const ctx = mkCtx();
     await runCreatorTool('save_persona', { name: 'Writer', prompt: 'You write.', tools: true, toolset: ['web', 'files', 'bogus'] }, ctx);
-    expect(ctx.calls.find((c) => c[0] === 'ask')[1]).toContain('tools on, tools: web, files, bogus');
+    expect(ctx.calls.find((c) => c[0] === 'ask')[1]).toContain('tools on, tools: web, files (not tool groups, left out: bogus');
     expect(ctx.calls.find((c) => c[0] === 'persona')[1]).toMatchObject({ tools: true, toolset: ['web', 'files'] });
     const c2 = mkCtx();
     await runCreatorTool('save_character', { card, tools: false, toolset: [] }, c2);
@@ -201,5 +201,40 @@ describe('read_persona with its picture', async () => {
     expect((await runCreatorTool('read_persona', { persona: 'Lia', picture: true }, { creator: creator(null), vision: true }, { shrinkImage })).result).toContain('has no picture');
     const plain = await runCreatorTool('read_persona', { persona: 'Lia' }, { creator: creator({ url: png, kind: 'card art' }), vision: true }, { shrinkImage });
     expect(plain.images).toBeUndefined();
+  });
+});
+
+// decision 527: a cast member's pictures – the agent adds one the user sent (or a file), shown in the question
+describe('cast pictures', () => {
+  it('save_character reads the pictures to add before asking, and passes them on', async () => {
+    const ctx = { ...mkCtx(), userImage: (n) => (n === 1 ? 'data:image/png;base64,AAAA' : null) };
+    const r = await runCreatorTool('save_character', { card, look: { cast: [{ name: 'Ren', appearance: '1boy, grey hoodie', add_pictures: [{ image: 1 }], main_picture: 1 }] } }, ctx);
+    expect(r.ok).toBe(true);
+    expect(ctx.calls[0][1]).toContain('Cast pictures: Ren +1 (main: 1)');
+    const look = ctx.calls.find((c) => c[0] === 'character')[3].look;
+    expect(look.cast).toEqual([{ name: 'Ren', words: '1boy, grey hoodie' }]);
+    expect(look.castPics).toEqual([{ name: 'Ren', add: ['data:image/png;base64,AAAA'], remove: [], main: 1 }]);
+  });
+  it('a picture the user did not send is said before anything is asked', async () => {
+    const ctx = { ...mkCtx(), userImage: () => null };
+    await expect(runCreatorTool('save_character', { card, look: { cast: [{ name: 'Ren', appearance: 'x', add_pictures: [{ image: 2 }] }] } }, ctx)).rejects.toThrow(/has not sent 2 images/);
+    expect(ctx.calls).toHaveLength(0);
+  });
+});
+
+// decision 528: an agent on the old schema sent the picture under six guessed names, all ignored without a word
+describe('cast pictures under a guessed name', () => {
+  it('a path in image / picture / avatar / portrait / imagePath / image_path adds it, once each; the result says so', async () => {
+    const files = [];
+    const ctx = { ...mkCtx(), userImage: () => null };
+    const deps = { imageFile: async (p) => (files.push(p), `data:image/png;base64,${p}`) };
+    const row = { name: 'Seren', appearance: '1girl, silver hair', image: 'cast/Seren.png', mood_board: 'x' };
+    const r = await runCreatorTool('save_character', { card, look: { cast: [row, { name: 'Kaela', appearance: 'x', avatar: 'cast/Kaela.png', portrait: 'cast/Kaela2.png' }] } }, ctx, deps);
+    expect(r.ok).toBe(true);
+    expect(files).toEqual(['cast/Seren.png', 'cast/Kaela.png', 'cast/Kaela2.png']);
+    const look = ctx.calls.find((c) => c[0] === 'character')[3].look;
+    expect(look.castPics.map((o) => [o.name, o.add.length])).toEqual([['Seren', 1], ['Kaela', 2]]);
+    expect(r.result).toContain('Cast pictures: Seren +1; Kaela +2');
+    expect(r.result).toContain('Not used (no such cast field): mood_board');
   });
 });

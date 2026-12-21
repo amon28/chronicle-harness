@@ -26,7 +26,7 @@ export function imageChoicesText(choices) {
   const lines = [];
   const shown = models.slice(0, MAX_MODELS_SHOWN).map((m) => {
     // decision 435: what it is set to – what a picture gets for what you leave out – and what it takes
-    const bits = [m.style, takesLoras(m) && `takes LoRAs at ${m.loraSizes.map(sizeText).join(', ')}`, m.picked && 'used when you leave model out', typeof m.set === 'string' && m.set && `set to ${m.set.slice(0, 200)}`].filter(Boolean);
+    const bits = [m.style, takesLoras(m) && `takes LoRAs at ${m.loraSizes.map(sizeText).join(', ')}`, m.picked && 'used when you leave model out', typeof m.set === 'string' && m.set && `set to ${m.set.slice(0, 320)}`].filter(Boolean);
     return `${quote(m.name)}${bits.length ? ` (${bits.join('; ')})` : ''}`;
   });
   lines.push(`Image models on this phone (model): ${shown.join(', ')}${models.length > MAX_MODELS_SHOWN ? `, and ${models.length - MAX_MODELS_SHOWN} more` : ''}.`);

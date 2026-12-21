@@ -130,6 +130,7 @@ struct Request {
     int width = 512, height = 512, steps = 8;
     uint64_t seed = 0;
     std::string sampler = "euler"; // decision 362: euler, euler_a, dpm, res_multistep, er_sde
+    std::string schedule = "simple"; // decision 541: simple, normal, sgm_uniform, karras, exponential, beta (schedule.h)
     // decision 365: guidance; above 1 the drawing model also runs with `negative` (DEFAULT_NEGATIVE when empty) each step
     float cfg = 1.f;
     std::string negative;

@@ -18,6 +18,9 @@ const native = Capacitor.isNativePlatform() ? registerPlugin('Browser') : null;
 /** Tests can install globalThis.__ocmBrowser = { open({url,width,height,mobile}), eval({js}), screenshot({full}), close() } */
 const impl = () => globalThis.__ocmBrowser || native;
 export const canControlBrowser = () => !!impl();
+// decision 533: the ad blocker brought up to date before a page is opened (set by app/adblock-ui.js)
+let adblockSync = null;
+export const setAdblockSync = (fn) => (adblockSync = fn);
 export const nativeBrowser = () => impl();
 
 export const VIEWS = { mobile: { width: 390, height: 844, mobile: true }, desktop: { width: 1280, height: 800, mobile: false } };
@@ -534,6 +537,7 @@ async function peekStatus(api, S) {
   const st = await api.status().catch(() => null);
   if (!st) return '';
   if (st.download || st.chooser) S.heldStatus = { download: st.download || S.heldStatus?.download, chooser: st.chooser || S.heldStatus?.chooser };
+  if (st.adBlocked != null) S.adBlocked = st.adBlocked | 0;
   return statusNotes(st, S);
 }
 function statusNotes(st, S) {
@@ -648,6 +652,7 @@ export const browserDefs = () => [
           gesture: { type: 'boolean', description: 'eval: tap the page with a real touch first, so the script runs with user activation (needed for navigator.clipboard.writeText, requestFullscreen, window.open, play() with sound). In this WebView navigator.permissions can say "granted" for the clipboard while writeText still refuses without a gesture: test copy buttons by clicking them, or with gesture:true' },
           steps: { type: 'array', items: { type: 'object' }, description: 'Run several actions in ONE call, in order (up to 30), e.g. [{action:"scroll",y:12000},{action:"read",max_chars:4000},{action:"scroll",y:14000},{action:"read",max_chars:4000}]. Each item takes the same fields as a normal call. Earlier steps return a short result, the last one in full; it stops at the first failure.' },
           full: { type: 'boolean', description: 'For read: read the WHOLE document by scrolling through it and merging what each screen shows (needed for apps like Notion that only keep the visible part on the page). Slower; then page through the result with offset. For pdf: false skips scrolling through the page first' },
+          adblock: { type: 'boolean', description: 'For open: false opens this page without the ad blocker (only when the page is broken without its ads or trackers – a missing video player, a form that does nothing). The blocker is on by default, like Brave.' },
           wait_ms: { type: 'integer', description: 'For open / read: wait this long for the page to finish rendering. Without it, open waits until the page is done: loaded, no requests in flight, no changes for 0.3 s (most pages: under a second)' },
           force: { type: 'boolean', description: 'For type: allow typing into an editable block of the page itself (this edits the document)' },
           full_page: { type: 'boolean', description: 'For screenshot: capture the whole page (up to 4 screens)' },
@@ -1121,12 +1126,15 @@ async function runAction(args, ctx, S, api, N) {
     S.root = o.root || null;
     const v = VIEWS[args.view] || VIEWS.mobile;
     const hd = S.net?.headers && Object.keys(S.net.headers).length ? { headers: S.net.headers } : {};
+    // decision 533: the ad blocker – up to date before the page loads; adblock:false opens this page without it
+    if (adblockSync) await adblockSync().catch(() => {});
+    const ab = args.adblock === false ? { adblock: false } : {};
     try {
-      await api.open({ ...o, ...v, ...hd });
+      await api.open({ ...o, ...v, ...hd, ...ab });
     } catch (e) {
       if (!/ERR_/.test(String(e?.message || e)) || S.site) throw e;
       await sleep(700); // a one-off network hiccup: try once more
-      await api.open({ ...o, ...v, ...hd });
+      await api.open({ ...o, ...v, ...hd, ...ab });
     }
     S.tabSeq = null; // counted from this page on
     S.openUrl = url;
@@ -1138,7 +1146,10 @@ async function runAction(args, ctx, S, api, N) {
     // wait_ms asked for: that long (for animations that change nothing a script can see), then only until it is loaded
     if (Number(args.wait_ms) > 0) await sleep(Math.min(15000, Number(args.wait_ms) | 0));
     await settle(api, Number(args.wait_ms) > 0 ? 0 : 900);
+    S.adBlocked = 0;
     await peekStatus(api, S);
+    // what the ad blocker kept out of this page: said once, so a page that looks broken can be opened without it
+    if (S.adBlocked > 0) N.note += `[Ad blocker: ${S.adBlocked} ad and tracker request${S.adBlocked === 1 ? ' was' : 's were'} not loaded on this page. If something the page needs is missing (a video, a form that does nothing, an empty box), open it again with adblock: false.]\n\n`;
   } else {
     // the phone keeps only a few pages open and closes the one used longest ago: notice it, and reopen below
     let evicted = false;

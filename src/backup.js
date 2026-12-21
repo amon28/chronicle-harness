@@ -339,6 +339,11 @@ export async function applyBackup({ data, ws, art: artFiles = {}, pics: picFiles
       await deleteWorkspace(c.id); // the old files, the shell's copy of them and the index line, then the backup's
       await workspaces.put({ id: c.id, files });
     }
+    // decision 546: the workspace it works in, when that is a deleted chat's (no chat brings it back) – if missing here
+    if (c.workspace && c.workspace !== c.id && !(data.conversations || []).some((x) => x.id === c.workspace) && !(await workspaces.get(c.workspace).catch(() => null))) {
+      const shared = typeof ws === 'function' ? await ws(c.workspace) : ws[c.workspace];
+      if (shared) await workspaces.put({ id: c.workspace, files: shared });
+    }
     added++;
   }
   for (const [id, url] of Object.entries(artFiles)) {

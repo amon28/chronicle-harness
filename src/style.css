@@ -922,7 +922,6 @@ button.go-usage-link { font-size: 0.75rem; }
 .tts-pill b { margin-left: 6px; }
 
 /* storage view */
-.storage-view { margin: 6px 0 14px; }
 .storage-group { border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; margin: 8px 0; background: var(--bg); }
 .storage-group > summary { cursor: pointer; font-size: 0.875rem; }
 .storage-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 0.8438rem; }
@@ -1188,6 +1187,14 @@ html, body { overflow-x: hidden; }
 
 /* chats that are writing (spinner) or finished while you were elsewhere (blue dot) */
 .run-spin { display: inline-block; flex: none; width: 13px; height: 13px; margin-left: 6px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent, #3b82f6); animation: runspin 0.8s linear infinite; }
+/* decision 531: a new reply (blue) or a question (amber) in a chat you are not in, on ☰ */
+#menu-btn { position: relative; }
+#menu-btn.has-dot::after { content: ''; position: absolute; top: 6px; right: 5px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent, #3b82f6); box-shadow: 0 0 0 2px var(--bg, #111827); }
+#menu-btn.dot-ask::after { background: #f59e0b; }
+/* decision 545: the same dot on the Chats / Roleplay tab that holds the chat */
+.mode-tab { position: relative; }
+.mode-tab.has-dot::after { content: ''; position: absolute; top: 4px; right: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent, #3b82f6); }
+.mode-tab.dot-ask::after { background: #f59e0b; }
 .unseen-dot { display: inline-block; flex: none; width: 10px; height: 10px; margin-left: 7px; border-radius: 50%; background: var(--accent, #3b82f6); }
 @keyframes runspin { to { transform: rotate(360deg); } }
 
@@ -1352,7 +1359,7 @@ html, body { overflow-x: hidden; }
 .btw-foot { font-size: 11.5px; color: var(--text-3); margin-top: 4px; }
 
 /* the side menu's ⋮ for a chat: only what you do to a chat in the list */
-#chat-menu[data-compact] :is(#cm-settings, #cm-character, #cm-memory, #cm-find, #cm-more, #cm-autoname, #cm-impersonate, #cm-compact, #cm-to-persona, #cm-panels, #cm-ptest, #cm-inspect, #cm-gallery) { display: none !important; }
+#chat-menu[data-compact] :is(#cm-workspace, #cm-settings, #cm-character, #cm-memory, #cm-find, #cm-more, #cm-compact, #cm-to-persona, #cm-panels, #cm-ptest, #cm-inspect, #cm-gallery) { display: none !important; }
 #chat-menu[data-compact] #cm-more-list { display: block !important; border-top: 0; margin: 0; padding: 0; }
 
 .sorting { transition: none; }
@@ -1851,7 +1858,24 @@ textarea.od-prompt-box { resize: vertical; min-height: 4.5em; line-height: 1.4; 
 .od-lora-f { margin: 4px 0 0; }
 #od-lora-note.warn { color: var(--danger); }
 .od-lora-lib { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
-.od-lora-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+.od-lora-item { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--line); border-radius: 14px; padding: 12px; background: var(--bg-2); }
+/* decision 543: a card like the cast's – picture and name, then Use, delete and ⌄ */
+.od-lora-card-head { display: flex; gap: 12px; min-width: 0; align-items: flex-start; }
+.od-lora-card-head .od-lora-info { flex: 1 1 0; gap: 3px; }
+.od-lora-thumb { flex: none; width: 64px; height: 64px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); padding: 0; overflow: hidden; position: relative; cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 26px; }
+.od-lora-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.od-lora-thumb.blur img { filter: blur(10px); }
+.od-lora-thumb.blur::after { content: '🙈'; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 20px; pointer-events: none; }
+.od-lora-trig { font-size: 0.85em; overflow-wrap: anywhere; }
+.od-lora-acts { display: flex; align-items: center; gap: 8px; }
+.od-lora-acts .od-lora-gap { flex: 1 1 auto; }
+.od-lora-acts .od-lora-use, .od-lora-acts .icon-btn { min-height: 44px; }
+.od-lora-acts .od-lora-use.on:disabled { opacity: 1; background: color-mix(in srgb, var(--accent) 22%, transparent); border-color: transparent; }
+.od-lora-acts .od-lora-more { min-width: 44px; font-size: 1.1em; }
+.od-lora-details { display: flex; flex-direction: column; gap: 10px; border-top: 1px dashed var(--line); padding-top: 10px; min-width: 0; }
+.od-lora-details[hidden] { display: none; }
+.od-lora-details .od-lora-civ { border-top: 0; padding-top: 0; margin-top: 0; }
+.od-lora-file { font-size: 0.8em; overflow-wrap: anywhere; }
 .od-lora-info { display: flex; flex-direction: column; min-width: 0; }
 .od-lora-meta { font-size: 0.85em; overflow-wrap: anywhere; }
 .od-lora-words { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
@@ -1926,7 +1950,6 @@ textarea.od-prompt-box { resize: vertical; min-height: 4.5em; line-height: 1.4; 
 /* Claude Code's /usage answer that could not be read, shown as it came (decision 481) */
 .ccu-raw { white-space: pre-wrap; font-size: 12px; max-height: 240px; overflow: auto; background: var(--bg-2, #1a1a1a); padding: 8px; border-radius: 8px; margin: 6px 0 10px; }
 /* the LoRA manager's Civitai part (decision 482) */
-.od-lora-item { flex-wrap: wrap; }
 .od-lora-civ { flex-basis: 100%; display: flex; flex-direction: column; gap: 6px; border-top: 1px dashed var(--line); padding-top: 8px; margin-top: 2px; }
 .od-lora-civ:empty { display: none; }
 .od-lora-civ-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -1950,3 +1973,131 @@ textarea.od-prompt-box { resize: vertical; min-height: 4.5em; line-height: 1.4; 
 .od-civ-row .field { flex: 1; min-width: 0; }
 .od-civ-item .od-lora-civ-pic img { max-height: 240px; }
 .od-civ-words, .od-civ-progress { font-size: 0.85em; overflow-wrap: anywhere; }
+/* Settings › Storage (decision 514) */
+.storage-row input[type='checkbox'] { flex: none; width: 18px; height: 18px; margin: 0; }
+.stg-nobox { flex: none; width: 18px; }
+.stg-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.stg-acts { display: flex; gap: 8px; flex: none; }
+/* a connection (decision 519): its name and whole address wrap; its buttons are a row of icons under them */
+.conn-item { flex-wrap: wrap; row-gap: 4px; }
+.conn-item > .persona-text { flex: 1 1 100%; }
+.conn-item .persona-title { overflow-wrap: anywhere; white-space: normal; }
+.conn-item .persona-desc { white-space: normal; overflow-wrap: anywhere; font-family: var(--mono); font-size: 0.75rem; line-height: 1.45; }
+.conn-acts { display: flex; align-items: center; gap: 2px; margin-left: auto; }
+.chat-link { margin-top: 6px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.started-by { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.started-by .chat-link { margin-top: 0; }
+/* a scheduled task's message (decision 521): a small card, its prompt in three lines until tapped */
+.msg.user.sched-note { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
+.sched-card { border: 1px solid var(--line); border-radius: 12px; background: var(--bg-2); padding: 6px 6px 8px 12px; max-width: 100%; }
+.sched-head { display: flex; align-items: center; gap: 8px; font-size: 0.8125rem; }
+.sched-kind { font-weight: 600; color: var(--text-2); white-space: nowrap; }
+.sched-when { flex: 1; min-width: 0; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sched-manage { flex: none; min-width: 2rem; height: 2rem; }
+.sched-prompt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; width: 100%; padding: 2px 6px 0 0; text-align: left; font-size: 0.8125rem; line-height: 1.45; color: var(--text-3); white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; }
+.sched-card.open .sched-prompt { display: block; -webkit-line-clamp: unset; color: var(--text-2); }
+.sched-detail { display: none; margin-top: 6px; font-size: 0.75rem; color: var(--text-3); white-space: pre-wrap; overflow-wrap: anywhere; }
+.sched-card.open .sched-detail { display: block; }
+/* the cast of a card (decision 522) */
+.look-cast { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px; }
+.look-cast > summary { font-weight: 600; cursor: pointer; padding: 4px 0; }
+.cast-rows { display: flex; flex-direction: column; gap: 10px; margin: 8px 0; }
+.cast-row { padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
+.cast-row[open] { display: flex; flex-direction: column; gap: 6px; }
+.cast-sum { display: flex; gap: 8px; align-items: baseline; cursor: pointer; min-width: 0; }
+.cast-sum b { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cast-sum span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.8125rem; }
+/* a cast member's pictures (decision 527) */
+.cast-thumb { flex: none; width: 28px; height: 28px; border-radius: 8px; object-fit: cover; align-self: center; }
+.cast-pics { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
+.cast-pic { position: relative; flex: 0 0 72px; height: 90px; border-radius: 10px; overflow: hidden; background: var(--bg-3); border: 2px solid transparent; }
+.cast-pic.main { border-color: var(--text-2); }
+.cast-pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cast-pic .cast-pic-x, .cast-pic .cast-pic-star { position: absolute; top: 2px; width: 26px; height: 26px; min-width: 0; padding: 0 !important; border-radius: 50%; background: rgba(0, 0, 0, 0.55); color: #fff; border: 0; font-size: 0.75rem; }
+.cast-pic .cast-pic-x { right: 2px; }
+.cast-pic .cast-pic-star { left: 2px; }
+.cast-pic.main .cast-pic-star { opacity: 0.9; }
+.cast-pic-add { flex: 0 0 72px; height: 90px; border-radius: 10px; border: 1px dashed var(--line); display: grid; place-items: center; font-size: 1.5rem; color: var(--text-3); cursor: pointer; }
+.cast-head { align-items: center; }
+.cast-head .cast-name { flex: 1; min-width: 0; font-weight: 600; }
+.cast-row .cast-lora { flex: 1 1 8rem; min-width: 0; }
+.cast-row .cast-lora-w { flex: 0 0 4.5rem; }
+.cast-row .cast-seed { flex: 1 1 6rem; min-width: 0; }
+/* who's who (decision 523): names in a roleplay, and the panel that slides in from the right */
+.nm { color: inherit; font: inherit; background: none; border: 0; padding: 0 1px; margin: 0; border-bottom: 1.5px dotted currentColor; border-radius: 3px; cursor: pointer; display: inline; line-height: inherit; text-align: inherit; }
+.nm:active, .nm:focus-visible { background: color-mix(in srgb, var(--text) 14%, transparent); outline: none; }
+.who-shade { position: fixed; inset: 0; z-index: 70; background: rgba(0, 0, 0, 0.5); opacity: 0; pointer-events: none; transition: opacity 0.25s; }
+.who-shade.on { opacity: 1; pointer-events: auto; }
+.who-panel { position: fixed; top: 0; right: 0; bottom: 0; z-index: 71; width: min(88vw, 420px); background: var(--bg-2); border-left: 1px solid var(--line); box-shadow: -18px 0 40px rgba(0, 0, 0, 0.45); display: flex; flex-direction: column; padding-top: var(--st, 0px); padding-bottom: var(--sb, 0px); transform: translateX(104%); transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1); visibility: hidden; }
+.who-panel.on { transform: none; visibility: visible; }
+.who-panel.drag { transition: none; }
+.who-tab { position: absolute; left: -24px; top: 50%; transform: translateY(-50%); width: 24px; height: 64px; border-radius: 12px 0 0 12px; background: var(--bg-2); border: 1px solid var(--line); border-right: 0; color: var(--text-2); font-size: 1.125rem; display: grid; place-items: center; padding: 0; }
+.who-top { display: flex; align-items: center; gap: 6px; padding: 8px 8px 4px 16px; }
+.who-tag { flex: 1; font-size: 0.8125rem; color: var(--text-3); }
+.who-body { overflow-y: auto; padding: 0 16px 20px; overscroll-behavior: contain; }
+.who-hero { position: relative; aspect-ratio: 4 / 5; border-radius: 16px; overflow: hidden; background: var(--bg-3); }
+.who-hero img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.who-hero.empty img { display: none; }
+.who-initial { display: none; position: absolute; inset: 0; place-items: center; font-size: 5rem; font-weight: 700; color: var(--text-3); }
+.who-hero.empty .who-initial { display: grid; }
+.who-cap { position: absolute; left: 0; right: 0; bottom: 0; padding: 32px 14px 12px; background: linear-gradient(transparent, rgba(0, 0, 0, 0.75)); color: #fff; }
+.who-cap h2 { margin: 0; font-size: 1.5rem; line-height: 1.1; overflow-wrap: anywhere; }
+.who-sub { font-size: 0.8125rem; color: #d6d6da; }
+.who-moods { display: flex; gap: 8px; overflow-x: auto; scroll-snap-type: x mandatory; margin-top: 10px; padding-bottom: 4px; }
+.who-mood { flex: 0 0 60px; scroll-snap-align: start; text-align: center; font-size: 0.75rem; color: var(--text-3); background: none; border: 0; padding: 0; }
+.who-mood img { display: block; width: 60px; height: 60px; object-fit: cover; border-radius: 12px; background: var(--bg-3); border: 2px solid transparent; margin-bottom: 3px; }
+.who-mood.on img { border-color: var(--text-2); }
+.who-h { font-size: 0.8125rem; font-weight: 600; color: var(--text-2); margin: 16px 0 6px; }
+.who-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.who-chip { font-size: 0.8125rem; padding: 4px 10px; border-radius: 999px; background: var(--bg-3); border: 1px solid var(--line); }
+.who-about { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.who-lore { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; font-size: 0.875rem; color: var(--text-2); background: var(--bg); overflow-wrap: anywhere; }
+.who-lore b { color: var(--text); }
+.who-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; font-size: 0.875rem; margin: 0; }
+.who-facts dt { color: var(--text-3); }
+.who-facts dd { margin: 0; overflow-wrap: anywhere; }
+.who-acts { display: flex; gap: 8px; margin-top: 18px; }
+.who-acts > button { flex: 1; }
+@media (prefers-reduced-motion: reduce) { .who-panel, .who-shade { transition: none; } }
+/* an icon-only button (decision 517): square, its name in title / aria-label */
+.ico-only { min-width: 2.375rem; padding-left: 6px !important; padding-right: 6px !important; display: inline-grid; place-items: center; }
+.ico-only svg { width: 1.125rem; height: 1.125rem; }
+#rp-preset-new { flex: none; width: 4rem; min-width: 0; padding-left: 12px; padding-right: 8px; }
+.row:has(> #rp-preset-new) { gap: 6px; }
+/* icon-only buttons (decision 517): the words were in the way on a phone */
+.stg-icon { flex: none; border: 1px solid var(--line); color: var(--text); background: var(--bg); }
+.stg-icon.stg-danger { color: var(--danger, #e5534b); border-color: color-mix(in srgb, var(--danger, #e5534b) 55%, transparent); }
+.stg-note { display: block; white-space: normal; font-size: 0.75rem; }
+.storage-row .storage-name { white-space: normal; }
+/* flush with the bottom of the sheet (decision 517): through its padding and Android's navigation bar, edge to edge */
+.stg-bar { position: sticky; bottom: calc(-18px - var(--sb)); z-index: 3; display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 10px -18px 0; padding: 10px 18px calc(10px + var(--sb)); border-top: 1px solid var(--line); background: var(--bg-2, var(--bg)); box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.25); }
+.stg-bar #stg-sel { min-width: 0; }
+/* the page takes the sheet's bottom padding, so at the end of the list the bar is at the bottom too; without the bar
+   the padding is the page's own */
+.set-page[data-page="storage"] { margin-bottom: calc(-18px - var(--sb)); }
+.set-page[data-page="storage"]:has(> #stg-bar[hidden]) { padding-bottom: calc(18px + var(--sb)); }
+/* nothing on it to save: ✕ closes it, and Done would sit under the bar */
+.settings-card:has(> .set-page[data-page="storage"]:not([hidden])) > .set-done { display: none; }
+
+/* decision 537: moving a chat to a folder is for the chat list's menu, not the chat's own ⋮ */
+#chat-menu:not([data-compact]) #cm-folder { display: none; }
+/* a text box with a ✨ button inside it (the chat's name: a name suggested by AI) */
+.input-ai { position: relative; }
+.input-ai > .field { width: 100%; padding-right: 2.75rem; }
+.input-ai-btn { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 2.25rem; height: 2.25rem; display: grid; place-items: center; border-radius: 8px; color: var(--accent, #3b82f6); }
+.input-ai-btn svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; }
+.input-ai-btn:disabled { opacity: 0.4; }
+.input-ai-btn.busy { opacity: 1; }
+.input-ai-btn.busy svg { animation: input-ai-pulse 1s ease-in-out infinite; }
+@keyframes input-ai-pulse { 50% { opacity: 0.3; transform: scale(0.85); } }
+
+/* decision 540: nothing in the LoRA lists is wider than the screen – a long name or an unbroken word in a description
+   made the whole card wider, and its example picture with it */
+#od-lora-sheet .sheet-card { overflow-x: hidden; }
+.od-lora-item, .od-lora-info, .od-lora-civ, .od-lora-civ-head, .od-lora-civ-head > b, .od-lora-words, .od-lora-chips, .od-lora-civ-pic { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.od-lora-item :is(b, span, p, figcaption, select) { overflow-wrap: anywhere; max-width: 100%; }
+.od-lora-civ-head > b { flex: 1 1 auto; }
+.od-lora-civ-pic img { max-width: 100%; max-height: min(360px, 60vh); }
+
+/* decision 546: whose files a chat works in */
+.ws-where { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 4px 0 8px; font-size: 0.875rem; }

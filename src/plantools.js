@@ -41,6 +41,23 @@ export function cleanTodos(items) {
   return out.slice(0, 30);
 }
 
+/** Decision 529: how the list as kept differs from the one sent – said, so the model knows its list was changed. */
+export function todoNotes(sent, kept) {
+  const list = Array.isArray(sent) ? sent : [];
+  const notes = [];
+  const empty = list.filter((it) => !String(it?.text || '').trim()).length;
+  if (empty) notes.push(`${empty} item${empty === 1 ? '' : 's'} without text left out`);
+  const withText = list.length - empty;
+  if (withText > 30) notes.push(`only the first 30 of ${withText} items kept`);
+  const cut = list.filter((it) => String(it?.text || '').trim().length > 200).length;
+  if (cut) notes.push(`${cut} item${cut === 1 ? '' : 's'} cut to 200 characters`);
+  const odd = [...new Set(list.map((it) => it?.status).filter((x) => x != null && !STATUS.includes(x)))];
+  if (odd.length) notes.push(`status ${odd.map((x) => `"${x}"`).join(', ')} read as pending (it is pending, in_progress or done)`);
+  const busy = list.filter((it) => it?.status === 'in_progress' && String(it?.text || '').trim()).length;
+  if (busy > 1) notes.push(`${busy - 1} more in_progress set to pending (one at a time)`);
+  return notes.length ? ` Note: ${notes.join('; ')}.` : '';
+}
+
 /**
  * The model stopped while its to-do list still has open items (decision 280, owner: "the todo list sometimes is not
  * being followed or skipped… when all is done it forgets to close it"): sent back once, to bring the list in line with
@@ -59,7 +76,7 @@ export async function runPlanTool(name, args, ctx) {
     if (!items.length) throw new Error('items must be a list of { text, status }');
     ctx.todos?.set(items);
     const done = items.filter((i) => i.status === 'done').length;
-    return { ok: true, result: `To-do list updated (${done}/${items.length} done).`, display: { todos: items, path: `${done}/${items.length}` } };
+    return { ok: true, result: `To-do list updated (${done}/${items.length} done).${todoNotes(args.items, items)}`, display: { todos: items, path: `${done}/${items.length}` } };
   }
   if (name === 'ask_user') {
     const clean = (q, o) => ({ question: String(q || '').trim(), options: (Array.isArray(o) ? o : []).map((x) => String(x).trim()).filter(Boolean).slice(0, 5) });

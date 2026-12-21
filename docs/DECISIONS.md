@@ -9603,3 +9603,1332 @@ The persona names (up to 40) are in delegate's description, and `list_models` li
 **Not tested on a phone:** ask_model from a real Claude Code session with a persona. It goes the same way as delegate (the helper code is shared), and is checked here through its schema only.
 
 **Gate (513):** lint 0; unit 2194 passed; e2e 684 passed, 1 skipped, 0 failed.
+
+## 514. Settings › Storage: what takes the room, and deleting it
+
+**Asked:** "can you create a settings called storage. It basically tell you what sizes occupies the app. Like models, sessions, images, etc. Then I can select and delete some. Right now chronicles is 40gb."
+
+**Changed:** a new **📦 Storage** page in Settings, after Data. It replaces the old "Show what takes the room" list under Data; that button now opens this page.
+
+The Android app measures its own folders with a new `ModelStore.usage()`. It walks each folder without following links. The page shows groups, biggest first:
+- **Chat models**, **image models**, **LoRAs** and **speech models**: each by its name in the app's lists.
+  - LoRAs are shown only. Each is deleted in the Image Studio's LoRA list.
+  - A model that is downloading can't be picked.
+- **Downloads left part of the way, and other files** in the models folder.
+- **Linux and Claude Code**:
+  - the Linux system, your /root files, and Claude Code's folder;
+  - each Claude Code session, by the chat it belongs to, or "a deleted chat". These can be picked.
+  - "Remove Linux entirely…" uninstalls it, as Settings › Linux does.
+- **Chat folders left from deleted chats** (files/shell/work and files/shell/phone).
+- **Caches and temporary files**.
+- **The app's own data**: the web database and the code cache. Shown, kept.
+- **Chats**, **chat files**, **character art** and **picture history**, as the old list had them. A chat is deleted the same way the chat menu's Delete does it (`deleteChat`, factored out of chatlist.js).
+- **Settings, personas, memories and lorebooks**: size only.
+
+Each row has a checkbox. A sticky bar counts what is picked and its size. 🗑 Delete asks once, deletes each item, then measures again.
+
+On the native side, `ModelStore.removeUsage({area, names})` deletes only inside the six known folders. It refuses names with / or .., and skips a download in progress. Models are deleted through the model list's own remove, so a loaded model is let go first.
+
+**How it was checked:**
+- **JVM:** `StorageSizeTest`: a folder's size counts each file once and doesn't follow a link out of it.
+- **e2e:** `storage.spec` rewritten with a fake ModelStore:
+  - totals in GB;
+  - the model groups, a part-way download, the Linux group and its sessions;
+  - deleting a cache entry, a deleted chat's folder and a session sends the right `removeUsage` calls;
+  - deleting character art still works from the new page.
+
+**Not tested on a phone:**
+- the real sizes against Android's own "App info" number;
+- how long measuring a big Linux install takes;
+- deleting a Claude Code session while that chat is open.
+
+**Gate (514):** lint 0; unit 2194 passed; e2e 684 passed, 1 skipped, 1 failed: `ondevice.spec.js:329`, a toast showing the wrong text. It passed alone and in 3 repeats, so it's a flake. (`ondevice.spec.js:615` fails on repeats in one worker, on the previous commit too.)
+
+## 515. Storage: a delete takes the rows off instead of measuring everything again
+
+**Asked:** "the storage. Deleting something will recompute the storage again"
+
+**Changed:** 🗑 Delete no longer measures the whole app again, which took a while with big models and Linux. Instead, each item that was deleted:
+- leaves the page;
+- comes off its group's total and the app's total;
+- for a model, cache, session or chat folder, is added to the phone's free space;
+- for a Claude Code session, also comes off "Claude Code's own folder".
+
+Group counts update too (Chats (n), Character art (n)…). A deleted chat takes its "Chat files" row with it. "Remove Linux entirely…" takes the Linux group off the same way.
+
+An item that fails stays ticked, so it can be tried again. A new **↻ Measure again** button at the top measures everything when wanted. Opening the page still measures, as before.
+
+**How it was checked:**
+- **e2e:** `storage.spec`:
+  - after deleting 4 items, the fake ModelStore's `usage()` has been called once, not twice;
+  - the total goes from 30 to 26 GB, and free space from 12 to 16 GB;
+  - the Linux group goes from 4.7 to 3.8 GB, and Claude Code's folder row drops by the deleted session;
+  - the emptied caches group shows "Nothing here.";
+  - ↻ Measure again calls `usage()` a second time.
+  - It fails on the previous storage-ui.js (measured 2 times).
+
+**Not tested on a phone:** the numbers after a delete are the measured sizes subtracted. Chats and pictures in the web database may not shrink the folder on disk straight away, so ↻ Measure again can show a bit more than the page did.
+
+**Gate (515):** lint 0; unit 2193 passed and 1 failed (`memreport.test`, which reads this container's /proc; it passed when rerun); e2e 684 passed, 1 skipped, 1 failed (`perf.spec.js:9`, a timing test; it passed alone).
+
+## 516. Storage: move picked things to a folder (an SD card), and a deleted chat's Claude Code folder goes with it
+
+**Asked:**
+- "moving the selected storage files off from the app to outside would be nice. So I can transfer/backup it to a sdcard."
+- "While viewing storage I saw "claude code - a deleted chat" so when a chat is deleted it doesn't remove the files?"
+
+**Found:** deleting a chat already removed its own folders (files/shell/work and files/shell/phone), its files, index and git history. What it left is Claude Code's history of it in Linux: ~/.claude/projects/-chats-<id>. Claude Code also keeps more for each session outside that folder: file-history/<session> (checkpoints, which can be big), debug/<session>.txt, session-env/<session> and todos/<session>-*.json.
+
+**Changed:**
+- **A deleted chat's Claude Code folder goes with it.** This covers the chat menu's Delete, the Storage page's, and "Delete all chats". The project folder goes, and with it those extra files, for its sessions only (`ModelStore.claudeExtras`). The Storage page counts them in each session's size, and deleting a session there removes them too. For chats deleted before this, the Linux group has a "☑ Tick the N left from deleted chats" button.
+- **📤 Move to a folder…** sits beside Delete in the Storage bar. You pick a folder with Android's folder picker, such as one on an SD card. Each ticked item is copied into a "Chronicle" folder there and checked, and only then deleted here. A copy that fails leaves the item here, still ticked.
+  - **Files** (`ModelStore.copyOut`):
+    - Copied as they are: models → Chronicle/Models, Claude Code sessions → Chronicle/Claude Code sessions, deleted chats' folders → Chronicle/Chat folders.
+    - The copy is checked by size; a short copy is removed and counts as failed.
+    - A file already there with the same size counts as copied, so a move that stopped can go on.
+    - Links are not followed, and a running download is refused.
+  - **Chats** → Chronicle/Chats/<title>-<id>.chronicle.json. It is the chat menu's Chronicle export, which imports back; the chat's files go to Chronicle/Chat files/.
+  - **Chat files** → Chronicle/Chat files/<chat>/…
+  - **Character art** → Chronicle/Character art/<name>.png|jpg|webp
+  - **Picture history** → Chronicle/Pictures/<id>.<ext>, with a pictures.json of their prompts and settings.
+  - **Not moved:** caches and half downloads (they can only be deleted, and the question says so), LoRAs (kept for the Image Studio), and the app's own data.
+
+**How it was checked:**
+- **JVM:** `StorageSizeTest.claudeExtrasAreOnlyThisProjectsSessions`: only the project's own sessions' extra files are listed, never another project's.
+- **e2e:** `storage.spec`, with a fake ModelStore and a fake picked folder:
+  - "Tick the 2 left" ticks both old sessions;
+  - a move of 6 items: the 2 sessions, a model and the chat are copied first (into Chronicle/…) and then deleted;
+  - a model whose copy fails (the card is full) and a half download stay, and stay ticked;
+  - the chat's file holds its messages;
+  - deleting the chat removed its own Claude Code folder. Without the change in deleteChat this part fails.
+
+**Not tested on a phone:**
+- the folder picker on a real SD card (Android may not let you pick the card's top folder; make or pick a folder in it);
+- the copy speed of a 6 GB model to a card;
+- a Claude Code session folder deleted while Claude Code is still closing that session.
+
+**Gate (516):** lint 0; unit 2193 passed and 1 failed (`getlong.test`, which flags any `.getLong("…")` in the plugins; changed to `optLong`, and it then passed); e2e 686 passed, 1 skipped, 0 failed.
+
+## 517. Icons instead of words where a row ran out of room; the Storage bar on the bottom edge
+
+**Asked:** (screenshot of Settings › Storage) "The bottom is not attached. Move to folder and delete is too long. We can just put icons here a trach icon and move to folder the icon you put there without words. We should do this for other UIs also. Some UIs occupied space due to their words."
+
+**Found:** the bar's `bottom: 0` stops at the sheet's bottom padding: 18px plus Android's navigation bar (66px with a 48px bar), so the list showed beneath it. At the end of the list, the Settings "Done" button sat under it too.
+
+**Changed:**
+- **Storage:**
+  - The bar runs edge to edge and sits on the bottom edge: through the sheet's padding and the navigation bar, while scrolling and at the end of the list.
+  - Done is hidden on this page (nothing on it to save; ✕ closes it).
+  - 📤 Move and 🗑 Delete, and ↻ Measure again, are icons now.
+- **`iconOnly(icon, label)`** (core.js) makes a button that is only an icon, its name in its tooltip (a long press) and for screen readers. Used for:
+  - the model cards' ⚡ Speed test, ⚙ Settings and 🗑 Delete (also the upscalers'). "Use this model", Download and Resume keep their words: they say a size or are the main action;
+  - list rows' Edit (providers) and Remove/Delete (MCP servers, PCs, PC file folders, packs, Claude Code agents, mods, lorebook entries).
+- **Roleplay presets:** ＋ (new from a template) 🗂 Duplicate ✏ Rename 🗑 Delete ⤴ Export ⤵ Import, on one line. They were two lines.
+- **Left as they are:** buttons whose words are the content, such as the Settings list's two-line buttons (a name and what it is), the chat menu (an icon and a name per line, already compact) and the message actions (already icons).
+
+**How it was checked:**
+- **The scan:** every Settings page and every sheet in the side menu was scanned at phone widths (412px; 390px with Android's text at 115%) for buttons whose words wrapped and rows of buttons that broke onto more lines. Screenshots were taken of what it found.
+- **e2e:** `ui-icons.spec` (new):
+  - the bar's bottom is the sheet's, with a 48px navigation bar, scrolled and at the end;
+  - the three Storage buttons have names and no words;
+  - Done is hidden;
+  - the preset row is one line at 390px with 115% text.
+  - It fails on the previous commit.
+- The tests that found these buttons by their words find them by name now (`aria-label`): provctx, claudespend, packs, mods, gguf, ondevice, transcribe.
+
+**Not tested on a phone:** the bar over a real navigation bar (gesture or 3-button), and how the icons read at your font size.
+
+**Gate (517):** lint 0; unit 2194 passed; e2e 687 passed, 1 skipped, 1 failed: `claudespend.spec.js:60` still found the provider's Edit by its word. Changed to its name, and it then passed.
+
+## 518. The assistant's screenshots are temporary
+
+**Asked:** "Screenshots taken by the agent while it worked should only be temporary and will be automatically deleted after some time. For example: browsing and controlling a browser it takes a screenshot to see what it do."
+
+**Found:** the assistant's screenshots are kept twice, for good.
+- **As files** in the chat's files, under output/screenshots/: the browser tool's (browser-<chat>-<n>.jpg), screenshot_page's and preview_page's.
+- **Inside the message:** the picture the model was sent is kept as text inside its tool call (`call.images`), in the chat's record. It was never moved to the picture store (decision 486 covers pictures made for the user, not these). It was not sent again after the run, but it was saved with the chat every time.
+
+**Changed (`src/shotttl.js`):**
+- **Settings › Data › Screenshots the assistant takes while it works:** delete after 1 hour, 6 hours, 1 day (the default), 1 week, or keep them.
+- **The files:** screenshots in output/screenshots/ older than that are deleted from every chat's files (`sweepShots`). A chat not in memory is only read when its file list has an old one. A file moved out of output/screenshots/ is kept like any other file.
+- **The pictures inside messages:** older than that, they are dropped (not while a reply is being written, and also from the swiped-away versions of a reply). The call keeps how many it had (`imagesGone`), and the prompt says "N pictures from that step were temporary and are deleted now – take a new screenshot if you need to see the page again", so the model does not wait for them.
+- **When it runs:** 20 seconds after the app starts, then every hour, and when Settings › Storage is opened (before it measures). A chat's messages are cleaned when it is opened, and every chat when Storage is opened (it reads them all).
+- **The agent is told:** a result that saved a screenshot ends with "(Screenshots in /workspace/output/screenshots/ are temporary: deleted 1 day after they were taken. To keep one for the user, move it out of that folder, e.g. to /workspace/output/.)". So a screenshot you asked for gets moved, and the agent doesn't point you at a file that will be gone. Nothing is said with "keep them".
+- **On screen:** the chat shows a screenshot while its file is there; after that the picture is simply not shown under the step.
+
+**How it was checked:**
+- **unit:** `shotttl.test`:
+  - only screenshots in output/screenshots/ past their time, not moved ones and not images/;
+  - pictures inside messages: old ones go with their count; recent ones, a reply being written and "keep them" stay; swiped versions too;
+  - the agent's note, and none with "keep them".
+- **e2e:** `shotttl.spec`, with a chat stored with screenshots 30 hours and 1 hour old, a preview screenshot, a moved one, and the pictures in two messages:
+  - opening Storage leaves the 1-hour-old screenshot and the moved one, and only the old message's picture is gone. This fails on the previous commit;
+  - "Keep them" keeps everything, and the setting is saved.
+
+**Not tested on a phone:** a chat whose Linux copy of its files is out of step when a screenshot is deleted. It is deleted the way the Files page deletes, so the same sync applies. Claude Code's own screenshots, taken with its own tools inside Linux, are its files, not these.
+
+**Gate (518):** lint 0; unit 2197 passed; e2e 690 passed, 1 skipped, 0 failed.
+
+## 519. Connections: the whole address shows, and a connection can be renamed
+
+**Asked:** (screenshot of Settings › Connections › Files on my PC) "improve this UI. I don't see the ip and let me rename connections."
+
+**Changed:**
+- **Files on my PC:** each computer's name and its whole line (address, the other address, what it shares or ⚠ full control, the system) wrap instead of being cut with "…". The address is in the monospace font. Under it is a row of icons: 🩺 Test the connection, ⏹ Pause / ▶ Turn on, ✏ Rename, 🗑 Remove. Rename asks for the new name in the app's text box; the name is kept.
+- **PC agents** (Claude Code / ACP) and **OpenCode on my PC** get the same layout and ✏ Rename. "New chat" and "Open" keep their words.
+
+**How it was checked:**
+- **e2e:** `pcfiles.spec` "a connected PC shows its whole address and can be renamed":
+  - the line wraps, and the buttons are under it;
+  - the four icons have names;
+  - rename shows the new name, and it is still there after a reload.
+- The Pause test finds the button by its name now.
+- Screenshot at 390px with Android's text at 115%.
+
+**Not tested on a phone:** the real list.
+
+## 520. start_chat: the assistant starts a chat for related work
+
+**Asked:** "can the agent create new sessions? like I want the agent to do something else that is related to the one I am doing." … (on the proposal) "sure"
+
+**Changed (`src/startchat.js`, `startChatFrom` in engine.js):** a new tool, `start_chat { title, task, files?, persona?, model?, report_back? }`.
+- **The new chat:**
+  - its first message is the brief. It does not get the conversation, so the brief has to stand alone;
+  - it has this chat's persona, model, folder, mode, tools and phone folder, unless the call names a persona or model;
+  - a Claude Code / PC agent chat starts another chat with the same agent, in a session of its own;
+  - ⚡ Bypass is not carried over (it was said for this chat), as with a fork;
+  - the files and folders it names are copied; one not found is said.
+- **It runs at once, in the background.** It shows in the chat list with ↗ and "Started by the assistant in …" (a button back). The chat sheet lists "chats the assistant started from this one", and the tool step has an "↗ Open" button.
+- **Its answer comes back:** when its first reply is done (or it stops), a 🔔 note comes back to the starting chat: "The chat “…” you started finished its first reply: …", up to 6000 characters. The assistant there answers it. This is the same way a finished ask_model job comes back: held until the chat is free. `report_back: false` leaves it out.
+- **It asks first:** "Start a new chat “…”?" with the brief, Start it / Not now. It does not ask in ⚡ Bypass, when start_chat is set to Allow in Permissions (a new row there; set to Ask, the usual permission question asks instead), or in 🛡 Ask first (that mode asks already). Nobody at the phone (a scheduled run): not started.
+- **Limits:**
+  - at most 3 new chats for each message you send;
+  - not in roleplay or group chats;
+  - not for helpers or scripts;
+  - held in plan mode.
+- **Where it is offered:** loaded when needed (`load_tools`), in the "Goals, schedules…" tool group, and for Claude Code chats too (through Chronicle's MCP tools).
+
+**How it was checked:**
+- **unit:** `startchat.test`:
+  - picking files and folders, and the missing ones;
+  - the note back, cut when long, and the stopped case;
+  - what is refused;
+  - it is in Claude Code's tools, kept from scripts and plan mode, and loaded when needed.
+- **e2e:** `startchat.spec` (all three fail on the previous commit):
+  - asked first, then: the new chat's request has only the brief (not the conversation); its answer comes back here as a note; the missing file is said; the new chat opens from the button and shows "Started by the assistant in";
+  - Not now starts nothing;
+  - set to Allow: no question, and the 4th chat in one message is refused.
+
+**Not tested on a phone:** a Claude Code chat starting one through the bridge. It runs through the same `startChatFrom`, with Claude Code's tool context, but only the normal-chat path was run here.
+
+**Gate (519–520):** lint 0; unit 2201 passed; e2e 694 passed, 1 skipped, 0 failed.
+
+## 521. A scheduled check in the chat is a small card
+
+**Asked:** (screenshot: a "⏰ Scheduled check (st_oa3zzo, every 7 min): …" bubble filling the screen) "can you improve this schedule check UI?"
+
+**Changed (`src/schedmsg.js`, render.js):** a scheduled task, a quiet check or a trigger, in the chat, is a card:
+- **The head:** "⏰ Scheduled check" (or task, or ⚡ Trigger), how often ("every 7 min", "every 1 h 30 min", "every day", or the trigger's event), "no longer scheduled" once it is gone from the chat's tasks, and ⚙ to open ⏰ Scheduled.
+- **The prompt:** in three dim lines. A tap shows all of it, and for a trigger what happened (the notification, the place).
+- **Hidden:** the quiet check's "[Quiet check: … answer with exactly NOTHING_NEW …]" note. It is for the model, not you.
+- **Several tasks due at once** show a card each.
+- **Unchanged:** the message's text, which the model still gets whole.
+
+**How it was checked:**
+- **unit:** `schedmsg.test`:
+  - a quiet check without its note;
+  - two tasks in one message, with a prompt that has brackets;
+  - a trigger and its event;
+  - text that is not one;
+  - how often, in words.
+- **e2e:** `schedcard.spec`, with a chat stored with a long check like the one in the screenshot:
+  - one card, "⏰ Scheduled check · every 7 min", without the NOTHING_NEW note;
+  - its prompt within three lines, more than twice as tall after a tap;
+  - ⚙ opens ⏰ Scheduled.
+  - It fails on the previous commit.
+- `stress-queue` (which counts scheduled messages as `.msg.user`) passes: the card keeps that class.
+
+**Not tested on a phone:** a Claude Code chat's checks. They are the same messages, so the same card.
+
+**Gate (521):** lint 0; unit 2206 passed; e2e 695 passed, 1 skipped, 0 failed.
+
+## 522. A card's cast: each of its characters with their own look for pictures
+
+**Asked:** "you previously mentioned a cast where appearance of characters are held for to generate image of them." … (on the proposal) "sure"
+
+**Changed:**
+- **Edit character › Look › 👥 Cast** (characters only): the other characters in the card, up to 8. Each row has:
+  - a name, and appearance words;
+  - a LoRA of their own and its weight (default: the card's LoRAs);
+  - a seed (default: the card's), and words to leave out;
+  - 🎨 a test picture of them, drawn with the card's style and model;
+  - 🗑 to take them out.
+- **In a picture (`picRequest`):**
+  - a cast row is one more person a picture can name, by full or first name;
+  - a picture that names one of them gets their words, LoRA and seed, and the card's own appearance words stay out (the card's model, shape, size and art style stay);
+  - two of them named: both looks, and both their own LoRAs together (up to the 4 slots). The first one named leads the seed;
+  - nobody of the cast named: the card as before;
+  - a card shown under its nickname and its name adds its cast once, and the same words are not added twice.
+- **The chat model is told** (when pictures are on): "Characters with a saved look for pictures: Midori, … – name each of them who is in it."
+- **Pictures only:** nothing from the cast goes into the chat text.
+- **The assistant's character tools** (save_character, edit_persona): `look.cast` [{ name, appearance, loras?, seed?, negative? }], checked like the card's own LoRAs. read_persona shows the cast.
+
+**How it was checked:**
+- **unit:** `rpcast.test`:
+  - one of the cast: their words, LoRA, the card's seed and model, their negative, without the card's appearance; the art style stays;
+  - two: both looks and both LoRAs, the first one's seed;
+  - one without LoRAs of their own: the card's;
+  - nobody of the cast named, and your persona, as before;
+  - the cast cleaned (names, no doubles, at most 8).
+- **e2e:** `ondevice.spec` "a character of the cast is drawn with their own look" (fails on the previous commit):
+  - a cast row added in the editor is kept;
+  - the model is told the name;
+  - a reply's picture of Midori is drawn with her words and seed, not the card's.
+
+**Not tested on a phone:** real pictures with a character LoRA per cast row.
+
+**Gate (522):** lint 0; unit 2211 passed; e2e 696 passed, 1 skipped, 0 failed.
+
+## 523. Who's who: tap a name in a roleplay, a panel slides in from the right
+
+**Asked:** "Is this possible? when a character is mentioned in a roleplay. I can tap them to view information about them and their image. The window slides from right to left. A button on to hide it back. I want to see a mockup design first" … (on the mock-up) "sounds good"
+
+**Changed (`src/storypeople.js`, `src/app/whopanel.js`):**
+- **Tappable names:** in a roleplay reply, the names the story knows are dotted buttons. That's the chat's character(s), you, each card's cast, and lorebook entries with picture words (by their keys). They match by full name or first name (3+ letters), whole words, any case, and the longest name wins. Text in code, links and picture cards is left alone. Settings › Roleplay › "Tap a name in the story to see who it is" (on by default).
+- **The panel** slides in from the right and shows:
+  - **the picture:** their newest picture in this chat (a reply's picture that named them), else the card's art or avatar, else their initial;
+  - **their expression portraits:** a tap shows one;
+  - **appearance**, as chips from their look (a cast row's own words; a lorebook entry's picture words);
+  - **About:** the card's description, your persona's, or the entry's text, with More for a long one;
+  - **From the lorebook:** the entry whose key is their name;
+  - **For pictures:** model, LoRAs, seed, and when they last came up;
+  - **🎨 Draw them** (with their look, shown in the panel) and **✏ Edit look** (the character's editor).
+- **Hiding it:** the › tab on its edge, ✕, a swipe right, a tap on the dimmed chat, Android's Back, or switching chats.
+- **Lorebook entries:** `hooks.chatLoreAll` gives every entry of the chat that is on (`hooks.chatLore` keeps the ones with picture words); `drawWho` in rppics-ui draws one person with `picRequest`.
+
+**How it was checked:**
+- **unit:** `storypeople.test`:
+  - full and first names, any case, whole words, the longest wins;
+  - a name two share goes to the first one listed;
+  - regex keys are left out;
+  - when a name last came up.
+- **e2e:** `whopanel.spec` (fails on the previous commit):
+  - in a reply naming the character and a cast member, both are dotted, and the one in code is not;
+  - her panel: "In this story", her name, her look's chips, About, "the last message";
+  - its right edge is at the screen's;
+  - › hides it;
+  - the cast member's panel: "In Seraphina's cast", his chips, his initial (no picture yet);
+  - a tap on the dimmed chat hides it;
+  - switched off, the names are plain text.
+- Screenshot of the real panel. The mock-up it follows is the artifact "Character side panel".
+
+**Not tested on a phone:** Draw them with a real image model, and the swipe on a real screen.
+
+**Gate (523):** lint 0; unit 2215 passed; e2e 698 passed, 1 skipped, 0 failed.
+
+## 524. The assistant knows a card can have a cast
+
+**Asked:** (screenshot: the Persona Maker in a Claude Code chat, "I read the whole card: there is no cast field") "it kept saying there is no such thing as a cast. So it put all chara in the description"
+
+**Found:**
+- **`read_persona`** showed a character's look only when one was set (`look: null`), and never what a look can hold. The card itself has no cast field; the cast lives in the look.
+- **The creator guidance** never said what a card with several characters should do.
+- **`look.cast` was there** in edit_persona and save_character, but only in the tool's schema, which Claude Code loads on demand. So the agent never saw it, and wrote everyone into the description.
+
+**Changed:**
+- **`read_persona`** now always adds `look_fields`: what a look can hold, with cast explained (each {name, appearance, loras?, seed?, negative?}). It also says that null means none is set yet, and that edit_persona or save_character sets it.
+- **The creator guidance:** a card with more than one character puts the main one's features in look.appearance and gives each of the others a row in look.cast (with edit_persona or save_character). Their looks do not go into the description.
+- **The `look` description** of the creator tools names cast too.
+
+**How it was checked:**
+- **unit:** `rpcast.test` "the assistant knows about the cast": the guidance, the look's description and the cast's required fields. It fails on the previous commit.
+- The read_persona line was checked by reading the code. Its data comes from the app; the unit tests use a stand-in.
+
+**Not tested on a phone:** asking the Persona Maker again for a cast. Its earlier answer put everyone in the description; that text stays until it is changed.
+
+**Gate (524):** lint 0; unit 2216 passed; e2e 698 passed, 1 skipped, 0 failed.
+
+## 525. A cast holds up to 24 characters
+
+**Asked:** "oh cast can only hold 8?" … "right now I have 20 chars. Maybe 24"
+
+**Changed:** `MAX_CAST` 8 → 24. The editor, the cleaning of a look, and the creator tools' description ("up to 24") follow it.
+
+**What stays the same:** a picture still holds what fits in its 1000-character prompt and 4 LoRA slots. Those limits are per picture, so a picture usually shows a few of the cast, not all of them.
+
+**How it was checked:** `rpcast.test`: 30 rows are kept to 24 (it fails at 8).
+
+**Gate (525):** lint 0; unit 2216 passed; e2e 697 passed, 1 skipped, 1 failed: `ccgoon.spec.js:111`, a Claude Code timing test unrelated to this. It passed alone.
+
+## 526. A cast of up to 100, and rows that fold
+
+**Asked:** (after "does the cast add to the context?" – only one line of names, ~4 tokens a character, while pictures are on) "then we can make more cast then"
+
+**Changed:**
+- **`MAX_CAST` 24 → 100.** The creator tools say "up to 100". Only the names reach the chat model (decision 522), and only while pictures in replies are on.
+- **The editor:** each cast row is a fold. It shows the name and the start of its appearance, and opens on a tap. A card with more than 3 opens with all of them folded. A new row opens, and the folded line follows what is typed.
+
+**How it was checked:**
+- **unit:** `rpcast.test`: 120 rows are kept to 100.
+- **e2e:** `whopanel.spec` "a long cast opens folded": 4 rows added, saved, reopened folded with their names and looks; a tap opens one with its values.
+- The cast tests of 522–523 pass with folded rows.
+
+**Gate (526):** lint 0; unit 2216 passed; e2e 699 passed, 1 skipped, 0 failed.
+
+## 527. A cast member's pictures (poses)
+
+**Asked:** "The agent can't put an image in the cast? it needs to be generated in the cast list?" … "yes. I am creating chars I am also doing their images in different pose"
+
+**Changed:**
+- **Each cast row keeps up to 12 pictures** (`pics`: keys of the picture store, `cp_…`). The first one is the main picture.
+- **In the editor (Look › 👥 Cast)**, each row has a strip of its pictures:
+  - **＋** adds from the phone (several at once);
+  - ⭐ makes one the main picture, and ✕ takes one out;
+  - after a 🎨 test picture, **＋ Keep this picture** adds it;
+  - the folded row shows the main picture beside the name.
+
+  Big pictures are kept as JPEG, at most 1536 px a side.
+- **The agent (save_character / edit_persona `look.cast[i]`):**
+  - `add_pictures` [{ image: n } | { image_path }] adds a picture the user sent or a file it made;
+  - `remove_pictures` [numbers] and `main_picture` change them.
+
+  The pictures are read before the user is asked, and the question shows "Cast pictures: Ren +1 (main: 1)". A cast the agent sends whole keeps each person's pictures (by name). read_persona shows `pictures: N` for each, and the guidance says so.
+- **Who's who:** a cast member's main picture is the big one. Their other pictures, and their newest picture in the chat, are in a row under it.
+- **The store stays clean:**
+  - pictures of a row taken out, or a picture removed, leave the store when the card is saved;
+  - one added and taken out before saving leaves at once;
+  - a deleted character takes its cast's pictures with it.
+- **Storage:** a cast picture is "Ren – a picture (Seraphina's cast)", and deleting it there also takes it out of the row.
+
+**How it was checked:**
+- **unit:**
+  - `creator.test` "cast pictures": save_character reads a picture the user sent before asking, the question names it, and the look carries it; a picture never sent is said before anything is asked;
+  - `rpcast.test`: only store keys, each once, at most 12.
+- **e2e:** `whopanel.spec` "a cast member's pictures":
+  - two pictures added from the phone, the main one marked, the folded row's picture;
+  - ✕ takes one out, and after the save the store holds 1 (the test caught it holding 2 at first: a picture added and taken out in one editing was never saved, so the save did not know it – fixed);
+  - kept after reopening;
+  - his who's-who panel shows it, not his initial.
+
+**Not tested on a phone:** the file picker with many photos at once.
+
+**Gate (527):** lint 0; unit 2219 passed; e2e 699 passed, 1 skipped, 1 failed: `pcfiles.spec.js:86`, a Files-on-my-PC address test this does not touch. It passed alone.
+
+## 528. Cast pictures under a guessed field name, and saying what was not used
+
+**Asked:** (screenshots: the Persona Maker in a Claude Code chat, the cast saved but every picture missing – "I sent the cast again with the portrait path under six possible field names: image, picture, avatar, portrait, imagePath and image_path … I can't see the cast pictures from here, so I don't know yet whether any of those names matched") "it can't"
+
+**Found:** its Claude Code session still had the cast tool's schema from before 527, which had no picture field. So it guessed names, and the tool dropped every field it did not know without saying so. It saved, and the agent could not tell whether a picture had gone in.
+
+**Changed (`creatortools.js`):**
+- **A cast row's pictures are read under any of these names:** add_pictures, pictures, images, image_paths, image, image_path, imagePath, picture, avatar, portrait, photo, path, file. A text is a file path; a number is a picture the user sent (1 = the last); a list takes several. The same picture given under two names is still read once per name given, so an agent should use one name.
+- **The result says what the pictures did** ("Cast pictures: Seren +1; Kaela +2 – read_persona shows each one's count") and names any cast field it did not use, with the fields there are.
+
+**How it was checked:** `creator.test` "cast pictures under a guessed name" sends the screenshot's attempt:
+- Seren's under `image`, and Kaela's under `avatar` and `portrait`;
+- the files are read, the look carries +1 and +2, and the result says so and names the unknown `mood_board`.
+- It fails on the previous commit.
+
+**Not tested on a phone:** the same Claude Code session again. Its old schema now works for pictures; a new chat gets the current schema with add_pictures.
+
+**Gate (528):** lint 0; unit 2220 passed; e2e 700 passed, 1 skipped, 0 failed.
+
+## 529. Change one cast member at a time, and tool results that say what they did
+
+**Asked:** "check other tools if they don't have proper results on what happened. Currently you can only add cast but you can't edit existing, remove a cast. You need to resend all. So if you need to remove an image you need to remove the cast and save then put the cast back with the proper image."
+
+**Found:**
+- `look.cast` replaces the whole list, so editing, renaming or removing one person meant resending everyone.
+- An audit of the tool results (23 findings) found several that left out what the tool skipped, cut or changed:
+  - unknown fields inside an object were dropped without a word;
+  - lorebook updates said "updated" even when nothing changed;
+  - to-do items were dropped or cut silently;
+  - toolset names that are not groups were shown as if they were kept;
+  - LoRAs over 4 and cast rows over 100 were cut silently;
+  - MCP registry values that were not used were not mentioned.
+
+**Changed:**
+- **`look.cast_changes`** (edit_persona / save_character): a list of `{name, rename_to?, remove?, appearance?, loras?, seed?, negative?, add_pictures?, remove_pictures?, main_picture?}`.
+  - Only the named person changes, and only the fields given; `""` clears a field. A name that is not in the cast adds them. `remove: true` takes them out, and their pictures go with them.
+  - The approval and the result list each change, e.g. "Ren (+1 picture, −1 picture, main picture 3); Kai taken out". A name that is not there to take out is said.
+  - `rppics.js` `applyCastChanges` does the work; `personas-ui.js` setLook uses it.
+  - The tool description, the creator guidance and read_persona's look note all point at cast_changes for this.
+- **Unknown nested fields** (`cctools.js` nestedUnknown/nestedNote): checkArgs names them with their path and what that place takes, e.g. `"look.cast[0].image" (it takes name, appearance)`. Places marked `additionalProperties: true` are left alone.
+- **Results now say:**
+  - edit_lorebook: which fields each update changed, or "unchanged"; secondary keys (list or "a, b") and `enabled: false` on add;
+  - todo_write: items without text, the 30 limit, the 200-character cut, unknown statuses, and extra in_progress items set back;
+  - goal: that it replaces the open goal, and the 2000-character cut;
+  - schedule_task: `times` unused without every_minutes, and the prompt cut at 4000;
+  - toolsets: the names that are not groups, and the bad tool names;
+  - look: LoRAs cut to 4, cast rows left out (no name, a repeat, over 100);
+  - save_persona: its cast pictures, as save_character already did;
+  - manage_mcp: set_tools when names could not be checked, and add's values that were not used.
+
+**How it was checked:**
+- `castchanges.test`: one person changed, one renamed, one taken out, one added, plus a picture added and one removed, all without resending the cast. Also: the approval text, what the app does with it, a renamed person keeping their pictures, a name not in the cast, an unknown field, and a change with no name. Plus the lorebook, to-do and toolset notes.
+- `nestedargs.test`: unknown nested fields with their path, in normal chats and in Claude Code.
+- `mcpmanage.test`: an unused registry value is named.
+- 8 of the 9 new tests fail on the previous commit (the 9th checks that what was already right stays right).
+- `creator.test`: an old expectation that showed an unknown group as kept was updated.
+
+**Not addressed from the audit (later):** skills files skipped or cut, the save_tool parameters summary, the save_persona description cut, phone_control clipboard cut, local_network dropped addresses, the memory scope fallback, delegate fork/max_steps, and four failures that are swallowed (semantic chat search, Exa retry, syntax check, save_snippet).
+
+**Not tested on a phone:** an agent using cast_changes. A Persona Maker chat started before this keeps the old schema; a new chat gets cast_changes.
+
+**Gate (529):** lint 0; e2e 700 passed, 1 skipped, 0 failed; unit 2228 passed, 1 failed: `editpersona.test` expected the old bare "updated “library”". That test now expects the new "(content (edits), sticky)" and passes, along with the rest of that file.
+
+## 530. Cast aliases: other names and titles
+
+**Asked:** "add aliases on cast too. Sometimes characters have titles. In the cast: Sasen Ashby. In the chat: captain Ashby"
+
+**Found:** a cast member was found by their full name or first name only. "Captain Ashby" named neither, so a picture of him got no look, and the who's-who panel did not mark him.
+
+**Changed:**
+- **A cast row has `aliases`:** up to 8 other names, each 2–40 letters. They can be a list or "a, b" text. The name itself and repeats (in any case) are left out (`rppics.js` cleanAliases, cleanCast).
+- **Each alias is matched whole.** "Captain Ashby" finds him; "Captain" alone does not:
+  - pictures (picRequest): his own look and LoRAs;
+  - who's who: tappable, and the panel opens Sasen Ashby with "Also called captain Ashby, the captain" under his name.
+- **The roleplay prompt's line listing the characters with a saved look** names the aliases: "Sasen Ashby (also called Captain Ashby)". That way the model can use either name in a picture.
+- **Cast editor:** an "Also called" field under the name.
+- **Tools:**
+  - `aliases` in look.cast and look.cast_changes (e.g. `{name: "Sasen Ashby", aliases: ["Captain Ashby"]}`);
+  - the approval says "(other names)";
+  - the tool description, the creator guidance and read_persona's look note all say what it is for.
+- A whole cast sent again replaces the aliases with the rest of the row, as before for appearance and seed. cast_changes changes them alone.
+
+**How it was checked:**
+- `castchanges.test` "cast aliases": cleaning, a picture of "captain ashby at the helm" drawn as him, "the captain of another ship" not, and both tools taking them.
+- `whopanel.spec` "a cast member found under another name": aliases typed in the editor are kept after reopening. In a reply, "Captain Ashby" is a tappable name but "Captain" alone is not, and the panel shows him under his own name with the aliases.
+- All 4 tests fail on the previous commit.
+
+**Not tested on a phone:** a long cast with many aliases in real chats. An alias shared with another person goes to whoever is listed first: the chat's character first, then the cast rows in order.
+
+**Gate (530):** lint 0; unit 2232 passed; e2e 701 passed, 1 skipped, 0 failed.
+
+## 531. A dot on the menu button when a chat you are not in finishes or asks
+
+**Asked:** "add a little circle on the burger menu when the agent finishes or ask a questions. Sometimes when the agent is working. I go to the roleplay section."
+
+**Changed (`chatlist.js` syncMenuDot, run whenever the chat list's marks change):**
+- ☰ gets a dot while a chat other than the one on screen has a new reply (blue) or a question waiting for you (amber).
+- These are the chat list's own blue dot and ❓, seen without opening the list. The dot goes when you open that chat.
+- The button's label says which one, for screen readers.
+
+**How it was checked:**
+- `concurrent.spec`: no dot while chat A is still writing; the blue dot when it finishes while you are in chat B; gone after opening A.
+- A new test does the asked case: the agent is working, you switch to Roleplay, and it finishes → the dot, labelled "a chat has a new reply".
+- `plan.spec`: a question hidden in one chat puts the amber dot on ☰ in another.
+- The checks fail on the previous commit.
+
+**Not tested on a phone:** how the dot looks next to the icon on a real screen.
+
+**Gate (531):** lint 0; unit 2232 passed; e2e 702 passed, 1 skipped, 0 failed.
+
+## 532. Chats and Roleplay keep their own place in the chat list
+
+**Asked:** "The scroll of agent chat list also affect roleplay chat list. It shouldn't."
+
+**Found:** both tabs draw into the same list box, so its scroll position carried over from one tab to the other.
+
+**Changed (`chatlist.js` setMode):**
+- Switching tabs keeps where the tab you leave was scrolled to, and puts the other one back where you left it (the top the first time).
+- This also works when opening a chat switches the tab, which redraws the list later.
+
+**How it was checked:** `listscroll.spec`:
+- 40 agent chats and 40 roleplays; Chats is scrolled far down; Roleplay starts at its top;
+- Roleplay is scrolled a little; back on Chats it is where it was, and back on Roleplay it is where that was.
+- It fails on the previous commit, where Roleplay opened at the agent list's scroll (900).
+
+**Not tested on a phone:** the drawer on a real screen.
+
+## 533. An ad blocker for the in-app browsers, like Brave's shields
+
+**Asked:** "The browser tool in the harness. Can we add adblocking like brave browser."
+
+**Changed:**
+- **The lists:**
+  - EasyList (ads), EasyPrivacy (trackers) and the EasyList Cookie List (cookie notices) are on by default, like Brave. Fanboy's Annoyance List is there to switch on.
+  - The phone downloads them itself from their makers (easylist.to, fanboy.co.nz) the first time the assistant opens a page, and again when they are older than 4 days. ↻ in Settings downloads them now.
+  - None is shipped in the app. A short list of the big ad and tracker networks, written for this app, works before the first download.
+  - A download that is not a filter list (a sign-in page, an error) is refused, and the copy from before stays in use.
+  - The lists are kept in the app's database (`adlist:` keys) and never go into backups.
+- **Reading them (`src/adblock.js`):**
+  - Read: host rules with their third-party, first-party, `domain=` and `important` options; address patterns (`*`, `^`, `|`); exceptions, including whole-site `$document`, `$elemhide` and `$generichide`; element hiding, everywhere or per site, and a site's own `#@#` exceptions.
+  - Left out (counted): popup-only rules, `$csp`, `$redirect`, `$removeparam`, regex rules, scriptlets, procedural selectors and wildcard domains.
+  - Each hiding selector is checked by the phone's own CSS parser, so one it cannot read does not switch off its group.
+  - On the real lists: 98k hosts, 13k address patterns and 65k hiding rules, read in 0.4 s.
+- **Blocking (`AdBlock.java`):**
+  - The compiled lists are handed to the phone once and kept in its files; they are sent again only when a list or your own filters change.
+  - Every request a page makes is checked: about 65 µs each on the host. Requests are filed by a word of their address, so only a few patterns are tried.
+  - A blocked request is answered empty at once and is never sent. The page itself is never blocked.
+  - What is left of an ad on the page is hidden by a stylesheet added as a constructed sheet, which a site's CSP does not stop.
+  - It runs in the assistant's browser and in the Chub/BotBooru browsers.
+  - The JS reader and the Java blocker are checked against one shared set of cases (`tests/fixtures/adblock-cases.json`).
+- **Settings › Tools & agent › 🛡 Ad blocker:**
+  - on/off; each list with when it was downloaded, or why the last try failed; ↻ Update;
+  - what it holds (hosts, address patterns, hiding rules);
+  - "Off on these sites" (one per line);
+  - "My own filters" (Adblock Plus syntax).
+- **The assistant:**
+  - When a page opens, the result says how many ad and tracker requests were not loaded.
+  - `adblock: false` on open loads a page without the blocker, for a site that breaks without them.
+- **On your screen:** when you watch or take over the assistant's page, the bar shows 🛡 and the count, like Brave's shield.
+
+**How it was checked:**
+- `adblock.test` (unit):
+  - one hand-written rule of each kind (`tests/fixtures/adblock-filters.txt`), blocked or not as each rule means;
+  - the stylesheet for a plain site, a site with its own rules and exceptions, and sites with hiding off;
+  - the built-in list, which blocks DoubleClick, Google Analytics and the Facebook SDK but not jsDelivr or facebook.com itself;
+  - downloading (what is on, again after 4 days, a non-list refused);
+  - the browser sent the lists only when they changed.
+- The test caught a bug in the first version: a `^` in a rule with options was escaped into a literal `|`, so `$domain=` rules never matched.
+- `AdBlockTest` (JVM): the Java blocker decides every shared case and makes every stylesheet exactly as the JS does. Plus hosts, sites switched off, and the injected script.
+- `browseradblock.test`: the blocker is brought up to date before the page opens; the count is in the result; `adblock:false` reaches the phone; the tool describes it.
+- `adblock.spec` (e2e, with a pretend phone browser and pretend downloads):
+  - at start the browser is told it is on and gets the built-in list;
+  - the four lists with their switches; ↻ downloads the three that are on, and the browser gets them;
+  - a site and a list switched off reach the browser cleaned (`example.com`);
+  - off is told to the browser without compiling anything.
+- The browser-tool and settings tests fail on the previous commit (the matcher tests need its new module).
+- Timed on the host with the real lists (a throwaway JVM test): read in 0.5 s, 65 µs a request, the page's stylesheet in 7 ms.
+
+**Not tested on a phone:**
+- real sites with the real lists;
+- how long the first compile and hand-over (6 MB) takes on the phone;
+- the cookie list on sites whose notice also locks scrolling (hiding the notice can leave the page unscrollable – "Off on these sites", or switch that list off);
+- the 🛡 count on the screen bar.
+
+**Gate (532–533):** lint 0; unit 2249 passed; e2e 704 passed, 1 skipped, 0 failed. JVM `AdBlockTest` 4 passed.
+
+## 534. Retry in a Claude Code chat goes back before the message again (the adapter's end-of-turn cursor)
+
+**Asked (screenshots of a Claude Code roleplay):** "I regenerated the reply and it seemed to know the previous message and it continued. I can't do a reroll."
+
+**Found:**
+- The second version of the reply to "I peek inside first" went on from the first one ("The thing is halfway across the flagstones…"). There was no "new session" note, so Retry had copied the session, but at the wrong point.
+- claude-agent-acp (0.118, read from its published package) announces two kinds of cursor:
+  - `before:<uuid>`, the point before the prompt. It is only sent when the session has something to anchor it to, so not on the first turn of a copied or reopened session (after the app or Claude Code restarted).
+  - `after:<uuid>`, the end of the turn, sent just before the turn ends.
+- The app kept the first cursor of a turn as "before this message". On a turn without a `before:` one, that was the end cursor. Retry then copied the session up to the end of the old reply, so the new reply knew it.
+- The test agent never sent end cursors, so the tests did not see this.
+
+**Changed:**
+- `acp.js` tells the two apart: an `after:` cursor is `endCursor`, never the message's cursor. A message's saved `after:` cursor from an earlier version is ignored.
+- Each Claude Code reply keeps where its turn ended (`acpEnd.cursor`, with its session and the chat up to it).
+- When a message has no cursor before it, a retry, an edit or a send after deleted turns copies the session up to where the reply right before the message ended. That is the same point, as long as the chat up to there is unchanged.
+  - When turns after a reply were deleted, the session is now copied up to that reply instead of starting a new session with the chat as text.
+  - Only when there is no such point does a new session start, as before.
+- The test agent does what the adapter does:
+  - an end cursor after each turn;
+  - a reopened session has no anchor for its first prompt;
+  - it keeps its turns on disk, so a reopened session can be copied;
+  - it forks at an end cursor.
+
+**How it was checked:**
+- `ccunsent.spec` "Retry twice in a row": the second retry copies the session to before "echo two" (1 earlier turn). It failed on the previous commit with 2 earlier turns, which included the first retry: the bug in the screenshots.
+- `ccresume.spec` "after a restart, Retry on the first reply": the first turn after Claude Code restarted is retried and copied with "echo one" and "echo two" (2 earlier turns). It failed on the previous commit with 3, which included the first "echo three".
+- `ccunsent.spec` "turns deleted after a reply" now expects a copy up to "echo one" (1 earlier turn, no new session) instead of a new session. It fails on the previous commit.
+- `acp.test` "cursors": a `before:` and an `after:` cursor are told apart. It fails on the previous commit.
+
+**Not tested on a phone:**
+- the real adapter.
+- Your chat already has the wrong cursor saved on "I peek inside first". It is ignored now; that message's reply was made before replies kept their end point, so Retry on it starts a new session with the chat as text, saying so. Replies from now on keep their end point.
+
+**Gate (534):** lint 0; unit 2250 passed; e2e 706 passed, 1 skipped, 0 failed.
+
+## 535. Tool results sent as text say they are from the app, and the model is told so
+
+**Asked (screenshot: Muse Ember 1.1, a reply with "Ran on the PC" steps, each followed by "Ehh, back on it, Trailblazer~ … checking if it cleared"):** "Is there something wrong with tool call returns? That is being interpreted as my messages? … doesn't seem to happen with other models like deepseek. All using models from opencode."
+
+**Found:**
+- A model whose provider once refused tool results in their usual form (a 400 naming them – decision 408, SubQ Savant on the same service) is remembered for a week, and its tool results go back as user messages `[Result of your NAME call …]`.
+- A model that sees a user message after every step takes it as you writing again: it greets you and restates its plan, which is what the screenshot shows.
+- DeepSeek gets the usual form, so it does not do this.
+- That Muse Ember is on that list is likely, but not seen: the list is on the phone, and it was only named in the error log.
+
+**Changed:**
+- **`context.js` flattenToolTurns:**
+  - Each result says it is from the app: `[Result of your pc_run call – from the app, not a message from the user]`.
+  - The results of one step go in one message, not one user message each.
+  - Once a result has been sent this way, the system prompt ends with a note saying what those messages are: they are not the user writing, so carry on, with no greeting or restating the plan. It is added once, even when the messages are flattened again at each step.
+- **Settings › Tools & agent** lists the models whose tool results go as text (until their week is over), with "Use the usual form again". If the provider still refuses, the app switches back by itself, as before.
+
+**How it was checked:**
+- `context.test`: a step with two results and one with one, as text:
+  - every result is marked from the app;
+  - results that follow each other go in one message;
+  - the note is in the system prompt once, and only when something was flattened;
+  - the request's own messages are not changed.
+  - It fails on the previous commit.
+- `flattools.spec`: a model flagged an hour ago is listed (one from a month ago is not); "Use the usual form again" takes it off the list. It fails on the previous commit.
+- The existing flattened-turn tests (stress-script) pass with the new wording.
+
+**Not tested on a phone:** Muse Ember itself; whether it is on the list on your phone; whether the note stops the greetings.
+
+**Gate (535):** lint 0; unit 2251 passed; e2e 707 passed, 1 skipped, 0 failed.
+
+## 536. A Claude Code reply that fell back to another model says so; the next one is back on your pick
+
+**Asked:** "when using claude code. If it decided to do a model fall back. Does it update the currently used model in the session?" Then, of the two ways offered: "you recommended" – show it truthfully and keep your pick.
+
+**Found (claude-agent-acp 0.118, read from its package):**
+- When the model declines a request, Claude Code retries the turn on its fallback model, and current versions keep that model for the session.
+- The adapter writes a "**Model fallback:** …" line into the reply (the app takes no notices) and moves the session's model option to the fallback (`config_option_update`).
+- The app only refreshed its model list from that update. The reply stayed labelled with the model you picked, and the next message quietly set your pick again (modelStep).
+
+**Changed (`acp-ui.js`):**
+- The session's model is noted when a turn begins (after your pick is set). A model change during the turn is a fallback.
+- The reply's label then names the model that wrote it, with the one it replaced: "Claude Code · Sonnet (instead of Claude Code · Default – Opus …)". It is also noted in the error log.
+- The next message still sets the model you picked, as before, and that reply says "(back from the Sonnet fallback)". The one after it is plain again.
+- `fallbackFrom` and `backFrom` are kept per version of a reply (ALT_FIELDS). Before, `fallbackFrom` – also used by the app's own model fallback – was not kept per version.
+
+**How it was checked:**
+- `ccresume.spec` "Claude Code falls back to another model": the test agent does what the adapter does – the transcript line, then the model option moved to Sonnet.
+  - The reply says Model fallback and is labelled Sonnet instead of the picked Default.
+  - The next message sets the model back (`set: model=default`) and is labelled back from the fallback; the one after is plain.
+- It fails on the previous commit, where the label stayed on the picked model.
+
+**Not tested on a phone:** a real refusal fallback; the model names Claude Code reports for a fallback model that is not in its list (the raw id is shown then).
+
+**Gate (536):** lint 0; unit 2251 passed; e2e 708 passed, 1 skipped, 0 failed.
+
+## 537. The chat's ⋮ menu: no folder or "write my next message"; ✨ in the rename box names it with AI
+
+**Asked (screenshot of the chat's ⋮ › More):** "remove folder here, write my next message, rename it with AI move it to rename. When I rename there will be a textbox right? right inside there will be like a star symbol or ai symbol. Pressing it will generate a new name."
+
+**Changed:**
+- **Folder:** "Folder: … / Move to a folder…" is not in the chat's own ⋮. It stays in the chat list's menu (the ⋯ beside a chat in the side list), which is the only other way to move a chat into a folder.
+- **Write my next message:** taken out of the ⋮. It is still in the composer's menu (the 📎 by the message box).
+- **Name it with AI:** taken out of More. Rename's box now has a ✨ button inside it, on the right.
+  - It asks for a name from the chat's first exchange (as the menu item did) and puts it in the box, selected.
+  - Save keeps it, or you edit it first; Cancel leaves the old name. Before, the menu item saved the name at once.
+  - While it works, ✨ pulses and the box says "Thinking of a name…". Before the chat has a reply, ✨ is greyed out.
+- `chatlist.js`: `suggestTitle` returns a name without saving it; `autoTitle` (the automatic naming after the first reply) uses it as before.
+
+**How it was checked:** `chatmenu-rename.spec`:
+- In the ⋮, More has no folder (hidden there, shown in the side list's menu), no "write my next message" and no separate AI name.
+- ✨ puts the suggested name in the box without renaming; Save renames.
+- A chat with no reply has ✨ greyed out.
+- Both tests fail on the previous commit. A screenshot checked where ✨ sits in the box.
+- `ui-batch-a` (the side list's menu still has the folder) and `folders.spec` pass.
+
+**Not tested on a phone:** the ✨ button's size for a finger.
+
+**Gate (537):** lint 0; unit 2251 passed; e2e 710 passed, 1 skipped, 0 failed.
+
+## 538. Idle compaction by the kind of chat: agent chats yes, roleplays no
+
+**Asked:** "can we do selective auto idle compaction? Claude code in agent chat, yes. Claude code roleplay chat no. settings for these too."
+
+**Found:**
+- Decision 492's switch set `idleCompaction` in Claude Code's settings.json, one value for every chat.
+- claude-agent-acp 0.118 (read from its package) takes a `settings` object in a session's `_meta.claudeCode.options` and gives it to Claude Code as the session's own settings. Those come before settings.json.
+
+**Changed:**
+- Each Claude Code session Chronicle starts, reopens or copies gets `settings: { idleCompaction }` by the kind of chat (`acp-ui.js` ccSessionArgs, the one place all of them take their options from):
+  - agent chats on (`ccIdleAgent`, default on);
+  - roleplays off (`ccIdleRp`, default off).
+- **Settings › Account & models › Claude Code in Linux:** "Compact a long chat when it is left alone" now has two switches, Agent chats and Roleplays. They are Chronicle's own settings and saved at once; nothing is written in Linux. With Claude Code running, the message says open chats use the change once it is restarted.
+- Claude Code's settings.json is no longer changed by the card. A value set there before (by the old switch) stays, and applies only outside Chronicle (the 🐧 terminal).
+- Compacting when the context is full is untouched.
+
+**How it was checked:**
+- `ccidlecompact.spec`: the card shows Agent chats on and Roleplays off – even with settings.json saying off. Each switch is saved on its own (prefs), nothing runs in Linux, and they read back after a re-check. The memory switch beside them is unchanged.
+- `ccresume.spec`: an agent chat's session is started with `"settings": {"idleCompaction": true}`.
+- `ccunsent.spec`: a roleplay's session is started with `"settings": {"idleCompaction": false}`. The test agent prints the session's options.
+- All four fail on the previous commit.
+
+**Not tested on a phone:**
+- that Claude Code itself honours `idleCompaction` given as a session's own settings. The adapter passes it on as Claude Code's own settings layer, as it does for its other keys, but its effect – a roleplay left alone for an hour staying whole – was not watched.
+
+**Gate (538):** lint 0; e2e 711 passed, 1 skipped, 0 failed; unit 2250 passed, 1 failed: `memreport.test` (it reads the host's running processes; known to flake), which this does not touch – it passed alone three times.
+
+## 539. The agent sees and uses the PC's screen through pc-files
+
+**Asked:** "any more improvements on the pc files connection I mostly use it now to run agent from my phone to pc I want it to have something like claude has where it can take control of the pc"
+
+**Found:**
+- The user's own pc-files.py (uploaded) had `/screen` and `/input` routes calling a separate "pc-screen" helper on 127.0.0.1. The repo's `scripts/pc-files.py` (version 6) had neither.
+- The phone side (`src/pcfiles.js`) offered files, shell and search only.
+
+**Changed:**
+- **`scripts/pc-files.py` version 7**, only with `--full`:
+  - `/screen` `{max_width (1280), all}` → a JPEG (or PNG) of the screen with its size and the screen's own size. It tries, in order:
+    1. a test folder (`PC_FILES_SCREEN_FAKE`);
+    2. the user's pc-screen helper (`PC_SCREEN_URL`, default 127.0.0.1:8769, its token from `PC_SCREEN_TOKEN_FILE`);
+    3. Windows PowerShell (CopyFromScreen, DPI-aware);
+    4. Pillow's ImageGrab;
+    5. screencapture, grim, gnome-screenshot, scrot or import.
+  - `/input` `{type: click|move|drag|scroll|type|key, x, y, x2, y2, button, double, dy, text, keys}`, in this order:
+    1. the helper;
+    2. on Windows, PowerShell (SetCursorPos, mouse_event, keybd_event, SendKeys in one `-EncodedCommand`);
+    3. pyautogui;
+    4. xdotool;
+    5. cliclick.
+  - It refuses without `--full` (403), on bad input (400), and on text over 5000 characters (413).
+  - `/health` says which screen way it has (`screen`).
+- **The phone:** a `pc_screen` tool for a full-access PC whose `/health` says it has a screen:
+  - actions screenshot, click, double_click, right_click, middle_click, move, drag, scroll, type, key and wait;
+  - each action is followed by a short wait and a new screenshot, and the picture goes back to the model;
+  - a model that cannot see pictures gets the vision model's description, with positions;
+  - coordinates are the picture's, mapped to the screen's pixels;
+  - Review asks once per chat ("Allow for this chat"); read-only allows screenshot and wait only;
+  - registered like the other PC tools: permissions "🖥 See and use my PC's screen", plan mode (writes), never for subagents, folded context, the card label.
+- Settings › PC files says whether the PC can share its screen after a test.
+
+**How it was checked:**
+- `pcscreen.test` runs the real pc-files.py (`--full` with the fake screen):
+  - the tool is offered only then;
+  - a screenshot comes back as a picture;
+  - a click maps 100,50 on a half-size picture to 201,101, and double-clicks;
+  - drag, type, key and scroll reach the PC;
+  - a point off the picture is refused;
+  - Review asks once per chat; read-only refuses a click;
+  - the vision fallback;
+  - the PC answers 403, 400 and 401.
+- `pcfiles.test` still passes.
+
+**Not tested on a phone, or on Windows:**
+- The PowerShell screenshot and input paths, the pc-screen helper's real answers (its scroll direction especially), and pyautogui/xdotool were not run: there is no Windows desktop or display here.
+- The PC needs the new pc-files.py (version 7). Test it again in Settings › PC files after updating.
+
+## 540. LoRA cards: example pictures not blurred unless asked, long names wrapped, pictures inside the screen
+
+**Asked:** "some lora I downloaded has a blur until I tap it make it clear, some lora names are long wrapped it, some lora images goes past the screen"
+
+**Changed:**
+- **Blur:** a switch in the LoRA manager, "Blur mature example pictures" (on by default, as before). Off, Civitai's mature examples show clear. A picture tapped clear stays clear while the manager is open.
+- **Overflow:** the LoRA sheet clips sideways. Its cards, names, titles and facts wrap anywhere (`overflow-wrap: anywhere`, `min-width: 0`). Example pictures are at most the card's width and `min(360px, 60vh)` high.
+- A cast-like redesign of the list was drawn as a mockup for the user to approve first.
+
+**How it was checked:** `ondevice.spec` "LoRA manager: looked up…":
+- with a 120-character name, title and fact, no element in the sheet ends past the window's width (28 did before);
+- the switch is on by default and, turned off, is saved (`prefs.loraBlur` false).
+- The test fails on the previous commit.
+
+**Not tested on a phone:** the look on the user's phone, with their own LoRAs.
+
+## 541. Steps from 1 to 32 on every model, and the noise schedule
+
+**Asked:** "image gen allow to generate with steps freely (1-32), I noticed some models has recommended schedule type"
+
+**Found:**
+- Anima Turbo (8 counts, 24 to 4) and the listed Anima models (12 to 6) were held to a few step counts by the menu only. Their engines take any count: decisions 355 and 356.
+- Anima Turbo's engine had ComfyUI's "simple" schedule only. local-dream has Karras as separate sampler names (`dpm_karras`, `euler_a_karras`, …), of which only DPM++ 2M Karras was offered.
+
+**Changed:**
+- **Steps:** the Studio's Steps menu offers 1–32 for every model, and also 40 and 50 for the usual ones. Each model's own counts keep their names ("Standard (8 steps, as it was made)", "Fast (12 steps)"); the rest read "13 steps". A model made for a few counts takes up to 32: pasted settings and chat requests over 32 use 32 and say so.
+- **Schedules:**
+  - **Anima Turbo's engine** (`anima/schedule.cpp`) now has simple (as made, the default), normal, sgm_uniform, karras, exponential and beta, as ComfyUI computes them. Every schedule gives steps + 1 falling sigmas ending at 0. With a start picture, the schedule is cut as ComfyUI's KSampler cuts it for a denoise below 1.
+  - **The Studio:** a Schedule menu under Sampler, kept per model. It is hidden for Anima and the DiT models, which keep their own.
+  - **local-dream** offers Normal and Karras. Karras is sent as the sampler's `_karras` name; a `_karras` sampler or LCM fixes the menu.
+  - **make_image** takes `schedule`; one the model lacks is said.
+  - **Settings text:** written as Forge's "Schedule type: …", and read from Forge's line and ComfyUI's `scheduler`.
+  - **The result line** says a schedule other than simple or normal.
+
+**How it was checked:**
+- `schedule_test` (host): each schedule's length, order and end, karras/exponential against their formulas, and the cut from a start picture. The Anima host test passes with it.
+- `ScheduleTest` (JVM): a known schedule is sent, while simple, an unknown one or none is left out.
+- Unit tests (`ondevice`, `ondevicesettings`, `imagechoices`, `imageparams`): the steps, the menu, the schedules per family, the `_karras` mapping, names read from text, and a chat's request.
+- e2e:
+  - the Turbo Studio test: 32 counts named, 13 steps on Beta sent and said;
+  - SD Euler a on Karras sent as `euler_a_karras`, and the menu fixed with DPM++ 2M Karras;
+  - Anima's 32 counts with no schedule menu;
+  - a chat model's 7 steps on sgm_uniform taken as asked, and the tool's model list.
+- All fail on the previous commit.
+
+**Not tested on a phone:** pictures made with the new schedules on the NPU. How each one looks with Anima Turbo was not seen. Only the numbers were checked against ComfyUI's formulas.
+
+## 542. A painted part that fits in: grown, softened, made close up when small, and checked first
+
+**Asked:** "masking improvements sometimes agent can make the mask work most of the times it looks bad"
+
+**Found:**
+- A part to change was drawn at the picture's scale: a face a tenth of the picture got a tenth of the model's detail.
+- local-dream's engine took a hard-edged mask and sent back the whole picture through its decoder, so there was a seam, and the kept part drifted. Anima Turbo's engine softens 6 px.
+- A box drawn tight to a thing left its edges in the old picture.
+- The change stopped at 0.95 (the Studio's default with paint was 0.6), so the old part's colours stayed.
+- The agent could not see where its `mask_areas` fell.
+
+**Changed (`src/maskwork.js`, used by the Studio's brush and a chat's mask):**
+- **Grown and softened:**
+  - The mask grows by about 1/96 of the long side (5 px at 512), and the engine gets that, hard-edged.
+  - After, the new picture is put over the start picture by a soft edge inside the grown mask. The rest is the start picture exactly, on both engines.
+  - make_image takes `mask_grow` and `mask_feather` (0–64).
+- **Close up:**
+  - A part under about 70% of the picture each way is cut out with room around it, at the picture's shape (enlarged at most 4×).
+  - It is enlarged to the size made, made anew, shrunk back and put in.
+  - Studio switch "Make a small painted part close up" (on); make_image `close_up` (default true).
+  - Not for editing models (FLUX Klein, Qwen) nor SDXL's cut-out shapes.
+- **Change up to 1 with a mask:** local-dream now takes 1 when there is a mask (`denoiseFor`); Anima Turbo already did. The Studio raises the 0.6 left from a whole picture to 0.85 at the first stroke.
+- **Preview:** make_image `preview_mask` makes nothing. It shows the start picture with the part in red and the close-up area in yellow, described for a model that cannot see.
+- **Guidance:** the tool says to cover the whole thing with room, to use 1 to replace or add something, 0.4–0.6 to restyle, and to preview when unsure.
+- The result says when a part was made close up.
+
+**How it was checked:**
+- `maskwork.test`: grow, the soft edge (whole inside, nothing outside, a ramp), the box, the close-up area (shape, room, inside the picture, none for a large part, at most 4×), and the blend.
+- `ScheduleTest`: `denoiseFor` takes 1 with a mask and 0.95 without.
+- e2e:
+  - **Studio:** max 1 once painted; the switch shown and on; a small stroke sent close up, its mask hard and much wider; with the switch off, sent at the picture's scale.
+  - **Chat:** a preview makes nothing and says the close-up area; then made with change 1, close up.
+- Both e2e tests fail on the previous commit.
+
+**Not tested on a phone:**
+- how the blended parts look on real pictures from either engine;
+- the time added by the canvas work at 1024 (a few hundred ms is expected);
+- whether local-dream's engine is happy with a change of 1 and a mask (it takes 1 for editing models).
+
+**Gate (539–542, one run):** lint 0; unit 2266 passed. e2e: 709 passed, 1 skipped, 2 failed:
+- `startchat.spec` passed alone and is not touched by this;
+- `ondevice.spec` "picture history" expected Euler a from pasted settings that say "Schedule type: Karras". It now gets Euler a Karras (decision 541). The expectation was updated, and the test passes alone.
+
+## 543. The LoRA list as cards, like the cast's
+
+**Asked:** "for lora list do something similar to the ui of cast where it is an image preview - texts and below is the use button and trash and an arrow below to enlarge to show more details (create a mockup ui)". The user approved the mockup: "yes build the cast-style lora list".
+
+**Changed (`loras-ui.js` renderLibrary, `style.css`):**
+- **Each LoRA is a card.** It shows:
+  - a 64 px picture: its first Civitai example (blurred as the examples are; tapped, a blurred one shows), else 🧩;
+  - the name;
+  - size, rank, layers and format;
+  - "Triggers: …" on its own line;
+  - below them: ＋ Use (or "✓ In use · strength"), 🗑, and ⌄ at the right. The buttons are 44 px high.
+- **⌄ opens the card**, and ⌃ closes it. Open cards stay open while the app runs, when the list is drawn again. An open card shows:
+  1. the example picture first (tap for the next), "Use its prompt";
+  2. Civitai's title with ↻ and ↗ Civitai; the base model, tags and strength; the description; its trigger words; or the way to look it up;
+  3. "Your words" with ✎ to type them (as in the Studio);
+  4. the file name.
+- Cards start closed, so a long list stays short and the example pictures load only when a card is opened.
+
+**How it was checked:**
+- `ondevice.spec`, three LoRA tests:
+  - a new card is closed, with 🧩 for a picture;
+  - ⌄ opens it (aria-expanded), with the file name and "✎ Type them";
+  - the triggers line, and "✓ In use · strength";
+  - the picture is the first example once looked up, and an added copy shows it while closed;
+  - the Civitai details are there once opened;
+  - nothing ends past the screen's width (decision 540's check).
+- All three fail on the previous commit.
+- A screenshot at phone width was compared with the mockup.
+
+**Not tested on a phone:** the cards with the user's own LoRAs and real Civitai pictures (the test's pictures are fake addresses).
+
+**Gate (543):** lint 0; unit 2266 passed; e2e 711 passed, 1 skipped, 0 failed.
+
+## 544. A model's helper and vision files from its repo, in its ⚙ – and pictures for on-device models
+
+**Asked:** "when I download from hugging face a model … Can you also show the mtp/drafts model for it from hugging face and vision model gguf" – "when I press the settings button it will show". Before that the user had asked whether Gemma's vision is built in or a separate GGUF, and found "mtp-ggml-model-bf16" listed as a model of its own with nothing saying what it was for.
+
+**Found:**
+- The helper the user had downloaded came from the E4B repo; their model is the E2B, so nothing used it (helpers pair with their own repo's models). Its card said only "mtp-ggml-model-bf16 · llama.cpp".
+- Vision files ("mmproj…") were left out of every Hugging Face listing, and the on-device engine had no way to read pictures: a GGUF chatted as text only. The speech engine already used llama.cpp's mtmd library, so it was in the build.
+- The user's repo (huihui-ai/…E2B…-GGUF) carries `mmproj-model-bf16.gguf` (987 MB) and `mtp-ggml-model-bf16.gguf` (170 MB).
+
+**Changed:**
+- **⚙ › Vision and helper files** (`models-ui.js` repoExtras), for a GGUF added from Hugging Face:
+  - the repo's helper ("mtp-…") and vision ("mmproj-…") files, each with ⬇ Download or Delete (the repo is read once a session);
+  - for a Gemma 4 E2B or E4B (by what the engine read, else by its name), also ggml-org's 8-bit vision file (557 / 560 MB, pinned and checked like the helpers), about half the size of a BF16 one;
+  - a line saying whether it reads pictures, with which file, and why not when the engine could not use it.
+- **Cards for helper and vision files** in the model list now say what they are ("Helper – guesses the next words for the models of …", "Vision file – lets the models of … read pictures") and which models on the phone they are for, or that none is.
+- **Search** lists a repo's vision file ("vision: lets the models here read pictures"); it is never the suggested file.
+- **Pictures in on-device chats** (`llama_engine.cpp`, JNI, `LlamaPlugin.java`, `localllm.js`, `ondevice.js`):
+  - a GGUF whose vision file is on the phone is listed as taking pictures; the newest 4 of the chat's pictures go to the engine as image files (WebP and other kinds are drawn into a JPEG first, very big ones made at most 1536 px); older ones leave "[A picture was here.]";
+  - each picture counts about 300 tokens against the chat's room;
+  - the engine loads the vision file with the first picture (so a chat without pictures costs nothing), on the GPU when the model runs there, else on the CPU (beside the NPU too);
+  - a picture takes its places in the model's memory under ids made from its SHA-256, so the next turn reuses it as it reuses text – only what changed is read;
+  - the MTP head or helper is given the picture's embeddings as well (as llama-server does), so guessing ahead keeps working; a guess from the chat that runs into a picture's places is cut there;
+  - a picture that cannot be opened, or a vision file that does not fit the model, is left out with a note to the model ("… pictures here that you cannot see"), and the ⚙ says why;
+  - models that place pictures in two dimensions (M-RoPE: Qwen-VL and similar) are refused with that reason for now.
+- `textOf` no longer adds an empty line for a picture part.
+
+**How it was checked:**
+- Host test (`engine_test model vision mmproj red.png blue.png [helper]`, real GGUFs):
+  - SmolVLM 256M: it named red and blue; the follow-up reused the picture (158 of 178 tokens); a warm engine answered as a cold one.
+  - Gemma 4 E2B Q4_0 with ggml-org's vision file and its helper: red, blue, the follow-up reused (107 of 125), warm = cold, the same greedy answer with and without the helper; describing a picture with the helper kept 24 of 54 guesses; a broken picture was left out and the reply came.
+  - The user's model, Huihui Gemma 4 E2B Q4_K, with ggml-org's E2B vision file: red, blue, the follow-up reused, warm = cold, the same answer with and without Google's helper. Describing a picture, the helper kept 17 of 72 guesses – under the check's quarter (that check fails for this model, 44% on the plain Gemma): the abliterated weights differ from the ones the helper was made for; not something the pictures do.
+  - The usual engine checks passed as before: SmolLM (55) and Qwen 3.5 with its MTP head (57).
+- Unit (`llamanative.test.js`, `ondevice.test.js`): pairing by repo, by width and by name; not listed as models; the model list says pictures only with the file on the phone; the newest pictures kept and the others noted; pictures cost room; the call carries the files and the vision file's name. All new ones fail on the previous commit.
+- e2e (`gguf.spec`): search labels the vision file; the ⚙ lists the repo's vision and helper files and ggml-org's; downloading it makes the model read pictures; the vision card names the model; a chat with a picture sends it as a file with the vision file. It fails on the previous commit.
+
+**Not tested on a phone:** the vision file loading and reading pictures on Android (memory, the GPU's and the NPU's handling of it, how long a picture takes there), and the Huihui BF16 vision file.
+
+**Gate (544):** lint 0; unit 2269 passed; e2e 710 passed, 1 skipped, 2 failed – both in `gguf.spec` and both from this change: the catalogue test's fake repo has a vision file that is now listed (3 files, the expectation updated, with its label checked), and the ⚙'s ⬇ Download was a primary button, a second one in the card beside "Use this model" (now a plain button). `gguf.spec` alone afterwards: 9 passed.
+
+## 545. A shut folder shows its chats' marks; a dot on the Chats / Roleplay tab; what to write between tool calls
+
+**Asked (2 screenshots: Muse Ember 1.1 as Remielle, "Got one thread open, Proxy~ *leans over your shoulder* – let me read a few more…" before each Browser / Read file step):** "when a chat replied but it is in a folder there is no circle. muse ember still has the problem. The only model that talks after every tool call. Not sure if other harness is like this with ember"
+
+**Found:**
+- A shut folder's header showed only its name and count. A chat inside that replied, asked or was writing had its mark on its own row, and that row isn't drawn while the folder is shut. So the dot on ☰ led to a list with no mark in it.
+- The Chats / Roleplay tabs had no mark either, so from Roleplay a reply in an agent chat could not be found without switching.
+- The tool guidance every agent model gets ended with "Work step by step … then give the user a clear, concise final answer". Nothing in it said what to write between calls. A model playing a persona (whose prompt asks for its voice in every response) then spoke in character before each call: a greeting, a pet name, an action and the plan again.
+- The steps themselves are sent back the usual way here. 444 (reasoning sent back) and 535 (results sent as text are marked as the app's) are still in place. What remains is the model's habit, which nothing in the prompt discouraged.
+
+**Changed:**
+- **`chatlist.js` folderHeader:** a shut folder shows ❓ if a chat in it is waiting for you, a spinner if one is writing, or the blue dot if one has a new reply you have not seen. An open folder shows nothing extra, because each chat shows its own mark. Opening and shutting the folder updates the mark.
+- **`chatlist.js` syncMenuDot:** the Chats or Roleplay tab that holds such a chat gets the same dot (amber for a question). It goes once you open the chat.
+- **`tools.js` BETWEEN_STEPS**, a new last line of every tool prompt: between tool calls, write nothing, or one short line that tells the user something new. Don't greet the user, restate the plan or announce the next call: the steps and the text show as one reply. A character's greeting, pet names and actions belong in that reply once, mostly in the final answer.
+
+**How it was checked:**
+- `concurrent.spec`, a new test: a chat writing in a shut folder shows the spinner on the folder. While you are in Roleplay it finishes: ☰ has the dot, and so does the Chats tab (not the Roleplay one). The folder has the blue dot; opened, the dot moves to the chat's row. Opening the chat clears all of them. It fails on the previous commit (no mark on the folder).
+- `betweensteps.test`: the line is in the tool prompt once, with and without other tool groups and in the lighter set.
+
+**Not tested on a phone:** Muse Ember itself, and whether one line in the system prompt is enough to outweigh a persona prompt that asks for the character in every response. It is an instruction to the model, not something the app enforces. If Muse Ember still talks at every step, that is how it follows instructions, and I can't check it with other harnesses from here.
+
+**Gate (545):** lint 0; unit 2270 passed; e2e 712 passed, 1 skipped, 1 failed – `ccresume.spec:119` (Retry after a restart), which passed when run alone afterwards; this change doesn't touch it.
+
+## 546. A chat can work in another chat's workspace
+
+**Asked:** "claude code has workspace folders. When creating an agent you can select what workspace to use. Right now our agent has workspace on each sessions. So let's say I want to start another agent I can't go back to the old workspace from the other agent"
+
+**Found:** every chat's files are its own, keyed by the chat's id in four places:
+- the workspace record;
+- the Linux `/workspace` (`shell/work/<chat>`);
+- the phone-folder copy;
+- the Claude Code folder (`/chats/<chat>`).
+
+Nothing let a second chat use the first one's.
+
+**Changed:**
+- **`shellfs.js`:** `conv.workspace` names the workspace a chat works in (another chat's id; none means its own). `wsKey(chat)` reads it through a lookup the app sets, and `workDir` / `phoneDir` follow it. So the chat's `/workspace`, Linux folder, phone-folder copy and Claude Code's folder are the shared ones. `forgetChat` still removes only a workspace's own folders, never one a chat points at.
+- **`sandbox.js` getWorkspace:** loads the workspace the chat works in. Chats sharing one get the same object in memory, so a file one writes is there for the other at once. What keeps a workspace in memory (on screen, running) is checked by workspace.
+- **`bridge.js`:** syncs with Linux take turns per folder, not per chat, because two chats now sync the same one.
+- **`git-ui.js`:** the git history belongs to the workspace.
+- **Chat menu › More › "New chat in this workspace"** (agent chats) starts a chat that works in that chat's files.
+- **📁 sheet**, a new "Workspace:" line: this chat's own, or "the workspace of “…”", and how many other chats share it. **Change…** lists the chat's own and every workspace with files, newest first, with file counts and how many chats work in each. Nothing is copied, moved or deleted by switching: a chat's own files stay where they are for when it switches back.
+- **The 📁 chip** shows ⇄ when the chat works in another's files. It is also shown in a new agent chat while other workspaces have files, so one can be picked before the first message.
+- **Deleting a chat** that others work in keeps its files, its git history and Claude Code's folder for it, and the question says so. "Delete all files" in a shared workspace says how many other chats work in it.
+- **Settings › Storage** names such a workspace after a chat that uses it.
+- **Restoring a backup** brings back a workspace that only chats pointing at it use (its own chat was deleted) when it is missing here.
+- **Claude Code chats:** the session's folder is part of what starts a new session (decision 165), so a chat switched to another workspace starts a session there, with the chat so far as context.
+
+**How it was checked:**
+- `sharedws.spec`, end to end:
+  - chat A; ⋮ › New chat in this workspace; the new chat's write_file lands in A's workspace (📁 ⇄, "Shared with 1 other chat", slow.txt listed);
+  - Change… › its own is empty; Change… › A's brings slow.txt back; A shows 📁 1 without ⇄;
+  - deleting A says "Its files stay: 1 other chat works in them", and the other chat still has slow.txt.
+  - It fails on the previous commit.
+- `wskey.test`: the folders follow the chosen workspace, and a chat with none uses its own.
+
+**Not tested on a phone:**
+- two chats running commands in the same Linux `/workspace` at once (their syncs take turns, but each chat still has its own shell);
+- a Claude Code chat moving to another workspace;
+- two chats sharing a workspace with different phone folders linked (they share the phone-folder copy, which is meant for one folder).
+
+**Gate (546):** lint 0; unit 2272 passed; e2e 712 passed, 1 skipped, 2 failed:
+- `ui-batch-a.spec:86` lists the side menu's items, which now include "New chat in this workspace". Its list is updated.
+- `listscroll.spec:4` matched "Agent chat 39" as text, and "Agent chat 3" followed by the time 9:39 reads the same. It was a clock-dependent flake from decision 532 and now matches the name exactly.
+
+Both pass afterwards, with `sharedws.spec`.
+
+## 547. Workspaces of your own, by name
+
+**Asked:** "let me create my own workspace."
+
+**Changed:**
+- **`chatlist.js`:** `state.settings.workspaces` holds `[{ id: 'ws-…', name, createdAt }]`, workspaces you made yourself and not begun by any chat. There are new functions to create (`newWorkspace`), rename (`renameWorkspace`) and delete (`removeWorkspace`) one. A deleted workspace takes its files, its git history and Claude Code's folder with it, and the chats in it go back to their own files. `wsLabel` gives their name first. Deleting a chat never touches them.
+- **📁 sheet › Change…** lists them (🗂 Name, file count, how many chats work in it, also while empty) and ends with **＋ New workspace…**, which asks for a name and moves the chat into it. While a chat is in one, the sheet's Workspace line reads “Name” and has **Rename…** and **Delete…**.
+- **⋮ › More › Files & workspace…** opens the 📁 sheet. The chip is hidden in a chat with no files, which left no way to pick or make a workspace there.
+- **"New chat in this workspace"** works for them as for any workspace. **Settings › Storage** names their files by the workspace's name.
+- **Fixed in the 📁 chip (546):** it waited for the list of workspaces after reading the files, so a call started before a switch could paint the old count last ("📁 0 ⇄" in a workspace with a file). It now reads the files after that wait.
+
+**How it was checked:** `sharedws.spec`, a new test:
+- in a chat with no files: ⋮ › More › Files & workspace… › Change… › New workspace… "Website";
+- the chat's write_file lands in it, and after a restart it is still “Website” with the file;
+- Rename… to “Site”; ⋮ › New chat in this workspace shares it, and Change… lists it as in use;
+- Delete… says both chats go back to their own files, and it is gone from the list.
+
+It fails on the previous commit.
+
+**Not tested on a phone:** a Linux shell or Claude Code session working in a named workspace (the same folder path as any other workspace, `work/ws-…`).
+
+**Gate (547):** lint 0; unit 2272 passed; e2e 715 passed, 1 skipped, 0 failed.
+
+## 548. ＋ New workspace… first in the list
+
+**Asked:** "the +new workspace is buried all the way down"
+
+**Changed:** in the 📁 sheet's Change… list, **＋ New workspace…** is the first item. Before, it came after this chat's own workspace, yours and every other chat's workspace, so with a few chats it was off the screen.
+
+**How it was checked:** `sharedws.spec` checks it is the first item. It fails on the previous commit.
+
+**Not tested on a phone:** nothing beyond the list order.
+
+**Gate (548):** lint 0; unit 2272 passed; e2e 715 passed, 1 skipped, 0 failed.
+
+## 549. The between-steps line of 545 taken out again
+
+**Asked (screenshot: Muse Ember 1.1 as Silver Wolf, "Still locked, Trailblazer~ Not typing your PIN for you…" before each PC step, after 545):** "yeah I think you can undo the messages for the tools. Still not working. I think it is an ember thing."
+
+**Changed:** `BETWEEN_STEPS` (545's last line of every tool prompt) and its unit test are removed. `tools.js` is as it was before 545. The folder and tab dots of 545 stay.
+
+**Found:** with the line in place, Muse Ember still spoke in character before every step on the phone, so the line didn't change what it does. It cost every agent model a line in every request, so it goes.
+
+**How it was checked:** `tools.js` is byte for byte the version before 545 (`git diff 878f54e -- src/tools.js` is empty).
+
+**Not tested on a phone:** nothing new: this puts back what was there.
+
+**Gate (549):** lint 0; unit 2271 passed; e2e 714 passed, 1 skipped, 1 failed. The failure was `ccresume.spec:119`, the same timing flake as in 545; it passed when run alone.
+
+## 550. Muse Ember through OpenCode Go's Responses API, its thinking kept between steps
+
+**Asked:** "build the responses api support for muse ember". Before that, the screenshots showed Muse Ember 1.1 in the default Assistant with text-only tools, restating its plan ("Continuing with the remaining fixes — …") before nearly every step. The owner had said: "I am using pi harness on my pc with opencode go muse ember and it doesn't have that repeating messages."
+
+**Found (with the owner's temporary OpenCode Go key):**
+- OpenCode Go's model list offers Muse Ember 1.1 only through the Responses API: `"recommended_api": "responses"`, `api.responses` and no `api['chat-completions']`. Chronicle sent every Go model through chat completions.
+- A real 8-request tool loop through chat completions returned no reasoning on any step, so Chronicle had nothing to send back, and each step started without the model's earlier thinking.
+- The same task through the Responses API returned a sealed reasoning item (`encrypted_content`) on 8 of 11 steps. Sent back, it let the model carry its thinking between steps; it also checked its own edits before finishing.
+- In this short 4-fix task, neither way showed the plan restating from the screenshots: 3 of 7 steps had a short line before the call on chat completions, 3 of 10 on Responses. So the test shows the thinking now carries over. It does not show the repeating is gone in long sessions.
+
+**Changed:**
+- `src/responses.js` (new):
+  - `responsesOnly(model)`: a Muse Ember catalog entry with `api.responses` and without `api['chat-completions']`. The live list has four more models offered the same way: Grok 4.7, GPT-5.6 Luna, GPT-6 Luna and SubQ Savant. They keep chat completions, which work for them, until they are tried through Responses (`RESPONSES_FAMILIES`).
+  - `toResponsesInput`: chat messages as input items. A step's sealed reasoning goes in front of its message and calls; tool results become `function_call_output`; pictures become `input_image`.
+  - `responsesBody`: `store: false`, `include: ['reasoning.encrypted_content']`, tools in the Responses shape, `reasoning.effort` from 🧠. 🧠 off sends the least effort the model lists (`minimal`), as it has no off switch there. Only temperature, top_p and max tokens are sent; the other samplers have no Responses field.
+  - `responsesEvents`: the stream's text, reasoning summary, tool calls, sealed reasoning items, usage, and cut or failed responses.
+- `src/api.js`:
+  - `setModelRoutes` notes OpenCode Go models that are Responses-only.
+  - `streamChatOnce` sends them to `<Go base>/openai/v1/responses`, with the same session headers, native streaming and error handling.
+  - The sealed items come back in `onDone`'s info as `oaiReasoning`, and are stripped from requests to any other model.
+  - The chat body's optional fields moved into `chatBodyExtras`, unchanged.
+- `src/app/engine.js`:
+  - `oaiReasoning` is kept on each tool step (`keptOf`) and on the finished reply, the way Claude's thinking blocks are.
+  - It is sent back with them on later steps and turns, unless the model refused reasoning back (decision 444's week-long list).
+  - It is a version field (`ALT_FIELDS`), so a reroll keeps its own.
+- `src/context.js`: `hasReasoningBack` and `withoutReasoning` also cover `oaiReasoning`, so a refused echo is retried without it.
+
+**How it was checked:**
+- `responses.test.js` (6 tests): which models qualify, input conversion, the body, a streamed tool step (thinking shown once, call arguments put together, the sealed item kept without its status, usage in the chat shape), failed and cut responses, and other models never getting the items. 4 of them fail on the previous code; the other 2 test only the new module.
+- `responses.spec.js` (e2e): with Muse Ember added to the model list, a tool step goes to `/openai/v1/responses` with no `messages`. The second request carries sealed item 1, then the call, then its result. The next turn carries both sealed items in front of the saved reply. It fails on the previous code: the reply came from the chat-completions mock instead.
+- The live runs above used the owner's key, from a test script, not from the app.
+
+**Not tested on a phone:**
+- The app itself against the real OpenCode Go Responses endpoint: only the test script talked to it.
+- Whether this stops Muse Ember restating its plan in a long session.
+- Pictures from view_images and the PC tools through the Responses API.
+- Native streaming of Responses events on Android.
+
+**Gate (550):** lint 0; unit 2277 passed; e2e 716 passed, 1 skipped, 0 failed. The first gate, before the switch was limited to Muse Ember, failed `chatmodel.spec:20`: Grok 4.7 is listed only under Responses in the test catalog, and its requests had moved there.
+
+## 551. Every model OpenCode Go lists only under the Responses API uses it
+
+**Asked (screenshots: Muse Ember as Silver Wolf after 550, now a line every 4 steps instead of before every one):** "I think it improved. So we were using completion api and not response? can we auto detect that? so the model that only works with response api uses response api"
+
+**Found:** the live list has five models offered only through the Responses API: Muse Ember 1.1, Grok 4.7, GPT-5.6 Luna, GPT-6 Luna and SubQ Savant 1.4. With the owner's key, the same test-script tool task (read a to-do file, fix four files, tick the list) went through the Responses API for the four besides Muse Ember. Each finished the task and returned sealed reasoning on its steps. They wrote a line before a call on 4 of 7 steps (Grok), and on 0 of 8, 0 of 10 and 0 of 9 (GPT-5.6 Luna, GPT-6 Luna, SubQ Savant).
+
+**Changed:**
+- `responsesOnly` drops 550's Muse Ember limit. Any OpenCode Go model whose catalog entry has `api.responses` and no `api['chat-completions']` is sent to the Responses API. This is read from the model list each time it loads, so a model added later is detected too.
+- Models with chat completions (most of them) are unchanged, and so are messages-only models (Claude, Qwen, MiniMax M3).
+- The e2e mock answers `/openai/v1/responses`; `lastRequest` also returns a Responses body.
+
+**How it was checked:**
+- `responses.test.js` checks that Grok is detected and a messages-only model is not; it fails with 550's rule.
+- `chatmodel.spec:20` now expects Grok's request in the Responses shape (`reasoning.effort`, no `messages`); it fails with 550's rule.
+
+**Not tested on a phone:**
+- Grok, GPT-5.6 Luna, GPT-6 Luna and SubQ Savant from the app: only the test script reached the real endpoint for them.
+- SubQ Savant's text-tool-call fallback (decision 445), which was there because its tool turns were refused through chat completions. Its Responses tool steps worked in the script.
+
+**Gate (551):** lint 0; unit 2277 passed; e2e 716 passed, 1 skipped, 0 failed.
+
+## 552. No real date and time in a roleplay on Claude Code
+
+**Asked:** "during rp the current time and date get sent"
+
+**Found:** decision 289 starts every message to Claude Code with `[Sent Sun, Dec 20, 2026, 11:18 AM – the user's local time (…)]`, so it knows morning from night in agent work. It was added in roleplay chats too, so the story kept being told the owner's real date and time. Other models get no date or time in a roleplay: "Today is …" is only in the tools prompt of agent chats. The `{{time}}`/`{{date}}` macros are only filled where a card or preset uses them.
+
+**Changed:** `acp-ui.js` leaves out the `[Sent …]` line when the chat is a roleplay (`convIsRp`). Agent chats on Claude Code keep it.
+
+**How it was checked:**
+- New `ccrpturn.spec` test: the fake Claude Code reports the time line it got (`SENT<<…>>` in its show-prompt answer). A second message into a running roleplay session arrives without one.
+- On the previous code the same test got `[Sent Sun, Dec 20, 2026, 11:18 AM – the user's local time (UTC)]` and fails.
+- `ccgoon.spec:140` (the agent chat still gets the time) passes.
+
+**Not tested on a phone:** a roleplay session with the real Claude Code. Sessions already running still have the dates of the earlier messages in their history; a new session (or a fresh start) has none.
+
+**Gate (552):** lint 0; unit 2277 passed; e2e 717 passed, 1 skipped, 0 failed.
+
+## 553. Claude Code's one-off sessions are deleted after they finish
+
+**Asked:** "yes delete the background job sessions after they finish". Before that, the owner's Storage page showed "Claude Code · /root" at 1.7 GB, and asked "what is the /root one?"
+
+**Found:**
+- Background jobs on a Claude Code model (chat titles, memory and story summaries, compaction, /polish and the other helper jobs; decision 169) each ran as a new session in /root.
+- The hidden session the model picker opens (to learn the models, and to ask /usage) also ran there.
+- Claude Code keeps every session's record (`~/.claude/projects/-root/<id>.jsonl`, plus its checkpoints, to-dos and logs) and never deletes them. Chronicle never reopens these sessions.
+- So /root's row grew with every job, mixed in with sessions the owner ran in the Linux terminal, which also start in /root.
+
+**Changed:**
+- `acp-ui.js` `scratchFolder(name)`: a one-off session's own folder, `/chats/<name>` (its files `work/<name>`, empty). Its record is then under `~/.claude/projects/-chats-<name>`. `clear()` deletes that project with the storage page's own removal (`forgetClaudeChats`), which also takes the sessions' checkpoints, to-dos and logs.
+- Background text jobs run in `/chats/cc-jobs`. The record is cleared before each job (a line written after the last clear) and after it. Jobs run one at a time (decision 256), so no other job's session is ever in it.
+- The picker's hidden session (models and /usage) runs in `/chats/cc-usage`, cleared after it is closed.
+- If the chats' folders are not bound, both run in /root as before.
+- Storage names these folders ("Claude Code · background jobs", "· usage checks", "left from a job that was cut off"). It says what the /root row holds: background jobs from before this update, never reopened, and your own sessions from the Linux terminal.
+- The existing /root row is left as it is: it may hold the owner's own terminal sessions. It can be deleted in Storage.
+
+**How it was checked:**
+- New `ccjobs.spec` test: the fake Claude Code reports the folder a job ran in (`[cwd …]`). /polish on Claude Code runs in `/chats/cc-jobs`, and `-chats-cc-jobs` is removed twice, before and after.
+- The model picker's hidden session removes `-chats-cc-usage`.
+- On the previous code nothing is removed and the test fails.
+- `ccgoon` and `storage` specs pass.
+
+**Not tested on a phone:**
+- Real Claude Code writing a last line after the record was deleted. If it does, the next job's first clear takes it.
+- The size the /root row stops at on the phone.
+
+**Gate (553):** lint 0; unit 2277 passed; e2e 717 passed, 1 skipped, 1 failed. The failure was `ccresume.spec:119`, the same timing flake as in 545 and 549; it passed when run alone.
+
+## 554. LoRAs on Anima 2.9B (40 blocks): 28-block LoRAs placed by the build's map
+
+**Asked:** the owner's handoff for the JANIMA 2.9B build. The model has 40 blocks: Anima's 28 plus 12 new ones, at 2, 5, 8, 11, 14, 17, 21, 24, 27, 30, 33 and 36. Its pieces hold blocks 0–10, 10–20, 20–30 and 30–40. A LoRA made for Anima's 28 blocks has to go on the old blocks (`OLD2NEW`), not on 0–27.
+
+**Found:**
+- The engine (`lora.cpp` `LoraSet::load`) put LoRA block N on model block N.
+- On the 40-block model, a 28-block LoRA's blocks 2, 5, 8 and so on would land on the new blocks, and its later blocks one to twelve places early.
+- The import check (`LoraInfo.java`) refused every LoRA with a block past 27, so a LoRA made for the 2.9B model could not be added.
+
+**Changed:**
+- `export_lora_slots.py` writes `nblocks` (where the cuts end) into `lora_slots.json`. When that is 40, it also writes `lora_block_map` = OLD2NEW (`--lora-block-map` takes another map, or '' for none). A build without these is a 28-block build, as before.
+- `pipeline.cpp` `fillSlots` reads `lora_slots.json` before the LoRAs and counts the model's blocks from the pieces' slots.
+  - A file whose `nblocks` differs from the pieces, or whose map points past them, is refused with a plain message (`slotsConfig`).
+- `LoraSet::setModel(blocks, map)`: for each file, the highest block it has a whole layer for decides how it is placed.
+  - Below the map's 28: each block j goes on `map[j]`.
+  - Otherwise it stays as it is.
+  - A LoRA with more blocks than the model has is refused ("… is for a model with 40+ blocks; this model has 28 (a LoRA for Anima 2.9B / JANIMA needs that model)"). Before, it was put partly on the wrong layers.
+  - The note after the slots says how many LoRAs were placed by the map.
+- `LoraInfo.java` takes blocks up to 39 (40 and past is still "another size") and says which model a LoRA is for (`blocks`: 28 or 40). The LoRA list shows "for Anima 2.9B (40 blocks)" on such a LoRA.
+  - The app does not know a model's blocks before the engine loads it, so the engine does the refusing.
+- Limit: a LoRA made for the 2.9B model that only trains blocks below 28 looks like a 28-block one and is placed by the map. The file's names give no other way to tell.
+
+**How it was checked:**
+- `anima_test.cpp` on the host, with the handoff's map:
+  - On a 40-block model, a 28-block LoRA's block 2 lands on 3 and its block 27 on 39, and nothing lands on 2 or 27.
+  - A 40-block LoRA's block 2 stays on 2.
+  - A 28-block model with no map keeps blocks as they are and refuses the 40-block LoRA.
+  - `slotsConfig` reads the 28-block json, reads the 2.9B map, and refuses a 40-block json on 28 pieces and a map past the blocks.
+  - With the map and the refusal switched off, three of these fail.
+- `LoraTest`: block 35 is now kept as a 40-block LoRA, block 27 is a 28-block one, and block 40 is refused.
+- The Android build compiles.
+
+**Not tested on a phone:**
+- A real JANIMA 2.9B build: none exists here, and the 2.9B build is the owner's only.
+- The export script's new fields were checked as code, not by running an export.
+- Real 28-block LoRAs on the 2.9B model: whether the placed LoRA looks as it does on Anima.
+
+## 555. Search in the LoRA list
+
+**Asked:** "also add search to lora list".
+
+**Changed:**
+- A search field above the list on "🧩 LoRAs on this phone", shown once there are two or more LoRAs.
+- Every word typed must appear somewhere, case aside, in at least one of these (`loraMatches` in `loras.js`):
+  - the LoRA's name or file name;
+  - its trigger words and tags (the file's, Civitai's and the ones you typed);
+  - its Civitai model, version and base model.
+- When nothing matches, the list says "No LoRA here matches …".
+
+**How it was checked:**
+- A unit test of `loraMatches`.
+- The LoRA manager e2e test:
+  - "VIVID" finds colorfix by its Civitai trigger words;
+  - "fromfile color" finds it by a word the file holds and its name;
+  - a word nothing has shows the note and no cards;
+  - clearing the field shows both again.
+- The e2e test fails on the previous code.
+
+**Not tested on a phone:** typing in the field with the phone's keyboard open over a long list.
+
+**Gate (554–555):** lint 0; unit 2278 passed; e2e 717 passed, 1 skipped, 1 failed. The failure was `ccresume.spec:119`, the same timing flake as in 545, 549 and 553; it passed when run alone. The Anima host tests and `LoraTest` pass.
+
+## 556. A changed persona, tools or MCP servers copy the Claude Code session instead of starting over
+
+**Asked:** "Is there a better way to send new changes? everytime I edit/add/modify stuff like persona or mcp, etc. it always says in claude code that it will resend", then "yes build it".
+
+**Found:**
+- Claude Code reads a session's prompt, tools and MCP servers once, when the session starts.
+- Chronicle keeps a fingerprint of them. When any of them changed, it closed the session and started a new one, with the whole chat pasted in as one block of text.
+- That cost the chat's length in context again, and lost the real turns: tool calls, their results, and what Claude Code had read.
+
+**Changed:**
+- `acp-ui.js`: when the persona, prompt, tools or MCP servers changed, the session is copied whole (`session/fork` with no cursor, as decision 389 does). The copy is handed the new prompt, MCP servers and settings, and the message goes on in it.
+  - The reply starts with "(… changed: the session was copied with the new setup – it keeps the conversation.)".
+  - The roleplay context the old session had (decision 403) counts as sent to the copy too.
+- If the send fails, the chat goes back to the session it was copied from with its old fingerprint. The next turn then copies it again.
+- When the copy is not made, it is today's new session with the chat as text:
+  - the folder changed (Claude Code keeps a session's record by its folder);
+  - the agent cannot copy sessions;
+  - the persona changed on an agent that takes no prompt on a new session;
+  - the copy fails.
+- The fake agent's `session/fork` now uses the prompt it is handed, as a new session does.
+
+**How it was checked:**
+- New `ccsetupcopy.spec`: two messages are sent to Claude Code, then the chat's persona is changed from Ila to Nova.
+  - The next message goes into a copy of the session with both earlier turns kept, as one line, not the chat as text, and says the session was copied.
+  - The copy's prompt is Nova's.
+  - The message after that stays in the copy.
+- On the previous code the test fails (a new session given the chat so far).
+
+**Not tested on a phone:**
+- Whether the real Claude Code (claude-agent-acp) uses the prompt and MCP servers handed to a copy, or keeps the original's. The reply's note says a copy was made. Asking the chat "what are your instructions?" after a change shows which prompt it has.
+- If it keeps the old prompt, the fix is to send the change as a note in the message instead, as the phone folder does (decision 480).
+
+**Gate (556):** lint 0; unit 2278 passed; e2e 718 passed, 1 skipped, 1 failed. The failure was `ccresume.spec:119`, the same timing flake as in 545–555; the whole ccresume spec passed when run alone.
+
+## 557. A single-character card's own pictures: a cast row with the character's name
+
+**Asked:** "The character card name also gets the underline to view the image and stuff. I like adding images to my chars. So when it is a single character card. I can't add more images since that char is not a cast. Adding the char as a cast prioritizes the char card."
+
+**Found:**
+- Pictures of a person (decision 527) can only be added to a cast row. The card's own character has only its card art.
+- A cast row with the character's own name was a second person of the same name. A name two people share goes to the card's character, so a tap opened the card's panel and the row's pictures were never shown.
+- Drawing her was also wrong: a picture that named her counted as naming that cast row. The card's own look was dropped for the row's, whose appearance may be empty.
+
+**Changed:**
+- `whopanel.js` `storyPeople`: a cast row named as the card's character (its name or nickname, case aside) goes with the character. It is not a person of its own, and its other names find her too.
+- Her panel shows the row's pictures first, the main one large. The card's art comes last in the row of pictures, as "card". The tag stays "In this story".
+- `rppics.js` `picRequest`: such a row is left out of the people a picture can name, so she is drawn with the card's look as before.
+- The cast editor's hint says a row with the character's own name holds that character's pictures.
+
+**How it was checked:**
+- New `whopanel.spec` test: a Seraphina card gets a cast row named "Seraphina" with two pictures. In the roleplay, tapping her name opens "In this story" with the pictures main, 2 and card, and no cast name button for her.
+- On the previous code the test fails.
+- New unit test: a picture naming her uses the card's words, not the empty row's. It fails on the previous code.
+- The other who's-who tests pass.
+
+**Not tested on a phone:** the owner's own cards with many pictures.
+
+**Gate (557):** lint 0; unit 2279 passed; e2e 720 passed, 1 skipped, none failed.
+
+## 558. The living lorebook follows the reply you see: retried, edited away or deleted, its entries go
+
+**Asked:** "when I also redo/regenerate/edit previous message in rp. The living lorebook keeps its new details from those messages."
+
+**Found:**
+- The living lorebook (decision 290) puts each update's changes on the reply that triggered it (`loreChanges`, with Undo).
+- Nothing took them out when that reply stopped being part of the story: retried (it becomes a swipe), cut off by an edit of an earlier message of yours, or deleted.
+- Memories and the story memory already follow the shown version (`undoMemoryLog` and `redoMemoryLog`); the lorebook did not.
+
+**Changed:**
+- `livinglore.js`:
+  - A change now keeps what it set: an update's new words, and an added entry whole.
+  - `hideLivingChanges` takes a reply's changes out and marks them `off`. `showLivingChanges` puts them back.
+  - An entry changed since, by hand or by a later reply, is left as it is either way.
+- `engine.js`:
+  - `undoMemoryLog` (when the reply is no longer the shown one) takes its lorebook changes out too. `redoMemoryLog` puts them back.
+  - These already run on retry, on an edit's cut-off replies, on delete, and on swiping between versions.
+  - The memory note's own Undo still leaves the lorebook alone.
+  - `loreChanges` is kept per version of a reply (ALT_FIELDS), so each swipe has its own.
+- Changes made before this update have no copy of the added entry. Hidden, they come back only through the lorebook editor.
+
+**How it was checked:**
+- `livinglore.spec`, new test:
+  - The second reply adds Daniel. Retrying it takes him out of the chat's lorebook.
+  - Swiping back to that reply brings him back.
+  - Deleting it takes him out again.
+  - On the previous code he stays after the retry.
+  - The test's lorebook helper first reopened a closed section, which made "not there" pass on any code; it now opens it each time.
+- New unit tests: add and update go out and back in. An entry edited since is left alone.
+
+**Not tested on a phone:** a long roleplay whose replies have many changes to the same entries.
+
+**Gate (558):** lint 0; unit 2281 passed; e2e 721 passed, 1 skipped, none failed.

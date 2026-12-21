@@ -180,6 +180,7 @@ export function flattenToolTurns(messages = []) {
   const calls = new Map();
   const text = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((p) => (p.type === 'text' ? p.text : '')).join('\n') : '');
   const out = [];
+  let flattened = false;
   for (const m of messages) {
     if (m.role === 'assistant' && m.tool_calls?.length) {
       m.tool_calls.forEach((c) => calls.set(c.id, c.function || {}));
@@ -190,11 +191,23 @@ export function flattenToolTurns(messages = []) {
       const c = calls.get(m.tool_call_id);
       const args = String(c?.arguments || '').trim();
       const how = c ? `your ${c.name} call${args && args !== '{}' ? ` with ${args.length > 400 ? args.slice(0, 400) + '…' : args}` : ''}` : 'a tool';
-      out.push({ role: 'user', content: `[Result of ${how}]\n${text(m.content)}` });
+      // decision 535: said to come from the app – Muse Ember took each result as the user writing again and greeted
+      // them and restated its plan at every step; the results of one step go together, as one message
+      const piece = `[Result of ${how} – from the app, not a message from the user]\n${text(m.content)}`;
+      const prev = out.at(-1);
+      if (prev?.flatResult) prev.content += `\n\n${piece}`;
+      else out.push({ role: 'user', content: piece, flatResult: true });
+      flattened = true;
     } else out.push(m);
   }
+  for (const m of out) delete m.flatResult;
+  // …and the model is told once what those messages are (at the end of the system prompt, when there is one)
+  const sys = out[0]?.role === 'system' && typeof out[0].content === 'string' ? out[0] : null;
+  if (flattened && sys && !sys.content.includes(FLAT_NOTE)) out[0] = { ...sys, content: `${sys.content}\n\n${FLAT_NOTE}` };
   return out;
 }
+/** What a model whose tool results come as text is told about them (decision 535). */
+export const FLAT_NOTE = 'Tool results come back to you as user messages that begin with "[Result of your … call – from the app, not a message from the user]". They are not the user writing: carry on with the task from where you were – do not greet the user again or restate your plan.';
 
 /**
  * Calls a model wrote out as text in its reply – "→ name({json})", the form tool turns were once written in (decision
@@ -262,7 +275,8 @@ export const reasoningEchoRefused = (err) => {
 /** Whether this model refused its reasoning back less than a week ago. */
 export const reasoningBackRefused = (settings, model, now = Date.now()) => now - (settings?.noReasoningBack?.[model] || 0) < FLAT_TOOLS_MS;
 /** The messages without reasoning on the assistant turns. */
-export const withoutReasoning = (messages = []) => messages.map((m) => (m.role === 'assistant' && (m.reasoning_content != null || m.reasoning != null) ? (({ reasoning_content: _a, reasoning: _b, ...rest }) => rest)(m) : m));
+export const hasReasoningBack = (m) => m?.role === 'assistant' && (m.reasoning_content != null || m.reasoning != null || m.oaiReasoning != null);
+export const withoutReasoning = (messages = []) => messages.map((m) => (hasReasoningBack(m) ? (({ reasoning_content: _a, reasoning: _b, oaiReasoning: _c, ...rest }) => rest)(m) : m));
 /** Whether this model's tool turns go as text: it refused them less than a week ago. */
 export const flatToolsFor = (settings, model, now = Date.now()) => now - (settings?.flatToolTurns?.[model] || 0) < FLAT_TOOLS_MS;
 

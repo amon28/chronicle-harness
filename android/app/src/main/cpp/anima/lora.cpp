@@ -241,6 +241,18 @@ bool LoraSet::load(const std::vector<LoraUse> &uses, std::string *err) {
             Parts &p = found[{k.block, k.target}];
             (k.kind == LoraKey::Down ? p.down : k.kind == LoraKey::Up ? p.up : p.alpha) = &kv.second;
         }
+        // decision 554: a 28-block LoRA on a model grown to more blocks goes by the build's map; one made for more
+        // blocks than the model has is refused (its blocks would land on the wrong layers)
+        int top = -1;
+        for (const auto &kv : found)
+            if (kv.second.down && kv.second.up) top = std::max(top, kv.first.first);
+        const bool remap = !map_.empty() && top >= 0 && top < (int)map_.size();
+        if (!remap && blocks_ > 0 && top >= blocks_) {
+            *err = name + " is for a model with " + std::to_string(top + 1) + "+ blocks; this model has " + std::to_string(blocks_) +
+                   (blocks_ == 28 ? " (a LoRA for Anima 2.9B / JANIMA needs that model)" : "");
+            return false;
+        }
+        mapped += remap;
         int used = 0;
         for (const auto &kv : found) {
             const Parts &p = kv.second;
@@ -260,13 +272,38 @@ bool LoraSet::load(const std::vector<LoraUse> &uses, std::string *err) {
             const float alpha = p.alpha ? p.alpha->at(0) : r;
             used++;
             if (u.strength == 0.f) continue;
-            terms_[kv.first].push_back({p.down, p.up, u.strength * alpha / r});
+            const int block = remap ? map_[(size_t)kv.first.first] : kv.first.first;
+            terms_[{block, kv.first.second}].push_back({p.down, p.up, u.strength * alpha / r});
         }
         if (!used) {
             *err = name + " has nothing for this model's drawing layers (a LoRA for another model?)";
             return false;
         }
         files_.push_back(std::move(f));
+    }
+    return true;
+}
+
+bool slotsConfig(const std::string &text, int blocks, float *s, std::vector<int> *map, std::string *err) {
+    map->clear();
+    nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
+    if (!j.is_object()) return true; // an unreadable file: the build's defaults, as before
+    if (j.contains("s") && j["s"].is_number() && j["s"].get<double>() > 0) *s = j["s"].get<float>();
+    if (j.contains("nblocks") && j["nblocks"].is_number_integer() && blocks > 0 && j["nblocks"].get<int>() != blocks) {
+        *err = "lora_slots.json is for a model with " + std::to_string(j["nblocks"].get<int>()) + " blocks, the pieces have " + std::to_string(blocks);
+        return false;
+    }
+    if (!j.contains("lora_block_map")) return true;
+    const auto &m = j["lora_block_map"];
+    bool ok = m.is_array() && !m.empty();
+    for (size_t i = 0; ok && i < m.size(); i++) {
+        ok = m[i].is_number_integer() && m[i].get<int>() >= 0 && (blocks <= 0 || m[i].get<int>() < blocks);
+        if (ok) map->push_back(m[i].get<int>());
+    }
+    if (!ok) {
+        map->clear();
+        *err = "lora_slots.json's lora_block_map does not fit this model's " + std::to_string(blocks) + " blocks";
+        return false;
     }
     return true;
 }

@@ -1,0 +1,27 @@
+[Adblock Plus 2.0]
+! Hand-written for the tests (decision 533): one of each kind of rule the blocker reads, and some it leaves out.
+||ads.example.net^
+||tracker.example.org^$third-party
+||selfads.example.com^$~third-party
+||cdn.example.io^$script,domain=news.example.com|~sport.news.example.com
+||strong.example.net^$important
+@@||strong.example.net^
+@@||ads.example.net/allowed/
+/banner/*/ad_$image
+||shop.example.com/ads/
+|https://pixel.example.co.uk/p.gif|
+-ad-slot-
+@@||trusted.example.com^$document
+@@||plain.example.com^$elemhide
+@@||nogeneric.example.com^$generichide
+||popup.example.net^$popup
+||csp.example.net^$csp=script-src 'none'
+/^https?:\/\/regex\.example\//
+##.ad-banner
+##div[id^="google_ads_"]
+news.example.com##.promo-box
+news.example.com#@#.ad-banner
+example.org##+js(nowebrtc)
+example.org##div:has-text(Sponsored)
+www.example.com#?#.x:-abp-has(.y)
+||wild.example.net^$domain=example.*

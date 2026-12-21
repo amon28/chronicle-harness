@@ -14,8 +14,10 @@ import { buildPreview, previewKind, previewLabel } from '../preview.js';
 import { highlightFile } from '../filehl.js';
 import { closeInfo } from './info.js';
 import { TOOL_GROUPS } from '../toolset.js';
-import { sandbox, getWorkspace, saveWorkspace, wsPut, wsDelete, wsList, deleteWorkspace, looksText, bytesToText, cleanPath, onWorkspaceDropped, setWorkspaceBusy } from '../sandbox.js';
-import { anchorPopover, anySheetOpen, closeSheetAsked, newChat, openDrawer, openSheet, persist, placeAbove, selectConv } from './chatlist.js';
+import { sandbox, getWorkspace, saveWorkspace, wsPut, wsDelete, wsList, deleteWorkspace, looksText, bytesToText, cleanPath, onWorkspaceDropped, setWorkspaceBusy, workspaceSummaries } from '../sandbox.js';
+import { wsKey } from '../shellfs.js';
+import { anchorPopover, anySheetOpen, chatsIn, closeSheetAsked, namedWorkspaces, namedWs, newChat, newWorkspace, openDrawer, openSheet, persist, placeAbove, removeWorkspace, renameWorkspace, selectConv, useWorkspace, wsLabel } from './chatlist.js';
+import { askText, chooseOne } from './choose.js';
 import { CC_MODEL, isCcModel } from '../api.js';
 import { $, copyText, hooks, renderMarkdown, currentModel, defaultPersona, el, enabledTools, isGroup, personaById, personas, pref, state, toast, toolsOn } from './core.js';
 import { KeepAlive, stopStream } from './engine.js';
@@ -38,8 +40,11 @@ function wsCacheSync(id) {
 }
 // a workspace let go from memory (the newest few are kept, decision 259) goes from this list too; the chat on screen and
 // the ones running are never let go
-setWorkspaceBusy((id) => id === state.current?.id || state.runs.has(id));
-onWorkspaceDropped((id) => wsMem.delete(id));
+// (by the workspace's id: chats can share one, decision 546)
+setWorkspaceBusy((key) => (state.current && wsKey(state.current.id) === key) || [...state.runs.keys()].some((id) => wsKey(id) === key));
+onWorkspaceDropped((key) => {
+  for (const [id, w] of [...wsMem]) if (id === key || w?.id === key) wsMem.delete(id);
+});
 async function loadWs(id) {
   const w = await getWorkspace(id);
   wsMem.set(id, w);
@@ -112,18 +117,100 @@ $('#ctx-btn').onclick = openContextSheet; // a Claude Code chat gets the same sh
 async function updateFilesChip() {
   const conv = state.current;
   if (!conv) return;
+  // decision 546: also in a new agent chat while other workspaces have files – to pick one to work in
+  const fresh = toolsOn() && !conv.messages?.some((m) => m.role === 'user') && (await workspaceSummaries().catch(() => [])).some((x) => x.id !== conv.id);
+  // the files after that wait: the chat may have switched workspace meanwhile, and an earlier call painted the old count
   const w = await loadWs(conv.id);
   if (state.current !== conv) return; // another chat was opened meanwhile: its own call paints the chip
   const n = Object.keys(w.files).length;
   const b = $('#files-btn');
-  b.hidden = !n && !state.current.phoneFolder && !(enabledTools().phone && toolsOn());
-  b.textContent = `📁 ${n}${state.current.phoneFolder ? ' 📱' : ''}`;
-  b.title = `${n} file${n === 1 ? '' : 's'} in this chat`;
+  b.hidden = !n && !conv.phoneFolder && !(enabledTools().phone && toolsOn()) && !conv.workspace && !fresh;
+  b.textContent = `📁 ${n}${conv.workspace ? ' ⇄' : ''}${conv.phoneFolder ? ' 📱' : ''}`;
+  b.title = conv.workspace ? `${n} file${n === 1 ? '' : 's'} in ${wsWhere(conv.workspace)}` : `${n} file${n === 1 ? '' : 's'} in this chat`;
 }
+
+/** How a workspace is named in a sentence: “Name” for one you made (decision 547), else after the chat it began in. */
+const wsWhere = (key) => (namedWs(key) ? `“${wsLabel(key)}”` : `the workspace of “${wsLabel(key)}”`);
+/** Decision 546: the files sheet's "Workspace" line – whose files this chat works in. */
+function renderWsWhere() {
+  const conv = state.current;
+  const key = wsKey(conv.id);
+  const others = chatsIn(key, conv.id).length;
+  $('#ws-where-name').textContent = conv.workspace ? wsWhere(key) : 'this chat’s own';
+  $('#ws-where-note').textContent = others ? `Shared with ${others} other chat${others === 1 ? '' : 's'}.` : '';
+  $('#ws-where-rename').hidden = $('#ws-where-delete').hidden = !namedWs(key);
+}
+async function afterWsChange() {
+  renderWsWhere();
+  await renderFiles();
+  updateFilesChip();
+}
+$('#ws-where-rename').onclick = async () => {
+  const key = wsKey(state.current.id);
+  const name = await askText('Rename the workspace', wsLabel(key), { ok: 'Rename', max: 60 });
+  if (name === null) return openSheet('#files-sheet', true);
+  if (!renameWorkspace(key, name)) toast('Give the workspace a name');
+  openSheet('#files-sheet', true);
+  await afterWsChange();
+};
+$('#ws-where-delete').onclick = async () => {
+  const key = wsKey(state.current.id);
+  const n = chatsIn(key).length;
+  if (!confirm(`Delete the workspace “${wsLabel(key)}” and all its files?${n ? ` ${n === 1 ? 'The chat' : `The ${n} chats`} in it go back to ${n === 1 ? 'its' : 'their'} own files.` : ''}`)) return;
+  await removeWorkspace(key);
+  wsMem.delete(state.current.id);
+  await loadWs(state.current.id);
+  toast('Workspace deleted');
+  await afterWsChange();
+};
+$('#ws-where-change').onclick = async () => {
+  const conv = state.current;
+  const key = wsKey(conv.id);
+  const all = await workspaceSummaries().catch(() => []);
+  const sums = all.filter((x) => x.id !== key && x.id !== conv.id && !namedWs(x.id));
+  const count = (n) => `${n || 0} file${n === 1 ? '' : 's'}`;
+  const NEW = '\u0000new';
+  const options = [
+    // decision 548: first – at the end it was under every chat's workspace, out of sight
+    { label: '＋ New workspace…', sub: 'an empty one of your own, with a name', value: NEW },
+    { label: '📁 This chat’s own workspace', sub: conv.workspace ? 'its files from before it switched are still there' : 'in use', value: '', current: !conv.workspace },
+    // decision 547: yours, by name – also while they are still empty
+    ...namedWorkspaces().map((w) => {
+      const users = chatsIn(w.id).length;
+      return { label: `🗂 ${w.name}`, sub: w.id === key ? 'in use' : `${count(all.find((x) => x.id === w.id)?.n)}${users ? ` · ${users} chat${users === 1 ? '' : 's'} work${users === 1 ? 's' : ''} in it` : ''}`, value: w.id, current: w.id === key };
+    }),
+    ...(conv.workspace && !namedWs(key) ? [{ label: `⇄ ${wsLabel(key)}`, sub: 'in use', value: key, current: true }] : []),
+    ...sums
+      .sort((a, b) => (b.mtime || 0) - (a.mtime || 0))
+      .map((x) => {
+        const users = chatsIn(x.id).length;
+        return { label: `⇄ ${wsLabel(x.id)}`, sub: `${count(x.n)}${users > 1 ? ` · ${users} chats work in it` : ''}`, value: x.id };
+      }),
+  ];
+  let pick = await chooseOne('Work in which files?', options, 'The chat uses that workspace from its next message: its /workspace, its Linux folder and Claude Code’s folder. Nothing is copied, moved or deleted.');
+  if (pick === NEW) {
+    const name = await askText('New workspace', '', { placeholder: 'A name, e.g. Website', ok: 'Create', max: 60 });
+    const w = name === null ? null : newWorkspace(name);
+    if (!w) {
+      if (name !== null) toast('Give the workspace a name');
+      return openSheet('#files-sheet', true);
+    }
+    pick = w.id;
+  }
+  if (pick === null || pick === key || (pick === '' && !conv.workspace)) return openSheet('#files-sheet', true);
+  wsMem.delete(conv.id);
+  await useWorkspace(conv, pick);
+  await loadWs(conv.id);
+  toast(pick ? `This chat now works in ${wsWhere(wsKey(conv.id))}` : 'This chat works in its own files again');
+  await afterWsChange();
+  openSheet('#files-sheet', true);
+};
 $('#files-btn').onclick = () => openFiles();
+hooks.openFiles = openFiles;
 
 async function openFiles() {
   renderPhoneBox();
+  renderWsWhere();
   $('#ws-search').value = '';
   await renderFiles();
   openSheet('#files-sheet', true);
@@ -550,8 +637,9 @@ $('#ws-share-all').onclick = async () => {
   }
 };
 $('#ws-clear').onclick = async () => {
-  if (!confirm('Delete all files in this chat’s workspace?')) return;
-  await deleteWorkspace(state.current.id);
+  const shared = chatsIn(wsKey(state.current.id), state.current.id).length;
+  if (!confirm(shared ? `Delete all files in this workspace? ${shared} other chat${shared === 1 ? ' works' : 's work'} in it too.` : 'Delete all files in this chat’s workspace?')) return;
+  await deleteWorkspace(wsKey(state.current.id)); // decision 546: the workspace it works in
   wsMem.delete(state.current.id);
   openSheet('#files-sheet', false);
   updateFilesChip();
@@ -1026,6 +1114,7 @@ if (Capacitor.isNativePlatform()) {
         /* no browser */
       }
       if (closeInfo()) return; // an ⓘ bubble
+      if (hooks.closeWho?.()) return; // who's who (decision 523)
       if (closeArt()) return;
       if (!$('#find-bar').hidden) return closeFind();
       const sheet = anySheetOpen();

@@ -4,7 +4,7 @@ import { Capacitor } from '@capacitor/core';
 import { streamChat, downloadCardFromLink } from '../api.js';
 import { canCallModel } from '../models.js';
 import { drawPortrait, drawnInOrder, lookEditor, removePortraits } from './rppics-ui.js';
-import { cleanLook } from '../rppics.js';
+import { applyCastChanges, cleanLook, MAX_CAST_PICS } from '../rppics.js';
 import { moodsOf } from '../rpmoods.js';
 import { canBrowseChub, browseSite, SITES, bytesFromBase64 } from '../chubbrowser.js';
 import { saveSettings, art } from '../store.js';
@@ -16,7 +16,7 @@ import { sha256Hex, shortHash } from '../hash.js';
 import { newLorebook, newEntry, importLorebook, worldInfoJson } from '../lore.js';
 import { ensurePersonas, restoreBuiltins, builtinFor, avatarEl, imageToAvatar, imageToArt, newPersonaId, AVATAR_COLORS } from '../personas.js';
 import { openDrawer, openSheet, persist, renderConvList, selectConv, setMode } from './chatlist.js';
-import { $, appMode, hooks, cardFor, chatPersona, chatPrompt, convIsRp, currentModel, defaultChatPersona, defaultRpPersona, el, enabledToolsAll, fmtTokens, groupMembers, isGroup, lorebookById, memoryOn, personaById, personas, pref, rpPersonaFlag, state, toast, uid, userPersona, userPersonaById } from './core.js';
+import { $, appMode, cardFor, chatPersona, chatPrompt, convIsRp, currentModel, defaultChatPersona, defaultRpPersona, el, enabledToolsAll, fmtTokens, groupMembers, hooks, iconOnly, isGroup, lorebookById, memoryOn, personaById, personas, pref, rpPersonaFlag, state, toast, uid, userPersona, userPersonaById } from './core.js';
 import { BUILTIN_STYLES } from '../outputstyles.js';
 import { KITS_MAX, TOOL_GROUPS, TOOLSET_PRESETS, cleanKit, personaToolset, picksFrom, toolsetFrom } from '../toolset.js';
 import { TOOL_LABELS, toolDefs } from '../tools.js';
@@ -237,7 +237,10 @@ function renderForkBox() {
   box.innerHTML = '';
   const forks = state.convs.filter((x) => x.forkOf?.id === c.id);
   const parent = c.forkOf && state.convs.find((x) => x.id === c.forkOf.id);
-  box.hidden = !c.forkOf && !forks.length;
+  // decision 520: the chat the assistant started this one from, and the ones it started from here
+  const from = c.startedFrom && state.convs.find((x) => x.id === c.startedFrom.id);
+  const started = state.convs.filter((x) => x.startedFrom?.id === c.id);
+  box.hidden = !c.forkOf && !forks.length && !c.startedFrom && !started.length;
   if (box.hidden) return;
   const go = (id) => {
     openSheet('#chat-sheet', false);
@@ -251,6 +254,25 @@ function renderForkBox() {
       box.append(el('div', 'row', ''));
       box.lastChild.append(b);
     }
+  }
+  if (c.startedFrom) {
+    box.append(el('div', null, `↗ Started by the assistant in “${c.startedFrom.title}”${from ? '' : ' (that chat was deleted)'}`));
+    if (from) {
+      const b = el('button', 'ghost-btn small', 'Open that chat');
+      b.onclick = () => go(from.id);
+      box.append(el('div', 'row', ''));
+      box.lastChild.append(b);
+    }
+  }
+  if (started.length) {
+    box.append(el('div', null, `↗ ${started.length} chat${started.length === 1 ? '' : 's'} the assistant started from this one`));
+    const row = el('div', 'row gap-sm wrap');
+    for (const f of started) {
+      const b = el('button', 'ghost-btn small', f.title || 'Chat');
+      b.onclick = () => go(f.id);
+      row.append(b);
+    }
+    box.append(row);
   }
   if (forks.length) {
     box.append(el('div', null, `🌿 ${forks.length} fork${forks.length === 1 ? '' : 's'} of this chat`));
@@ -1470,6 +1492,7 @@ $('#pe-save').onclick = () => {
     const i = state.settings.personas.findIndex((x) => x.id === p.id);
     // keep the version being replaced (only when the prompt or the character's definitions really changed)
     const old = state.settings.personas[i];
+    hooks.dropCastPics?.(old?.look, p.look); // decision 527: pictures of cast rows (or of one) taken out
     if (old && (old.prompt !== p.prompt || JSON.stringify(histCard(old.card)) !== JSON.stringify(histCard(p.card)))) p.history = [{ at: Date.now(), prompt: old.prompt, card: histCard(old.card) }, ...(old.history || [])].slice(0, 20);
     state.settings.personas[i] = p;
   }
@@ -1668,18 +1691,48 @@ const setKits = (t, names) => {
   if (ids) t.toolKits = ids;
   else delete t.toolKits;
 };
-/** A look the tools set (decision 431): only the fields given change, "" clears one; the expression portraits stay. */
-function setLook(p, look) {
+/**
+ * A look the tools set (decision 431): only the fields given change, "" clears one; the expression portraits stay.
+ * Decision 527: a cast the tool sends whole keeps each person's pictures (by name), and castPics adds (kept in the
+ * store) or takes out (1-based, as read_persona lists them) a person's pictures.
+ */
+async function setLook(p, look) {
   if (!p) return;
-  p.look = cleanLook({ ...(p.look || {}), ...look });
+  const { castPics: picOps, castChanges, castIgnored, ...rest } = look || {};
+  void castIgnored;
+  const before = p.look;
+  const next = { ...(p.look || {}), ...rest };
+  const same = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
+  if (Array.isArray(rest.cast)) next.cast = rest.cast.map((r) => (r.pics ? r : { ...r, pics: (before?.cast || []).find((o) => same(o.name, r.name))?.pics }));
+  // decision 529: one person at a time – the others as they are; their pictures go with them when they are taken out
+  const changed = applyCastChanges(next.cast, castChanges);
+  if (castChanges?.length) next.cast = changed.cast;
+  const castPics = [...(picOps || []), ...changed.picOps];
+  for (const op of castPics) {
+    const row = (next.cast || []).find((r) => same(r.name, op.name));
+    if (!row) continue;
+    const pics = [...(row.pics || [])];
+    for (const n of [...new Set(op.remove || [])].sort((a, b) => b - a)) if (n >= 1 && n <= pics.length) pics.splice(n - 1, 1);
+    for (const url of op.add || []) if (pics.length < MAX_CAST_PICS) pics.push(await hooks.keepCastPic(url));
+    if (op.main >= 1 && op.main <= pics.length) pics.unshift(...pics.splice(op.main - 1, 1));
+    Object.assign(row, { pics });
+  }
+  p.look = cleanLook(next);
   if (!p.look) delete p.look;
+  hooks.dropCastPics?.(before, p.look);
 }
+/**
+ * Decision 524: what a look can hold, always in read_persona – an empty look showed nothing, and an agent asked for a
+ * card's cast said there was no such thing and wrote the other characters into the description.
+ */
+const LOOK_FIELDS = 'Its look (for pictures drawn on this phone; set with edit_persona / save_character look – null above means none is set yet): appearance, style, negative, model, loras, seed, shape, size, expressions, and cast – the OTHER characters of a card with more than one, each {name, aliases? (titles and other names the story calls them, e.g. Captain Ashby), appearance, loras?, seed?, negative?}, with up to 12 pictures each (poses; add_pictures, remove_pictures, main_picture – pictures: N shows how many); a picture that names one of them is drawn with their own look instead of the card\'s. To change, rename or take out one of them, or their pictures, use look.cast_changes with just that person.';
 /** The look as read_persona shows it: in the tools' words. */
 const lookForModel = (l) => {
   const c = cleanLook(l);
   if (!c) return null;
-  const { words, portraits, ...rest } = c;
-  return { ...(words ? { appearance: words } : {}), ...rest, ...(portraits?.length ? { portraits_drawn: portraits } : {}) };
+  const { words, portraits, cast, ...rest } = c;
+  // a cast member's pictures by number (1 = the main one), as remove_pictures / main_picture take them (decision 527)
+  return { ...(words ? { appearance: words } : {}), ...rest, ...(cast?.length ? { cast: cast.map(({ words: w, pics, ...r }) => ({ ...r, ...(w ? { appearance: w } : {}), ...(pics?.length ? { pictures: pics.length } : {}) })) } : {}), ...(portraits?.length ? { portraits_drawn: portraits } : {}) };
 };
 hooks.creator = {
   list: () => personas().map((p) => ({ id: p.id, name: p.name, kind: p.cardMode ? 'character' : 'persona', builtin: !!p.builtin, description: p.description || '', lorebook: p.lorebookId ? lorebookById(p.lorebookId)?.name || '' : '' })),
@@ -1694,7 +1747,7 @@ hooks.creator = {
     if (!p) return null;
     return { id: p.id, name: p.name, builtin: !!p.builtin, character: !!p.cardMode, description: p.description || '', prompt: p.cardMode ? '' : p.prompt, card: p.cardMode ? { ...p.card, character_book: undefined } : null,
       // a persona that is not a card keeps its greeting in a small card of its own (decision 265)
-      ...(p.cardMode ? {} : { roleplay: !!p.rp, greeting: p.card?.first_mes || '', alternate_greetings: p.card?.alternate_greetings || [] }), lorebook: p.lorebookId ? lorebookById(p.lorebookId) : null, tools: p.tools ?? null, toolset: p.toolset ? TOOL_GROUPS.map(([k]) => k).filter((k) => p.toolset[k] !== false) : 'all', add_tools: p.toolPicks?.on || [], remove_tools: p.toolPicks?.off || [], tool_kits: kitList().filter((k) => p.toolKits?.includes(k.id)).map((k) => ({ name: k.name, groups: k.groups, add_tools: k.on, remove_tools: k.off })), tool_kits_there_are: kitList().map((k) => k.name), ...(kitList().some((k) => p.toolKits?.includes(k.id)) ? { tools_note: 'Its tool kits decide its tools; toolset, add_tools and remove_tools are what it gets when the kits are taken off.' } : {}), look: lookForModel(p.look) };
+      ...(p.cardMode ? {} : { roleplay: !!p.rp, greeting: p.card?.first_mes || '', alternate_greetings: p.card?.alternate_greetings || [] }), lorebook: p.lorebookId ? lorebookById(p.lorebookId) : null, tools: p.tools ?? null, toolset: p.toolset ? TOOL_GROUPS.map(([k]) => k).filter((k) => p.toolset[k] !== false) : 'all', add_tools: p.toolPicks?.on || [], remove_tools: p.toolPicks?.off || [], tool_kits: kitList().filter((k) => p.toolKits?.includes(k.id)).map((k) => ({ name: k.name, groups: k.groups, add_tools: k.on, remove_tools: k.off })), tool_kits_there_are: kitList().map((k) => k.name), ...(kitList().some((k) => p.toolKits?.includes(k.id)) ? { tools_note: 'Its tool kits decide its tools; toolset, add_tools and remove_tools are what it gets when the kits are taken off.' } : {}), look: lookForModel(p.look), look_fields: LOOK_FIELDS };
   },
   /** Its picture: { url (a data URL), kind: 'card art' | 'avatar' } – the full card art, else the avatar picture; null for an
    * emoji avatar (decision 266). */
@@ -1726,7 +1779,7 @@ hooks.creator = {
     const drawn = [];
     try {
       // one seed for all of them, so they show the same person (as the editor's button does)
-      if (t.look?.seed == null) setLook(t, { seed: Math.floor(Math.random() * 2147483647) });
+      if (t.look?.seed == null) await setLook(t, { seed: Math.floor(Math.random() * 2147483647) });
       for (const m of moods) {
         await drawPortrait(id, t.look, m);
         drawn.push(m);
@@ -1745,7 +1798,7 @@ hooks.creator = {
   edit: async (id, { persona, card, tools, toolset, toolPicks, toolKits, image, look }) => {
     const t = personas().find((x) => x.id === id);
     if (!t) throw new Error('That persona no longer exists');
-    if (look) setLook(t, look);
+    if (look) await setLook(t, look);
     if (image) await setPersonaPicture(t, image); // a picture the user sent (decision 265)
     if (card) {
       const c = { ...(t.card || {}), ...card, character_book: undefined };
@@ -1802,12 +1855,12 @@ hooks.creator = {
     saveSettings(state.settings);
   },
   character: async (card, image, replaceId, ts = {}) => {
-    const applyTs = (t) => {
+    const applyTs = async (t) => {
       if (typeof ts.tools === 'boolean') t.tools = ts.tools;
       if (Array.isArray(ts.toolset)) t.toolset = toolsetFrom(ts.toolset);
       if (ts.toolPicks !== undefined) t.toolPicks = mergePicks(t.toolPicks, ts.toolPicks);
       if (ts.toolKits !== undefined) setKits(t, ts.toolKits);
-      if (ts.look) setLook(t, ts.look);
+      if (ts.look) await setLook(t, ts.look);
     };
     if (replaceId) {
       const t = personas().find((x) => x.id === replaceId && x.cardMode);
@@ -1824,14 +1877,14 @@ hooks.creator = {
         }
       }
       if (image) await setPersonaPicture(t, image);
-      applyTs(t);
+      await applyTs(t);
       saveSettings(state.settings);
       renderConvList();
       return { name: t.name, updated: true, lorebook: t.lorebookId ? lorebookById(t.lorebookId)?.entries.length : 0 };
     }
     const p = await importCardFile(new File([JSON.stringify(card)], `${card.data.name}.json`, { type: 'application/json' }));
     if (image) await setPersonaPicture(p, image);
-    applyTs(p);
+    await applyTs(p);
     saveSettings(state.settings);
     renderConvList();
     return { name: p.name, lorebook: p.lorebookId ? state.settings.lorebooks.find((b) => b.id === p.lorebookId)?.entries.length : 0 };
@@ -1861,7 +1914,7 @@ hooks.creator = {
     if (mine) Object.assign(mine, { name: mine.builtin ? mine.name : name, prompt, description: description || mine.description, avatar: emoji || image ? avatar : mine.avatar, ...ts });
     else state.settings.personas.push({ id: newPersonaId(), name, avatar, description, prompt, ...ts });
     if (image) await setPersonaPicture(mine || state.settings.personas.find((p) => p.name === name), image);
-    if (look) setLook(mine || state.settings.personas.find((p) => p.name === name), look);
+    if (look) await setLook(mine || state.settings.personas.find((p) => p.name === name), look);
     saveSettings(state.settings);
     updateShortcuts();
     return { updated: !!mine };
@@ -2065,7 +2118,7 @@ function renderLoreEntries() {
       l.append(field('input', '', { type: 'checkbox' }, get, (v) => (set(v), box.classList.toggle('off', e.enabled === false))), el('span', null, label));
       return l;
     };
-    const del = el('button', 'act', 'Delete');
+    const del = iconOnly('🗑', 'Delete', 'act act-icon');
     del.onclick = () => {
       loreBook.entries.splice(i, 1);
       renderLoreEntries();

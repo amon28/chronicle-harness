@@ -171,6 +171,7 @@
           <button class="set-item" data-page="look"><span class="set-ico">🎨</span><span class="set-txt"><b>Appearance</b><small>Theme, colours, backgrounds, text size, code boxes</small></span><span class="chev">›</span></button>
           <button class="set-item" data-page="prompts"><span class="set-ico">📝</span><span class="set-txt"><b>Prompts</b><small>Every instruction the app sends – edit any of them</small></span><span class="chev">›</span></button>
           <button class="set-item" data-page="data"><span class="set-ico">💾</span><span class="set-txt"><b>Data</b><small>Backup &amp; restore, storage, usage, updates</small></span><span class="chev">›</span></button>
+          <button class="set-item" data-page="storage"><span class="set-ico">📦</span><span class="set-txt"><b>Storage</b><small>What takes space on the phone – models, Linux, chats, pictures – and freeing it</small></span><span class="chev">›</span></button>
         </nav>
 
         <!-- 🔑 Account & models -->
@@ -209,7 +210,7 @@
             </ol>
             <p class="hint" id="cc-card-usage-row">Subscription usage <span class="dim">(as your Claude Code reports it)</span>: <button id="cc-card-usage" class="ghost-btn small" type="button">Show</button> <span id="cc-card-usage-sum"></span></p>
             <p class="hint" id="cc-mem-row">Memory <span class="dim">(Claude Code and the app's other programs in Linux)</span>: <button id="cc-mem" class="ghost-btn small" type="button">Check</button></p>
-            <p class="hint cc-idle-row" id="cc-idle-row" hidden><label class="cc-idle-label"><input type="checkbox" id="cc-idle-compact" /> Compact a long chat when it is left alone</label> <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Claude Code's own setting (<code>idleCompaction</code> in ~/.claude/settings.json). On (Claude Code's default): a long chat (about 200K tokens or more) left alone for about an hour is summarized just before its cache runs out, so the next message is cheaper – but the older turns are then only in the summary. Off: the chat stays whole, and the first message after a break reads all of it again, which uses more of your plan. Chronicle changes only this one setting in that file. Compacting when the context is full stays on.</span> <span id="cc-idle-note" class="dim"></span></p>
+            <p class="hint cc-idle-row" id="cc-idle-row" hidden><span class="cc-idle-head">Compact a long chat when it is left alone</span> <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Claude Code's idle compaction: a long chat (about 200K tokens or more) left alone for about an hour is summarized just before its cache runs out, so the next message is cheaper – but the older turns are then only in the summary. Off: the chat stays whole, and the first message after a break reads all of it again, which uses more of your plan. Chronicle sets it for each chat's session by the kind of chat; Claude Code's own settings.json is not changed. Compacting when the context is full stays on either way.</span><br /><label class="cc-idle-label"><input type="checkbox" id="cc-idle-agent" /> Agent chats</label> <label class="cc-idle-label"><input type="checkbox" id="cc-idle-rp" /> Roleplays</label> <span id="cc-idle-note" class="dim"></span></p>
             <p class="hint cc-idle-row" id="cc-automem-row" hidden><label class="cc-idle-label"><input type="checkbox" id="cc-automem" /> Let Claude keep its own memory notes</label> <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Claude Code's own "auto memory" (<code>autoMemoryEnabled</code> in ~/.claude/settings.json), not Chronicle's memories. On (Claude Code's default): Claude writes notes for itself as it works – your preferences, corrections, facts about the project – in ~/.claude/projects/&lt;folder&gt;/memory/, and reads them at the start of every session there. Each Claude Code chat works in its own folder, so each has its own notes. Off: no notes are written or read; the ones already there are kept (delete them in the 🐧 terminal if you like). Chronicle changes only this one setting in that file.</span> <span id="cc-automem-note" class="dim"></span></p>
             <pre id="cc-mem-out" class="term-out cc-log" tabindex="0" hidden></pre>
             <pre id="cc-log" class="term-out cc-log" tabindex="0" hidden></pre>
@@ -342,12 +343,12 @@
             <select id="rp-preset-sel" class="field"></select>
             <label class="toggle small"><input id="rp-preset-default" type="checkbox" /> <span>Default for roleplays <span class="dim">(a chat can pick another in its menu)</span></span></label>
             <div class="row gap-sm wrap">
-              <select id="rp-preset-new" class="field small" aria-label="New preset"><option value="">＋ New preset…</option></select>
-              <button id="rp-preset-dup" class="ghost-btn small" type="button">Duplicate</button>
-              <button id="rp-preset-rename" class="ghost-btn small" type="button">Rename</button>
-              <button id="rp-preset-del" class="ghost-btn small danger" type="button">Delete</button>
-              <button id="rp-preset-export" class="ghost-btn small" type="button">Export</button>
-              <button id="rp-preset-import" class="ghost-btn small" type="button">Import</button>
+              <select id="rp-preset-new" class="field small" aria-label="New preset" title="New preset"><option value="">＋</option></select>
+              <button id="rp-preset-dup" class="ghost-btn small ico-only" type="button" title="Duplicate" aria-label="Duplicate">🗂</button>
+              <button id="rp-preset-rename" class="ghost-btn small ico-only" type="button" title="Rename" aria-label="Rename">✏</button>
+              <button id="rp-preset-del" class="ghost-btn small danger ico-only" type="button" title="Delete" aria-label="Delete">🗑</button>
+              <button id="rp-preset-export" class="ghost-btn small ico-only" type="button" title="Export" aria-label="Export">⤴</button>
+              <button id="rp-preset-import" class="ghost-btn small ico-only" type="button" title="Import" aria-label="Import">⤵</button>
               <input id="rp-preset-file" type="file" accept=".json,application/json" hidden />
             </div>
             <label class="label">Model <span class="dim">(for roleplays using this preset)</span></label>
@@ -377,6 +378,7 @@
           <label class="label">Impersonation prompt <span class="dim">(✍️ Write my next message)</span></label>
           <textarea id="pref-rp-imp" class="field mono" rows="3"></textarea>
           <label class="toggle"><input id="pref-rp-names" type="checkbox" /> <span>Include names <span class="dim">(prefix messages with “Name:”)</span></span></label>
+          <label class="toggle"><input id="pref-rp-name-links" type="checkbox" /> <span>Tap a name in the story to see who it is <span class="dim">(their picture, look and notes slide in from the side)</span></span></label>
           <button id="open-regex" class="ghost-btn block btn-2line"><span class="b-ico">🔁</span><span class="b-txt"><b>Regex scripts</b><small>Find & replace on messages</small></span></button>
         </section>
 
@@ -447,6 +449,20 @@
           <h3 class="section">Agent behaviour</h3>
           <label class="toggle"><input id="pref-shell" type="checkbox" /> <span>Run commands in the built-in Linux<small class="t-hint">Android app – install it under Linux terminal first</small></span></label>
           <label class="toggle"><input id="pref-browser" type="checkbox" /> <span>Open pages, click and type<small class="t-hint">Shares cookies with the in-app Chub/BotBooru browsers</small></span></label>
+          <details id="adblock-box" class="pc-adv">
+            <summary>🛡 Ad blocker <span class="dim" id="adblock-sum"></span></summary>
+            <label class="toggle"><input id="pref-adblock" type="checkbox" /> <span>Block ads and trackers<small class="t-hint">In the assistant's browser and the Chub/BotBooru browsers, like Brave's shields: their requests are never sent, and what is left of them on the page is hidden</small></span></label>
+            <div id="adblock-lists" class="adblock-lists"></div>
+            <div class="row gap-sm"><button type="button" id="adblock-update" class="ghost-btn small">↻ Update the lists now</button><span id="adblock-status" class="dim small"></span></div>
+            <label class="label" for="pref-ad-off">Off on these sites <span class="dim">(one per line – when a site breaks)</span></label>
+            <textarea id="pref-ad-off" class="field" rows="2" placeholder="example.com"></textarea>
+            <details class="sub-details">
+              <summary>My own filters</summary>
+              <p class="hint">Adblock Plus syntax, one per line: <code>||ads.example.com^</code> blocks a host, <code>example.com##.promo</code> hides a part of a page, <code>@@||site.com^</code> lets one through.</p>
+              <textarea id="pref-ad-custom" class="field mono" rows="4" spellcheck="false"></textarea>
+            </details>
+            <p class="hint">The lists come from their makers – EasyList and EasyPrivacy (easylist.to) and Fanboy's lists (fanboy.co.nz) – downloaded by this phone and again every 4 days. A short list of the big ad networks, built in, works until then.</p>
+          </details>
           <label class="toggle"><input id="pref-preview" type="checkbox" /> <span>Look at the web pages it writes<small class="t-hint">Android app – screenshots, then improve</small></span></label>
           <label class="toggle"><input id="pref-create" type="checkbox" /> <span>Create characters, lorebooks and personas – and snippets, recipes and packs<small class="t-hint">Always asks first</small></span></label>
           <label class="toggle"><input id="pref-image-tool" type="checkbox" /> <span>Make pictures with the phone's image model<small class="t-hint">make_image – once an image model is downloaded (On-device models › Image)</small></span></label>
@@ -456,6 +472,7 @@
           <label class="toggle"><input id="pref-lazy-tools" type="checkbox" /> <span>Load seldom-used tools only when needed<small class="t-hint">Calendar, contacts, places, phone controls, the character makers, scheduling, deep research and the like are sent as names until the assistant loads one – about 9K tokens off every request. Turn off to send them all every time.</small></span></label>
           <label class="label">Lighter tool set <span class="dim">(browser, page previews, scripts and helpers wait until needed)</span></label>
           <select id="pref-lean-tools" class="field"><option value="auto">Auto – for small models (on-device, 14B or less, mini/nano/lite)</option><option value="on">Always</option><option value="off">Never</option></select>
+          <div id="flat-tools" class="flat-tools" hidden></div>
           <label class="toggle"><input id="pref-wrapup" type="checkbox" /> <span>Sum up at the step limit<small class="t-hint">When an assistant uses all its tool steps, one last request (no tools) says what is done, what is left and the next step</small></span></label>
           <label class="toggle"><input id="pref-cache-hour" type="checkbox" /> <span>Keep Claude’s prompt cache for an hour<small class="t-hint">Claude with your own API key: the cache normally lasts 5 minutes. An hour costs more to write, saves more when you come back later (schedules, long goals)</small></span></label>
           <label class="toggle"><input id="pref-claudecode" type="checkbox" /> <span>💻 Let models hand tasks to Claude Code<small class="t-hint">Your Claude Code in Linux, once installed and signed in. Uses your Claude plan's limits – for big coding jobs. Off by default.</small></span></label>
@@ -690,6 +707,14 @@
           <div id="prompts-list"></div>
         </section>
         <!-- 💾 Data -->
+        <section class="set-page" data-page="storage" hidden>
+          <div class="stg-head"><p id="stg-total" class="hint">Measuring…</p><button id="stg-refresh" type="button" class="icon-btn stg-icon" aria-label="Measure again" title="Measure again">↻</button></div>
+          <div id="stg-groups"></div>
+          <div id="stg-bar" class="stg-bar" hidden>
+            <span id="stg-sel" class="dim"></span>
+            <span class="stg-acts"><button id="stg-move" type="button" class="icon-btn stg-icon" aria-label="Move to a folder" title="Move to a folder (an SD card, say)" hidden>📤</button><button id="stg-delete" type="button" class="icon-btn stg-icon stg-danger" aria-label="Delete selected" title="Delete selected">🗑</button></span>
+          </div>
+        </section>
         <section class="set-page" data-page="data" hidden>
           <p class="hint">Everything (chats, files, personas, memories, settings) is stored only on this phone. Uninstalling the app deletes it – export a backup first.</p>
           <div class="row gap">
@@ -734,11 +759,18 @@
           </div>
           <p id="backup-status" class="hint"></p>
           <h3 class="section">Storage</h3>
-          <button id="storage-show" class="ghost-btn block">📦 What's using space?</button>
+          <button id="storage-show" class="ghost-btn block">📦 What's using space? <span class="dim">(Settings › Storage)</span></button>
+          <label class="label" for="pref-shot-hours">Screenshots the assistant takes while it works <span class="dim">(browsing, looking at a page it made) – in each chat's files, output/screenshots/</span></label>
+          <select id="pref-shot-hours" class="field">
+            <option value="1">Delete after 1 hour</option>
+            <option value="6">Delete after 6 hours</option>
+            <option value="24">Delete after 1 day</option>
+            <option value="168">Delete after 1 week</option>
+            <option value="0">Keep them</option>
+          </select>
           <button id="errlog-open" class="ghost-btn block">🧾 Error log <span id="errlog-count" class="dim"></span></button>
           <label class="toggle"><input id="pref-perf" type="checkbox" /> <span>🩺 Measure timings after each send and while typing <span class="dim">(to find what makes the app slow)</span></span></label>
           <button id="perf-open" class="ghost-btn block">🩺 Timing history <span id="perf-count" class="dim"></span></button>
-          <div id="storage-view" class="storage-view" hidden></div>
           <h3 class="section">Usage</h3>
           <label class="toggle"><input id="pref-go-usage" type="checkbox" /> <span>Show Go usage meter in the side menu</span></label>
           <label class="toggle"><input id="pref-claude-usage" type="checkbox" /> <span>Show Claude subscription usage <span class="dim">(side menu and Settings › Account &amp; models – as your Claude Code reports it)</span></span></label>
@@ -1349,9 +1381,9 @@
           <button id="cm-memory" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 5 1V5a2 2 0 0 0-2-1z"/><path d="M15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-5 1V5a2 2 0 0 1 2-1z"/></svg><span class="cm-label">Chat memory</span></button>
           <button id="cm-more" class="menu-item cm-item" aria-expanded="false"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/></svg><span class="cm-label">More</span><span class="cm-chev">▾</span></button>
           <div id="cm-more-list" class="cm-more-list" hidden>
-            <button id="cm-autoname" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg><span class="cm-label">Name it with AI</span></button>
             <button id="cm-folder" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="cm-label">Move to a folder…</span></button>
-            <button id="cm-impersonate" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-4L17 4l3 3L8 19z"/></svg><span class="cm-label">Write my next message</span></button>
+            <button id="cm-workspace" class="menu-item cm-item" title="This chat's files, and which workspace it works in"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M7 13h10"/></svg><span class="cm-label">Files &amp; workspace…</span></button>
+            <button id="cm-new-here" class="menu-item cm-item" title="Start another chat that works in this chat's files"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 10v6M9 13h6"/></svg><span class="cm-label">New chat in this workspace</span></button>
             <button id="cm-compact" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h14M5 15h14"/><path d="M12 4v3M12 17v3"/></svg><span class="cm-label">Compact older messages</span></button>
             <button id="cm-to-persona" class="menu-item cm-item" hidden><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H11l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/></svg><span class="cm-label">Make a chat persona</span></button>
             <button id="cm-panels" class="menu-item cm-item" hidden><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M4 10h16M10 10v10"/></svg><span class="cm-label">Mod panels</span></button>
@@ -1386,7 +1418,10 @@
           </div>
         </div>
         <div id="cm-rename-box" hidden>
-          <input id="cm-rename-input" class="field" maxlength="80" placeholder="Chat name" />
+          <div class="input-ai">
+            <input id="cm-rename-input" class="field" maxlength="80" placeholder="Chat name" />
+            <button id="cm-rename-ai" type="button" class="input-ai-btn" title="Name it with AI" aria-label="Name it with AI"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z"/></svg></button>
+          </div>
           <div class="row gap">
             <button id="cm-rename-save" class="primary-btn">Save</button>
             <button id="cm-rename-cancel" class="ghost-btn">Cancel</button>
@@ -1871,6 +1906,7 @@
           <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
         </div>
         <p class="hint">This chat’s sandbox workspace: files you attached (zips are extracted) and files the assistant created. Tap one to view or share it.</p>
+        <div class="ws-where"><span>Workspace: <b id="ws-where-name">this chat’s own</b> <span id="ws-where-note" class="dim"></span></span><span class="row gap-sm"><button id="ws-where-rename" class="ghost-btn small" hidden>Rename…</button><button id="ws-where-delete" class="ghost-btn small danger" hidden>Delete…</button><button id="ws-where-change" class="ghost-btn small">Change…</button></span></div>
         <button id="ws-changes" class="ghost-btn small">📝 What this chat changed</button>
         <div id="ws-changes-box"></div>
         <details id="git-box" class="git-box">
@@ -2324,6 +2360,9 @@
             <label class="sampler-f">Sampler
               <select id="od-sampler" class="field"><option value="dpm">DPM++ 2M (sharp, the default)</option><option value="euler_a">Euler a (softer, more varied)</option></select>
             </label>
+            <label id="od-schedule-f" class="sampler-f" hidden>Schedule
+              <select id="od-schedule" class="field" aria-label="Schedule"></select>
+            </label>
             <label id="od-cfg-part-f" class="sampler-f" hidden>CFG on
               <select id="od-cfg-part" class="field"><option value="1">all the steps</option><option value="0.75">the first ¾ (faster)</option><option value="0.5">the first half (fastest)</option></select>
             </label>
@@ -2361,6 +2400,7 @@
                 <button id="od-mask-clear" type="button" class="ghost-btn small" hidden>Clear the paint</button>
                 <button id="od-init-clear" type="button" class="ghost-btn small">✕ Start from nothing</button>
               </div>
+              <label class="toggle" id="od-mask-focus-f" hidden><input id="od-mask-focus" type="checkbox" checked /> <span>Make a small painted part close up <span class="dim">(cut out, made at full size for more detail, then put back)</span></span></label>
               <p id="od-init-note" class="hint"></p>
             </div>
             <div id="od-refs" class="od-refs" hidden>
@@ -2433,10 +2473,12 @@
         </details>
         <div class="row gap-sm"><button id="od-lora-civ-all" type="button" class="ghost-btn small">🔎 Look up all on Civitai</button></div>
         <label class="toggle"><input id="od-lora-civ-auto" type="checkbox" checked /> <span>Look up each LoRA I add on Civitai</span></label>
+        <label class="toggle"><input id="od-lora-blur" type="checkbox" checked /> <span>Blur mature example pictures<small class="t-hint">Civitai's mature ones stay blurred until you tap them</small></span></label>
         <p id="od-lora-status" class="hint" aria-live="polite"></p>
         <p class="hint">Looking up sends civitai.com each file’s fingerprint (its SHA-256) – nothing else – and keeps its name, base model, trigger words and example pictures here.</p>
         <p class="hint">LoRAs made for Anima (kohya’s or diffusion-pipe’s .safetensors). Up to 4 at once; ranks above 32 are fitted into 32, and parts for the prompt reader are left out.</p>
         <div id="od-lora-empty" class="studio-empty" hidden><div class="studio-empty-art">🧩</div><p>No LoRAs on this phone yet.</p></div>
+        <input id="od-lora-search" class="field od-lora-search" type="search" placeholder="Search your LoRAs: name, trigger word, tag" aria-label="Search your LoRAs" autocomplete="off" enterkeyhint="search" hidden />
         <div id="od-lora-lib" class="od-lora-lib"></div>
       </div>
     </div>

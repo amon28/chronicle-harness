@@ -2,10 +2,10 @@
 // Draw button (or "waiting", when they are drawn by themselves) – and the look editor of characters and personas.
 // The pictures are drawn on the phone one at a time and kept with the message, under the tag's key.
 import { picDataUrl, setPicImg } from '../picstore.js';
-import { el, groupMembers, hooks, personaById, pref, state, toast, userPersona } from './core.js';
+import { el, groupMembers, hooks, iconOnly, personaById, pref, state, toast, userPersona } from './core.js';
 import { persist } from './chatlist.js';
 import { openImageViewer } from './extras.js';
-import { cleanLook, picRequest, picTags, PIC_NEGATIVE } from '../rppics.js';
+import { castPicKeys, cleanCast, cleanLook, MAX_CAST, MAX_CAST_PICS, picRequest, picTags, PIC_NEGATIVE } from '../rppics.js';
 import { loraLabel } from '../loras.js';
 import { EXPRESSIONS_MAX, cleanExpressions, moodEmoji, moodPrompt, moodsOf, portraitKey, portraitMood } from '../rpmoods.js';
 import { art } from '../store.js';
@@ -33,6 +33,12 @@ function people(conv, msg) {
   for (const p of list) if (!out.some((x) => x.id === p.id)) out.push(p);
   const me = userPersona(conv);
   return [...out.map((p) => ({ name: p.card?.nickname || p.name, look: cleanLook(p.look) })), ...out.filter((p) => p.card?.nickname).map((p) => ({ name: p.name, look: cleanLook(p.look) })), ...(me ? [{ name: me.name, look: cleanLook(me.look) }] : [])];
+}
+
+/** Decision 523: a picture of one person of the story, with their look (who's who's Draw them). → makeImage's result */
+export function drawWho(conv, name, onProgress) {
+  const ask = picRequest({ prompt: `${name}, portrait, looking at viewer, simple background` }, people(conv, null), hooks.chatLore?.(conv) || []);
+  return hooks.makeImage({ prompt: ask.prompt, negative: ask.negative, convId: conv.id, ...(ask.model ? { model: ask.model } : {}), ...(ask.loras ? { loras: ask.loras } : {}), ...(ask.seed != null ? { seed: ask.seed } : {}), shape: ask.shape || 'portrait', ...(ask.size ? { size: ask.size } : {}), onProgress });
 }
 
 /** A big PNG as a JPEG for keeping with the message (a 1024 picture is ~1.5 MB as PNG). */
@@ -187,6 +193,235 @@ function picCard(conv, msg, tag) {
   return fig;
 }
 
+// ---------- a cast member's pictures (decision 527) ----------
+/** A picture as kept: a big one as a JPEG of at most 1536 px a side. → data URL */
+export function shrinkPic(url, max = 1536) {
+  if (!/^data:image\//.test(String(url)) || String(url).length < 700000) return Promise.resolve(url);
+  return new Promise((resolve) => {
+    const i = new Image();
+    i.onload = () => {
+      const k = Math.min(1, max / Math.max(i.naturalWidth, i.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.round(i.naturalWidth * k);
+      c.height = Math.round(i.naturalHeight * k);
+      c.getContext('2d').drawImage(i, 0, 0, c.width, c.height);
+      resolve(c.toDataURL('image/jpeg', 0.9));
+    };
+    i.onerror = () => resolve(url);
+    i.src = url;
+  });
+}
+/** A picture kept in the picture store for a cast member. → its key */
+export async function keepCastPic(url) {
+  const key = 'cp_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-6);
+  await art.put(key, await shrinkPic(url));
+  return key;
+}
+/** The pictures a look no longer keeps (a row taken out, a picture removed) go from the store. */
+export function dropCastPics(oldLook, newLook) {
+  const keep = new Set(castPicKeys(newLook));
+  for (const k of castPicKeys(oldLook)) if (!keep.has(k)) art.remove(k).catch(() => {});
+}
+hooks.keepCastPic = keepCastPic;
+hooks.dropCastPics = dropCastPics;
+
+/** A cast row's strip of pictures: the first is the main one (★ puts one first), ✕ takes one out, + adds from the phone. */
+function castPicStrip(it, keep) {
+  const strip = el('div', 'cast-pics');
+  const paint = () => {
+    strip.innerHTML = '';
+    it.pics.forEach((k, i) => {
+      const cell = el('div', 'cast-pic' + (i === 0 ? ' main' : ''));
+      const img = el('img');
+      img.alt = i === 0 ? 'Main picture' : `Picture ${i + 1}`;
+      art.get(k).then((u) => u && (img.src = u)).catch(() => {});
+      img.onclick = () => img.src && openImageViewer(img.src, it.name.value || 'Cast picture');
+      const star = iconOnly('⭐', i === 0 ? 'The main picture' : 'Make it the main picture', 'cast-pic-star');
+      star.disabled = i === 0;
+      star.onclick = () => {
+        it.pics.unshift(...it.pics.splice(i, 1));
+        paint();
+        it.onPics?.();
+      };
+      const x = iconOnly('✕', 'Take this picture out', 'cast-pic-x');
+      x.onclick = () => {
+        const [gone] = it.pics.splice(i, 1);
+        // one added in this editing was never saved with the card: it leaves the store now (a saved one goes with the save)
+        if (it.fresh.delete(gone)) art.remove(gone).catch(() => {});
+        paint();
+        it.onPics?.();
+      };
+      cell.append(img, star, x);
+      strip.append(cell);
+    });
+    if (it.pics.length < MAX_CAST_PICS) {
+      const addB = el('label', 'cast-pic-add');
+      addB.title = 'Add pictures from the phone';
+      const input = el('input');
+      input.type = 'file';
+      input.accept = 'image/*';
+      input.multiple = true;
+      input.hidden = true;
+      input.className = 'cast-pic-file';
+      input.onchange = async () => {
+        for (const f of [...input.files].slice(0, MAX_CAST_PICS - it.pics.length)) {
+          const url = await new Promise((res) => {
+            const fr = new FileReader();
+            fr.onload = () => res(fr.result);
+            fr.onerror = () => res(null);
+            fr.readAsDataURL(f);
+          });
+          if (url) await keep(url);
+        }
+        input.value = '';
+      };
+      addB.append('＋', input);
+      strip.append(addB);
+    }
+  };
+  it.repaint = paint;
+  paint();
+  return strip;
+}
+
+// ---------- the cast of a card (decision 522) ----------
+/**
+ * The other characters in a card, each a row: name, appearance, a LoRA of their own, seed, words to leave out, and a
+ * test picture (with the card's style and model). lib: the LoRAs on this phone; look(): the card's look as it is now.
+ * → { box, read() → rows }
+ */
+function castEditor(rows, lib, look) {
+  const box = el('details', 'look-cast');
+  box.open = rows.length > 0;
+  const sum = el('summary', null, `👥 Cast – other characters in this card${rows.length ? ` (${rows.length})` : ''}`);
+  box.append(sum, el('p', 'hint', 'For a card with more than one character. A picture that names one of them (full or first name, or one of their other names) gets their words and LoRA instead of the card’s appearance; two named, both. Model, shape and art style stay the card’s. Pictures only – nothing here goes into the chat. A row with the card’s own character’s name holds that character’s pictures: tapping their name in the chat shows those first.'));
+  const list = el('div', 'cast-rows');
+  const live = [];
+  const add = (r = {}, open = true) => {
+    if (live.length >= MAX_CAST) return toast(`At most ${MAX_CAST} characters`);
+    // decision 526: each row folds to its name and the start of its look (a cast of dozens stays a short list)
+    const row = el('details', 'cast-row');
+    row.open = open;
+    const rsum = el('summary', 'cast-sum');
+    const rname = el('b', null, r.name || 'New character');
+    const rwords = el('span', 'dim', r.words || '');
+    rsum.append(rname, rwords);
+    const name = el('input', 'field cast-name');
+    name.maxLength = 40;
+    name.placeholder = 'Name, e.g. Midori';
+    name.value = r.name || '';
+    // decision 530: other names the story uses for them ("Captain Ashby" for Sasen Ashby)
+    const aliases = el('input', 'field cast-aliases');
+    aliases.maxLength = 340;
+    aliases.placeholder = 'Also called (optional), e.g. Captain Ashby, the captain';
+    aliases.value = (r.aliases || []).join(', ');
+    const words = el('textarea', 'field cast-words');
+    words.rows = 2;
+    words.maxLength = 600;
+    words.placeholder = 'e.g. 1girl, long green hair, glasses, school uniform';
+    words.value = r.words || '';
+    const lora = el('select', 'field cast-lora');
+    lora.append(new Option("The card's LoRAs", ''));
+    for (const x of lib) lora.append(new Option(loraLabel(x.file), x.file));
+    const first = r.loras?.[0];
+    if (first && !lib.some((x) => x.file === first.file)) lora.append(new Option(`${loraLabel(first.file)} (not on this phone)`, first.file));
+    lora.value = first?.file || '';
+    const w = el('input', 'field cast-lora-w');
+    w.type = 'number';
+    w.step = '0.05';
+    w.min = '-1';
+    w.max = '2';
+    w.value = String(first?.strength ?? 1);
+    w.setAttribute('aria-label', 'LoRA weight');
+    const seed = el('input', 'field cast-seed');
+    seed.type = 'number';
+    seed.min = '0';
+    seed.placeholder = "Seed (the card's)";
+    seed.value = r.seed != null ? String(r.seed) : '';
+    const neg = el('input', 'field cast-neg');
+    neg.maxLength = 300;
+    neg.placeholder = 'Leave out (optional)';
+    neg.value = r.negative || '';
+    const it = { row, name, aliases, words, lora, w, seed, neg, extra: (r.loras || []).slice(1), pics: [...(r.pics || [])], fresh: new Set() };
+    // decision 527: their pictures – kept in the store at once, taken out of it when the card is saved without them
+    const keep = async (url) => {
+      if (it.pics.length >= MAX_CAST_PICS) return toast(`At most ${MAX_CAST_PICS} pictures each`);
+      try {
+        const k = await keepCastPic(url);
+        it.fresh.add(k);
+        it.pics.push(k);
+        it.repaint();
+        it.onPics?.();
+      } catch (e) {
+        toast(`Could not keep it: ${e.message}`);
+      }
+    };
+    const thumb = el('img', 'cast-thumb');
+    thumb.alt = '';
+    it.onPics = () => {
+      thumb.hidden = !it.pics.length;
+      if (it.pics[0]) art.get(it.pics[0]).then((u) => u && (thumb.src = u)).catch(() => {});
+    };
+    rsum.prepend(thumb);
+    it.onPics();
+    const rm = iconOnly('🗑', 'Take this character out', 'act act-icon');
+    rm.onclick = () => {
+      row.remove();
+      live.splice(live.indexOf(it), 1);
+      for (const k of it.fresh) art.remove(k).catch(() => {});
+      sum.textContent = `👥 Cast – other characters in this card${live.length ? ` (${live.length})` : ''}`;
+    };
+    const test = iconOnly('🎨', 'Draw a test picture of them', 'act act-icon cast-test');
+    const out = el('div', 'look-out');
+    test.disabled = !hooks.imageChoices?.();
+    test.onclick = async () => {
+      const c = rowOf(it);
+      if (!c?.words) return toast('Write their appearance first');
+      const card = look() || {};
+      const loras = c.loras || card.loras;
+      test.disabled = true;
+      out.textContent = 'Drawing…';
+      try {
+        const r2 = await hooks.makeImage({ prompt: [card.style, c.words, 'portrait, looking at viewer, simple background'].filter(Boolean).join(', '), negative: [PIC_NEGATIVE, c.negative].filter(Boolean).join(', '), ...(card.model ? { model: card.model } : {}), ...(loras?.length ? { loras: loras.map((x) => ({ name: x.file, weight: x.strength })) } : {}), ...((c.seed ?? card.seed) != null ? { seed: c.seed ?? card.seed } : {}), ...(card.shape ? { shape: card.shape } : {}), ...(card.size ? { size: card.size } : {}), onProgress: (p) => p?.step && (out.textContent = `Drawing… step ${p.step} of ${p.total}`) });
+        out.textContent = '';
+        const img = el('img', 'look-test-img');
+        img.src = r2.url;
+        img.onclick = () => openImageViewer(r2.url, `${c.name} – test picture`);
+        const keepB = el('button', 'ghost-btn small cast-keep', '＋ Keep this picture');
+        keepB.type = 'button';
+        keepB.onclick = async () => {
+          keepB.disabled = true;
+          await keep(r2.url);
+          keepB.textContent = '✓ Kept';
+        };
+        out.append(img, el('div', 'hint', `${r2.model} · seed ${r2.seed}${seed.value ? '' : ' – type it in Seed to keep this one'}`), keepB);
+      } catch (e) {
+        out.textContent = `Could not draw it: ${e.message}`;
+      } finally {
+        test.disabled = false;
+      }
+    };
+    const head = el('div', 'row gap-sm cast-head');
+    head.append(name, test, rm);
+    const lr = el('div', 'row gap-sm');
+    lr.append(lora, w, seed);
+    name.addEventListener('input', () => (rname.textContent = name.value.trim() || 'New character'));
+    words.addEventListener('input', () => (rwords.textContent = words.value));
+    row.append(rsum, head, aliases, castPicStrip(it, keep), words, lr, neg, out);
+    live.push(it);
+    list.append(row);
+    sum.textContent = `👥 Cast – other characters in this card (${live.length})`;
+    return it;
+  };
+  const rowOf = (it) => cleanCast([{ name: it.name.value, aliases: it.aliases.value, words: it.words.value, loras: [...(it.lora.value ? [{ file: it.lora.value, strength: it.w.value }] : []), ...it.extra], seed: it.seed.value, negative: it.neg.value, pics: it.pics }])[0];
+  for (const r of rows) add(r, rows.length <= 3); // a few: open; many: folded
+  const more = el('button', 'ghost-btn small cast-add', '+ Character');
+  more.type = 'button';
+  more.onclick = () => add().name.focus();
+  box.append(list, more);
+  return { box, read: () => cleanCast(live.map((it) => rowOf(it)).filter(Boolean)) };
+}
+
 // ---------- the look editor (characters and your personas) ----------
 
 /**
@@ -276,7 +511,9 @@ export function lookEditor(box, look = {}, { portraitsFor, onPortraits, onAvatar
   body.append(neg);
   let drawn = [...(l.portraits || [])];
   let exprs = l.expressions || []; // the character's own expressions (decision 443), set in the portraits' box
-  const read = () => cleanLook({ words: words.value, style: style.value, model: model.value, loras: loraRows.map((r) => ({ file: r.sel.value, strength: r.w.value })), seed: seed.value, shape: shape.value, size: size.value, negative: neg.value, portraits: drawn, expressions: exprs });
+  // the cast (decision 522): the other characters in this card, each with their own look – characters only
+  const cast = portraitsFor !== undefined ? castEditor(l.cast || [], lib, () => read()) : null;
+  const read = () => cleanLook({ words: words.value, style: style.value, model: model.value, loras: loraRows.map((r) => ({ file: r.sel.value, strength: r.w.value })), seed: seed.value, shape: shape.value, size: size.value, negative: neg.value, portraits: drawn, expressions: exprs, cast: cast ? cast.read() : l.cast });
   const test = el('button', 'ghost-btn small look-test', '🎨 Draw a test picture');
   test.type = 'button';
   const out = el('div', 'look-out');
@@ -317,6 +554,7 @@ export function lookEditor(box, look = {}, { portraitsFor, onPortraits, onAvatar
     }
   };
   body.append(test, out);
+  if (cast) body.append(cast.box);
   // expression portraits (decision 414): characters only – a reply shows the one for its mood
   if (portraitsFor !== undefined) {
     body.append(
@@ -520,6 +758,7 @@ export function removePortraits(p) {
     portraitUrls.delete(portraitKey(p.id, m));
     art.remove(portraitKey(p.id, m)).catch(() => {});
   }
+  dropCastPics(p.look, null); // and its cast's pictures (decision 527)
 }
 
 /** 'off' | 'avatar' | 'big' */

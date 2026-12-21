@@ -124,6 +124,7 @@ export async function runMcpManageTool(name, args, ctx) {
   if (action === 'add') {
     let sv;
     let what;
+    let unusedValues = [];
     if (args.registry) {
       if (!mm.search) throw new Error('The MCP registry is not available here.');
       const reg = String(args.registry).trim();
@@ -141,6 +142,8 @@ export async function runMcpManageTool(name, args, ctx) {
         if (given != null && !v.secret) values[v.name] = String(given);
         else if (v.required && !v.def) throw new Error(`${v.name} is required (${v.description || 'see the server\'s docs'}) – give it in values`);
       }
+      // decision 529: values that were not used (a secret, a name the server does not have) are said in the result
+      unusedValues = Object.keys(args.values || {}).filter((k) => !(k in values)).map((k) => (vars.some((v) => v.name === k && v.secret) ? `${k} (a secret – the user enters it)` : `${k} (not one of its settings: ${vars.map((v) => v.name).join(', ') || 'none'})`));
       if (opt.kind !== 'remote' && !mm.canShell?.()) throw new Error('That option runs a package in the built-in Linux, which is not set up (Settings › Connections › Linux terminal). Pick a remote option, or ask the user to set up Linux first.');
       const id = 'mcp_' + mm.uid().slice(0, 8);
       if (opt.kind === 'remote') {
@@ -187,7 +190,7 @@ export async function runMcpManageTool(name, args, ctx) {
       tested = (await connect(sv)).text;
       await reload();
     }
-    return { ok: true, result: `Added ${sv.name}${on ? `. ${tested}${/^Connected/.test(tested) ? ` Its tools are offered now as mcp_${slug(sv.name)}_<tool>.` : ''}` : ' (switched off – enable it to use its tools).'}`, display: { path: sv.name } };
+    return { ok: true, result: `Added ${sv.name}${on ? `. ${tested}${/^Connected/.test(tested) ? ` Its tools are offered now as mcp_${slug(sv.name)}_<tool>.` : ''}` : ' (switched off – enable it to use its tools).'}${unusedValues.length ? ` Values not used: ${unusedValues.join('; ')}.` : ''}`, display: { path: sv.name } };
   }
 
   if (action === 'test') {
@@ -232,7 +235,9 @@ export async function runMcpManageTool(name, args, ctx) {
     sv.disabledTools = [...off];
     mm.commit();
     await reload();
-    return { ok: true, result: `${sv.name}: ${sv.disabledTools.length ? `switched off ${sv.disabledTools.join(', ')}` : 'every tool is on'}.`, display: { path: sv.name } };
+    // decision 529: names that could not be checked are said (the server did not answer)
+    const unchecked = known ? '' : ` (${sv.name} did not answer, so these names were not checked – list its tools with action test once it is reachable)`;
+    return { ok: true, result: `${sv.name}: ${sv.disabledTools.length ? `switched off ${sv.disabledTools.join(', ')}` : 'every tool is on'}.${unchecked}`, display: { path: sv.name } };
   }
 
   if (action === 'trust') {

@@ -8,7 +8,7 @@ import { builtinFor } from '../personas.js';
 import { EXAMPLES, headerFor } from '../modexamples.js';
 import { SENSITIVE, checkCode, describePerm, parseModFiles, parseModSource, validateManifest } from '../mods.js';
 import { newChat, openSheet, setMode } from './chatlist.js';
-import { $, appMode, el, hooks, renderMarkdown, state, toast } from './core.js';
+import { $, appMode, el, hooks, iconOnly, renderMarkdown, state, toast } from './core.js';
 import { modHost } from './modhost.js';
 import { setChatPersona } from './render.js';
 
@@ -77,7 +77,7 @@ function renderList() {
     const row = el('div', 'row gap-sm wrap');
     const src = el('button', 'ghost-btn small', '</> Source & logs');
     src.onclick = () => showDetail(rec);
-    const del = el('button', 'danger-btn small', 'Remove');
+    const del = iconOnly('🗑', 'Remove', 'danger-btn small');
     del.onclick = () => {
       if (!confirm(`Remove the mod “${rec.name}” and its saved data?`)) return;
       modHost.stopOne(rec.id);

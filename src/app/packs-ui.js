@@ -1,5 +1,5 @@
 // 📦 Packs (install / remove / make one) and the MCP registry browser in the MCP servers sheet.
-import { $, el, hooks, state, toast, uid } from './core.js';
+import { $, el, hooks, iconOnly, state, toast, uid } from './core.js';
 import { saveSettings } from '../store.js';
 import { httpGet } from '../api.js';
 import { parsePack, reviewPack, installPack, uninstallPack } from '../packs.js';
@@ -27,7 +27,7 @@ function openPacks() {
     const t = el('div', 'persona-text');
     const count = ['snippets', 'recipes', 'agentSkills', 'mcpServers', 'personas'].reduce((n, k) => n + (state.settings[k] || []).filter((x) => x.pack === p.id).length, 0);
     t.append(el('div', 'persona-title', `${p.name} ${p.version}`), el('div', 'persona-desc', `${p.kind === 'claude-plugin' ? 'Claude plugin · ' : ''}${p.author ? p.author + ' · ' : ''}${count} item${count === 1 ? '' : 's'}`));
-    const rm = el('button', 'act', 'Remove');
+    const rm = iconOnly('🗑', 'Remove', 'act act-icon');
     rm.onclick = () => {
       if (!confirm(`Remove the pack “${p.name}” and everything it installed?`)) return;
       const n = uninstallPack(state.settings, p.id);

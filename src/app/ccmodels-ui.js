@@ -260,7 +260,9 @@ async function fetchUsage() {
 }
 async function askUsage() {
   const { client, watch } = await hooks.ccClient();
-  const cwd = state.settings.acpAgents?.find((a) => a.id === AGENT_ID)?.cwd || '/root';
+  // a folder of its own, its record deleted afterwards (decision 553): each check was a session kept in /root's
+  const scratch = (await hooks.ccScratchFolder?.('cc-usage')) || { cwd: '', clear: async () => {} };
+  const cwd = scratch.cwd || state.settings.acpAgents?.find((a) => a.id === AGENT_ID)?.cwd || '/root';
   const sid = await client.newSession(cwd);
   if (client.configs.get(sid)) hooks.ccConfigSeen(client.configs.get(sid));
   let text = '';
@@ -274,7 +276,8 @@ async function askUsage() {
     if (usageOn()) await client.prompt(sid, '/usage');
   } finally {
     watch(sid, null);
-    client.closeSession(sid).catch(() => {});
+    await client.closeSession(sid).catch(() => {});
+    await scratch.clear();
   }
   return text;
 }

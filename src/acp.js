@@ -347,8 +347,12 @@ export function readUpdate(u) {
       // the agent's own context: tokens in it now and its window (Claude Code sends one after each turn)
       return Number.isFinite(u.used) && u.size > 0 ? { ctx: { used: u.used, size: u.size } } : {};
     case 'cursor_update':
-      // a point of the session a fork can start from: the one before the prompt just sent (decision 253)
-      return u.cursorId && u.capabilities?.fork ? { cursor: u.cursorId } : {};
+      // a point of the session a fork can start from: the one before the prompt just sent (decision 253) – or, from
+      // claude-agent-acp 0.118, the END of the turn ("after:<entry>", announced just before the turn ends). That one is
+      // never "before the message": a turn that got no cursor before its prompt (the first in a copied or reopened
+      // session) took it as such, and Retry copied the session with the old reply in it (decision 534)
+      if (!u.cursorId || !u.capabilities?.fork) return {};
+      return String(u.cursorId).startsWith('after:') ? { endCursor: u.cursorId } : { cursor: u.cursorId };
     case 'plan':
       return { plan: (u.entries || []).map((e) => `${e.status === 'completed' ? '☑' : '☐'} ${e.content}`).join('\n') };
     default:

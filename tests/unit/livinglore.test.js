@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyLivingChanges, buildLivingRequest, chatBook, livingSummary, parseLivingChanges, undoLivingChanges } from '../../src/livinglore.js';
+import { applyLivingChanges, buildLivingRequest, chatBook, hideLivingChanges, livingSummary, parseLivingChanges, showLivingChanges, undoLivingChanges } from '../../src/livinglore.js';
 
 // decision 290: the living lorebook
 describe('the living lorebook', () => {
@@ -53,5 +53,28 @@ describe('the living lorebook', () => {
     expect(r).toContain('- Daniel [keys: Daniel, Dan]: Daniel is a teacher');
     expect(r).toContain('- Old Mill');
     expect(r).toContain('NEWEST MESSAGES:\nAlex: hi');
+  });
+});
+
+// decision 558: the lorebook follows the reply you see
+describe('living lorebook changes of a reply out and back in', () => {
+  it('an added entry goes and comes back whole; an update is put back, then again', () => {
+    const book = { entries: [{ id: 'd', name: 'Daniel', keys: ['Daniel'], content: 'Daniel is a teacher.' }] };
+    const done = applyLivingChanges(book, [{ op: 'add', name: 'Pat', keys: ['Pat'], content: 'Pat is the neighbour.' }, { op: 'update', name: 'Daniel', keys: ['Daniel'], content: 'Daniel moved to Cebu.' }]);
+    expect(hideLivingChanges(book, done)).toBe(true);
+    expect(book.entries.map((e) => e.content)).toEqual(['Daniel is a teacher.']);
+    expect(hideLivingChanges(book, done)).toBe(false); // already out
+    expect(showLivingChanges(book, done)).toBe(true);
+    expect(book.entries.map((e) => e.content)).toEqual(['Daniel moved to Cebu.', 'Pat is the neighbour.']);
+    expect(done.some((c) => c.off)).toBe(false);
+  });
+  it('an entry changed since is left as it is', () => {
+    const book = { entries: [{ id: 'd', name: 'Daniel', keys: ['Daniel'], content: 'Daniel is a teacher.' }] };
+    const done = applyLivingChanges(book, [{ op: 'update', name: 'Daniel', keys: ['Daniel'], content: 'Daniel moved to Cebu.' }]);
+    book.entries[0].content = 'Daniel moved to Cebu. Typed by hand.';
+    hideLivingChanges(book, done);
+    expect(book.entries[0].content).toBe('Daniel moved to Cebu. Typed by hand.');
+    showLivingChanges(book, done);
+    expect(book.entries[0].content).toBe('Daniel moved to Cebu. Typed by hand.');
   });
 });
