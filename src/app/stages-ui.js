@@ -1,6 +1,6 @@
 // 🎭 Stages in the app (decision 572): the panel above a chat, and the sheet to pick, write and edit them.
 import { $, chatPersona, convIsRp, el, hooks, iconOnly, state, toast, uid, userName } from './core.js';
-import { openSheet, persist } from './chatlist.js';
+import { guardBack, guardForm, openSheet, persist } from './chatlist.js';
 import { saveSettings } from '../store.js';
 import { streamChat } from '../api.js';
 import { parseTracker } from '../tracker.js';
@@ -234,6 +234,48 @@ async function tryStage(html, { text = 'She smiles and takes your hand.', data =
     frame.remove();
   }
 }
+// ---------- a stage that came with a character card (decision 613) ----------
+/** What goes into the card of a character with this stage. */
+const stageCard = (id) => {
+  const s = byId(id) || READY_STAGES.find((r) => 'ready:' + r.name === id);
+  return s ? { name: s.name, about: s.about || '', html: s.html } : null;
+};
+/** The stage in a card someone made: only its name, a line about it and its page, as text. → or null */
+const stageFromCard = (v) => (v && typeof v.html === 'string' && v.html.trim() && v.html.length <= MAX_HTML ? { name: String(v.name || 'Stage').replace(/\s+/g, ' ').trim().slice(0, 40) || 'Stage', about: String(v.about || '').replace(/\s+/g, ' ').trim().slice(0, 200), html: v.html } : null);
+let offered = null; // { resolve }
+const answer = (yes) => {
+  const o = offered;
+  offered = null;
+  openSheet('#stage-ask-sheet', false);
+  o?.resolve(yes);
+};
+/** Asks whether to add it, with its code to read. → the stage's id, or '' – a page you have already is not asked about again. */
+async function offerStage(s, who) {
+  const have = state.settings.stages.find((x) => x.html === s.html);
+  if (have) return have.id;
+  const ready = readyLeft().find((r) => r.html === s.html);
+  if (ready) return takeReady(ready);
+  offered?.resolve(false);
+  $('#sa-title').textContent = `Add the stage “${s.name}”?`;
+  $('#sa-who').textContent = `It came with ${who}'s card. New chats with ${who} would start with it.`;
+  $('#sa-about').textContent = s.about;
+  $('#sa-about').hidden = !s.about;
+  $('#sa-code').textContent = s.html;
+  const yes = await new Promise((resolve) => {
+    offered = { resolve };
+    openSheet('#stage-ask-sheet', true);
+  });
+  if (!yes) return '';
+  const name = state.settings.stages.some((x) => x.name.toLowerCase() === s.name.toLowerCase()) ? `${s.name} (${who})`.slice(0, 60) : s.name;
+  const made = { id: 'st_' + uid().slice(0, 8), name, about: s.about, html: s.html, at: Date.now() };
+  state.settings.stages.push(made);
+  saveSettings(state.settings);
+  return made.id;
+}
+$('#sa-go').onclick = () => answer(true);
+$('#sa-no').onclick = () => answer(false);
+// closed another way: it is left out
+new MutationObserver(() => offered && !$('#stage-ask-sheet').classList.contains('open') && answer(false)).observe($('#stage-ask-sheet'), { attributes: true, attributeFilter: ['class'] });
 const usersOf = (id) => state.settings.personas.filter((p) => p.stageId === id);
 /** For the agents' tools read_stage and save_stage (creatortools.js). */
 hooks.stages = {
@@ -242,6 +284,9 @@ hooks.stages = {
   read: (id) => byId(id)?.html ?? READY_STAGES.find((r) => 'ready:' + r.name === id)?.html ?? null,
   nameOf: (id) => byId(id)?.name || '',
   try: tryStage,
+  card: stageCard,
+  fromCard: stageFromCard,
+  offer: offerStage,
   max: MAX_HTML,
   save: ({ id, name, html, personaId }) => {
     const have = id ? byId(hooks.stageTake(id)) : null;
@@ -262,12 +307,13 @@ function edit(s) {
   $('#stage-e-wish').value = '';
   $('#stage-e-del').hidden = !byId(s.id);
   render();
+  guardForm($('#stage-edit'));
 }
 $('#stage-new').onclick = () => edit({ id: 'st_' + uid().slice(0, 8), name: '', html: '' });
-$('#stage-e-back').onclick = () => {
+guardBack('#stage-e-back', '#stage-edit', () => {
   editing = null;
   render();
-};
+});
 $('#stage-e-file').onchange = async (e) => {
   const f = e.target.files?.[0];
   e.target.value = '';

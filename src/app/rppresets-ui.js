@@ -1,7 +1,7 @@
 // 🎛 Roleplay presets: the preset bar on Settings › Roleplay presets, and the picker in a chat's sheet.
 // The page's fields always show the preset being edited; Standard is the page's own values (settings.prefs).
 import { saveSettings } from '../store.js';
-import { PRESET_FIELDS, STARTERS, activePreset, exportPreset, importPreset, makePreset, presetById, presets } from '../rppresets.js';
+import { COMMON_EFFORTS, PRESET_FIELDS, STARTERS, activePreset, exportPreset, importPreset, makePreset, presetById, presets } from '../rppresets.js';
 import { persist } from './chatlist.js';
 import { $, effortOptions, hooks, pref, state, toast } from './core.js';
 import { CC_MODEL, isCcModel } from '../api.js';
@@ -43,8 +43,12 @@ function fillModelSelects(v) {
   fillEffort(v);
 }
 function fillEffort(v = valuesOf(editing)) {
-  const m = state.models.find((x) => x.id === $('#rp-preset-model').value);
-  const opts = effortOptions(m);
+  const id = $('#rp-preset-model').value;
+  const m = state.models.find((x) => x.id === id);
+  // Claude Code's models have levels too, and a preset that leaves the model to the chat can still set one – for an
+  // Antigravity or Codex roleplay as well (decision 608)
+  let opts = isCcModel(id) ? hooks.ccEfforts?.(id.slice(CC_MODEL.length)) || [] : id ? effortOptions(m) : COMMON_EFFORTS;
+  if (v.effort && !opts.includes(v.effort) && (v.model || '') === id && !m) opts = [...opts, v.effort]; // one the tool set
   $('#rp-preset-effort-row').hidden = !editing || !opts.length;
   const sel = $('#rp-preset-effort');
   sel.innerHTML = '';
@@ -112,7 +116,7 @@ export function capturePreset(prefsBefore, samplersBefore) {
   S().rpSamplers = samplersBefore;
   const model = $('#rp-preset-model').value || '';
   // a model that is not in the list right now offers no efforts on the page: its own is kept, not read as "default"
-  const away = model && model === p.model && !state.models.some((m) => m.id === model);
+  const away = model && model === p.model && !state.models.some((m) => m.id === model) && !(hooks.ccJobModels?.() || []).some(([id]) => id === model);
   p.effort = away ? p.effort || '' : $('#rp-preset-effort').value || '';
   p.model = model;
 }

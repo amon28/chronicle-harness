@@ -293,6 +293,16 @@ public class ChubBrowserActivity extends Activity {
             }
         });
         web.setWebViewClient(new WebViewClient() {
+            // the page's renderer crashed or was killed for memory. Every WebView of the app shares it, and Android closes
+            // the whole app – with the reply being written – unless each of them answers this (decision 606)
+            @Override
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail d) {
+                toast("The page crashed – open the site again");
+                finishWithResult(); // what was downloaded or imported so far is handed over
+                if (view.getParent() instanceof ViewGroup) ((ViewGroup) view.getParent()).removeView(view); // destroyed in onDestroy
+                return true;
+            }
+
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 Uri u = req.getUrl();
@@ -600,6 +610,11 @@ public class ChubBrowserActivity extends Activity {
     private void goBackOrLeave() {
         if (web != null && web.canGoBack()) web.goBack();
         else finishWithResult();
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, android.content.Intent data) {
+        if (!AppLock.result(request, result)) super.onActivityResult(request, result, data); // decision 610
     }
 
     @Override

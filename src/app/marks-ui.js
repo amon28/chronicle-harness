@@ -4,6 +4,7 @@ import { avatarEl } from '../personas.js';
 import { conversations } from '../store.js';
 import { openDrawer, openSheet, persist, selectConv } from './chatlist.js';
 import { $, chatPersona, convIsRp, el, hooks, iconOnly, personaById, state, toast } from './core.js';
+import { chatShut } from './lock-ui.js';
 import { msgNode, reachMessage, setStick } from './render.js';
 
 let where = 'all';
@@ -19,7 +20,7 @@ hooks.toggleStar = async (conv, m) => {
 /** Every bookmark, the newest first: [{ c, m, i, alt? }] (alt: the version of the reply it is on) */
 export function bookmarks(convs) {
   const out = [];
-  for (const c of convs)
+  for (const c of convs.filter((x) => !chatShut(x))) // not from a locked chat (decision 610)
     (c.messages || []).forEach((m, i) => {
       if (m.star) out.push({ c, m, i });
       // a version of the reply that is not the one shown keeps its own mark (decision 596)
@@ -28,6 +29,7 @@ export function bookmarks(convs) {
   return out.sort((a, b) => b.m.star - a.m.star);
 }
 /** Open a chat at one of its messages. */
+hooks.goToMessage = (c, i, alt) => goToMessage(c, i, alt);
 async function goToMessage(c, i, alt) {
   openSheet('#marks-sheet', false);
   openDrawer(false);
@@ -59,7 +61,7 @@ function draw() {
   $('#marks-search').hidden = all.length < 8;
   const box = $('#marks-list');
   box.replaceChildren();
-  if (!list.length) return box.append(el('p', 'hint', all.length ? 'None here.' : 'Nothing yet. Tap ⋯ under a message and then ⭐ Bookmark.'));
+  if (!list.length) return box.append(el('p', 'hint', all.length ? 'None here.' : 'Nothing yet. Tap ⋯ under a message and then ⭐ Bookmark. A bookmarked message is also kept word for word when its chat is summed up.'));
   for (const { c, m, i, alt } of list) {
     const row = el('div', 'mark-row');
     const b = el('button', 'search-hit-item');

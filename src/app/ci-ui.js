@@ -4,7 +4,8 @@ import { $, el, hooks, pref, state, toast } from './core.js';
 import { saveSettings } from '../store.js';
 import { openSheet, persist } from './chatlist.js';
 import { githubAuth } from '../github.js';
-import { failedLine, fixMessage, KEEP, latestPush, live, look, nextLook, pushesIn, repoOf, shortRef } from '../ciwatch.js';
+import { askGit, canUseShell } from '../shell.js';
+import { failedLine, fixMessage, KEEP, latestPush, live, look, nextLook, pushedScript, pushesIn, repoOf, rerunFailed, shortRef, silentPush } from '../ciwatch.js';
 
 const FIX = '🔧 Fix it';
 const lookMs = (w) => globalThis.__ocmCiMs || nextLook(w);
@@ -32,7 +33,14 @@ hooks.ciFollow = (conv, pushes, { asked = false } = {}) => {
   schedule(globalThis.__ocmCiMs || 8000);
 };
 /** A command's output: did it push to GitHub? at: when it ran – an agent's turn is read at its end (decision 596). */
-hooks.ciSaw = (conv, output, at) => {
+hooks.ciSaw = (conv, output, at, { command = '', cwd = null } = {}) => {
+  // git push -q says nothing (decision 611): git is asked what the other side has now
+  const quiet = command && canUseShell() && pref('ciFollow') !== false && githubAuth()?.token && silentPush(command, output || '');
+  if (quiet)
+    return void Promise.resolve(typeof cwd === 'function' ? cwd() : cwd)
+      .then((d) => askGit(conv.id, pushedScript(quiet, d || '/workspace')))
+      .then((said) => said && hooks.ciSaw(conv, said, at))
+      .catch(() => {});
   if (!/github\.com/i.test(output || '')) return;
   const p = pushesIn(output);
   if (p.length) hooks.ciFollow(conv, at ? p.map((x) => ({ ...x, at })) : p);
@@ -130,7 +138,23 @@ function renderSheet() {
     if (w.state === 'failed') {
       const b = el('button', 'primary-btn small', FIX);
       b.onclick = () => fix(conv, w);
-      acts.append(b);
+      // decision 611: a test that fails now and then, a download that broke – only ever from this button
+      const again = el('button', 'ghost-btn small ci-rerun', '🔁 Re-run failed jobs');
+      again.onclick = async () => {
+        again.disabled = true;
+        try {
+          await rerunFailed(w);
+          toast('GitHub is running the failed jobs again');
+        } catch (e) {
+          again.disabled = false;
+          return toast(String(e?.message || e), 6000);
+        }
+        changed(conv);
+        renderSheet();
+        setHold();
+        schedule(globalThis.__ocmCiMs || 15000);
+      };
+      acts.append(b, again);
     }
     const url = w.failed?.[0]?.url || w.runs?.[0]?.url;
     if (/^https:\/\/github\.com\//.test(url || '')) {

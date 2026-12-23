@@ -21,13 +21,13 @@ describe('study snippets', () => {
     ensureSnippets(s);
     const quiz = matchCommand('/quiz photosynthesis', s.snippets);
     expect(applySnippet(quiz.snippet, quiz.rest)).toMatch(/ask_user[\s\S]*multiple-choice[\s\S]*score[\s\S]*photosynthesis$/);
-    expect(matchCommand('/flashcards x', s.snippets).snippet.text).toContain('/workspace/output/flashcards.csv');
+    expect(matchCommand('/flashcards x', s.snippets).snippet.text).toContain('```cards');
     expect(matchCommand('/explain-error x', s.snippets).snippet.text).toMatch(/beginner[\s\S]*step by step/);
   });
   it('an existing list gets them once, after the older steps, and keeps its own /quiz', () => {
     const old = { snippetsV: 3, snippets: [{ id: 's_continue', cmd: 'continue', text: 'Continue.', bar: 'rp' }, { id: 'mine', cmd: 'quiz', text: 'my quiz' }] };
     expect(ensureSnippets(old)).toBe(true);
-    expect(old.snippetsV).toBe(5);
+    expect(old.snippetsV).toBe(6);
     expect(old.snippets[0].bar).toBeUndefined(); // the v4 step still ran
     expect(old.snippets.filter((x) => x.cmd === 'quiz')).toEqual([{ id: 'mine', cmd: 'quiz', text: 'my quiz' }]);
     expect(old.snippets.map((x) => x.cmd)).toEqual(['continue', 'quiz', 'flashcards', 'explain-error']);

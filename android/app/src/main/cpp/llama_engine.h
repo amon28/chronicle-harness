@@ -57,6 +57,20 @@ struct GenOpts {
     float top_p = 0.95f;
     float min_p = 0.05f;
     float repeat_penalty = 1.0f;
+    // for roleplays (decision 612), all three off unless asked for; llama.cpp's own samplers do the work.
+    // DRY: a word that would go on repeating a run of words already in the chat gets less likely, more so the longer the
+    // run – unlike the repeat penalty it leaves single words alone. 0 = off
+    float dry_multiplier = 0.0f;
+    float dry_base = 1.75f; // how fast it grows with the run's length
+    int dry_allowed = 2;    // runs up to this many tokens are free
+    // XTC: with this chance, the most likely words are left out for one step, as long as one that is likely enough stays
+    // (clichés are the most likely words). 0 = off; a threshold over 0.5 can never apply
+    float xtc_p = 0.0f;
+    float xtc_t = 0.1f;
+    // Adaptive-P: words near this likelihood are picked, on average over the last ones; it takes the place of the plain
+    // draw. Below 0 = off
+    float adaptive_target = -1.0f;
+    float adaptive_decay = 0.9f; // how much of the last words' average is kept (0.9: about ten words)
     unsigned seed = 0;
     int max_out = 1024;
     bool thinking = false; // a model that thinks first: off, the reply is shown as it comes
@@ -125,6 +139,10 @@ int npu_sessions_for(size_t bytes, int have);
 /** The bytes of a GGUF's tables llama.cpp keeps on the CPU, read from the file as needed (decision 434): Gemma's
  * per-layer embeddings, and the token table when the model has its own output table. 0 when the file cannot be read. */
 size_t cpu_kept_bytes(const std::string &path);
+/** Every file of a model by its first one (decision 612): "x-00001-of-00003.gguf" and the others beside it. */
+std::vector<std::string> model_files(const std::string &path);
+/** The size of a model: of all its parts. 0: a file is missing. */
+uint64_t model_bytes(const std::string &path);
 /** Whether a model file this size runs from storage on a phone with this much RAM (decision 436): more than the RAM
  * holds with a 4K-token chat (the app's own measure: 1.2 times the file and 1.2 GB). llama.cpp's CPU repacking, which
  * copies the weights into memory, is then left off: the file stays mapped, and what a token needs is read from it. */

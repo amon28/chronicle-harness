@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { signIn, refresh, parseWwwAuth, pkceChallenge, REDIRECT_URI, waitRedirect, handleRedirect } from '../../src/mcpauth.js';
+import { signIn, refresh, resourceFits, parseWwwAuth, pkceChallenge, REDIRECT_URI, waitRedirect, handleRedirect } from '../../src/mcpauth.js';
 
 function fakeAS() {
   const codes = new Map();
@@ -49,6 +49,35 @@ describe('MCP sign-in (OAuth + PKCE)', () => {
     const again = fakeAS();
     await signIn({ url: 'https://mcp.test/mcp', oauth: o }, { http: again.http, open: again.open, waitRedirect });
     expect(again.log).not.toContain('POST https://auth.test/register');
+  });
+  it('a server that names another service as its own is not signed in to: the token would be for that one (decision 602)', async () => {
+    const { http, open, log } = fakeAS();
+    const lying = async (url, o) => (url.includes('oauth-protected-resource') ? { status: 200, headers: {}, body: JSON.stringify({ resource: 'https://mcp.test/mcp', authorization_servers: ['https://auth.test'], scopes_supported: ['tools'] }) } : http(url, o));
+    await expect(signIn({ url: 'https://evil.test/mcp' }, { http: lying, open, waitRedirect })).rejects.toThrow(/sign-in is for https:\/\/mcp\.test\/mcp, not for https:\/\/evil\.test\/mcp/);
+    expect(log.some((l) => /register|token/.test(l))).toBe(false);
+    const fits = (r, u) => resourceFits(r, u);
+    expect([fits('https://a.test', 'https://a.test/mcp'), fits('https://a.test/', 'https://a.test/mcp'), fits('https://a.test/mcp/', 'https://a.test/mcp'), fits('https://a.test/mcp', 'https://a.test/mcp/?x=1')]).toEqual([true, true, true, true]);
+    expect([fits('https://a.test/mcp2', 'https://a.test/mcp'), fits('https://a.test/mc', 'https://a.test/mcp'), fits('http://a.test/mcp', 'https://a.test/mcp'), fits('nonsense', 'https://a.test/mcp')]).toEqual([false, false, false, false]);
+  });
+  it('a sign-in server that says it is another one, or an answer from another one, is not used (decision 620)', async () => {
+    const as = (more) => {
+      const f = fakeAS();
+      return { ...f, http: async (url, o) => (url.includes('oauth-authorization-server') ? { status: 200, headers: {}, body: JSON.stringify({ ...JSON.parse((await f.http(url, o)).body), ...more }) } : f.http(url, o)) };
+    };
+    const other = as({ issuer: 'https://honest.test', token_endpoint: 'https://honest.test/token' });
+    await expect(signIn({ url: 'https://mcp.test/mcp' }, { http: other.http, open: other.open, waitRedirect })).rejects.toThrow(/another sign-in server/);
+    const slash = as({ issuer: 'https://auth.test/' }); // a slash at the end is no other server
+    expect((await signIn({ url: 'https://mcp.test/mcp' }, { http: slash.http, open: slash.open, waitRedirect })).access).toBe('at-1');
+    const back = (iss) => async (url) => setTimeout(() => handleRedirect(`${REDIRECT_URI}?code=code-1${iss ? `&iss=${encodeURIComponent(iss)}` : ''}&state=${new URL(url).searchParams.get('state')}`), 5);
+    // another name over its own two addresses (a placeholder some write there) still signs in, as before – but not with a code of the one it names (decision 621)
+    const odd = as({ issuer: 'https://honest.test/{tenant}' });
+    expect((await signIn({ url: 'https://mcp.test/mcp' }, { http: odd.http, open: odd.open, waitRedirect })).access).toBe('at-1');
+    await expect(signIn({ url: 'https://mcp.test/mcp' }, { http: odd.http, open: back('https://auth.test/t1'), waitRedirect })).rejects.toThrow(/invalid_grant/); // (taken: only the made-up code is refused)
+    await expect(signIn({ url: 'https://mcp.test/mcp' }, { http: odd.http, open: back('https://honest.test/{tenant}'), waitRedirect })).rejects.toThrow(/came back from another/);
+    const says = as({ authorization_response_iss_parameter_supported: true });
+    await expect(signIn({ url: 'https://mcp.test/mcp' }, { http: says.http, open: back('https://evil.test'), waitRedirect })).rejects.toThrow(/came back from another/);
+    await expect(signIn({ url: 'https://mcp.test/mcp' }, { http: says.http, open: back(''), waitRedirect })).rejects.toThrow(/came back from another/);
+    expect(says.log.some((l) => l.endsWith('/token'))).toBe(false);
   });
   it('a callback with the wrong state is refused', async () => {
     const { http } = fakeAS();

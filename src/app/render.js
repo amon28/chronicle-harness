@@ -1,9 +1,13 @@
 // Rendering the chat: message bubbles, character art, tool cards, lazy loading, in-chat search,
 // the context meter and the HTML preview.
+import { clipArgs, foldedSteps } from '../foldcontext.js';
+import { pruneBoundary, trimResult } from '../context.js';
+import { bigParts, canShorten, toolGroups } from '../ctxparts.js';
+import { agentModelValue, agentOfModel } from '../phoneagents.js';
 import { isPicRef, picDataUrl, picSrc, releasePicUrls, setPicImg } from '../picstore.js';
 import { toolBlock } from '../localtools.js';
 import { mcpDestructive } from '../mcphints.js';
-import { fmtResume } from '../autoresume.js';
+import { fmtResume, sameResumer } from '../autoresume.js';
 import { parseChoices, stripChoices } from '../choices.js';
 import { picStreamText as picText, withPicSlots } from '../rppics.js';
 import { voiceAsText, withVoiceSlots } from '../voicetag.js';
@@ -15,12 +19,13 @@ import { cleanPath } from '../sandbox.js';
 import { wsPathIn as wsPath } from './wspath.js';
 import { liveByMsg, liveImageNode } from './imagelive.js';
 import { fileToPrompt } from '../files.js';
-import { renderUserText, previewDoc, hydrateRich, richBlocks } from '../markdown.js';
+import { renderUserText, previewDoc, hydrateRich, loadWebPic, richBlocks, showTapped } from '../markdown.js';
 import { cardPicKey } from '../cardpics.js';
 import { memoryBlock } from '../memory.js';
 import { groupBlock } from '../group.js';
 import { toolsSystemPrompt, TOOL_LABELS } from '../tools.js';
-import { expandMacros, DEFAULT_MAIN, RP_GUIDE } from '../rp.js';
+import { starredBlock } from '../starred.js';
+import { expandMacros, onlyLooking, DEFAULT_MAIN, RP_GUIDE } from '../rp.js';
 import { avatarEl } from '../personas.js';
 import { openSheet, persist, selectConv } from './chatlist.js';
 import { makeSortable } from './sortable.js';
@@ -28,9 +33,11 @@ import { fileChip, openModels } from './composer.js';
 import { applyRegexScripts } from '../regexscripts.js';
 import { schedParts, whenWords } from '../schedmsg.js';
 import { $, appMode, cardFor, chatPersona, chatPrompt, convIsRp, copyText, el, fmtTokens, fmtUsage, groupMembers, hooks, iconOnly, isGroup, mdOpts, memoryOn, personaById, personas, pref, renderMarkdown, rpPersonaFlag, state, toast, toolsOn, userPersona } from './core.js';
+import { chatTitle } from './lock-ui.js';
 import { undoFileChanges, apiMessages, autoGrow, contextLimit, continueReply, undoMemory, openMsgMenu, editMessage, editReply, loreFor, nextSpeaker, pager, regenerate, rpCtx, storyOn, switchAlt, switchVersion } from './engine.js';
 import { openExternal, openImageViewer, openMemory, openWsFile, wsCacheSync } from './extras.js';
 import { isCreditsOut } from '../anthropic.js';
+import { folderBlock } from '../folders.js';
 import { openChatSheet, openGroupEditor, openPersonaEditor } from './personas-ui.js';
 import { openSettings } from './settings.js';
 
@@ -550,9 +557,9 @@ function renderMentionBar() {
   next.onclick = () => nextSpeaker();
   bar.append(next);
   const talk = hooks.autoTalk?.();
-  const auto = el('button', 'mention-chip next' + (talk ? ' on' : ''), talk ? `⏹ Auto ${talk.n}/10` : '⏵ Auto');
+  const auto = el('button', 'mention-chip next' + (talk ? ' on' : ''), talk ? `⏹ Auto ${talk.n}/${hooks.autoTurns()}` : '⏵ Auto');
   auto.id = 'auto-talk';
-  auto.title = 'The members go on talking by themselves, up to 10 replies – tap again, or write something, to stop';
+  auto.title = `The members go on talking by themselves, up to ${hooks.autoTurns()} replies (Settings › Roleplay) – tap again, or write something, to stop`;
   auto.onclick = () => hooks.toggleAutoTalk?.();
   bar.append(auto);
   const add = el('button', 'mention-chip add', '＋');
@@ -624,7 +631,7 @@ function messageNode(msg, index, reuse = null) {
       const card = el('div', 'sched-card');
       const live = tasks.some((t) => t.id === p.id);
       const head = el('div', 'sched-head');
-      head.append(el('span', 'sched-kind', p.kind === 'trigger' ? '⚡ Trigger' : p.kind === 'check' ? '⏰ Scheduled check' : '⏰ Scheduled task'), el('span', 'sched-when', [whenWords(p.when), live ? '' : 'no longer scheduled'].filter(Boolean).join(' · ')));
+      head.append(el('span', 'sched-kind', p.kind === 'trigger' ? '⚡ Trigger' : p.kind === 'watch' ? '⏰ Watch' : p.kind === 'check' ? '⏰ Scheduled check' : '⏰ Scheduled task'), el('span', 'sched-when', [whenWords(p.when), live ? '' : 'no longer scheduled'].filter(Boolean).join(' · ')));
       const manage = iconOnly('⚙', 'Scheduled tasks', 'act act-icon sched-manage');
       manage.onclick = () => hooks.openScheduled?.();
       head.append(manage);
@@ -664,13 +671,15 @@ function messageNode(msg, index, reuse = null) {
     }
     if (msg.content) {
       const t = el('div', 'user-text md');
-      t.innerHTML = renderUserText(rxShow(msg.content, 'user', msg.personaId), mdOpts(false));
+      t.innerHTML = renderUserText(rxShow(hooks.shownText?.(msg) ?? msg.content, 'user', msg.personaId), mdOpts(false));
       if (t.querySelector('.code-wrap')) bubble.classList.add('has-code');
       bubble.append(t);
+      const tr = hooks.trRow?.(msg); // decision 613: what was sent, one tap away
+      if (tr) bubble.append(tr);
     }
     node.append(bubble);
     const actions = el('div', 'msg-actions user-actions');
-    const copy = iconAct('copy', 'Copy', () => copyText(msg.content || ''));
+    const copy = iconAct('copy', 'Copy', () => copyText(hooks.shownText?.(msg) ?? (msg.content || '')));
     const edit = iconAct('edit', 'Edit', () => editMessage(state.current.messages.indexOf(msg)));
     if (msg.versions?.length > 1) actions.append(pager(msg.vIndex, msg.versions.length, () => switchVersion(index, -1), () => switchVersion(index, 1)));
     const more = el('button', 'act act-more', '⋯');
@@ -695,7 +704,7 @@ function messageNode(msg, index, reuse = null) {
     if (msg.at && !msg.streaming) who.append(timeEl(msg.at));
     col.append(who);
     // the portrait for the reply's mood (decision 414), once it is written
-    if (!msg.streaming && msg.content && state.current && convIsRp(state.current)) showPortrait(p, msg.content, av, who);
+    if (!msg.streaming && msg.content && state.current && convIsRp(state.current)) showPortrait(p, msg.content, av, who, msg);
     const thinking = pref('thinking');
     if (msg.reasoning && thinking !== 'hidden') {
       const det = el('details', 'reasoning');
@@ -713,6 +722,7 @@ function messageNode(msg, index, reuse = null) {
       col.append(...toolRun(run, cache));
       run = [];
     };
+    const folded = foldedSteps(msg.rounds);
     (msg.rounds || []).forEach((r, ri) => {
       if (r.content?.trim()) {
         flush();
@@ -735,17 +745,30 @@ function messageNode(msg, index, reuse = null) {
         }
         else col.append(el('div', 'steer-note', `↪ You added: ${r.steer}`));
       }
+      if (ri === folded - 1) {
+        flush();
+        // the same node while the reply is written: opened, it stays open
+        col.append(
+          cachedNode(cache, 'fold' + ri, [r.fold], () => {
+            const d = el('details', 'steer-note fold-note');
+            d.append(el('summary', null, `📝 The ${folded === 1 ? 'step' : `${folded} steps`} above ${folded === 1 ? 'is' : 'are'} sent to the model as a short record now, so this reply can go on. Nothing is deleted.`), el('div', 'fold-text', r.fold));
+            return d;
+          }),
+        );
+      }
     });
     (msg.live || []).forEach((c, li) => run.push({ c: { ...c, status: 'writing' }, k: `live.${li}` }));
     flush();
+    const mySide = msg.streaming ? msg.content : (hooks.shownText?.(msg) ?? msg.content); // decision 613: your language, when it is translated
     const body = el('div', 'md');
     if (msg.streaming) streamInto(body, msg, reuse);
     else {
       // a picture tag (decision 413) becomes a card: the picture, or its Draw button
       const nonce = Math.random().toString(36).slice(2, 8);
-      const voices = withVoiceSlots(rxShow(stripChoices(msg.content), 'ai', msg.personaId), nonce); // decision 568
+      const voices = withVoiceSlots(rxShow(stripChoices(mySide), 'ai', msg.personaId), nonce); // decision 568
       const slots = withPicSlots(voices.text, nonce);
-      setReplyHtml(body, renderMarkdown(slots.text));
+      if (msg.findings && hooks.findingsCard) body.append(hooks.findingsCard(msg)); // a /review: its findings as cards (decision 611)
+      else body.innerHTML = renderMarkdown(slots.text);
       markWsPaths(body);
       hooks.markNames?.(body); // decision 523: the story's people, tappable
       if (slots.tags.length) fillPics(body, msg, slots.tags, nonce);
@@ -754,7 +777,10 @@ function messageNode(msg, index, reuse = null) {
     const busyTool = (msg.rounds || []).some((r) => r.calls.some((c) => c.status === 'running')) || msg.live?.length;
     if (msg.streaming && !msg.content && !busyTool && (!msg.reasoning || thinking === 'hidden'))
       body.innerHTML = `<span class="dots"><i></i><i></i><i></i></span>${msg.reasoning ? '<span class="dots-label">thinking</span>' : ''}`;
+    if (msg.council && hooks.councilNode) col.append(hooks.councilNode(msg)); // /council: each model's own answer (decision 616)
     col.append(body);
+    const trRow = hooks.trRow?.(msg);
+    if (trRow) col.append(trRow);
     // pictures the assistant showed you (show_image, decision 225): under the reply, not folded into the tool steps
     const shown = [...(msg.rounds || []).flatMap((r) => r.calls.filter((c) => (c.name === 'show_image' || c.name === 'make_image') && c.display?.shown?.length).map((c) => c.display)), ...(msg.shownImages || [])];
     for (const d of shown) {
@@ -774,6 +800,9 @@ function messageNode(msg, index, reuse = null) {
     // voice messages and sounds the assistant sent (decisions 568, 570)
     const sent = [...(msg.rounds || []).flatMap((r) => r.calls.filter((c) => c.name === 'send_audio' || c.name === 'send_voice').map((c) => c.display?.clip)), ...(msg.shownClips || [])];
     for (const c of sent) if (c?.text || c?.path) col.append(voiceClip(c, { personaId: msg.personaId }));
+    const ov = msg.overview && !msg.streaming && hooks.overviewNode?.(msg); // ▶ in two voices, and the sound file (decision 619)
+    if (ov) col.append(ov);
+    if (msg.recap && !msg.streaming && hooks.recapChats) col.append(hooks.recapChats(msg)); // /recap: the chats it is about (decision 616)
     // a picture being made on the phone for this reply (decision 314): the picture so far, a slow bar and the step
     const lp = liveByMsg.get(msg);
     if (lp) {
@@ -784,9 +813,11 @@ function messageNode(msg, index, reuse = null) {
     const choices = !msg.streaming && index === state.current.messages.length - 1 ? parseChoices(msg.content) : [];
     if (choices.length) {
       const row = el('div', 'choice-chips');
-      for (const c of choices) {
-        const b = el('button', 'chip choice', c);
-        b.onclick = () => hooks.pickChoice?.(c);
+      const said = parseChoices(mySide); // the same options in your language, when all of them came back
+      const label = said.length === choices.length ? said : choices;
+      for (const [i, c] of choices.entries()) {
+        const b = el('button', 'chip choice', label[i]);
+        b.onclick = () => hooks.pickChoice?.(label[i], c);
         row.append(b);
       }
       col.append(row);
@@ -820,10 +851,30 @@ function messageNode(msg, index, reuse = null) {
       col.append(row);
     }
     if (msg.error && state.current?.resumeAt && index === state.current.messages.length - 1) {
-      const row = el('div', 'msg-resume', `Tries again at ${fmtResume(state.current.resumeAt)}, when your allowance resets. `);
+      // an agent starts over with your message (decision 608); a model goes on from its finished steps
+      const agent = state.current.resumeOf && hooks.phoneAgentName?.(state.current);
+      const row = el('div', 'msg-resume', agent ? `Sends your message again at ${fmtResume(state.current.resumeAt)}, when your ${agent} limit resets. ` : `Tries again at ${fmtResume(state.current.resumeAt)}, when your allowance resets. `);
       const x = el('button', 'link-btn', 'Cancel');
       x.onclick = () => hooks.cancelResume?.(state.current);
       row.append(x);
+      col.append(row);
+    }
+    // an agent's limit, with that switch off: once for this message, by your tap (decision 608)
+    if (msg.error && state.current?.resumeOffer > Date.now() && index === state.current.messages.length - 1 && sameResumer(state.current)) {
+      const row = el('div', 'msg-resume', `Your ${hooks.phoneAgentName?.(state.current) || 'plan'} limit resets at ${fmtResume(state.current.resumeOffer)}. `);
+      const go = el('button', 'link-btn', 'Send my message again then');
+      go.onclick = () => hooks.acceptResume?.(state.current);
+      row.append(go);
+      col.append(row);
+    }
+    // its spending limit paused it (decision 630): going on gives it the same amount again
+    if (msg.paused && !msg.streaming && index === state.current.messages.length - 1) {
+      const row = el('div', 'msg-resume paused-row', '⏸ Your limit for one reply. ');
+      const go = el('button', 'act', '▶ Continue');
+      go.onclick = () => hooks.goOnPaused?.();
+      const set = el('button', 'link-btn', 'Change the limit');
+      set.onclick = () => hooks.openUsage?.();
+      row.append(go, ' ', set);
       col.append(row);
     }
     if (msg.cut && !msg.streaming) {
@@ -839,7 +890,8 @@ function messageNode(msg, index, reuse = null) {
         const go = el('button', 'act', '▶ Resume');
         go.onclick = () => hooks.resumeReply?.();
         note.append(go);
-      } else if (index === state.current.messages.length - 1 && msg.content?.trim()) {
+      } else if (index === state.current.messages.length - 1 && (msg.content?.trim() || (state.current.acp && msg.acpParts?.length))) {
+        // (an agent of its own cut off at a tool step, no text yet: its session goes on – there was no button, decision 611)
         const go = el('button', 'act', '↻ Continue');
         go.onclick = continueReply;
         note.append(go);
@@ -859,16 +911,16 @@ function messageNode(msg, index, reuse = null) {
     }
     if (!msg.streaming) {
       const actions = el('div', 'msg-actions');
-      actions.append(iconAct('copy', 'Copy', () => copyText(msg.content || '')));
+      actions.append(iconAct('copy', 'Copy', () => copyText(mySide || '')));
       const here = () => state.current.messages.indexOf(msg); // by message, not by the position it had when drawn
       actions.append(iconAct('edit', 'Edit', () => editReply(here(), node)));
-      if (index === state.current.messages.length - 1 && msg.content && !msg.error) actions.append(iconAct('next', 'Continue', continueReply)); // an agent's reply goes on in its session (decision 396)
+      if (index === state.current.messages.length - 1 && msg.content && !msg.error && msg.reviewOf == null && !msg.overview) actions.append(iconAct('next', 'Continue', continueReply)); // an agent's reply goes on in its session (decision 396)
       if (msg.checkpoint && !msg.checkpoint.undone && !msg.streaming) {
         const undo = iconAct('undo', `Undo ${msg.checkpoint.count} file change${msg.checkpoint.count === 1 ? '' : 's'}`, () => undoFileChanges(msg), 'with-count');
         undo.append(el('span', 'act-count', String(msg.checkpoint.count)));
         actions.append(undo);
       }
-      if (msg.alts?.length > 1) actions.append(pager(msg.altIndex, msg.alts.length, () => switchAlt(here(), -1), () => switchAlt(here(), 1), !msg.greeting));
+      if (msg.alts?.length > 1) actions.append(pager(msg.altIndex, msg.alts.length, () => switchAlt(here(), -1), () => switchAlt(here(), 1), !msg.greeting, () => hooks.showVersions?.(here())));
       if (!msg.greeting) actions.append(iconAct('retry', 'Retry', () => (state.stream ? toast('Wait for the reply to finish') : regenerate({ index: here() }))));
       if (hooks.speak && msg.content?.trim()) actions.append(iconAct('speak', 'Read aloud', () => hooks.speak(msg)));
       hooks.modButtons?.(actions, msg);
@@ -974,10 +1026,12 @@ function toolSubject(c) {
   if (c.name === 'web_search') return a.query || '';
   if (c.name === 'places' || c.name === 'phone_status' || c.name === 'phone_control' || c.name === 'take_photo' || c.name === 'usb_storage' || c.name === 'notifications' || c.name === 'messages') return c.display?.path || a.category || a.name || a.action || a.what || '';
   if (c.name === 'save_tool') return 'tool_' + (a.name || '');
-  if (c.name === 'claude_code' || c.name === 'antigravity') return String(a.task || '').replace(/\s+/g, ' ').slice(0, 80);
+  if (c.name === 'claude_code' || c.name === 'antigravity' || c.name === 'codex') return String(a.task || '').replace(/\s+/g, ' ').slice(0, 80);
   if (c.name.startsWith('mcp_') && mcpDestructive(c.name)) return '⚠ its server says this can delete or overwrite · ' + Object.values(a).map((v) => (typeof v === 'string' ? v : JSON.stringify(v))).join(', ').slice(0, 70);
   if (c.name.startsWith('tool_') || c.name.startsWith('mcp_')) return Object.values(a).map((v) => (typeof v === 'string' ? v : JSON.stringify(v))).join(', ').slice(0, 80);
   if (c.name === 'browser') return [a.action, a.url || a.selector || a.text || (a.element != null ? '#' + a.element : '') || a.property].filter(Boolean).join(' ').slice(0, 80);
+  if (c.name === 'find_symbol') return a.name || '';
+  if (c.name === 'shell_job' && a.action === 'send') return `types ${[a.text, a.key].filter(Boolean).join(' ')}`.replace(/\s+/g, ' ').slice(0, 80); // decision 615
   if (c.name === 'fetch_url') return (a.urls || []).map((u) => u.replace(/^https?:\/\/(www\.)?/, '').slice(0, 40)).join(', ');
   if (c.name === 'run_python') return (a.code || c.arguments || '').split('\n').find((l) => l.trim() && !l.startsWith('import') && !l.startsWith('from')) || '';
   return a.path || '';
@@ -1005,10 +1059,15 @@ function changesCard(files) {
     const s = el('summary', null, f.path + ' ');
     s.append(el('span', 'ch-kind', f.kind === 'created' ? 'new ' : f.kind === 'deleted' ? 'deleted ' : ''), el('span', 'ch-add', f.added ? `+${f.added} ` : ''), el('span', 'ch-del', f.removed ? `−${f.removed}` : ''));
     fd.append(s);
-    if (f.diff?.length) fd.append(diffBlock(f.diff));
+    if (f.diff?.length) {
+      const pre = diffBlock(f.diff);
+      hooks.noteLines?.(pre, f.path, f.diff); // tap a line to comment on it (decision 611)
+      fd.append(pre);
+    }
     else fd.append(el('div', 'hint', f.binary ? 'Binary file' : 'No text changes'));
     det.append(fd);
   }
+  if (hooks.notesBar && files.some((f) => f.diff?.length)) det.append(hooks.notesBar());
   return det;
 }
 
@@ -1096,7 +1155,8 @@ function toolRun(run, cache = null) {
     }
     return cachedNode(cache, 'c' + k, [c.name, c.status, c.statusText, c.arguments, c.result, c.error, displayKey(c.display)], build);
   };
-  if (run.length < GROUP_AT) return run.flatMap((x) => [card(x), callGallery(x.c)].filter(Boolean));
+  const page = (x) => hooks.mcpAppBox?.(x.c); // the page its MCP server gave with the result (decision 620)
+  if (run.length < GROUP_AT) return run.flatMap((x) => [card(x), callGallery(x.c), page(x)].filter(Boolean));
   const calls = run.map((x) => x.c);
   const busy = calls.filter((c) => c.status === 'running' || c.status === 'writing');
   const failed = calls.filter((c) => c.status === 'error').length;
@@ -1128,7 +1188,7 @@ function toolRun(run, cache = null) {
   // while the reply streams: the box is told apart by its cards' build numbers – not by reading back its HTML (all its
   // cards) on every update to see whether it changed (258)
   if (cache) det._src = `g:${det.dataset.k}:${[...body.children].map((n) => n._v).join(',')}`;
-  const pics = run.map((x) => callGallery(x.c)).filter(Boolean);
+  const pics = run.flatMap((x) => [callGallery(x.c), page(x)]).filter(Boolean);
   return [det, ...pics];
 }
 
@@ -1166,7 +1226,7 @@ function toolCard(c) {
     if (d.steps?.length) {
       body.append(el('div', 'hint', `${d.calls} tool call${d.calls === 1 ? '' : 's'} from the script:`));
       const ul = el('ul', 'todo-list script-steps');
-      for (const s of d.steps) ul.append(el('li', s.status === 'error' ? 'todo-pending' : 'todo-done', `${s.status === 'error' ? '✗' : s.status === 'running' ? '…' : '✓'} ${s.name}${s.label ? ' · ' + s.label : ''}`));
+      for (const s of d.steps) ul.append(el('li', s.status === 'error' ? 'todo-pending' : 'todo-done', `${s.status === 'error' ? '✗' : s.status === 'running' ? '…' : '✓'} ${s.name === 'delegate' ? '🤝 Helper' : s.name}${s.label ? ' · ' + s.label : ''}`));
       if (d.more) ul.append(el('li', 'dim', `… and ${d.more} more`));
       body.append(ul);
     }
@@ -1191,10 +1251,11 @@ function toolCard(c) {
       ul.append(li);
     });
     body.append(ul);
-  } else if ((c.name === 'delegate' || c.name === 'claude_code' || c.name === 'antigravity') && (d.task || args.task)) {
+  } else if ((c.name === 'delegate' || c.name === 'claude_code' || c.name === 'antigravity' || c.name === 'codex') && (d.task || args.task)) {
     // what the helper (or Claude Code, decision 167) was asked, which steps it took on its own, and what it answered
     if (c.name === 'claude_code') body.append(el('div', 'hint', `${d.path || 'Claude Code'} · in this chat's files, on your Claude plan`));
     else if (c.name === 'antigravity') body.append(el('div', 'hint', `${d.path || 'Antigravity'} · in this chat's files, on your Google account`));
+    else if (c.name === 'codex') body.append(el('div', 'hint', `${d.path || 'Codex'} · in this chat's files, on your ChatGPT account`));
     else body.append(el('div', 'hint', `${d.path ? d.path + ' · ' : ''}${{ read: 'may read', full: 'may run code and write' }[d.mode || args.tools] || 'no tools'}`));
     body.append(el('pre', 'tool-out', String(d.task || args.task).slice(0, 600)));
     if (d.steps?.length) {
@@ -1203,6 +1264,7 @@ function toolCard(c) {
       for (const s of d.steps) ul.append(el('li', s.status === 'error' || s.status === 'not run' ? 'todo-pending' : 'todo-done', `${mark[s.status] || '✓'} ${s.name}${s.label ? ' · ' + s.label : ''}${s.status === 'not run' ? ' (not run)' : ''}`));
       body.append(ul);
     }
+    if (d.copy?.conflicts.length) body.append(el('div', 'tool-checks bad', `⚠ Changed in the chat too, so not written over: ${d.copy.conflicts.join(', ')}. The assistant settles it.`)); // decision 618
     if (d.output) body.append(el('pre', 'tool-out', d.output.slice(0, 3000)));
     else if (c.result) body.append(el('pre', 'tool-out', c.result.slice(0, 3000)));
   } else if (d.diff?.length) {
@@ -1211,6 +1273,12 @@ function toolCard(c) {
     if (d.checks) body.append(el('div', 'tool-checks' + (d.checks.includes('⚠') ? ' bad' : ''), d.checks)); // decision 592
     body.append(diffBlock(d.diff));
   } else if (c.result) body.append(el('pre', 'tool-out', c.result.slice(0, 3000)));
+  // a command that still runs can be typed into (decision 615); the line for it is by the message box, where it stays put
+  if (d.job && d.running && hooks.jobRuns?.(d.job)) {
+    const b = el('button', 'ghost-btn small job-open', '⌨ See it and type into it');
+    b.onclick = () => hooks.openJob(d.job);
+    body.append(b);
+  }
   if (d.error && c.name === 'run_python' && !d.output) body.append(el('pre', 'tool-out err', d.error));
   if (d.files?.length) {
     const files = el('div', 'tool-files');
@@ -1286,7 +1354,7 @@ function callGallery(c) {
 /** A button that opens another chat (one start_chat started, or the one that started this). */
 function chatLink(id, title, label = 'Open') {
   const there = (state.convs || []).find((x) => x.id === id);
-  const b = el('button', 'ghost-btn small chat-link', there ? `↗ ${label} “${there.title || title || 'chat'}”` : `↗ “${title || 'chat'}” (deleted)`);
+  const b = el('button', 'ghost-btn small chat-link', there ? `↗ ${label} “${chatTitle(there, title || 'chat')}”` : `↗ “${title || 'chat'}” (deleted)`);
   b.type = 'button';
   b.disabled = !there;
   b.onclick = () => selectConv(id);
@@ -1348,7 +1416,8 @@ function summaryDivider() {
 function modelName(id) {
   // a background job on Claude Code (decision 169): "Claude Code · Sonnet"
   if (typeof id === 'string' && id.startsWith('claude-code:')) return `Claude Code · ${hooks.ccModelName?.(id.slice(12)) || id.slice(12)}`;
-  if (typeof id === 'string' && id.startsWith('agy:')) return hooks.agyModelName?.(id === 'agy:default' ? '' : id.slice(4)) || id; // decision 594
+  const agent = agentOfModel(id);
+  if (agent) return hooks.phoneAgents?.[agent.id]?.modelName(agentModelValue(id)) || id; // decision 594
   return state.models.find((m) => m.id === id)?.name || id;
 }
 
@@ -1413,43 +1482,10 @@ function fillParts(done, parts) {
     ...parts.map((h) => {
       const d = el('div', 'md-part');
       d.innerHTML = h;
+      showTapped(d);
       return d;
     }),
   );
-}
-/**
- * A finished reply's HTML into its block. Pictures from the web (![](https://…), as Chub cards use) show as they are;
- * with "tap to load" (decision 413) they wait for a tap – loading one tells that site your address. Built in a
- * <template> first: an <img> there loads nothing.
- */
-function setReplyHtml(body, html) {
-  if (pref('webPics') !== 'tap' || !/<img/i.test(html)) {
-    body.innerHTML = html;
-    return;
-  }
-  const t = document.createElement('template');
-  t.innerHTML = html;
-  for (const img of t.content.querySelectorAll('img')) {
-    const src = img.getAttribute('src') || '';
-    if (!/^https?:/i.test(src)) continue;
-    let host = '';
-    try {
-      host = new URL(src).hostname;
-    } catch {
-      continue;
-    }
-    const b = el('button', 'ghost-btn small web-pic-load', `🖼 Load picture from ${host}`);
-    b.type = 'button';
-    b.title = img.getAttribute('alt') || src;
-    b.onclick = () => {
-      const i = el('img');
-      i.src = src;
-      i.alt = img.getAttribute('alt') || '';
-      b.replaceWith(i);
-    };
-    img.replaceWith(b);
-  }
-  body.replaceChildren(t.content);
 }
 
 function streamingHtml(msg) {
@@ -1499,13 +1535,16 @@ function renderMessages({ all = false } = {}) {
   const opening = renderedConv !== state.current;
   const startAt = messagesEl.querySelector(':scope > .empty') && state.current && !state.current.messages?.length ? messagesEl.scrollTop : 0; // the start screen drawn again (another character picked): it stays where you were (decision 586)
   hooks.stageSync?.(); // decision 572: this chat's stage, or none
+  hooks.ambientSync?.(); // decision 613: this chat's background sound, or none
   hooks.modSync?.(); // decision 583: the mods for this kind of chat
   renderedConv = state.current;
+  hooks.parkApps?.(messagesEl);
   messagesEl.innerHTML = '';
   messagesEl.classList.toggle('rp-on', !!(pref('rpColors') && state.current && convIsRp(state.current)));
   if (state.current) {
     try {
-      apiMessages(state.current, { agent: toolsOn(state.current), modelId: hooks.modelFor?.(state.current) }); // sets windowStart for the divider
+      const conv = state.current;
+      onlyLooking(conv, state.settings, () => apiMessages(conv, { agent: toolsOn(conv), modelId: hooks.modelFor?.(conv) }), { window: false }); // sets windowStart for the divider
     } catch {
       /* ignore */
     }
@@ -1642,21 +1681,24 @@ function contextBreakdown(conv = state.current) {
   const wsCount = wsCacheSync(conv.id) ? Object.keys(wsCacheSync(conv.id).files).length : 0;
   const parts = { persona: 0, memory: 0, tools: 0, messages: 0, files: 0, toolResults: 0, images: 0 };
   parts.persona = estTokens(isGroup(conv) ? persona.prompt + groupBlock(persona, groupMembers(conv), conv.group.scenario) : chatPrompt(conv));
-  if (memoryOn(conv, persona)) parts.memory = estTokens(memoryBlock(state.settings.memories, persona.id, conv.id, { rp: convIsRp(conv), limit: pref('memLimit'), query: conv.messages.slice(-3).map((x) => x.content || '').join('\n') }));
-  parts.summary = estTokens(conv.summary?.text);
+  if (memoryOn(conv, persona)) parts.memory = estTokens(memoryBlock(state.settings.memories, persona.id, conv.id, { rp: convIsRp(conv), limit: pref('memLimit'), query: conv.messages.slice(-3).map((x) => x.content || '').join('\n'), ...hooks.memorySims?.(conv, persona) }));
+  parts.summary = estTokens(conv.summary?.text) + estTokens(starredBlock(conv.messages, Math.max(conv.summary?.upto || 0, conv.windowStart || 0))); // with the bookmarked ones among them (609)
   const lb = loreFor(conv, persona);
   parts.lore = estTokens(lb.text + lb.depth.map((d) => d.content).join(''));
   if (persona?.cardMode && persona.card) {
     const c = cardFor(persona, conv);
     parts.persona = estTokens([DEFAULT_MAIN, RP_GUIDE, c.system_prompt, c.description, c.personality, c.scenario, c.mes_example, c.depth_prompt?.prompt, c.post_history_instructions].filter(Boolean).join('\n'));
   }
-  parts.persona += estTokens(userPersona(conv)?.description || '') + estTokens(conv.authorsNote?.text || '');
+  parts.persona += estTokens(folderBlock(state.settings, conv)) + estTokens(userPersona(conv)?.description || '') + estTokens(conv.authorsNote?.text || '');
   // decision 499: the tools as the request sends them (the persona's single tools, and the ones waiting in load_tools)
   // – not every tool of every group on
   const est = agent ? hooks.toolsEstimate?.(conv) : null;
   if (agent && est?.phone) parts.tools = estTokens(toolBlock(est.tools)); // a phone model's small set (decision 299)
   else if (agent && est) parts.tools = estTokens(toolsSystemPrompt(est.opts, wsCount, conv.phoneFolder, hooks.agentMode?.(conv), conv.lastReview) + JSON.stringify(est.tools));
   parts.story = estTokens(conv.story?.text);
+  // results of earlier turns go as a short head (engine.js), so they are counted that way too
+  const keepFrom = agent ? pruneBoundary(conv.messages, 2) : 0;
+  const callSize = (m, c) => estTokens(c.short ? clipArgs(c.arguments) : c.arguments) + estTokens(c.short || conv.messages.indexOf(m) < keepFrom ? trimResult(c.result) : c.result);
   for (const m of conv.messages.slice(Math.max(conv.summary?.upto || 0, conv.windowStart || 0))) {
     if (m.role === 'user') {
       parts.messages += estTokens(m.content);
@@ -1664,14 +1706,17 @@ function contextBreakdown(conv = state.current) {
       parts.images += (m.images?.length || 0) * IMAGE_TOKENS;
     } else {
       parts.messages += estTokens(m.content);
-      for (const r of m.rounds || []) {
+      const folded = foldedSteps(m.rounds); // the steps sent as a record (decision 628)
+      if (folded) parts.messages += estTokens(m.rounds[folded - 1].fold);
+      for (const r of (m.rounds || []).slice(folded)) {
         parts.messages += estTokens(r.content);
-        for (const c of r.calls) parts.toolResults += estTokens(c.arguments) + estTokens(c.result);
+        for (const c of r.calls) parts.toolResults += callSize(m, c);
       }
     }
   }
+  parts.routine = estTokens(hooks.routineNote?.(conv, persona, { switchedOff: true })); // decision 619
   const off = new Set(conv.ctxOff || []);
-  const full = { memory: parts.memory, lore: parts.lore, story: parts.story, examples: persona?.cardMode && persona.card ? estTokens(cardFor(persona, conv).mes_example) : 0 };
+  const full = { routine: parts.routine, memory: parts.memory, lore: parts.lore, story: parts.story, examples: persona?.cardMode && persona.card ? estTokens(cardFor(persona, conv).mes_example) : 0 };
   for (const k of off) if (k in parts) parts[k] = 0;
   if (off.has('examples')) parts.persona = Math.max(0, parts.persona - full.examples);
   for (const m of conv.messages.slice(Math.max(conv.summary?.upto || 0, conv.windowStart || 0))) {
@@ -1679,15 +1724,17 @@ function contextBreakdown(conv = state.current) {
     parts.messages -= estTokens(m.content);
     for (const f of m.files || []) parts.files -= estTokens(fileToPrompt(f, agent));
     parts.images -= (m.images?.length || 0) * IMAGE_TOKENS;
-    for (const r of m.rounds || []) {
+    const folded = foldedSteps(m.rounds);
+    if (folded) parts.messages -= estTokens(m.rounds[folded - 1].fold);
+    for (const r of (m.rounds || []).slice(folded)) {
       parts.messages -= estTokens(r.content);
-      for (const c of r.calls) parts.toolResults -= estTokens(c.arguments) + estTokens(c.result);
+      for (const c of r.calls) parts.toolResults -= callSize(m, c);
     }
   }
   for (const k of ['messages', 'files', 'images', 'toolResults']) parts[k] = Math.max(0, parts[k]);
   const pending = state.pending.reduce((n, a) => n + (a.kind === 'image' ? IMAGE_TOKENS : estTokens(a.text)), 0) + estTokens($('#input').value);
   const total = Object.values(parts).reduce((a, b) => a + b, 0);
-  return { parts, total, pending, persona, full, off };
+  return { parts, total, pending, persona, full, off, near: lb.hits.filter((h) => h.near) };
 }
 
 /** Current context: the real count from the last reply if it used this model, else an estimate. */
@@ -1698,7 +1745,7 @@ function contextNow(conv = state.current) {
   const afterLast = conv.messages.slice(lastIdx + 1).filter((m) => m.role === 'user');
   const exact = lastA?.ctx && lastA.ctx.model === hooks.modelHere(conv)?.model && !isGroup(conv) && !(conv.summary && conv.summary.at > lastA.ctx.at);
   // real count of the last request + estimate for anything added since
-  const tokens = exact ? lastA.ctx.tokens + afterLast.reduce((n, m) => n + estTokens(m.content) + (m.files || []).reduce((k, f) => k + estTokens(fileToPrompt(f, toolsOn(conv))), 0), 0) : b.total;
+  const tokens = exact ? Math.max(0, lastA.ctx.tokens - (lastA.ctx.less || 0)) + afterLast.reduce((n, m) => n + estTokens(m.content) + (m.files || []).reduce((k, f) => k + estTokens(fileToPrompt(f, toolsOn(conv))), 0), 0) : b.total;
   return { tokens, exact, breakdown: b };
 }
 
@@ -1776,23 +1823,100 @@ function toggleBtn(key, isOff) {
  * The context sheet of a Claude Code (or PC agent) chat (decision 173): the same sheet, with what the agent reported –
  * its own context, which Chronicle's limits, breakdown and prompt do not describe.
  */
-// a roleplay on Claude Code: how big the context that goes with a message is, and that it is not repeated (decision 403)
-function rpTurnRow(ag) {
-  if (ag.name !== 'Claude Code') return [];
+// how big the context is that goes with a message to an agent in the phone's Linux – a roleplay's, and what the app
+// remembers (decision 608) – and that it is not repeated (decision 403)
+function rpTurnRow() {
+  if (!hooks.phoneAgentName?.(state.current)) return [];
   let t = null;
   try {
-    t = hooks.rpTurnContext?.(state.current);
+    t = hooks.rpTurnContext?.(state.current, { first: true });
   } catch {
     return [];
   }
   const n = t ? (String(t.before || '').length + String(t.after || '').length) / 3.6 : 0;
+  if (n > 0 && t.rp === false) return [['What the app remembers that fits now (Settings › Memory). Each memory is sent once, and again only when it changes', '~' + fmtTokens(Math.round(n))]];
   // how often it goes again unchanged: Settings › Roleplay (decision 417)
   const v = pref('ccRpRepeat');
   const how = v === 'always' ? 'Sent in full with every message (Settings › Roleplay)' : v === 'never' ? 'Sent again only when it changes (Settings › Roleplay)' : `Sent again only when it changes, and in full every ${Number(v) || 10} messages (Settings › Roleplay)`;
-  return n > 0 ? [[`Roleplay context with a message (world info, notes, how to write). ${how}`, '~' + fmtTokens(Math.round(n))]] : [];
+  return n > 0 ? [[`Roleplay context with a message (world info, notes, scene sheet, memories, how to write). ${how}`, '~' + fmtTokens(Math.round(n))]] : [];
+}
+
+const BIG_FIRST = 5;
+let bigAll = false;
+/** What takes the most space, piece by piece: tap one to go there, or send just that one short (decision 637). */
+function drawBig(conv) {
+  const box = $('#ctx-big');
+  box.replaceChildren();
+  const busy = !!state.runs?.has(conv.id) || !!state.stream;
+  const list = bigParts(hooks.sentHistory?.(conv) || [], conv.messages).filter((p) => p.tokens >= 200 || p.call?.short);
+  if (list.length) box.append(el('h3', '', 'Takes the most space'));
+  const newest = conv.messages.length - 2;
+  // the count of the last request is from before the change: what it saves is taken off until the next reply
+  const change = (fn) => {
+    const sum = () => bigParts(hooks.sentHistory(conv), conv.messages).reduce((n, p) => n + p.tokens, 0);
+    const was = sum();
+    fn();
+    const less = was - sum();
+    const last = conv.messages.findLast((m) => m.role === 'assistant' && !m.streaming);
+    if (last?.ctx) last.ctx.less = (last.ctx.less || 0) + less;
+    persist();
+    updateContextChip();
+    openContextSheet();
+    toast(less >= 0 ? `About ${fmtTokens(less)} tokens less from your next message on` : `About ${fmtTokens(-less)} tokens more from your next message on`);
+  };
+  for (const p of list.slice(0, bigAll ? 40 : BIG_FIRST)) {
+    const m = conv.messages[p.mi];
+    const row = el('div', 'ctx-row ctx-item');
+    const said = String(m.content || '').replace(/\s+/g, ' ').trim().slice(0, 70);
+    const n = p.kind === 'user' ? (m.files?.length || 0) + (m.images?.length || 0) : 0;
+    // a long path by its end: the file's name is what tells them apart
+    const about = p.call ? toolSubject(p.call).replace(/^\S{12,}\/(?=[^\s/]+$)/, '…/') : '';
+    const what = p.kind === 'tool' ? `${toolName(p.call)}${about ? ` · ${about}` : ''}` : `${p.kind === 'user' ? 'You' : 'Reply'}${said ? `: ${said}` : ''}${n ? ` (${n} attached)` : ''}`;
+    const go = el('button', 'ctx-label ctx-go', what);
+    go.title = 'Show it in the chat';
+    go.onclick = () => {
+      openSheet('#ctx-sheet', false);
+      hooks.goToMessage?.(conv, p.mi);
+    };
+    row.append(go, el('span', 'ctx-num', '~' + fmtTokens(p.tokens)));
+    const act = (label, title, fn) => {
+      const b = el('button', 'ctx-toggle', label);
+      b.title = title;
+      b.disabled = busy;
+      b.onclick = () => change(fn);
+      row.append(b);
+    };
+    if (p.call?.short) act('In full', 'Send this step in full again', () => delete p.call.short);
+    else if (canShorten(p)) act('Shorten', 'Send only the start, the end and errors of it (the chat keeps it whole)', () => (p.call.short = true));
+    else if (p.kind !== 'tool' && p.mi < newest && !m.rounds?.length) act('Leave out', 'Hide this message from the AI (it stays on screen)', () => (m.hidden = true));
+    box.append(row);
+  }
+  if (list.length > BIG_FIRST) {
+    const more = el('button', 'ghost-btn small', bigAll ? 'Show fewer' : `Show ${Math.min(40, list.length) - BIG_FIRST} more`);
+    more.onclick = () => {
+      bigAll = !bigAll;
+      drawBig(conv);
+    };
+    box.append(more);
+  }
+  if (list.some((p) => canShorten(p))) box.append(el('p', 'hint', 'Shorten or leave out several at once: after such a change the provider reads the chat from there on anew once, without its cache.'));
+  const est = toolsOn(conv) ? hooks.toolsEstimate?.(conv) : null;
+  const groups = est ? toolGroups(est.tools, { servers: state.settings.mcpServers || [], mods: state.settings.mods || [] }) : [];
+  if (groups.length) {
+    const d = el('details', 'ctx-tools');
+    d.append(el('summary', '', `Tools: ${est.tools.length}, ~${fmtTokens(groups.reduce((n, g) => n + g.tokens, 0))} with every message`));
+    for (const g of groups) {
+      const row = el('div', 'ctx-row');
+      row.append(el('span', 'ctx-label', `${g.name} (${g.count})`), el('span', 'ctx-num', '~' + fmtTokens(g.tokens)));
+      d.append(row);
+    }
+    box.append(d);
+  }
 }
 
 function openAgentContextSheet(ag) {
+  $('#ctx-big').replaceChildren(); // the agent keeps its context itself: what is in it is not known here
+
   const pct = ag.size && ag.used != null ? ag.used / ag.size : 0;
   const model = hooks.ccShown?.()?.name;
   $('#ctx-model').textContent = `${ag.name}${model && ag.name === 'Claude Code' ? ` · ${model.replace(/^Claude Code · /, '')}` : ''} · context window ${ag.size ? fmtTokens(ag.size) : 'unknown'} tokens`;
@@ -1810,7 +1934,7 @@ function openAgentContextSheet(ag) {
   for (const [label, num] of [
     [`Kept by ${ag.name}: its own instructions and tools, this chat's messages and what its tools returned`, ag.used == null ? '–' : fmtTokens(ag.used)],
     ["Chronicle's context cap, sliding window and auto-compact", "don't apply"],
-    ...rpTurnRow(ag),
+    ...rpTurnRow(),
   ]) {
     const row = el('div', 'ctx-row');
     row.append(el('span', 'ctx-label', label), el('span', 'ctx-num', num));
@@ -1837,7 +1961,7 @@ function openContextSheet() {
   const lim = contextLimit(state.current);
   const max = lim.tokens || 0;
   const { tokens, exact, breakdown } = contextNow();
-  const { parts, pending, persona, full, off } = breakdown;
+  const { parts, pending, persona, full, off, near } = breakdown;
   $('#ctx-model').textContent = `${m?.name || 'Model'} · context window ${fmtTokens(lim.max)} tokens${lim.windowed ? ` · 🪟 this chat is limited to ${fmtTokens(max)} (oldest messages slide out)` : ''}${m?.limit?.output ? ` · max reply ${fmtTokens(m.limit.output)}` : ''}`;
   $('#ctx-total').textContent = `${exact ? '' : '~'}${tokens.toLocaleString()} tokens used · ${max ? Math.round((tokens / max) * 1000) / 10 : 0}%`;
   $('#ctx-source').textContent = exact
@@ -1853,6 +1977,7 @@ function openContextSheet() {
     ['summary', 'Summary of earlier messages', '#64748b'],
     ['story', 'Story memory', '#0ea5e9'],
     ['lore', 'World info (lorebook entries)', '#a855f7'],
+    ['routine', 'Where they are now (their day)', '#84cc16'],
     ['tools', 'Tool instructions & definitions', '#14b8a6'],
     ['messages', `Messages (${state.current.messages.length})`, '#3b82f6'],
     ['files', 'Attached files', '#f97316'],
@@ -1873,6 +1998,8 @@ function openContextSheet() {
     if (full[k]) row.append(toggleBtn(k, off.has(k)));
     if (off.has(k)) row.classList.add('off');
     rows.append(row);
+    // which lorebook entries came by their meaning, and how alike they are (decision 612)
+    if (k === 'lore' && near.length && !off.has(k)) rows.append(el('p', 'hint ctx-near', `Found by meaning: ${near.map((h) => `${h.entry.name || h.entry.keys?.[0] || 'an entry'} (${Math.round(h.near * 100)} % alike)`).join(', ')}`));
   }
   {
     if (full.examples) {
@@ -1881,6 +2008,8 @@ function openContextSheet() {
       rows.append(row);
     }
   }
+  const nearBad = hooks.loreNearBad?.(state.current);
+  if (nearBad) rows.append(el('p', 'hint ctx-near', `⚠ Lorebook entries could not be looked up by meaning for the last message, only by keyword: ${nearBad}`));
   const hiddenN = state.current.messages.filter((x) => x.hidden).length;
   if (hiddenN) {
     const row = el('div', 'ctx-row');
@@ -1900,6 +2029,7 @@ function openContextSheet() {
   if (max && tokens / max > 0.7) tips.push('The chat is getting long. Start a new chat (memories carry over) or switch to a model with a bigger window.');
   if (parts.files > est * 0.4) tips.push('Attached files take most of the space. With 🛠 Tools on, large files are read on demand instead of being pasted in full.');
   if (parts.toolResults > est * 0.4) tips.push('Tool results (searches, Python output) take a lot of space.');
+  drawBig(state.current);
   $('#ctx-tips').textContent = tips.join(' ');
   $('#ctx-compact').disabled = state.current.messages.length - (state.current.summary?.upto || 0) < 4 || !!state.stream;
   openSheet('#ctx-sheet', true);
@@ -1937,6 +2067,8 @@ function rerenderLast() {
   const msgs = state.current?.messages;
   const msg = msgs?.[msgs.length - 1];
   if (state.current?.stageId && msg && !msg.streaming) hooks.stageSync?.(); // decision 572
+  if (state.current?.ambient && msg && !msg.streaming) hooks.ambientSync?.(); // decision 613
+  if (msg && !msg.streaming) hooks.modSync?.();
   if (msg) dirtyMsgs.add(msg);
   const done = msg && !msg.streaming;
   // a reply that has just finished does not wait behind a slowed-down redraw already queued: it is drawn now
@@ -2200,6 +2332,7 @@ function paintMessage(i) {
         const col = node.querySelector('.md')?.parentElement;
         for (const c of [...node.children, ...(col ? col.children : [])]) c._src ??= c.outerHTML;
       }
+      hooks.parkApps?.(old); // a page in it goes on in the new node
       old.replaceWith(node);
       if (anchor) holdAnchor(anchor, node);
     }
@@ -2289,7 +2422,7 @@ function codeBoxClick(e) {
   if (dt) {
     const box = dt.closest('.code-wrap');
     const showCode = box.classList.toggle('show-code');
-    dt.textContent = showCode ? '◇ Diagram' : '</> Code';
+    dt.textContent = showCode ? `◇ ${{ map: 'Map', chart: 'Chart', cards: 'Cards' }[box.dataset.lang] || 'Diagram'}` : '</> Code';
     return true;
   }
   const wrapBtn = e.target.closest('[data-wrap]');
@@ -2313,6 +2446,15 @@ function codeBoxClick(e) {
   }
   return false;
 }
+// a picture from the web that waits for a tap (decisions 413, 605): wherever it is – a reply, one being written, a
+// character's page. First, so the tap does not also follow a link around it.
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('.web-pic-load[data-web-pic]');
+  if (!b) return;
+  e.preventDefault();
+  e.stopPropagation();
+  loadWebPic(b);
+}, true);
 document.addEventListener('click', (e) => {
   if (!e.target.closest('#messages') && e.target.closest('.code-wrap')) codeBoxClick(e);
 });
@@ -2385,10 +2527,11 @@ hooks.wsChanged = (id) => {
 
 // ---------- HTML preview (sandboxed webview) ----------
 let lastPreview = '';
-function openHtmlPreview(lang, code) {
+function openHtmlPreview(lang, code, name = '') {
   lastPreview = code;
   const frame = $('#html-frame');
   frame.srcdoc = previewDoc(lang, code);
+  hooks.previewOpened?.(name); // 🎯 Point starts off (decision 615)
   openSheet('#html-sheet', true);
 }
 $('#html-reload').onclick = () => {

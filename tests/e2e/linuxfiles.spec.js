@@ -18,7 +18,7 @@ test('Files › Linux files: browse /root read-only, open, copy into the chat; t
   await app.click('#menu-btn');
   await app.click('#open-wsm');
   await app.click('#wsm-loc-linux');
-  await expect(app.locator('#wsm-note')).toContainText('Read-only');
+  await expect(app.locator('#wsm-note')).toContainText('left alone');
   await expect(titles(app)).toContainText(['.config', 'demogame', 'keys']); // folders of /root
   // the sign-in folder is not listed
   await open(app, '.config');

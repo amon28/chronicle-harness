@@ -12,3 +12,10 @@ export async function sha256Hex(data) {
 
 /** The first n characters of a hash - enough to recognise a file in a log line. */
 export const shortHash = (h, n = 12) => String(h || '').slice(0, n);
+
+/** A small stable hash (the built-in text a skill was made from, to tell whether the user changed it). */
+export const textHash = (s) => {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return (h >>> 0).toString(36);
+};

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { ModHost, cleanModSettings, modSettingValue, themeCss, validateManifest, whereParts } from '../../src/mods.js';
+import { ModHost, cleanModSettings, modSettingValue, validateManifest, whereParts } from '../../src/mods.js';
+import { themeCss } from '../../src/modtheme.js';
 import { EXAMPLES } from '../../src/modexamples.js';
 
 const mod = (id, more = {}) => ({ manifest: { id, name: id, permissions: more.permissions || [] }, ready: true, hooks: [], buttons: [], logs: [], has(p) { return this.manifest.permissions.includes(p); }, ...more });

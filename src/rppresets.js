@@ -7,6 +7,8 @@
 // conv.rpPreset       = undefined: follow the default; '': Standard; an id: that preset
 // conv.modelPin       = a model picked by hand in a chat whose preset names a model (beats the preset's model)
 
+import { RP_SAMPLERS, rpSamplersFromSt } from './rpsamplers.js';
+
 /** The roleplay settings a preset carries besides the model, effort and samplers (the keys of settings.prefs). */
 export const PRESET_FIELDS = ['rpMain', 'rpPhi', 'rpNote', 'rpNoteDepth', 'rpNoteRole', 'rpPrefill', 'rpImpersonate', 'rpNames'];
 
@@ -30,6 +32,17 @@ export function presetModel(s, conv, models = []) {
   return id && models.some((m) => m.id === id) ? id : '';
 }
 export const presetEffort = (s, conv) => activePreset(s, conv)?.effort || '';
+/**
+ * The effort a roleplay's preset sets for the agent model it runs on (Claude Code, Antigravity, Codex – decision 608;
+ * it was kept in the preset and never used). For the preset's own model, and for any when the preset leaves the model to
+ * the chat; not for another one picked by hand. model: the model's id as a preset names it ("claude-code:opus").
+ */
+export function agentPresetEffort(s, conv, model) {
+  const p = activePreset(s, conv);
+  return p?.effort && (!p.model || p.model === model) ? p.effort : '';
+}
+/** The levels offered for a preset that leaves the model to the chat: nearly every model has them. */
+export const COMMON_EFFORTS = ['low', 'medium', 'high'];
 
 const uidp = () => 'rpp_' + Math.random().toString(36).slice(2, 10);
 /** A new preset: a copy of `from` (another preset, or Standard's values) with a name. */
@@ -94,6 +107,7 @@ export function importPreset(text, fallbackName = 'Imported preset') {
   const out = { name: String(j.name || j.preset_name || fallbackName) };
   const samplers = {};
   for (const [from, to] of Object.entries(SAMPLER_FROM_ST)) if (num(j[from]) !== undefined && samplers[to] === undefined) samplers[to] = j[from];
+  Object.assign(samplers, rpSamplersFromSt(j)); // DRY, XTC, Adaptive-P, when the preset has them on (decision 612)
   const stop = Array.isArray(j.stop_sequence) ? j.stop_sequence : Array.isArray(j.stopping_strings) ? j.stopping_strings : null;
   if (stop?.length) samplers.stop = stop.filter((x) => typeof x === 'string' && x).slice(0, 16);
   if (Object.keys(samplers).length) out.samplers = samplers;
@@ -115,8 +129,8 @@ export function importPreset(text, fallbackName = 'Imported preset') {
 export const PRESET_FIELD_HELP = {
   name: 'its name',
   model: 'the model id it picks for the chat ("" = the chat’s own model; "claude-code:<model>" = a Claude Code model, the new roleplay starts on Claude Code)',
-  effort: 'reasoning effort for that model ("" = the model’s default)',
-  samplers: 'temperature, max_tokens, top_p, min_p, top_k, frequency_penalty, presence_penalty, repetition_penalty (numbers; leave one out for the model default)',
+  effort: 'reasoning effort for that model, a Claude Code one too, or for the chat’s own model when model is "" ("" = the model’s default)',
+  samplers: 'temperature, max_tokens, top_p, min_p, top_k, frequency_penalty, presence_penalty, repetition_penalty; for GGUF models on the phone also dry_multiplier, dry_base, dry_allowed_length, xtc_probability, xtc_threshold, adaptive_target, adaptive_decay (numbers; leave one out for the model default)',
   rpMain: 'the main roleplay prompt',
   rpPhi: 'the post-history instructions (sent after the chat, just before the reply)',
   rpNote: 'the author’s note',
@@ -126,7 +140,7 @@ export const PRESET_FIELD_HELP = {
   rpImpersonate: 'the prompt for writing your own next message (impersonate)',
   rpNames: 'names in front of messages: true or false',
 };
-const SAMPLER_RANGE = { temperature: [0, 2], max_tokens: [1, 200000], top_p: [0, 1], min_p: [0, 1], top_k: [0, 1000], frequency_penalty: [-2, 2], presence_penalty: [-2, 2], repetition_penalty: [0, 3] };
+const SAMPLER_RANGE = { temperature: [0, 2], max_tokens: [1, 200000], top_p: [0, 1], min_p: [0, 1], top_k: [0, 1000], frequency_penalty: [-2, 2], presence_penalty: [-2, 2], repetition_penalty: [0, 3], ...Object.fromEntries(RP_SAMPLERS.map(([k, , , lo, hi]) => [k, [lo, hi]])) };
 const TEXT_FIELDS = ['rpMain', 'rpPhi', 'rpNote', 'rpPrefill', 'rpImpersonate'];
 /** What the user reads in the question (decision 270): "rpPhi, samplers" meant nothing to them. */
 const LABEL = { name: 'name', model: 'model', effort: 'reasoning effort', samplers: 'samplers (temperature, length…)', rpMain: 'main prompt', rpPhi: 'post-history instructions', rpNote: "author's note", rpNoteDepth: "author's note depth", rpNoteRole: "author's note role", rpPrefill: 'reply prefill', rpImpersonate: 'impersonate prompt', rpNames: 'names in front of messages' };
@@ -164,7 +178,7 @@ function cleanField(k, v) {
       const n = Number(sv);
       const [lo, hi] = SAMPLER_RANGE[sk];
       if (!Number.isFinite(n) || n < lo || n > hi) throw new Error(`${sk} must be a number from ${lo} to ${hi}`);
-      out[sk] = sk === 'max_tokens' || sk === 'top_k' ? Math.round(n) : n;
+      out[sk] = sk === 'max_tokens' || sk === 'top_k' || sk === 'dry_allowed_length' ? Math.round(n) : n;
     }
     return out;
   }

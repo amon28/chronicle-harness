@@ -99,6 +99,36 @@ export function parseAgyStatus(out) {
   return { installed: !!version, version, auth: /^@@AUTH (yes|no)/m.exec(t)?.[1] || 'unknown', installing: /^@@INSTALLING/m.test(t), answered: /^@@END/m.test(t) };
 }
 
+// ---------- its saved chats, deleted by its own `agy conversations` (decision 625) ----------
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+export const sessionIds = (ids) => [...new Set(ids || [])].filter((x) => UUID.test(x));
+export const agyListCmd = () => ['# ocm-agy chats', 'export AGY_CLI_DISABLE_AUTO_UPDATE=true', FIND, '[ -n "$A" ] || { echo "@@NONE"; exit 0; }', 'timeout 60 "$A" conversations list --limit 0 2>&1', 'echo "@@EXIT $?"'].join('\n');
+export const agyCleanCmd = (ids) => ['# ocm-agy clean', 'export AGY_CLI_DISABLE_AUTO_UPDATE=true', FIND, `timeout 90 "$A" conversations clean --yes ${sessionIds(ids).join(' ')} 2>&1`, 'echo "@@EXIT $?"'].join('\n');
+/** Of `ids`, those its list has as chats of their own: a helper's of a chat goes with its chat. The first column is the id (whole or its start). */
+export function agyListed(out, ids) {
+  const heads = [...String(out || '').matchAll(/^[^\w\n]*([0-9a-f]{8}[0-9a-f-]*)/gm)].map((m) => m[1]);
+  return sessionIds(ids).filter((id) => heads.some((h) => id.startsWith(h)));
+}
+/** What an agent's own command said when it did not work: its last lines, without a line that looks like an e-mail address. */
+export function ownFailure(name, out) {
+  const t = String(out || '');
+  if (/^@@EXIT 0$/m.test(t)) return '';
+  if (/^@@NONE/m.test(t)) return `${name} is not installed in Linux now, and only its own command deletes its chats`;
+  const said = t.split('\n').filter((l) => l.trim() && !/^@@|\S@\S+\.\S/.test(l)).slice(-3).join(' ').slice(0, 300);
+  return `${name} did not delete them${said ? `: ${said}` : ''}`;
+}
+export async function agyDeleteChats(ids, { exec = runShell } = {}) {
+  const run = async (cmd) => {
+    const out = (await agyBridge.exec(exec, cmd, 100000))?.output;
+    const bad = ownFailure(AGY_NAME, out);
+    if (bad) throw new Error(bad);
+    return out;
+  };
+  const list = agyListed(await run(agyListCmd()), ids);
+  if (!list.length) throw new Error('Antigravity does not list these as chats that can be deleted');
+  for (let i = 0; i < list.length; i += 40) await run(agyCleanCmd(list.slice(i, i + 40)));
+}
+
 // ---------- its usage, by its own `agy usage` (decision 595) ----------
 export const agyUsageCmd = () => ['# ocm-agy usage', 'export AGY_CLI_DISABLE_AUTO_UPDATE=true', FIND, '[ -n "$A" ] || { echo "@@NONE"; exit 0; }', 'echo "@@USAGE"', 'timeout 40 "$A" usage --json 2>&1', 'echo', 'echo "@@END"'].join('\n');
 const PERIOD = { '5h': '5-hour', weekly: 'weekly' };
@@ -134,9 +164,10 @@ export function parseAgyUsage(out, now = Date.now()) {
 }
 
 // ---------- the pictures it makes (decision 595) ----------
-// Its image tool takes no path: it saves in Antigravity's own folder, and says where ("Generated image is saved at …")
-const PIC = /\/[^\s"'<>()[\]]*?\/\.gemini\/antigravity-cli\/brain\/[\w-]+\/(?:[\w.-]+\/)*[\w.-]+\.(?:png|jpe?g|webp|gif)/gi;
-/** The pictures of Antigravity's own folder a turn names: in the result of its image tool, and as links in its text. */
+// Its image tool takes no path: it saves in Antigravity's own folder, and says where ("Generated image is saved at …").
+// Codex's does the same, in ~/.codex/generated_images (decision 601)
+const PIC = /\/[^\s"'<>()[\]]*?\/(?:\.gemini\/antigravity-cli\/brain|\.codex\/generated_images)\/[\w-]+\/(?:[\w.-]+\/)*[\w.-]+\.(?:png|jpe?g|webp|gif)/gi;
+/** The pictures of the agent's own folder a turn names: in the result of its image tool, and as links in its text. */
 export function agyPictures(parts) {
   const out = new Set();
   for (const p of parts || []) {
@@ -151,9 +182,9 @@ export function agyPicturesCmd(paths, folder) {
   return [
     '# ocm-agy pictures',
     `D=${q(folder)}`,
-    'R=$(realpath "$HOME/.gemini/antigravity-cli/brain" 2>/dev/null) || exit 0',
+    'R=$(realpath "$HOME/.gemini/antigravity-cli/brain" 2>/dev/null || echo /nonexistent); X=$(realpath "$HOME/.codex/generated_images" 2>/dev/null || echo /nonexistent)',
     'mkdir -p "$D/images" || exit 0',
-    ...paths.map((p) => `P=${q(p)}; F=$(realpath "$P" 2>/dev/null); case "$F" in "$R"/*) if [ -f "$F" ] && [ "$(wc -c < "$F")" -lt 26214400 ]; then N=$(basename "$F"); cp "$F" "$D/images/$N" && printf '@@PIC %s\n' "$P"; fi;; esac`),
+    ...paths.map((p) => `P=${q(p)}; F=$(realpath "$P" 2>/dev/null); case "$F" in "$R"/*|"$X"/*) if [ -f "$F" ] && [ "$(wc -c < "$F")" -lt 26214400 ]; then N=$(basename "$F"); cp "$F" "$D/images/$N" && printf '@@PIC %s\n' "$P"; fi;; esac`),
     'echo "@@END"',
   ].join('\n');
 }
@@ -189,11 +220,34 @@ export function agyBypassPick(p, { guard = true, askPush = false } = {}) {
   return once[0].optionId;
 }
 
+/**
+ * When Antigravity summarises a long chat by itself (decision 624). It cannot be switched off: Google's docs name no way,
+ * and its changelog only this variable, "a token count, a K or M shorthand, or a percentage … up to the model's context
+ * window" (1.5.15; for `agy acp`, which is how the app runs it, since 1.5.32). '' = Antigravity's own point.
+ */
+export const AGY_COMPACT = ['', '50%', '70%', '80%', '90%', '95%'];
+export const AGY_COMPACT_SINCE = '1.5.32';
+let compactAt = '';
+export const setAgyCompact = (v) => (compactAt = AGY_COMPACT.includes(v) ? v : '');
+/** Is this version ("1.6.2") too old for it? An unknown one is not called old. */
+export function agyTooOld(version, since = AGY_COMPACT_SINCE) {
+  const [a, b] = [version, since].map((v) => /^(\d+)\.(\d+)(?:\.(\d+))?/.exec(String(v || ''))?.slice(1).map((n) => Number(n || 0)));
+  if (!a) return false;
+  const i = a.findIndex((n, k) => n !== b[k]);
+  return i >= 0 && a[i] < b[i];
+}
+
 export const agyBridge = makeBridge({
   name: AGY_NAME,
   id: 'antigravity',
   dir: AGY_DIR,
-  run: { need: [FIND, '[ -n "$A" ] || { echo "@@FAIL not-installed"; exit 0; }'], env: 'AGY_CLI_DISABLE_AUTO_UPDATE=true', cmd: '"$A" acp' },
+  run: {
+    need: [FIND, '[ -n "$A" ] || { echo "@@FAIL not-installed"; exit 0; }'],
+    get env() {
+      return `AGY_CLI_DISABLE_AUTO_UPDATE=true${compactAt ? ` AGY_CLI_AUTO_COMPACT_OVERRIDE='${compactAt}'` : ''}`;
+    },
+    cmd: '"$A" acp',
+  },
 });
 export const agyStatus = async ({ exec = runShell } = {}) => parseAgyStatus((await agyBridge.exec(exec, agyStatusCmd(), 40000))?.output);
 export async function agyInstall({ exec = runShell } = {}) {

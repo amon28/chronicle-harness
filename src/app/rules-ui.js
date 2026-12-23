@@ -17,7 +17,7 @@ const KINDS = {
   hooks: {
     key: 'hooks',
     title: '🪝 Hooks',
-    hint: 'Your own shell commands at fixed points of the agent loop, run in the chat\'s built-in Linux (Settings › Connections › Linux terminal) in /workspace. Exit code 2 blocks: a tool call is refused, or the agent must keep working instead of finishing. Other failures are only reported. The command sees $TOOL_NAME, $TOOL_ARGS (JSON) and $TOOL_RESULT.',
+    hint: 'Your own shell commands at fixed points of the agent loop, run in the chat\'s built-in Linux (Settings › Connections › Linux terminal) in /workspace. Exit code 2 blocks: a tool call is refused, or the agent must keep working instead of finishing. Other failures are only reported. The command sees $TOOL_NAME, $TOOL_ARGS (JSON; also in the file $TOOL_ARGS_FILE, for programs when it is long) and $TOOL_RESULT. In a chat with Claude Code, Antigravity or Codex, the two tool hooks run for the Chronicle tools it calls; its own commands and edits follow its own hooks.',
     make: newHook,
     render: hookCard,
   },

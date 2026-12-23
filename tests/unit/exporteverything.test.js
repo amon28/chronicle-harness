@@ -12,6 +12,7 @@ const db = vi.hoisted(() => {
     conversations: table(),
     workspaces: table(),
     art: { ...table(), keys: async () => [], read: async () => null },
+    pics: { keys: async () => [], get: async () => null },
     kvMove: { kv, keys: async () => [...kv.keys()], get: async (k) => kv.get(k) ?? null, put: async (k, v) => void kv.set(k, v) },
   };
 });

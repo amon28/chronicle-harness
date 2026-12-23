@@ -2,9 +2,11 @@
 //  - a goal: it keeps going past the usual step limit until it says the goal is done (with evidence) or blocked;
 //  - a repeat guard: the same call with the same arguments and the same answer, again and again, is stopped;
 //  - a Ralph loop: fresh helper agents take turns on one big job, handing over through a progress file;
-//  - scheduled tasks: a message the assistant (or you) sends to a chat later, once or every N minutes.
+//  - scheduled tasks: a message the assistant (or you) sends to a chat later, once or every N minutes – or only when
+//    something it watches changed (watches.js).
 // Pure logic here; engine.js wires it to the chat.
 import { parseTrigger, describeTrigger, confirmTrigger, PER_HOUR, MIN_RADIUS } from './triggers.js';
+import { parseWatch, describeWatch, WATCH_SECONDS } from './watches.js';
 
 const fn = (name, description, properties, required = []) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
 
@@ -28,7 +30,7 @@ export const goalDefs = () => [
 export function goalPrompt(goal) {
   if (!goal) return '- For a long job the user wants carried through (many steps, "finish it", "keep going until it works"), call goal with action set: you can then work past the usual step limit. Close it with goal done (with the evidence) or blocked.';
   if (goal.status !== 'active') return '';
-  return `## Goal (open)\n${goal.text}\nKeep working until it is really done – do not stop to report progress or ask whether to continue. When it is finished and checked, call goal with action "done" and the evidence. If you cannot go on without the user, call goal with action "blocked" and say exactly what you need. Steps so far: ${goal.steps || 0}.`;
+  return `## Goal (open)\n${goal.text}\nKeep working until it is really done – do not stop to report progress or ask whether to continue. When it is finished and checked, call goal with action "done" and the evidence. If you cannot go on without the user, call goal with action "blocked" and say exactly what you need.`; // no step count here (decision 627): it changed with every call, so the prompt's start did too – nothing came from the cache, and Claude lost its earlier thinking
 }
 
 export function runGoalTool(args, ctx) {
@@ -102,6 +104,11 @@ export function repeatGuard() {
       seen.set(k, s);
       order.push({ k: name, r: s.results.at(-1) });
       if (order.length > 40) order.shift();
+    },
+    /** The reply's older steps are no longer sent: their calls may be made again (decision 628). */
+    forget() {
+      seen.clear();
+      order.length = 0;
     },
   };
 }
@@ -191,7 +198,7 @@ export async function runRalph(args, ctx) {
   const log = [];
   let finished = false;
   for (let round = 1; round <= max; round++) {
-    if (ctx.signal?.aborted) break;
+    if (ctx.signal?.aborted || ctx.overLimit?.()) break; // …or the reply has used what one may (decision 630)
     if (decode(w.files[file]).includes(RALPH_DONE)) {
       finished = true;
       break;
@@ -224,17 +231,28 @@ export async function runRalph(args, ctx) {
 export const scheduleDefs = (priv = false) => [
   fn(
     'schedule_task',
-    'Send a message to this chat later – once, or again every N minutes – so you (the assistant) do something then: check a job, re-run a report, remind the user. On Android the app is woken for it, also while it is in the background; if Android has closed the app, a notification brings the user back and it runs then. action add (default), list (also tells you the current time on the phone and time zone – call it first when the user names a clock time), or cancel.',
+    'Send a message to this chat later – once, or again every N minutes – so you (the assistant) do something then: check a job, re-run a report, remind the user. On Android the app is woken for it, also while it is in the background; if Android has closed the app, a notification brings the user back and it runs then. action add (default), list (also tells you the current time on the phone and time zone – call it first when the user names a clock time), edit (change one in place: only what you give changes), pause, resume, run (once now), or cancel.',
     {
-      action: { type: 'string', enum: ['add', 'list', 'cancel'] },
-      prompt: { type: 'string', description: 'add: the message to send then (written as an instruction to yourself)' },
-      in_minutes: { type: 'number', description: 'add: run this many minutes from now' },
-      at: { type: 'string', description: 'add: or at this local time, e.g. "2026-11-12 08:00" or "08:00" (the next one)' },
-      every_minutes: { type: 'number', description: 'add: repeat every N minutes (at least 5)' },
-      times: { type: 'integer', description: 'add: with every_minutes, stop after this many runs' },
+      action: { type: 'string', enum: ['add', 'list', 'edit', 'pause', 'resume', 'run', 'cancel'] },
+      prompt: { type: 'string', description: 'add / edit: the message to send then (written as an instruction to yourself)' },
+      in_minutes: { type: 'number', description: 'add / edit: run this many minutes from now' },
+      at: { type: 'string', description: 'add / edit: or at this local time, e.g. "2026-11-12 08:00" or "08:00" (the next one)' },
+      every_minutes: { type: 'number', description: 'add / edit: repeat every N minutes (at least 5); edit with 0: only once' },
+      times: { type: 'integer', description: 'add / edit: with every_minutes, stop after this many runs' },
       quiet: { type: 'boolean', description: 'add: a check that only speaks when there is something new (a price drop, a page that changed, a build that finished). When the run finds nothing, answer exactly NOTHING_NEW: that run leaves no message in the chat and sends no notification – so it leaves no memory either: keep the last value in a workspace file (e.g. watch/price.txt) and compare with it each run.' },
       vibrate: { type: 'boolean', description: 'add: false when the user does not want the phone to vibrate for this task\'s notification (default true). They can also switch it in ⏰ Scheduled' },
-      id: { type: 'string', description: 'cancel: the task id' },
+      model: { type: 'string', description: 'add / edit: answer this task with another of the user\'s models (its name or id), e.g. a fast, cheap one for a small check. Leave out for the chat\'s own; edit with "chat" goes back to it' },
+      watch: {
+        type: 'object',
+        description: 'add / edit, with every_minutes: a watch. The app itself looks every N minutes, which costs no tokens, and you only run when something CHANGED since the last look, with what changed. Prefer it over a quiet check when one thing is to be watched. Give one of page, command or file',
+        properties: {
+          page: { type: 'string', description: 'a public web page (https://…)' },
+          part: { type: 'string', description: 'with page: a CSS selector of the part that matters (#price, .status) – without it any change on the page counts, a clock or an advert too' },
+          command: { type: 'string', description: `a shell command in this chat's Linux: its exit code or output changed. A quick one that only looks (${WATCH_SECONDS} s at most)` },
+          file: { type: 'string', description: 'a file in the workspace' },
+        },
+      },
+      id: { type: 'string', description: 'edit, pause, resume, run, cancel: the task id' },
       ...(priv?.notifications || priv?.places ? { when: triggerDef(priv) } : {}),
     },
   ),
@@ -248,7 +266,7 @@ const triggerDef = (priv) => ({
     ...(priv.places ? { place: { type: 'object', description: 'the phone arrives at or leaves a place', properties: { lat: { type: 'number' }, lon: { type: 'number' }, radius_m: { type: 'number', description: `at least ${MIN_RADIUS} (default 200)` }, on: { type: 'string', enum: ['arrive', 'leave'] }, label: { type: 'string', description: 'e.g. Home' } } } } : {}),
   },
 });
-export const schedulePrompt = () => '- To do something later (check a long job in an hour, a daily report, a reminder), call schedule_task: the prompt comes back to this chat as a message at that time. For a repeated check that should only speak up when something changed ("tell me if the price drops"), add quiet: true.';
+export const schedulePrompt = () => '- To do something later (check a long job in an hour, a daily report, a reminder), call schedule_task: the prompt comes back to this chat as a message at that time. For a repeated check that should only speak up when something changed ("tell me if the price drops"), add quiet: true; when it is one web page, one command\'s answer or one file, use watch instead: the app looks for free and wakes you only for a change.';
 
 /** The answer of a quiet scheduled check that found nothing to report. */
 export const QUIET_TOKEN = 'NOTHING_NEW';
@@ -300,7 +318,140 @@ export function firstRun(args, now = Date.now()) {
 /** The phone's time and zone: the model only knows the date, and "at 08:00" or "in an hour" need the clock. */
 export const nowLine = (now = new Date()) => `Now: ${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')} (${Intl.DateTimeFormat().resolvedOptions().timeZone || 'local time'})`;
 const when = (t) => new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-export const describeTask = (t) => t.when ? `${t.id}: "${t.prompt.slice(0, 300)}" – ${describeTrigger(t.when)}, quiet${t.history?.length ? `; last run ${when(t.history.at(-1).at)}: ${t.history.at(-1).result}` : ''}` : `${t.id}: "${t.prompt.slice(0, 300)}" – next ${when(t.next)}${t.every ? `, then every ${t.every} min${t.left != null ? ` (${t.left} runs left)` : ''}` : ''}${t.quiet ? ', quiet (only speaks when something is new)' : ''}${t.history?.length ? `; last run ${when(t.history.at(-1).at)}: ${t.history.at(-1).result}` : ''}`;
+export function describeTask(t) {
+  const last = t.history?.length ? `; last run ${when(t.history.at(-1).at)}: ${t.history.at(-1).result}` : '';
+  // decision 611: what it watches, a model of its own, and that it is paused
+  const own = `${t.model ? `, answered by ${t.modelName || t.model}` : ''}${t.paused ? ', PAUSED (does not run until it is resumed)' : ''}`;
+  if (t.when) return `${t.id}: "${t.prompt.slice(0, 300)}" – ${describeTrigger(t.when)}, quiet${own}${last}`;
+  return `${t.id}: "${t.prompt.slice(0, 300)}" – next ${when(t.next)}${t.every ? `, then every ${t.every} min${t.left != null ? ` (${t.left} runs left)` : ''}` : ''}${t.watch ? `, a watch: runs only ${describeWatch(t.watch)}` : t.quiet ? ', quiet (only speaks when something is new)' : ''}${own}${last}`;
+}
+
+/** ⏸ (decision 611): kept as it is, and not run – it leaves the wake plan and Android's place list until it is resumed. */
+export function pauseTask(t) {
+  t.paused = true;
+  delete t.pending; // what happened just before is not run later as if it were new
+  delete t.runNow;
+}
+/** ▶ again. A repeating one goes on at its own times; a one-off whose time has passed needs a new one: → { ok, why }. */
+export function resumeTask(t, now = Date.now()) {
+  if (!t.when && t.next <= now) {
+    if (!t.every) return { ok: false, why: 'Its time passed while it was paused – give it a new time.' };
+    const p = t.every * 60000;
+    t.next += Math.max(1, Math.ceil((now + 1 - t.next) / p)) * p;
+  }
+  delete t.paused;
+  return { ok: true };
+}
+/**
+ * A task changed in place, from the ⏰ sheet or by the assistant. c: { prompt, next, every (0: once), left, quiet, buzz,
+ * model, modelName ('' both: the chat's own), watch (null: none) } – only what is given changes; its id and its past runs stay.
+ */
+export function changeTask(t, c) {
+  const set = (k, v) => (v == null || v === false || v === '' || v === 0 ? delete t[k] : (t[k] = v));
+  if (c.prompt !== undefined && !t.recipe) t.prompt = String(c.prompt).trim().slice(0, 4000) || t.prompt;
+  if (!t.when) {
+    if (c.next !== undefined) t.next = c.next;
+    if (c.every !== undefined) set('every', c.every ? Math.max(5, Math.round(c.every)) : 0);
+    if (c.left !== undefined || c.every !== undefined) set('left', t.every && Number(c.left ?? t.left) > 0 ? Math.floor(Number(c.left ?? t.left)) : undefined);
+    if (c.quiet !== undefined) set('quiet', !!c.quiet);
+    if (c.watch !== undefined && !t.recipe) {
+      const other = JSON.stringify(c.watch) !== JSON.stringify(t.watch ?? null);
+      set('watch', c.watch);
+      if (other) delete t.seen; // another thing: nothing to compare with yet
+    }
+    if (t.watch) t.quiet = true;
+  }
+  if (c.buzz !== undefined) c.buzz === false ? (t.buzz = false) : delete t.buzz;
+  if (c.model !== undefined && !t.recipe) {
+    set('model', c.model);
+    set('modelName', c.model ? c.modelName : undefined);
+  }
+  return t;
+}
+
+const taskNote = (args) => (args.every_minutes != null && args.every_minutes !== '' && Number(args.every_minutes) > 0 && Number(args.every_minutes) < 5 ? ' (every_minutes was raised to 5, the shortest allowed)' : '');
+/** The model asked for → { model, modelName }; "chat" or nothing: the chat's own. Throws when there is none like it. */
+const taskModel = (q, s) => {
+  const want = String(q || '').trim();
+  if (!want || /^(chat|default|none)$/i.test(want)) return { model: '', modelName: '' };
+  if (!s.pickModel) throw new Error('A model of its own is not available here.');
+  const m = s.pickModel(want);
+  return { model: m.id, modelName: m.name || m.id };
+};
+const noTask = (id) => ({ ok: false, result: `No scheduled task ${id || '(no id given)'} in this chat – call schedule_task with action list.`, display: { path: String(id || '') } });
+
+/** edit / pause / resume / run (decision 611). A trigger's prompt was OKed by the user: a new one, or waking it up again, is too. */
+async function manageTask(action, t, args, ctx) {
+  const s = ctx.schedules;
+  const ask = async (q, yes) => {
+    if (!ctx.ask || ctx.unattended) throw new Error('This task runs on an event the user set up with you: it can only be changed while they are at the phone to confirm it.');
+    ctx.onStatus?.('waiting for your OK…');
+    const ans = await ctx.ask(q, [yes, 'Not now'], ctx.signal);
+    return ans === yes ? null : { ok: false, result: `The user said no (${ans}).`, display: { error: 'declined', path: t.id } };
+  };
+  if (action === 'pause') {
+    s.update(t.id, pauseTask);
+    return { ok: true, result: `Paused ${t.id}. It stays in the list; action resume starts it again.`, display: { path: 'paused' } };
+  }
+  if (action === 'resume') {
+    if (!t.paused) return { ok: true, result: `${t.id} is not paused.`, display: { path: t.id } };
+    if (t.when) {
+      const no = await ask(`Resume this trigger?\n\n${describeTrigger(t.when).replace(/^when/, 'When')}, the assistant runs:\n“${t.prompt.slice(0, 300)}”`, 'Resume it');
+      if (no) return no;
+    }
+    let r;
+    s.update(t.id, (x) => (r = resumeTask(x)));
+    return r.ok ? { ok: true, result: `Resumed ${describeTask(t)}. ${nowLine()}`, display: { path: 'resumed' } } : { ok: false, result: `${r.why} (action edit with at or in_minutes)`, display: { error: 'its time passed', path: t.id } };
+  }
+  if (action === 'run') {
+    if (t.when) throw new Error('A task that runs on an event cannot be run by you: the user can, with ▶ Run now in ⏰ Scheduled.');
+    // a run that starts itself again would never end
+    if (!ctx.ask || ctx.unattended) throw new Error('A scheduled run cannot start a task itself: it runs at its own time, or when the user taps ▶ Run now.');
+    s.update(t.id, (x) => (x.runNow = true));
+    return { ok: true, result: `${t.id} runs once as soon as this reply is done${t.every ? '; its own times stay' : ''}.`, display: { path: 'run now' } };
+  }
+  const c = {};
+  const has = (k) => args[k] != null && args[k] !== '';
+  if (t.recipe && ['prompt', 'quiet', 'model', 'watch'].some(has)) throw new Error('This task runs a recipe: only its time, its repeat and its vibration can be changed here. The recipe itself is a file (.chronicle/recipes) or one of the user\'s own.');
+  if (t.when && ['at', 'in_minutes', 'every_minutes', 'times', 'quiet', 'watch', 'when'].some(has)) throw new Error('This task runs on an event: only its prompt, model and vibration can be changed. For another event, cancel it and add a new one.');
+  if (has('when')) throw new Error('A timed task cannot be turned into one that runs on an event: add a new one with when, and cancel this one.');
+  if (has('prompt')) c.prompt = args.prompt;
+  if (has('every_minutes')) c.every = Math.max(0, Number(args.every_minutes) || 0);
+  if (has('times')) c.left = Number(args.times);
+  if (has('at') || has('in_minutes')) c.next = firstRun({ at: args.at, in_minutes: args.in_minutes });
+  else if (c.every && !t.every) c.next = Math.max(t.next, Date.now() + 60000);
+  if (typeof args.quiet === 'boolean') c.quiet = args.quiet;
+  if (typeof args.vibrate === 'boolean') c.buzz = args.vibrate;
+  if (has('model')) Object.assign(c, taskModel(args.model, s));
+  let seen = null;
+  if (args.watch === false || (args.watch && typeof args.watch === 'object' && !Object.keys(args.watch).length)) c.watch = null;
+  else if (has('watch')) {
+    const every = c.every ?? t.every;
+    if (!every) throw new Error('A watch repeats: give every_minutes with it.');
+    const w = parseWatch(args.watch);
+    seen = await firstLook(w, Math.max(5, every), ctx);
+    c.watch = w;
+  }
+  if (!Object.keys(c).length) throw new Error('Nothing to change was given (prompt, at, in_minutes, every_minutes, times, quiet, vibrate, model, watch).');
+  if ((t.watch || c.watch) && c.watch !== null && c.every === 0) throw new Error('A watch repeats: it cannot run only once. Cancel it, or give watch: {} to make it a plain task.');
+  if (t.when && c.prompt) {
+    const no = await ask(`Change what this trigger does?\n\n${describeTrigger(t.when).replace(/^when/, 'When')}, the assistant then runs:\n“${String(c.prompt).slice(0, 300)}”`, 'Change it');
+    if (no) return no;
+  }
+  s.update(t.id, (x) => {
+    changeTask(x, c);
+    if (seen) x.seen = seen;
+  });
+  return { ok: true, result: `Changed. Now: ${describeTask(t)}.${taskNote(args)} ${nowLine()}`, display: { path: 'changed' } };
+}
+/** A watch's first look, before it is set up: what it finds is what later looks are compared with, and a wrong address or selector shows now. */
+async function firstLook(w, every, ctx) {
+  if (!ctx.watch) throw new Error('Watches are not available here.');
+  ctx.onStatus?.('taking a first look…');
+  const no = await ctx.watch.allowed(w, { every, ask: ctx.unattended ? null : ctx.ask, signal: ctx.signal });
+  if (no) throw new Error(no);
+  return ctx.watch.look(w);
+}
 
 export function runScheduleTool(args, ctx) {
   const s = ctx.schedules;
@@ -312,35 +463,52 @@ export function runScheduleTool(args, ctx) {
   }
   if (action === 'cancel') {
     const ok = s.remove(String(args.id || ''));
-    return { ok, result: ok ? `Cancelled ${args.id}.` : `No scheduled task ${args.id} in this chat – call schedule_task with action list.`, display: { path: String(args.id || '') } };
+    return ok ? { ok, result: `Cancelled ${args.id}.`, display: { path: String(args.id || '') } } : noTask(args.id);
   }
-  if (action !== 'add') throw new Error('action must be add, list or cancel');
+  if (['edit', 'pause', 'resume', 'run'].includes(action)) {
+    const t = s.list().find((x) => x.id === String(args.id || ''));
+    return t ? manageTask(action, t, args, ctx) : noTask(args.id);
+  }
+  if (action !== 'add') throw new Error('action must be add, list, edit, pause, resume, run or cancel');
   const prompt = String(args.prompt || '').trim();
   if (!prompt) throw new Error('prompt is required');
   if (args.when != null && args.when !== '') return addTrigger(args, prompt, ctx);
   const every = args.every_minutes != null && args.every_minutes !== '' ? Math.max(5, Number(args.every_minutes) || 0) : 0;
   if (s.list().length >= 20) throw new Error('This chat already has 20 scheduled tasks – cancel some first.');
   const t = { id: 'st_' + Math.random().toString(36).slice(2, 8), prompt: prompt.slice(0, 4000), next: firstRun(args), every: every || undefined, left: every && Number(args.times) > 0 ? Math.floor(Number(args.times)) : undefined, quiet: args.quiet === true || undefined, ...(args.vibrate === false ? { buzz: false } : {}), created: Date.now() };
-  s.add(t);
+  Object.assign(t, args.model ? changeTask({}, taskModel(args.model, s)) : {}); // decision 611: a model of its own
   const clamped =
-    (args.every_minutes != null && args.every_minutes !== '' && Number(args.every_minutes) < 5 ? ' (every_minutes was raised to 5, the shortest allowed)' : '') +
+    taskNote(args) +
     // decision 529: what was not used is said
     (!every && Number(args.times) > 0 ? ' (times was not used: it counts the runs of a repeating task – give every_minutes with it)' : '') +
     (prompt.length > 4000 ? ` (the prompt was cut to its first 4000 of ${prompt.length} characters)` : '');
-  return { ok: true, result: `Scheduled ${describeTask(t)}.${clamped} ${nowLine()}. The app is woken for it (if Android closed the app, a notification asks the user to open it).`, display: { path: when(t.next) } };
+  const done = () => {
+    s.add(t);
+    return { ok: true, result: `Scheduled ${describeTask(t)}.${clamped} ${nowLine()}. The app is woken for it (if Android closed the app, a notification asks the user to open it).`, display: { path: when(t.next) } };
+  };
+  if (args.watch == null || args.watch === '' || args.watch === false || (typeof args.watch === 'object' && !Object.keys(args.watch).length)) return done();
+  // a watch (decision 611): it looks once now, and later looks are compared with that
+  if (!every) throw new Error('A watch repeats: give every_minutes with it (how often to look).');
+  const w = parseWatch(args.watch);
+  return firstLook(w, every, ctx).then((seen) => {
+    Object.assign(t, { watch: w, seen, quiet: true });
+    return done();
+  });
 }
 
 /** A task that runs on an event (src/triggers.js): asked first, every time; never set up where nobody can say yes. */
 async function addTrigger(args, prompt, ctx) {
   const s = ctx.schedules;
   if (!ctx.ask || ctx.unattended) throw new Error('A trigger can only be set up while the user is at the phone to confirm it.');
+  if (args.watch) throw new Error('Give when (an event) or watch (something to look at), not both.');
+  const own = args.model ? changeTask({}, taskModel(args.model, s)) : {};
   const w = parseTrigger(args.when, ctx);
   if (s.list().length >= 20) throw new Error('This chat already has 20 scheduled tasks – cancel some first.');
   ctx.onStatus?.('waiting for your OK…');
   const yes = 'Set it up';
   const ans = await ctx.ask(confirmTrigger(w, prompt), [yes, 'Not now'], ctx.signal);
   if (ans !== yes) return { ok: false, result: `The user said no (${ans}).`, display: { error: 'declined', path: 'trigger' } };
-  const t = { id: 'st_' + Math.random().toString(36).slice(2, 8), prompt: prompt.slice(0, 4000), when: w, quiet: true, created: Date.now() };
+  const t = { id: 'st_' + Math.random().toString(36).slice(2, 8), prompt: prompt.slice(0, 4000), when: w, quiet: true, ...own, created: Date.now() };
   s.add(t);
   return { ok: true, result: `Set up ${describeTask(t)}. It runs as a quiet check each time (at most ${PER_HOUR} an hour)${w.place ? '. Android needs location "Allow all the time" for it; if that is not allowed yet, Settings › Tools & agent › 🔒 Sensitive phone access shows how' : ''}.`, display: { path: describeTrigger(w) } };
 }
@@ -351,6 +519,11 @@ export function takeDue(tasks, now = Date.now()) {
   const due = [];
   const keep = [];
   for (let t of tasks) {
+    // ⏸ paused (decision 611): only ▶ Run now runs it, once
+    if (t.paused && !t.runNow && !t.pending?.[0]?.test) {
+      keep.push(t);
+      continue;
+    }
     if (t.when) {
       if (t.pending?.length) {
         due.push({ ...t, event: t.pending[0] });
@@ -374,10 +547,13 @@ export function takeDue(tasks, now = Date.now()) {
       continue;
     }
     due.push(t);
-    if (t.every && (t.left == null || t.left > 1)) {
-      let next = t.next + t.every * 60000;
-      if (next <= now) next = now + t.every * 60000; // missed several while closed: run once, then carry on from now
-      keep.push({ ...t, next, left: t.left == null ? undefined : t.left - 1 });
+    const looks = !!t.watch; // a look is not a run: engine.js counts a watch's runs (decision 617)
+    if (t.every && (looks || t.left == null || t.left > 1)) {
+      // missed several while closed: run once, then on at its own times (decision 603: from now on, a daily 08:00 task
+      // moved for good to the hour the app was opened again)
+      const p = t.every * 60000;
+      const next = t.next + Math.max(1, Math.ceil((now + 1 - t.next) / p)) * p;
+      keep.push({ ...t, next, left: t.left == null ? undefined : looks ? t.left : t.left - 1 });
     }
   }
   return { due, keep };

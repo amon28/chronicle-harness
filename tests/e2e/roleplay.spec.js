@@ -34,7 +34,7 @@ test('roleplay preset: names, prompt note and samplers', async ({ app, request }
   await app.click('#menu-btn');
   await app.click('#open-settings');
   await app.click('.set-item[data-page="rppreset"]');
-  await app.click('#rp-samplers summary');
+  await app.click('#rp-samplers > summary');
   await app.fill('#rps-top_k', '49');
   await app.fill('#pref-rp-note', 'NOTE for {{char}}');
   await app.check('#pref-rp-names');
@@ -168,7 +168,7 @@ test('roleplay presets: a preset brings its own model, prompts and samplers; a c
   await app.selectOption('#rp-preset-model', 'deepseek-v4-pro');
   await app.selectOption('#rp-preset-effort', 'max');
   await app.fill('#pref-phi', 'PRESET PHI');
-  await app.click('#rp-samplers summary');
+  await app.click('#rp-samplers > summary');
   await app.fill('#rps-temperature', '0.33');
   await app.check('#rp-preset-default');
   await app.waitForTimeout(600);

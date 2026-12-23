@@ -27,7 +27,7 @@ vi.mock('@capacitor/core', () => ({
   CapacitorHttp: {},
 }));
 
-const { httpRequest } = await import('../../src/api.js');
+const { httpGet, httpRequest } = await import('../../src/api.js');
 
 beforeEach(() => {
   fake.started.length = 0;
@@ -50,5 +50,23 @@ describe('requests through the phone', () => {
     await expect(httpRequest('https://slow/', { timeoutMs: 30 })).rejects.toThrow('timed out');
     expect(fake.cancelled).toEqual(fake.started);
     expect(fake.cancelled).toHaveLength(1);
+  });
+  // decision 606: a page read has a size limit on the phone
+  it('a PDF is let go at its first piece – past the limit nobody would see that it is one', async () => {
+    fake.reply = (id) => {
+      fake.emit('chunk', { id, data: '%PDF-1.7\n…' });
+      fake.emit('chunk', { id, data: 'x'.repeat(1000) });
+      fake.emit('error', { id, message: 'This is bigger than 20 MB, so it is not read as a page' });
+    };
+    const r = await httpGet('https://x/big.pdf');
+    expect(r).toEqual({ status: 200, body: '%PDF-1.7\n…' });
+    expect(fake.cancelled).toEqual(fake.started);
+  });
+  it('another file past the limit is refused with the reason', async () => {
+    fake.reply = (id) => {
+      fake.emit('chunk', { id, data: 'x'.repeat(1000) });
+      fake.emit('error', { id, message: 'This is bigger than 20 MB, so it is not read as a page' });
+    };
+    await expect(httpGet('https://x/film.mp4')).rejects.toThrow('bigger than 20 MB');
   });
 });

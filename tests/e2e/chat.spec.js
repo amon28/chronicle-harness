@@ -52,7 +52,7 @@ test('settings survive a reload', async ({ app }) => {
 
 test('per-chat sampler settings are sent', async ({ app, request }) => {
   await app.click('#persona-name-btn');
-  await app.click('#chat-samplers summary');
+  await app.click('#chat-samplers > summary');
   await app.fill('#cs-temperature', '0.6');
   await app.fill('#cs-stop', '{{user}}:');
   await app.dispatchEvent('#cs-stop', 'change');
@@ -65,7 +65,7 @@ test('per-chat sampler settings are sent', async ({ app, request }) => {
 
 test('a sampler the model refuses is left out and the reply sent again (decision 286)', async ({ app, request }) => {
   await app.click('#persona-name-btn');
-  await app.click('#chat-samplers summary');
+  await app.click('#chat-samplers > summary');
   await app.fill('#cs-min_p', '0.05');
   await app.dispatchEvent('#cs-min_p', 'change');
   await closeSheets(app);

@@ -361,6 +361,21 @@ export async function forgetChat(convId) {
   await removeDir(ownPhone(convId));
 }
 
+/** The folders of helpers' copies (decision 618) an app that was closed left behind. prefix: how their ids begin; but: the ones in use. */
+export async function removeCopies(prefix, but) {
+  const { files } = await impl().readdir({ path: join(ROOT, 'work'), directory: Directory.Data });
+  for (const f of files || []) if (f.type === 'directory' && f.name.startsWith(prefix) && !but.has(f.name)) await removeDir('work/' + f.name);
+}
+
+/** A file from one chat's folder into another's without reading it (one of gigabytes too). A name that is taken gets a number. → its path there */
+export async function moveFile(from, path, to, as = path) {
+  let name = as;
+  for (let i = 2; await exists(to, name); i++) name = as.replace(/(\.[^./]*)?$/, `-${i}$1`);
+  await ensureDir(name.includes('/') ? join(to, name.slice(0, name.lastIndexOf('/'))) : to);
+  await impl().rename({ from: rel(from, path), to: rel(to, name), directory: Directory.Data });
+  return name;
+}
+
 /** Remove a whole directory tree (when a chat's shell workspace is thrown away). */
 export async function removeDir(dir) {
   await impl().rmdir({ path: rel(dir, ''), directory: Directory.Data, recursive: true }).catch(() => {});

@@ -124,6 +124,12 @@ describe('route and HTTP sign-ins', () => {
     expect(r.result).toMatch(/address with "\/api\/user" → HTTP 200/);
     expect(r.result).toMatch(/Online\./);
   });
+  it('a redirect as an answer is refused with the reason – Android threw at it and closed the app (decision 606)', async () => {
+    for (const status of [302, '307', 399, 42, 700, 200.5]) await expect(call({ action: 'route', routes: [{ pattern: '/ok' }, { pattern: '/login', status, headers: { Location: '/home' } }] })).rejects.toThrow(/route failed \(bad input\): route needs a status from 100 to 299 or 400 to 599/);
+    expect(routeCalls).toEqual([]);
+    await call({ action: 'route', routes: [{ pattern: '/a', status: 204 }, { pattern: '/b', status: 503 }] });
+    expect(routeCalls[0].routes.map((x) => x.status)).toEqual([204, 503]);
+  });
   it('offline', async () => {
     const r = await call({ action: 'route', offline: true });
     expect(routeCalls[0]).toMatchObject({ offline: true });

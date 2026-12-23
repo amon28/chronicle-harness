@@ -7,6 +7,7 @@ import { KINDS, cleanHost, keyProblem, setAgentKeys, splitHosts } from '../agent
 import { confirmSheet } from './choose.js';
 import { syncBridgeKeys } from '../claudecode.js';
 import { agyBridge } from '../antigravity.js';
+import { codexBridge } from '../codex.js';
 import { logError } from '../errorlog.js';
 
 const list = () => state.settings.agentKeys || [];
@@ -20,12 +21,12 @@ function keep(keys) {
   saveSettings(state.settings);
   hooks.grantsChanged?.(state.current);
   render();
-  // Claude Code and Antigravity, when they run: with their next command (decision 600)
-  return Promise.all([syncBridgeKeys(), agyBridge.syncKeys()]).catch((e) => logError('claudecode', `The saved variables did not reach the running agent – it has them after a restart: ${e?.message || e}`));
+  // Claude Code, Antigravity and Codex, when they run: with their next command (decision 600)
+  return Promise.all([syncBridgeKeys(), agyBridge.syncKeys(), codexBridge.syncKeys()]).catch((e) => logError('claudecode', `The saved variables did not reach the running agent – it has them after a restart: ${e?.message || e}`));
 }
 
 const HOW = { bearer: 'Authorization: Bearer', basic: 'user name + password', header: 'header', query: 'in the address as' };
-const summary = (k) => (k.kind === 'env' ? `Linux: $${k.name}${k.agents ? ' · Claude Code & Antigravity' : ''}` : `${k.hosts.join(', ')} · ${k.kind === 'password' ? 'website password' : k.how === 'header' || k.how === 'query' ? `${HOW[k.how]} ${k.header}` : HOW[k.how] || HOW.bearer}`);
+const summary = (k) => (k.kind === 'env' ? `Linux: $${k.name}${k.agents ? ' · Claude Code, Antigravity & Codex' : ''}` : `${k.hosts.join(', ')} · ${k.kind === 'password' ? 'website password' : k.how === 'header' || k.how === 'query' ? `${HOW[k.how]} ${k.header}` : HOW[k.how] || HOW.bearer}`);
 function render() {
   const n = list().length;
   $('#open-keys-sum').textContent = n ? `${n} saved – agents use them without seeing them` : 'Passwords and API keys agents can use without seeing them';

@@ -2,7 +2,7 @@ import { test, expect } from './helpers.js';
 import { BUILTIN_PERSONAS } from '../../src/personas.js';
 
 // Decision 238: Claude Code in a one-on-one roleplay. The card's roleplay prompt goes with the session; the world info
-// the last messages trigger and the author's note go with each message. Group chats stay without Claude Code.
+// the last messages trigger and the author's note go with each message. Group chats: groupcc622.spec.js.
 const shell = (port) => {
   globalThis.__ocmShell = {
     status: async () => ({ available: true, installed: true }),

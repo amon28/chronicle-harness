@@ -2,7 +2,8 @@
 // catalog entry has `api.responses` and no `api['chat-completions']`). Through chat completions such a model's
 // thinking never comes back, so each tool step starts without it; here it comes back as sealed reasoning items
 // (`include: ['reasoning.encrypted_content']`, `store: false`) that are kept on the step (`oaiReasoning`) and sent
-// back in front of that step's message and calls.
+// back in front of that step's message and calls. An endpoint of your own uses it too when it is set to, or when Auto
+// found that it must (decision 612, api.js).
 
 /** A catalog entry that has the Responses API and not chat completions (decision 551: every such model, found from the list). */
 export const responsesOnly = (m) => !!m?.api?.responses && !m?.api?.['chat-completions'];
@@ -37,16 +38,22 @@ export function toResponsesInput(messages = []) {
   return input;
 }
 
-/** The request body. Samplers the Responses API has no field for (penalties, top_k, stop…) are left out. */
-export function responsesBody({ model, messages, tools, reasoningEffort, temperature, samplers, efforts }) {
-  const body = { model, input: toResponsesInput(messages), stream: true, store: false, include: ['reasoning.encrypted_content'] };
+/**
+ * The request body. Samplers the Responses API has no field for (penalties, top_k, stop…) are left out.
+ * own: an endpoint of your own (decision 612) – its thinking's summary is asked for, and tools say they are not strict:
+ * OpenAI takes a tool without the word as strict, where every optional argument becomes a required one. skip: what
+ * this model refused before.
+ */
+export function responsesBody({ model, messages, tools, reasoningEffort, temperature, samplers, efforts, own = false, skip = null }) {
+  const body = { model, input: toResponsesInput(messages), stream: true, store: false };
+  if (!skip?.has('include')) body.include = ['reasoning.encrypted_content'];
   if (tools?.length) {
-    body.tools = tools.map((t) => ({ type: 'function', name: t.function?.name ?? t.name, description: t.function?.description ?? t.description, parameters: t.function?.parameters ?? t.parameters }));
+    body.tools = tools.map((t) => ({ type: 'function', name: t.function?.name ?? t.name, description: t.function?.description ?? t.description, parameters: t.function?.parameters ?? t.parameters, ...(own ? { strict: false } : {}) }));
     body.tool_choice = 'auto';
   }
   // 🧠 "off": the least thinking the model offers (it has no off switch here)
   const effort = reasoningEffort === 'off' ? (efforts?.includes('minimal') ? 'minimal' : efforts?.includes('none') ? 'none' : '') : reasoningEffort;
-  if (effort) body.reasoning = { effort };
+  if (effort && !skip?.has('reasoning_effort')) body.reasoning = { effort, ...(own && !skip?.has('reasoning_summary') ? { summary: 'auto' } : {}) };
   if (typeof temperature === 'number') body.temperature = temperature;
   if (typeof samplers?.top_p === 'number' && Number.isFinite(samplers.top_p)) body.top_p = samplers.top_p;
   if (typeof samplers?.max_tokens === 'number' && samplers.max_tokens > 0) body.max_output_tokens = samplers.max_tokens;

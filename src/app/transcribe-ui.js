@@ -77,8 +77,10 @@ function fillSelects() {
   for (const m of have) sel.append(new Option(m.name, m.id));
   if (have.some((m) => m.id === was)) sel.value = was;
   $('#asr-model-row').hidden = have.length < 2;
-  // translate with: the chat's model first, then the rest; Claude Code's when it is set up
-  const tr = $('#asr-tr-model');
+  fillTranslateModels($('#asr-tr-model'));
+}
+/** Translate with: the chat's model first, then the rest; Claude Code's when it is set up. The talk translator has the same list (and setting). */
+export function fillTranslateModels(tr) {
   const keep = tr.value || pref('asrTrModel') || state.settings.model;
   tr.innerHTML = '';
   const cur = state.models.find((m) => m.id === state.settings.model);
@@ -91,11 +93,12 @@ function fillSelects() {
     for (const [id, name] of cc) g.append(new Option(name, id));
     tr.append(g);
   }
-  const agy = hooks.agyJobModels?.() || []; // decision 594
-  if (agy.length) {
+  for (const a of hooks.eachPhoneAgent?.() || []) {
+    const rows = a.jobModels(); // decisions 594, 601
+    if (!rows.length) continue;
     const g = document.createElement('optgroup');
-    g.label = 'Antigravity (your Google account)';
-    for (const [id, name] of agy) g.append(new Option(name, id));
+    g.label = `${a.name} (${a.account})`;
+    for (const [id, name] of rows) g.append(new Option(name, id));
     tr.append(g);
   }
   if ([...tr.options].some((o) => o.value === keep)) tr.value = keep;
@@ -323,6 +326,7 @@ $('#asr-start').onclick = async () => {
         const total = rec.seconds || p.end;
         const frac = total ? Math.min(1, p.end / total) : 0;
         bar.style.width = `${10 + Math.floor(frac * 90)}%`;
+        if (rec.seconds) hooks.workProgress?.('transcribe', { done: p.end, total: rec.seconds }); // decision 610
         const spent = (Date.now() - (job.firstAt || job.started)) / 1000;
         const left = frac > 0.02 ? (spent / frac) * (1 - frac) : etaSeconds(total - p.end, m.id);
         status.textContent = `Transcribing… ${fmtTime(p.end)} of ${fmtTime(total)}${frac < 1 ? ` · about ${left < 90 ? `${Math.max(5, Math.round(left / 5) * 5)} s` : `${Math.round(left / 60)} min`} left` : ''}`;

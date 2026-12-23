@@ -126,7 +126,9 @@ JNIEXPORT void JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeArm(JNIEnv *, jc
 
 // callback: an object with void onToken(byte[]). → a JSON object of figures, or {"error":…}
 JNIEXPORT jstring JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeGenerate(JNIEnv *env, jclass, jlong h, jobjectArray roles, jobjectArray contents, jfloat temp,
-                                                                         jint topK, jfloat topP, jfloat minP, jfloat repeatPenalty, jint seed, jint maxOut,
+                                                                         jint topK, jfloat topP, jfloat minP, jfloat repeatPenalty,
+                                                                         jfloat dryMultiplier, jfloat dryBase, jint dryAllowed, jfloat xtcChance, jfloat xtcThreshold, jfloat adaptiveTarget, jfloat adaptiveDecay,
+                                                                         jint seed, jint maxOut,
                                                                          jboolean thinking, jint thinkBudget, jint draft, jint ngram, jboolean side, jobjectArray images, jintArray owners, jobject callback) {
     auto *e = reinterpret_cast<chronicle::Engine *>(h);
     try {
@@ -156,6 +158,13 @@ JNIEXPORT jstring JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeGenerate(JNIE
     g.top_p = topP;
     g.min_p = minP;
     g.repeat_penalty = repeatPenalty;
+    g.dry_multiplier = dryMultiplier; // decision 612: DRY, XTC and Adaptive-P, off unless a roleplay set them
+    g.dry_base = dryBase;
+    g.dry_allowed = dryAllowed;
+    g.xtc_p = xtcChance;
+    g.xtc_t = xtcThreshold;
+    g.adaptive_target = adaptiveTarget;
+    g.adaptive_decay = adaptiveDecay;
     g.seed = (unsigned) seed;
     g.max_out = maxOut;
     g.thinking = thinking;

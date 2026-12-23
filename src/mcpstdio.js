@@ -45,7 +45,7 @@ export function startCommand(server) {
     .join('\n');
 }
 
-async function health(server) {
+export async function health(server) {
   try {
     const r = await httpRequest(bridgeUrl(server).replace(/\/mcp$/, '/health'), { method: 'GET', headers: { Authorization: `Bearer ${server.bridgeSecret}` }, timeoutMs: 3000 });
     return r.status === 200 ? 'up' : r.status === 503 ? 'exited' : r.status === 401 ? 'other' : 'down';

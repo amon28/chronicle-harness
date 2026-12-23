@@ -2,6 +2,7 @@
 // the database on the screen's thread – after every Claude Code reply and every tool it used, with a few MB of files,
 // that froze typing for seconds.
 import { describe, it, expect, beforeEach } from 'vitest';
+import './helpers/fakeidb.js';
 import { fakeFs } from './helpers/fakefs.js';
 import { syncWork } from '../../src/bridge.js';
 import * as shellfs from '../../src/shellfs.js';

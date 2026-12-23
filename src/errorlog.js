@@ -3,6 +3,7 @@
 // refusing background work. Kept on the phone only (localStorage), the newest 500, and only the error text: never the
 // message you wrote or a tool's arguments.
 import { maskKeys } from './agentkeys.js';
+import { isTempId } from './tempchats.js';
 
 const KEY = 'ocm.errlog';
 export const MAX = 500;
@@ -56,7 +57,13 @@ const scrub = (s) => maskKeys(String(s)).replace(/\b(sk-[A-Za-z0-9_-]{8,}|gh[pou
  * The same error again within a minute is counted on the entry instead of filling the log.
  */
 export function logError(kind, msg, extra = {}) {
-  const text = clip(scrub(msg instanceof Error ? msg.message : msg), 600);
+  let raw = String(msg instanceof Error ? msg.message : msg ?? '');
+  // a temporary chat's title is the start of your first message, and this log is kept (decision 604: it leaves nothing)
+  if (isTempId(extra.conv) && extra.title) {
+    for (const q of ['""', '“”']) raw = raw.replaceAll(q[0] + extra.title + q[1], 'a temporary chat');
+    extra = { ...extra, title: '' };
+  }
+  const text = clip(scrub(raw), 600);
   if (!text) return null;
   const list = load();
   const e = { at: now(), kind: KINDS[kind] ? kind : 'app', msg: text };

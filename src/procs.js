@@ -149,6 +149,28 @@ export function reapCmd(shellId, sinceS = null) {
   ].join('\n');
 }
 
+/**
+ * Ctrl-C for a command that has no terminal (decision 615): the interrupt signal to what it started, found as the reaper
+ * finds it – this shell's tag, begun after the command's mark, not started with nohup. The shell itself is older.
+ */
+export function interruptCmd(shellId) {
+  return [
+    decodeId(shellId),
+    'hz=$(getconf CLK_TCK 2>/dev/null || echo 100); mark=',
+    `st=$(cat ${markFile('$S')} 2>/dev/null) && case "$st" in`,
+    '  "U "*) u=${st#U }; i=${u%.*}; f=${u#*.}; [ "$f" = "$u" ] && f=0; f=${f}00; f=${f%"${f#??}"}; f=${f#0}; mark=$(( i * hz + ${f:-0} * hz / 100 ));;',
+    '  *) r=${st##*) }; set -- $r; mark=${20};;',
+    'esac',
+    'has() { tr "\\0" "\\n" 2>/dev/null < "/proc/$1/environ" | grep -qxF "$2"; }',
+    // without the mark nothing is touched: an earlier server could not be told from the command
+    'n=0; [ -z "$mark" ] || for d in /proc/[0-9]*; do',
+    '  p=${d#/proc/}; has "$p" "OCM_SHELL=$S" && ! has "$p" "OCM_KEEP=1" || continue',
+    '  st=$(cat "$d/stat" 2>/dev/null) || continue; r=${st##*) }; set -- $r',
+    '  [ "${20}" -ge "$mark" ] && kill -INT "$p" 2>/dev/null && n=$((n+1))',
+    'done; echo "@@INT $n"',
+  ].join('\n');
+}
+
 /** Stop a process and everything under it (children first so nothing is left behind), only if it is the chat's. */
 export function stopCmd(shellId, pid) {
   const n = Math.floor(Number(pid));

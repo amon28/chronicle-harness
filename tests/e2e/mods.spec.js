@@ -268,7 +268,7 @@ test('a button under a reply asks a model with the mod\'s own setting', async ({
   await close(app);
   await send(app, 'hello');
   await app.locator('.msg.assistant').last().locator('.mod-act').click();
-  await expect(app.locator('#toast')).toContainText('Ready');
+  await expect(app.locator('#panel-sheet')).toHaveClass(/open/); // its page opens by itself (decision 635)
   const r = (await requests(request)).find((x) => JSON.stringify(x.messages[0]).includes('Explain this text to a child'));
   expect(r).toBeTruthy();
   await expect(app.locator('.msg.user .mod-act')).toHaveCount(0); // on: 'assistant'

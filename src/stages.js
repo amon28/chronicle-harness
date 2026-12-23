@@ -1,7 +1,9 @@
 // 🎭 Stages (decision 572): a small page above a chat that follows it – meters, dice, a map, a mini-game. The page is
 // the user's own (written by hand, by a model, or a ready-made one). It runs in a frame inside a frame, both without
 // this app's origin: the outer one is ours and forbids every address, so the page can load nothing and cannot leave
-// for another page with what it was told of the chat. Pure: the documents, the state kept with each reply.
+// for another page with what it was told of the chat (WebRTC, which no such rule covers, is taken away: jail.js).
+// Pure: the documents, the state kept with each reply.
+import { JAIL, noShadowHtml } from './jail.js';
 
 const BLOCK = /\s*<stage>([\s\S]*?)(?:<\/stage>|$)\s*/i;
 /** The reply without its <stage> block (also while it is still being written). */
@@ -102,7 +104,7 @@ const API = `(() => {
 /** The frame's document: ours, with the user's page in a frame of its own inside. look: { name: css value } */
 export function stageDocument(token, html, look = {}, api = API) {
   const vars = Object.entries(look).map(([k, v]) => `--${k}:${String(v).replace(/[;{}<]/g, '')}`).join(';');
-  const page = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${CSP}; frame-src 'none'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>:root{${vars}}html,body{margin:0}body{box-sizing:border-box;display:flow-root;padding:10px 12px;font:15px/1.4 system-ui,sans-serif;color:var(--text);background:var(--bg)}button{font:inherit;color:var(--text);background:var(--bg-3);border:1px solid var(--line);border-radius:10px;padding:8px 12px;min-height:40px}</style><script>${api}</script></head><body>${html}</body></html>`;
+  const page = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${CSP}; frame-src 'none'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>:root{${vars}}html,body{margin:0}body{box-sizing:border-box;display:flow-root;padding:10px 12px;font:15px/1.4 system-ui,sans-serif;color:var(--text);background:var(--bg)}button{font:inherit;color:var(--text);background:var(--bg-3);border:1px solid var(--line);border-radius:10px;padding:8px 12px;min-height:40px}</style><script>${JAIL}${api}</script></head><body>${noShadowHtml(html)}</body></html>`;
   const relay = `const inner = document.querySelector('iframe'), T = ${inScript(token)};
 addEventListener('message', (e) => {
   if (e.source === inner.contentWindow && e.data && e.data.stage) parent.postMessage({ ...e.data, stage: T }, '*');
@@ -113,7 +115,7 @@ addEventListener('message', (e) => {
 }
 
 /** What a stage's page must keep to: for the ✨ button's model and for agents (read_stage, decision 576). */
-export const STAGE_RULES = `A stage is one small HTML page shown in a panel above a roleplay chat on a phone (about 390 px wide, 260 px high, light or dark): body content with <style> and <script>, no <html> or <head>. Everything inline: it has no internet, no files, no localStorage. Use the colours var(--bg), var(--bg-3), var(--text), var(--line), var(--accent). Touch targets at least 40 px.
+export const STAGE_RULES = `A stage is one small HTML page shown in a panel above a roleplay chat on a phone (about 390 px wide, 260 px high, light or dark): body content with <style> and <script>, no <html> or <head>. Everything inline: it has no internet, no files, no localStorage, no iframes. Use the colours var(--bg), var(--bg-3), var(--text), var(--line), var(--accent). Touch targets at least 40 px.
 
 The page has a global object "stage":
 - stage.on('start', fn): a new chat, no reply yet. stage.on('reply', fn(e)): a new reply came: e.text (the reply), e.you (the user's last message), e.data (see below). stage.on('restore', fn): show stage.state again (the chat was opened, or an older version of a reply is shown).

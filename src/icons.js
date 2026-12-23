@@ -22,7 +22,7 @@ import {
   AlarmClock, Scissors, Rewind, Play, Share, Import,
   Wifi, MapPin, BatteryMedium, Mail, Phone,
   Ghost, Orbit, Timer, Feather, ReceiptText, Radio, Music, SlidersVertical, Dices, Brush, Tag, ArrowUp, LockOpen, CreditCard, Pause,
-  BellOff, Vibrate, House, Mountain, PartyPopper,
+  BellOff, Vibrate, House, Mountain, PartyPopper, Keyboard,
 } from 'lucide';
 
 const svg = (node) =>
@@ -52,7 +52,7 @@ const MAP = {
   // decision 595: labels added since, which stayed colour emoji in every pack (👻 temporary chat, 🪐 Antigravity…)
   '👻': Ghost, '🪐': Orbit, '⏱': Timer, '🪶': Feather, '🧾': ReceiptText, '🕒': Clock, '📡': Radio, '🎵': Music, '🎚': SlidersVertical,
   '🎲': Dices, '🖌': Brush, '🏷': Tag, '⬆': ArrowUp, '🔓': LockOpen, '💳': CreditCard, '⏸': Pause, '🔕': BellOff, '📳': Vibrate,
-  '🏠': House, '🏞': Mountain, '🎉': PartyPopper,
+  '🏠': House, '🏞': Mountain, '🎉': PartyPopper, '⌨': Keyboard,
   // a fork and git history were both 🌿: the words decide. [test, line icon, colourful stand-in]
   // [test, line icon, colourful stand-in, key in src/icon-names.js]
   '🌿': { rules: [[/\bgit\b|commit|history/i, GitBranch, '🕰', '🌿git']], else: GitFork, color: '🔀' },

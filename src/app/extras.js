@@ -2,24 +2,29 @@
 // button and app update checks.
 import { hideBrowserView } from '../browsercontrol.js';
 import { handleRedirect } from '../mcpauth.js';
+import { listenForLinks } from '../applinks.js';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { saveSettings, cache } from '../store.js';
 import { copyImageToClipboard } from '../clip.js';
 import { fmtBytes } from '../files.js';
 import { buildTree, filterFiles, sorter, ago } from '../filetree.js';
-import { applyTidy, memoryBlock, newMemory, pickLearnModel, shortenMemories, tidyMemories, undoTidy, clip, isStale, GLOBAL } from '../memory.js';
+import { applyTidy, memoryBlock, modelRows, newMemory, pickLearnModel, shortenMemories, tidyMemories, undoTidy, clip, hiddenMemory, isStale, GLOBAL } from '../memory.js';
 import { ensureVectors, hasTestEmbedder, loadEmbedder } from '../embed.js';
 import { canUsePhoneFolder, listFolder, pickFolder, readPhoneFile, writePhoneFile, saveToDownloads, saveAsOnPhone } from '../phonefolder.js';
 import { buildPreview, previewKind, previewLabel } from '../preview.js';
 import { highlightFile } from '../filehl.js';
+import { talkChat, talkers } from '../talk.js';
 import { closeInfo } from './info.js';
 import { TOOL_GROUPS } from '../toolset.js';
 import { sandbox, getWorkspace, saveWorkspace, wsPut, wsDelete, wsList, deleteWorkspace, looksText, bytesToText, cleanPath, onWorkspaceDropped, setWorkspaceBusy, workspaceSummaries } from '../sandbox.js';
 import { wsKey } from '../shellfs.js';
 import { anchorPopover, anySheetOpen, chatsIn, closeSheetAsked, namedWorkspaces, namedWs, newChat, newWorkspace, openDrawer, openSheet, persist, placeAbove, removeWorkspace, renameWorkspace, selectConv, useWorkspace, wsLabel } from './chatlist.js';
 import { askText, chooseOne } from './choose.js';
-import { AGY_MODEL, CC_MODEL, isAgentModel, isAgyModel, isCcModel } from '../api.js';
-import { $, copyText, hooks, renderMarkdown, currentModel, defaultPersona, el, enabledTools, isGroup, personaById, personas, pref, state, toast, toolsOn } from './core.js';
+import { CC_MODEL, isAgentModel, isCcModel } from '../api.js';
+import { agentModelValue, agentOfModel } from '../phoneagents.js';
+import { renderMarkdown as mdRender } from '../markdown.js';
+import { $, convIsRp, copyText, hooks, currentModel, defaultPersona, el, enabledTools, isGroup, mdOpts, personaById, personas, pref, state, toast, toolsOn } from './core.js';
+import { appUnlocked, chatShut } from './lock-ui.js';
 import { KeepAlive, stopStream } from './engine.js';
 import { draft } from './personas-ui.js';
 import { IMG_EXT, closeArt, closeFind, lazySrc, mimeOf, openContextSheet, openHtmlPreview, setChatPersona, updateContextChip, updateHeader, wsBlobUrl } from './render.js';
@@ -127,8 +132,8 @@ async function updateFilesChip() {
   // decision 546: also in a new agent chat while other workspaces have files – to pick one to work in
   const fresh = toolsOn() && !conv.messages?.some((m) => m.role === 'user') && (await workspaceSummaries().catch(() => [])).some((x) => x.id !== conv.id);
   // the files after that wait: the chat may have switched workspace meanwhile, and an earlier call painted the old count
-  const w = await loadWs(conv.id);
-  if (state.current !== conv) return; // another chat was opened meanwhile: its own call paints the chip
+  const w = await loadWs(conv.id).catch(() => null);
+  if (!w || state.current !== conv) return; // another chat was opened meanwhile: its own call paints the chip
   const n = Object.keys(w.files).length;
   const b = $('#files-btn');
   b.hidden = !n && !conv.phoneFolder && !(enabledTools().phone && toolsOn()) && !conv.workspace && !fresh;
@@ -174,7 +179,8 @@ $('#ws-where-change').onclick = async () => {
   const conv = state.current;
   const key = wsKey(conv.id);
   const all = await workspaceSummaries().catch(() => []);
-  const sums = all.filter((x) => x.id !== key && x.id !== conv.id && !namedWs(x.id));
+  const shut = (id) => chatShut(state.convs.find((c) => c.id === id)); // decision 610: a locked chat's files stay with it
+  const sums = all.filter((x) => x.id !== key && x.id !== conv.id && !namedWs(x.id) && !shut(x.id));
   const count = (n) => `${n || 0} file${n === 1 ? '' : 's'}`;
   const NEW = '\u0000new';
   const options = [
@@ -229,7 +235,8 @@ const openDirs = new Map();
 const FILE_HITS = 200;
 async function renderFiles() {
   const id = state.current.id;
-  const w = await loadWs(id);
+  const w = await loadWs(id).catch((e) => (toast(`These files could not be read – try again (${e?.message || e})`, 5000), null));
+  if (!w) return;
   const all = wsList(w);
   const list = $('#ws-list');
   list.innerHTML = '';
@@ -450,20 +457,37 @@ function bytesToBase64(bytes) {
   return btoa(s);
 }
 
-/** Share a file that is produced in pieces (big backups): producer(sink) calls sink(bytes) for each piece. */
-async function shareStream(name, producer) {
+/** Free room on the phone in bytes, 0 when it is not known (a browser). */
+async function freeSpace() {
+  const Store = globalThis.__ocmModelStore || (Capacitor.isNativePlatform() ? registerPlugin('ModelStore') : null);
+  const d = await Store?.device?.().catch(() => null);
+  return d?.freeBytes > 0 ? d.freeBytes : 0;
+}
+/**
+ * Share a file that is produced in pieces (big backups): producer(sink) calls sink(bytes) for each piece. need: about how
+ * many bytes it will take – checked before anything is written (decision 614: it ran until the phone was full).
+ */
+async function shareStream(name, producer, { need = 0 } = {}) {
   const base = name.split('/').pop();
+  const free = need ? await freeSpace() : 0;
+  if (free && free < need + 200 * 1024 * 1024) throw new Error(`not enough room on the phone: it needs about ${fmtBytes(need + 200 * 1024 * 1024)}, and ${fmtBytes(free)} is free`);
   if (Capacitor.isNativePlatform()) {
     const { Filesystem, Directory } = await import('@capacitor/filesystem');
     const { Share } = await import('@capacitor/share');
     const path = `share/${base}`;
     let first = true;
-    const res = await producer(async (chunk) => {
-      const data = bytesToBase64(chunk);
-      if (first) await Filesystem.writeFile({ path, data, directory: Directory.Cache, recursive: true });
-      else await Filesystem.appendFile({ path, data, directory: Directory.Cache });
-      first = false;
-    });
+    let res;
+    try {
+      res = await producer(async (chunk) => {
+        const data = bytesToBase64(chunk);
+        if (first) await Filesystem.writeFile({ path, data, directory: Directory.Cache, recursive: true });
+        else await Filesystem.appendFile({ path, data, directory: Directory.Cache });
+        first = false;
+      });
+    } catch (e) {
+      await Filesystem.deleteFile({ path, directory: Directory.Cache }).catch(() => {}); // half a file, maybe of gigabytes
+      throw e;
+    }
     const { uri } = await Filesystem.getUri({ path, directory: Directory.Cache });
     await Share.share({ title: base, files: [uri] });
     return res;
@@ -550,7 +574,7 @@ $('#preview-copyimg').onclick = async () => {
 $('#preview-delete').onclick = async () => {
   if (!viewing?.path || !confirm(`Delete ${viewing.path}?`)) return;
   const w = await loadWs(viewing.convId || state.current.id);
-  wsDelete(w, viewing.path);
+  wsDelete(w, viewing.path, { exact: true }); // a file in a folder called workspace: the one beside it went (decision 604)
   openSheet('#preview-sheet', false);
   updateFilesChip();
   if ($('#files-sheet').classList.contains('open')) openFiles();
@@ -572,6 +596,7 @@ function setPreviewButton(name) {
   $('#preview-copyimg').hidden = !viewing || !RASTER.test(name); // decision 364
   // a file from Linux or the phone folder (Files): read-only, and it can be copied into this chat
   $('#preview-tochat').hidden = !viewing?.external;
+  $('#preview-overview').hidden = !viewing?.bytes || !hooks.canOverview?.({ ...viewing, name }); // decision 619
   const kind = previewKind(name);
   const b = $('#preview-html');
   b.hidden = !kind || !!viewing?.external; // its preview would read this chat's files, not the ones beside it
@@ -588,12 +613,12 @@ $('#preview-html').onclick = async () => {
       files: w.files,
       textOf: bytesToText,
       toDataUrl: (p, d) => `data:${mimeOf(p)};base64,${bytesToBase64(d)}`,
-      markdown: (t) => renderMarkdown(t, false),
+      markdown: (t) => mdRender(t, { ...mdOpts(false), webPics: '' }), // a page of its own: a tap-to-load button would do nothing there
       runPython: (code) => sandbox.run(w, code, { timeoutMs: (pref('pyTimeout') || 120) * 1000 }).catch((e) => ({ error: e.message })),
     });
     $('#toast').classList.remove('show');
     openSheet('#preview-sheet', false);
-    openHtmlPreview('html', doc);
+    openHtmlPreview('html', doc, name);
     if (kind === 'py') updateFilesChip();
   } catch (e) {
     toast('Could not preview: ' + e.message);
@@ -629,6 +654,7 @@ function openImageViewer(src, name = 'image.jpg') {
   $('#preview-copy').hidden = true;
   $('#preview-copyimg').hidden = !RASTER.test(name);
   $('#preview-tochat').hidden = true;
+  $('#preview-overview').hidden = true;
   openSheet('#preview-sheet', true);
 }
 $('#ws-share-all').onclick = async () => {
@@ -661,9 +687,13 @@ $('#ws-clear').onclick = async () => {
 function addCcOptions(sel, value) {
   const list = hooks.ccJobModels?.() || [];
   const keep = isCcModel(value) && !list.some(([v]) => v === value) ? [[value, `Claude Code · ${value.slice(CC_MODEL.length)} (not available now)`]] : [];
-  const agy = hooks.agyJobModels?.() || []; // only with its switch on (decision 594)
-  const keepAgy = isAgyModel(value) && !agy.some(([v]) => v === value) ? [[value, `Antigravity · ${value.slice(AGY_MODEL.length)} (not available now)`]] : [];
-  for (const [title, rows] of [['Claude Code (your subscription) – slower, uses your plan', [...list, ...keep]], ['Antigravity (your Google account) – slower, uses its limits', [...agy, ...keepAgy]]]) {
+  // Antigravity and Codex: each only with its switch on (decisions 594, 601)
+  const others = (hooks.eachPhoneAgent?.() || []).map((a) => {
+    const rows = a.jobModels();
+    const mine = agentOfModel(value)?.id === a.id && !rows.some(([v]) => v === value) ? [[value, `${a.name} · ${agentModelValue(value) || 'its own pick'} (not available now)`]] : [];
+    return [`${a.name} (${a.account}) – slower, uses its limits`, [...rows, ...mine]];
+  });
+  for (const [title, rows] of [['Claude Code (your subscription) – slower, uses your plan', [...list, ...keep]], ...others]) {
     if (!rows.length) continue;
     const g = document.createElement('optgroup');
     g.label = title;
@@ -679,7 +709,7 @@ hooks.fillJobModels = () => fillLearnModelSelect();
 function fillFallbackSelect() {
   const sel = $('#pref-fallback');
   sel.innerHTML = '';
-  const opts = [['', 'Nothing – show the error and let me retry'], ...state.models.map((m) => [m.id, m.name])];
+  const opts = [['', 'Nothing – show the error and let me retry'], ...modelRows(state.models, pref('fallbackModel'))];
   for (const [v, label] of opts) {
     const o = el('option', null, label);
     o.value = v;
@@ -688,7 +718,7 @@ function fillFallbackSelect() {
   sel.value = pref('fallbackModel') || '';
   const hs = $('#pref-helper');
   hs.innerHTML = '';
-  for (const [v, label] of [['auto', 'Auto – fast & cheap'], ['chat', 'Same model as the chat'], ...state.models.map((m) => [m.id, m.name])]) {
+  for (const [v, label] of [['auto', 'Auto – fast & cheap'], ['chat', 'Same model as the chat'], ...modelRows(state.models, pref('helperModel'))]) {
     const o = el('option', null, label);
     o.value = v;
     hs.append(o);
@@ -699,7 +729,7 @@ function fillFallbackSelect() {
   av.innerHTML = '';
   const adv = pref('advisorModel') || '';
   // a chosen model that is not in the list right now is kept (shown as unavailable), not quietly dropped on save
-  for (const [v, label] of [['', 'None – no advisor tool'], ...state.models.map((m) => [m.id, m.name]), ...(adv && !isAgentModel(adv) && !state.models.some((m) => m.id === adv) ? [[adv, `${adv} (not available now)`]] : [])]) {
+  for (const [v, label] of [['', 'None – no advisor tool'], ...modelRows(state.models, adv)]) {
     const o = el('option', null, label);
     o.value = v;
     av.append(o);
@@ -707,8 +737,10 @@ function fillFallbackSelect() {
   addCcOptions(av, adv);
   av.value = adv;
   $('#pref-delegate').checked = pref('toolDelegate');
+  $('#pref-helpercopies').checked = !!pref('helperCopies');
   $('#pref-claudecode').checked = !!pref('toolClaudeCode');
   $('#pref-antigravity').checked = !!pref('toolAntigravity');
+  $('#pref-codex').checked = !!pref('toolCodex');
   $('#pref-lazy-tools').checked = pref('lazyTools') !== false;
   $('#pref-wrapup').checked = pref('wrapUp') !== false;
   $('#pref-lean-tools').value = ['on', 'off'].includes(pref('leanTools')) ? pref('leanTools') : 'auto';
@@ -724,7 +756,7 @@ function fillLearnModelSelect() {
   const sel = $('#pref-learn-model');
   sel.innerHTML = '';
   const auto = pickLearnModel(state.models, 'auto', state.settings.model);
-  const opts = [['auto', `Auto – fast & cheap (${state.models.find((m) => m.id === auto)?.name || auto || '…'})`], ['chat', 'Same model as the chat'], ...state.models.map((m) => [m.id, m.name])];
+  const opts = [['auto', `Auto – fast & cheap (${state.models.find((m) => m.id === auto)?.name || auto || '…'})`], ['chat', 'Same model as the chat (Claude Code, Antigravity, Codex: uses your plan)'], ...modelRows(state.models, pref('learnModel'))];
   for (const [v, label] of opts) {
     const o = el('option', null, label);
     o.value = v;
@@ -789,7 +821,14 @@ function renderMemoryList() {
     return;
   }
   [...mems].reverse().forEach((m) => {
+    const of = m.conv && state.convs.find((c) => c.id === m.conv);
     const row = el('div', 'mem-item');
+    if (of && chatShut(of)) {
+      // decision 610: what was noted in a locked chat, not before it is open
+      row.append(el('div', 'mem-body', '🔒 Noted in a locked chat'));
+      list.append(row);
+      return;
+    }
     const text = el('div', 'mem-text', m.text);
     const meta = el('div', 'mem-meta', `${scopeLabel(m.scope)} · ${m.kind === 'event' ? `🗓 notes from “${m.title || 'a chat'}”` : m.conv ? `🎭 only in “${state.convs.find((c) => c.id === m.conv)?.title || 'that roleplay'}”` : m.source === 'manual' ? 'added by you' : 'learned'} · ${new Date(m.updatedAt || m.createdAt).toLocaleDateString()}`);
     const body = el('div', 'mem-body');
@@ -905,7 +944,7 @@ $('#mem-new').addEventListener('keydown', (e) => e.key === 'Enter' && (e.prevent
 // ✂ rewrite the long memories shown (facts over ~120 characters, notes over ~450) as short ones
 $('#mem-shorten').onclick = async () => {
   const status = $('#mem-shorten-status');
-  const shown = state.settings.memories.filter((m) => memFilter === 'all' || (m.scope || GLOBAL) === memFilter);
+  const shown = state.settings.memories.filter((m) => !hiddenMemory(m) && (memFilter === 'all' || (m.scope || GLOBAL) === memFilter));
   const long = shown.filter((m) => m.text.length > (m.kind === 'event' ? 450 : 120));
   if (!long.length) return (status.textContent = 'Nothing long to shorten.');
   if (!state.settings.apiKey && !currentModel()) return (status.textContent = 'Set your API key first.');
@@ -945,7 +984,7 @@ function renderTidyUndo() {
 $('#mem-tidy').onclick = async () => {
   const status = $('#mem-shorten-status');
   if (memFilter === 'all') return (status.textContent = 'Pick one persona (or Global) in “Show” first.');
-  const facts = state.settings.memories.filter((m) => m.kind !== 'event' && !m.pinned && (m.scope || GLOBAL) === memFilter);
+  const facts = state.settings.memories.filter((m) => m.kind !== 'event' && !m.pinned && !hiddenMemory(m) && (m.scope || GLOBAL) === memFilter);
   if (facts.length < 3) return (status.textContent = 'Too few memories to tidy.');
   if (!state.settings.apiKey && !currentModel()) return (status.textContent = 'Set your API key first.');
   $('#mem-tidy').disabled = true;
@@ -1045,6 +1084,7 @@ async function avatarPng(p) {
   }
   return c.toDataURL('image/png').split(',')[1];
 }
+hooks.avatarPng = avatarPng;
 const shortcutFor = async (p) => ({ id: 'persona_' + p.id, label: p.name.slice(0, 20), longLabel: `New chat with ${p.name}`.slice(0, 40), uri: `chronicle://new?persona=${encodeURIComponent(p.id)}`, icon: await avatarPng(p) });
 
 let shortcutsTimer = null;
@@ -1055,13 +1095,15 @@ function updateShortcuts() {
     // most recently used personas first, then the default one
     const recent = [];
     for (const c of state.convs) {
+      if (c.locked) continue; // who you locked away is not on the home screen (decision 610)
       const p = !isGroup(c) && personaById(c.personaId);
       if (p && !recent.includes(p)) recent.push(p);
     }
     if (!recent.includes(defaultPersona())) recent.unshift(defaultPersona());
     const items = [{ id: 'new_chat', label: 'New chat', longLabel: 'New chat', uri: 'chronicle://new?focus=1' }];
     for (const p of recent.slice(0, 3)) items.push(await shortcutFor(p));
-    Shortcuts.set({ items }).catch(() => {});
+    // the characters whose messages Android shows as conversations: one that is gone goes there too (decision 610)
+    Shortcuts.set({ items, talk: pref('notifyDone') ? talkers(state.convs, convIsRp) : [] }).catch(() => {});
   }, 1500);
 }
 
@@ -1078,6 +1120,21 @@ hooks.pinPersona = async (p) => {
 
 $('#pe-pin').onclick = () => hooks.pinPersona(personaById(draft.id));
 
+/** The chat you last had with this character, or a new one. → false: there is no such character (any more) */
+export async function openTalk(pid) {
+  if (!personaById(pid)) return false;
+  document.querySelectorAll('.sheet.open').forEach((x) => openSheet('#' + x.id, false));
+  openDrawer(false);
+  const c = talkChat(state.convs, pid, convIsRp);
+  if (c && c.id === state.current?.id) return true;
+  if (c) await selectConv(c.id);
+  else {
+    newChat();
+    setChatPersona(pid);
+  }
+  return true;
+}
+
 globalThis.__ocmDeepLink = (url) => handleDeepLink(url); // tests (and the self-test) open links this way
 function handleDeepLink(url) {
   if (handleRedirect(url)) return; // an MCP sign-in coming back
@@ -1091,6 +1148,7 @@ function handleDeepLink(url) {
   const what = (u.host || u.pathname.replace(/^\/+/, '')).toLowerCase();
   if (what === 'run') return void hooks.automationRun?.(u); // automation (Tasker…), checked against its token
   if (what === 'pc') return void hooks.pcPair?.(url); // a pc-files.py QR code opened by the camera app (decision 230)
+  if (what === 'open' && u.searchParams.get('wake') === 'cards') return void hooks.openCards?.('', { today: true }); // the flashcards' reminder (decision 616)
   if (what === 'open') {
     const id = u.searchParams.get('conv');
     const c = id && state.convs?.find?.((x) => x.id === id);
@@ -1102,13 +1160,15 @@ function handleDeepLink(url) {
     KeepAlive?.clear({ id: id || undefined }).catch(() => {});
     return;
   }
+  if (what === 'talk') return void openTalk(u.searchParams.get('persona')); // a character's conversation (decision 610)
   if (what !== 'new') return;
   document.querySelectorAll('.sheet.open').forEach((x) => openSheet('#' + x.id, false));
   openDrawer(false);
   newChat({ focus: true });
   const pid = u.searchParams.get('persona');
   if (pid && personaById(pid)) setChatPersona(pid);
-  if (u.searchParams.get('voice') === '1' && !$('#mic-btn').hidden) setTimeout(() => $('#mic-btn').click(), 500);
+  // the microphone waits for the app lock (decision 610)
+  if (u.searchParams.get('voice') === '1' && !$('#mic-btn').hidden) setTimeout(() => appUnlocked().then(() => $('#mic-btn').click()), 500);
   else setTimeout(() => $('#input').focus(), 300);
 }
 
@@ -1128,6 +1188,7 @@ if (Capacitor.isNativePlatform()) {
       } catch {
         /* no browser */
       }
+      if (hooks.leaveAppPage?.()) return; // an MCP server's page on the full screen (decision 620)
       if (closeInfo()) return; // an ⓘ bubble
       if (hooks.closeWho?.()) return; // who's who (decision 523)
       if (closeArt()) return;
@@ -1144,11 +1205,7 @@ if (Capacitor.isNativePlatform()) {
       if (state.stream) return stopStream();
       App.minimizeApp();
     });
-    App.addListener('appUrlOpen', (e) => handleDeepLink(e.url));
-    // the link the app was started with waits for the boot (the chats loaded, its own new chat made): before, a reply
-    // notification found no chat and a persona shortcut's chat was replaced by the boot's
-    const whenReady = (fn, n = 0) => (document.body.dataset.ready || n > 300 ? fn() : setTimeout(() => whenReady(fn, n + 1), 100));
-    App.getLaunchUrl?.().then((r) => r?.url && whenReady(() => handleDeepLink(r.url))).catch(() => {});
+    listenForLinks(App, handleDeepLink); // also the link the app was started with, once
   });
 } else if ('serviceWorker' in navigator && import.meta.env.PROD) {
   navigator.serviceWorker.register('sw.js').catch(() => {});
@@ -1256,4 +1313,4 @@ document.addEventListener('visibilitychange', () => !document.hidden && checkFor
 setTimeout(() => pref('smartMemory') && loadEmbedder().catch(() => {}), 6000);
 
 export { openExternal };
-export { openTextViewer, setPreviewButton, showPreviewText, appBuild, fillLearnModelSelect, loadWs, openFiles, openImageViewer, openMemory, openWsFile, setPref, setViewing, shareBytes, shareStream, updateFilesChip, updateShortcuts, updateToolsChip, viewing, wsCacheSync, wsMem };
+export { openTextViewer, setPreviewButton, showPreviewText, appBuild, fillLearnModelSelect, loadWs, openFiles, openImageViewer, openMemory, openWsFile, setPref, setViewing, shareBytes, freeSpace, shareStream, updateFilesChip, updateShortcuts, updateToolsChip, viewing, wsCacheSync, wsMem };

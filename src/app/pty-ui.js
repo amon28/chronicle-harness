@@ -53,7 +53,10 @@ async function open(cmd = LOGIN_SHELL, title = 'Terminal', { prefill = '' } = {}
     send(d);
   });
   let startedAt = Date.now();
-  const start = () => ((startedAt = Date.now()), ptyStart({ id: ID, cmd, cols: term.cols, rows: term.rows }).catch((e) => term.write(`\r\n${e.message}\r\n`)));
+  // the phone's models for programs in Linux, when you ticked that they get the address and the key (decision 620)
+  const shellCmd = cmd === LOGIN_SHELL ? (await hooks.terminalVars?.().catch(() => '')) || cmd : cmd;
+  if (!term) return; // closed meanwhile
+  const start = () => ((startedAt = Date.now()), ptyStart({ id: ID, cmd: shellCmd, cols: term.cols, rows: term.rows }).catch((e) => term.write(`\r\n${e.message}\r\n`)));
   await start();
   if (prefill) setTimeout(() => !ended && ptyWrite(ID, String(prefill).replace(/[\r\n]/g, '')).catch(() => {}), 700);
   ro?.disconnect();

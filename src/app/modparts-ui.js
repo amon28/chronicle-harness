@@ -2,13 +2,17 @@
 // ⋮ › More › Mod panels, the strips above the message box, their own code blocks – and what mods may ask of the open
 // chat (mod.chat, mod.roleplay). The Mods screen itself is mods-ui.js.
 import { richBlocks } from '../markdown.js';
+import { dropState, keepNote, keepState, noteAt, stateAt } from '../modstate.js';
 import { stageDocument } from '../stages.js';
 import { parseTracker } from '../tracker.js';
-import { openSheet, persist } from './chatlist.js';
+import { conversations } from '../store.js';
+import { chooseOne } from './choose.js';
+import { loadMessages, messagesLoaded, openSheet, persist } from './chatlist.js';
 import { $, chatPersona, convIsRp, el, hooks, renderMarkdown, state, toast, uid, userName } from './core.js';
 import { modHost } from './modhost.js';
 
 const isRp = () => convIsRp(state.current);
+const here = () => (state.current ? hooks.modAbout(state.current) : null); // where a page is opened or tapped: the chat on screen
 
 // a panel's page (render() gave { html }): in the same closed frame as a stage; panel.call(data) asks the mod's onMessage
 const PANEL_API = `(() => {
@@ -18,6 +22,7 @@ const PANEL_API = `(() => {
   window.panel = {
     call(data) { return new Promise((res, rej) => { waits.set(++n, [res, rej]); out({ type: 'call', id: n, data: data === undefined ? null : JSON.parse(JSON.stringify(data)) }); }); },
     refresh() { out({ type: 'refresh' }); },
+    close(r) { out({ type: 'close', insert: r && typeof r === 'object' && r.insert != null ? String(r.insert) : '' }); },
   };
   addEventListener('message', (e) => {
     const m = e.source === parent && e.data && e.data.stageEvent;
@@ -38,13 +43,13 @@ const PANEL_API = `(() => {
 /** The live frames: frame window → { frame, token, id, mod, name, max, errors, redraw }. */
 const pages = new Set();
 function mountPage(box, html, p, { max = '70dvh', min = 80, redraw = () => {} } = {}) {
-  for (const x of pages) if (!x.frame.isConnected && x.box === box) pages.delete(x);
+  for (const x of pages) if (!x.frame.isConnected) pages.delete(x); // also those of a message drawn again: its box is another one (decision 605)
   const frame = el('iframe', 'mod-page');
   frame.setAttribute('sandbox', 'allow-scripts');
   frame.title = p.name;
   const css = getComputedStyle(document.documentElement);
   const look = Object.fromEntries(['bg', 'bg-3', 'text', 'line', 'accent'].map((k) => [k, css.getPropertyValue(`--${k}`).trim()]));
-  const x = { box, frame, token: uid(), panel: p, errors: 0, max, min, redraw };
+  const x = { frame, token: uid(), panel: p, errors: 0, max, min, redraw };
   pages.add(x);
   frame.srcdoc = stageDocument(x.token, html, look, PANEL_API);
   box.replaceChildren(frame);
@@ -56,6 +61,12 @@ window.addEventListener('message', async (e) => {
   if (!p) return;
   if (m.type === 'size') p.frame.style.height = `min(${Math.max(p.min, Math.min(4000, Number(m.height) || 0))}px, ${p.max})`;
   else if (m.type === 'refresh') p.redraw();
+  else if (m.type === 'close') {
+    // panel.close({ insert }) from a tap in it: its page goes, and what it made is in the message box for you to send
+    if (navigator.userActivation?.isActive === false) return;
+    if (openPanel && $('#panel-body').contains(p.frame)) openSheet('#panel-sheet', false);
+    if (m.insert) hooks.modResult({ insert: m.insert });
+  }
   else if (m.type === 'error') {
     modHost.instance(p.panel.id)?.note(`${p.panel.name}: ${m.text}`);
     if (p.errors++ < 2) toast(`${p.panel.mod}: ${String(m.text).slice(0, 160)}`, 4000);
@@ -63,7 +74,7 @@ window.addEventListener('message', async (e) => {
     let a;
     try {
       if (p.panel.block) throw new Error('a block has no onMessage');
-      const value = await modHost.panelMessage(p.panel.id, p.panel.name, m.data);
+      const value = await modHost.panelMessage(p.panel.id, p.panel.name, m.data, here(), navigator.userActivation?.isActive !== false);
       a = { ok: true, value };
     } catch (err) {
       a = { ok: false, error: String(err.message || err) };
@@ -100,7 +111,7 @@ async function showPanel(p) {
   $('#panel-refresh').hidden = $('#panel-back').hidden = false;
   if (!body.childNodes.length) body.textContent = 'Loading…';
   try {
-    const out = await modHost.renderPanel(p.id, p.name);
+    const out = await modHost.renderPanel(p.id, p.name, here());
     if (openPanel !== p) return;
     if (typeof out === 'string') body.innerHTML = renderMarkdown(out, { highlight: false });
     else mountPage(body, out.html, p, { redraw: () => showPanel(p) });
@@ -113,6 +124,21 @@ $('#cm-panels').onclick = () => {
   showPanelList();
   openSheet('#panel-sheet', true);
 };
+/** { open: 'Page' } from a mod's button or command: that page of its own. */
+hooks.openModPanel = (id, name) => {
+  const p = modHost.panelList(isRp()).find((x) => x.id === id && (name === true || x.name === String(name)));
+  if (!p) return toast(`${modHost.instance(id)?.manifest.name || 'The mod'} has no page “${String(name).slice(0, 40)}” here`, 4000);
+  $('#panel-body').replaceChildren();
+  showPanel(p);
+  openSheet('#panel-sheet', true);
+};
+/** mod.confirm and mod.choose: the app's own small menu, headed by the mod's name; closed without a choice = no. */
+hooks.modDialog = (manifest, { text, options, yes, no }) =>
+  chooseOne(
+    `🧩 ${manifest.name} asks`,
+    options ? options.map((o) => ({ label: o.label, value: o.value })) : [{ label: yes || 'Yes', value: true }, { label: no || 'No', value: false }],
+    text,
+  ).then((v) => (options ? v : v === true));
 $('#panel-refresh').onclick = () => openPanel && showPanel(openPanel);
 $('#panel-back').onclick = showPanelList;
 
@@ -124,7 +150,7 @@ async function drawStrip(key) {
   if (!s || s.body.hidden) return;
   const n = (s.n = (s.n || 0) + 1);
   try {
-    const out = await modHost.renderPanel(s.p.id, s.p.name);
+    const out = await modHost.renderPanel(s.p.id, s.p.name, here());
     if (s.n !== n || strips.get(key) !== s) return;
     if (typeof out === 'string') s.body.innerHTML = renderMarkdown(out, { highlight: false });
     else mountPage(s.body, out.html, s.p, { max: '30dvh', min: 24, redraw: () => drawStrip(key) });
@@ -218,9 +244,18 @@ richBlocks.mods = (root) => {
 };
 
 // ---------- what a mod may ask of the open chat ----------
-hooks.modApp = async (manifest, what, args) => {
-  const conv = state.current;
-  if (!conv) throw new Error('No chat is open');
+/** at: the chat (and reply) a mod's handler was told of; without it the chat on screen. */
+hooks.modApp = async (manifest, what, args, at = null) => {
+  const conv = at?.chat && at.chat !== state.current?.id ? (state.convs || []).find((c) => c.id === at.chat) : state.current;
+  if (!conv) throw new Error(at?.chat ? 'That chat is not there any more' : 'No chat is open');
+  if (what === 'state.get' || what === 'state.set') {
+    if (!messagesLoaded(conv)) await loadMessages(conv);
+    if (what === 'state.get') return stateAt(conv, manifest.id, at?.reply);
+    if (!keepState(conv, manifest.id, args, at?.reply)) return true;
+    if (state.current === conv) tellState(modHost.instance(manifest.id)?.busyPanels() || []);
+    if (!state.runs?.has(conv.id)) persist(conv); // (a reply being written is saved with it)
+    return true;
+  }
   const rp = convIsRp(conv);
   const me = chatPersona(conv);
   if (what === 'chat.info') return { id: conv.id, title: conv.title || '', roleplay: rp, model: conv.model || state.settings.model || '', persona: { id: me?.id || '', name: me?.name || '' }, messages: conv.messages.length };
@@ -238,23 +273,64 @@ hooks.modApp = async (manifest, what, args) => {
     hooks.sendToChat(conv.id, args.slice(0, 20000));
     return true;
   }
-  if (!rp) throw new Error('The open chat is not a roleplay');
-  if (what === 'rp.get') return { character: me?.card?.nickname || me?.name || '', user: userName(conv), scene: Object.fromEntries(parseTracker(conv.tracker?.text || '')), sceneOn: !!hooks.trackerOn(conv), note: conv.modNotes?.[manifest.id] || '', conversation: { id: conv.id, title: conv.title || '' } };
+  if (!rp) throw new Error('That chat is not a roleplay');
+  if (what === 'rp.get') return { character: me?.card?.nickname || me?.name || '', user: userName(conv), scene: Object.fromEntries(parseTracker(conv.tracker?.text || '')), sceneOn: !!hooks.trackerOn(conv), note: noteAt(conv, manifest.id, at?.reply), conversation: { id: conv.id, title: conv.title || '' } };
   if (what === 'rp.scene') return hooks.modScene(conv, args && typeof args === 'object' ? args : {}).then(() => true);
   if (what === 'rp.note') {
-    const notes = (conv.modNotes ||= {});
-    if (args.trim()) notes[manifest.id] = args.trim().slice(0, 1500);
-    else delete notes[manifest.id];
-    if (conv.messages.some((m) => !m.greeting)) persist(conv);
+    if (!messagesLoaded(conv)) await loadMessages(conv);
+    if (keepNote(conv, manifest.id, args.trim().slice(0, 1500), at?.reply) && conv.messages.some((m) => !m.greeting) && !state.runs?.has(conv.id)) persist(conv);
     return true;
   }
   throw new Error('Unknown request');
+};
+
+// ---------- mod.state (decision 634) ----------
+const told = new Map(); // mod id → the chat on screen and its value there, as the mod was last told
+let telling = 0;
+const busyNow = new Set();
+/**
+ * The value on screen is another one now (another chat, a swipe, Retry, a deleted reply, or the mod set it): the mod
+ * hears it (stateChanged) and its pages on screen are drawn again – but not the page that made the change (busy): it
+ * knows what it did, and drawing it again would throw away what is typed there.
+ */
+function tellState(busy = []) {
+  busy.forEach((n) => busyNow.add(n));
+  if (telling) return;
+  telling = requestAnimationFrame(() => {
+    telling = 0;
+    const skip = new Set(busyNow);
+    busyNow.clear();
+    const conv = state.current;
+    if (!conv || !messagesLoaded(conv)) return;
+    for (const inst of modHost.live(isRp())) {
+      if (!inst.usesState && !inst.hooks.includes('stateChanged')) continue;
+      const id = inst.manifest.id;
+      const value = stateAt(conv, id);
+      const mark = `${inst.token}|${conv.id}|${JSON.stringify(value)}`;
+      if (told.get(id) === mark) continue;
+      const first = !told.has(id);
+      told.set(id, mark);
+      if (inst.hooks.includes('stateChanged')) modHost.tell(inst, 'stateChanged', value, hooks.modAbout(conv));
+      if (first && value === null) continue; // its pages were just drawn with that
+      for (const p of inst.panels) if (!skip.has(p.name)) hooks.modRefresh(id, p.name);
+    }
+  });
+}
+/** A mod was removed: what it kept in the chats goes too. */
+hooks.modStateGone = async (id) => {
+  told.delete(id);
+  await hooks.loadAllMessages?.();
+  for (const c of state.convs || []) {
+    if (c.guardOks?.length) c.guardOks = c.guardOks.filter((k) => !k.startsWith(id + ':'));
+    if (dropState(c, id) && !c.temp) await conversations.put(c).catch(() => {});
+  }
 };
 
 // ---------- kept in step with the chat on screen ----------
 let shown = '';
 /** Called whenever the chat is drawn: the chips, strips and buttons are the ones for this kind of chat. Cheap when nothing changed. */
 hooks.modSync = () => {
+  tellState();
   const now = `${isRp()}|${!!state.current}`;
   if (now === shown) return;
   shown = now;
@@ -264,6 +340,7 @@ hooks.modSync = () => {
 };
 /** A mod started, stopped, or changed what it offers. */
 hooks.modParts = () => {
+  tellState();
   syncStrips();
   $('#cm-panels').hidden = !modHost.panelList(isRp()).length;
 };

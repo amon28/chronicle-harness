@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { PRESET_FIELDS, STARTERS, activePreset, exportPreset, importPreset, makePreset, presetModel, presetPref, presetSamplers } from '../../src/rppresets.js';
+import { PRESET_FIELDS, STARTERS, activePreset, agentPresetEffort, exportPreset, importPreset, makePreset, presetModel, presetPref, presetSamplers } from '../../src/rppresets.js';
 
 const prefs = { rpPhi: 'standard phi', rpNames: false };
 const pref = (k) => prefs[k];
@@ -59,5 +59,19 @@ describe('roleplay presets', () => {
     expect(tc.samplers).toEqual({ temperature: 0.8, repetition_penalty: 1.1, max_tokens: 300, stop: ['\nUser:'] });
     expect(() => importPreset('not json')).toThrow(/not JSON/);
     expect(() => importPreset('{"hello":1}')).toThrow(/No prompts or sampler/);
+  });
+});
+
+describe('a preset’s effort on an agent of the phone’s Linux (decision 608)', () => {
+  const s = (p) => ({ rpPresets: [{ id: 'p', name: 'P', effort: 'high', ...p }], rpPresetId: 'p' });
+  it('its own Claude Code model takes it, one picked by hand does not', () => {
+    expect(agentPresetEffort(s({ model: 'claude-code:opus' }), {}, 'claude-code:opus')).toBe('high');
+    expect(agentPresetEffort(s({ model: 'claude-code:opus' }), {}, 'claude-code:haiku')).toBe('');
+    expect(agentPresetEffort(s({ model: 'claude-code:opus' }), {}, 'agy:default')).toBe('');
+  });
+  it('a preset that leaves the model to the chat: any agent', () => {
+    expect(agentPresetEffort(s({ model: '' }), {}, 'codex:default')).toBe('high');
+    expect(agentPresetEffort(s({ model: '', effort: '' }), {}, 'codex:default')).toBe('');
+    expect(agentPresetEffort(s({ model: '' }), { rpPreset: '' }, 'codex:default')).toBe(''); // Standard picked in the chat
   });
 });

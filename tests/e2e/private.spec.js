@@ -175,3 +175,39 @@ test('place triggers: background location explained and asked; arriving runs the
   await expect(app.locator('.msg.user').last()).toContainText('The phone arrived at Home', { timeout: 15000 });
   await expect(app.locator('.msg.assistant').last()).toContainText('Reply #', { timeout: 15000 });
 });
+
+test('a message is answered from its notification only with its switch on, and asked each time – in Bypass too', async ({ app }) => {
+  await app.addInitScript(() => {
+    globalThis.__sent = [];
+    globalThis.__ocmNotify = {
+      status: async () => ({ enabled: true, connected: true, sdk: 34 }),
+      apps: async () => ({ apps: [{ pkg: 'com.whatsapp', label: 'WhatsApp' }] }),
+      list: async () => ({ items: [{ key: 'k1', app: 'com.whatsapp', label: 'WhatsApp', title: 'Sam', text: 'Dinner at 7?', time: Date.now(), canReply: true }] }),
+      setConfig: async () => {},
+      takeEvents: async () => ({ events: [] }),
+      reply: async (o) => (globalThis.__sent.push(o), { sent: true }),
+    };
+  });
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openPrivate(app);
+  await app.locator('#priv-notifications').check();
+  await app.locator('#priv-apps input[data-pkg="com.whatsapp"]').check();
+  await expect(app.locator('#priv-replies')).not.toBeChecked();
+  await app.locator('#priv-replies').check();
+  await closeSheets(app);
+  await expect(app.locator('#open-private-sum')).toHaveText('On: notifications & replies');
+  await app.click('#mode-btn');
+  await app.locator('#perm-options .menu-item[data-perm="bypass"]').click();
+  await app.locator('#choose-list .menu-item', { hasText: 'Turn on Bypass' }).click();
+  await app.fill('#input', 'DOCALLS [["notifications",{"action":"list"}],["notifications",{"action":"reply","ref":"n1","text":"At 7 is fine, see you there."}]]');
+  await app.click('#send-btn');
+  await answer(app, 'read your notifications from WhatsApp', 'Allow');
+  await expect(app.locator('#ask-sheet')).toContainText('Send this as you, in WhatsApp?');
+  await expect(app.locator('#ask-sheet')).toContainText('To: Sam');
+  await expect(app.locator('#ask-sheet')).toContainText('At 7 is fine, see you there.');
+  expect(await app.evaluate(() => globalThis.__sent.length)).toBe(0);
+  await app.click('#ask-options .menu-item:has-text("Send it")');
+  await settled(app);
+  expect(await app.evaluate(() => globalThis.__sent)).toEqual([{ key: 'k1', apps: ['com.whatsapp'], title: 'Sam', chat: '', text: 'At 7 is fine, see you there.' }]);
+});

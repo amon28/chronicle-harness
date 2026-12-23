@@ -41,18 +41,41 @@ function wellKnown(issuer, name) {
   const path = u.pathname.replace(/\/$/, '');
   return path && path !== '/' ? [`${u.origin}/.well-known/${name}${path}`, `${u.origin}${path}/.well-known/${name}`, `${u.origin}/.well-known/${name}`] : [`${u.origin}/.well-known/${name}`];
 }
-async function firstJson(http, urls, what) {
+/** The first of the addresses that answers with JSON; wrong(json) → why it is not taken, or ''. */
+async function firstJson(http, urls, what, wrong = () => '') {
   let err;
+  let no;
   for (const url of urls) {
     try {
       const r = await http(url, { method: 'GET', headers: { Accept: 'application/json' } });
-      if (r.status < 400) return json(r, what);
+      if (r.status < 400) {
+        const j = json(r, what);
+        const why = wrong(j);
+        if (!why) return j;
+        no ||= new Error(`${what}: ${why}`); // says more than the "not found" of the next address
+      }
       err = new Error(`${what}: HTTP ${r.status}`);
     } catch (e) {
       err = e;
     }
   }
-  throw err || new Error(`${what}: not found`);
+  throw no || err || new Error(`${what}: not found`);
+}
+
+/**
+ * Is `resource` this server, as its own metadata must say (RFC 9728)? The same origin, and a path the server's address is
+ * under. Without it a server could name another service and its sign-in, and be sent the token the user gets there
+ * (decision 602).
+ */
+export function resourceFits(resource, url) {
+  try {
+    const r = new URL(resource);
+    const u = new URL(url);
+    const dir = (p) => (p.endsWith('/') ? p : p + '/');
+    return r.origin === u.origin && dir(u.pathname).startsWith(dir(r.pathname));
+  } catch {
+    return false;
+  }
 }
 
 /** → { issuer, authorization_endpoint, token_endpoint, registration_endpoint, scope, resource } */
@@ -64,11 +87,21 @@ export async function discover(server, { http, wwwAuth = '' }) {
   } catch {
     /* older servers: the MCP server is its own authorization server */
   }
+  if (prm?.resource && !resourceFits(prm.resource, server.url)) throw new Error(`This server says its sign-in is for ${String(prm.resource).slice(0, 200)}, not for ${server.url} – not signed in, as it would get a token that is not meant for it`);
   const issuer = prm?.authorization_servers?.[0] || new URL(server.url).origin;
-  const as = await firstJson(http, [...wellKnown(issuer, 'oauth-authorization-server'), ...wellKnown(issuer, 'openid-configuration')], 'Authorization server metadata');
+  // the document has to be this sign-in server's own (RFC 8414 §3.3, decision 620): one that names another could have the
+  // code from the honest one sent to itself. Only where the server named its sign-in server: an older one, which names
+  // none, is looked for at its own address and may say what it is called
+  const same = (a) => String(a || '').replace(/\/$/, '');
+  const named = prm?.authorization_servers?.[0];
+  // …but one whose pages are both at the named server's own address gives nothing away under another name (some write a
+  // placeholder there): it was signed in to before, and is still (decision 621)
+  const home = new URL(issuer).origin;
+  const athome = (d) => [d.authorization_endpoint, d.token_endpoint].every((u) => URL.canParse(u) && new URL(u).origin === home);
+  const as = await firstJson(http, [...wellKnown(issuer, 'oauth-authorization-server'), ...wellKnown(issuer, 'openid-configuration')], 'Authorization server metadata', (d) => (named && d.issuer && same(d.issuer) !== same(named) && !athome(d) ? `it is about another sign-in server (${String(d.issuer).slice(0, 200)})` : ''));
   if (!as.authorization_endpoint || !as.token_endpoint) throw new Error('The authorization server does not list its endpoints');
   if (as.code_challenge_methods_supported && !as.code_challenge_methods_supported.includes('S256')) throw new Error('The authorization server does not support PKCE (S256)');
-  return { issuer, authorization_endpoint: as.authorization_endpoint, token_endpoint: as.token_endpoint, registration_endpoint: as.registration_endpoint || '', scope: w.scope || (prm?.scopes_supported || []).join(' '), resource: prm?.resource || server.url };
+  return { issuer, says: typeof as.issuer === 'string' ? as.issuer : '', ...(named && as.issuer && same(as.issuer) !== same(named) ? { home } : {}), sendsIss: as.authorization_response_iss_parameter_supported === true, authorization_endpoint: as.authorization_endpoint, token_endpoint: as.token_endpoint, registration_endpoint: as.registration_endpoint || '', scope: w.scope || (prm?.scopes_supported || []).join(' '), resource: prm?.resource || server.url };
 }
 
 async function register(meta, { http, clientName = 'Chronicle' }) {
@@ -76,7 +109,7 @@ async function register(meta, { http, clientName = 'Chronicle' }) {
   const r = await http(meta.registration_endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ client_name: clientName, redirect_uris: [REDIRECT_URI], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' }),
+    body: JSON.stringify({ client_name: clientName, application_type: 'native', redirect_uris: [REDIRECT_URI], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' }),
   });
   const j = json(r, 'Client registration');
   if (!j.client_id) throw new Error('Client registration gave no client id');
@@ -112,6 +145,12 @@ export async function signIn(server, { http, open, waitRedirect, wwwAuth = '' })
   await open(`${meta.authorization_endpoint}${meta.authorization_endpoint.includes('?') ? '&' : '?'}${q}`);
   const cb = new URL(await back);
   if (cb.searchParams.get('state') !== state) throw new Error('Sign-in came back for another request');
+  // who answers has to be who was asked (RFC 9207, decision 620), also before its error is shown
+  const iss = cb.searchParams.get('iss');
+  // (one that calls itself something else, at its own address: the answer has to come from that address – the name it
+  // gives could be the honest server's, whose code it wants)
+  const fits = (v) => (meta.home ? URL.canParse(v) && new URL(v).origin === meta.home : v.replace(/\/$/, '') === meta.says.replace(/\/$/, ''));
+  if (meta.says && (iss !== null ? !fits(iss) : meta.sendsIss)) throw new Error('Sign-in came back from another sign-in server than the one that was asked – not used');
   if (cb.searchParams.get('error')) throw new Error(`Sign-in refused: ${cb.searchParams.get('error_description') || cb.searchParams.get('error')}`);
   const code = cb.searchParams.get('code');
   if (!code) throw new Error('Sign-in came back without a code');

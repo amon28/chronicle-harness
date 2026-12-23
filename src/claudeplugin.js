@@ -335,7 +335,6 @@ export function pluginToPack(pl, { shell = false } = {}) {
       else if (!/^https:\/\//.test(s.url)) skipped.push({ what: label, why: 'it is not https' });
       else {
         mcpServers.push({ name: s.name, url: s.url });
-        if (s.type === 'sse') notes.push(`${s.name} uses the older SSE transport; Chronicle speaks Streamable HTTP, so it may not connect.`);
         const need = Object.keys(s.headers);
         if (need.length) notes.push(`${s.name} wants header${need.length === 1 ? '' : 's'} ${need.join(', ')}: add ${need.length === 1 ? 'it' : 'them'} in Settings › Connections › MCP servers before switching it on.`);
       }

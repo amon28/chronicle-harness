@@ -44,11 +44,48 @@ import java.util.zip.ZipInputStream;
  */
 @CapacitorPlugin(name = "ModelStore")
 public class ModelStorePlugin extends Plugin {
-    private final ExecutorService pool = Executors.newFixedThreadPool(2);
-    private final Map<String, AtomicBoolean> running = new ConcurrentHashMap<>();
+    // static: a download goes on when the app's screen – and this plugin with it – is made anew after a renderer crash.
+    // The new one could not pause it, and starting it again said "already downloading" (decision 606)
+    private static final ExecutorService pool = Executors.newFixedThreadPool(2);
+    private static final Map<String, Run> running = new ConcurrentHashMap<>();
     // decision 565: asked for and waiting for one of the two places; a Pause ends one there and then
-    private final Map<String, Waiting> waiting = new ConcurrentHashMap<>();
-    private final Map<String, HttpURLConnection> conns = new ConcurrentHashMap<>(); // so Pause does not wait for the next read
+    private static final Map<String, Waiting> waiting = new ConcurrentHashMap<>();
+    private static final Map<String, HttpURLConnection> conns = new ConcurrentHashMap<>(); // so Pause does not wait for the next read
+    private static volatile ModelStorePlugin current; // the screen there is now: every download reports to it
+
+    static final class Run {
+        final AtomicBoolean stop = new AtomicBoolean(false);
+        final String path;
+        ModelStorePlugin by; // the screen that asked for it last
+
+        Run(String path, ModelStorePlugin by) {
+            this.path = path;
+            this.by = by;
+        }
+
+        /** Asked for again by a screen made since: from now on it is that one's. false = the same screen asks twice. */
+        synchronized boolean takenOver(String target, ModelStorePlugin screen) {
+            if (by == screen || stop.get() || !path.equals(target)) return false; // (paused: it is ending)
+            by = screen;
+            return true;
+        }
+    }
+
+    @Override
+    public void load() {
+        current = this;
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (current == this) current = null;
+        super.handleOnDestroy();
+    }
+
+    private static void say(String event, JSObject data) {
+        ModelStorePlugin now = current;
+        if (now != null) now.notifyListeners(event, data);
+    }
 
     private static final class Waiting {
         final String path;
@@ -282,6 +319,7 @@ public class ModelStorePlugin extends Plugin {
         switch (String.valueOf(area)) {
             case "models": return dir(c);
             case "modelsInternal": return internalDir(c);
+            case "loras": return new File(dir(c), "anima-loras"); // one by one (decision 614)
             case "cache": return c.getCacheDir();
             case "claude": return new File(ShellPlugin.rootfsOf(c), "root/.claude/projects");
             case "chatWork": return new File(c.getFilesDir(), "shell/work");
@@ -291,7 +329,8 @@ public class ModelStorePlugin extends Plugin {
     }
 
     /**
-     * Where the app's storage goes (decision 514). JS: usage() → { areas: { models, modelsInternal, cache, claude,
+     * Where the app's storage goes (decision 514). JS: usage() → { areas: { models, loras (the files in
+     * models/anima-loras), modelsInternal, cache, claude,
      * chatFolders, other: [{ name, bytes, folder }] }, linux: { system, home, claude, other }, webview, total, free }
      */
     @PluginMethod
@@ -303,6 +342,7 @@ public class ModelStorePlugin extends Plugin {
                 File files = c.getFilesDir();
                 JSObject areas = new JSObject();
                 areas.put("models", childrenOf(dir(c), null));
+                areas.put("loras", childrenOf(areaDir("loras"), null));
                 File internal = internalDir(c);
                 if (!internal.getCanonicalPath().equals(dir(c).getCanonicalPath())) areas.put("modelsInternal", childrenOf(internal, null));
                 areas.put("cache", childrenOf(c.getCacheDir(), null));
@@ -332,12 +372,19 @@ public class ModelStorePlugin extends Plugin {
                 long rootfsAll = sizeOf(rootfs);
                 long home = sizeOf(new File(rootfs, "root"));
                 long claudeAll = sizeOf(new File(rootfs, "root/.claude"));
+                // Antigravity's and Codex's own folders, and the chats they saved (decision 625)
+                long agyAll = sizeOf(new File(rootfs, "root/.gemini"));
+                long codexAll = sizeOf(new File(rootfs, "root/.codex"));
+                areas.put("antigravity", agentSessions(new File(rootfs, "root/.gemini/antigravity-cli/conversations")));
+                areas.put("codex", agentSessions(new File(rootfs, "root/.codex/sessions"), new File(rootfs, "root/.codex/archived_sessions")));
                 long linuxAll = sizeOf(new File(files, "linux"));
                 JSObject linux = new JSObject();
                 linux.put("installed", rootfs.isDirectory());
                 linux.put("system", Math.max(0, rootfsAll - home));
-                linux.put("home", Math.max(0, home - claudeAll));
+                linux.put("home", Math.max(0, home - claudeAll - agyAll - codexAll));
                 linux.put("claude", claudeAll);
+                linux.put("antigravity", agyAll);
+                linux.put("codex", codexAll);
                 linux.put("other", Math.max(0, linuxAll - rootfsAll));
                 // everything else in the app's private folders, one level down
                 java.util.Set<String> known = new java.util.HashSet<>(java.util.Arrays.asList("linux", "shell", "models"));
@@ -368,7 +415,7 @@ public class ModelStorePlugin extends Plugin {
     }
 
     /**
-     * Take away things Settings › Storage lists (decision 514): { area: models | modelsInternal | cache | claude,
+     * Take away things Settings › Storage lists (decision 514): { area: models | modelsInternal | loras | cache | claude,
      * names: [top-level names in it] } → { freed }. A download still running is left alone.
      */
     @PluginMethod
@@ -412,6 +459,42 @@ public class ModelStorePlugin extends Plugin {
                 call.reject(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
             }
         }, "storage-remove").start();
+    }
+
+    private static final java.util.regex.Pattern UUID_IN = java.util.regex.Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+
+    /**
+     * Another agent's saved chats (decision 625): [{ name: the id, bytes }]. An id is the last one in a file's or folder's
+     * name (Codex: sessions/2026/12/23/rollout-<time>-<id>.jsonl; a database's -wal and -shm count to it). Only measured:
+     * they are deleted by the agent's own command. Files without an id in their name are left out.
+     */
+    private static JSArray agentSessions(File... dirs) {
+        JSArray out = new JSArray();
+        for (java.util.Map.Entry<String, Long> e : sessionSizes(dirs).entrySet()) {
+            JSObject o = new JSObject();
+            o.put("name", e.getKey());
+            o.put("bytes", (long) e.getValue());
+            out.put(o);
+        }
+        return out;
+    }
+
+    static java.util.Map<String, Long> sessionSizes(File... dirs) {
+        java.util.Map<String, Long> by = new java.util.TreeMap<>();
+        for (File d : dirs) addSessions(d, by, 0);
+        return by;
+    }
+
+    private static void addSessions(File dir, java.util.Map<String, Long> by, int depth) {
+        File[] fs = depth > 4 || java.nio.file.Files.isSymbolicLink(dir.toPath()) ? null : dir.listFiles();
+        if (fs == null) return;
+        for (File f : fs) {
+            String id = null;
+            java.util.regex.Matcher m = UUID_IN.matcher(f.getName());
+            while (m.find()) id = m.group();
+            if (id != null) by.merge(id, sizeOf(f), Long::sum);
+            else if (f.isDirectory()) addSessions(f, by, depth + 1);
+        }
     }
 
     /**
@@ -719,7 +802,7 @@ public class ModelStorePlugin extends Plugin {
                 }
                 File[] sh = new File(getContext().getCacheDir(), "share").listFiles();
                 if (sh != null) for (File f : sh) {
-                    if (f.lastModified() < hourAgo) found.add(new Left(f, "share", null));
+                    if (shareLeft(f.getName(), f.lastModified(), System.currentTimeMillis())) found.add(new Left(f, "share", null));
                 }
                 JSArray items = new JSArray();
                 long bytes = 0, freed = 0;
@@ -756,6 +839,14 @@ public class ModelStorePlugin extends Plugin {
         }, "model-store-temp").start();
     }
 
+    /**
+     * May this file handed to another app go? After an hour – but a copied picture is still on the clipboard and pasting
+     * it reads this file: a day (decision 610; an hour later the paste came out empty).
+     */
+    static boolean shareLeft(String name, long at, long now) {
+        return at < now - (name.startsWith(ClipPlugin.COPIED) ? 24 : 1) * 3600_000L;
+    }
+
     /** What came in of a file downloaded into a model's folder ("name.part", a DiT model's pieces), two folders deep. */
     private static void partsIn(File d, int depth, java.util.List<Left> found) {
         File[] fs = d.listFiles();
@@ -788,8 +879,8 @@ public class ModelStorePlugin extends Plugin {
     @PluginMethod
     public void cancel(PluginCall call) {
         String id = call.getString("id", "");
-        AtomicBoolean stop = running.get(id);
-        if (stop != null) stop.set(true);
+        Run run = running.get(id);
+        if (run != null) run.stop.set(true);
         Waiting w = waiting.get(id);
         if (w != null && waiting.remove(id, w)) { // it never began: its turn in the queue does nothing
             busyPaths.remove(w.path);
@@ -799,7 +890,7 @@ public class ModelStorePlugin extends Plugin {
             end.put("ok", false);
             end.put("cancelled", true);
             end.put("error", "cancelled – what was downloaded is kept, and it resumes from there");
-            notifyListeners("finished", end);
+            say("finished", end);
         }
         // not on the plugin thread; a split download (decision 330) has one connection per range, "id#n"
         new Thread(() -> {
@@ -831,11 +922,17 @@ public class ModelStorePlugin extends Plugin {
             call.reject(e.getMessage());
             return;
         }
-        if (id == null || running.containsKey(id)) {
+        final Run going = id == null ? null : running.get(id);
+        if (going != null && going.takenOver(target.getAbsolutePath(), this)) {
+            call.resolve(); // it goes on, and says so here from now on
+            return;
+        }
+        if (id == null || going != null) {
             call.reject("already downloading");
             return;
         }
-        final AtomicBoolean stop = new AtomicBoolean(false);
+        final Run run = new Run(target.getAbsolutePath(), this);
+        final AtomicBoolean stop = run.stop;
         synchronized (tempLock) {
             // its .part and .unzip are not temporary while it runs (decision 321); two into one file would mix (565)
             if (!busyPaths.add(target.getAbsolutePath())) {
@@ -843,7 +940,7 @@ public class ModelStorePlugin extends Plugin {
                 return;
             }
         }
-        running.put(id, stop);
+        running.put(id, run);
         final Waiting turn = new Waiting(target.getAbsolutePath());
         waiting.put(id, turn);
         call.resolve();
@@ -951,7 +1048,7 @@ public class ModelStorePlugin extends Plugin {
                                 p.put("id", id);
                                 p.put("done", done);
                                 p.put("total", total);
-                                notifyListeners("progress", p);
+                                say("progress", p);
                             }
                         }
                     } catch (IOException e) {
@@ -1003,7 +1100,7 @@ public class ModelStorePlugin extends Plugin {
                 busyPaths.remove(target.getAbsolutePath());
                 running.remove(id);
                 conns.remove(id);
-                notifyListeners("finished", end);
+                say("finished", end);
             }
         });
     }
@@ -1053,7 +1150,7 @@ public class ModelStorePlugin extends Plugin {
         p.put("id", id);
         p.put("done", done);
         p.put("total", total);
-        notifyListeners("progress", p);
+        say("progress", p);
     }
 
     /** The SHA-256 of a whole file, read start to end. */

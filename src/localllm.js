@@ -2,6 +2,7 @@
 // a GGUF file – on llama.cpp. They show up in the model picker under "Local".
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { hasToolTurns, parseToolCalls, toolCallFilter, withTools } from './localtools.js';
+import { RP_SAMPLERS, rpSamplersFor } from './rpsamplers.js';
 import { HELPERS, VISIONS, LOCAL_MAX_PICTURES, customHelpers, customVisions, allTextModels, draftFor, fileName, setHelpersOnPhone, setModelInfo, llamaMessages, modelIdOf, nativeTurns, setCustomModels, setDraftChoices, setModelSettings, textModelById, tuned } from './ondevice.js';
 
 export const LOCAL_PREFIX = 'local:';
@@ -55,16 +56,21 @@ function nativeModels(installed) {
 
 /**
  * The samplers for a phone model: what the chat or its preset set wins; then the model's own settings (the Models
- * sheet's ⚙); then the defaults.
+ * sheet's ⚙); then the defaults. roleplay: also DRY, XTC and Adaptive-P, when set (a GGUF, decision 612) – with
+ * Adaptive-P on, an empty temperature, Top-K and Top-P do nothing: it chooses among nearly all words, and llama.cpp
+ * advises only Min-P before it.
  */
-export function localSamplers(m, temperature, samplers) {
+export function localSamplers(m, temperature, samplers, roleplay = false) {
   const num = (...xs) => xs.find((x) => typeof x === 'number' && Number.isFinite(x));
   const s = m.samplers || {};
   const ask = num(samplers?.max_tokens, m.maxOut || undefined);
+  const rp = m.engine === 'llama' ? rpSamplersFor(samplers, s, roleplay) : {};
+  const free = rp.adaptiveTarget != null;
   return {
-    temperature: num(temperature, s.temperature, 0.8),
-    topK: Math.round(num(samplers?.top_k, s.topK, 40)), // whole: Java's getInt takes 40.5 as missing (decision 476)
-    topP: num(samplers?.top_p, s.topP, 0.95),
+    ...rp,
+    temperature: num(temperature, s.temperature, free ? 1 : 0.8),
+    topK: Math.round(num(samplers?.top_k, s.topK, free ? 0 : 40)), // whole: Java's getInt takes 40.5 as missing (decision 476)
+    topP: num(samplers?.top_p, s.topP, free ? 1 : 0.95),
     minP: num(samplers?.min_p, s.minP, 0.05),
     repeatPenalty: num(samplers?.repetition_penalty, s.repeatPenalty, 1.0),
     maxOutput: ask,
@@ -72,13 +78,14 @@ export function localSamplers(m, temperature, samplers) {
 }
 
 /** A phone model's samplers in the names a chat's sampler box uses – shown greyed there as what an empty field gives. */
-export function localSamplerHints(id) {
+export function localSamplerHints(id, roleplay = false) {
   const found = textModelById(id);
   const m = found && tuned(found); // with its ⚙ settings, as a reply runs it
   if (!m) return {};
-  const l = localSamplers(m);
+  const l = localSamplers(m, undefined, undefined, roleplay);
   const out = { temperature: l.temperature, top_k: l.topK, top_p: l.topP };
   if (m.engine === 'llama') Object.assign(out, { min_p: l.minP, repetition_penalty: l.repeatPenalty });
+  for (const [k, name] of RP_SAMPLERS) if (l[name] != null) out[k] = l[name];
   if (l.maxOutput) out.max_tokens = l.maxOutput;
   return out;
 }
@@ -113,7 +120,7 @@ function listenLlm() {
  * A model downloaded in the Models sheet, run by LiteRT-LM on the phone (decision 292). The chat's key lets the
  * native side keep the conversation loaded between turns and send only the new message.
  */
-function streamNative(m, { messages, temperature, sessionId, samplers, thinking }, handlers) {
+function streamNative(m, { messages, temperature, sessionId, samplers, thinking, outside }, handlers) {
   if (!LocalLlm) {
     queueMicrotask(() => handlers.onError?.(new Error('On-device models run in the Android app')));
     return { cancel() {} };
@@ -132,14 +139,16 @@ function streamNative(m, { messages, temperature, sessionId, samplers, thinking 
   const { system, context, history, prompt } = nativeTurns(messages, m.ctx);
   const sp = localSamplers(m, temperature, samplers);
   // a one-off request (a title, a memory note, a side question) runs beside the chat's loaded conversation (decision 295)
-  const oneShot = isSideRequest(sessionId);
+  // – as does a request from a program in Linux (decision 620)
+  const oneShot = isSideRequest(sessionId) || (!!outside && !thinking);
   const own = textModelById(m.id)?.ctx || m.ctx;
   listenLlm()
-    .then(() => beforeNative?.())
+    .then(() => (outside || letAppFirst(), beforeNative?.()))
     .then(() => useEngine('litert', m))
     .then((r) => {
       release = r;
       if (done) return release();
+      if (wrap.cancelled) return llmRuns.delete(id), wrap.onDone('cancelled', {}); // stopped while it waited: not started
       return LocalLlm.chat({
         id,
         key: String(sessionId || ''),
@@ -172,6 +181,10 @@ function streamNative(m, { messages, temperature, sessionId, samplers, thinking 
   };
 }
 // a one-off request (a title, a memory note, a side question) beside the chat (decision 295)
+let giveWay = null;
+/** Called when the app itself wants a phone model: what a program in Linux has running there stops (decision 620). */
+export const setGiveWay = (fn) => (giveWay = fn);
+export const letAppFirst = () => giveWay?.();
 const isSideRequest = (sessionId) => /-(title|memory|compact|group|tracker|story|episodes?|lore|livinglore|btw|helper|advisor|polish|learn|recall|summary|check|picture|correct)$/.test(String(sessionId || ''));
 
 const Llama = globalThis.__ocmLlama || (Capacitor.isNativePlatform() ? registerPlugin('Llama') : null);
@@ -286,7 +299,7 @@ export async function pictureBase64(url) {
  * A GGUF model on llama.cpp (decision 296): the chat's messages as they are (the model's template makes the prompt,
  * the engine reads only what changed). A chat too long for the model is sent again with less of its history.
  */
-function streamLlama(m, { messages, temperature, sessionId, samplers, thinking }, handlers) {
+function streamLlama(m, { messages, temperature, sessionId, samplers, thinking, roleplay, outside }, handlers) {
   if (!Llama) {
     queueMicrotask(() => handlers.onError?.(new Error('On-device models run in the Android app')));
     return { cancel() {} };
@@ -303,7 +316,7 @@ function streamLlama(m, { messages, temperature, sessionId, samplers, thinking }
     fn();
   };
   const fail = (e) => end(() => handlers.onError?.(e));
-  const sp = localSamplers(m, temperature, samplers);
+  const sp = localSamplers(m, temperature, samplers, roleplay);
   // thinking needs room for the thought as well as the answer (with a budget, the thought's and 1.5K more)
   // (whole numbers: an odd context made x.5, which Java's getInt took as missing – decision 476)
   const maxOut = Math.floor(sp.maxOutput ? Math.max(16, Math.min(sp.maxOutput, m.ctx / 2)) : thinking ? Math.min(Math.max(3072, (m.thinkBudget || 0) + 1536), m.ctx / 2) : Math.min(1024, m.ctx / 4));
@@ -329,8 +342,9 @@ function streamLlama(m, { messages, temperature, sessionId, samplers, thinking }
         llamaRuns.delete(e.id);
         if (cancelled) return end(() => handlers.onDone?.('cancelled', {}));
         // too long even after the trim: once more with less of the chat
-        if (e.tooLong && squeeze > 0.4) return void send(squeeze * 0.6).catch(fail);
-        fail(new Error(`On-device model: ${e.message}`));
+        // (never for a program in Linux: it is told, nothing of what it sent is left out without a word – decision 620)
+        if (e.tooLong && squeeze > 0.4 && !outside) return void send(squeeze * 0.6).catch(fail);
+        fail(Object.assign(new Error(`On-device model: ${e.message}`), e.tooLong ? { tooLong: true } : {}));
       },
     });
     Llama.chat({
@@ -344,6 +358,8 @@ function streamLlama(m, { messages, temperature, sessionId, samplers, thinking }
       topP: sp.topP,
       minP: sp.minP,
       repeatPenalty: sp.repeatPenalty,
+      // decision 612: DRY, XTC and Adaptive-P – only there when a roleplay has them on
+      ...Object.fromEntries(RP_SAMPLERS.filter(([, name]) => sp[name] != null).map(([, name]) => [name, sp[name]])),
       maxOutput: maxOut,
       threads: m.threads || 0,
       gpuThreads: m.gpuThreads || 0,
@@ -357,11 +373,11 @@ function streamLlama(m, { messages, temperature, sessionId, samplers, thinking }
       // the longest thought (decision 348): then the model is told to answer; -1, no limit. Never all of the reply's
       // room – 512 tokens are kept for the closing line and the answer (348 review: 2K in a 4K chat left none)
       thinkBudget: thinking && m.thinkBudget > 0 ? Math.floor(Math.max(64, Math.min(m.thinkBudget, maxOut - 512))) : -1,
-      side: isSideRequest(sessionId),
+      side: isSideRequest(sessionId) || (!!outside && !thinking),
     }).catch(fail);
   };
   listenLlama()
-    .then(() => beforeNative?.())
+    .then(() => (outside || letAppFirst(), beforeNative?.()))
     .then(() => useEngine('llama', m))
     .then((r) => {
       release = r;
@@ -382,6 +398,7 @@ function streamLlama(m, { messages, temperature, sessionId, samplers, thinking }
 export async function llamaSpeedTest(m) {
   if (!Llama) throw new Error('On-device models run in the Android app');
   await listenLlama();
+  letAppFirst();
   await beforeNative?.();
   const release = await useEngine('llama', m);
   try {
@@ -506,6 +523,7 @@ async function measure(m) {
 const DRAFTS = [2, 3, 4];
 
 export const unloadLocal = () => {
+  letAppFirst(); // a picture, a file to delete, "Let it go": the app needs the memory now (decision 620)
   loadedEngine = '';
   loaded = null;
   clearTimeout(idleTimer);
@@ -646,7 +664,8 @@ export const setOnLengthRefused = (fn) => (onLengthRefused = typeof fn === 'func
 
 /** Same shape as streamChat's handlers: onContent, onDone, onError. Returns { cancel }. */
 export function streamLocal(args, handlers, tried) {
-  const { model, temperature, sessionId, samplers, tools, reasoningEffort } = args;
+  // outside: from a program in the app's Linux (decision 620, localapi.js) – it stops when the app needs the model
+  const { model, temperature, sessionId, samplers, tools, reasoningEffort, roleplay, outside } = args;
   let { messages } = args;
   const found = textModelById(model);
   const native = found && tuned(found);
@@ -686,8 +705,8 @@ export function streamLocal(args, handlers, tried) {
   if (native && (offered || hasToolTurns(messages))) messages = withTools(messages, offered ? tools : null, native.ctx);
   // a phone model's thought markers are never shown as text, also with thinking off (341 review)
   if (thinking || native) handlers = thinkHandlers(handlers);
-  if (native?.engine === 'llama') return streamLlama(native, { messages, temperature, sessionId, samplers, thinking }, handlers);
-  if (native) return streamNative(native, { messages, temperature, sessionId, samplers, thinking }, handlers);
+  if (native?.engine === 'llama') return streamLlama(native, { messages, temperature, sessionId, samplers, thinking, outside, roleplay: !!roleplay && !offered && !isSideRequest(sessionId) }, handlers); // a tool call must be written exactly: DRY and XTC stay off beside tools (decision 612)
+  if (native) return streamNative(native, { messages, temperature, sessionId, samplers, thinking, outside }, handlers);
   // a phone model this app no longer knows (removed, the old in-browser one, or its entry not read yet)
   queueMicrotask(() => handlers.onError?.(new Error('This on-device model is not on this phone any more – pick another in the model list')));
   return { cancel() {} };

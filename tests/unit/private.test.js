@@ -17,6 +17,7 @@ const NOTIFS = [
 function setup({ ask = async (q, opts) => opts[0], priv = PRIV, over = {}, ctxOver = {} } = {}) {
   const calls = [];
   const asked = [];
+  const inApp = [];
   const notify = {
     list: async (o) => (calls.push(['list', o]), { items: NOTIFS }),
     dismiss: async (o) => (calls.push(['dismiss', o]), { dismissed: true }),
@@ -28,8 +29,8 @@ function setup({ ask = async (q, opts) => opts[0], priv = PRIV, over = {}, ctxOv
     calls: async (o) => (calls.push(['calls', o]), { calls: [{ number: '+4912345', name: 'Mum', type: 'missed', date: 1000, duration: 0 }, { number: '+4999', name: '', type: 'incoming', date: 900, duration: 125 }] }),
     ...over.messages,
   };
-  const ctx = { convId: 'c1', notify, messages, settings: { privacy: priv }, ask: ask && (async (q, opts) => (asked.push(q), ask(q, opts))), ...ctxOver };
-  return { ctx, calls, asked, run: (name, args, c = ctx) => runPrivateTool(name, args, c) };
+  const ctx = { convId: 'c1', notify, messages, settings: { privacy: priv }, ask: ask && (async (q, opts) => (Array.isArray(q) ? Promise.all(q.map((x) => (asked.push(x.question), inApp.push(!!x.inApp), ask(x.question, x.options)))) : (asked.push(q), ask(q, opts)))), ...ctxOver };
+  return { ctx, calls, asked, inApp, run: (name, args, c = ctx) => runPrivateTool(name, args, c) };
 }
 
 describe('one-time codes', () => {
@@ -123,6 +124,55 @@ describe('notifications', () => {
     expect(r.result).toContain('482913');
     const line = r.result.split('\n').find((l) => l.includes('Parcel'));
     expect(line.length).toBeLessThan(420);
+  });
+  it('reply (decision 622): its own switch, asked every time with the exact words and who gets them; nothing hidden in them', async () => {
+    const list = async () => ({ items: [{ ...NOTIFS[0], canReply: true }, NOTIFS[2]] });
+    const sent = [];
+    const reply = async (o) => (sent.push(o), { sent: true });
+    const off = setup({ over: { notify: { list, reply } } });
+    expect((await off.run('notifications', {})).result).not.toContain('can reply');
+    expect((await off.run('notifications', { action: 'reply', ref: 'n1', text: 'Yes' })).result).toContain('switched off');
+    expect(privateDefs({ notifications: true })[0].function.parameters.properties.action.enum).not.toContain('reply');
+    expect(privateFlags({ privacy: { replies: true } }, { notify: true })).toBe(false); // not without reading them
+    const flags = privateFlags({ privacy: { notifications: true, replies: true } }, { notify: true });
+    expect(privateDefs(flags)[0].function.parameters.properties.action.enum).toContain('reply');
+    expect(isWriteCall('notifications', { action: 'reply' })).toBe(true);
+
+    let say = (q, o) => o[0];
+    const { run, asked, inApp, ctx } = setup({ priv: { ...PRIV, replies: true }, ask: async (q, o) => say(q, o), over: { notify: { list, reply } } });
+    expect((await run('notifications', {})).result).toMatch(/n1 · WhatsApp · [^\n]* · can reply/);
+    const ok = await run('notifications', { action: 'reply', ref: 'n1', text: ' At 7 is fine \u202e\u200bsee you\u{e0041} ' });
+    expect(ok.ok).toBe(true);
+    expect(asked.at(-1)).toBe('Send this as you, in WhatsApp?\n\nTo: Mum\n\nAt 7 is fine see you');
+    expect(sent).toEqual([{ key: 'k1', apps: ['com.whatsapp', 'com.dhl.app'], title: 'Mum', chat: '', text: 'At 7 is fine see you' }]);
+    expect(inApp).toEqual([true]); // read in the app, not answered by a button in the shade
+    const n = asked.length;
+    await run('notifications', { action: 'reply', ref: 'n1', text: 'again' });
+    expect(asked).toHaveLength(n + 1); // every time
+    say = () => 'Not now';
+    expect((await run('notifications', { action: 'reply', ref: 'n1', text: 'no' })).ok).toBe(false);
+    expect(sent).toHaveLength(2);
+    say = (q, o) => o[0];
+    const before = asked.length;
+    expect((await run('notifications', { action: 'reply', ref: 'n2', text: 'x' })).result).toContain('takes no reply');
+    expect((await run('notifications', { action: 'reply', ref: 'n1', text: 'x'.repeat(1001) })).result).toContain('Too long');
+    expect((await run('notifications', { action: 'reply', ref: 'n1', text: 'x' }, { ...ctx, unattended: true })).ok).toBe(false);
+    expect((await run('notifications', { action: 'reply', ref: 'n1', text: 'x' }, { ...ctx, unasked: true })).ok).toBe(false); // a reply nobody asked for
+    expect(asked).toHaveLength(before);
+    expect(sent).toHaveLength(2);
+    ctx.notify.reply = async () => Promise.reject(Object.assign(new Error('other'), { code: 'CHANGED' }));
+    expect((await run('notifications', { action: 'reply', ref: 'n1', text: 'x' })).result).toContain('Not sent: that notification now shows something else');
+  });
+  it('reply (decision 622): a group chat is named as one, and empty lines cannot push words out of sight', async () => {
+    const sent = [];
+    const list = async () => ({ items: [{ ...NOTIFS[0], title: 'Dad', chat: 'Family', canReply: true }, { ...NOTIFS[0], key: 'k9', title: 'Work', group: true, canReply: true }] });
+    const { run, asked } = setup({ priv: { ...PRIV, replies: true }, over: { notify: { list, reply: async (o) => (sent.push(o), { sent: true }) } } });
+    await run('notifications', {});
+    await run('notifications', { action: 'reply', ref: 'n1', text: 'Sure.\n\n \n\n\nBye' });
+    expect(asked.at(-1)).toContain('To: the group “Family” (last message: Dad) – everyone in it reads this\n\nSure.\n\nBye');
+    expect(sent.at(-1)).toMatchObject({ title: 'Dad', chat: 'Family', text: 'Sure.\n\nBye' });
+    await run('notifications', { action: 'reply', ref: 'n2', text: 'Hi' });
+    expect(asked.at(-1)).toContain('To: the group Work – everyone');
   });
   it('dismiss and open ask every time, show what, and go to the native side by key', async () => {
     const { run, asked, calls } = setup();

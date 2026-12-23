@@ -517,16 +517,44 @@ static size_t mem_available() {
  * 3.2 GB of a Q4_K E2B.
  */
 size_t cpu_kept_bytes(const std::string &path) {
-    gguf_init_params gp = {/*.no_alloc =*/ true, /*.ctx =*/ nullptr};
-    gguf_context *g = gguf_init_from_file(path.c_str(), gp);
-    if (!g) return 0;
-    size_t n = 0;
-    const int64_t ple = gguf_find_tensor(g, "per_layer_token_embd.weight");
-    if (ple >= 0) n += gguf_get_tensor_size(g, ple);
+    size_t n = 0, table = 0;
+    bool output = false;
+    for (const std::string &file : model_files(path)) { // a split model's tables can be in any of its parts (decision 612)
+        gguf_init_params gp = {/*.no_alloc =*/ true, /*.ctx =*/ nullptr};
+        gguf_context *g = gguf_init_from_file(file.c_str(), gp);
+        if (!g) return 0;
+        const int64_t ple = gguf_find_tensor(g, "per_layer_token_embd.weight");
+        if (ple >= 0) n += gguf_get_tensor_size(g, ple);
+        const int64_t te = gguf_find_tensor(g, "token_embd.weight");
+        if (te >= 0) table = gguf_get_tensor_size(g, te);
+        output = output || gguf_find_tensor(g, "output.weight") >= 0;
+        gguf_free(g);
+    }
     // the token table too when the model has its own output table – else that is a copy of it, on the device
-    const int64_t te = gguf_find_tensor(g, "token_embd.weight");
-    if (te >= 0 && gguf_find_tensor(g, "output.weight") >= 0) n += gguf_get_tensor_size(g, te);
-    gguf_free(g);
+    return output ? n + table : n;
+}
+
+std::vector<std::string> model_files(const std::string &path) {
+    int no = 0, count = 0;
+    const size_t tail = sizeof("-00001-of-00002.gguf") - 1;
+    if (path.size() <= tail || sscanf(path.c_str() + path.size() - tail, "-%5d-of-%5d.gguf", &no, &count) != 2 || no != 1 || count < 2) return {path};
+    const std::string base = path.substr(0, path.size() - tail);
+    std::vector<std::string> out;
+    for (int i = 0; i < count; i++) {
+        std::vector<char> name(path.size() + 32);
+        llama_split_path(name.data(), name.size(), base.c_str(), i, count);
+        out.emplace_back(name.data());
+    }
+    return out;
+}
+
+uint64_t model_bytes(const std::string &path) {
+    uint64_t n = 0;
+    for (const std::string &file : model_files(path)) {
+        struct stat st {};
+        if (stat(file.c_str(), &st) != 0) return 0;
+        n += (uint64_t) st.st_size;
+    }
     return n;
 }
 
@@ -548,11 +576,11 @@ double device_need_bytes(size_t on_dev, bool npu) {
 }
 
 static std::string gpu_wont_fit(const std::string &path, ggml_backend_dev_t gpu) {
-    struct stat st {};
-    if (stat(path.c_str(), &st) != 0) return "";
+    const size_t all = (size_t) model_bytes(path);
+    if (!all) return "";
     // what stays on the CPU, read from the file as it is needed (decision 434): not on the GPU or the NPU
     const size_t kept = cpu_kept_bytes(path);
-    const size_t on_dev = (size_t) st.st_size > kept ? (size_t) st.st_size - kept : (size_t) st.st_size;
+    const size_t on_dev = all > kept ? all - kept : all;
     size_t dev_free = 0, dev_total = 0;
     ggml_backend_dev_memory(gpu, &dev_free, &dev_total);
     size_t avail = mem_available();
@@ -641,11 +669,11 @@ Engine *load(const std::string &path, const LoadOpts &o, std::string &err) {
             return e;
         }
         // a big model split across sessions (decision 428): the ones after npu, in the order the backend made them
-        struct stat st {};
         int have = 0;
         for (size_t i = 0; i < ggml_backend_dev_count(); i++) have += is_npu(ggml_backend_dev_get(i)) ? 1 : 0;
         // what stays on the CPU (Gemma 4's per-layer table, decision 434) is not on the NPU: not counted (decision 437)
-        const size_t on_npu = stat(path.c_str(), &st) == 0 ? (size_t) st.st_size - std::min((size_t) st.st_size, cpu_kept_bytes(path)) : 0;
+        const size_t all = (size_t) model_bytes(path);
+        const size_t on_npu = all - std::min(all, cpu_kept_bytes(path));
         const int sessions = on_npu ? npu_sessions_for(on_npu, have) : 1;
         Engine *e = load_on(path, o, npu, err, sessions);
         // a phone whose NPU will not open more than one session: one, the backend mapping the weights as it goes
@@ -759,13 +787,13 @@ static Engine *load_on(const std::string &path, const LoadOpts &o, ggml_backend_
     // for each token, so the kernel reads them from the mapped file as they are needed. llama.cpp's repacking for the
     // ARM CPU's faster sums copies every weight it can into memory – also the experts – so it is left off
     if (!gpu) {
-        struct stat st;
+        const uint64_t all = model_bytes(path);
         const long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGE_SIZE);
         const uint64_t ram = o.ram ? o.ram : pages > 0 && page > 0 ? (uint64_t) pages * (uint64_t) page : 0;
-        if (stat(path.c_str(), &st) == 0 && runs_from_storage((uint64_t) st.st_size, ram)) {
+        if (all && runs_from_storage(all, ram)) {
             mp.use_extra_bufts = false;
             char d[200];
-            snprintf(d, sizeof(d), "the %.1f GB file is more than the %.1f GB of RAM holds – read from storage as needed, without llama.cpp's faster CPU layout", st.st_size / 1073741824.0, ram / 1073741824.0);
+            snprintf(d, sizeof(d), "the %.1f GB file is more than the %.1f GB of RAM holds – read from storage as needed, without llama.cpp's faster CPU layout", all / 1073741824.0, ram / 1073741824.0);
             e->stream = d;
             ELOG("runs from storage: %s", d);
             if (!getenv("CHRONICLE_NO_PREFETCH")) {
@@ -1068,7 +1096,7 @@ static bool has_pictures(const std::vector<llama_token> &t) {
 static std::string file_mark(const std::string &path) {
     struct stat st;
     if (path.empty() || stat(path.c_str(), &st) != 0) return "";
-    return path + ":" + std::to_string((long long) st.st_size) + ":" + std::to_string((long long) st.st_mtime);
+    return path + ":" + std::to_string((long long) model_bytes(path)) + ":" + std::to_string((long long) st.st_mtime);
 }
 
 void keep_in(Engine *e, const std::string &dir) {
@@ -1631,6 +1659,27 @@ static std::string generate_inner(Engine *e, const std::vector<ChatMsg> &chat_in
     sp.min_p = g.min_p;
     sp.penalty_repeat = g.repeat_penalty;
     sp.seed = g.seed;
+    // decision 612: DRY and XTC are in llama.cpp's own chain (doing nothing until set), in its own order
+    const bool dry = g.dry_multiplier > 0 && g.dry_base >= 1;
+    if (dry) {
+        sp.dry_multiplier = g.dry_multiplier;
+        sp.dry_base = g.dry_base;
+        sp.dry_allowed_length = std::max(0, g.dry_allowed);
+        // it looks back over the whole chat in memory, up to 4096 tokens: a phrase that comes back every reply is far
+        // outside llama.cpp's default of 64
+        sp.dry_penalty_last_n = std::min(e->n_ctx, 4096);
+    }
+    if (g.xtc_p > 0) {
+        sp.xtc_probability = std::min(1.0f, g.xtc_p);
+        sp.xtc_threshold = g.xtc_t;
+    }
+    // Adaptive-P picks the word itself, so it stands in for the draw at the chain's end; at temperature 0 only the most
+    // likely word is left to pick from, so it is not added there
+    if (g.adaptive_target >= 0 && g.temp > 0) {
+        sp.adaptive_target = std::min(1.0f, g.adaptive_target);
+        sp.adaptive_decay = g.adaptive_decay;
+        sp.samplers.push_back(COMMON_SAMPLER_TYPE_ADAPTIVE_P);
+    }
     // a thinking budget (decision 348): llama.cpp's budget sampler counts the thought's tokens from its opening tag –
     // the one the template wrote (then it counts from the start), else the one the model writes – and when the budget
     // is spent writes THINK_ENOUGH and the closing tag for the model, which then answers
@@ -1675,8 +1724,9 @@ static std::string generate_inner(Engine *e, const std::vector<ChatMsg> &chat_in
     }
     common_sampler_ptr smpl(common_sampler_init(e->model, sp));
     if (!smpl) return "{\"error\":\"the sampler could not start\"}";
-    // the end of the chat counts for the repeat penalty
-    for (size_t i = n_pre > 64 ? n_pre - 64 : 0; i < n_pre; i++)
+    // the end of the chat counts for the repeat penalty, and as much of it as DRY looks at (decision 612)
+    const size_t look = dry ? (size_t) sp.dry_penalty_last_n : 64;
+    for (size_t i = n_pre > look ? n_pre - look : 0; i < n_pre; i++)
         if (toks[i] >= 0) common_sampler_accept(smpl.get(), toks[i], false); // not a picture's place (decision 544)
 
     llama_tokens prompt_tgt(e->cached.begin(), e->cached.end());

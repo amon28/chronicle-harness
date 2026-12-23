@@ -16,7 +16,7 @@ import org.json.JSONObject;
  *
  * And the thread every plugin method runs on: Capacitor turns an exception thrown by any plugin method into a crash of
  * the whole app. On that thread one is caught instead, noted the same way (marked caught), and the thread goes on with
- * the next call – the call that failed gets no answer, so what waited for it may not finish.
+ * the next call. The page is told which call it was (decision 610), so what waited for it is told too.
  */
 final class CrashLog {
     private CrashLog() {}
@@ -55,6 +55,11 @@ final class CrashLog {
                     return;
                 } catch (Throwable e) {
                     try {
+                        String said = said(e, System.currentTimeMillis());
+                        if (said != null) bridge.triggerWindowJSEvent("ocmPluginFailed", said); // src/pluginguard.js
+                    } catch (Throwable ignored) {
+                    }
+                    try {
                         note(Thread.currentThread(), e, true);
                         android.util.Log.e("Chronicle", "a plugin call failed – noted, the app goes on", e);
                     } catch (Throwable ignored) {
@@ -62,6 +67,44 @@ final class CrashLog {
                 }
             }
         });
+    }
+
+    /** What the page gets: { plugin, method, why, at }; null when it was no call of the page's. */
+    static String said(Throwable e, long at) {
+        String[] who = culprit(e);
+        if (who == null) return null;
+        Throwable r = root(e);
+        try {
+            return new JSONObject().put("plugin", who[0]).put("method", who[1]).put("why", r.getClass().getSimpleName() + (r.getMessage() == null ? "" : ": " + r.getMessage())).put("at", at).toString();
+        } catch (org.json.JSONException x) {
+            return null;
+        }
+    }
+
+    private static Throwable root(Throwable e) {
+        Throwable r = e;
+        for (int i = 0; i < 20 && r.getCause() != null; i++) r = r.getCause();
+        return r;
+    }
+
+    /** The plugin method the page called, read from the trace: { the plugin's name, the method }. */
+    static String[] culprit(Throwable e) {
+        for (Throwable t = root(e); t != null; t = t == e ? null : e) {
+            StackTraceElement[] s = t.getStackTrace();
+            for (int i = s.length - 1; i >= 0; i--) { // from the outside in: the method called first, not its helpers
+                try {
+                    Class<?> c = Class.forName(s[i].getClassName(), false, CrashLog.class.getClassLoader());
+                    com.getcapacitor.annotation.CapacitorPlugin p = c.getAnnotation(com.getcapacitor.annotation.CapacitorPlugin.class);
+                    if (p == null) continue;
+                    for (java.lang.reflect.Method m : c.getMethods()) {
+                        if (m.getName().equals(s[i].getMethodName()) && m.isAnnotationPresent(com.getcapacitor.PluginMethod.class)) return new String[] { p.name().isEmpty() ? c.getSimpleName() : p.name(), m.getName() };
+                    }
+                } catch (Throwable ignored) {
+                    // a class that is not there under this name
+                }
+            }
+        }
+        return null;
     }
 
     /** The trace as Java prints it, cut to a size the error log can hold. */

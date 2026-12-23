@@ -28,6 +28,30 @@ export function unfenceHtml(text) {
   return isRichHtml(inner) ? inner : text;
 }
 
+/**
+ * The ids in a reply are its own (decision 605). `$('#mi-perms')` finds the first element with that id, and the chat
+ * comes before the sheets: a reply with <ul id="mi-perms"> was given the install screen's list of permissions, and one
+ * with <textarea id="input"> took the message box's place. An id, and everything that points at one (a link, a label, a
+ * gradient, "#x" in a card's <style>), gets a prefix – not dropped, or cards styled by id would lose their look.
+ */
+const OWN = 'in-reply-';
+const ID_LISTS = new Set(['id', 'name', 'for', 'list', 'headers', 'popovertarget', 'commandfor', 'aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'aria-activedescendant', 'aria-details', 'aria-flowto', 'aria-errormessage']);
+export function ownIds(attr, value) {
+  const v = String(value ?? '');
+  if (ID_LISTS.has(attr)) return v.replace(/\S+/g, (x) => OWN + x);
+  if (/^(xlink:)?href$|^usemap$/.test(attr)) return v.replace(/^\s*#(?=.)/, '#' + OWN);
+  return v.replace(/url\(\s*(['"]?)#/gi, `url($1#${OWN}`);
+}
+
+/** CSS with its comments gone and its letters written plainly: `\75rl(…)` and `position:/**\/fixed` mean the same to the browser. */
+export const plainCss = (css) =>
+  String(css)
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\\(?:([0-9a-f]{1,6})\s?|([g-z-]))/gi, (all, hex, ch) => {
+      const c = ch || (parseInt(hex, 16) < 128 ? String.fromCharCode(parseInt(hex, 16)) : '');
+      return /[a-z-]/i.test(c) ? c : all;
+    });
+
 /** Remove @media/@keyframes/@font-face/@supports blocks (brace-aware) – only plain rules are kept. */
 function stripAtBlocks(css) {
   let out = '';
@@ -55,11 +79,11 @@ function stripAtBlocks(css) {
   }
   return out;
 }
+const ownSel = (sel) => sel.replace(/#(?=[\w\\\u0080-\uffff-])/g, '#' + OWN).replace(/(\[\s*(?:id|name|for)\s*[~|^]?=\s*["']?)/gi, '$1' + OWN);
 /** A card's <style> block, limited to the card's own text: selectors are prefixed with its wrapper, nothing external. */
 export function scopeCss(css, scope) {
-  let c = String(css).replace(/\/\*[\s\S]*?\*\//g, '');
-  c = stripAtBlocks(c);
-  c = c.replace(/url\(\s*(['"]?)(?!data:image\/)[^)]*\)/gi, 'none').replace(/expression\s*\([^)]*\)|behavior\s*:[^;}]*|-moz-binding\s*:[^;}]*/gi, '');
+  let c = stripAtBlocks(plainCss(css));
+  c = c.replace(/url\(\s*(['"]?)(?!data:image\/)[^)]*\)/gi, 'none').replace(/image-set\s*\(/gi, 'none(').replace(/expression\s*\([^)]*\)|behavior\s*:[^;}]*|-moz-binding\s*:[^;}]*/gi, '');
   c = c.replace(/position\s*:\s*(fixed|sticky)/gi, 'position:relative');
-  return c.replace(/(^|\})\s*([^{}]+)\{/g, (m, a, sel) => `${a}${sel.split(',').map((s) => `${scope} ${s.trim().replace(/^(html|body|:root)\b\s*/i, '')}`.trim()).join(',')}{`);
+  return c.replace(/(^|\})\s*([^{}]+)\{/g, (m, a, sel) => `${a}${ownSel(sel).split(',').map((s) => `${scope} ${s.trim().replace(/^(html|body|:root)\b\s*/i, '')}`.trim()).join(',')}{`);
 }

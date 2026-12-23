@@ -2,11 +2,13 @@
 // check UI?" – a check every 7 minutes filled the screen with its whole prompt each time). The message keeps its text
 // for the model; on screen it is a small card: what it is, how often, the prompt's first lines (tap for all of it).
 
-const HEAD = /^(⏰ Scheduled (task|check)|⚡ Trigger) \(([^,)]+)(?:, ([^)]*))?\): /;
+import { WATCH_SAW } from './watches.js';
+
+const HEAD = /^(⏰ Scheduled (task|check)|⏰ Watch|⚡ Trigger) \(([^,)]+)(?:, ([^)]*))?\): /;
 // the line only the model needs (a quiet check's "answer NOTHING_NEW…")
 const QUIET_NOTE = /\n*\[Quiet check: [^\]]*\]\s*$/;
 
-/** A scheduled message's text → [{ kind: 'task' | 'check' | 'trigger', id, when, prompt, detail }], or null. */
+/** A scheduled message's text → [{ kind: 'task' | 'check' | 'watch' | 'trigger', id, when, prompt, detail }], or null. */
 export function schedParts(text) {
   const t = String(text || '');
   if (!HEAD.test(t)) return null;
@@ -17,7 +19,7 @@ export function schedParts(text) {
   return starts.map((s, i) => {
     const chunk = t.slice(s, starts[i + 1] ?? t.length).replace(QUIET_NOTE, '').trim();
     const m = HEAD.exec(chunk);
-    const kind = m[1].startsWith('⚡') ? 'trigger' : m[2];
+    const kind = m[1].startsWith('⚡') ? 'trigger' : m[2] || 'watch';
     let body = chunk.slice(m[0].length);
     let detail = '';
     // a trigger: its prompt, then what happened (the notification, the place)
@@ -25,6 +27,14 @@ export function schedParts(text) {
       const cut = body.indexOf('\n');
       if (cut > 0) {
         detail = body.slice(cut + 1).trim();
+        body = body.slice(0, cut);
+      }
+    }
+    // a watch (decision 611): its prompt, then what changed
+    if (kind === 'watch') {
+      const cut = body.indexOf(WATCH_SAW);
+      if (cut > 0) {
+        detail = body.slice(cut + WATCH_SAW.length).trim();
         body = body.slice(0, cut);
       }
     }

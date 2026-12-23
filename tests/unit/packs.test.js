@@ -45,6 +45,7 @@ describe('MCP registry entries', () => {
     const d = describeEntry({ server: { name: 'io.github.x/files', title: 'Files', remotes: [{ type: 'streamable-http', url: 'https://f.example/mcp', headers: [{ name: 'X-API-Key', isSecret: true }] }, { type: 'sse', url: 'https://old' }], packages: [{ registryType: 'npm', identifier: '@x/files', version: '1.2.0', runtimeArguments: [{ type: 'positional', value: '-y' }], packageArguments: [{ type: 'positional', value: '/data' }], environmentVariables: [{ name: 'ROOT', isRequired: true }] }, { registryType: 'oci', identifier: 'x/files' }] } });
     expect(d.publisher).toBe('io.github.x');
     expect(d.options.map((o) => o.kind)).toEqual(['remote', 'npm']);
+    expect(describeEntry({ name: 'a/b', remotes: [{ type: 'sse', url: 'https://old' }] }).options.map((o) => o.url)).toEqual(['https://old']); // decision 612
     expect(d.options[1].command).toBe("npx -y @x/files@1.2.0 '/data'");
     expect(serverFrom(d, d.options[0], { 'X-API-Key': 'k1' }, { id: 'm1' })).toMatchObject({ url: 'https://f.example/mcp', headers: 'X-API-Key: k1' });
     expect(serverFrom(d, d.options[1], { ROOT: '/w s' }, { id: 'm2', secret: 's' }).command).toBe("ROOT='/w s' npx -y @x/files@1.2.0 '/data'");

@@ -57,3 +57,50 @@ describe('a file copied in from the shell keeps its own date', () => {
     expect(Date.now() - w.files['new.txt'].mtime).toBeLessThan(5000);
   });
 });
+
+import { phoneChangesOf, putPhoneBack } from '../../src/sandbox.js';
+describe('a rewind and the phone folder (decision 603)', () => {
+  const bytes = (t) => new TextEncoder().encode(t);
+  const phone = [{ path: 'a.txt', kind: 'replace', before: bytes('v1') }, { path: 'new.txt', kind: 'new', before: null }, { path: 'film.mp4', kind: 'replace', before: null }];
+  const turn = () => {
+    const w = { id: 'p1', files: { 'work.txt': f('old') } };
+    const before = snapshotFiles(w);
+    w.files['work.txt'] = f('new');
+    return { w, ck: recordCheckpoint(w, before, { phone, folder: { uri: 'content://x', name: 'Projects' } }) };
+  };
+  it('left alone: the chat files go back, and the phone part can still be undone later', () => {
+    const { w, ck } = turn();
+    expect(undoCheckpoint(w, ck.id, { keepPhone: true })).toMatchObject({ restored: 1, phoneKept: true });
+    expect(new TextDecoder().decode(w.files['work.txt'].data)).toBe('old');
+    w.files['work.txt'] = f('newer');
+    const r = undoCheckpoint(w, ck.id); // ↩ on the reply, afterwards
+    expect(r.phone).toHaveLength(3);
+    expect(r.folder.name).toBe('Projects');
+    expect(new TextDecoder().decode(w.files['work.txt'].data)).toBe('newer'); // not undone twice
+    expect(w.checkpoints).toHaveLength(0);
+  });
+  it('a turn without phone changes keeps nothing', () => {
+    const w = { id: 'p2', files: {} };
+    const b = snapshotFiles(w);
+    w.files.x = f('x');
+    const ck = recordCheckpoint(w, b);
+    expect(undoCheckpoint(w, ck.id, { keepPhone: true }).phoneKept).toBeUndefined();
+    expect(w.checkpoints).toHaveLength(0);
+  });
+  it('names the files first, and those too big to be put back', () => {
+    const { w, ck } = turn();
+    expect(phoneChangesOf(w, [ck.id])).toEqual({ paths: ['a.txt', 'new.txt', 'film.mp4'], tooBig: ['film.mp4'] });
+    expect(phoneChangesOf(w, [])).toEqual({ paths: [], tooBig: [] });
+  });
+  it('puts them back newest first, removes the new ones, and says which could not be', async () => {
+    const did = [];
+    const io = { write: async (_f, p, b) => did.push(['write', p, new TextDecoder().decode(b)]), remove: async (_f, p) => did.push(['remove', p]) };
+    const twice = [{ path: 'a.txt', kind: 'replace', before: bytes('v0') }, ...phone];
+    expect(await putPhoneBack({ phone: twice, folder: { uri: 'x' } }, io)).toEqual({ done: 3, left: ['film.mp4'] });
+    expect(did).toEqual([['remove', 'new.txt'], ['write', 'a.txt', 'v1'], ['write', 'a.txt', 'v0']]);
+    // the folder is not linked any more: nothing is written, and it is said
+    did.length = 0;
+    expect(await putPhoneBack({ phone, folder: null }, io)).toEqual({ done: 0, left: ['film.mp4', 'new.txt', 'a.txt'] });
+    expect(did).toEqual([]);
+  });
+});

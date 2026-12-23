@@ -71,6 +71,7 @@ const SUB_SHEETS = [
   ['#usage-sheet', '#open-usage'],
   ['#models-sheet', '#open-models-2'],
   ['#mcp-sheet', '#open-mcp'],
+  ['#cards-sheet', '#open-cards'],
 ];
 
 function render() {

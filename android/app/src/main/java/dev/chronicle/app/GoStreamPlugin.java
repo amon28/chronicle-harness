@@ -6,10 +6,10 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
-import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.Reader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -29,6 +29,9 @@ import java.util.concurrent.Executors;
  */
 @CapacitorPlugin(name = "GoStream")
 public class GoStreamPlugin extends Plugin {
+    /** The most characters of a page read from the public web (fetch_url, lists, a link to import). */
+    private static final long MAX_PAGE = 20_000_000;
+    private static final long MAX_ERROR = 1_000_000;
     private final ExecutorService pool = Executors.newCachedThreadPool();
     private final Map<String, HttpURLConnection> active = new ConcurrentHashMap<>();
 
@@ -288,26 +291,22 @@ public class GoStreamPlugin extends Plugin {
             resp.put("status", status);
             resp.put("headers", hdrs);
             notifyListeners("response", resp);
-            try (BufferedReader r = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
-                StringBuilder batch = new StringBuilder();
-                String line;
-                while ((line = r.readLine()) != null) {
-                    batch.append(line).append('\n');
-                    // flush at each SSE event boundary so tokens show up immediately
-                    if (line.isEmpty()) emitChunk(id, batch);
-                }
-                emitChunk(id, batch.append('\n'));
+            // handed on at each SSE event boundary so tokens show up immediately; a public-web read has a size limit, or
+            // a link to a video or a zip filled the memory and closed the app (decision 606)
+            try (Reader r = new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8)) {
+                TextPieces.read(r, guard ? MAX_PAGE : 0, (text) -> emitChunk(id, text));
+                emitChunk(id, "\n"); // ends an event the server left open
             }
             JSObject d = new JSObject();
             d.put("id", id);
             notifyListeners("done", d);
-        } catch (Exception ex) {
+        } catch (Throwable ex) { // also out of memory: on this thread it would close the app (decision 606)
             if (!active.containsKey(id)) {
                 return; // cancelled
             }
             JSObject e = new JSObject();
             e.put("id", id);
-            e.put("message", ex.getClass().getSimpleName() + ": " + ex.getMessage());
+            e.put("message", ex instanceof TextPieces.TooBig ? ex.getMessage() : ex.getClass().getSimpleName() + ": " + ex.getMessage());
             notifyListeners("error", e);
         } finally {
             active.remove(id);
@@ -335,20 +334,20 @@ public class GoStreamPlugin extends Plugin {
         return out;
     }
 
-    private void emitChunk(String id, StringBuilder batch) {
-        if (batch.length() == 0) return;
+    private void emitChunk(String id, String text) {
         JSObject c = new JSObject();
         c.put("id", id);
-        c.put("data", batch.toString());
+        c.put("data", text);
         notifyListeners("chunk", c);
-        batch.setLength(0);
     }
 
+    /** An error's body, cut at MAX_ERROR: a server can answer an error with anything, also a whole file. */
     private static String readAll(InputStream in) throws Exception {
         StringBuilder sb = new StringBuilder();
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
-            String l;
-            while ((l = r.readLine()) != null) sb.append(l).append('\n');
+        try (Reader r = new InputStreamReader(in, StandardCharsets.UTF_8)) {
+            TextPieces.read(r, MAX_ERROR, sb::append);
+        } catch (TextPieces.TooBig cut) {
+            // the start says what went wrong
         }
         return sb.toString();
     }

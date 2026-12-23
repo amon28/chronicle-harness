@@ -32,6 +32,9 @@ const hash = (s) => {
 
 /**
  * turn: { pieces: { before: [{ k, t, label? }], after: [{ k, t, label? }] } } – world info pieces have k 'world'.
+ * A piece may say `always: true` (sent with every message, however long) or `once: true` (a fact or a sheet: sent when it
+ * is new or changed and never again, however short, and not named among what is still in force – decision 608). Pieces
+ * with the same `head` that go are put together under it.
  * sent: what this session got so far, { sid, n, seen: { key: { h, at } } } (null: nothing yet).
  * → { before, after, next, left } – the text to send, the record to keep once the message really went (`next`), and
  *   how many parts were left out (`left`).
@@ -44,7 +47,7 @@ export function trimTurn(turn, sent, sid, { every = FULL_EVERY, worldEvery = WOR
   const sentNow = new Set(); // the parts in this turn (sent or left out)
   const pick = (list = []) => {
     const blocks = [];
-    let world = null; // the world-info block: its heading and the entries sent
+    const under = new Map(); // heading → its block: the heading and what is sent under it
     const gone = [];
     let worldGone = 0;
     for (const p of list) {
@@ -53,17 +56,22 @@ export function trimTurn(turn, sent, sid, { every = FULL_EVERY, worldEvery = WOR
       const h = hash(text);
       const key = p.k === 'world' ? 'world:' + h : p.k;
       const prev = seen[key];
-      const due = text.length < SMALL || !prev || prev.h !== h || n - prev.at >= (p.k === 'world' ? worldEvery : every);
+      const due = p.always || !prev || prev.h !== h || (!p.once && (text.length < SMALL || n - prev.at >= (p.k === 'world' ? worldEvery : every)));
       sentNow.add(key);
       if (!due) {
+        if (p.once) continue;
         if (p.k === 'world') worldGone++;
         else gone.push(p.label || p.k);
         continue;
       }
       seen[key] = { h, at: n };
-      if (p.k !== 'world') blocks.push(text);
-      else if (world) world.push(text);
-      else blocks.push((world = ['[World info for this moment]', text]));
+      const head = p.k === 'world' ? '[World info for this moment]' : p.head;
+      if (!head) blocks.push(text);
+      else if (under.has(head)) under.get(head).push(text);
+      else {
+        under.set(head, [head, text]);
+        blocks.push(under.get(head));
+      }
     }
     left += gone.length + worldGone;
     const still = [gone.length ? gone.join(', ') : '', worldGone ? `${worldGone} world-info entr${worldGone === 1 ? 'y' : 'ies'}` : ''].filter(Boolean);

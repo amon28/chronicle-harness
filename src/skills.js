@@ -3,10 +3,18 @@ import { applyEdits } from './codeedit.js';
 // The model sees only each skill's name and description; when a task matches, it calls use_skill to load the full
 // instructions (and the skill's files land in /workspace/skills/<name>/).
 import { wsPut } from './sandbox.js';
-import { sha256Hex } from './hash.js';
+import { sha256Hex, textHash } from './hash.js';
 
 export const SKILL_NAME = /^[a-z0-9][a-z0-9-]{1,48}$/;
 export const MAX_FILE = 200000;
+/** A file as it is kept; one that is too long is cut, and named in `cut` so whoever saved it is told (decision 612). */
+const kept = (path, text, cut) => {
+  const t = String(text ?? '');
+  if (t.length > MAX_FILE) cut?.push(`${path} (the first ${MAX_FILE.toLocaleString('en-US')} of ${t.length.toLocaleString('en-US')} characters were kept)`);
+  return t.slice(0, MAX_FILE);
+};
+/** Those as a sentence, '' when nothing was cut. */
+export const cutNote = (cut) => (cut.length ? `Too long, so cut: ${cut.join(', ')}.` : '');
 const fn = (name, description, properties, required = []) => ({
   type: 'function',
   function: { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } },
@@ -21,12 +29,36 @@ export const BUILTIN_SKILLS = [{ name: 'chronicle-mods', description: 'How to wr
   { name: 'chronicle-harness', description: "How Chronicle's own tools really behave on the phone: the hidden browser WebView (frames, real taps and activation, the page's private clipboard, capped element lists, screenshots), preview_page, shell jobs, results saved to .out/, the user's computer (pc_ tools), sound files, and what happens in the background. Use when a tool result surprises you, before working around it.", instructions: harnessGuide },
   { name: 'chronicle-playbook', description: 'Which Chronicle tool to use for which job, and how they combine: research, files, shell and jobs, helpers, the user\'s computer, showing pictures and sound, characters, stages and mods, app settings and chats, schedules, recipes, phone actions, and how to save skills, tools, memories and agents so the next task is easier. Read it at the start of any task with more than a few steps, or when unsure how to approach something.', instructions: playbook }];
 
-/** A small stable hash (the built-in text a skill was made from, to tell whether the user changed it). */
-const textHash = (s) => {
-  let h = 2166136261;
-  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
-  return (h >>> 0).toString(36);
+/** Guides shipped before the app kept a hash (9 November, before the 11th), known by their text: the copies that stayed behind for good (decision 640). */
+const OLD_SHIPPED = new Set(['1qtcsry', 'n5j29i', 'qysuaz']);
+const oldShipped = (k) => OLD_SHIPPED.has(textHash(String(k?.instructions || '').trim()));
+/**
+ * Is this copy as the app shipped it? Saved in the Skills screen without a change it only lost its last line break
+ * (decision 638: such a copy counted as edited and was never updated again). A copy from an app that kept no hash
+ * counts as untouched when it was never saved since it was made.
+ */
+const asShipped = (k) => oldShipped(k) || (k.builtinHash ? [k.instructions, k.instructions + '\n'].some((t) => textHash(t) === k.builtinHash) : Math.abs((k.updatedAt || 0) - (k.createdAt || 0)) < 1000);
+
+/** The app's current text for a built-in skill whose copy was edited and is of an older app; null when there is nothing newer. */
+export function newerBuiltin(k) {
+  if (k?.source !== 'builtin') return null;
+  const b = BUILTIN_SKILLS.find((x) => x.name === k.name);
+  return b && k.builtinHash !== textHash(b.instructions) && k.instructions.trim() !== b.instructions.trim() ? b : null;
+}
+const fresh = (k, b) => Object.assign(k, { source: 'builtin', instructions: b.instructions, description: b.description, builtinHash: textHash(b.instructions), updatedAt: Date.now() });
+/** The edited copy gives way to the app's current text. */
+export const useNewerBuiltin = (k) => {
+  const b = newerBuiltin(k);
+  return b ? fresh(k, b) : k;
 };
+/** What the assistant gets of an edited, older copy: a line at the top, and the current text as a file next to it. */
+export const NEWER_FILE = 'CURRENT.md';
+export function withNewer(k) {
+  const b = newerBuiltin(k);
+  if (!b) return k;
+  return { ...k, files: { ...(k.files || {}), [NEWER_FILE]: b.instructions }, instructions: `**This copy was edited and comes from an older version of the app. The app's current text is in ${NEWER_FILE} next to it: read that too. What the app can do is as ${NEWER_FILE} says.**\n\n${k.instructions}` };
+}
+
 export function addBuiltinSkills(settings) {
   const seen = new Set(settings.seenBuiltinSkills || []);
   let changed = false;
@@ -34,11 +66,11 @@ export function addBuiltinSkills(settings) {
     const hash = textHash(b.instructions);
     if (seen.has(b.name)) {
       // a newer app ships a newer text: refresh the copy, unless the user edited it
-      const k = (settings.agentSkills || []).find((x) => x.name === b.name && x.source === 'builtin');
-      if (k && k.builtinHash !== hash && k.builtinHash && textHash(k.instructions) === k.builtinHash) {
-        Object.assign(k, { instructions: b.instructions, description: b.description, builtinHash: hash, updatedAt: Date.now() });
+      const k = (settings.agentSkills || []).find((x) => x.name === b.name && (x.source === 'builtin' || oldShipped(x)));
+      if (k && k.builtinHash !== hash && asShipped(k)) {
+        fresh(k, b);
         changed = true;
-      } else if (k && !k.builtinHash && k.instructions === b.instructions) {
+      } else if (k && k.builtinHash !== hash && k.instructions.trim() === b.instructions.trim()) {
         k.builtinHash = hash;
         changed = true;
       }
@@ -88,7 +120,7 @@ export function newSkill({ name, description, instructions, files = {}, source =
 }
 
 /** Validate and store (or update, when the name exists). Returns { skill, created }. */
-export function upsertSkill(list, { name, description, instructions, files }, source = 'agent') {
+export function upsertSkill(list, { name, description, instructions, files }, source = 'agent', cut = null) {
   const n = slugName(name);
   if (!SKILL_NAME.test(n)) throw new Error('name must be lowercase words joined by hyphens, 2–49 characters (e.g. meeting-notes)');
   if (!String(description || '').trim()) throw new Error('description is required – say what the skill does and when to use it');
@@ -96,7 +128,7 @@ export function upsertSkill(list, { name, description, instructions, files }, so
   const fileMap = {};
   for (const f of Array.isArray(files) ? files : []) {
     const p = String(f?.path || '').replace(/\\/g, '/').replace(/^\/+/, '').replace(/\.\.\//g, '');
-    if (p && typeof f.content === 'string' && p.toLowerCase() !== 'skill.md') fileMap[p] = f.content.slice(0, MAX_FILE);
+    if (p && typeof f.content === 'string' && p.toLowerCase() !== 'skill.md') fileMap[p] = kept(p, f.content, cut);
   }
   const existing = list.find((k) => k.name === n);
   if (existing) {
@@ -113,7 +145,7 @@ export function upsertSkill(list, { name, description, instructions, files }, so
  * edit_skill: change part of a saved skill – exact edits in its instructions or a reference file, new/removed files,
  * a new description or name, on/off, or delete it. Everything not named stays as it is.
  */
-export function editSkill(list, args) {
+export function editSkill(list, args, cut = null) {
   const k = list.find((x) => x.name === slugName(args.name));
   if (!k) throw new Error(`No skill called "${args.name}". Saved skills: ${list.map((x) => x.name).join(', ') || 'none'}`);
   if (args.delete === true) {
@@ -152,7 +184,7 @@ export function editSkill(list, args) {
     } else {
       if (next.files[f] == null) throw new Error(`The skill has no file ${f}. Its files: ${Object.keys(next.files).join(', ') || 'none'}`);
       const r = applyEdits(String(next.files[f]), es, f);
-      next.files[f] = r.text.slice(0, MAX_FILE);
+      next.files[f] = kept(f, r.text, cut);
       changed.push(`${f} (${r.replaced} edit${r.replaced === 1 ? '' : 's'})`);
     }
   }
@@ -160,7 +192,7 @@ export function editSkill(list, args) {
     const p = String(f?.path || '').replace(/\\/g, '/').replace(/^\/+/, '').replace(/\.\.\//g, '');
     if (!p || typeof f.content !== 'string' || p.toLowerCase() === 'skill.md') continue;
     changed.push(`${next.files[p] == null ? 'added' : 'replaced'} ${p}`);
-    next.files[p] = f.content.slice(0, MAX_FILE);
+    next.files[p] = kept(p, f.content, cut);
   }
   for (const r of Array.isArray(args.remove_files) ? args.remove_files : []) {
     const p = String(r).replace(/^\/+/, '');
@@ -194,7 +226,7 @@ export function putSkillFile(k, { from = '', path, content }) {
   const next = {};
   // a renamed file keeps its place in the list
   for (const [f, c] of Object.entries(files)) next[f === from ? p : f] = f === from ? '' : c;
-  next[p] = String(content ?? '').slice(0, MAX_FILE);
+  next[p] = kept(p, content);
   k.files = next;
   k.updatedAt = Date.now();
   return p;
@@ -250,15 +282,25 @@ export function skillDefs(skills) {
   return t;
 }
 
+/** A skill's line in the prompt: all the model sees of it until it loads it. */
+export function skillLine(k) {
+  const sc = skillScripts(k.files).map((s) => s.name);
+  // say which tools a skill carries, so a missing one is visible instead of silently absent
+  return `  - ${k.name}: ${k.description}` + (sc.length ? ` (its scripts are installed in the shell's PATH: ${sc.join(', ')})` : '');
+}
+
+/** When a skill was last loaded, in words (decision 615). */
+export function skillUse(k, now = Date.now()) {
+  if (!k.usedAt) return 'no use seen yet';
+  const days = Math.floor((now - k.usedAt) / 86400000);
+  return `used ${k.uses || 1}×, last ${days < 1 ? 'today' : days === 1 ? 'yesterday' : days < 60 ? `${days} days ago` : `${Math.round(days / 30)} months ago`}`;
+}
+
 export function skillsPrompt(skills) {
   if (!skills?.length) return '- Skills: none are installed yet. If the user asks you to make or save a skill, use save_skill.';
   return [
     '- Skills (instruction packages the user installed). When a task matches a skill, call use_skill with its name first and follow what it says:',
-    ...skills.map((k) => {
-      const sc = skillScripts(k.files).map((s) => s.name);
-      // say which tools a skill carries, so a missing one is visible instead of silently absent
-      return `  - ${k.name}: ${k.description}` + (sc.length ? ` (its scripts are installed in the shell's PATH: ${sc.join(', ')})` : '');
-    }),
+    ...skills.map(skillLine),
     '  Use save_skill to create a skill, and edit_skill to change part of one (or switch it off, rename or delete it) when the user asks.',
   ].join('\n');
 }
@@ -373,36 +415,42 @@ export async function runSkillTool(name, args, ctx) {
     const n = slugName(args.name);
     const k = (ctx.settings.agentSkills || []).find((x) => x.name === n && x.enabled !== false);
     if (!k) throw new Error(`No skill called "${args.name}". Available: ${(ctx.settings.agentSkills || []).filter((x) => x.enabled !== false).map((x) => x.name).join(', ') || 'none'}`);
-    const { scripts, placed } = await registerSkillScripts(ctx.workspace, k.name, k.files);
+    const { files, instructions } = withNewer(k);
+    const { scripts, placed } = await registerSkillScripts(ctx.workspace, k.name, files);
+    k.usedAt = Date.now(); // the Skills screen shows which ones earn their place (decision 615)
+    k.uses = (k.uses || 0) + 1;
+    ctx.onSkillUsed?.(k.name);
     const tail = placed.length ? `\n\n[Reference files copied to the workspace – read them with read_file: ${placed.join(', ')}]` : '';
     const via = scripts.length ? `\n\n[Scripts registered as a toolkit source: ${scripts.join(', ')} - run toolkit-pull in the shell to install them into PATH]` : '';
-    return { ok: true, result: `Skill "${k.name}":\n\n${k.instructions}${tail}${via}`, display: { path: k.name, files: placed, scripts } };
+    return { ok: true, result: `Skill "${k.name}":\n\n${instructions}${tail}${via}`, display: { path: k.name, files: placed, scripts } };
   }
   if (name === 'edit_skill') {
     const list = (ctx.settings.agentSkills ||= []);
-    const r = editSkill(list, args);
+    const cut = [];
+    const r = editSkill(list, args, cut);
     // a note from whoever keeps a copy of the skills (Claude Code's folder, decision 339 review), when there is one
     const note = await ctx.onSkillsChanged?.(r.deleted ? '' : r.skill.name);
-    return { ok: true, result: (r.deleted ? `Deleted the skill "${r.skill.name}".` : `Changed the skill "${r.skill.name}": ${r.changed.join(', ')}. Everything else is as it was.`) + (typeof note === 'string' && note ? ` ${note}` : ''), display: { path: r.skill.name } };
+    return { ok: true, result: (r.deleted ? `Deleted the skill "${r.skill.name}".` : `Changed the skill "${r.skill.name}": ${r.changed.join(', ')}. Everything else is as it was.${cut.length ? ` ${cutNote(cut)}` : ''}`) + (typeof note === 'string' && note ? ` ${note}` : ''), display: { path: r.skill.name } };
   }
   if (name === 'save_skill') {
     const list = (ctx.settings.agentSkills ||= []);
-    const { skill, created } = upsertSkill(list, args, 'agent');
+    const cut = [];
+    const { skill, created } = upsertSkill(list, args, 'agent', cut);
     const note = await ctx.onSkillsChanged?.(skill.name);
-    return { ok: true, result: `${created ? 'Saved' : 'Updated'} the skill "${skill.name}". It is now listed in every chat with tools on${skill.files && Object.keys(skill.files).length ? ` (with ${Object.keys(skill.files).length} reference file(s))` : ''}.${typeof note === 'string' && note ? ` ${note}` : ''}`, display: { path: skill.name } };
+    return { ok: true, result: `${created ? 'Saved' : 'Updated'} the skill "${skill.name}". It is now listed in every chat with tools on${skill.files && Object.keys(skill.files).length ? ` (with ${Object.keys(skill.files).length} reference file(s))` : ''}.${cut.length ? ` ${cutNote(cut)}` : ''}${typeof note === 'string' && note ? ` ${note}` : ''}`, display: { path: skill.name } };
   }
   return null;
 }
 
 /** An imported SKILL.md (text) or a folder/zip of files → a skill. entries: { path: string text } */
-export function skillFromFiles(entries, fallbackName = '') {
+export function skillFromFiles(entries, fallbackName = '', cut = null) {
   const paths = Object.keys(entries);
   const mdPath = paths.filter((p) => /(^|\/)skill\.md$/i.test(p)).sort((a, b) => a.length - b.length)[0];
   if (!mdPath) throw new Error('No SKILL.md found');
   const { name, description, body } = parseSkillMd(entries[mdPath]);
   const base = mdPath.includes('/') ? mdPath.slice(0, mdPath.lastIndexOf('/') + 1) : '';
   const files = {};
-  for (const p of paths) if (p !== mdPath && p.startsWith(base)) files[p.slice(base.length)] = entries[p].slice(0, MAX_FILE);
+  for (const p of paths) if (p !== mdPath && p.startsWith(base)) files[p.slice(base.length)] = kept(p.slice(base.length), entries[p], cut);
   const n = name || slugName(fallbackName) || slugName(base.replace(/\/$/, '').split('/').pop());
   if (!SKILL_NAME.test(n)) throw new Error('The skill needs a name: add "name: my-skill" to the top of SKILL.md');
   return { name: n, description: description || body.split('\n').find((l) => l.trim())?.slice(0, 200) || n, instructions: body, files };

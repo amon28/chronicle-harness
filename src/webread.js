@@ -13,7 +13,7 @@ const BLOCKED = ['just a moment', 'attention required', 'captcha', 'unusual traf
 export const JINA = 'https://r.jina.ai/';
 
 /** Reasons a page could not be read (so "needs JavaScript" is never confused with "does not exist"). */
-export const REASONS = { js_required: 'the page is built by JavaScript (an empty app shell)', not_found: 'HTTP 404 – the page does not exist', blocked: 'blocked (HTTP 401/403, a captcha or a bot check)', timeout: 'timed out', empty: 'the page has no readable text', http_error: 'the server returned an error', local: 'local addresses are never opened', pdf: 'a PDF – download it (shell: curl -L -o file.pdf <url>, or browser action download when it needs a sign-in) and extract the text (pdftotext, or pypdf in run_python)', network: 'could not connect' };
+export const REASONS = { js_required: 'the page is built by JavaScript (an empty app shell)', not_found: 'HTTP 404 – the page does not exist', blocked: 'blocked (HTTP 401/403, a captcha or a bot check)', timeout: 'timed out', empty: 'the page has no readable text', http_error: 'the server returned an error', local: 'local addresses are never opened', pdf: 'a PDF – download it (shell: curl -L -o file.pdf <url>, or browser action download when it needs a sign-in) and extract the text (pdftotext, or pypdf in run_python)', network: 'could not connect', too_big: 'a big file, not a page' };
 
 const kind = (url, body) => {
   const head = body.slice(0, 400).trimStart().toLowerCase();
@@ -150,6 +150,8 @@ export async function readUrl(url, opts = {}) {
         // otherwise: an empty shell – fall through to the renderer
       }
     } catch (e) {
+      // the phone stopped reading a big file (decision 606): the outside renderer is not sent for it
+      if (/^This is bigger than/.test(oneLine(e))) return done({ ok: false, reason: 'too_big', via: 'direct', note: oneLine(e) });
       if (render === 'static' || noRenderer) return done({ ok: false, reason: /timed? ?out/i.test(oneLine(e)) ? 'timeout' : 'network', note: oneLine(e) });
     }
   }

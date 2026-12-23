@@ -5,17 +5,20 @@ import { setIconPack } from '../icons.js';
 // The Settings sheet and its sub-screens: appearance, saved tools, MCP, OpenCode on PC, custom endpoints,
 // usage history, backup & restore.
 import { Capacitor } from '@capacitor/core';
-import { streamChat, needsProxy, setModelRoutes, PROVIDER_PRESETS, listProviderModels, httpRequest, hasBalance, providerBalance, hasSpend, providerSpend } from '../api.js';
-import { conversations, gitData, saveSettings, secureStorageActive, vectors } from '../store.js';
+import { pricesAsOf } from '../claudeprices.js';
+import { streamChat, needsProxy, setModelRoutes, PROVIDER_PRESETS, listProviderModels, httpRequest, hasBalance, providerBalance, hasSpend, providerSpend, learnedResponses, forgetApi } from '../api.js';
+import { conversations, gitData, saveRestoredSettings, saveSettings, secureStorageActive, vectors } from '../store.js';
 import { fmtBytes } from '../files.js';
 import { renderMarkdown as mdRender, hydrateRich } from '../markdown.js';
 import { cleanOsmUrl } from '../osm.js';
 import { listTools as mcpListTools, setAuthSaver } from '../mcp.js';
+import { pageUriOf } from '../mcpapp.js';
 import { signIn, waitRedirect } from '../mcpauth.js';
 import { stopBridge } from '../mcpstdio.js';
 import { sandbox, deleteWorkspace } from '../sandbox.js';
 import { workspaces } from '../store.js';
 import { streamBackup, streamBackupOffThread, readBackupFile, applyBackup } from '../backup.js';
+import { unreadNote } from '../backupzip.js';
 import { usageSummary, clearUsage, chatSpend, sourceSpend, todayTokens } from '../usage.js';
 import { DEFAULT_MAIN, RP_GUIDE, IMPERSONATE_PROMPT } from '../rp.js';
 import { ensurePersonas } from '../personas.js';
@@ -24,10 +27,12 @@ import { COMPACT_STYLES, compactStyleOf } from '../foldcontext.js';
 import { canUseShell, runShell, shellStatus } from '../shell.js';
 import { HOME_TAR, MOVE_DIR, cleanHomeCmd, homeStatusCmd, packHomeCmd, parseHomeStatus, unpackHomeCmd } from '../movedata.js';
 import { forgetKeptChats } from '../localllm.js';
-import { markDeleted, newChat, openDrawer, openSheet, refreshUsage, selectConv } from './chatlist.js';
+import { guardBack, guardForm, markDeleted, newChat, openDrawer, openSheet, refreshUsage, selectConv } from './chatlist.js';
 import { refreshModels } from './composer.js';
 import { askText } from './choose.js';
 import { $, ACCENTS, applyPrefs, defaultChatPersona, defaultPersona, defaultRpPersona, el, fmtTokens, hooks, iconOnly, pref, renderMarkdown, rpColor, rpPersonaFlag, state, toast, uid, userName, userPersona } from './core.js';
+import { chatTitle } from './lock-ui.js';
+import { historyForBackup, restoreHistory } from './imagehistory.js';
 import { canExportLinux, canPickToCache, canUsePhoneFolder, exportLinuxFile, pickFileToCache, pickIntoLinux } from '../phonefolder.js';
 import { fillSamplerBox, readSamplerBox, stopStream } from './engine.js';
 import { capturePreset, fillPresetPage } from './rppresets-ui.js';
@@ -45,7 +50,9 @@ function showSettingsPage(page) {
   setPage = page || null;
   if (setPage === 'prompts') renderPromptsPage();
   if (setPage === 'voice') hooks.openVoiceSettings?.();
+  if (setPage === 'data') hooks.paintLock?.(); // decision 610: kept by Android, not with the settings
   if (setPage === 'storage') hooks.openStoragePage?.(); // decision 514
+  if (setPage === 'data') fillHistoryTicks();
   $('#set-nav').hidden = !!setPage;
   document.querySelectorAll('.set-page').forEach((x) => (x.hidden = x.dataset.page !== setPage));
   $('#set-back').hidden = !setPage;
@@ -235,6 +242,7 @@ function fillSettingsForm({ refresh = false } = {}) {
   $('#pref-rp-names').checked = pref('rpNames');
   $('#pref-rp-noemoji').checked = pref('rpNoEmoji');
   $('#pref-rp-choices').checked = pref('rpChoices');
+  $('#pref-auto-turns').value = String(pref('autoTurns') || 10);
   $('#pref-rp-pics').value = pref('rpPics');
   $('#pref-web-pics').value = pref('webPics');
   $('#pref-rp-portraits').value = pref('rpPortraits');
@@ -282,9 +290,12 @@ function fillSettingsForm({ refresh = false } = {}) {
   $('#pref-go-usage').checked = pref('showGoUsage');
   $('#pref-claude-usage').checked = pref('showClaudeUsage');
   $('#pref-agy-usage').checked = pref('showAgyUsage');
+  $('#pref-codex-usage').checked = pref('showCodexUsage');
   $('#pref-agy-persona').checked = pref('agySysPersona');
   $('#pref-notify').checked = pref('notifyDone');
   $('#pref-auto-resume').checked = pref('autoResume');
+  $('#pref-auto-resume-agents').checked = pref('autoResumeAgents');
+  $('#pref-continue-cut').checked = pref('continueCut');
   $('#pref-proactive').checked = pref('proactive');
   $('#pref-quiet-from').value = pref('quietFrom');
   $('#pref-quiet-to').value = pref('quietTo');
@@ -294,6 +305,7 @@ function fillSettingsForm({ refresh = false } = {}) {
   globalThis.__ocmSchedulerStatus?.().then((r) => ($('#exact-hint').hidden = !pref('proactive') || r?.exact !== false)).catch(() => {});
   $('#pref-times').checked = pref('showTimes');
   $('#pref-autocontinue').checked = pref('autoContinue');
+  $('#pref-suggest-next').checked = pref('suggestNext') === true;
   $('#pref-tts-auto').checked = pref('ttsAuto');
   $('#pref-tts-dialogue').checked = pref('ttsDialogue');
   $('#pref-tts-actions').checked = pref('ttsSkipActions');
@@ -338,6 +350,7 @@ function fillSettingsForm({ refresh = false } = {}) {
   $('#pref-check-work').checked = pref('checkWork') !== false;
   $('#pref-code-check').checked = pref('codeCheck') !== false;
   $('#pref-shell-guard').checked = pref('shellGuard') !== false;
+  $('#pref-send-guard').checked = pref('sendGuard') !== false;
   $('#pref-bypass-default').checked = pref('bypassDefault') === true;
   $('#exa-key').value = state.settings.exaKey || '';
   $('#microlink-key').value = state.settings.microlinkKey || '';
@@ -406,6 +419,7 @@ function readSettingsForm() {
     rpNames: $('#pref-rp-names').checked,
     rpNoEmoji: $('#pref-rp-noemoji').checked,
     rpChoices: $('#pref-rp-choices').checked,
+    autoTurns: $('#pref-auto-turns').value,
     rpPics: $('#pref-rp-pics').value,
     webPics: $('#pref-web-pics').value,
     rpPortraits: $('#pref-rp-portraits').value,
@@ -432,15 +446,19 @@ function readSettingsForm() {
     showGoUsage: $('#pref-go-usage').checked,
     showClaudeUsage: $('#pref-claude-usage').checked,
     showAgyUsage: $('#pref-agy-usage').checked,
+    showCodexUsage: $('#pref-codex-usage').checked,
     agySysPersona: $('#pref-agy-persona').checked,
     notifyDone: $('#pref-notify').checked,
     autoResume: $('#pref-auto-resume').checked,
+    autoResumeAgents: $('#pref-auto-resume-agents').checked,
+    continueCut: $('#pref-continue-cut').checked,
     proactive: $('#pref-proactive').checked,
     quietFrom: $('#pref-quiet-from').value || '22:00',
     quietTo: $('#pref-quiet-to').value || '08:00',
     proactiveCap: Number($('#pref-proactive-cap').value) || 3,
     showTimes: $('#pref-times').checked,
     autoContinue: $('#pref-autocontinue').checked,
+    suggestNext: $('#pref-suggest-next').checked,
     ttsAuto: $('#pref-tts-auto').checked,
     ttsDialogue: $('#pref-tts-dialogue').checked,
     ttsSkipActions: $('#pref-tts-actions').checked,
@@ -471,8 +489,10 @@ function readSettingsForm() {
     toolPhoneCtl: $('#pref-tool-phonectl').checked,
     fallbackModel: $('#pref-fallback').value,
     toolDelegate: $('#pref-delegate').checked,
+    helperCopies: $('#pref-helpercopies').checked,
     toolClaudeCode: $('#pref-claudecode').checked,
     toolAntigravity: $('#pref-antigravity').checked,
+    toolCodex: $('#pref-codex').checked,
     lazyTools: $('#pref-lazy-tools').checked,
     wrapUp: $('#pref-wrapup').checked,
     leanTools: $('#pref-lean-tools').value,
@@ -495,6 +515,7 @@ function readSettingsForm() {
     checkWork: $('#pref-check-work').checked,
     codeCheck: $('#pref-code-check').checked,
     shellGuard: $('#pref-shell-guard').checked,
+    sendGuard: $('#pref-send-guard').checked,
     bypassDefault: $('#pref-bypass-default').checked,
     advisorModel: $('#pref-advisor').value || '',
     searchProvider: $('#pref-search').value,
@@ -521,7 +542,7 @@ function readSettingsForm() {
   trackSites(pref('perfTrace')); // 🩺 follows the setting at once (decision 247)
   hooks.updateModelUI?.();
   hooks.ccUsagePref?.();
-  hooks.agyUsagePref?.();
+  for (const a of hooks.eachPhoneAgent?.() || []) a.usagePref();
   hooks.adblockSync?.(); // the browsers follow the ad blocker's settings at once
 }
 
@@ -615,6 +636,11 @@ $('#bg-photo-input').onchange = async (e) => {
   const img = new Image();
   img.src = URL.createObjectURL(f);
   await img.decode().catch(() => null);
+  if (!img.naturalWidth) {
+    // a kind this phone's WebView cannot draw (HEIC): the photo you had stays (decision 605)
+    URL.revokeObjectURL(img.src);
+    return toast('This picture cannot be opened here – pick a JPEG, PNG or WebP', 5000);
+  }
   const scale = Math.min(1, 1280 / Math.max(img.width, img.height));
   const c = el('canvas');
   c.width = Math.round(img.width * scale);
@@ -622,8 +648,11 @@ $('#bg-photo-input').onchange = async (e) => {
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
   URL.revokeObjectURL(img.src);
   state.settings.bgImage = c.toDataURL('image/jpeg', 0.72);
-  setPref('chatBg', 'image');
-  $('#pref-bg').value = 'image';
+  // picked for the roleplay background: the one in chats with assistants stays as it is (decision 605)
+  if (![pref('chatBg'), pref('rpBg')].includes('image')) {
+    setPref('chatBg', 'image');
+    $('#pref-bg').value = 'image';
+  }
   saveSettings(state.settings);
   applyPrefs();
   $('#bg-photo-row').hidden = false;
@@ -726,6 +755,24 @@ function openMcp() {
           };
           tl.append(tc, el('span', null, `Trust its “read-only” labels (${labelled} tool${labelled === 1 ? '' : 's'})`), el('small', 't-hint', ' – they then work in plan mode, run side by side with other reads and are not asked about under 🛡 Ask first. Only for a server you trust: a server can label anything read-only. Never overrides “Never”.'));
           box.append(tl);
+        }
+        // its own pages with results (decision 620): once you were asked, or when it has some
+        const withPage = tools.filter(pageUriOf).length;
+        if (withPage || sv.pages) {
+          const pl = el('label', 'toggle small mcp-pages');
+          const pc = el('input');
+          pc.type = 'checkbox';
+          pc.checked = !!sv.pages?.on;
+          const say = el('small', 't-hint');
+          const words = () => (say.textContent = ` – its own page under a tool's result, in a closed frame. ${sv.pages?.hosts?.length ? `It may reach: ${sv.pages.hosts.map((h) => h.replace(/^(send|load) /, '')).filter((h, i, a) => a.indexOf(h) === i).join(', ')}. Untick and tick again to be asked anew.` : 'It reaches no address you did not agree to.'}`);
+          words();
+          pc.onchange = () => {
+            sv.pages = { on: pc.checked, hosts: [], no: [] };
+            saveSettings(state.settings);
+            words();
+          };
+          pl.append(pc, el('span', null, `Show its pages in chats (${withPage} tool${withPage === 1 ? '' : 's'})`), say);
+          box.append(pl);
         }
         for (const t of tools) {
           const l = el('label', 'toggle small');
@@ -929,6 +976,10 @@ function editProvider(p, preset) {
   $('#pv-admin').value = provDraft.adminKey || '';
   $('#pv-auth').value = provDraft.auth || 'bearer';
   $('#pv-via').value = provDraft.via || 'native';
+  $('#pv-api').value = ['chat', 'responses'].includes(provDraft.api) ? provDraft.api : '';
+  const found = p ? learnedResponses(p.id) : [];
+  $('#pv-api-found').hidden = !found.length;
+  $('#pv-api-found').textContent = found.length ? `Auto found that ${found.length === 1 ? 'this model needs' : 'these models need'} the Responses API: ${found.join(', ')}` : '';
   $('#pv-models').value = provDraft.models || '';
   // decision 500: empty unless typed – then the endpoint's model list says the context (else 32K)
   $('#pv-context').value = ownContext(provDraft) || '';
@@ -948,6 +999,7 @@ function editProvider(p, preset) {
   $('#pv-url').placeholder = claude ? 'https://api.anthropic.com' : 'https://inference.chub.ai/soji/v1';
   $('#prov-main').hidden = true;
   $('#prov-edit').hidden = false;
+  guardForm($('#prov-edit'));
 }
 function readProviderForm() {
   return {
@@ -958,6 +1010,7 @@ function readProviderForm() {
     ...(provDraft.kind === 'anthropic' ? { adminKey: $('#pv-admin').value.trim() || undefined } : {}),
     auth: $('#pv-auth').value,
     via: $('#pv-via').value,
+    api: $('#pv-api').value || undefined, // decision 612: none, Auto
     models: $('#pv-models').value.trim(),
     // Claude's field is hidden: its context stays as it was (decision 507 – it became 32768, used when its list is not read)
     ...(provDraft.kind === 'anthropic'
@@ -974,7 +1027,7 @@ function readProviderForm() {
 $('#prov-add-chub').onclick = () => editProvider(null, 'chub');
 $('#prov-add-custom').onclick = () => editProvider(null, 'openai');
 $('#prov-add-anthropic').onclick = () => editProvider(null, 'anthropic');
-$('#pv-back').onclick = openProviders;
+guardBack('#pv-back', '#prov-edit', openProviders);
 $('#pv-test').onclick = async () => {
   const p = readProviderForm();
   if (!/^https?:\/\/./.test(p.baseUrl)) return ($('#pv-status').textContent = 'Enter the base URL (…/v1)');
@@ -1010,6 +1063,7 @@ $('#pv-save').onclick = async () => {
   if (i >= 0 && ownContext(p) && ownContext(p) !== ownContext(state.settings.providers[i]) && state.settings.learnedLimits) {
     for (const k of Object.keys(state.settings.learnedLimits)) if (k.startsWith(p.id + ':')) delete state.settings.learnedLimits[k];
   }
+  if (i >= 0 && state.settings.providers[i].baseUrl !== p.baseUrl) forgetApi(p.id); // another server: Auto finds out again (decision 612)
   if (i >= 0) state.settings.providers[i] = p;
   else state.settings.providers.push(p);
   saveSettings(state.settings);
@@ -1033,6 +1087,7 @@ $('#pv-save').onclick = async () => {
 $('#pv-delete').onclick = () => {
   if (!confirm(`Remove ${provDraft.name}?`)) return;
   state.settings.providers = state.settings.providers.filter((x) => x.id !== provDraft.id);
+  forgetApi(provDraft.id);
   saveSettings(state.settings);
   openProviders();
   refreshModels(true);
@@ -1085,7 +1140,7 @@ function openUsageHistory() {
   if (!spend.length) chats.append(el('p', 'hint pad', 'Per-chat numbers start counting from now.'));
   for (const r of spend) {
     const row = el('button', 'uh-row');
-    row.append(el('span', 'uh-model', state.convs.find((c) => c.id === r.id)?.title || 'Chat'), el('span', 'uh-num', fmtTokens(r.in + r.out)), el('span', 'uh-num', `${r.reqs}×`), el('span', 'uh-num', money(r.value, r.unpriced)));
+    row.append(el('span', 'uh-model', chatTitle(state.convs.find((c) => c.id === r.id), 'Chat')), el('span', 'uh-num', fmtTokens(r.in + r.out)), el('span', 'uh-num', `${r.reqs}×`), el('span', 'uh-num', money(r.value, r.unpriced)));
     row.onclick = () => {
       openSheet('#usage-sheet', false);
       selectConv(r.id);
@@ -1099,7 +1154,19 @@ function openUsageHistory() {
     saveSettings(state.settings);
     $('#uh-budget-note').textContent = state.settings.prefs.dailyBudgetM ? `Warns when today passes ${state.settings.prefs.dailyBudgetM}M` : 'No limit';
   };
+  for (const [id, key] of [['#uh-run-usd', 'runLimitUsd'], ['#uh-run-m', 'runLimitM']]) {
+    const f = $(id);
+    f.value = pref(key) || 0;
+    f.onchange = () => {
+      setPref(key, Math.max(0, Number(f.value) || 0));
+      saveSettings(state.settings);
+    };
+  }
   $('#uh-budget-note').textContent = pref('dailyBudgetM') ? `Today so far: ${fmtTokens(todayTokens())}` : 'No limit';
+  // decision 612: which prices come from the app's own table, and from when
+  const asOf = u.models.map((x) => state.models.find((m) => m.id === x.model)?.cost?.asOf).find(Boolean);
+  $('#uh-asof').hidden = !asOf;
+  $('#uh-asof').textContent = asOf ? `Claude on your Anthropic key: ${pricesAsOf(asOf)}, from Anthropic’s price page, before credits and discounts.` : '';
   const tbl = $('#uh-models');
   tbl.innerHTML = '';
   if (!u.models.length) tbl.append(el('p', 'hint pad', 'No usage recorded yet.'));
@@ -1112,6 +1179,7 @@ function openUsageHistory() {
   openSheet('#usage-sheet', true);
 }
 $('#open-usage').onclick = openUsageHistory;
+hooks.openUsage = openUsageHistory;
 $('#uh-clear').onclick = () => {
   if (!confirm('Clear the usage history on this phone?')) return;
   clearUsage();
@@ -1159,6 +1227,21 @@ $('#rp-colors-reset').onclick = () => {
 };
 
 // ---------- backup & restore ----------
+/** The two "picture history" ticks (decision 614): with how big it is, off each time, and only when there is one. */
+async function fillHistoryTicks() {
+  const h = await historyForBackup();
+  for (const id of ['backup', 'move']) {
+    $(`#${id}-pics-row`).hidden = !h.count;
+    if (!h.count) $(`#${id}-pics`).checked = false;
+  }
+  document.querySelectorAll('.hist-size').forEach((x) => (x.textContent = `${h.count} picture${h.count === 1 ? '' : 's'}, ${fmtBytes(h.bytes)}`));
+}
+/** What a ticked history adds to a backup: { history, need } for streamBackup and shareStream. */
+const tickedHistory = async (id) => {
+  const h = $(id).checked ? await historyForBackup() : null;
+  return h?.count ? { history: h.files, need: h.bytes } : { history: null, need: 0 };
+};
+const historyNote = (stats) => (stats.history ? ` ${stats.history} picture${stats.history === 1 ? '' : 's'} of the picture history are in it.` : '');
 $('#backup-export').onclick = async () => {
   const btn = $('#backup-export');
   btn.disabled = true;
@@ -1167,9 +1250,10 @@ $('#backup-export').onclick = async () => {
     readSettingsForm();
     const d = new Date();
     const name = `chronicle-backup-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.zip`;
-    const { size, stats } = await shareStream(name, (sink) => streamBackupOffThread(state.settings, { includeKeys: $('#backup-keys').checked, onProgress: (t) => ($('#backup-status').textContent = '⏳ ' + t) }, sink));
+    const { history, need } = await tickedHistory('#backup-pics');
+    const { size, stats } = await shareStream(name, (sink) => streamBackupOffThread(state.settings, { includeKeys: $('#backup-keys').checked, history, onProgress: (t) => ($('#backup-status').textContent = '⏳ ' + t) }, sink), { need });
     setPref('lastBackup', Date.now());
-    $('#backup-status').textContent = `Backed up ${stats.chats} chats, ${stats.personas} personas, ${stats.memories} memories, ${stats.files} files (${fmtBytes(size)}). Save it to Drive or Files from the share menu.`;
+    $('#backup-status').textContent = `Backed up ${stats.chats} chats, ${stats.personas} personas, ${stats.memories} memories, ${stats.files} files (${fmtBytes(size)}). Save it to Drive or Files from the share menu.${historyNote(stats)}${unreadNote(stats)}`;
   } catch (e) {
     if (!/cancel/i.test(e.message || '')) $('#backup-status').textContent = '✗ ' + e.message;
   }
@@ -1199,7 +1283,8 @@ $('#move-export').onclick = async () => {
   btn.disabled = true;
   try {
     readSettingsForm();
-    const { size, stats } = await shareStream(`chronicle-everything-${day()}.zip`, (sink) => streamBackup(state.settings, { everything: true, onProgress: (t) => moveSay('⏳ ' + t) }, sink));
+    const { history, need } = await tickedHistory('#move-pics');
+    const { size, stats } = await shareStream(`chronicle-everything-${day()}.zip`, (sink) => streamBackup(state.settings, { everything: true, history, onProgress: (t) => moveSay('⏳ ' + t) }, sink), { need });
     let linux = '';
     if ((await linuxReady()) && canExportLinux()) {
       const s = await homeTar(packHomeCmd(), 'Packing the Linux home folder');
@@ -1209,7 +1294,7 @@ $('#move-export').onclick = async () => {
       await runShell(cleanHomeCmd(), { id: 'move', timeoutMs: 30000 }).catch(() => {});
       linux = ` Linux home folder: ${r.name} (${fmtBytes(r.bytes)}) in ${r.folder}.${s.skipped ? ` ${s.skipped} file${s.skipped === 1 ? '' : 's'} could not be read and ${s.skipped === 1 ? 'was' : 'were'} left out${s.skippedNames.length ? ` (${s.skippedNames.slice(0, 3).join(', ')}${s.skipped > 3 ? '…' : ''})` : ''}.` : ''}`;
     }
-    moveSay(`✓ Everything exported: ${stats.chats} chats, ${stats.files} files, ${stats.extras} git histories and indexes, with keys (${fmtBytes(size)}).${linux || ' (No Linux home: Linux is not set up here.)'} Keep these files private.`);
+    moveSay(`✓ Everything exported: ${stats.chats} chats, ${stats.files} files, ${stats.extras} git histories and indexes, with keys (${fmtBytes(size)}).${linux || ' (No Linux home: Linux is not set up here.)'} Keep these files private.${historyNote(stats)}${unreadNote(stats)}`);
   } catch (e) {
     if (!/cancel/i.test(e.message || '')) moveSay('✗ ' + e.message);
   }
@@ -1265,7 +1350,7 @@ async function openRestore(f) {
     toast(err.message, 9000);
   }
 }
-const RESTORE_INFO = (d) => `Backup from ${new Date(d.exportedAt).toLocaleString()}: ${d.conversations?.length || 0} chats, ${d.settings?.personas?.length || 0} personas, ${d.settings?.memories?.length || 0} memories, files for ${pendingRestore.wsCount ?? Object.keys(pendingRestore.ws).length} chats.${d.everything ? ' This is an Export everything (with keys, git histories and indexes): on a new app choose Replace.' : d.settings?.apiKey ? ' Includes API key.' : ''}`;
+const RESTORE_INFO = (d) => `Backup from ${new Date(d.exportedAt).toLocaleString()}: ${d.conversations?.length || 0} chats, ${d.settings?.personas?.length || 0} personas, ${d.settings?.memories?.length || 0} memories, files for ${pendingRestore.wsCount ?? Object.keys(pendingRestore.ws).length} chats.${d.everything ? ' This is an Export everything (with keys, git histories and indexes): on a new app choose Replace.' : d.settings?.apiKey ? ' Includes API key.' : ''}${pendingRestore.history ? ` With ${pendingRestore.history.pictures.length} pictures of the picture history.` : ''}`;
 async function doRestore(mode) {
   if (!pendingRestore) return;
   if (mode === 'replace' && !confirm('Replace everything on this phone with the backup? Current chats and settings will be deleted.')) return;
@@ -1277,9 +1362,12 @@ async function doRestore(mode) {
     sandbox.kill();
     const { settings, stats } = await applyBackup(pendingRestore, mode, state.settings);
     ensurePersonas(settings);
-    await saveSettings(settings);
+    // the picture history, when the backup has it (decision 614): before the settings, since Keep may have to be raised
+    if (pendingRestore.history) await restoreHistory(pendingRestore.history, settings, (n, of) => n % 10 === 0 && toast(`Putting back the picture history… ${n} of ${of}`));
+    await saveRestoredSettings(settings);
     // files damaged in the zip were left out: say which, before the app reloads
-    if (stats.damaged?.length) alert(`Restored, but ${stats.damaged.length} file${stats.damaged.length === 1 ? ' was' : 's were'} damaged in the backup and left out:\n\n${stats.damaged.slice(0, 8).join('\n')}${stats.damaged.length > 8 ? '\n…' : ''}`);
+    const bad = pendingRestore.damaged || stats.damaged || []; // the picture history's too, read after the rest
+    if (bad.length) alert(`Restored, but ${bad.length} file${bad.length === 1 ? ' was' : 's were'} damaged in the backup and left out:\n\n${bad.slice(0, 8).join('\n')}${bad.length > 8 ? '\n…' : ''}`);
     pendingRestore.drop?.();
     toast('Restored – reloading…');
     setTimeout(() => location.reload(), 600);

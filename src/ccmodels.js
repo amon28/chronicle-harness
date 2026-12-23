@@ -110,8 +110,8 @@ export function effortStep(configOptions, want) {
  * Which Claude Code model a chat uses, or null for a normal chat. A chat picked for Claude Code keeps it
  * (`conv.acp.cc`); the card's "Claude Code (phone)" chats keep their agent (its default model, or one picked); a chat with
  * no messages of its own yet follows the last pick (settings.ccPick), as new chats follow the last model – but not
- * roleplay or group chats (Claude Code gets the message text, not a character's prompt), and only while Claude Code
- * is set up (`ready`).
+ * roleplay or group chats (those pick for themselves; a group: decision 622), and only while Claude Code is set up
+ * (`ready`).
  * preset: the Claude Code model a roleplay's preset names (decision 388). A new roleplay with that preset starts on
  * it, unless a model was picked by hand in the chat (`conv.modelPin`), as a preset's normal model does.
  */
@@ -121,6 +121,8 @@ export function ccModelFor(conv, settings, { ready = false, agentId = 'acp_claud
   if (!ready || rp) return null;
   if ((conv.messages || []).some((m) => !m.greeting)) return null;
   if (preset && !conv.modelPin) return preset;
+  // a new chat in a folder with its own model (decision 614) starts on that, not on the last pick
+  if (conv.pinOwn && conv.modelPin) return null;
   return follow && settings?.ccPick ? settings.ccPick : null;
 }
 
@@ -138,12 +140,16 @@ export function routeToClaudeCode(conv, settings, opts = {}) {
  */
 // a new session gets the chat so far: up to ~250,000 characters (~60K tokens), the newest kept – it was 12,000, which
 // left a long roleplay with a few pages of its story (decision 252). Roleplays name the speakers.
-export function withEarlierTurns(messages, text, max = 250000, { userName = 'User', charName = 'Assistant' } = {}) {
+export const EARLIER_MAX = 250000;
+/** Whether a new session given these messages as text misses the start of them (decision 608: then the story memory goes too). */
+export const earlierIsCut = (messages, max = EARLIER_MAX) => (messages || []).reduce((n, m) => n + (typeof m.content === 'string' && !m.hidden ? m.content.length + 2 : 0), 0) > max * 0.98;
+export function withEarlierTurns(messages, text, max = EARLIER_MAX, { userName = 'User', charName = 'Assistant', nameOf = () => '' } = {}) {
   // the greeting (the roleplay's opening, the one picked among its alternates) is part of the story (decision 281): it
   // was left out, so Claude Code answered the user's first line with an opening of its own
-  const earlier = (messages || []).filter((m) => (m.role === 'user' || m.role === 'assistant') && !(m.acpUnsent && m.role === 'assistant') && typeof m.content === 'string' && m.content.trim());
+  const earlier = (messages || []).filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.hidden && !(m.acpUnsent && m.role === 'assistant') && typeof m.content === 'string' && m.content.trim());
   if (!earlier.length) return text;
-  const line = (m) => (m.greeting ? `${charName} (the story's opening – already written, continue from it): ${cardPicText(m.content.trim())}` : `${m.role === 'user' ? userName : charName}: ${cardPicText(m.content.trim())}`);
+  const who = (m) => nameOf(m) || charName; // a group: each reply under its speaker's name (decision 622)
+  const line = (m) => (m.greeting ? `${who(m)} (the story's opening – already written, continue from it): ${cardPicText(m.content.trim())}` : `${m.role === 'user' ? userName : who(m)}: ${cardPicText(m.content.trim())}`);
   let body = earlier.map(line).join('\n\n');
   if (body.length > max) body = '…' + body.slice(-max);
   return `Earlier in this chat (before you joined it, for context):\n\n${body}\n\n---\n\n${text}`;
@@ -201,6 +207,17 @@ export function parseUsageMarkdown(md, now = Date.now()) {
   return windows.length ? { windows, at: now } : null;
 }
 
+const SHORT = { '5h': '5h', week: 'wk', month: 'mo' };
+/** A plan's limits in one line, the fullest of each length: "5h 7% · wk 50%". Every limit is named, whatever its length (decision 632). */
+export function usageLine(windows) {
+  const most = new Map();
+  for (const w of windows || []) {
+    const name = SHORT[w.key] || /^\d+\s?[a-z]\b/i.exec(String(w.label || '').split(' · ').pop())?.[0].replace(/\s/, '') || 'limit';
+    most.set(name, Math.max(most.get(name) ?? 0, Math.max(0, Math.min(100, w.pct))));
+  }
+  const at = (n) => (Object.values(SHORT).indexOf(n) + 1 || 9);
+  return [...most].sort((a, b) => at(a[0]) - at(b[0])).slice(0, 3).map(([n, p]) => `${n} ${Math.round(p)}%`).join(' · ');
+}
 /**
  * The usage as it stands now (decision 479): a window whose reset time passed after Claude Code was last asked is back
  * at 0 (`wasReset`) – before, it kept the old figure with "resets now" until Claude Code was asked again, which in the

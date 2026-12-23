@@ -47,9 +47,10 @@ export const spillName = (tool, now = Date.now()) => {
  * starts with the tool, so sorting names kept 30 old shell-… files and deleted a list_files-… result the moment it
  * was written - while the model was being told to read it. Names decide only between files of the same time.
  */
-export const oldSpills = (paths, mtimeOf = () => 0) =>
+export const oldSpills = (paths, mtimeOf = () => 0, now = Date.now()) =>
   paths
-    .filter((p) => p.startsWith(SPILL_DIR + '/'))
+    // a helper's version that was put aside (decision 618) is the only copy there is: it stays for a week
+    .filter((p) => p.startsWith(SPILL_DIR + '/') && !(p.startsWith(SPILL_DIR + '/helper-') && now - (mtimeOf(p) || 0) < 7 * 864e5))
     .sort((a, b) => (mtimeOf(b) || 0) - (mtimeOf(a) || 0) || (a < b ? 1 : a > b ? -1 : 0))
     .slice(SPILL_FILES);
 
@@ -133,7 +134,7 @@ export function searchChats(convs, query, { exclude = null, max = 8, since = 0, 
   for (const c of convs) {
     if (c.id === exclude || !c.messages?.length) continue;
     const title = String(c.title || '').toLowerCase();
-    const msgs = since || before ? c.messages.filter((m) => inRange(m.at || c.updatedAt || 0)) : c.messages;
+    const msgs = c.messages.filter((m) => !m.hidden && (!(since || before) || inRange(m.at || c.updatedAt || 0)));
     if (!msgs.length) continue;
     let score = 0;
     let best = { n: 0, text: '', at: 0 };
@@ -172,6 +173,7 @@ export function chatTranscript(c, { from = 0, maxChars = 12000, upto = null, det
   let size = lines.join('\n').length;
   for (; i < msgs.length; i++) {
     const m = msgs[i];
+    if (m.hidden) continue; // you hid it from the AI (its number stays, so the others keep theirs)
     const tools = (m.rounds || []).flatMap((r) => r.calls.map((x) => x.name)).join(', ');
     const steps = detail ? (m.rounds || []).flatMap((r) => r.calls.map((x) => `\n  [${x.name} ${keyArg(x.name, x.arguments).slice(0, 160)}] ${x.status === 'error' ? 'FAILED: ' : '→ '}${String(x.result ?? '').replace(/\s+/g, ' ').trim().slice(0, 600)}`)).join('') : '';
     const line = `#${i} ${m.role === 'user' ? 'User' : 'Assistant'}${tools && !detail ? ` [used ${tools}]` : ''}: ${textOfMsg(m).trim()}${steps}`;
@@ -284,7 +286,7 @@ export const FLAT_TOOLS_MS = 7 * 24 * 3600 * 1000;
 /** A provider that refused the reasoning sent back on an assistant turn (decision 444): a 400 that names it. */
 export const reasoningEchoRefused = (err) => {
   const t = String(err?.message || err || '');
-  return /\b(400|422)\b|invalid|unsupported|unrecognized|not permitted|extra (inputs|fields)/i.test(t) && /reasoning/i.test(t);
+  return /\b(400|422)\b|invalid|unsupported|unrecognized|not permitted|extra (inputs|fields)/i.test(t) && /reasoning|encrypted[ _]content/i.test(t); // (612: OpenAI says "the encrypted content … could not be verified")
 };
 /** Whether this model refused its reasoning back less than a week ago. */
 export const reasoningBackRefused = (settings, model, now = Date.now()) => now - (settings?.noReasoningBack?.[model] || 0) < FLAT_TOOLS_MS;
@@ -295,5 +297,5 @@ export const withoutReasoning = (messages = []) => messages.map((m) => (hasReaso
 export const flatToolsFor = (settings, model, now = Date.now()) => now - (settings?.flatToolTurns?.[model] || 0) < FLAT_TOOLS_MS;
 
 /** The note for the last request at the step limit: say where things stand, no more tools. */
-export const wrapUpNote = (steps, goal = false) =>
-  `[Chronicle: you have used all ${steps} tool steps${goal ? ' for this stretch of the goal' : ''} – no more tools in this reply. In a few short lines tell the user: what is done (with the files or results), what is left, and the next step. Do not apologise or repeat the work.]`;
+export const wrapUpNote = (steps, goal = false, spent = '') =>
+  `[Chronicle: ${spent ? `this reply has used ${spent}, the most the user set for one reply` : `you have used all ${steps} tool steps`}${goal ? ' for this stretch of the goal' : ''} – no more tools in this reply. In a few short lines tell the user: what is done (with the files or results), what is left, and the next step. Do not apologise or repeat the work.]`;

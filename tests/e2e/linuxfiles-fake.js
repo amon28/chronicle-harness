@@ -58,6 +58,9 @@ export function installFakeLinux() {
     exec: async ({ id, cmd }) => {
       const m = /^# ocm-files (\w+) (\S+)(?: (\S+))?/.exec(cmd);
       globalThis.__linuxCalls.push({ id, op: m?.[1] || cmd.slice(0, 40) });
+      // a folder being packed (decision 614): done at once, one file with keys left out
+      if (!m && cmd.includes('home.exit') && cmd.includes('@@EXIT')) return { output: '@@EXIT 0 2048\n@@SKIPPED 0\n', exit: 0 };
+      if (!m && cmd.includes('@@LEFT')) return { output: '@@LEFT\n1\n@@NAMES\n/root/demogame/.env\n@@END\n', exit: 0 };
       if (!m) return { output: '', exit: 0 };
       const [, op, pb, arg] = m;
       const r = norm(dec(pb));
@@ -66,6 +69,26 @@ export function installFakeLinux() {
       const done = () => ({ output: out.join('\n') + '\n', exit: 0 });
       if (!isDir && !disk[r]) return (out.push('@@ERR missing'), done());
       if (hidden(r)) return (out.push('@@ERR hidden'), done());
+      // decision 614: what is in it, delete, rename, a folder packed. (What may not be touched is refused by the page and by
+      // the real scripts – tests/unit/linuxchange614.test.js runs those.)
+      const under = (p) => p === r || p.startsWith(r + '/');
+      if (op === 'weigh') {
+        const ps = Object.keys(disk).filter(under);
+        return (out.push('@@DU', String(Math.ceil(ps.reduce((n, p) => n + disk[p].length, 0) / 1024)), '@@N', String(ps.length), '@@GIT', [...dirs].some((d) => under(d) && d.endsWith('/.git')) ? '1' : '0', '@@END'), done());
+      }
+      if (op === 'delete') {
+        for (const p of Object.keys(disk)) if (under(p)) delete disk[p];
+        for (const d of [...dirs]) if (under(d)) dirs.delete(d);
+        return (out.push('@@DONE'), done());
+      }
+      if (op === 'rename') {
+        const to = r.replace(/[^/]*$/, '') + dec(arg);
+        if (disk[to] || dirs.has(to)) return (out.push('@@ERR exists'), done());
+        for (const p of Object.keys(disk)) if (under(p)) (disk[to + p.slice(r.length)] = disk[p]), delete disk[p];
+        for (const d of [...dirs]) if (under(d)) dirs.delete(d), dirs.add(to + d.slice(r.length));
+        return (out.push('@@DONE'), done());
+      }
+      if (op === 'pack') return (out.push('@@REAL', r, '@@DU', '4', '@@STARTED'), done());
       out.push('@@REAL', r);
       const pre = r === '/' ? '/' : r + '/';
       if (op === 'list') {

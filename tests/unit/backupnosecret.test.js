@@ -7,7 +7,7 @@ const db = vi.hoisted(() => {
     const m = new Map();
     return { m, all: async () => [...m.values()], get: async (id) => m.get(id) ?? null, put: async (x) => void m.set(x.id, x), remove: async (id) => void m.delete(id), clear: async () => m.clear(), ids: async () => [...m.keys()], keys: async () => [...m.keys()] };
   };
-  return { conversations: table(), workspaces: table(), art: { ...table(), read: async () => null } };
+  return { conversations: table(), workspaces: table(), art: { ...table(), read: async () => null }, pics: { keys: async () => [], get: async () => null } };
 });
 vi.mock('../../src/store.js', () => db);
 

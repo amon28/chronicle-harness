@@ -117,7 +117,7 @@ test('conversation mode: interrupted between two sentences, it only listens', as
   await expect.poll(() => app.evaluate(() => globalThis.__vm.spoken), { timeout: 20000, intervals: [30] }).toBeGreaterThan(0);
   await app.waitForTimeout(60);
   await app.click('#vm-orb');
-  await expect(app.locator('#vm-status')).toContainText('Listening');
+  await expect(app.locator('#vm-status')).toContainText('say more'); // it listens beside the agent's work, which a tap does not end (decision 618)
   const then = await app.evaluate(() => ({ ...globalThis.__vm }));
   await app.waitForTimeout(2500);
   expect(await app.evaluate(() => ({ ...globalThis.__vm }))).toEqual(then);

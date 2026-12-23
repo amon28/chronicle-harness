@@ -2,19 +2,22 @@
 //   💬 Chats' workspaces – every chat's workspace (the files you attached and the agents created). The chat list comes
 //      from a small index (count, size, newest change per chat), not from reading every workspace with all its bytes;
 //      only the chat you open is loaded. Rows are drawn a page at a time, thumbnails when they scroll in.
-//   🐧 Linux files – the Linux shell's own disk outside /workspace, read-only (src/linuxfiles.js).
+//   🐧 Linux files – the Linux shell's own disk outside /workspace; nothing is edited, delete and rename under /root only
+//      (src/linuxfiles.js).
 //   📱 the phone folder linked to the current chat, read-only here.
 // A path bar (tap a part to go there, ‹ goes up), a slim storage line, grid or list view (remembered), search and
 // sort, and a long press (or Select) to pick several.
 import { fmtBytes } from '../files.js';
 import { cleanPath, getWorkspace, getWorkspaceById, looksText, bytesToText, saveWorkspace, wsDelete, wsListing, wsPut, workspaceListing, workspaceSummaries } from '../sandbox.js';
 import { canExportLinux, canUsePhoneFolder, exportLinuxFile, listFolder, readPhoneFile, writePhoneFile } from '../phonefolder.js';
-import { KEY_NAME, LIST_CAP, VIEW_MAX, COPY_MAX_BYTES, COPY_MAX_FILES, errorText, folderSizes, isHidden, linuxReady, listDir, normPath, parentOf, planFolderCopy, planPickedCopy, readLinuxFile, statPath } from '../linuxfiles.js';
-import { openDrawer, openSheet, selectConv } from './chatlist.js';
+import { KEY_NAME, LIST_CAP, VIEW_MAX, COPY_MAX_BYTES, COPY_MAX_FILES, changeProblem, cleanPack, deletePath, errorText, folderSizes, isHidden, linuxReady, listDir, normPath, packFolder, parentOf, planFolderCopy, planPickedCopy, readLinuxFile, renamePath, statPath, weighPath } from '../linuxfiles.js';
+import { wsKey } from '../shellfs.js';
+import { chatsIn, namedWs, openDrawer, openSheet, selectConv, wsLabel } from './chatlist.js';
 import { $, el, hooks, state, toast } from './core.js';
+import { chatShut, chatTitle, openShut } from './lock-ui.js';
 import { IMG_EXT, mimeOf, wsBlobUrl } from './render.js';
-import { loadWs, openWsFile, saveBytes, setPreviewButton, setViewing, shareBytes, showPreviewText, updateFilesChip, viewing } from './extras.js';
-import { askText, chooseOne } from './choose.js';
+import { freeSpace, loadWs, openWsFile, saveBytes, setPreviewButton, setViewing, shareBytes, showPreviewText, updateFilesChip, viewing } from './extras.js';
+import { askText, chooseOne, confirmSheet } from './choose.js';
 
 let loc = 'ws'; // 'ws' | 'linux' | 'phone'
 let scope = null; // workspaces: null = all chats; else { id, dir }
@@ -48,7 +51,9 @@ let view = (() => {
   }
 })();
 
-const titleOf = (id) => state.convs.find((c) => c.id === id)?.title || (state.current?.id === id ? state.current.title : '') || '(untitled chat)';
+// decision 604: a workspace you made by name, or a deleted chat's that others still work in, is not a deleted chat's
+const sharedWs = (id) => !!namedWs(id) || chatsIn(id).length > 0 || (!!state.current && wsKey(state.current.id) === id);
+const titleOf = (id) => chatTitle(state.convs.find((c) => c.id === id), '') || (state.current?.id === id ? state.current.title : '') || (sharedWs(id) ? wsLabel(id) : '(untitled chat)');
 const extOf = (p) => (p.includes('.') ? p.split('.').pop().toLowerCase().slice(0, 4) : 'file');
 const baseName = (p) => String(p).split('/').filter(Boolean).pop() || '/';
 const ago = (t) => {
@@ -224,9 +229,10 @@ async function render() {
     $('#wsm-places').hidden = loc !== 'linux';
     $('#wsm-goto').hidden = loc !== 'linux';
     $('#wsm-tochat').hidden = loc === 'ws';
-    $('#wsm-del').hidden = loc !== 'ws';
+    $('#wsm-del').hidden = loc === 'phone' || (loc === 'linux' && lpath !== '/root' && !lpath.startsWith('/root/')); // Linux itself is left alone (decision 614)
+    $('#wsm-rename').hidden = loc !== 'linux' || $('#wsm-del').hidden;
     if (loc !== 'ws') $('#wsm-phone').hidden = true;
-    $('#wsm-chat').hidden = loc !== 'ws' || !scope;
+    $('#wsm-chat').hidden = loc !== 'ws' || !scope || !state.convs.some((c) => c.id === scope.id); // a workspace you made has no chat to open
   };
   if (loc === 'linux') return renderLinux(mine);
   if (loc === 'phone') return renderPhone(mine);
@@ -239,7 +245,9 @@ async function renderWs(mine) {
   const q = query.trim().toLowerCase();
   if (scope && !sums.some((s) => s.id === scope.id)) scope = null;
   // the chat being browsed: its own files, with bytes (thumbnails, share, delete)
-  const cur = scope ? { id: scope.id, w: await getWorkspaceById(scope.id) } : null;
+  const w = scope && (await getWorkspaceById(scope.id).catch((e) => (toast(`These files could not be read: ${e?.message || e}`, 5000), null)));
+  if (!w) scope = null;
+  const cur = scope ? { id: scope.id, w } : null;
   if (cur) cur.files = wsListing(cur.w);
   // a search reads file lists only, never the bytes of chats that are not open
   let hits = null;
@@ -247,6 +255,7 @@ async function renderWs(mine) {
     hits = [];
     for (const s of sums) {
       if (scope && s.id !== scope.id) continue;
+      if (chatShut(state.convs.find((c) => c.id === s.id))) continue; // decision 610: found only once it is open
       for (const f of await workspaceListing(s.id)) if (f.path.toLowerCase().includes(q)) hits.push({ s, f, name: f.path, size: f.size, mtime: f.mtime });
     }
     hits.sort(sorter);
@@ -291,12 +300,12 @@ async function renderWs(mine) {
     if (!sums.length) list.append(el('p', 'hint', 'No files yet. Files you attach to a chat, and files the assistant creates, show up here.'));
     const known = new Set(state.convs.map((c) => c.id));
     if (state.current) known.add(state.current.id);
-    const chats = sums.map((s) => ({ s, name: titleOf(s.id), size: s.size, mtime: s.mtime, count: s.n, orphan: !known.has(s.id) }));
+    const chats = sums.map((s) => ({ s, name: titleOf(s.id), size: s.size, mtime: s.mtime, count: s.n, orphan: !known.has(s.id) && !sharedWs(s.id) }));
     chats.sort((a, b) => (a.orphan !== b.orphan ? (a.orphan ? 1 : -1) : sorter(a, b))); // files of deleted chats last
     fill(
       list,
       chats,
-      (c) => row({ icon: c.orphan ? '🗑' : '💬', big: true, title: c.orphan ? 'Deleted chat' : c.name, sub: `${plural(c.count, 'file')} · ${fmtBytes(c.size)}${view === 'list' ? ' · ' + ago(c.mtime) : ''}`, onOpen: () => go({ id: c.s.id, dir: '' }), dim: c.orphan }),
+      (c) => row({ icon: c.orphan ? '🗑' : known.has(c.s.id) ? '💬' : '📁', big: true, title: c.orphan ? 'Deleted chat' : c.name, sub: `${plural(c.count, 'file')} · ${fmtBytes(c.size)}${view === 'list' ? ' · ' + ago(c.mtime) : ''}`, onOpen: () => go({ id: c.s.id, dir: '' }), dim: c.orphan }),
       { periods: sort === 'new' },
     );
     bar.hidden = true;
@@ -336,7 +345,7 @@ async function renderWs(mine) {
   done();
 }
 
-// ---------- 🐧 Linux files (read-only) ----------
+// ---------- 🐧 Linux files ----------
 let linuxOk = false;
 const lsort = (a, b) => (a.isDir !== b.isDir ? (a.isDir ? -1 : 1) : sort === 'name' ? a.name.localeCompare(b.name) : sorter(a, b) || a.name.localeCompare(b.name));
 
@@ -482,13 +491,14 @@ async function renderLinux(mine) {
   if (lres.all.length > LIST_CAP && all.length > LIST_CAP) list.append(el('p', 'hint', `${all.length - LIST_CAP} more not shown – search, or ✎ to go to a path.`));
   const n = picked.size;
   $('#wsm-count').textContent = n ? `${plural(n, 'item')} selected` : 'Tap files or folders to select';
-  for (const id of ['wsm-share', 'wsm-download', 'wsm-tochat']) $('#' + id).disabled = !n;
+  for (const id of ['wsm-share', 'wsm-download', 'wsm-tochat', 'wsm-del']) $('#' + id).disabled = !n;
+  $('#wsm-rename').disabled = n !== 1;
 }
 
 async function openLinuxDir(e) {
   if (e.heavy) {
     const size = lsizes[e.name] !== undefined ? fmtBytes(lsizes[e.name]) : 'many files';
-    const ok = await chooseOne(`Open ${e.name}?`, [{ label: `Open ${e.name}`, value: true }, { label: 'Stay here', value: false }], `${size} of ${e.name === '.git' ? "git's own data" : 'installed packages'}. Read-only here, like everything in Linux files.`);
+    const ok = await chooseOne(`Open ${e.name}?`, [{ label: `Open ${e.name}`, value: true }, { label: 'Stay here', value: false }], `${size} of ${e.name === '.git' ? "git's own data" : 'installed packages'}.`);
     if (!ok) return;
   }
   linuxGo(e.path);
@@ -806,6 +816,9 @@ const thumbIO =
     : null;
 
 function go(s) {
+  // the files of a locked chat wait for the fingerprint as well (decision 610)
+  const c = s && state.convs.find((x) => x.id === s.id);
+  if (c && chatShut(c)) return void openShut(c, { menu: true }).then((ok) => ok && go(s));
   scope = s;
   shown = PAGE;
   selecting = false;
@@ -831,7 +844,7 @@ async function selectedFiles() {
     if (r.error) refused++;
     else out.push([baseName(p), r.bytes]);
   }
-  if ([...picked].some((p) => p.endsWith('/'))) toast('Folders are left out: copy them into the chat first', 4000);
+  if ([...picked].some((p) => p.endsWith('/'))) toast('Folders are left out – Download saves a folder as one file', 4000);
   if (refused) toast(`${plural(refused, 'file')} not included (private keys, unreadable, or too big to share – use Download, which takes any size)`, 5000);
   return out;
 }
@@ -914,8 +927,7 @@ $('#wsm-share').onclick = async () => {
  * never passes through the app's memory). The phone folder linked to this chat is offered too.
  */
 async function linuxDownload() {
-  const paths = [...picked].filter((p) => !p.endsWith('/'));
-  if ([...picked].some((p) => p.endsWith('/'))) toast('Folders are left out: save the files in them, or zip them in the shell first', 4000);
+  const paths = [...picked];
   if (!paths.length) return;
   const f = phoneOf();
   let where = 'downloads';
@@ -926,13 +938,23 @@ async function linuxDownload() {
         { label: '⬇ Download/Chronicle', value: 'downloads' },
         { label: `📱 ${f.name}`, sub: 'the phone folder linked to this chat', value: 'folder' },
       ],
-      'Copied straight from Linux – any size.',
+      `Copied straight from Linux – any size.${paths.some((p) => p.endsWith('/')) ? ' A folder is saved as one .tar.gz.' : ''}`,
     );
     if (!where) return;
   }
   let ok = 0;
   const bad = [];
+  const out = where === 'folder' ? (name) => ({ folder: f, path: name }) : (name) => ({ name });
   for (const p of paths) {
+    if (p.endsWith('/')) {
+      try {
+        await linuxFolderDownload(p.slice(0, -1), out);
+        ok++;
+      } catch (e) {
+        bad.push(`${baseName(p)}: ${String(e?.message || e).replace(/^Could not save it: /, '')}`);
+      }
+      continue;
+    }
     const st = await statPath(p).catch((e) => ({ error: String(e?.message || e) }));
     if (st.error || st.dir) {
       bad.push(`${baseName(p)}: ${st.error ? errorText(st.error) : 'a folder'}`);
@@ -947,8 +969,94 @@ async function linuxDownload() {
       bad.push(`${baseName(p)}: ${String(e?.message || e).replace(/^Could not save it: /, '')}`);
     }
   }
-  if (paths.length > 1 || bad.length) toast(`${ok ? `Saved ${plural(ok, 'file')}` : 'Nothing saved'}${bad.length ? ` – not saved: ${bad.slice(0, 2).join('; ')}` : ''}`, 6000);
+  if (paths.length > 1 || bad.length) toast(`${ok ? `Saved ${plural(ok, 'item')}` : 'Nothing saved'}${bad.length ? ` – not saved: ${bad.slice(0, 2).join('; ')}` : ''}`, 6000);
 }
+
+/** One folder as name.tar.gz (decision 614): packed inside Linux, then streamed out like any file; the packed copy goes. */
+let packing = false;
+async function linuxFolderDownload(path, out) {
+  if (packing) throw new Error('another folder is being packed – try again when it is done');
+  packing = true;
+  const name = `${baseName(path).replace(/^\.+/, '') || 'folder'}.tar.gz`;
+  toast(`⏳ Looking through ${baseName(path)}…`, 120000);
+  try {
+    const r = await packFolder(path, {
+      // the packed copy and the saved one are on the phone together for a moment; packed is at most about as big
+      room: async (bytes) => {
+        const free = await freeSpace();
+        if (free && free < bytes * 2 + 200 * 1024 * 1024) throw new Error(`not enough room on the phone: it may need up to ${fmtBytes(bytes * 2)}, and ${fmtBytes(free)} is free`);
+      },
+      onProgress: (n) => toast(`⏳ Packing ${baseName(path)}… ${fmtBytes(n)}`, 60000),
+    });
+    if (r.error) throw new Error(errorText(r.error));
+    const saved = await exportLinuxFile(r.file, out(name), (done, total) => toast(`Saving ${name} – ${Math.round((done / Math.max(1, total)) * 100)}% of ${fmtBytes(total)}`, 60000));
+    const names = r.names.length ? ` (${r.names.slice(0, 3).join(', ')}${r.left > 3 ? '…' : ''})` : '';
+    toast(`Saved ${saved.name} (${fmtBytes(saved.bytes)}) to ${saved.folder}${r.left ? ` – ${plural(r.left, 'file')} with keys or sign-ins left out${names}` : ''}${r.skipped ? ` – ${plural(r.skipped, 'file')} could not be read` : ''}`, 8000);
+  } finally {
+    packing = false;
+    await cleanPack();
+  }
+}
+
+/** Delete what is picked under /root – after its size, and what would be lost with it, was shown (decision 614). */
+async function linuxDelete() {
+  const paths = [...picked].map((p) => p.replace(/\/$/, ''));
+  for (const p of paths) if (changeProblem(p)) return toast(`${baseName(p)}: ${errorText(changeProblem(p))}`, 6000);
+  toast('⏳ Counting what is in it…', 120000);
+  let bytes = 0;
+  let files = 0;
+  let repos = 0;
+  try {
+    for (const p of paths) {
+      const w = await weighPath(p);
+      if (w.error) return toast(`${baseName(p)}: ${errorText(w.error)}`, 6000);
+      bytes += w.bytes;
+      files += w.files;
+      repos += w.repos;
+    }
+  } catch (e) {
+    return toast(String(e?.message || e), 6000);
+  }
+  $('#toast').classList.remove('show');
+  const inUse = (state.settings.acpAgents || []).filter((a) => a.phone && a.cwd && paths.some((p) => a.cwd === p || a.cwd.startsWith(p + '/'))).map((a) => a.name);
+  const ok = await confirmSheet(
+    paths.length === 1 ? `Delete ${baseName(paths[0])}?` : `Delete ${plural(paths.length, 'item')}?`,
+    [
+      `${paths.length > 1 ? paths.slice(0, 4).map(baseName).join(', ') + (paths.length > 4 ? '…' : '') + ' – ' : ''}${plural(files, 'file')}, ${fmtBytes(bytes)}. This can’t be undone.`,
+      repos ? `${repos === 1 ? 'A git project is' : `${repos} git projects are`} in it: work that was not pushed is lost.` : '',
+      inUse.length ? `${inUse.join(' and ')} is set to work in this folder.` : '',
+    ].filter(Boolean).join(' '),
+  );
+  if (!ok) return;
+  const bad = [];
+  for (const p of paths) {
+    toast(`⏳ Deleting ${baseName(p)}…`, 600000);
+    const r = await deletePath(p).catch((e) => ({ error: '', say: String(e?.message || e) }));
+    if (r.error !== undefined) bad.push(`${baseName(p)}: ${r.say || errorText(r.error)}`);
+  }
+  toast(bad.length ? `Not deleted – ${bad.slice(0, 2).join('; ')}` : `Deleted ${paths.length === 1 ? baseName(paths[0]) : plural(paths.length, 'item')} (${fmtBytes(bytes)})`, 5000);
+  changedLinux(paths);
+}
+/** What was counted of these folders, and of the ones they are in, is not true any more; the list is read again. */
+function changedLinux(paths) {
+  for (const k of [...sizeCache.keys()]) if (paths.some((p) => k === p || k.startsWith(p + '/') || p.startsWith(k + '/') || k === '/')) sizeCache.delete(k);
+  placesCache = null;
+  if (loc === 'linux') {
+    lres = null;
+    linuxGo(lpath);
+  }
+}
+$('#wsm-rename').onclick = async () => {
+  const path = [...picked][0]?.replace(/\/$/, '');
+  if (!path) return;
+  if (changeProblem(path)) return toast(`${baseName(path)}: ${errorText(changeProblem(path))}`, 6000);
+  const name = await askText(`Rename ${baseName(path)}`, baseName(path), { ok: 'Rename', hint: 'Programs and chats that use the old name will not find it any more.' });
+  if (name === null || name.trim() === baseName(path)) return;
+  const r = await renamePath(path, name).catch((e) => ({ say: String(e?.message || e) }));
+  if (r.error || r.say) return toast(r.say || errorText(r.error), 6000);
+  toast(`Renamed to ${name.trim()}`);
+  changedLinux([path]);
+};
 
 $('#wsm-download').onclick = async () => {
   if (loc === 'linux' && canExportLinux()) return linuxDownload();
@@ -976,10 +1084,11 @@ $('#wsm-tochat').onclick = async () => {
   }
 };
 $('#wsm-del').onclick = async () => {
+  if (loc === 'linux') return linuxDelete();
   const w = await getWorkspaceById(scope.id);
   const paths = Object.keys(w.files).filter(underPicked);
   if (!paths.length || !confirm(`Delete ${plural(paths.length, 'file')}? This can't be undone.`)) return;
-  for (const p of paths) wsDelete(w, p);
+  for (const p of paths) wsDelete(w, p, { exact: true }); // as listed: workspace/a.txt is not a.txt (decision 604)
   saveWorkspace(w);
   picked.clear();
   toast(`Deleted ${plural(paths.length, 'file')}`);

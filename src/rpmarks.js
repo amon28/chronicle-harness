@@ -89,6 +89,24 @@ function fixQuotes(p) {
   return p;
 }
 
+const EMOJI_RX = /(?:\p{Extended_Pictographic}|\p{Regional_Indicator})(?:\uFE0F|\u200D(?:\p{Extended_Pictographic})|\p{Emoji_Modifier})*/gu;
+export const withoutEmoji = (t) => t.replace(EMOJI_RX, '').replace(/[ \t]{2,}/g, ' ');
+
+/** A finished roleplay reply after the clean-ups switched on: no emojis, an unfinished last sentence cut, open marks closed. */
+export function cleanReply(whole, { noEmoji = false, trim = false, fix = false, stopped = false } = {}) {
+  // a <choices> or <stage> block at the end is not prose: trimming to the last sentence cut it (decision 571)
+  const block = /\s*<(?:choices|stage)>[\s\S]*$/i.exec(whole)?.[0] || '';
+  const text = block ? whole.slice(0, -block.length) : whole;
+  let t = text;
+  if (noEmoji) t = withoutEmoji(t);
+  if (trim && !stopped) {
+    const m = t.match(/^[\s\S]*[.!?…*"”')\]~](?=[^.!?…*"”')\]~]*$)/);
+    if (m && m[0].trim().length > 20) t = m[0];
+  }
+  if (fix && !stopped) t = fixMarks(t); // an *action* or "speech" left open is closed
+  return t.replace(/\s+$/, '') + block;
+}
+
 /** Close the odd *action* and "speech" marks of a reply. */
 export function fixMarks(text) {
   const s = String(text || '');

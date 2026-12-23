@@ -70,6 +70,7 @@ public class WakeReceiver extends BroadcastReceiver {
             }));
         }
         SchedulerPlugin.arm(c);
+        InfoWidget.refresh(c); // the task that was next is due now: the widget shows the one after it (decision 616)
     }
 
     private static void rearmRepeats(Context c, JSONArray due, JSONArray rest, long now) {
@@ -77,7 +78,8 @@ public class WakeReceiver extends BroadcastReceiver {
         for (int k = 0; k < due.length(); k++) {
             JSONObject o = due.optJSONObject(k);
             double every = o == null ? 0 : o.optDouble("every", 0);
-            if (!"task".equals(o == null ? "" : o.optString("kind")) || !(every >= 5)) continue;
+            String kind = o == null ? "" : o.optString("kind");
+            if (!("task".equals(kind) || "cards".equals(kind)) || !(every >= 5)) continue; // cards: the daily flashcards reminder (decision 616)
             try {
                 JSONObject next = new JSONObject(o.toString());
                 next.put("at", now + (long) (every * 60000));

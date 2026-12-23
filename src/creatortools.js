@@ -760,7 +760,7 @@ export async function runCreatorTool(name, args, ctx, deps = {}) {
     return { ok: true, result: `Changed “${cur.name}”: ${what}. Everything else is as it was.${when ? ` When it shows: ${when}.` : ''}${drew}${castTxt ? ` Cast changes: ${castTxt}.` : ''}${castPicsDone(look)}`, display: { path: cur.name } };
   }
   if (name === 'edit_lorebook') {
-    const book = ctx.creator.findLorebook(String(args.lorebook || ''));
+    const book = ctx.creator.findLorebook(String(args.lorebook || ''), ctx.convId);
     if (!book) throw new Error(`No lorebook "${args.lorebook}" (and no character with that name that has one)`);
     if (args.delete === true) {
       const no = await approve(ctx, `Delete the lorebook “${book.name}” (${(book.entries || []).length} entries)?`, 'Delete it');

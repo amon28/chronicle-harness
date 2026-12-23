@@ -26,6 +26,9 @@ test('browser upload: a workspace file goes into the page’s file field', async
   await app.waitForSelector('body[data-ready="1"]');
   await app.fill('#input', 'UPLOADME send my cv');
   await app.click('#send-btn');
+  // a file goes to a page you did not name yourself: asked first (decision 629)
+  await expect(app.locator('.sheet.open #ask-question')).toContainText('Send data to example.test?', { timeout: 15000 });
+  await app.locator('#ask-options button', { hasText: 'Send it' }).click();
   await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 25000 });
   await expect(app.locator('.msg.assistant').last()).toContainText('attached 1 file');
   await expect(app.locator('.tool-card').last()).toContainText('got cv.txt 5B');

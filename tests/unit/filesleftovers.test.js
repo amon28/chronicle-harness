@@ -1,6 +1,7 @@
 // Leftovers of the round-6 files hunt: apply_patch moving onto a file, a shell file named __proto__, write_file under
 // node_modules, and an empty shell folder in the way of an app file.
 import { describe, it, expect, beforeEach } from 'vitest';
+import './helpers/fakeidb.js';
 import { fakeFs } from './helpers/fakefs.js';
 import { runCodeTool, writeFileTool } from '../../src/codetools.js';
 import { syncWork } from '../../src/bridge.js';

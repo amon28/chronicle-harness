@@ -1,12 +1,13 @@
 // The CI watcher (decision 591): after a push it follows that commit's GitHub Actions runs, and when one fails it has
 // the failed jobs, their failed step and the part of the log that says why – what a "fix it" message needs.
-// Reading only: GitHub's REST API with the app's own GitHub sign-in, which goes to api.github.com and nowhere else.
-import { apiGet, scrubToken } from './github.js';
+// Reading only, but for "Re-run failed jobs", which you tap (decision 611): GitHub's REST API with the app's own GitHub
+// sign-in, which goes to api.github.com and nowhere else.
+import { apiGet, apiPost, scrubToken } from './github.js';
 
 export const NONE_AFTER = 4 * 60 * 1000; // no run began for the commit: the repo has no workflow for it
 export const GIVE_UP = 3 * 60 * 60 * 1000;
 export const KEEP = 5; // pushes remembered per chat
-const REPO = /^[\w.-]+\/[\w.-]+$/;
+export const REPO = /^(?!\.{1,2}\/)[\w.-]+\/(?!\.{1,2}$)[\w.-]+$/; // never '..': it would be another address of the API
 
 /** "owner/name" of a github.com address (https, ssh or git@), or ''. */
 export function repoOf(url) {
@@ -34,6 +35,38 @@ export function pushesIn(output) {
   return out;
 }
 
+const SAFE = /^[\w./+-]+$/;
+/**
+ * A push that said nothing (decision 611): `git push -q`, or one whose output was thrown away or cut. → where to ask git what
+ * was pushed: { dir, remote, ref } ('' where the command does not say), or null when there was none, it failed, or its output says it.
+ */
+export function silentPush(command, output = '') {
+  if (/^\s*To \S+\s*$/m.test(output) || /rejected\]|Everything up-to-date|^(error|fatal):|failed to push|\(exit code [1-9]/m.test(output)) return null;
+  let dir = '';
+  let found = null;
+  for (const part of String(command || '').replace(/^`+|`+$/g, '').split(/&&|\|\||[;|()\n]/)) {
+    const cd = /^\s*cd\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*$/.exec(part);
+    if (cd) dir = cd[1] || cd[2] || cd[3];
+    const m = /^\s*(?:[A-Za-z_]\w*=\S*\s+)*git\s+((?:-C\s+\S+\s+|-c\s+\S+\s+|--[\w-]+(?:=\S+)?\s+)*)push(?=\s|$)(.*)$/.exec(part);
+    if (!m) continue;
+    const args = m[2].replace(/\s*(?:\d|&)?>+\s*(?:&\d|\S+)/g, ' ').replace(/\s&\s*$/, ' ').trim().split(/\s+/).filter(Boolean);
+    const flags = args.filter((a) => a.startsWith('-'));
+    if (flags.some((a) => /^(--dry-run|-n|--delete|-d|--tags|--mirror|--all|--help|-h|--prune)$/.test(a))) continue;
+    const [remote = '', ref = ''] = args.filter((a) => !a.startsWith('-'));
+    const to = ref.replace(/^\+/, '').split(':').pop().replace(/^refs\/heads\//, '');
+    const C = /-C\s+(\S+)/.exec(m[1])?.[1].replace(/^["']|["']$/g, '');
+    if ((remote && !SAFE.test(remote)) || (to && !SAFE.test(to)) || /^refs\/tags\//.test(to)) continue;
+    found = { dir: C || dir, remote, ref: to === 'HEAD' ? '' : to };
+  }
+  return found;
+}
+const shq = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
+/** The shell lines that say it as git would have: "To <address>" and the branch, when the other side has this commit now. */
+export function pushedScript(p, cwd = '') {
+  const cd = [cwd, p.dir].filter(Boolean).map((d) => (/^~(\/|$)/.test(d) ? `cd "$HOME"${shq(d.slice(1))} 2>/dev/null; ` : `cd ${shq(d)} 2>/dev/null; `)).join('');
+  return `${cd}b=${p.ref ? shq(p.ref) : '$(git symbolic-ref --short -q HEAD)'}; r=${p.remote ? shq(p.remote) : '$(git config "branch.$b.pushRemote" || git config remote.pushDefault || git config "branch.$b.remote" || echo origin)'}; t=$(git rev-parse -q --verify "refs/remotes/$r/$b" 2>/dev/null) && [ -n "$t" ] && echo "To $(git remote get-url --push "$r" 2>/dev/null)" && echo "   $t..$t  $b -> $b"; true`;
+}
+
 const api = (repo, path, opt) => {
   if (!REPO.test(repo)) throw new Error('Name the repo as owner/name');
   return apiGet(`/repos/${repo}/actions/${path}`, opt);
@@ -44,7 +77,9 @@ const FAILED = new Set(['failure', 'timed_out', 'startup_failure']);
 export const runsOf = (list, w) =>
   (list || [])
     .filter((r) => r && (w.sha ? String(r.head_sha || '').startsWith(w.sha) : !w.branch || r.head_branch === w.branch) && (w.sha || Date.parse(r.created_at) >= w.at - 2 * 60 * 1000))
-    .map((r) => ({ id: r.id, name: r.name || r.path || 'run', status: r.status, conclusion: r.conclusion || '', url: r.html_url || '', sha: r.head_sha || '', branch: r.head_branch || '' }));
+    // run again (decision 611): until GitHub shows the new try, the old result is not the answer
+    .map((r) => (w.again?.[r.id] >= (r.run_attempt || 1) && r.status === 'completed' ? { ...r, status: 'queued', conclusion: '' } : r))
+    .map((r) => ({ id: r.id, name: r.name || r.path || 'run', status: r.status, conclusion: r.conclusion || '', url: r.html_url || '', ...(r.run_attempt > 1 || w.again?.[r.id] ? { attempt: r.run_attempt || 1 } : {}), sha: r.head_sha || '', branch: r.head_branch || '' }));
 
 /** What a followed push has come to. → 'waiting' | 'running' | 'failed' | 'passed' | 'cancelled' | 'none' */
 export function stateOf(runs, w, now = Date.now()) {
@@ -107,6 +142,28 @@ export async function look(w, now = Date.now()) {
     }
   }
   return w;
+}
+
+/** Run the failed jobs of a followed push again (your tap). The push is followed again from there. → how many runs */
+export async function rerunFailed(w, now = Date.now()) {
+  if (!REPO.test(w.repo)) throw new Error('Name the repo as owner/name');
+  const runs = (w.runs || []).filter((r) => r.status === 'completed' && FAILED.has(r.conclusion) && /^\d+$/.test(String(r.id)));
+  if (!runs.length) throw new Error('No failed run to start again');
+  let n = 0;
+  for (const r of runs) {
+    try {
+      await apiPost(`/repos/${w.repo}/actions/runs/${r.id}/rerun-failed-jobs`);
+    } catch (e) {
+      if (n) break; // one is running again: it is followed, and the other still says it failed
+      throw e;
+    }
+    w.again = { ...(w.again || {}), [r.id]: r.attempt || 1 };
+    Object.assign(r, { status: 'queued', conclusion: '' });
+    n++;
+  }
+  Object.assign(w, { at: now, state: 'running', failed: [], misses: 0 });
+  for (const k of ['note', 'seen', 'fixing']) delete w[k];
+  return n;
 }
 
 export const shortRef = (w) => [w.branch, w.sha ? w.sha.slice(0, 7) : ''].filter(Boolean).join(' · ');

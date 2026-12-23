@@ -20,6 +20,7 @@ export const CONTROL_ACTIONS = ['flashlight', 'volume', 'media', 'vibrate', 'cli
 const STREAMS = ['media', 'ring', 'alarm', 'call'];
 export const USB_ACTIONS = ['list', 'inspect', 'read_sectors'];
 const MEDIA = ['play_pause', 'next', 'previous', 'stop'];
+const CLIP_MAX = 100000; // characters: a bigger clip does not get through to Android's clipboard
 
 export const phoneCtlDefs = () => [
   fn(
@@ -317,7 +318,7 @@ export async function runPhoneCtlTool(name, args = {}, ctx = {}, deps = {}) {
     } else if (action === 'vibrate') req = { action, ms: clamp(args.ms, 20, 2000, 400) };
     else if (action === 'clipboard_set') {
       if (typeof args.text !== 'string' || !args.text) return { ok: false, result: 'clipboard_set needs text.', display: { error: 'text', path: action } };
-      req = { action, text: args.text.slice(0, 100000) };
+      req = { action, text: args.text.slice(0, CLIP_MAX) };
     } else req = { action };
 
     if (!ctx.ask) return unavailable(action === 'clipboard_get' ? "Reading the clipboard needs the user's OK, which is not available here." : "Controlling the phone needs the user's OK, which is not available here.");
@@ -342,7 +343,7 @@ export async function runPhoneCtlTool(name, args = {}, ctx = {}, deps = {}) {
       }
       if (action === 'media') return { ok: true, result: `Sent “${req.command.replace('_', '/')}”${typeof r.musicActive === 'boolean' ? (r.musicActive ? ' – something is playing now.' : ' – nothing is playing now (it was paused, or no app took it).') : '.'}`, display: { path: `media ${req.command}` } };
       if (action === 'vibrate') return { ok: true, result: r.vibrated === false ? 'This device has no vibration motor.' : `Vibrated for ${req.ms} ms.`, display: { path: `vibrate ${req.ms} ms` } };
-      if (action === 'clipboard_set') return { ok: true, result: `Copied ${req.text.length} character${req.text.length === 1 ? '' : 's'} to the clipboard${edgeNote(req.text)}.`, display: { path: `clipboard ← ${req.text.length} chars` } };
+      if (action === 'clipboard_set') return { ok: true, result: args.text.length > CLIP_MAX ? `Copied only the first ${CLIP_MAX} of ${args.text.length} characters to the clipboard: it takes no more than that. The rest is not on it – tell the user, or save the text as a file for them.` : `Copied ${req.text.length} character${req.text.length === 1 ? '' : 's'} to the clipboard${edgeNote(req.text)}.`, display: { path: `clipboard ← ${req.text.length} chars${args.text.length > CLIP_MAX ? ` (cut, it was ${args.text.length})` : ''}` } };
       const text = typeof r.text === 'string' ? r.text : '';
       if (!text) return { ok: true, result: 'The clipboard is empty (or holds something that is not text).', display: { path: 'clipboard (empty)' } };
       // between <clipboard> tags that touch it: a line break or space at either end is visibly part of the text (after a

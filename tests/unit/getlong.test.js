@@ -10,8 +10,9 @@ describe('whole numbers from the app', () => {
   it('no plugin reads one with call.getLong', () => {
     const bad = readdirSync(dir)
       .filter((f) => f.endsWith('.java'))
-      // a PluginCall's by name (a string), whatever it is called – a Cursor's getLong takes a column number
-      .filter((f) => /\.getLong\(\s*"/.test(readFileSync(join(dir, f), 'utf8')));
+      // a PluginCall's by name (a string), whatever it is called – a Cursor's getLong takes a column number,
+      // and stored preferences (`sp`) keep a Long as one
+      .filter((f) => /(?<!\bsp)\.getLong\(\s*"/.test(readFileSync(join(dir, f), 'utf8')));
     expect(bad).toEqual([]);
   });
   it('Anima Turbo takes its seed through Args.whole', () => {

@@ -6,7 +6,7 @@ const jobs = new Map();
 const KEEP_MS = 10 * 60 * 1000; // a finished job stays pollable for a while, then is forgotten
 let deps = null;
 
-/** shell.js calls this once: { exec(cmd,{id,timeoutMs}), kill(id), onOutput(fn) }. */
+/** shell.js calls this once: { exec(cmd,{id,timeoutMs}), kill(id), onOutput(fn), input(id,data), interrupt(id) }. */
 export function configureJobs(d) {
   deps = d;
 }
@@ -36,13 +36,17 @@ function prune() {
 /**
  * Start a command and keep hold of it. Returns the record immediately; watch it with settle().
  * exec resolves when the command ends (or when the shell's own timeout fires).
+ * run: what is really run, when that is more than the command as it is shown (`terminal`: on a real terminal, 615).
  */
-export function startJob({ cmd, shellId, timeoutMs, mounts = '', onProgress, onFinish, note, signal = null }) {
+export function startJob({ cmd, run = cmd, terminal = false, shellId, timeoutMs, mounts = '', onProgress, onFinish, note, signal = null }) {
   if (!deps) throw new Error('The job runner is not configured');
   const job = {
     id: jobId(),
     cmd: String(cmd),
+    terminal,
     shellId,
+    line: '', // typed into it since the last Enter (decision 615)
+    outAt: 0, // when it last printed something
     started: Date.now(),
     status: 'running',
     exit: null,
@@ -67,6 +71,7 @@ export function startJob({ cmd, shellId, timeoutMs, mounts = '', onProgress, onF
   try {
     const handle = deps.onOutput?.((e) => {
       if (e?.id !== shellId) return;
+      job.outAt = Date.now();
       streamed += text(e.data);
       if (streamed.length > 2 * MAX_KEEP) {
         dropped += streamed.length - MAX_KEEP;
@@ -86,7 +91,7 @@ export function startJob({ cmd, shellId, timeoutMs, mounts = '', onProgress, onF
     /* live output is a nicety: the final result is still authoritative */
   }
   job.done = Promise.resolve()
-    .then(() => deps.exec(job.cmd, { id: shellId, timeoutMs, mounts, signal })) // signal: given up on while it waited for the shell → never run
+    .then(() => deps.exec(String(run), { id: shellId, timeoutMs, mounts, signal })) // signal: given up on while it waited for the shell → never run
     .then(async (r) => {
       job.timedOut = !!r?.timedOut;
       job.ended = !!r?.ended;
@@ -135,6 +140,28 @@ export async function settle(job, softMs) {
   return job;
 }
 
+/**
+ * Wait until the job ends, has printed something and then stayed quiet for quietMs, or maxMs passes (decision 615).
+ * since: only what it printed after this counts. asks(output): when given, a quiet moment only counts if it is true.
+ */
+export async function settleQuiet(job, { since = 0, quietMs = 1000, maxMs = 5000, asks = null } = {}) {
+  const until = Date.now() + maxMs;
+  while (!job.finishedAt && Date.now() < until) {
+    await settle(job, Math.min(250, Math.max(10, quietMs / 4), until - Date.now()));
+    if (!job.finishedAt && job.outAt > since && Date.now() - job.outAt >= quietMs && (!asks || asks(job.output))) break;
+  }
+  return job;
+}
+
+/** Type into a running job: plan is planTyping's (typekeys.js). Throws when it has ended, or the app cannot. */
+export async function typeInto(job, plan, { user = false } = {}) {
+  if (!isRunning(job)) throw new Error('It has already ended');
+  if (plan.interrupt) await deps.interrupt(job.shellId, { since: job.started });
+  else await deps.input(job.shellId, plan.data);
+  job.line = plan.line;
+  if (user) job.byUser = (job.byUser || 0) + 1; // said to the assistant, never what it was
+}
+
 export const isRunning = (job) => !!job && !job.finishedAt;
 /** Is any shell job still running? (the app stays alive for it, decision 276) */
 export const anyJobRunning = () => [...jobs.values()].some((j) => !j.finishedAt);
@@ -148,6 +175,7 @@ export function jobSnapshot(job, { lines = 80, full = false } = {}) {
     id: job.id,
     cmd: job.cmd,
     shell: job.shellId,
+    terminal: job.terminal,
     status: job.status,
     exit: job.exit,
     timedOut: job.timedOut,
@@ -183,18 +211,19 @@ export function listJobs() {
 /** The shell was killed: settle its job honestly rather than leaving it RUNNING for ever. */
 export async function killJob(job) {
   if (!job) return null;
+  let killError = '';
   if (isRunning(job)) {
     try {
       await deps?.kill?.(job.shellId, { since: job.started }); // what the job started, not a server left running earlier
-    } catch {
-      /* the shell may already be gone */
+    } catch (e) {
+      killError = String(e?.message || e);
     }
     await settle(job, 1500);
     if (isRunning(job)) {
       // the exec call never came back (the process was destroyed under it): say so
       job.status = 'killed';
       job.finishedAt = Date.now();
-    }
+    } else killError = ''; // it ended all the same
   }
-  return jobSnapshot(job);
+  return { ...jobSnapshot(job), ...(killError ? { killError } : {}) };
 }

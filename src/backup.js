@@ -4,11 +4,15 @@ import { unzipSync, strToU8, strFromU8 } from 'fflate';
 import { writeBackupZip, concat } from './backupzip.js';
 import { conversations, workspaces, art, kvMove, pics } from './store.js';
 import { picIdOk, picType } from './picstore.js';
+import { tempIds } from './tempchats.js';
 import { encodeValue, decodeValue, localEntries, putLocalEntries } from './movedata.js';
 import { openZip, isGzip } from './zipread.js';
 import { deleteWorkspace } from './sandbox.js';
+import { mergeDecks } from './flashcards.js';
 
-const SECRET_KEYS = ['apiKey', 'exaKey', 'ghToken', 'microlinkKey', 'githubToken', 'githubRefresh', 'githubSshKey', 'civitaiKey', 'elevenKey'];
+const SECRET_KEYS = ['apiKey', 'exaKey', 'ghToken', 'microlinkKey', 'githubToken', 'githubRefresh', 'githubSshKey', 'civitaiKey', 'elevenKey', 'localApiKey'];
+/** An address without the user name and password written into it (https://name:password@host). */
+const withoutLogin = (url) => String(url).replace(/^(\s*[a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, '$1');
 /**
  * Settings without any key or token: the top-level ones, each provider's key, each MCP server's token, sign-in, extra
  * headers (where an API key goes) and the secret of its local bridge (decision 273: those two were exported as they
@@ -25,6 +29,9 @@ export function withoutSecrets(s) {
   // a PC agent's bridge secret; the phone's own Claude Code agent never stores one (claudecode.js)
   if (Array.isArray(s.acpAgents)) s.acpAgents = s.acpAgents.map(({ secret: _s, ...rest }) => rest);
   if (Array.isArray(s.pcFiles)) s.pcFiles = s.pcFiles.map(({ secret: _s, ...rest }) => rest); // Files on my PC (decision 223)
+  // Settings › 🤖 Automation: with its token any app on a phone can run prompts through chronicle://run (decision 604)
+  if (Array.isArray(s.automation)) s.automation = s.automation.map((c) => ({ ...c, token: '' }));
+  if (s.proxyUrl) s.proxyUrl = withoutLogin(s.proxyUrl);
   if (Array.isArray(s.agentKeys)) s.agentKeys = s.agentKeys.map((k) => ({ ...k, value: '' })); // Keys for agents (decision 597): the names stay, to be filled in again
   // another phone's pairing (decision 322): its code is for one lending session on one Wi-Fi
   if (s.ondevice?.lanUse) s.ondevice = { ...s.ondevice, lanUse: undefined };
@@ -36,9 +43,10 @@ const freshSecret = () => [...crypto.getRandomValues(new Uint8Array(24))].map((b
 /**
  * The backup as a stream: the zip is written piece by piece to sink(Uint8Array) (about 1 MB at a time); the chats and
  * every chat's files are read one at a time, so a big backup never has to fit in memory at once (backupzip.js).
- * Returns { size, stats }. pause: awaited between pieces (the automatic backup waits there while you type).
+ * Returns { size, stats }. pause: awaited between pieces (the automatic backup waits there while you type). history: gives
+ * the Image Studio's pictures as [name, bytes], when you asked for them (decision 614).
  */
-export async function streamBackup(settings, { includeKeys = false, everything = false, onProgress, pause = null } = {}, sink) {
+export async function streamBackup(settings, { includeKeys = false, everything = false, onProgress, pause = null, history = null } = {}, sink) {
   const head = backupHead(settings, { includeKeys, everything });
   const src = {
     chatIds: () => conversations.ids(),
@@ -52,26 +60,29 @@ export async function streamBackup(settings, { includeKeys = false, everything =
       const b = await pics.get(id);
       return b && typeof b.arrayBuffer === 'function' ? new Uint8Array(await b.arrayBuffer()) : null;
     },
+    ...(history ? { history } : {}),
     extras: async function* () {
+      const temp = tempIds();
       for (const k of await kvMove.keys().catch(() => [])) {
+        if (temp.includes(k.replace(/^\w+:/, ''))) continue; // a temporary chat's (decision 604)
         const v = await kvMove.get(k).catch(() => null);
         if (v != null) yield [`extra/kv/${encodeURIComponent(k)}.json`, strToU8(encodeValue(v)), true];
       }
       yield ['extra/local.json', strToU8(JSON.stringify(localEntries())), false];
     },
   };
-  const r = await writeBackupZip(src, { head, everything, onProgress, pause }, sink);
+  const r = await writeBackupZip(src, { head, everything, onProgress, pause, temp: tempIds() }, sink);
   return { size: r.size, stats: { ...r.stats, personas: (head.settings.personas || []).length, memories: (head.settings.memories || []).length } };
 }
 
 /**
  * The same backup made in a worker (decision 410): the chats are read, turned into JSON and compressed off the screen's
- * thread, and only the finished pieces come back here for sink. Export everything (its extras are read with the app's
- * own stores) and a WebView without workers make it here, as before; so does a worker that could not start.
+ * thread, and only the finished pieces come back here for sink. Export everything and one with the picture history
+ * (read with the app's own stores) and a WebView without workers make it here, as before; so does a worker that could not start.
  */
 export function streamBackupOffThread(settings, opts = {}, sink) {
   const here = () => streamBackup(settings, opts, sink);
-  if (opts.everything || typeof Worker === 'undefined' || globalThis.__ocmNoBackupWorker) return here();
+  if (opts.everything || opts.history || typeof Worker === 'undefined' || globalThis.__ocmNoBackupWorker) return here();
   const head = backupHead(settings, opts);
   let w;
   try {
@@ -106,7 +117,7 @@ export function streamBackupOffThread(settings, opts = {}, sink) {
       if (!heard) here().then(resolve, reject);
       else reject(new Error(e?.message || 'The backup stopped'));
     };
-    w.postMessage({ type: 'start', head });
+    w.postMessage({ type: 'start', head, temp: tempIds() });
   });
 }
 
@@ -115,6 +126,13 @@ export function backupHead(settings, { includeKeys = false, everything = false }
   const s = JSON.parse(JSON.stringify(settings));
   // everything (to move to another app or phone, decision 218): the keys always, and the extras
   if (!includeKeys && !everything) withoutSecrets(s);
+  // the phone's models for programs in Linux (decision 620): the key is this phone's alone, and another phone does not
+  // open its port because a backup said so – not even in a backup with the keys
+  delete s.localApiKey;
+  delete s.localApi;
+  // a temporary chat's own lorebook goes when you leave it: not into a backup made meanwhile (decision 604)
+  const temp = tempIds();
+  if (temp.length && Array.isArray(s.lorebooks)) s.lorebooks = s.lorebooks.filter((b) => !b.chatId || !temp.includes(b.chatId));
   return { app: 'chronicle', version: BACKUP_VERSION, exportedAt: new Date().toISOString(), settings: s };
 }
 
@@ -214,6 +232,7 @@ export async function readBackupFile(blob) {
   const picFiles = {}; // decision 486: read when they are put back
   const kv = {};
   let local = null;
+  let history = null; // the Image Studio's pictures (decision 614): { pictures: records, get(file) }
   // a file damaged in the zip (a checksum that does not match) is left out and named, the rest still comes back
   const damaged = [];
   const getOr = async (name) => {
@@ -250,6 +269,14 @@ export async function readBackupFile(blob) {
   } catch {
     /* damaged: left out */
   }
+  if (z.has('history.json')) {
+    try {
+      const list = JSON.parse(strFromU8(await z.get('history.json'))).pictures;
+      if (Array.isArray(list)) history = { pictures: list.filter((r) => typeof r?.file === 'string' && r.file.startsWith('pictures/') && z.has(r.file)), get: getOr };
+    } catch {
+      damaged.push('the list of the picture history');
+    }
+  }
   const ws = async (id) => {
     const paths = byChat.get(id);
     if (!paths) return null;
@@ -260,7 +287,7 @@ export async function readBackupFile(blob) {
     }
     return files;
   };
-  return { data, ws, wsCount: byChat.size, damaged, art: artFiles, pics: picFiles, ...(meta ? { meta } : {}), ...(Object.keys(kv).length || local ? { extra: { kv, local } } : {}) };
+  return { data, ws, wsCount: byChat.size, damaged, art: artFiles, pics: picFiles, ...(history?.pictures.length ? { history } : {}), ...(meta ? { meta } : {}), ...(Object.keys(kv).length || local ? { extra: { kv, local } } : {}) };
 }
 
 /**
@@ -286,6 +313,8 @@ export async function applyBackup({ data, ws, art: artFiles = {}, pics: picFiles
     SECRET_KEYS.forEach((k) => {
       if (!settings[k] && current[k]) settings[k] = current[k];
     });
+    if (current.localApiKey) settings.localApiKey = current.localApiKey; // never one from a file (decision 620)
+    else delete settings.localApiKey;
     // a backup made without keys: the keys already on this phone stay with their providers and servers
     const keyOf = new Map((current.providers || []).map((p) => [p.id, p.apiKey]));
     const adminOf = new Map((current.providers || []).map((p) => [p.id, p.adminKey]));
@@ -295,6 +324,13 @@ export async function applyBackup({ data, ws, art: artFiles = {}, pics: picFiles
     if (Array.isArray(settings.acpAgents)) settings.acpAgents = settings.acpAgents.map((a) => (a.secret || !acpOf.get(a.id) ? a : { ...a, secret: acpOf.get(a.id) }));
     const pcOf = new Map((current.pcFiles || []).map((a) => [a.id, a.secret]));
     if (Array.isArray(settings.pcFiles)) settings.pcFiles = settings.pcFiles.map((a) => (a.secret || !pcOf.get(a.id) ? a : { ...a, secret: pcOf.get(a.id) }));
+    // the apps that may run prompts here (decision 604): their tokens are not in a backup without keys, so this phone's
+    // stay, by the caller's name. One that has none on either side goes: without a token it can run nothing
+    const callers = current.automation || [];
+    if (Array.isArray(settings.automation)) settings.automation = settings.automation.map((c) => (c.token ? c : { ...c, token: callers.find((x) => x.name === c.name && (x.package || '') === (c.package || ''))?.token || '' })).filter((c) => c.token);
+    if (current.localApi) settings.localApi = current.localApi; // this phone's own (decision 620)
+    else delete settings.localApi;
+    if (settings.proxyUrl && settings.proxyUrl === withoutLogin(current.proxyUrl || '')) settings.proxyUrl = current.proxyUrl;
     // Keys for agents (decision 597): one on this phone stays as it is here – its hosts too, so that a backup cannot send
     // a value to another address than the one it was saved for
     const agentKeyOf = new Map((current.agentKeys || []).map((k) => [k.id, k]));
@@ -314,15 +350,19 @@ export async function applyBackup({ data, ws, art: artFiles = {}, pics: picFiles
     for (const p of b.personas || []) if (!ps.has(p.id)) ps.set(p.id, p);
     settings.personas = [...ps.values()];
     settings.memories = mergeMemories(current.memories, b.memories);
+    if (current.decks || b.decks) settings.decks = mergeDecks(current.decks, b.decks); // flashcards (decision 616)
     // decision 511: the Skills page's skills, recipes, regex scripts, hooks and mods too – Replace brought them back,
     // Merge left them behind without a word
-    for (const key of ['snippets', 'lorebooks', 'stages', 'skills', 'mcpServers', 'userPersonas', 'rpPresets', 'folders', 'toolKits', 'agentSkills', 'recipes', 'regexScripts', 'hooks', 'mods', 'workspaces', 'agentKeys']) {
+    // decision 604: and your own endpoints and PC agents (a merged chat could point at one that was not here), Files on my
+    // PC, paired PCs and packs
+    for (const key of ['providers', 'acpAgents', 'pcFiles', 'pcServers', 'packs', 'snippets', 'lorebooks', 'stages', 'skills', 'mcpServers', 'userPersonas', 'rpPresets', 'folders', 'toolKits', 'agentSkills', 'recipes', 'regexScripts', 'hooks', 'mods', 'workspaces', 'agentKeys']) {
       const map = byId(current[key]);
-      for (const x of b[key] || []) if (!map.has(x.id)) map.set(x.id, x);
+      // (Claude Code and Antigravity in the phone's own Linux are set up on each phone: another one's bridge is not here)
+      for (const x of b[key] || []) if (!map.has(x.id) && !(key === 'acpAgents' && x.phone)) map.set(x.id, x);
       settings[key] = [...map.values()];
     }
     SECRET_KEYS.forEach((k) => {
-      if (!settings[k] && b[k]) settings[k] = b[k];
+      if (k !== 'localApiKey' && !settings[k] && b[k]) settings[k] = b[k];
     });    // edited prompts: keep yours, add any you haven't changed
     if (b.prompts) settings.prompts = { ...b.prompts, ...(current.prompts || {}) };
   }
@@ -345,7 +385,7 @@ export async function applyBackup({ data, ws, art: artFiles = {}, pics: picFiles
       await workspaces.put({ id: c.id, files });
     }
     // decision 546: the workspace it works in, when that is a deleted chat's (no chat brings it back) – if missing here
-    if (c.workspace && c.workspace !== c.id && !(data.conversations || []).some((x) => x.id === c.workspace) && !(await workspaces.get(c.workspace).catch(() => null))) {
+    if (c.workspace && c.workspace !== c.id && !(data.conversations || []).some((x) => x.id === c.workspace) && !(await workspaces.get(c.workspace).catch(() => true))) {
       const shared = typeof ws === 'function' ? await ws(c.workspace) : ws[c.workspace];
       if (shared) await workspaces.put({ id: c.workspace, files: shared });
     }
@@ -354,7 +394,7 @@ export async function applyBackup({ data, ws, art: artFiles = {}, pics: picFiles
   // decision 559: the workspaces you made by name, also when no chat of the backup works in them (one here stays as it is)
   const named = (b.workspaces || []).map((w) => w?.id).filter(Boolean);
   for (const id of named) {
-    if (await workspaces.get(id).catch(() => null)) continue;
+    if (await workspaces.get(id).catch(() => true)) continue; // (one that cannot be read now is there: not written over, decision 604)
     const files = typeof ws === 'function' ? await ws(id) : ws[id];
     if (files) await workspaces.put({ id, files });
   }

@@ -1,6 +1,6 @@
 /**
  * The official MCP registry (registry.modelcontextprotocol.io): search it, and turn an entry into a server to add –
- * a remote (Streamable HTTP) one as is, an npm / PyPI package as a stdio command for the built-in Linux.
+ * a remote (Streamable HTTP, or the SSE transport before it) one as is, an npm / PyPI package as a stdio command for the built-in Linux.
  */
 export const REGISTRY = 'https://registry.modelcontextprotocol.io/v0/servers';
 const q = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
@@ -9,8 +9,9 @@ const q = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 export function describeEntry(entry) {
   const s = entry?.server || entry || {};
   const options = [];
-  for (const r of s.remotes || []) {
-    if (!/streamable-http|http/.test(r.type || r.transport_type || '')) continue; // the old SSE transport is not supported
+  const newer = (s.remotes || []).filter((r) => /http/.test(r.type || r.transport_type || ''));
+  // the older SSE address only of a server that has no other (decision 612)
+  for (const r of newer.length ? newer : (s.remotes || []).filter((x) => (x.type || x.transport_type) === 'sse')) {
     options.push({ kind: 'remote', url: r.url, headers: (r.headers || []).map((h) => ({ name: h.name, secret: !!h.isSecret, required: !!h.isRequired, description: h.description || '' })) });
   }
   for (const p of s.packages || []) {

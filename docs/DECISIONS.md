@@ -28,7 +28,7 @@ Short records of choices that shaped the app, newest areas last. Each: what, why
 24. **Errors reach the agent.** A tool that throws now comes back to the model as a failed result (it was escaping the tool loop and silently ending the reply), and if the previous reply stopped with an error, the next request carries a short system note about it so "try again" / "what went wrong?" has context. Browser: the page is still closed after every reply, but the last page reopens automatically (cookies keep sign-ins; element numbers are new, so click/type are not blindly replayed). `read` takes `offset`/`max_chars` for long pages, `scroll` follows the page's inner scroll container, and `key` sends PageDown/PageUp/Home/End or other keys.
 25. **Watching the browser is view-only.** A monitor button in the chat header (only while a page is open) puts the agent's WebView on screen with a Close bar; the agent keeps running. A handoff replaces the watch view. Cost: the page lays out at screen size while watched.
 26. **The browser stays open between replies.** It was closed at the end of every reply, which broke any task longer than a few tool rounds (the agent's step limit ends a reply). Now it closes after 10 idle minutes (or on `close`); a reopen returns to the last page and scroll position. `read` has `full:true` to scroll through and merge virtualised documents (Notion), `scroll` takes `y`/`amount`, `open` retries once on a network error, and typing into an editable page block needs `force:true`. `eval` runs a script in the page (like Playwright's `page.evaluate`, async ok, result capped at 20k chars) so the agent can pull structured data from wikis/tables; the owner judged it safe because the app is sandboxed on Android. It runs only in the opened page's own origin, with the same private-network blocks.
-27. **The message field itself becomes the code box.** While the caret is inside a ``` block the field turns monospace/dark with a small bar (language, Wrap, Done to step out). No separate preview above it.
+27. (Its look changed in 623.) **The message field itself becomes the code box.** While the caret is inside a ``` block the field turns monospace/dark with a small bar (language, Wrap, Done to step out). No separate preview above it.
 28. *[Server-sent downloads work since 113.]* **Browser tool follows Playwright's page API as far as a phone WebView allows.** Locators (css, `text=`, `role=…[name]`, `label=`, `placeholder=`, `testid=`, `alt=`, `title=`, xpath, `nth`), click/dblclick/right_click/hover/focus/check/uncheck/type/select/press (modifiers)/keyboard_type/mouse/drag, wait_for, get, query_all, content, eval, console, network, dialog (auto-accepted, recorded), block (fetch/XHR), storage, cookies (script-visible only), reload/forward/back, viewport. The in-page half lives in `src/pagescript.js` and is tested in real Chromium (`tests/e2e/pagescript.spec.js`). **Added since:** `upload` (decision 76: workspace files into a file field or a drop zone – the page gets a File built from the workspace bytes, and it posts as normal multipart; there is no OS picker unless the user has the page on screen in a handoff) and `pdf`. **Not possible / not done:** several tabs (window.open and target=_blank stay in the one view), saving a file the page downloads through the server (it is reported with its address; a download the page makes itself IS saved to the workspace), tracing/video/codegen, HttpOnly cookie access, response mocking, other browser engines, trusted (isTrusted) input events — everything is synthesized in-page, so a few strict sites may ignore it.
 29. **MCP tool lists are remembered.** The "connecting to MCP servers…" card only shows the first time a server is used. After that the saved tool list (kept across app restarts) is used at once and refreshed in the background when over 10 minutes old; a server that failed is not retried for 2 minutes; the tools/list timeout is 15 s (tool calls keep 45 s). Settings → refresh still forces a fresh connect.
 30. **One browser per chat.** Each chat has its own WebView, page, idle timer and last-page memory (native sessions keyed by chat id; `main` is used by preview_page). Sign-in cookies are still shared by Android, so a login in one chat works in the others. The monitor button follows the chat you are looking at. Memory cost: each open page holds a WebView until its 10-minute idle close.
@@ -11735,3 +11735,1116 @@ Packages updated within their major: Anthropic SDK, DOMPurify, marked, highlight
 **How it was checked:** lint 0; all unit tests (2420 passed, 1 skipped), among them agentkeys (new case with a real bash that is never told anything: none, a value with quotes, a changed one, taken away, mode 600); browser agentkeys597, claudecode, ccresume, ccsetupcopy, ccroleplay, agy595, antigravity, agyjobs, responses, flaky, empty599, resume, autoresume, hooks, codecheck and plan (59 passed). Not the full suite.
 
 **Not tested on a phone:** the real Claude Code and Antigravity reading a key saved while they run. The bridge has to be started once by this version first (updating the app does that).
+
+## 601. OpenAI Codex in the app, like Antigravity and Claude Code
+
+**Asked:** "add codex like agy and claude code".
+
+**Found:** OpenAI's Codex CLI is open source (Apache-2.0), and so is the adapter that lets another app show it (`@agentclientprotocol/codex-acp`, Apache-2.0). The adapter offers more than Antigravity's: a system prompt of its own, and points in a session to go back to.
+- **Is it allowed?** OpenAI's page on its app server says local and open-source apps may go on using Codex's own sign-in, and that hosted or commercial services never could. Chronicle is free, open source and runs on your phone. This kind of adapter is not named there, so it is "fits what they wrote", not "they said yes to it". The same rules as for the other two hold: you sign in yourself inside Codex, Chronicle never reads that sign-in, and it always runs the whole program.
+- Its own sandbox needs parts of the kernel that Android's Linux does not have. Without it Codex asks before *every* command, also before reading a file.
+
+**Changed:**
+- Settings › Account & models has a **Codex in Linux** card: install (npm, about 400 MB), sign in in the 🐧 terminal (`codex login --device-auth`), start, chat. No OpenAI logo; a keyboard icon.
+- In a chat: its models and effort levels, its 5-hour and weekly limits in the side menu, Stop, Retry and edits that go back in its session (no whole chat sent again), the persona in its system prompt, one-on-one roleplays, your keys for agents, the app's own tools, the pictures it makes in 📁, and its commands (`/compact`, `/review`, `/review-branch`, `/review-commit`, `/plan`, `/status`).
+- **What needs no question:** the app's own tools (the app asks for those itself), commands that only look at things, and edits inside the chat's own files. Everything else is asked, in plain words ("edit src/a.js, /root/.bashrc" instead of "Editing files"). 🛡 Ask first asks for the looking and the edits too. ⚡ Bypass works as it does for Antigravity: your keys and sign-ins are still asked about.
+- A `codex` tool lets other models hand it a task (off), and background jobs can run on it (off; they leave nothing in its history).
+- Its sign-in file (`~/.codex/auth.json`) is on every list that keeps the others' away: from models, the shell, the file browser, backups.
+- A failed command's card says its exit code. An MCP tool's answer shows as text instead of its raw form.
+- Inside: Antigravity and Codex share one card, picker and usage file (`src/app/phoneagent-ui.js`), and are described in `src/phoneagents.js`; a fourth agent would be mostly a new row there. As a side effect, an Antigravity that is only slow is no longer restarted while another chat's reply runs on it (review finding).
+
+**How it was checked:** the real Codex 0.179 with the real adapter, through the app's own bridge and client, against a stand-in for OpenAI's server (no account was used): a file edit, a call of the app's tool, reading a file, a failing command, going back in a session, the persona. New unit tests (9) and browser tests (6) with a stand-in agent; the Antigravity tests still pass.
+
+**Not tested on a phone:** all of it, and nothing with a real ChatGPT account: the install, the sign-in, real models, real limits, picture making. A command's very first line of output can be missing on its card (Codex sends it before it announces the command); Codex itself sees it.
+
+## 602. Tools, shell and connections: checks that could be passed by, and calls that ran twice
+
+**Asked:** a review of the tools, the Linux shell, MCP servers, the browser tool and Files on my PC; then to fix what it found.
+
+**Found:**
+1. The question before a dangerous command did not see some of them: when the model wrote text around its arguments; when a `cd /phone/DCIM` came in an earlier command (a later `rm -rf Holiday` was judged as if it were in the workspace); when a line before it held a calculation with `<<`; and in ⚡ Bypass, when a Git push or a read of a saved key stood behind another dangerous command.
+2. In a script, a mod could change a call after you had allowed it.
+3. A tool of a local MCP server that was slow, or that answered with an error containing words like "failed", was run a second time. A message could be sent twice.
+4. Hooks ran in the chat's own shell. A hook that refused a call closed that shell. A very long file passed a hook that should have refused it, and every command after it failed. Hooks that printed nothing still added a line to each result.
+5. "Edit file on my PC" wrote over what you had saved in the file while its question was open.
+6. The assistant's list of MCP servers showed keys that stand in a command's options or in the address.
+7. After a page's "show password" button, a saved password could be in the next screenshot.
+8. An MCP server could ask you to sign in to a different service and be sent that token.
+9. Wrong reports: a command the phone could not run said only "exit code null"; stopping a job always said it worked; reloading MCP tools blamed "git" for what "github" did.
+10. pc-files.py never deleted the output of commands from before its last restart.
+
+**Changed:**
+- 1: the check reads the arguments the way the tool does, asks the shell which folder it is in when that matters, reads those lines correctly, and looks at everything in the line. The question names the other dangers too.
+- 2: mods come first, your rules after them.
+- 3: a tool call is repeated only when nothing was listening, so it cannot have run.
+- 4: hooks run apart from the chat's shell. Long arguments are also in a file (`$TOOL_ARGS_FILE`). A "before a tool" hook whose program cannot be started now blocks the call.
+- 5: the file is read again after your answer; if it changed, nothing is written and the assistant has to read it again.
+- 6: those keys are hidden in the list. The question before a server is added still shows the command with its options, because you should see what will run.
+- 7: the field is a password field again before every screenshot, PDF and page list, and its value is left out. If the page writes the password in its own text, no picture is made.
+- 8: such a sign-in is refused.
+- 9: each says what really happened.
+- 10: at the start (and with each later command) output files older than 7 hours are deleted. A command can run for 6 hours, and another copy of the script may still be busy with one.
+
+You may see a few more questions: `rm -r` with a name that is not a full path asks when the shell is not in the workspace. A new chat shell starts in /root, so there it asks.
+
+**Limits:** two commands sent at the same moment can still change the folder between the check and the run. The password is recognised only on the page it was typed on, not on a later page that shows it.
+
+**How it was checked:** lint 0 on the changed files; 71 related unit test files, 723 tests, all passed (not the full suite). The new unit tests were also run against the old code: 25 fail there. Hooks were tested in a real `sh`, pc-files.py as the real script. The browser tests (`tools602.spec.js`) are written but have not been run.
+
+**Not tested on a phone:** all of it. Worth trying: a hook that refuses a call, `cd` into a phone folder and then `rm -r` there, and a screenshot after "show password".
+
+## 603. Replies, chats and attachments that got mixed up or lost
+
+**Asked:** Fix what the review of the chat engine found, and three open points from the older decisions: a rewind lost the undo of phone-folder changes, Continue on a GGUF model, and which model a chat uses while another one is open.
+
+**Found:**
+1. When you retried a reply and Android closed the app before it finished, the older versions (and the later messages kept with them) were gone.
+2. Attachments belonged to the whole app, not to a chat. A photo attached in one chat went along to the next one, and to its model. A queued message could be lost when you switched chats while it was being prepared.
+3. Stop, pressed while a reply was still being prepared, did not stop it: the request was sent anyway.
+4. Swiping at a point where there was no other version threw away the chat's summary.
+5. After an edit, a retry or a swipe back to an earlier point, the story memory and episode notes still counted messages that were gone, so new ones were skipped.
+6. The scene tracker, story memory and episode notes could save an answer about messages you had changed meanwhile.
+7. The last piece of a reply could be lost when a provider ended without an empty line. A reply sent in one piece instead of streamed was shown as empty.
+8. A repeating task missed for some days ran again for each missed time.
+9. Some providers repeat the token count in every piece; it was handled each time instead of once.
+10. (Fixed separately: how tool arguments are cleaned.)
+11. Retrying a group reply of a character you had deleted failed.
+12. Opening the prompt preview (and redrawing a chat, /btw and the roleplay prompt test) changed the character's counters and variables.
+13. When the app stopped a reply for repeating itself, the phone could say "connection cut" instead.
+14. The ranking of memories was shared by all chats: a reply starting in one chat changed which memories another one used.
+15. Rewind said phone-folder changes could still be undone from the reply, but it had thrown that undo away.
+16. Continue on a GGUF model added a note after the cut reply. The model took it as a new message from you and answered that.
+17. A scheduled, queued or resumed reply in a chat that was not open used the model of the chat that was open, and that chat kept it.
+
+**Changed:**
+- Older versions are attached to a retried reply from its first moment, so they are saved with it (1). This covers normal models. Claude Code and Antigravity chats need one more line, in the file for those chats.
+- Attachments stay with their chat and come back when you return. They are kept in memory only, so closing the app loses them, as before. In a chat with no messages yet they go with you, as the text does, except big files and videos, which are stored in that chat. A queued message you switched away from waits in its chat's queue (2).
+- Stop works during preparation (3). A hook command that is already running still finishes; its reply is not sent.
+- Summary, story memory and episode notes are cut back together, only when messages really go (4, 5). Helper answers about changed messages are dropped (6).
+- 7, 8, 9, 11, 12, 13, 14 and 17 are fixed as described above.
+- Rewind shows a new tick, "Also put the phone folder's files back", when there are such files. It names them and says which are too big to put back. It is off at first. With "Files only" and no tick, the reply keeps its ↩ Undo for them. If you rewind the conversation without the tick, the phone files stay as they are and the undo goes with the reply; the message says they were kept (15). This replaces the rule in decision 61 that a rewind never touches the phone folder.
+- Continue on a GGUF model goes on inside the cut reply. If the model adds nothing, it is asked the old way once. On-device LiteRT models and online models work as before (16). This replaces "not changed" in decisions 297 and 298, which was for a technical reason.
+
+**How it was checked:** Unit tests for the parts that work without a screen, and the existing unit tests of the files touched. For nine of the fixes (1, 5, 7, 8, 9, 12, 15, 16, 17) the new tests were seen to fail without the fix. The screen tests were written but not run by the agent that made the changes. The changes for 2, 3, 4, 6, 11, 13 and 14 inside the app itself have no unit test: 2 has a screen test, the others were only read through (for 6, the comparison it uses has a unit test).
+
+**Not tested on a phone:** Everything here. Most worth a look: Continue on a GGUF model, a rewind with the phone-folder tick, and closing the app during a retry.
+
+## 604. Your files, pictures, backups and lorebooks: what could be lost or written over
+
+**Asked:** Fix the 15 findings of the review of your data, and two open points from the older decisions: memories in Japanese, Chinese and Thai, and editors that threw away what you typed when you went Back.
+
+**Found:**
+1. The daily clean-up of chat pictures also deleted the Image Studio's history. The history also went into backups, which decision 320 had left out.
+2. A chat file from someone else could switch on ⚡ Bypass (tools run without asking) with no warning. It could also bring permissions given in the other chat.
+3. When a chat's files could not be read, the app took them as empty. The next save then wrote over the real files.
+4. One picture that could not be read ended the picture part of a backup, and the rest were missing without a word. A full disk could also go unnoticed. Newer backups with pictures missing then pushed out the last whole one.
+5. An exported temporary chat, imported again, was not shown anywhere.
+6. "⭐ Use for new chats", in the menu of a held character, changed nothing.
+7. Deleting a duplicated character also deleted the original's cast pictures.
+8. An imported chat shared its living lorebook with the original, so an undo in one changed the other. On another phone it began a second lorebook.
+9. In the file manager, deleting `workspace/a.txt` deleted `a.txt` beside it.
+10. A file deleted while the app was still saving came back.
+11. A backup made without "Include API keys" still held the tokens of automation apps, and a password typed in the proxy address.
+12. A temporary chat left traces: its files and lorebook in a backup made while it was open, and its title in the error log.
+13. Workspaces you had named were listed as "Deleted chat".
+14. Restore › Merge left out your endpoints, PC agents, PC folders, PC servers and packs.
+15. An exported character kept a note you had emptied, and lost some settings of its lorebook.
+16. Memories: a sentence in Japanese, Chinese or Thai counted as one single word, so these memories were almost never matched to a chat.
+17. The editors for endpoints, your personas, lorebooks, snippets, recipes and stages lost what you typed on Back, without asking.
+
+**Changed:**
+- The clean-up only touches chat pictures, and the history stays out of backups (1). History pictures that were already deleted cannot be brought back.
+- An exported or imported chat no longer carries what was allowed in it, the workspace it worked in, or the GitHub runs it followed. "Ask first" stays, and so do Review and Read-only for the phone folder (2, 5).
+- A failed read is tried once more. If it fails again, the app says so and leaves the files alone. A reply that needs those files ends with an error (3).
+- A picture that cannot be read is left out and counted, and the backup message says how many. A failed write fails the backup. Automatic backup keeps the last whole backup, also when that is one more than the number you chose (4).
+- The ⭐ now changes the character new chats start with (6). Cast pictures are deleted only when no other character uses them (7).
+- An imported chat has its own living lorebook and memories (8).
+- 9, 10, 13 and 15 are fixed as described above.
+- Without "Include API keys", the tokens and the proxy password stay out of the backup. With it they are in, as before. Replace keeps the ones on this phone. An automation app in the backup with no token on this phone is not brought back: allow it again (11).
+- Temporary chats are left out of backups and their titles out of the error log. Files that an ordinary chat also works in are kept (12).
+- Merge adds what was missing and does not change what is already here. Agents that run in the phone's own Linux are not added, because each phone sets them up itself. Merge still leaves out your sampler settings, favourite models and image templates (14).
+- Japanese, Chinese and Thai text is split into words, and the most common words are ignored. The same splitting is used to choose notes and story parts (16).
+- Those editors now ask "Discard your changes?" on Back, on ✕ and on a tap outside, but only when something changed. In a lorebook, Discard really puts the old text back; before, it stayed changed without being saved. The persona and group editors are as in decision 452 (17).
+
+**How it was checked:** 27 new automatic tests. Run against the old code, 25 of them failed; the other two check things that already worked and must stay so. One later test covers Discard in a lorebook. The related existing tests pass too. A browser test for 6, 7, 9, 13 and 17 is written but has not been run. The messages shown when files cannot be read have no test of their own.
+
+**Not tested on a phone:** all of it. Worth trying: a backup and a restore, Android's Back in the lorebook editor, and memories in Japanese.
+
+## 605. What a reply, a mod or a stage could do to the app around it
+
+**Asked:** a review of mods, stages, how messages are drawn, and Settings, and to fix what it found.
+
+**Found:**
+1. A reply could carry the same inner names (ids) as parts of the app. One made for it could take the permission list away from the screen that asks before a mod is installed, or take the place of the message box so sending stopped.
+2. "Pictures from the web: loaded when tapped" only hid the picture. The site was asked before the tap, so it saw your address.
+3. A style block that was not finished yet (while a designed reply is still being written, or was cut off) restyled the whole app.
+4. A form in a reply could open another site in the app's own window.
+5. On Android, Capacitor (the frame the app is built on) gives every closed page inside the app – mods, stages, scripts – a way to set cookies for any site.
+6. Capacitor also sent your browser sign-ins with every request the app makes itself. So a mod allowed to reach a site was signed in there as you, and the install screen did not say so.
+7. Stages, mod panels and scripts are cut off from the internet, but not from WebRTC (made for calls), so they could still send the chat out.
+8. In the moment between a restored backup and the restart, something still saving could put the old settings back over the restored ones.
+9. Picking a photo for the roleplay background also changed the background of the other chats. A photo the phone cannot read wiped the old one.
+10. A chosen fallback, helper or learning model was forgotten when it was not in the list for a while and Settings was changed.
+11. "Restart" under Source & logs started a mod that was switched off, or the version before a broken edit. Share sent that older version too.
+12. Typing in a mod's setting was lost when any mod changed its status chip.
+13. A mod's address permission written with capital letters never worked.
+14. Pages that mods draw in messages stayed in memory after the message was drawn again.
+
+**Changed:**
+- Replies and card texts (1, 3, 4): their ids get a prefix of their own, and so does everything in the text that points at them, so cards styled by id keep their look. Style blocks outside a designed card, forms and form fields are left out; the words in them and the boxes of a task list stay.
+- Pictures (2): the button is put in before anything can load, everywhere the app draws such text, and while a reply is still being written. It now also covers videos, sounds, table backgrounds and addresses written in unusual ways. A picture you tapped stays loaded until the app is restarted, and keeps the size its author gave it. In the preview of a .md file pictures show as before (it is a page of its own, where the button could not work).
+- Cookies (5, 6): both doors are closed when the app starts. The two downloads that need your sign-in (the assistant's browser, and Browse Chub / BotBooru) add it themselves and are not changed. **One thing may be different:** adding a BotBooru character by its link, when BotBooru wants a sign-in for it, may have worked because of 6. It now says to use Browse BotBooru.
+- WebRTC (7): taken away before the page's own code runs, and such a page can no longer have a page inside it, which would have had it again.
+- Restore (8): the restored settings are the last ones saved before the restart.
+- 9 to 14: fixed as described. An unreadable photo now says so.
+
+**How it was checked:** lint; new unit tests (`replysafe605`, `jail605`, `mods605`), each important one seen to fail without its fix; the related older unit tests. The browser tests for this (`mods605.spec.js`) are written but were NOT run yet. The Java was NOT compiled yet. For 14 there is no test.
+
+**Not tested on a phone:** all of it. Most of all 5 and 6 (sign in to a site in the app's browser, then let a mod ask that site), and 4 and 7.
+
+## 606. The Android side: links that ran twice, crashes, and Linux that was not really removed
+
+**Asked:** Fix the 13 findings of the review of the Android part of the app.
+
+**Found:**
+1. A link that started the app (Tasker, a widget, a shortcut) was handled twice. A Tasker prompt ran twice and was paid for twice. It could run again after a page crash, or when the app was reopened from the recent apps.
+2. When the assistant's browser was told to answer a page with a redirect, the app closed.
+3. Reading a web address that is really a huge file could fill the memory and close the app.
+4. "Remove Linux" left folders behind and still said it was done.
+5. Starting background work and stopping it at once could close the app.
+6. A page crash in the character-card browser closed the whole app, with any reply being written.
+7. After the assistant opened a page on the phone itself (localhost), a public page opened from there could send requests to any program on the phone.
+8. After a page crash the app's screen is made anew. A Linux install could then be started a second time over the first, old shells kept running, and a running model download could not be paused.
+9. Something shared to the app was offered again after Android had closed it. Shared files that were too big or could not be read were left out without a word.
+10. Reading or writing a file in a phone folder with thousands of files held up everything else in the app, Stop too.
+11. A picture encoder that was only half copied was used as if it were whole. Cancelling the import of a new one deleted the working one.
+12. A very large paste into the full-screen terminal could freeze the app's phone functions, and Close could not end it.
+13. When a page in the assistant's browser crashed, the assistant was told only that no page was open.
+
+**Changed:**
+- Each link and each share is handled once, after the app has started. An old one is not repeated when Android brings the screen back (1, 9).
+- A redirect as an answer is refused with the reason (2).
+- Reading a web address stops at about 20 million characters and says the file is too big. It is not sent on to the outside reading service either (3).
+- Linux is removed whole, dead links too. Links are never followed, so nothing outside is deleted. If something cannot be removed, the app now says so. Linux cannot be removed while it is being installed, or the other way round (4, 8).
+- A stop that comes too early waits until Android has seen the background service start (5).
+- A crash in the card browser closes only that browser (6).
+- A public page can no longer send requests to programs on the phone. One thing stays allowed: going back to a local page that was already open, because sign-ins return that way (7).
+- After a page crash, a running download reports to the new screen and can be paused. If you start it again, the app picks it up instead of refusing. The old terminal is closed. A chat's old shell ends when its command is done, and a server you started with `nohup` goes on, as in decision 158 (8).
+- Shared files that were left out are named with the reason (9).
+- Looking for a file in a phone folder takes one question per folder and no longer holds up the rest (10).
+- A new encoder replaces the old one only when it is whole and checked (11).
+- What you type or paste into the terminal is written on its own track, so Close always works (12).
+- The assistant is told that the page crashed (13).
+
+**Still open:** A public page that installs a background helper (a "service worker") can still ask for `http://localhost`. This was so before, and it was not one of the 13.
+
+**How it was checked:** All the Java code was compiled outside the real Android build, and all 108 Java tests pass, the new ones among them. The new and the related JavaScript tests pass too. For 1, 2, 3, 4, 8 (the download) and 13 the fix was taken out for a moment, and the new tests then failed as they should. 5, 7, 11 and 12 have tests of the deciding part only. 6, 10 and the rest of 8 have no automatic test: they were checked by reading. A browser test for the share message and the failed "Remove Linux" is written but has not been run. The real Android build has not been run.
+
+**Not tested on a phone:** all of it. Worth trying: a Tasker prompt with the app closed, Remove Linux and a new install, a big paste in the terminal, a sign-in that returns to localhost, and a file in a large phone folder.
+
+## 607. Claude Code, Antigravity, Codex and PC agents: 14 faults the review found
+
+**Asked:** "do a code review".
+
+**Found and changed:**
+1. A chat could stay "writing" for good, with Stop doing nothing. It happened when Claude Code went on by itself just while your next message was being got ready, when a chat was deleted during such a turn, or when Linux was stopped then. Such a turn now ends in all of these cases.
+2. Retry on a reply that carried on (▶▶), or that a character wrote first, answered your older message a second time. It carries on again now, from the right place in the session.
+3. "Allow" in a notification could approve another command than the one shown, when two questions of one chat were open. The notification now belongs to one question. The next one is shown after it is answered.
+4. Words typed as the answer to a permission question were thrown away, and the agent was told its turn was cancelled. "yes", "ok", "no" count now in any spelling. Anything else is a no, and your words are sent as your next message.
+5. After opening the app again, the end of an old turn could be taken as the answer to a new one.
+6. Stop pressed at the last moment did not stop: the message was still sent. And a session that was still being started when you pressed Stop stayed open in Linux and kept 300–400 MB.
+7. A turn Claude Code took by itself was cut short when it reported its usage in the middle, and the rest of its text was lost.
+8. An Antigravity chat set to write first woke the phone every minute and never wrote. Antigravity and Codex chats do write first now; a chat that cannot is not planned.
+9. (Fixed in 601: a slow Antigravity was restarted under another chat's running reply.)
+10. Retry forgot a message that had been held back and sent along with the retried one, and a phone folder linked at that point.
+11. Stop on a turn it took by itself left its question on screen, and the app's tool running.
+12. MCP servers you signed in to stopped working in agent chats after about an hour. The sign-in is renewed before each message, and a running session is opened again with the new one.
+13. A picked model that is not offered any more ran as another one under the old name. The reply now says which model answered.
+14. Antigravity's and Codex's idle sessions are let go too, not only Claude Code's (only when the agent says it can open them again).
+
+**How it was checked:** unit tests for 3 (which answer counts), 4, 5, 8 and 12; browser tests with the real bridge and a stand-in agent for 1, 2, 4 and 13. 6, 7, 10, 11 and 14 were only read through.
+
+**Not tested on a phone:** all of it.
+
+**Gate (602–607):** lint clean; all unit tests and the Android side's own tests passed. The whole browser suite, run once: 850 passed, 1 skipped, 2 failed. Both were the tests' fault: one acted out "app in the background" in a way the app no longer looks at, the other had a stand-in shell that never answered where it is, which 602 asks before it judges a command. Corrected, and run again: passed.
+
+## 608. Chats with Claude Code, Antigravity and Codex get what other chats had
+
+**Asked:** (from the review's list) your own hooks, the roleplay clean-ups and prefill, memory, a preset's thinking level, mods that rewrite replies, "try again when the limit resets" and managing MCP servers – all in chats with the agents in the phone's Linux.
+
+**Found:**
+- Hooks before and after a tool were ignored, without a word, for the Chronicle tools these agents call.
+- "No emoji", "trim" and "fix marks" did nothing in their roleplays. A prefill did nothing there, nor on the Claude API, which no longer takes one.
+- The scene sheet, the story memory and your memories were never sent to them. Nothing was learned from these chats while they ran.
+- A preset could hold a thinking level for a Claude Code model only through the tool, and it was not used.
+- A tool of an MCP server that you switched off stayed on offer in a Claude Code chat that was already running.
+- The existing "Try again when my OpenCode Go allowance resets" is ON as it comes, not off.
+
+**Changed:**
+- **Hooks:** the before-tool and after-tool hooks run for Chronicle's tools in these chats. They do not run for the agent's own commands and edits, and the stop and prompt hooks do not run there.
+- **Clean-ups and prefill:** the clean-ups work on the last part of the agent's reply. The prefill goes as an instruction ("start your reply with…"), and if the reply repeats it, that is taken out. The Claude API gets the same instruction.
+- **Memory to the agent:** the memories that fit go with your message, each once per session, and again only when changed. The scene sheet goes when it changed (and again now and then, as set in Settings › Roleplay). The story memory goes only when the session no longer has the whole story: it was compacted, or the chat was too long to hand over.
+- **Memory from the chat:** facts about you and the persona's notes are taken from these chats too, with the same switches and batches. The model for learning (Settings › Memory) does it. "Same model as the chat" means the agent's own plan there; the setting's text says so.
+- **Preset's thinking level:** it counts for the preset's own Claude Code model. A preset that leaves the model to the chat can now have a level too, and it counts on any model, Antigravity and Codex included. The 🧠 chip shows it.
+- **Mods:** `editReply` works in these chats, on the words after the last step. Not on a part added with Continue, and not with a PC agent.
+- **Limit reached:** the error says when your limit resets, with "Send my message again then". A new switch in Settings › Notifications & background, off as it comes, does it by itself. Both show the note with Cancel. Only a message you wrote is sent again, once per reset, and never on another model than the one that ran out.
+- **manage_mcp:** these agents can list, search, add, test, switch and remove your MCP servers. Every change asks you. The answer says it counts from your next message. Refused in tasks another model started and in scheduled runs. Switching off a single tool now also reaches a running Claude Code chat.
+
+**Why a second switch for the limit:** the old one is on as it comes. Using it would have sent messages on your Claude, Google or ChatGPT plan without you ever choosing that.
+
+**How it was checked:** lint clean; 44 unit test files around the change pass (412 tests), with new ones for hooks, prefill, clean-ups, memory pieces, preset levels, limit errors and reset times, and manage_mcp. A browser test file, `agents608.spec.js`, is written but **was not run**; the test agent got a "limit" answer and shows its thinking level.
+
+**Not tested on a phone:** all of it. Least certain:
+- the exact error a real Claude Code, Antigravity or Codex sends at its limit (read from their adapters, not seen). Without a reset time in the error nothing is offered; with the switch on, the usage meter is asked.
+- whether a real session takes a changed MCP list by being copied; where it cannot, a new session starts with the chat as text, and the chat says so.
+- how well the agents follow the prefill instruction.
+
+## 609. Reading, answering, and finding what needs you
+
+**Asked:** Seven things for the chat screen: a small bar for selected text, a list of a reply's versions with "Give me 3", a "Needs you" view, a suggested next message, bookmarks that survive a summary, `/learn`, and a choice for how long a group talks by itself.
+
+**Found:**
+1. Selecting words in a reply could only copy them.
+2. Versions of a reply could only be paged through one by one, and none could be deleted.
+3. Chats that waited for you had dots, but no single place to see them. The dots were lost when Android closed the app.
+4. There was no suggested next message.
+5. A bookmark was only a mark: a summary could drop what it said.
+6. What you corrected in a chat was learned only as facts about you, by itself, not as rules or skill changes you see first.
+7. A group talking by itself always stopped after 10 replies.
+
+**Changed:**
+1. Select words in a message: a bar appears just above the message box, away from Android's own Copy menu.
+   - Quote puts them in the message box as a chip. You can add several and remove each. They are sent as marked quotes to any model or agent.
+   - Ask about this answers beside the chat and adds nothing to it.
+   - Remember lets you edit the words first. In a roleplay it is kept for that roleplay only.
+   - Add to lorebook (roleplays only) suggests the names as search words.
+   - Read from here reads aloud from that place to the end of the reply.
+   - Words you only quoted are not learned as if you had said them.
+2. Tap the 2/3 under a reply, or hold it: a list of all versions with a short preview. Tap one to show it, or delete one. If later messages belong to a version you delete, it says they go too. "Give me 3 more versions" is in that list and in ⋯ under a reply. It says what it costs first. Stop ends all of them.
+3. "Needs you" is one line above the chat list. It is there only while another chat has a question, a failed or cut-off reply, or finished work you have not seen. One chat opens directly; several open a list. It is still there after a restart.
+4. Suggest my next message (Settings › Chats, off): one grey line above the message box after a reply. A tap puts it in the box and sends nothing.
+5. A bookmarked message stays with the assistant word for word when older messages are summed up or left out. The limit is about 1400 tokens for all of them; the newest win. The models that write summaries and story memory are told which messages are bookmarked.
+6. `/learn` reads the chat and proposes up to three changes: a rule in this chat's workspace, a memory, or an edit of a skill the chat used. Each one is shown as a before-and-after with Approve and Skip. Nothing is kept without Approve. Words that came from a web page or a file, not from you, are thrown out.
+7. Settings › Roleplay › Replies: Auto in a group stops after 5, 10, 25 or 50 replies.
+
+**Limits:**
+- "Give me 3 more" is not offered in agent chats, nor for replies that used tools: the work would be done three times.
+- Bookmarks are not kept word for word in agent chats. Claude Code, Antigravity and Codex make their own summaries.
+- The suggestion is off in temporary chats. In Antigravity and Codex chats it needs their background jobs switched on. Claude Code has no such switch, so there it uses your Claude plan once you turn suggestions on. A chat with a model on the phone gets one only if you picked a helper model yourself.
+- `/learn` does not offer edits of the app's own guides or of skills from a pack. In a roleplay it proposes memories only.
+
+**How it was checked:** New automatic tests cover the deciding parts of 1 to 6 and pass, and so do the related older tests that were run. The full set of older tests was started, but stopped before it finished. Browser tests for the screens are written but have not been run, and the app has not been built or opened. The choice in 7 is only covered by a browser test that checks the setting is there.
+
+**Not tested on a phone:** all of it. Worth trying first: whether the bar stays put beside Android's Copy menu while you drag the selection handles, "Give me 3 more" with Stop in the middle, and "Needs you" after Android has closed the app.
+
+## 610. The phone: an app lock, locked chats, running work in the status bar, characters as conversations
+
+**Asked:** Build what newer Android offers, in this order: a lock for the app and for single chats; Android 16's "Live Update" for running work; a character's message shown as a conversation; and four small things (a themed icon, copied pictures cleaned up too early, calls that waited for ever, zooming the map with fingers).
+
+**Found:**
+1. Anyone holding the unlocked phone could read every chat. The recent apps showed a picture of the last one.
+2. The "working" notification could only be a plain line, also on Android 16, which has a place for it in the status bar.
+3. A character's message looked like any other notification, without their picture.
+4. The launcher icon stayed in colour when themed icons were on.
+5. A picture copied out of a chat was deleted after an hour, also when it had not been pasted yet.
+6. When one of the app's Android functions crashed, the part of the app that had asked waited for ever.
+7. The map could only be zoomed with its buttons.
+
+**Changed:**
+- **App lock** (Settings › Data, off by default). Chronicle opens with the fingerprint, the face or the phone's screen lock. It asks again at once, or after 1, 5 or 15 minutes in another app (1 minute unless you change it). A tick, on by default with the lock, hides the app in the recent apps and stops screenshots. The lock is laid over the app before its first picture is drawn. Replies go on behind it. A phone without a screen lock cannot switch it on, and the app says why. If the screen lock is removed later, the app opens without asking, so that you are not shut out.
+- **Locked chats** (a chat's ⋮ › More › Lock this chat…). You choose the name the list shows. Until you pass the prompt, the chat is not shown and search finds only that name. Other chats' assistants cannot find or read it, also not while it is open. Its notifications say only "A locked chat". Links, widgets, shortcuts and shares all go through the same prompt. It is still locked after a backup is restored. While it is open, the phone hides the screen as with the app lock, and it is shut again when you leave it.
+- **Running work on Android 16.** The one notification there always was asks Android for the place in the status bar, with a short word ("Writing", "2 chats") and Stop. A bar appears only where the progress is really known: a download, a picture's steps, a recording. A reply gets none. With a to-do list it says how many are done. If you swipe it away, it stays away until the next work. Older Androids are unchanged.
+- **A character's message** comes as a conversation with their picture and a reply box. The same switches as before decide whether it comes. After the first such message the character is also in Android's share menu. What you share there waits in the message box and is not sent by itself. Characters whose chats are all locked are not offered.
+- **Small things:** a one-colour icon for themed icons; copied pictures are kept for a day; a crashed Android function now gives an error instead of silence; two fingers or a double tap zoom the map.
+
+**What the lock is not:** encryption. The files are stored as before, and backups hold them readable. The assistant's Linux tools could read a locked chat's files. What the assistant had learned from a chat before you locked it stays in Memory. A box of Android's own that is already open (a yes/no question) can stay visible above the lock. With only the app lock on, notifications still show what a reply says and can be answered. The storage page can still delete a locked chat's files, under its list name. In a browser there is no prompt, so locked chats simply open there.
+
+**How it was checked:** The Java code was compiled outside the real Android build, and all 128 Java tests pass. The new JavaScript tests (chatlock, worknotice, talk, pluginguard, mapzoom) and the related older ones pass; the whole test collection was not run. They check the deciding parts: when the lock closes, who may see a chat, what the notifications say, the progress, which call failed, the map's sums. The browser tests for the screens are written (`tests/e2e/phone610.spec.js`) but were not run. The real app was not built either, so the new Android resource files (icon, share target) have only been checked as well-formed files.
+
+**Not tested on a phone:** all of it. Worth trying: the lock with fingerprint and with PIN; the app closed and opened again with the lock on; the recent apps picture; a locked chat opened from a notification and a shortcut; a reply that finishes while the app is locked; a long reply on Android 16; a character's message and sharing something to them; themed icons; the map with two fingers.
+
+## 611. Scheduled tasks you can edit, watches, a real /review, comments on lines, merging, and replies that go on
+
+**Asked:** Eight things for scheduled work and coding: change a scheduled task in place, watch something cheaply, a real code review, comments on changed lines, a pull that can merge, a better GitHub Actions card, checks for a helper's edits, and going on with a reply that Android cut off.
+
+**Found:**
+1. A scheduled task could only be cancelled and made again. It always used the chat's model.
+2. Every check of a page or file ran the model, also when nothing had changed. That cost tokens each time.
+3. `/review` was only a ready-made text for code you paste. It did not look at what had changed.
+4. To say something about one changed line, you had to describe the line yourself.
+5. Pull refused when both sides had new commits.
+6. A quiet push (`git push -q`) was not noticed. A failed check on GitHub could not be started again from the app.
+7. The project's own checks ran after the assistant's edits, but not after the edits of a helper it gave work to.
+8. A reply that was cut off said so only inside its own chat. A Claude Code reply cut off in the middle of a step had no button to go on.
+9. While testing the "run again" button: a repository name like `../x` was accepted and could have pointed to another address of GitHub. It is refused now.
+
+**Changed:**
+1. ⏰ Scheduled tasks: each task has Edit and Pause / Resume, next to Run now. "+ New in this chat" makes one by hand. A task can have a model of its own; the chat keeps its model. A paused task does not wake the phone, and its place or notification trigger is off. The assistant can do the same with its scheduling tool.
+2. Watches: in the same form, "Run it: only when a web page / a Linux command's answer / a file of this chat changed". The app looks by itself, with no model. The model runs only after a change, and is told what changed. The rules are the ones for reading a page and for the shell: your home network stays closed, and a command that needs your OK is not run. After three failed looks it tells you.
+3. `/review` looks at the changes not committed yet. `/review commit` looks at the last commit, `/review a-branch` at a branch. The same is in 📁 › Git › Review. A helper that can only read lists what looks wrong as cards: how bad, which file and line, and why. "Fix" sends the request into the chat. A REVIEW.md file in the project says what to look for. Files that usually hold keys or passwords are named to the helper, not shown. In a Claude Code or Codex chat the menu lists both `/review` commands, as before. With pasted code after it, `/review` works as it did.
+4. Tap a line in a "files changed" card to comment on it. "Send 3 comments" sends them as one message. In the review of phone-folder changes the comments go out when you tap Apply or Reject.
+5. Pull with new commits on both sides offers Merge. Everything is committed first, so "Undo the merge" can bring it back until something else is committed. Files changed in different places are put together. Files where both sides changed the same lines are listed, with "Let the assistant resolve them". Nothing is committed while a file still holds both versions.
+6. A quiet push is followed too: the app asks git what reached GitHub. The card of a failed run has "Re-run failed jobs". Only your tap starts it. The GitHub token needs "Actions: read and write" for it.
+7. A helper's edits are checked in the same way, once after each of its rounds. The helper reads the errors and fixes them itself.
+8. After Android closed the app in the middle of a reply, the next start shows a line above the message box: "Continue", "Open the chat" or "Not now". An agent goes on from its finished steps. Settings › Notifications › "Continue a cut-off reply by itself" is off. When it is on, the app does this once per message, and only within 2 hours.
+
+**How it was checked:** Unit tests for each part: tasks and watches, the merge (also 200 random edits, and real git data in memory), the review's answer, the comments, the quiet push against a real git, the run-again request, and the cut-off replies. A set of browser tests is written (`tests/e2e/dev611.spec.js`) but has not been run yet. There is no browser test for the merge.
+
+**Not tested on a phone:** All of it. Most worth a look: a watch while the phone sleeps, Pull and Merge with a real repository, "Re-run failed jobs" with your own token, and going on with a cut-off Claude Code reply.
+
+**Left out:** The checks do not run for a helper that Claude Code asks for. Starting a check only while charging or on Wi-Fi was declined before (decision 201).
+
+## 612. Models, prices and MCP
+
+**Asked:** Seven things from the lists: samplers against repeats for the models on the phone, the Responses API for own endpoints, prices for Claude on an own Anthropic key, GGUF models that come in several files, MCP servers that ask the user something, the old SSE transport for MCP servers, and how close a lorebook entry has to be when it is found by meaning. With that: things that were cut or that failed silently should say so.
+
+**Found:**
+1. Repeats and clichés in a roleplay with a phone model could only be fought with the repeat penalty. llama.cpp already has DRY, XTC and Adaptive-P in its public interface.
+2. An own endpoint was only ever asked over chat completions. Some models are only served over the Responses API and answered with an error.
+3. Anthropic's model list has no prices, so Claude on an own key said "price unknown". Cache writes were not counted as such.
+4. GGUF models in several files were left out of the Hugging Face list.
+5. When an MCP server asked the user something, the app told it that this is not possible.
+6. A server with only the old SSE transport could not be connected.
+7. The line for "fits by meaning" was one fixed number, and nothing showed how alike an entry was. A skill file over 200,000 characters and a clipboard text over 100,000 were cut without a word to the assistant, and a search by meaning that failed looked like "nothing found".
+
+**Changed:**
+- DRY, XTC and Adaptive-P sit in a fold at the end of the sampler settings (This chat, a character, a roleplay preset) and in a GGUF model's ⚙. They are off until set and only used in roleplay. SillyTavern presets bring their values. The llama.cpp copy is unchanged (1).
+- An own endpoint has "Kind of API" in its Advanced part: Auto, Chat completions, Responses. Auto starts with chat completions, changes when the server says the model needs the other one, and remembers it for that model (2).
+- A price table for Claude from Anthropic's price page, read on 2026-12-23, with cache reads, 5-minute and 1-hour cache writes, and the higher price for long prompts where a model has one. It is used only for Anthropic's own address. The usage sheet names the date. A model that is not in the table stays "price unknown" (3).
+- A GGUF model in parts is one line and one card ("in 4 parts"). Every part is downloaded and checked with its own checksum, the engine loads from the first, and they are deleted together. The size and free-space checks count all parts, and what is already downloaded. A model with a part missing is not offered (4).
+- A server's question opens the question sheet, headed with the server's name and address. A form is checked against what the server asked for. The app fills in nothing. A start value from the server is shown, except in a field that looks like a password or key, which also gets a warning. A page is shown with its full address and the site marked, and opens in the browser only on a tap; anything but https is refused (plain http only on the server's own address). Send, Decline and Not now are always there. The answer goes to the server only; the assistant is told that there was a question. In scheduled, background and helper runs it is declined, and the result says so. At most five questions per call. This also works for servers that run in the built-in Linux (5).
+- When a server refuses the first request in the way the protocol describes, the older transport is tried. The address it names for requests must be the server's own origin, because the requests carry the sign-in; any other is refused. The connection closes after a minute without a call. The registry offers such an address only when the server has no newer one (6).
+- A lorebook that finds entries by meaning has Strict (50 % alike), Normal (40 %, as before) and Loose (30 %). "Compare with the open chat" lists how alike each entry is and which would be added. The context sheet names the entries found by meaning, with their likeness, and says when the search failed. The choice goes along with export and import (7).
+- Saving or importing a skill names each file that was cut; the clipboard tool says how much of the text is there; a failed search by meaning says so to the assistant and in the chat search (7).
+
+**How it was checked:** Unit tests for each part, with small real servers for MCP (form, page, decline, Stop, a dropped connection, the old transport, an address elsewhere) and the real bridge with a Python server behind it. The llama.cpp engine test ran on this computer with a small real model: all passed. That model cut in four parts gave the same reply as the one file. The Java and C++ files were compiled, not built into an app. The screen tests (tests/e2e/models612.spec.js) were written but not run.
+
+**Not tested on a phone:** Everything here. Most worth a look: a GGUF model in parts (download, close the app halfway, go on, delete), the three samplers in a long roleplay, a real MCP server that asks, and a real server with only the old transport. No own endpoint was asked with a real key.
+
+**Left as it is:** MCP servers that speak only the newest version of the protocol (2026-07-28, without a handshake) still do not connect. The app speaks 2025-11-25 and older.
+
+## 613. Characters and stories: voices, whole cards, translation, looks, moods and background sound
+
+**Asked:** a narrator voice and a voice per character in one reply; card export with all of a character's pictures; a character's stage travelling with its card; translation both ways in a chat; ✨ appearance words from the description; portraits that also work in other languages; a quiet background sound per scene.
+
+**Found:** a reply was read in one voice from start to end. A card export kept only the main picture, and pictures inside its texts were left as addresses that lead nowhere on another phone. A stage stayed behind. The mood words for portraits were English only, and a few of them matched the wrong words in other languages.
+
+**Changed:**
+- **Voices.** Settings › Voice has a narrator voice, and each roleplay character can have its own narrator (character editor › Voice). Each cast member can have a voice (character editor › Look in pictures › the cast). All have a ▶ Sample button. What is said in quotes is read by who says it, the rest by the narrator; when it is not clear who speaks, it is the character's own voice. It works for Read aloud and in voice mode. Nothing changes until you pick a narrator or a second voice. The setting "read only the dialogue" is on by default, so the narrator is silent until you switch that off; the character editor has a button for it.
+- **What each kind of voice can do.** The phone's voices: several from one engine follow each other at once; changing to another engine takes about a second. ElevenLabs: one request per part, but no more characters than with one voice, and a part that was read before is not paid for again while its sound is kept. Reading the narration too does cost more than reading only the dialogue. If ElevenLabs fails, the phone's voice reads the rest and the app says so once. The app has no separate speech model of its own on the phone.
+- **Cards.** Export offers PNG, CHARX and JSON. CHARX takes the expression portraits, the cast's pictures and the pictures in the texts along, and importing it puts them back. When a character has such pictures, the export window says what PNG and JSON leave behind; pictures in the texts become their captions there.
+- **Stage in a card.** It goes along with every export. On import a window shows its name and all its code, with Add it / Leave it out. It is not run before you say yes. Cards the assistant makes or imports never add one.
+- **Translation** (Chat settings › 🌐 Translation, off by default, per chat). You write in your language, the character gets theirs; you read replies in yours; the other version is one tap away under each message. The character's model never sees the translation. The helper model for background jobs does it, or a model on the phone. If your message cannot be translated it is not sent, and stays in the box. Each message and each reply costs one more small request.
+- **✨ From the description**, under Appearance in the character's and your persona's picture settings, with Undo. One small request when you tap it.
+- **Portraits in other languages.** Short word lists for Spanish, Portuguese, French, German, Italian, Russian, Japanese, Chinese, Korean, Indonesian and Tagalog. With smart memory on, the newest reply with none of those words is compared by meaning, on the phone.
+- **Background sound** (Chat settings, roleplays only, off by default): rain, wind, fire, sea or a night with crickets, fixed or by the scene. Made in the app, no download. It stops when you leave the chat or the app, and in voice mode.
+
+**How it was checked:** the code checker finds nothing, and 789 automatic tests around these parts pass, with new ones for who says what, reading in several voices, card files with pictures, translation, moods in eleven languages, appearance words and the sounds. A screen test was written (tests/e2e/roleplay613.spec.js) but has not been run. The app was not built or opened.
+
+**Not tested on a phone:** all of it. In particular:
+- how the voices follow each other, and real ElevenLabs voices;
+- how the five sounds sound and how loud they are – nobody has listened to them;
+- the comparison by meaning: how clear a mood must be before its portrait shows is an estimate, not measured with the real model;
+- the word lists were not read by native speakers;
+- "By the scene" only knows English words, so in a chat in another language pick a fixed sound;
+- opening a .charx from this app in SillyTavern or RisuAI.
+
+## 614. Files in and out: scans, chats as a .zip, bigger backups, ChatGPT and Claude imports, folders like projects
+
+**Asked:** Ten wishes about files, exports and imports from the review lists: scanned PDFs, chats with their files, the picture history in a backup, imports from ChatGPT and Claude, folders in Files › Linux, newer versions of packs, downloads from your own network, full pictures of wide pages, LoRAs in Storage, and chat folders with instructions of their own.
+
+**Found:**
+1. A scanned PDF was attached as an almost empty text, and the model answered about nothing. The app has no text recognition of its own.
+2. A chat could be exported alone, never with its files, and one at a time.
+3. The Image Studio's history was in no backup (decision 604 took it out on purpose), and its own export stopped at 3.5 GB. A backup over 4 GB came out as a file that could not be read.
+4. Chats from ChatGPT or Claude could not be brought in.
+5. In Files › Linux a folder could not be saved, and nothing could be deleted or renamed.
+6. A pack or plugin never said that there was a newer version, and installing it again wrote over what you had changed.
+7. The browser's download refused every address in your own network, also one you had allowed. A full-page picture cut off the right side of a wide page.
+8. Settings › Storage showed all LoRAs as one line, which could be neither deleted nor moved there.
+9. Chat folders only had a name.
+
+**Changed:**
+- **Scanned PDFs.** Attaching one asks which pages to send as pictures: the first few, all, or the ones you type, at most 20 at a time. It says about how many tokens that is, and the price where it is known. If the model cannot see pictures, the app says so and offers another model or the file itself.
+- **Export chats…** (Settings › Data, or a chat's ⋮ › Export chat… › With its files): one or several chats in one .zip. "With their files" is off. When you tick it, you see what goes in. Files with keys or sign-ins stay out and are named. **Import chats…** brings them back as new chats, and asks when a character is different from the one you have.
+- **Picture history** in Export everything and in the manual backup: a tick with its size, off each time. Automatic backups never have it. Chat pictures and history pictures have separate places in the file. Exports can be bigger than 4 GB, and free space is checked first.
+- **ChatGPT and Claude.** Import chats… reads their data export (.zip or conversations.json). You pick from a list, and nothing is ticked for you. Titles and dates are kept; of a branched chat you get the branch you last saw. Files that are not in the export are named. What their tools did is left out, and nothing in the file is run. The chats go into a folder "ChatGPT" or "Claude" unless you untick that.
+- **Files › Linux.** Download saves a folder as one .tar.gz, without keys and sign-ins, and says how many files it left out. Delete and Rename work under /root only. Delete first shows the size and whether a git project is in it. The folders .ssh, .claude, .codex, Antigravity's, the app's own and a few others with sign-ins are refused, and so is any folder that holds one of them.
+- **Packs › Check for newer versions** looks at the link each one came from and installs nothing. An update goes through the usual review, says what is different, and has "Keep what I changed" ticked. Packs that came from a file have no link to look at.
+- **Browser.** A download from your own network works for the exact address you allowed in that chat. Every redirect is checked again. A full-page picture is as wide as the page, up to a limit.
+- **LoRAs in Settings › Storage** each have a line with their size, and can be deleted or moved to a folder like models. A half download can only be deleted. A moved LoRA keeps the trigger words you typed, for when you bring it back.
+- **Folders like projects.** A folder's ⋮ › Instructions and defaults: instructions that go with every message of the chats in it, and what a new chat in it starts with: a persona (a character in Roleplay), a model, and one shared workspace for files. The three defaults only count for chats you start with "New chat in this folder". Your model for other new chats does not change.
+
+Good to know:
+- Changing a folder's instructions makes its Claude Code, Codex and Antigravity chats start a new session with their next message, with the chat so far sent again. Changing a persona already did that. The screen says so.
+- A folder's default model can be any model of the normal list, not Claude Code, Codex or Antigravity. A persona set to a Claude Code model does work as the folder's persona.
+- Packs installed before this version have no record of what was in them. For those the app cannot tell what you changed, and says so in the review.
+- The search for keys in files knows common kinds of keys and the ones saved in the app. It cannot recognise every password in a text file, so look at the list before you share a .zip.
+
+**How it was checked:** 8 new files of automatic tests, additions to an existing one, and one new Java test. They pass, and so do the related existing ones. Zips over 4 GB were only tested with small files that pretend to sit past that point. The Linux commands ran in a real shell on the computer against test folders. The Android code compiles. Browser tests for the screens are written (`files614.spec.js`) but have not been run. They do not cover the changed downloads and wide pictures of the built-in browser.
+
+**Not tested on a phone:** all of it. Worth trying first: a full-page picture of a wide page (new drawing code), a folder download from Linux, a backup with a big picture history and restoring it, moving a LoRA to a folder, and a real export from ChatGPT and from Claude, because the test files were made by hand after their known form.
+
+## 615. Side chats, answering a waiting program, pointing at a page, and trying a task more than once
+
+**Asked:** Seven things for working with the assistant: a real side chat for `/btw`, typing into a program that waits in the shell, pointing at a part of a page preview, scripts that may start helpers, upkeep for skills, one task tried two or three times, and a tool that finds where a name in code is defined and used.
+
+**Found:**
+1. `/btw` gave one answer. You could not ask on, and it could not look anything up.
+2. A program that stopped at a question ("Continue? y/n") could only be killed.
+3. To say "this button is too small" you had to describe the button in words.
+4. A script could not start helpers.
+5. The Skills screen did not show what a skill costs or whether it is ever used.
+6. Trying a task twice meant copying the chat by hand and comparing by eye.
+7. The assistant looked for names with a plain text search, which also finds comments and longer words.
+
+**Changed:**
+1. **Side chat.** `/btw` opens a small panel above the message box, also while a reply runs.
+   - You can ask on. It may look at files and the web with the tools that only read. It cannot change anything.
+   - "Put into the chat" places its answers in your message as quotes. "Make it a chat" makes a copy of the chat that goes on from there. Until then nothing of it is in the chat.
+2. **Typing into a running command.** Tap the running command above the message box, or the button on its card.
+   - You see what it prints and can type an answer or press Ctrl-C. A command on a real terminal also gets arrows, Tab, Esc and Ctrl-D.
+   - When the program asks for a password, the field hides what you type. It goes to the program only.
+   - The assistant can type too. The shell guard checks what it types when the program is a shell, and the stricter of the two permissions (shell, shell jobs) counts.
+   - A command that stops at a question now comes back to the assistant after a few seconds.
+3. **Point.** The page preview has a 🎯 Point button. Tap an element, take a "Bigger part" if you like, and write what about it.
+   - It waits as a chip for your next message, with the element's place in the page, its text and a small picture. You can add several.
+   - The page's own buttons do nothing while you point. The picture goes only to models that can see images.
+4. **Helpers in scripts.** With helpers switched on, a script may start helpers that only read: three at once, twelve at most. They count in the same limits as other helpers, and the script's card lists them.
+5. **Skills.** Each skill shows what its line costs in every request, how often it was used and when last. "Put away" keeps a skill but no longer offers it. "Use again" brings it back.
+6. **`/best 2 <task>` or `/best 3 <task>`.** It says the cost first and starts only after your tap.
+   - The attempts run one after the other, each in a copy of the chat with its own files. "Compare" shows each answer and its changes.
+   - "Take this one" brings it into your chat, with ↩ Undo. If you changed the same files in between, it asks first.
+7. **Finding a name.** A new tool, `find_symbol`, lists where a name is defined, then where it is used, file by file. It knows JavaScript/TypeScript, Python, Java/Kotlin, C/C++, Go and Rust.
+
+**Limits:**
+- In a Claude Code chat the side chat gives answers only, without look-ups.
+- In roleplays and groups the side chat has no "Make it a chat".
+- `/best` is not offered in roleplays, groups, temporary chats, or chats with Claude Code, Antigravity or Codex. It needs Tools on and takes no attachments.
+- Attempts may not push, publish, or change the phone folder, your PC, settings or memories. For `git push` and similar this goes by the wording of the command, so a script that pushes from inside is not caught.
+- Attempts share the app's Linux. A program that one installs is there for the next.
+- What you type into a command yourself is not checked by the guard. A program that repeats what you type shows it to the assistant as well.
+- When Claude Code uses a skill by itself, the Skills screen does not count it.
+- `find_symbol` goes by how a line looks. Two classes with the same method name are both listed, and unusual code can be missed.
+
+**How it was checked:** New automatic tests cover the deciding parts of all seven and pass, and so do 110 files of related tests. The way typed text reaches a command was tried with a real shell on a computer, and so was stopping a command without stopping what it left running. The changed Android file was compiled by itself. `find_symbol` was tried on this app's own code. Browser tests for the screens pass (three of them were corrected first: the tests were at fault).
+
+**Not tested on a phone:** all of it. Worth trying first: a command that asks something (`read -p "Name? " x; echo $x`), Ctrl-C on a running one, a password question, the small picture that Point makes, and `/best 2` with a small task, including Undo afterwards.
+
+## 616. Charts, flashcards, a council, a recap, listening to a chat, and a widget that shows something
+
+**Asked:** Six additions: charts in replies, quizzes and flashcards, `/council` (one question to several models), reading aloud like an audiobook, a home-screen widget with content, and `/recap` (what happened in your chats).
+
+**Found:**
+1. Numbers in a reply could only be shown as text or a table.
+2. `/flashcards` wrote plain text. You could not flip, keep or practise the cards.
+3. Asking several models meant one retry after another, and comparing them yourself.
+4. Read aloud read one reply. It had only a stop button, and nothing on headphones or in the notification.
+5. The widget had two buttons and showed nothing.
+6. Nothing told you what your chats of the last week were about.
+
+**Changed:**
+1. **Charts.** A model can write a small block of numbers, and the app draws it as a bar, line, area, pie or dot chart. Tap for the values, switch to the table, or save it as a picture. No outside library is used and nothing the model writes is run. Models are told about it in one short sentence, not in roleplays.
+2. **Flashcards.** Ask for cards in any chat, or type `/flashcards` and a topic.
+   - Flip them, or answer the quiz, right in the reply. "Keep these" puts them into a deck.
+   - `/cards`, or Settings › Shortcuts & recipes › Flashcards, opens the decks. You practise what is due and say Again, Hard, Good or Easy; that decides when a card returns.
+   - Decks can be exported and imported as CSV files and are part of the backup.
+   - A daily reminder can be switched on. It is off at first.
+   - If you never changed the `/flashcards` text, it is replaced by the new one. A text you changed stays.
+3. **`/council` and a question.** Tick two to four models and choose who merges the answers. The number of requests and a rough price are shown first. Each answer has its own tab. The merged answer has a part that says where they disagree. Stop ends all of them. Later replies see only the merged answer.
+4. **Listening.** ⋯ under a message › Read aloud from here: the chat is read on to its end. A bar above the message box has back, pause, forward, speed, a sleep timer and stop. With the screen off it should go on, with buttons in a notification and on headphones. It uses the background protection the app already had, not a second one. ElevenLabs counts characters, so a long chat asks first.
+5. **Widget.** Settings › Notifications & background › Home-screen widgets, or your launcher's own widget list. It shows the next scheduled task, the chats with a new reply, or a character with their last line. The old widget with two buttons is still there.
+6. **`/recap`**, `/recap month` or `/recap 14`. It writes one page: in short, topics, what was decided, what is still open. For each roleplay story it writes a "previously on…". You choose the days, ordinary chats or stories, and the model. The number of requests and a rough price are said first. The page is a chat of its own, so you can keep it, share it and ask about it. The chats it covers are listed under it, to open. When there is too much for one request it is read in parts. Retry opens the same choice again, because it costs the same again.
+
+Temporary and locked chats are never in the recap or on the widget, and the notification does not name them while they are read aloud. One place in the code decides this (`src/privatechat.js`).
+
+**Limits:**
+- `/council` is not offered in roleplays or in chats with Claude Code, Antigravity, Codex or a PC agent. It sends no pictures or files and uses no tools.
+- A recap shortens very long messages and leaves out code (it notes only how long the code was). A recap you stop, or one that fails half-way, keeps what was written and says it is not complete.
+- The widget is brought up to date by the app. While the app is closed it moves on to the next tasks it was given (up to six), but new things appear only once the app has run.
+- While a chat is read aloud there are two notifications: the app's "working" one and the one with the buttons.
+
+**How it was checked:**
+- New unit tests for the logic of all six: reading the blocks, when a card is due, the cost, what is left out of a recap, how a long chat is cut, what the widget is given, and that nothing of a private chat is in it. They pass, and so do the existing unit tests for the parts that were touched (not the whole set).
+- All of the app's modules load together, on a stand-in for the page.
+- The Java code was compiled on its own and the widget's text rules tested. Android's own build was not run, so the new layout and the app's list of parts (the manifest) were only checked for correct form.
+- Sample charts were looked at in a browser, in light and dark.
+- Screen tests for all six pass (`tests/e2e/extras616.spec.js`).
+
+**Not tested on a phone:** everything here. Most needed: listening with the screen off for more than ten minutes, headphone buttons, a phone call in the middle, placing the widget from Settings and from the launcher, and the widget after a restart.
+
+## 617. Where the new things of 608–614 met: two reviews
+
+**Asked:** "do a code review" (23 December). 608–614 were built side by side, so two reviewers read only the places where they meet: one the chat engine and the agent chats, one privacy and safety.
+
+**Found:** 19 faults, two of them reported by both.
+- A retry planned for a limit's reset, in a chat that is not on the screen, threw away the earlier versions of that reply and the later messages kept with them. It was an old fault for OpenCode Go; 608 brought agent chats into it.
+- A locked chat (610) gave its name away in the notice "a watch cannot look" (with the task's words), in the offer to go on after the app was closed, in the error log and in a running-work notification that was already up. Its notes were readable through the `memory` tool in other chats, in "This chat › Memory" and in 🧹 Tidy, and its living lorebook through `read_lorebook`, Settings › Lorebooks and "World info for this chat".
+- Pictures made in a locked or a temporary chat went into the Image Studio's history with their prompts.
+- With translation on (613), a message queued before you left the chat, one typed into a notification, and one steered into a working agent went out untranslated. The head line of a quote (609) was translated too, so its words could be learned as yours. While a message was translated, the box of the next chat was locked.
+- Editing, pausing or running a task that had just run changed an old copy of it: it said "Saved" and nothing was.
+- `/review` in an agent chat made the next message start a new session with the whole chat sent again.
+- A watch that may run N times counted its looks, and threw away what the last one saw. A task's own model was lost when it went out off screen.
+- Importing chats with "Replace the one here" took the character's stage away. `/review` hid fewer key files from the model than the chat export does.
+
+**Changed:** the versions go with an off-screen retry as they do on screen. `hiddenMemory` and `hiddenBook` (`src/memory.js`) decide what of a locked chat another one may see, for the tools and the lists alike; tapping a locked chat's lorebook asks for the fingerprint. `remember()` in the picture history leaves out pictures of locked and temporary chats (ones made before the chat was locked stay there, and the lock now says so). Queued, steered and notification messages are translated first and wait in the queue if that fails; leaving the chat ends the wait for a translation. The buttons of ⏰ Scheduled change the task as it is at that moment. A review is marked `acpAside`: the session goes on, and is told once, with your next message, what was found. `/review` uses `keepOut` of the chat export.
+
+- When 615 and 616 were merged: the side chat's `search_chats` found locked chats, and the links under a recap would have shown the name of a chat you locked later. Both corrected.
+
+**A third review, of 615 and 616 (they were built after the other two).** It ran the shell part in real shells and found eight faults, all corrected:
+- Listening with an ElevenLabs voice would have paused itself at the first word: the app and the page inside it each asked Android for the sound, and took it from each other. Now only the one that plays asks. A call or another player pauses the reading; tap play to go on with that piece.
+- `/best` in a new, empty chat was never saved: after opening another chat, the comparison was gone and only the paid attempts were left.
+- `find_symbol` could hang the whole app on a long table of names in C code (18 seconds for one line; now under a hundredth).
+- A command with `set -e` that you answered by typing was told as failed, and its shell was lost.
+- An attempt you stopped, or that was cut off with the app, counted as "✓ done" and could be taken half made.
+- The shell guard could read something else than what was typed: with hidden characters in the text, after a backspace, or in a shell started as `bash --norc` or `timeout 60 bash`.
+- The note "something was typed" stayed behind when a command ended its shell, and slowed the next one by a second.
+- With Alpine as the Linux, a very long command that asks something could swallow the line that says it has ended. Long commands go through a file now.
+
+**Not changed:** a side chat may still copy a skill's own reference files into the workspace when it opens the skill. A mod with the permission to read chats still gets a locked chat while it is open, and reading aloud does not stop when a locked chat shuts.
+
+**How it was checked:** unit tests for the tools, the watch's count, the quote's head line; `tests/e2e/fix617.spec.js` for the off-screen retry, the locked chat's name, the task edited while it runs, the queued message and the review in an agent chat. The rest was read, not tested on its own. For the third review: new unit tests, `ShellMarkerTest` (what is written after a command, run by a real `sh`), long commands by hand in dash and busybox, and `/best` in a new chat with a restart in the browser. The sound fault was found by reading, and its fix cannot be tried without a phone.
+
+**Not tested on a phone:** all of it.
+
+**Gate (608–617):** the whole browser suite, 931 passed, 1 skipped, none failed (before the third review's fixes; after them only the parts they touch). Automatic tests 2881 passed; Android tests and the native build passed.
+
+## 618. Pull requests, helpers that write at the same time, and talking to an agent while it works
+
+**Asked:** Three things for coding on the phone: read, answer and open pull requests on GitHub; let several helpers change files at the same time without spoiling each other's work; and, in conversation mode, talk to an agent while it is working.
+
+**Found:**
+1. The Git panel could pull, push and follow the checks of a push, but it did not know pull requests. You had to go to GitHub's own page.
+2. A helper that writes worked straight in the chat's files, so only one could work at a time. There was also a fault: two helpers from a project's own agent files could write at the same time in the same files, because the app looked only at the request and not at what the agent's file allows.
+3. While an agent worked, conversation mode did not listen. A tap while it spoke ended the whole work. A question from the agent was hidden behind the conversation screen, so it waited unseen. After each step, the start of the agent's next words was sometimes not read, because the app took them for words it had read already.
+
+**Changed:**
+1. **Pull requests** (📁 › Git › Pull requests, for a GitHub repository you are signed in to). A list of the open ones, and a page for each: its text, whether it conflicts, the checks and why one failed, the reviews, and the comments under their line of code.
+   - Tick comments or failed checks and tap "Ask the assistant about these". They wait in the message box as quotes. You send.
+   - You can answer a comment and mark a thread as resolved. "Open a pull request" makes one from a branch, with a title and text you can edit; ✨ drafts them if you tap it. The app does each of these only on your tap.
+   - "Follow" is a switch on each page, off at first. The app then looks about once an hour, without a model, and tells you about new comments, reviews, finished checks and the merge. It is in the ⏰ list like other tasks and stops by itself when the pull request is merged or closed. If Android closed the app and a look was missed, the note about it makes no sound.
+   - Text from GitHub was written by other people. Its pictures load only on a tap, hidden text in it is removed, and a model is told whose words they are.
+   - A token you made yourself needs "Pull requests: read and write" for this. The hint in Settings › Connections › GitHub says so.
+2. **Helpers that write at the same time** (Settings › Tools & agent › "Several helpers may write at the same time", off). When the assistant starts two or more of them in one step, up to three work at once, each in its own copy of the chat's files with its own Linux folder.
+   - Afterwards the app puts their changes together. Changes in different places of one file are joined. Where two changed the same lines, nothing is written over: the chat's version stays, the helper's version is kept beside it, and the assistant is told to settle it. The card of the helper names those files.
+   - They cannot push, publish, or reach the phone folder, your PC, settings or memories. These are the same limits as for `/best`.
+   - ↩ Undo under the reply takes back everything they did. If you tap Stop, what was not joined yet is dropped. If a helper fails, its files are put aside and not joined.
+   - With the switch off, helpers that write go one after the other, now also the ones from a project's agent files.
+3. **Talking to a working agent.** In conversation mode, tap the circle while the app's assistant, Claude Code, Antigravity or Codex works, and say something. With a switch on, it goes on listening by itself.
+   - What you say is shown for 3 seconds. Then it waits for the end of the reply, like a message you type meanwhile. "↪ Use it now" gives it to the agent at once, "✕ Drop it" throws it away.
+   - "Stop" ends the work. A tap on the circle now means "listen to me" and no longer ends the work of an agent. In a plain chat a tap works as before.
+   - Against noise: a voice much quieter than yours is ignored, and after five silences the app stops listening until you tap.
+   - A question from the agent is now visible, and you answer it by hand.
+   - You can start the conversation while an agent is already working.
+   - Two switches in Settings › Voice: "Go on listening while an agent works" (off: words of somebody beside you could otherwise become a message) and "Say what an agent is doing" (off). The second says one short line now and then, such as "Reading files", never a file's name.
+
+**How it was checked:** 36 new unit tests: reading and following pull requests, joining the helpers' files, Undo, the helpers' limits, and what spoken words mean. The whole set of unit tests was run once; one failed because a guide had become too long, and that text was taken out again. After the last corrections only the related tests were run again, and they passed. 9 browser tests for the screens (`tests/e2e/dev618.spec.js`) pass.
+
+**Not tested on a phone:** All of it, and nothing was tried with the real GitHub. Most worth a look: answering and resolving a comment with your own token, two helpers that both use Linux, and "stop" with a real microphone.
+
+**Limits:** Someone beside you who speaks as loudly as you is still heard as you; the 3 seconds are there for that. A helper's copy has no installed packages and no git history, so the assistant runs the tests after joining. Helpers that use Python wait for each other. Conversation mode knows only English words for "stop" (and "stopp").
+
+## 619. A character's day, a talk translator, audio overviews, and finding a picture by its words
+
+**Asked:** Four additions: a daily schedule for a character that shows in the chat; a translator for two people with one phone; a short two-voice conversation made from a chat or a document; and a text search over your pictures.
+
+**Found:**
+1. A character had no day of its own. It could write first at night while it should be asleep.
+2. The app could translate recordings and chats, but not two people talking to each other.
+3. Read aloud reads the words as they are. A long chat or PDF had no short version to listen to.
+4. The picture history was searched by exact prompt text, and only for pictures made on the phone. Pictures in chats could only be seen one chat at a time.
+5. A picture made in a chat stayed in the picture history when that chat was locked later.
+
+**Changed:**
+1. **Their day.** Character editor › 🗓 Their day.
+   - You write entries (days, from, to, where, what), or tap to have a model draft them from the card and then edit them. Nothing happens until there is an entry.
+   - The current entry goes with your message as one short line, after the chat history, so the saved start of the prompt stays the same.
+   - It follows the phone's clock, or the story's own time from the tracker.
+   - While a character sleeps, it does not write first.
+   - It goes along when a card is exported or imported. It works in groups and in Claude Code and Antigravity roleplays. "This chat" has a switch for one chat, and the line itself can be changed in Settings › Prompts.
+2. **🌍 Talk translator.** On the Transcribe audio page and in Settings › Voice.
+   - Each person has half of the screen; the upper half is turned round. Tap, speak, and the other person reads and hears it in their language. The button speaks each person's own language.
+   - It can take turns by itself (off at first). ⌨ types instead. Tap your own words to correct them, and they are translated again.
+   - The page names the model that gets the text. The recogniser is asked to stay off the network. Before it may go online you are asked.
+   - Nothing is kept. When you close it you can keep the talk as a chat.
+3. **🎙 Audio overview.** ⋯ under a message, or the file viewer for a document (PDF, Word, PowerPoint, text, web page).
+   - Choose 2, 5 or 10 minutes, the model and the voices. The number of requests and a rough price are said first.
+   - The script stands in the chat it is about and is hidden from the AI. ▶ has the reader bar say it in two voices. If you edit the script, the edited words are read.
+   - "Save as a sound file" makes a WAV with the phone's voices, or an MP3 with ElevenLabs. ElevenLabs' characters are shown, and more than 5,000 asks first.
+   - A text too long for one request is read in parts first.
+4. **Finding pictures.** 🕘 History in the Image Studio, or 🔍 All chats in "Pictures in this chat".
+   - The search takes words in any order, with or without accents: prompt, caption, character, chat name.
+   - A second part, "In your chats", finds what was drawn, shown or sent there, and goes to the message. Chats are read only when you search. No model looks at the pictures.
+   - Pictures of temporary and locked chats are left out, also when the chat was locked later. If you delete a locked chat, its pictures in the history are deleted too. The question before deleting says so.
+
+**Limits:**
+- There is no assistant tool for a character's day.
+- Android's recogniser is asked to stay offline; the app cannot prove that it does. In a browser, or without the microphone permission, it cannot even be asked, so you are asked first.
+- If the phone has only one voice for a language, both people in an overview sound the same, and the app says so.
+- A picture from before this change that was made in a chat locked later is recognised by its seed. One without a seed would still be listed.
+- A 10-minute WAV is roughly 30 MB.
+
+**How it was checked:** New unit tests for all four parts, and the whole unit suite (2,906 passed, 1 skipped). The app was also run on a simulated page with a mock server and stand-in voices for the main steps of each part. The Java compiles with plain javac. The browser tests in `tests/e2e/story619.spec.js` pass.
+
+**Not tested on a phone:** Everything. Most worth trying: offline recognition per language, the turned half and its scrolling, whether the microphone hears the end of the voice when it takes turns, two phone voices in one overview, a 10-minute sound file, and the search with many chats. The line for a narrator card in a group was not tried in the running app either.
+
+## 620. Phone models for programs in Linux, pages of MCP servers, and the newest MCP version
+
+**Asked:** (1) Let scripts and command-line tools in the app's Linux use a downloaded phone model, on this phone only and off by default. (2) Show the interactive pages that MCP servers can give with a tool's result (MCP Apps), in the app's strict sandbox. (3) Check the MCP code against the newest published specification and close the gaps that matter.
+
+**Found:**
+- The phone's models could only be used by chats in the app.
+- A tool result with a page showed as text only.
+- Servers that speak only the 2026-07-28 version of MCP, which has no handshake, did not connect at all.
+- A long tool showed no progress. Stop did not reach the server. A document a tool pointed at showed as "[resource_link]". A server's ready-made questions and documents were not used.
+- At sign-in, the app did not check that the sign-in server's description and its answer came from the server that was asked.
+
+**Changed:**
+
+*Phone models for programs in Linux* – On-device models › Text › 🔌 For programs in Linux.
+- A switch, off by default. It opens an OpenAI-compatible address on 127.0.0.1 only: the model list and chat completions, with and without streaming.
+- The app makes a random key. It is treated like the other secrets and is never in a backup, not even one with keys.
+- The address and key go into Linux only when you tick that. Claude Code, Antigravity and Codex are not given them and are not changed.
+- One request at a time, and a chat in the app goes first. Clear errors for busy, no model and out of memory. The section and the notification show when it works; Stop and the switch end it.
+
+*Pages of MCP servers* – under the tool's card in a chat.
+- The first page of a server asks: "Show its pages" or "Not for this server". If the page names internet addresses, you are asked about those separately; without your yes it has no internet. Addresses on this phone, the Wi-Fi or by bare number are always refused.
+- The page runs in a closed frame inside a closed frame. It gets that tool's arguments and result, not the chat.
+- A tool it calls goes through the chat's tool switch, plan mode, your permissions and your hooks. Text it wants to write goes into the message box; you send it. A link is opened only after you say so.
+- ⛶ shows it on the full screen; Back, or any sheet that opens, leaves it. It follows light and dark.
+- When you reopen a chat, the page is made from the saved result. It can reach its server only after you tap in it.
+- On or off per server: Settings › Connections › MCP servers › Test.
+- What a page says it is showing is sent to the model with your next message, marked as data. A line under the page says so.
+
+*MCP in general*
+- Servers that speak only the 2026-07-28 version work, including their way of asking you something in the middle of a tool.
+- Progress shows on the tool's card and gives a working tool more time (at most 15 minutes). Stop and time-outs are told to the server, also to servers run in Linux.
+- The assistant can read a server's documents with a new tool, `mcp_resource`. A server's ready-made questions are in the `/` menu and are filled into the message box.
+- Sign-in is refused when the sign-in server's description or answer comes from another server. A sign-in that does not cover an action says what is missing.
+
+**How it was checked:** ESLint and all unit tests pass (new: localapi, mcpapp, mcp620; more cases in mcpask and mcpauth, one of them with the real Linux bridge). The Java part of the local address has its own test, run with plain Java. The browser tests in `tests/e2e/local620.spec.js` pass.
+
+**Left out:**
+- Pages in chats with Claude Code, Antigravity or Codex: those programs talk to the servers themselves.
+- In pages: frames inside the page, camera, microphone and location, and storage. These would loosen the sandbox.
+- In MCP: long-running tasks, live subscriptions, sign-in by a client document (needs a web page of the app's own), a server using your model, and showing a tool's output schema to the model.
+- A result over 200 kB is not kept for its page. After a restart the box says so.
+
+**Not tested on a phone:** everything above. Please look first at: the switch with a real downloaded model and the "Copy a test command" button; a page while scrolling, on the full screen and after reopening the chat; Stop during a long tool of a server run in Linux.
+
+
+## 621. Two reviews of 618–620, and what they found
+
+**Asked:** the same evening's "do a code review" and "don't hold back" (23 December). 618–620 were built by helpers at the same time; two reviewers who had not written them read all of it, one 618, the other 619 and 620.
+
+**Found:** 22 faults and one seen while testing. All are corrected.
+
+*Privacy and safety*
+- Conversation mode went on behind the app lock: the page runs on under it, so with "Go on listening while an agent works" the microphone opened, and what somebody in front of the locked phone said went to the agent as your message. Now the lock ends conversation mode, it does not begin behind the lock, and no reply is read out there by itself.
+- A pull request could hide words from you that the model got: `display:none`, a link's title, a `[//]: # (…)` line. A comment could also be laid over the page. Now what does not show on the page is taken out, or it stands there to be read; the page and the quote are made of the same cleaned text. A comment mark inside code is kept, so a suggested change arrives whole, and a mark that is never closed no longer cuts the rest away silently.
+- "Helpers cannot push" had holes: options in quotes, a line break after a backslash, `gh -R …`, `pnpm -r publish`, and the phone's own files under `/sdcard`. They are refused now, and so is every command the shell guard would ask you about. A script of the project's own that pushes cannot be seen from its name: Settings says so.
+- Deleting a locked chat could delete other chats' pictures: a character's look keeps one seed, and pictures from before 619 were told apart by the seed alone. They now have to be from the same time too. New pictures made outside of a chat say so.
+- With no microphone permission, a tap on the circle opened Android's listening screen while the voice went on, and it took its own words for yours.
+- The translator said "the words do not leave the phone" also when the voice that reads them works over the network.
+- What a page of an MCP server had told the model went on being sent after you hid the page or switched the server off.
+
+*Lost work and wrong answers*
+- An audio overview in a Claude Code, Antigravity or Codex chat made the next message start a new session with the whole chat sent again, script included. Hidden messages also reached summaries, story memory, the search of your chats and helpers. "Continue" was offered on an overview and would have written on in the script.
+- A file over 32 MB made by a helper in its own copy was deleted with the copy, without a word. It is moved into the chat's `/workspace` in Linux and named; so are the limits, in what the helper is told.
+- Two changes to a file that is not UTF-8 were joined with broken letters. Such a file is now kept twice, as other conflicts are. A helper's version that was put aside could be cleaned away by later long results: it stays for a week.
+- Two helpers that write could still run in the same files when the model misspelt the argument.
+- A cancelled check counted as passed; only the first 100 checks and the oldest 100 reviews were read; and a look that could not read the checks told you the same news again.
+- The local port answered a program "the app is asleep", and the model then wrote the answer for nobody once the app woke.
+- The translator gave earlier lines the new languages when you changed them.
+- Some MCP servers that could be signed in to before 620 were refused, because their sign-in server gives a placeholder as its name. Accepted again when both its addresses are at the place the server named; the answer then has to come from there.
+- A page of an MCP server that hangs would have hung the app each time its chat was opened. One that was opening when the app went away now waits for a tap.
+- "The sun low over the hills" and "She sat by the fire" were read as Sunday and Saturday in a story's time.
+- When an MCP server said its tools had changed, the next message still had the old ones.
+- Seen while testing: a chat drawn again while you answered a server's question lost the answer, and you had to tap once more. And in "Their day" the times were cut off on a narrow screen.
+
+**Changed:** see above; mainly `src/pulls.js` (`seenText`), `src/tries.js`, `src/helpercopies.js`, `src/app/helpercopy.js`, `src/app/voicemode.js`, `src/app/lock-ui.js`, `src/picfind.js` (`madeInChat`), `src/mcpauth.js`, `src/app/mcpapps-ui.js`, `LocalHttp.java`.
+
+**Not changed:** a history picture from before 619 that belongs to a deleted locked chat but was made at another time than its message stays in the history. A helper's screenshots go with its copy (it is told to say what they showed).
+
+**How it was checked:** `tests/unit/review621.test.js` and `mcpauth.test.js` for the rules, `tests/e2e/fix621.spec.js` (an overview in an agent chat, the app lock, the listening screen), `dev618.spec.js` (hidden words in a pull request), `LocalHttpTest`. Moving a big file out of a copy, the hanging page and the network voice's note were not tried by a test of their own. Screenshots of the new screens of 618–620 were looked at.
+
+**Not tested on a phone:** all of it.
+
+**Gate (618–621):** the whole browser suite, 956 passed, 1 skipped, 2 failed. One was a fault of this round: a page of a server counted as "hung" when the app was left within four seconds (corrected: leaving in the ordinary way clears the note). The other is older and the test's own: two tests of `ccresume.spec.js` used one port at the same time (it has its own now). Both files pass since; the suite was not run whole again after that. Automatic tests 2991 passed, 1 skipped (one of them, `mcpask`, failed once by its own timing and was made to wait).
+
+
+## 622. Answering messages from their notification, and group chats on Claude Code
+
+**Asked:** "sure one those two" (23 December), to two questions: should agents be able to answer other apps' notifications, such as a chat message, asked every time; and group chats on Claude Code, where each character's turn uses the plan.
+
+**Changed – answering from a notification:**
+- `notifications` has an action `reply`: it writes into the Reply box the other app put on its own notification, so the message goes out as you, from that app. Only a notification with such a box can be answered; the list marks it "can reply".
+- A switch of its own under Settings › Tools › Sensitive phone access, off as it comes, and only while notifications are on. Without it the tool does not have the action.
+- Asked every time, in ⚡ Bypass too: the app, who gets it, and the exact words. Characters you cannot see are taken out before the question, so what you read is what is sent; a run of empty lines becomes one. Not in scheduled checks, triggers, automation runs, helpers, tasks another model handed to Claude Code, or a reply nobody asked for (written first, gone on by itself, begun by another chat); not in Plan mode.
+- A group chat is named as one ("the group “Family” … everyone in it reads this"), where its app says so: the title of such a notification is often only who wrote last.
+- This question is answered in the app only. Chronicle's own notification shows it without buttons, because Android may cut the text there.
+- Between the question and the answer the notification can change. The phone compares the title and the group's name again just before sending and refuses when it is another one, when the notification is gone, or when the phone is locked.
+- A question longer than a notification shows (600 characters) no longer has answer buttons in Chronicle's own notification: it says to open the app. This holds for every question.
+
+**Changed – group chats on Claude Code:**
+- It can be picked in a group. One session writes every member, one turn each. A session per member would have kept the whole chat once for each of them. It is never chosen by itself for a group (a preset, a persona, the last pick), because a message that three members answer is three turns of the plan; the pick says so.
+- The session gets the sheets of all members, the lead's or narrator's part, the scenario and the preset's main prompt. Each message ends with whose turn it is, and carries what belongs to that member only (their style notes, own memories) under their name. What all share, such as facts about you and the story memory, goes once.
+- Who speaks is decided as in other groups (@mention, everyone, natural). When the small model gives no answer, whoever you named comes first, then the narrator, the main character or the first member. (Other groups choose as before.)
+- ▶ Next, ⏵ Auto, Retry, Continue, /guide and Stop work on the one session, and ↪ Steer ends the round like Stop; a retry copies the session from the reply before it. Somebody you @mention who is not in the group comes with their sheet, once.
+- After a round, the title, story memory and tracker are done once, after the last speaker. Two prompts can be edited: "Group chat on Claude Code" and "…: whose turn".
+- /compact, /usage and the like run once; nobody in the group answers them.
+- At the plan's limit the member it hit is tried again after the reset (with that switch, or on your tap). Members who had not spoken yet in that round do not follow by themselves: ▶ Next.
+- **Not done:** Antigravity and Codex stay out of groups; saving a group in a chat that runs on one of them now says so (before, it was saved and one voice answered). A member's own model is not used there. The members are in one session, so one can know what stands on another's sheet; the prompt says not to use it, which is weaker than separate requests.
+
+**Review:** a second reader who had not written it read the change and found twelve faults, all fixed before this commit. The worst: ↪ Steer or deleting the chat did not end a round; a fact about the user was told as one member's secret and then never given to the others; a task that another model handed to Claude Code could ask to send a message; the main character's own prompt named one character on everybody's turn.
+
+**How it was checked:** eslint; all unit tests (2,996 passed, 1 skipped), with new ones for the question, the group's name, the names in a text and the speaker's name in front of a reply. The whole browser suite ran on the first version (965 passed, 1 skipped, 0 failed). After the review's fixes only the related files ran again (253 passed, 0 failed). New browser tests with a stand-in Linux, the real bridge and a stand-in Claude Code: two speakers in one session, ▶ Next, Retry, Continue, @mention of a member and of an outsider, Stop, Steer, what the session and each message carry, /usage, and an answer sent from a notification in Bypass. The tests for Steer and the shared facts fail with those fixes taken out. The Java part compiles; its reply code has no test of its own.
+
+**Not tested on a phone:** any of it. Whether a real chat app's Reply box accepts the words, whether its notification names the group, and how well Claude keeps several characters apart in one session can only be seen there.
+
+## 623. ``` in your message: only the code is a box
+
+**Asked:** "I want you to fix something that has been a bug for a long time. The ``` to wrap a message in a code box when wrapping it affects previous word before the ``` and it is confusing to use."
+
+**Found:** two causes.
+- While the caret was inside a ``` block, the whole message field turned dark and monospace (decision 27). A text field draws all its text alike, so the words before the ``` changed too.
+- Markdown takes ``` as a box only at the start of a line, and reads what follows it on that line as the language. So "hello ``` … ``` thanks" was drawn with the box in the wrong place after sending, and words behind a ``` disappeared from the bubble.
+
+**Changed:**
+- The field keeps its font. A tint lies behind the lines (or words) that are in the box, in a copy of the text under the field.
+- ``` and Enter, also behind a word, puts the box on lines of its own; the words before it stay where they are. Text after the caret goes into the box, up to the next empty line. Backspace in an empty box takes it away, and Enter inside a box never sends.
+- ``` typed or a backtick pressed over selected words wraps those words. The + menu has "Code box" for the same.
+- A sent message: every pair of ``` is a box, wherever it stands, and the words around it are text (`src/userfence.js`). `Inline code`, quotes, lists and correct Markdown are left as written. What the model gets is your text as you typed it.
+- The Wrap button of the little bar is gone; the label and Done stay.
+
+This replaces the look described in decision 27.
+
+**How it was checked:** see 625.
+
+**Not tested on a phone:** typing with a real keyboard (autocorrect, swipe typing) in and around a box.
+
+## 624. Antigravity: when a long chat is summarized
+
+**Asked:** "Check if Agy has memories and autocompact that I can turn off similar to claude code."
+
+**Found**, in Google's documentation and changelog (read on 23 December 2026, latest version 1.6.3):
+- Memory: the CLI has none of its own to switch off. "Agents don't remember conversations." What it reads in every chat are rule files (`~/.gemini/AGENTS.md`, `~/.gemini/config/rules/`), written by you or by its `/learn` command, which asks first.
+- Auto-compact: on, and no documented way to switch it off; an open request (issue 878) asks for one. The changelog names one variable, `AGY_CLI_AUTO_COMPACT_OVERRIDE`: a number of tokens or a percentage, up to the model's context window (all models since 1.5.15, over ACP – how Chronicle runs it – since 1.5.32). `compactionThreshold` in settings.json, which some posts name, is not a documented key and is reported to do nothing.
+
+**Changed:** Settings › Account & models › Antigravity: "When a long chat is summarized", its own point (default) or at 50, 70, 80, 90 or 95% of the model's context. The value is given to Antigravity when it starts; it is started again when you change it, unless it is writing a reply. A version too old for it is said. The text there says that there is no off switch and nothing to switch off for memory.
+
+**Not done:** 100%. A chat that fills the window with no room for the summary could fail, and the changelog does not say what happens then.
+
+**How it was checked:** see 625.
+
+**Not tested on a phone:** that Antigravity summarizes at the point picked. The variable is in Google's changelog, not in its documentation, so it could change.
+
+## 625. Settings › Storage lists Antigravity and Codex
+
+**Asked:** "in storage it list claude code but not agy and codex"
+
+**Found:** their folders were counted in "Your files in Linux's home folder (/root)", without a name.
+
+**Changed:**
+- Two rows of their own: Antigravity's folder (~/.gemini) and Codex's (~/.codex), taken out of the home folder's figure.
+- Their saved chats, found by the id in the file names: one row per chat of yours, and one for all that no chat here uses (deleted chats', background jobs', older sessions, your own from the terminal). They are never ticked by themselves.
+- Deleting is done by the agent's own command, `agy conversations clean <ids>` and `codex delete`, not by removing its files. For Antigravity only ids that its own list shows are given to it, and never the command without an id. When a command fails, the row stays and its answer is shown. Not while that agent writes a reply.
+- When Antigravity's file names carry other ids than its sessions, the app cannot tell which chat is whose, and says so in one row for all.
+- The message at the end of a delete that partly failed now says why (it covered the reason before).
+
+**Not done:** a deleted chat does not take its Antigravity or Codex session with it, as it does with Claude Code; and these saved chats have no Move to a folder, only Delete.
+
+**How it was checked (623–625):** eslint; the unit tests; browser tests, each new one with a stand-in Linux where it needs one: the message field, sent messages, the pick at start and restart, the storage page with a command that works and one that fails; the Java test for finding saved chats.
+
+**Not tested on a phone:** the sizes and ids of real Antigravity and Codex chats, and their delete commands. `agy conversations clean` is documented by Google; that its files carry the id in their names is not, and Codex's file names are known from its source.
+
+## 626. Codex: its own memory, and when a long chat is summarized
+
+**Asked:** "how about codex memory and autocompact?"
+
+**Found**, in OpenAI's documentation, config schema and source (read on 23 December 2026):
+- Memory: Codex can keep notes between chats. "Local Codex memories are off by default" (`features.memories`).
+- Auto-compact: no setting that switches it off was found. `model_auto_compact_token_limit` sets the point in tokens; when it is given, Codex "clamps it to 90% of the context window", which is also its default. So it can be sooner, not later.
+- The adapter takes such settings for the sessions it starts: `CODEX_CONFIG`, a "JSON object merged into the Codex session config".
+
+**Changed:** Settings › Account & models › Codex: a switch for its memory notes (off), and when a long chat is summarized (its own point, or about 50,000, 100,000, 150,000 or 200,000 tokens). Both are given to it when it starts, and it is started again when you change one, unless it is writing a reply. ~/.codex/config.toml is not changed. The memory switch is sent when off too, so memories switched on in that file do not work in Chronicle's chats while it is off.
+
+**Not done:** deleting what Codex wrote. OpenAI documents no command for it; the files are in ~/.codex.
+
+**How it was checked:** eslint; the unit tests; browser tests of the Codex and Antigravity cards with a stand-in Linux (what is given at start, the restart, kept after a reload).
+
+**Not tested on a phone:** that the real Codex follows both settings.
+
+## 627. Long runs that go on by themselves, and prompts that stay in the cache
+
+**Asked:** "do what you recommend", about the list that came out of a blind code review and a look at other harnesses. These are its first six.
+
+**Found:**
+- With a goal open, the system prompt ended in "Steps so far: N". N changed with every call, so the start of the prompt was new at every step: nothing came from the provider's cache, and Claude's earlier thinking was dropped. The line about files in the workspace did the same once, when the first file was written.
+- A rate limit of a few seconds ended the reply, also when the answer said "Retry after 26s".
+- A connection lost in the middle of a step ended an agent's run until Resume was tapped, although no tool of that step had run. A helper's whole job ended with one failed request, whatever the reason.
+- Claude through OpenRouter only caches what the request marks (OpenRouter's documentation, read on 23 December 2026), and the app never marked anything there.
+- Anthropic can let another model answer when one refuses. The app asked for that up to Opus 5.5 and Sonnet 5.5, not for 5.6.
+- The wrap-up at the step limit was sent without tools and with the tool turns written out as text, so the whole run was read again at the full price.
+
+**Changed:**
+- No step count in the prompt (the goal tool's status still says it), and the line about files stays as it was when the reply began.
+- A short limit (up to two minutes, from the header or the words of the answer) is waited for with the seconds counted down; ■ ends the wait. One that names no time: 15, 30, then 60 seconds. Three waits a step, then the fallback model if there is one, else the error as before. Not for a used-up plan or credits, and not for an OpenCode Go model's plan limits, which have their own resume.
+- A step cut in the middle is asked for again, twice, in a reply that has done steps, has a goal open or runs in the background. A plain answer that was cut keeps its words and its Continue button. If no try gets further, what had come is shown again with the error. Helpers retry the same way.
+- Claude on openrouter.ai: a mark at the end of the system prompt, and one at the end of the chat. An hour instead of five minutes when that is set in Settings. A provider that refuses the marks gets the request without them. What was stored in the cache is counted apart in the price.
+- Opus 5.6 and Sonnet 5.6 may hand a refusal to another model. By Anthropic's documentation that does not cover every kind of refusal.
+- The wrap-up keeps the tools and the turns as they were. A tool the model calls there is not run. The old form is the fallback.
+
+**How it was checked:** eslint; unit tests; browser tests with a stand-in provider that limits, cuts the connection in the middle of a tool call, and records every request (same start at each step of a goal, same start of the wrap-up). The new tests fail on the code before, except the one that checks the error is still said.
+
+**Not tested:** a real rate limit, OpenRouter's own answer to the marks (no key for it here), and a phone.
+
+## 628. A long reply shrinks while it is being written
+
+**Asked:** "do what you recommend" (item 7 of the same list).
+
+**Found:** only the messages before a reply were ever compacted. A reply with many tool steps grew until the model refused it: the window never cuts the newest message, and the record made after a refusal covers older messages only. So one big job in a fresh chat ended with "too long", however much Settings allowed for compaction.
+
+**Changed:**
+- Before each step the size of the request is worked out, with the provider's own count of the step before. At the point where this model's chats are compacted (Settings, 80% as default), the reply's oldest finished steps are sent as a record instead: what you said meanwhile and answered to questions (word for word), files, commands, errors, the list of calls, the open to-do list. The newest steps that fit in a third of the room stay whole.
+- With the styles that use a model, that model also writes at most 200 words on where the work stands. If that fails, the record is enough.
+- Folding happens rarely, not at each step (it must free at least a tenth of the room), so the prompt's start stays the same in between. If it is still tight, the chat before the reply is folded as well.
+- The same is done when a model refuses a request as too long.
+- Nothing is deleted: the steps stay in the chat, with a line that opens the record. The model can read them back (`read_chat` with id "steps"). Replaying from a step before the fold sends the steps in full again.
+- A record of a chat now keeps your answers to the assistant's questions as well.
+
+**Not done:** with auto-compaction switched off, this only happens after a refusal. Chats on Claude Code, Antigravity and Codex keep their own context and do this themselves.
+
+**How it was checked:** eslint; unit tests; browser tests: 20 steps of 6,000 characters with a 32K model (every request stayed under the limit), a model that refuses at 20,000 tokens, and the version with a short summary. All three stop before their end on the code before.
+
+**Not tested:** how well real models carry on from such a record, and a phone.
+
+## 629. After reading text by others, sending something to a new place asks first
+
+**Asked:** "do what you recommend" (item 9 of the list: stronger protection against prompt injection).
+
+**Found:** A web page, a notification or an MCP answer can hold text written to steer the model. The app labels such text as untrusted, and asks before reading private data. Nothing looked at the other half: what goes out afterwards. In ⚡ Auto, `curl -d @notes.txt https://…` ran without a question, also right after a page had told the model to do it. A picture in a reply was loaded at once, and its address can carry text to a site.
+
+**Changed:**
+- The chat remembers whether it has read text by others (pages, searches, the browser, notifications, texts, MCP tools, agents) and whether it holds personal data (notifications, texts, contacts, calendar, other chats, MCP servers for mail and the like). Chats from before are judged by the calls they kept.
+- After text by others, a call that sends data to a place waits for your OK: uploads and posts in the shell, Python, on the PC, in the browser, `scp`, `nc`, a push to an address given in the line, publishing a package. The question shows the place and the call. "Send it", "Allow … in this chat" (listed and taken back under 🔓) or "Not now".
+- With personal data in the chat as well, it also asks before opening an address that carries data along (unless that address stands in what was read), typing into a page, and using an MCP tool that does more than read. Pictures from the web in replies then load when tapped.
+- Not asked: places you wrote yourself, your home network, places allowed in this chat, a call you have just said yes to.
+- A scheduled task the assistant wrote after such reading, and a task from another chat, do not count as your own words.
+- With nobody there (quiet and scheduled runs, helpers of agents, watches) it is not sent, and the model is told why.
+- ⚡ Bypass: only asked when the chat holds both text by others and personal data. The Bypass sheet says so.
+- Settings › Tools & agent › Asking first has a switch, on by default.
+
+**Not done:**
+- It is a seat belt, not a wall. A script written to a file and run later is not looked into, and a link the model clicks in the browser is not judged.
+- What Claude Code, Antigravity and Codex do with their own tools is up to their own permission questions. Their calls to the app's tools are covered. What they read with their own tools is not known to the app.
+- Location does not count as personal data here: it has its own question, and a weather page needs it in its address.
+
+**How it was checked:** eslint; all unit tests; 8 browser tests with a stand-in for Linux (asked, refused, allowed, taken back, a named place, Bypass, a picture, a task written after reading, a quiet run, switched off). Six of them fail on the code before; the other two check that nothing is asked.
+
+**Not tested:** real attacks on real models, how often it asks in everyday use, and a phone.
+
+## 630. A limit for what one reply may use
+
+**Asked:** "do what you recommend" (item 10 of the list: a spending limit per run).
+
+**Found:** The daily token budget only shows a message, once a day. A goal may take 200 steps in one reply, and a scheduled task runs with nobody watching. Nothing stopped either by what it cost.
+
+**Changed:**
+- Settings › Data › Usage has "Limit for one reply", in dollars, in millions of tokens, or both. Off (0) by default.
+- After each step the app adds up what the chat has used since the reply began, with its helpers and side requests. When that passes the limit, the model gets one last request (the same start as before, so it comes from the cache) to say what is done and what is left, and the reply pauses. An open goal stays open.
+- Under the paused reply: Continue, which gives it the same amount again and keeps a draft in the box, and Change the limit.
+- A reply resumed after the app was closed goes on counting from where it began.
+
+**Not done:**
+- The limit is looked at between steps, so a reply can pass it by one step, by helpers working in that step, and by the last words.
+- Dollars are the models' list prices. A model without a known price only counts for tokens. The on-device model is not counted.
+- Claude Code, Antigravity and Codex are not covered: they count for themselves.
+
+**How it was checked:** eslint; unit tests of the counting and the wording; 3 browser tests (pause and Continue, changing the limit from the paused reply, no limit), and the one for the step limit.
+
+**Not tested:** against a real bill, and a phone.
+
+## 631. A fresh review of 627–630, and what it found
+
+**Asked:** part of the work on 627–630: somebody without my context reads the changes.
+
+**Found and changed** (all twelve points held up when I checked them in the code):
+- *Sending after reading (629).* A page read with `curl` or Python did not count as text by others: now it does. An address in a watched change, in another chat's answer or in a job's output counted as your own word: no longer. A chat started from another one knows what that one had read, and the other way round.
+- Ordinary commands it missed: `curl` and `wget` without `https://`, data in a header or a cookie, `ssh`/`sftp` without a user name, `rsync://`, `git config remote…url`, `python3 -uc`, `requests.request("POST")`, `gh issue create` and its like, and most Unix lines on the PC. Command lines are now taken apart option by option instead of by pattern.
+- Questions asked in vain: `curl -d` to localhost, `urlopen(…, timeout=10)`, `queue.put()`, writing a source file that contains a `fetch`, `curl -oTest.zip`, a health check on the PC, `npm run upload`, copying from another computer.
+- Links found by helpers, scripts and deep research are known as links that were read, so opening them does not ask.
+- A server for a library's docs no longer counts as personal data, nor does `read_chat` on the chat itself.
+- `fetch_url` with one address as a text broke the call. Three patterns took seconds on very long text.
+- *Long replies (628).* Guidance and skills loaded in folded steps are kept in the record, and a file read before the fold may be read again.
+- *Spending limit (630).* It is also looked at between a helper's steps and between the helpers of a Ralph loop. Storing Claude's cache through OpenRouter is counted at its own price (the listed one, else 1.25 times the input, twice for an hour).
+- *Lost connection (627).* When a cut-off answer was followed only by empty ones, the words that had come were lost: they stay.
+- Seen on the way: the Scheduled sheet closed right after Run now opened again by itself.
+
+**Not done:** a deep research runs to its end when the limit is passed on the way.
+
+**How it was checked:** eslint; all unit tests, with the reviewer's examples among them; browser tests for the sending questions, with a new one for a watched file. The full browser run was made on 630: 990 passed, 3 failed – a file sent to a page (it asks now, the test answers), the number of items in the attach menu (one more since 623), and one that passes when run again. Those three and the 34 specs that use the changed code ran again on this.
+
+**Not tested:** the last point (seen in the code only), links of helpers in a real search, OpenRouter's real answer, and a phone.
+
+## 632. Codex's usage when its plan has a monthly limit
+
+**Asked:** "codex doesn't show its usage properly." (screenshots: the folded card shows only the name; opened, it has one "30d limit".)
+
+**Found:** the folded line named only limits of five hours and of a week. This plan has one, over 30 days, so the line was empty.
+
+**Changed:**
+- A limit of 28 to 31 days is a monthly one: "Monthly" in the card, "mo 1%" when folded.
+- The folded line names every kind of limit, whatever its length ("3d 4%"). The same for Antigravity.
+- A chat stopped by the monthly limit resumes when that one is back, also when a shorter one clears first.
+
+**How it was checked:** eslint; the unit tests for Codex, Antigravity, usage and resuming; Codex's browser tests, with a monthly limit in the stand-in. The new checks fail on the code before.
+
+**Not tested on a phone:** the plan's real answer. The names and lengths it can send were taken from the screenshot and from what the app already read.
+
+## 633. Mods: guards that hold, and handlers that know where they are
+
+**Asked:** "ask a subagent again. Give it a role. A person who has experienced different harnesses… Tell it to look at our mods. Ask it what does it want to add or edit with our app". It wrote seven mods against the app, and came back with twelve faults and a list of wishes. "go ahead" to the faults and to points 1 to 7 (633 to 635).
+
+**Found:**
+- A mod that is meant to stop tool calls did not hold. `beforeTool` was skipped when it failed or took over 2.5 seconds, it did not run for helpers and the side chat, and it could only refuse, not have the user asked.
+- A handler was not told which chat or reply it was about. A mod that counts per chat counted for the chat on screen, or twice after Retry.
+- Smaller ones: a mod's command that failed cleared the box, and one that only showed a message did not; `*/` in a description broke the shared file; two long tool names could become the same; what a mod appends to a request came after the preset's start of the reply; storage keys such as `constructor` gave the browser's own objects; taking back an old colour scheme took the new one along; a mod's `/plan` was offered but the app's own ran; emoji made of several signs were cut.
+
+**Changed:**
+- `mod.guard(fn)`: asked before every tool call, in every mode – the main reply, helpers, the side chat, scripts, watches, reviews, pages of MCP servers, and the calls to Chronicle's tools by Claude Code, Antigravity and Codex. It answers nothing, `{ block }` or `{ ask, key }`. It comes after the user's own rules and can only add to them.
+- A guard that fails, takes longer than 20 seconds or is not running refuses the call. `list_mods`, `read_mod` and `save_mod` still work, so a broken one can be mended. While the app opens it is waited for.
+- `ask` is shown with the mod's name, in one question with the app's own. "Allow in this chat" when the guard names a key; listed and taken back like the other permissions of a chat; not copied by a fork. With nobody there to answer, the call is refused.
+- The assistant switches a guard off only after asking the user.
+- `beforeTool` and `afterTool` run for helpers, scripts and the side chat too; `afterTool` hears whether the call worked.
+- Every handler gets `about`: chat, reply (with why: new, retry, continue, resume), step, call, and who makes the call. The chat's title only with a permission to read chats.
+- The smaller faults above. At the start of the app, mods that run already are not started a second time.
+
+**Not done:** a guard does not see the shell commands and edits Claude Code, Antigravity and Codex make with their own tools: they do not go through the app.
+
+**How it was checked:** see 635.
+
+## 634. Mods: a value that belongs to a point in a chat
+
+**Asked:** point 3 of the list in 633.
+
+**Changed:**
+- `mod.state.get(about)` and `mod.state.set(value, about)`: any JSON up to 20,000 characters, kept with the reply it was set at (`modState` on the message, versions.js). Retry starts from the value before that reply, a swipe brings back what that version made of it, a fork takes its own along, a deleted reply takes its change with it.
+- `stateChanged` tells the mod when another value is on screen; its pinned strips and open pages are drawn again, except the page that made the change.
+- The note a mod gives the character (`mod.roleplay.note`) is kept the same way. Notes from before are still read.
+- Removing a mod takes its values out of all chats, also from versions not shown.
+- A ready-made mod that shows it: Hit points.
+
+**How it was checked:** see 635.
+
+## 635. Mods that are easier to write and to mend
+
+**Asked:** points 4 to 7 of the list in 633.
+
+**Changed:**
+- An error names the line of the mod's code, with its text, also a syntax error. It is in the log, on the Mods screen, and in what the assistant gets back.
+- For the assistant: `manage_mod` with action `test` runs one part and says what came back and what was logged; `read_mod` with `logs` reads the log. A test of a tool goes through the user's permissions, and is not done by helpers or in scheduled runs.
+- `{ open: 'Panel' }` from a button or a command opens the mod's page; `panel.close({ insert })` closes it and fills the message box.
+- `mod.confirm` and `mod.choose`: drawn by the app under the mod's name, and only while a tap or a command of the user is being answered, so no mod can bring up questions by itself.
+- An update shows the lines that change; the whole code is folded below. It still goes through the install screen every time.
+- The guide (MODS.md): `about`, guards, `mod.state`, pop-ups, a table of tools with their arguments (a test compares it with the code), all limits, patterns, and a list to go through before a mod is called done.
+- Explain, Translate, Fate die, Plot twist, Tool log and Tool guard use the new parts.
+
+**How it was checked:** eslint; all unit tests, 16 of them new (one runs the guide's table against the tools); eight new browser tests: guards for the main reply, a helper, a script, the side chat and Claude Code (the real bridge with a stand-in agent), a guard that fails or cannot start, "Allow in this chat" and taking it back, values through Retry, swipe, fork, a new chat, a restart and removal, pages and pop-ups, test and log, the update screen. The browser tests (the one for Claude Code was not tried there) and 14 of the unit tests fail on the code before. The full browser run: all 1,001 passed. The screens were looked at in pictures. On the way: a unit test of PC control failed now and then because its stand-in read a file while it was being written; the test writes it in one go now.
+
+**Not tested on a phone:** any of it, nor a guard with the real Claude Code, Antigravity or Codex.
+
+## 636. Three ready-made mods for developers
+
+**Asked:** "check these / https://pi.dev/packages / what people built for pi harness. You might get an idea." and "okay" to building three mods and the context view (637). Ideas only; no code of those packages was used.
+
+**Changed:** in Mods › Ready-made › Developers:
+- **Read before edit.** `edit_file`, `apply_patch` and `pc_edit` are refused for a file that was not read, or written, in this chat. A shell command that shows a file (`cat`, `head`, `sed -n`…) counts as reading it. A helper has to read for itself. Kept with the reply, so Retry and a fork know the right files.
+- **Checked commits.** After a change to files other than notes, `git commit` and `git push` are refused, or asked about, until a check has passed. Which commands count is a setting. `npm test && git commit` is let through; `npm test; git commit` is not. With `npm test | tail` the exit code is that of `tail`, so the output is searched for failures. Files changed by shell commands are not noticed.
+- **Shorter results.** Long results of commands, pages and MCP tools are cut to the start, the end and lines with errors; repeated lines, colours and progress bars go. Files that are read stay whole. A chip shows roughly how much it saved since the app was opened. What is cut is not kept anywhere, unless the app had saved the full output in `.out/` already.
+
+**Found on the way:** the guide said `mcp_<server>__<tool>`; it is `mcp_<server>_<tool>`. It now also says how two handlers that run at once take turns.
+
+**How it was checked:** see 637.
+
+## 637. What takes the most space in the context
+
+**Found:** the context sheet already had the totals per part, so there is no second view. It did not say which message or result was the big one, and the only remedies were to compact everything or to hide a whole message. It also counted old tool results in full, although they are sent short, so its estimate was too high when no exact count was there.
+
+**Changed:**
+- "Takes the most space" in the context sheet: the biggest pieces of the next request as it is really sent (`hooks.sentHistory`, the same builder; ctxparts.js). Tap one to go to it.
+- **Shorten** sends one tool call short: the start, the end and errors of its result, and its long arguments clipped (`short` on the call). **In full** takes it back. The chat keeps everything.
+- **Leave out** is "Hide from the AI" of the message menu, not offered for the newest messages or for replies with tool steps.
+- The count of the last request is lowered by what was saved until the next reply brings a new one.
+- What the tools cost, by the app, each MCP server, each mod and the saved tools.
+- The estimate counts old results as they are sent.
+
+**Not done:** chats with Claude Code, Antigravity and Codex: they keep their context themselves and only report its size.
+
+**How it was checked:** eslint; all unit tests, 9 of them new: the three mods run in the real sandbox code, the measuring, the tools by origin. New browser tests: shorten, in full, jump, leave out, and Read before edit with a fork. Browser tests for the context, compaction, long replies, mods and requests. No full browser run for these two. The sheet was looked at in a picture. The lowered estimate for old results has no test of its own.
+
+**Not tested on a phone:** any of it.
+
+## 638. A built-in guide that stayed behind; a theme says what it left out
+
+**Asked:** "is guide outdated?", with a screenshot of Claude Code reading a mods guide of 3 December that knew nothing of themes and buttons.
+
+**Found:** docs/MODS.md was current, and the copy into Claude Code's folder works (tried with a real shell). The app's own saved copy of the skill was not updated any more. Three ways lead there:
+- Save in the Skills screen, with nothing changed, cuts the last line break. The copy then counted as edited, for good.
+- A copy from an app that kept no hash was only updated if its text was already the current one.
+- A copy that really was edited, by you or by an assistant, is kept on purpose, but nothing said that it was old.
+
+Which of the three it was on the phone is not known.
+
+**Changed:**
+- The first two are updated when the app starts.
+- An edited copy is still kept. The Skills screen marks it and has "Use the app's new text". Until then the assistant gets the current text next to it (`CURRENT.md`, also in Claude Code's folder), with a line that says which one is right about the app.
+- `mod.theme` left out anything but `#rrggbb` without a word, so the assistant tried a gradient and asked for screenshots. What is not used is now in the answer to the install, on the mod's page and in its log.
+
+**Not done:** gradients in themes.
+
+**How it was checked:** eslint; all unit tests; browser tests for skills, mods and learning. The new unit tests fail on the code before. No full browser run.
+
+**Not tested on a phone:** any of it.
+
+## 639. Gradient backgrounds in mod themes, with limits
+
+**Asked:** "yes add gradient backgrounds to mod themes. You should add limits so the agent doesn't keep guessing."
+
+**Changed:**
+- `mod.theme` takes `background: { colors, angle }` in the dark and the light half (src/modtheme.js): 2 to 4 `#rrggbb` colours, a whole angle from 0 to 359, nothing else. It lies behind the chat, the top bar and the message box; sheets, bubbles and the side menu keep plain colours.
+- Colours on which text cannot be read (4.5:1 for text, 3:1 for the paler text, also between two colours) are mixed with `bg` in steps of 5 %, each only as far as it needs.
+- It takes the place of the app's own soft gradient. Dots and grid stay on top. A picture you put behind the chat covers it.
+- The answer to the install, and `list_mods`, say what is on screen: the colours really shown, how far they were toned down, what was refused with a line to copy, that text is hard to read on `bg`, which look the app is in and whether the mod has colours for it, a picture that covers the gradient, and other mods that set colours too.
+- The guide lists the limits and says not to ask for screenshots to try colours out.
+- Ready-made: Dusk gradient.
+
+**Not done:** radial gradients, positions, movement, a gradient in roleplay only.
+
+**How it was checked:** eslint; all unit tests; new browser tests for both cases (seen, and covered by a photo, through a real install by the assistant); the browser tests for mods, themes and settings. Looked at in pictures, dark and light. No full browser run.
+
+**Not tested on a phone:** any of it, also not whether an assistant now stops asking for screenshots.
+
+## 640. The guide of 9 November
+
+**Asked:** the owner sent the `chronicle-mods` skill as exported from the app.
+
+**Found:** it is, word for word, the guide of 9 November (b3d63fe). The app began to keep the hash that says "not edited" on 11 November; a copy from before had none and was never updated. So it was the second of the three ways of 638. The fix there relied on the copy's dates.
+
+**Changed:** the three guides shipped before that day are known by their text and are updated whatever the copy's dates, hash or source say.
+
+**How it was checked:** eslint; all unit tests; a new one with that very text (from git, not the owner's file), which fails on 637 and, for a copy with other dates, on 638.
+
+**Not tested on a phone:** the update on the owner's phone.
+
+## 641. Built-in assistants are updated too
+
+**Asked:** "how about other default skills if outdated would also update?"
+
+**Found:** the three built-in skills are updated from every version they ever had (13, 10 and 13 older ones tried): untouched, or saved without a change. `chronicle-harness` and `chronicle-playbook` came with the hash from their first day. Built-in assistants, though, were only added, never updated: the Mod Builder's prompt changed three times since 9 November and the Persona Maker's twice, and phones kept the first one.
+
+**Changed:** a built-in assistant whose prompt is one the app shipped gets the current one when the app starts (`freshPrompts` in src/personas.js). A prompt you changed is kept; "Reset" in its editor takes the app's. Name, picture, model and everything else stay as they are.
+
+**How it was checked:** eslint; all unit tests, new ones with the old prompts' hashes and an edited prompt, which fail on the code before; browser tests for personas, mods and skills. No full browser run.
+
+**Not tested on a phone:** any of it.

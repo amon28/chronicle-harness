@@ -23,11 +23,13 @@
       </div>
       <div class="new-row"><button id="drawer-new" class="drawer-new">+ New chat</button><button id="drawer-temp" class="drawer-new" aria-label="New temporary chat" title="Temporary chat: not saved">👻</button></div>
       <div class="conv-search-row"><input id="conv-search" class="field conv-search search-field" type="search" placeholder="Search all chats" autocomplete="off" enterkeyhint="search" /><button id="new-folder" class="icon-btn small" aria-label="New folder" title="New folder">📁+</button></div>
+      <button id="needs-btn" class="needs-btn" hidden></button>
       <div id="conv-list" class="conv-list"></div>
       <div class="drawer-foot">
         <div id="go-usage" class="go-usage" hidden></div>
         <div id="cc-usage-line" class="go-usage cc-usage" hidden></div>
         <div id="agy-usage-line" class="go-usage cc-usage" hidden></div>
+        <div id="codex-usage-line" class="go-usage cc-usage" hidden></div>
         <div class="row foot-btns wsm-btn"><button id="open-wsm" class="ghost-btn">📁 Workspace files</button><button id="open-marks" class="ghost-btn">⭐ Bookmarks</button></div>
         <div class="row foot-btns">
           <button id="open-personas" class="ghost-btn">🎭 Personas</button>
@@ -81,8 +83,17 @@
         <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12l7 7 7-7"/></svg>
       </button>
 
-      <button id="tts-pill" class="tts-pill" hidden>🔊 Reading… <b>⏹ Stop</b></button>
+      <!-- reading aloud (decision 616): app/reader-ui.js -->
+      <div id="tts-pill" class="tts-pill" role="group" aria-label="Reading aloud" hidden>
+        <button id="tts-what" class="tts-what" title="Go to what is being read">Reading…</button>
+        <button id="tts-prev" class="icon-btn small" aria-label="Back a little" hidden><svg viewBox="0 0 24 24"><path d="M19 5l-9 7 9 7zM6 5v14"/></svg></button>
+        <button id="tts-play" class="icon-btn small" aria-label="Pause"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg></button>
+        <button id="tts-next" class="icon-btn small" aria-label="Forward a little" hidden><svg viewBox="0 0 24 24"><path d="M5 5l9 7-9 7zM18 5v14"/></svg></button>
+        <button id="tts-more" class="icon-btn small" aria-label="Speed, sleep timer, next message" hidden><svg viewBox="0 0 24 24"><path d="M12 7v5l3 2"/><circle cx="12" cy="12" r="8.5"/></svg></button>
+        <button id="tts-stop" class="icon-btn small" aria-label="Stop reading"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
       <footer class="composer-wrap">
+        <div id="select-bar" class="select-bar" role="toolbar" aria-label="Selected text" hidden></div>
         <div id="edit-bar" class="edit-bar" hidden><span id="edit-bar-text"></span><button id="edit-cancel" class="act">Cancel</button></div>
         <div id="jobs-bar" class="jobs-bar" hidden></div>
         <div id="queue-bar" class="queue-bar" hidden></div>
@@ -93,6 +104,7 @@
         </div>
         <div id="mod-strips" class="mod-strips" hidden></div>
         <div id="quick-bar" class="quick-bar" hidden></div>
+        <div id="suggest-bar" class="suggest-bar" hidden><button id="suggest-use" class="suggest-use" title="Put this in the message box – it is not sent"></button><button id="suggest-x" class="icon-btn small" aria-label="Dismiss the suggestion">×</button></div>
         <div id="attachments" class="attachments"></div>
         <div id="slash-menu" class="slash-menu" hidden></div>
         <div class="composer">
@@ -103,6 +115,7 @@
           <input id="photo-input" type="file" accept="image/*,video/*" multiple hidden />
           <div class="input-col">
             <div id="compose-preview" class="compose-preview md" hidden></div>
+            <div id="input-tint" class="input-tint" aria-hidden="true" hidden></div>
             <textarea id="input" rows="1" placeholder="Message…" enterkeyhint="send"></textarea>
           </div>
           <button id="mic-btn" class="icon-btn small mic-btn" aria-label="Speak your message" hidden>
@@ -129,6 +142,7 @@
           <button id="todo-btn" class="meta-chip" hidden></button>
           <button id="sched-btn" class="meta-chip" hidden></button>
           <button id="ci-btn" class="meta-chip" hidden></button>
+          <button id="pull-btn" class="meta-chip" hidden></button>
           <button id="grants-btn" class="meta-chip grants-chip" hidden></button>
           <button id="helpers-btn" class="meta-chip helpers-chip" hidden></button>
           <span id="mod-chips" class="mod-chips"></span>
@@ -166,7 +180,7 @@
           <div class="set-group">Models &amp; chats</div>
           <button class="set-item" data-page="account"><span class="set-ico">🔑</span><span class="set-txt"><b>Account &amp; models</b><small>OpenCode Go key, fallback model, other providers</small></span><span class="chev">›</span></button>
           <button class="set-item" data-page="chat"><span class="set-ico">💬</span><span class="set-txt"><b>Chats</b><small>Default assistant, thinking, context, compaction</small></span><span class="chev">›</span></button>
-          <button class="set-item" data-page="shortcuts"><span class="set-ico">⚡</span><span class="set-txt"><b>Shortcuts &amp; recipes</b><small>Snippets, recipes, packs</small></span><span class="chev">›</span></button>
+          <button class="set-item" data-page="shortcuts"><span class="set-ico">⚡</span><span class="set-txt"><b>Shortcuts &amp; recipes</b><small>Snippets, recipes, packs, flashcards</small></span><span class="chev">›</span></button>
           <button class="set-item" data-page="memory"><span class="set-ico">🧠</span><span class="set-txt"><b>Memory</b><small>What the assistants remember about you</small></span><span class="chev">›</span></button>
           <div class="set-group">Roleplay</div>
           <button class="set-item" data-page="rp"><span class="set-ico">🎭</span><span class="set-txt"><b>Roleplay</b><small>Character, you, story memory, scene tracker, colours</small></span><span class="chev">›</span></button>
@@ -184,7 +198,7 @@
           <button class="set-item" data-page="notify"><span class="set-ico">🔔</span><span class="set-txt"><b>Notifications &amp; background</b><small>Reply notifications, retries, characters writing first</small></span><span class="chev">›</span></button>
           <button class="set-item" data-page="look"><span class="set-ico">🎨</span><span class="set-txt"><b>Appearance</b><small>Theme, colours, backgrounds, text size, code boxes</small></span><span class="chev">›</span></button>
           <button class="set-item" data-page="prompts"><span class="set-ico">📝</span><span class="set-txt"><b>Prompts</b><small>Every instruction the app sends – edit any of them</small></span><span class="chev">›</span></button>
-          <button class="set-item" data-page="data"><span class="set-ico">💾</span><span class="set-txt"><b>Data</b><small>Backup &amp; restore, storage, usage, updates</small></span><span class="chev">›</span></button>
+          <button class="set-item" data-page="data"><span class="set-ico">💾</span><span class="set-txt"><b>Data</b><small>Backup &amp; restore, app lock, storage, usage, updates</small></span><span class="chev">›</span></button>
           <button class="set-item" data-page="storage"><span class="set-ico">📦</span><span class="set-txt"><b>Storage</b><small>What takes space on the phone – models, Linux, chats, pictures – and freeing it</small></span><span class="chev">›</span></button>
         </nav>
 
@@ -232,7 +246,7 @@
           <h3 class="section">Google Antigravity (your Google account)</h3>
           <details id="agy-box" class="git-box conn-card">
             <summary><span class="b-ico">🪐</span><span class="b-txt"><b>Antigravity in Linux</b><small>Google's own coding agent on this phone: install, sign in, start, chat</small></span><span class="chev">›</span></summary>
-            <p class="hint">Runs Google's Antigravity CLI in this app's 🐧 Linux. Pick “Antigravity” in the model picker, or New chat below. It uses your own Google account and its limits. <b>You sign in inside Antigravity itself</b>, in the terminal – Chronicle never reads, stores or backs up that sign-in. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Installs the official program with Google's own script (antigravity.google/cli/install.sh, about 400 MB). It needs the Debian Linux, not Alpine. Start runs <code>agy acp</code> behind acp-bridge on 127.0.0.1 only, with a new secret each time that stays in the app's memory. Google's terms allow using the unmodified program through another interface like this one; they do not allow using its sign-in for anything else, so Chronicle always runs the program itself: in agent chats, in one-on-one roleplays, and for tasks your other models hand it (Settings › Tools &amp; agent). Not for small background jobs such as chat titles, which would use it as a bare model. Google says its staff may review what you send unless you turn that off in Antigravity's settings. Chats you delete here stay in Antigravity's own history (~/.gemini/antigravity-cli).</span></p>
+            <p class="hint">Runs Google's Antigravity CLI in this app's 🐧 Linux. Pick “Antigravity” in the model picker, or New chat below. It uses your own Google account and its limits. <b>You sign in inside Antigravity itself</b>, in the terminal – Chronicle never reads, stores or backs up that sign-in. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Installs the official program with Google's own script (antigravity.google/cli/install.sh, about 400 MB). It needs the Debian Linux, not Alpine. Start runs <code>agy acp</code> behind acp-bridge on 127.0.0.1 only, with a new secret each time that stays in the app's memory. Google's terms allow using the unmodified program through another interface like this one; they do not allow using its sign-in for anything else, so Chronicle always runs the program itself: in agent chats, in one-on-one roleplays, and for tasks your other models hand it (Settings › Tools &amp; agent). Not for small background jobs such as chat titles, which would use it as a bare model. Google says its staff may review what you send unless you turn that off in Antigravity's settings. Chats you delete here stay in Antigravity's own history (~/.gemini/antigravity-cli); Settings › Storage can delete those.</span></p>
             <p id="agy-status" class="hint" role="status">…</p>
             <ol class="hint cc-steps">
               <li><b>Install</b> Antigravity in Linux. <button id="agy-install" class="ghost-btn" type="button">Install</button></li>
@@ -240,9 +254,43 @@
               <li><b>Start</b> it, then chat. Each chat works in its own files. <button id="agy-start" class="ghost-btn" type="button">Start</button> <button id="agy-stop" class="ghost-btn" type="button" hidden>Stop</button> <button id="agy-chat" class="ghost-btn" type="button" hidden>New chat</button></li>
             </ol>
             <p class="hint dim">If it asks you to sign in again after every restart, this Linux has no system keyring for it to keep the sign-in in.</p>
+            <label class="label" for="agy-compact">When a long chat is summarized (auto-compact)</label>
+            <select id="agy-compact" class="field">
+              <option value="">Antigravity decides (its default)</option>
+              <option value="50%">At 50% of the model's context – sooner, uses less</option>
+              <option value="70%">At 70%</option>
+              <option value="80%">At 80%</option>
+              <option value="90%">At 90%</option>
+              <option value="95%">At 95% – as late as possible</option>
+            </select>
+            <p class="hint">Antigravity has no off switch for this. Later keeps more of the chat word for word, but every message then costs more of your limits. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Sets Antigravity's own variable AGY_CLI_AUTO_COMPACT_OVERRIDE when Chronicle starts it. When it runs, picking another value starts it again. Unlike Claude Code, Antigravity in Linux keeps no memory notes of its own between chats, so there is nothing to switch off there. What it does read in every chat are rule files you or its /learn command wrote (~/.gemini/AGENTS.md, ~/.gemini/config/rules): delete those to stop them. What Chronicle remembers has its own switches, Settings › Memory.</span></p>
+            <p id="agy-compact-note" class="hint warn-note" hidden></p>
             <label class="toggle"><input id="pref-agy-persona" type="checkbox" /> <span>Persona in Antigravity's system prompt<small class="t-hint">For new chats, and a chat whose persona you change. It may stay in character better over a long chat. Only the persona goes there (with your name and how to use the app’s tools), never the chat. Off: it is at the top of the first message. Google's terms allow “supported prompt extensions” but do not mention personas.</small></span></label>
             <label class="toggle"><input id="pref-agy-jobs" type="checkbox" /> <span>Allow background jobs on Antigravity<small class="t-hint"><b>May be against Google's terms:</b> they forbid using Antigravity as “a raw model proxy”, and these jobs (memory notes, helper, advisor, and in an Antigravity chat its titles and summaries) only send a text and take one back. The risk is to your Google account. On: Antigravity can be picked for those jobs. It uses your limits, and each job stays in Antigravity's own history.</small></span></label>
             <pre id="agy-log" class="term-out cc-log" tabindex="0" hidden></pre>
+          </details>
+          <h3 class="section">OpenAI Codex (your ChatGPT account)</h3>
+          <details id="codex-box" class="git-box conn-card">
+            <summary><span class="b-ico">⌨</span><span class="b-txt"><b>Codex in Linux</b><small>OpenAI's own coding agent on this phone: install, sign in, start, chat</small></span><span class="chev">›</span></summary>
+            <p class="hint">Runs OpenAI's Codex CLI in this app's 🐧 Linux. Pick “Codex” in the model picker, or New chat below. It uses your own ChatGPT plan and its limits. <b>You sign in inside Codex itself</b>, in the terminal – Chronicle never reads, stores or backs up that sign-in. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Installs two official open-source packages with npm: OpenAI's Codex (@openai/codex, about 400 MB) and its adapter for apps like this one (@agentclientprotocol/codex-acp), and Node when this Linux has none new enough. Start runs the adapter behind acp-bridge on 127.0.0.1 only, with a new secret each time that stays in the app's memory. OpenAI lets local and open-source apps use Codex's own sign-in, but does not name this kind of adapter, so Chronicle always runs the whole program itself and never uses the sign-in for anything else. Codex asks before a command that changes something; reading, and edits inside the chat's own files, need no question unless the chat is on 🛡 Ask first. Its own sandbox cannot work in this Linux. Chats you delete here stay in Codex's own history (~/.codex/sessions); Settings › Storage can delete those.</span></p>
+            <p id="codex-status" class="hint" role="status">…</p>
+            <ol class="hint cc-steps">
+              <li><b>Install</b> Codex in Linux. <button id="codex-install" class="ghost-btn" type="button">Install</button></li>
+              <li><b>Sign in – yourself, in Codex:</b> open the 🐧 terminal and press Enter on <code>codex login --device-auth</code>: it shows a link and a code for your browser. If ChatGPT refuses the code, turn on device codes in ChatGPT's security settings, or use <code>codex login</code>. <button id="codex-terminal" class="ghost-btn" type="button">Open 🐧 terminal</button> <button id="codex-recheck" class="ghost-btn" type="button">Check again</button></li>
+              <li><b>Start</b> it, then chat. Each chat works in its own files. <button id="codex-start" class="ghost-btn" type="button">Start</button> <button id="codex-stop" class="ghost-btn" type="button" hidden>Stop</button> <button id="codex-chat" class="ghost-btn" type="button" hidden>New chat</button></li>
+            </ol>
+            <label class="label" for="codex-compact">When a long chat is summarized (auto-compact)</label>
+            <select id="codex-compact" class="field">
+              <option value="">Codex decides (its default: at most 90% of the context)</option>
+              <option value="50000">At about 50,000 tokens – sooner, uses less</option>
+              <option value="100000">At about 100,000 tokens</option>
+              <option value="150000">At about 150,000 tokens</option>
+              <option value="200000">At about 200,000 tokens</option>
+            </select>
+            <p class="hint">Codex has no off switch for this, and summarizes at 90% of the model's context at the latest. Sooner makes each message use less of your limits, but more of the chat is then only in the summary.</p>
+            <label class="toggle"><input id="codex-memories" type="checkbox" /> <span>Let Codex keep its own memory notes<small class="t-hint">Off, as OpenAI ships it. On: Codex writes notes from your chats with it, roleplays too, and reads them in later ones, so things from one chat can turn up in another. Making them can use some of your limits. These are not Chronicle's memories. Off again: it stops using them; what it wrote stays in ~/.codex.</small></span></label>
+            <label class="toggle"><input id="pref-codex-jobs" type="checkbox" /> <span>Allow background jobs on Codex<small class="t-hint">Memory notes, helper, advisor, and in a Codex chat its titles and summaries: they only send a text and take one back. OpenAI's pages do not say whether that is fine on a ChatGPT plan, so it is your choice. Each job uses your limits; none is kept in Codex's history.</small></span></label>
+            <pre id="codex-log" class="term-out cc-log" tabindex="0" hidden></pre>
           </details>
           <h3 class="section">All models</h3>
           <label class="label">If a model stays busy, switch to <span class="dim">(after 2 automatic retries)</span></label>
@@ -286,6 +334,7 @@
           <label class="toggle"><input id="pref-enter" type="checkbox" /> <span>Enter key sends the message</span></label>
           <label class="toggle"><input id="pref-stats" type="checkbox" /> <span>Show tokens &amp; cost under replies</span></label>
           <label class="toggle"><input id="pref-autocontinue" type="checkbox" /> <span>Continue automatically when a reply hits its length limit <span class="dim">(up to 2 times)</span></span></label>
+          <label class="toggle"><input id="pref-suggest-next" type="checkbox" /> <span>Suggest my next message <span class="dim">(one grey line above the message box; a tap puts it in the box, nothing is sent)</span> <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>One small request to the helper model (Settings › Tools &amp; agent) after each reply. In a Claude Code chat Claude Code writes it, from your plan; in Antigravity and Codex chats only when their background jobs are on. Not in temporary chats, and not in chats with a model on this phone unless you picked a helper model yourself.</span></span></label>
           <label class="toggle"><input id="pref-times" type="checkbox" /> <span>Show message times</span></label>
         </section>
 
@@ -295,6 +344,7 @@
           <button id="settings-snippets" class="ghost-btn block btn-2line"><span class="b-ico">⚡</span><span class="b-txt"><b>Snippets</b><small>Short prompts you insert with /name</small></span></button>
           <button id="settings-recipes" class="ghost-btn block btn-2line"><span class="b-ico">🧪</span><span class="b-txt"><b>Recipes</b><small>Workflows of several steps, with parameters and a schedule</small></span></button>
           <button id="settings-packs" class="ghost-btn block btn-2line"><span class="b-ico">📦</span><span class="b-txt"><b>Packs</b><small>Install a set of snippets, recipes, skills, MCP servers and personas at once</small></span></button>
+          <button id="open-cards" class="ghost-btn block btn-2line"><span class="b-ico">🎓</span><span class="b-txt"><b>Flashcards</b><small>The decks you kept from chats: practise what is due today (also with /cards), with a daily reminder if you like</small></span></button>
         </section>
 
         <!-- 🎭 Roleplay -->
@@ -325,6 +375,9 @@
           <input id="pref-tracker-fields" class="field" placeholder="Time &amp; date, Location, Weather, What each character wears, Mood of each character, Notable items, Current goal" />
           <h3 class="section">💬 Replies</h3>
           <label class="toggle"><input id="pref-rp-choices" type="checkbox" /> <span>Offer choices after each reply <span class="dim">(2–4 buttons for what you do next; tap one to send it)</span></span></label>
+          <div class="row gap-sm compact-row">
+            <label class="hint inline">⏵ Auto in a group stops after <select id="pref-auto-turns" class="field"><option value="5">5</option><option value="10">10</option><option value="25">25</option><option value="50">50</option></select> replies</label>
+          </div>
           <label class="toggle"><input id="pref-rp-noemoji" type="checkbox" /> <span>Ban emojis <span class="dim">(asked not to use them, and stripped from replies)</span></span></label>
           <label class="toggle"><input id="pref-rp-fixmarks" type="checkbox" /> <span>Close forgotten *asterisks* and "quotes" <span class="dim">(when a reply leaves one open)</span></span></label>
           <label class="toggle"><input id="pref-rp-trim" type="checkbox" /> <span>Trim incomplete sentences at the end of replies</span></label>
@@ -358,7 +411,7 @@
           <label class="toggle"><input id="pref-tools-rp" type="checkbox" /> <span>🛠 Tools on in new roleplays</span></label>
           <label class="label">Context limit for roleplays <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>E.g. 30K even if the model allows 1M; “Model maximum” = automatic, just under the limit.</span></label>
           <select id="pref-ctx-rp" class="field"></select>
-          <label class="label" for="pref-cc-rp-repeat">🤖 Roleplays on Claude Code: send the context again <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Each message to Claude Code carries what the reply needs: world info, the author's note, the preset's note, how to write. Claude Code keeps every message, so each copy stays in its context. A part that has not changed is left out and sent in full again only this often (world info a little more often), so it stays near the end. More often: followed more closely, the context fills faster. A new session or a compaction always gets all of it.</span></label>
+          <label class="label" for="pref-cc-rp-repeat">🤖 Roleplays on Claude Code, Antigravity or Codex: send the context again <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Each message to them carries what the reply needs: world info, the author's note, the preset's note, the scene sheet, how to write. They keep every message, so each copy stays in their context. A part that has not changed is left out and sent in full again only this often (world info a little more often), so it stays near the end. More often: followed more closely, the context fills faster. A new session or a compaction always gets all of it, and the story memory when the whole story no longer fits. A memory goes once, when it fits what is said.</span></label>
           <select id="pref-cc-rp-repeat" class="field">
             <option value="always">With every message (fills the context fastest)</option>
             <option value="5">Every 5 messages</option>
@@ -387,7 +440,7 @@
             <label class="label">Model <span class="dim">(for roleplays using this preset)</span></label>
             <select id="rp-preset-model" class="field"></select>
             <div id="rp-preset-effort-row" hidden>
-              <label class="label">Reasoning effort</label>
+              <label class="label" for="rp-preset-effort">Reasoning effort <span class="dim">(a model without that level keeps its own; Claude Code, Antigravity and Codex take the nearest)</span></label>
               <select id="rp-preset-effort" class="field"></select>
             </div>
             <p class="hint" id="rp-preset-standard-hint">Standard is the one every roleplay used before presets: it keeps the model you pick in the chat.</p>
@@ -406,7 +459,7 @@
             <label class="hint inline">Depth <input id="pref-rp-note-depth" class="field num" type="number" min="0" max="50" /></label>
             <label class="hint inline">As <select id="pref-rp-note-role" class="field"><option value="system">system</option><option value="user">user</option><option value="assistant">character</option></select></label>
           </div>
-          <label class="label">Assistant prefill <span class="dim">(the reply is forced to start with this – some APIs reject it)</span></label>
+          <label class="label">Assistant prefill <span class="dim">(the reply starts with this; Claude and the agents in Linux are asked to, as they cannot be made to)</span></label>
           <input id="pref-rp-prefill" class="field" placeholder="e.g. *" />
           <label class="label">Impersonation prompt <span class="dim">(✍️ Write my next message)</span></label>
           <textarea id="pref-rp-imp" class="field mono" rows="3"></textarea>
@@ -426,7 +479,7 @@
           <label class="hint inline">Update their notes every <select id="pref-episode-every" class="field"><option value="8">8 messages</option><option value="16">16 messages</option><option value="32">32 messages</option></select></label>
           <label class="label">Model used for learning</label>
           <select id="pref-learn-model" class="field"></select>
-          <p class="hint">A small request checks your messages for things worth remembering. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Auto uses DeepSeek V4.1 Flash (needs the Global region enabled in the OpenCode Console → Settings → Privacy) and falls back to GLM-5.3-Flash.</span></p>
+          <p class="hint">A small request checks your messages for things worth remembering. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Auto uses DeepSeek V4.1 Flash (needs the Global region enabled in the OpenCode Console → Settings → Privacy) and falls back to GLM-5.3-Flash. Chats with Claude Code, Antigravity or Codex are read for memories too, by the model chosen here – never on your Claude, Google or ChatGPT plan, unless you pick one of their models or “Same model as the chat”.</span></p>
           <label class="toggle"><input id="pref-cross-recall" type="checkbox" /> <span>Recall my past messages from other chats <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Assistant chats: up to 3 of your own messages from your other chats with the same persona that fit what you are talking about – needs 🧠 Smart memory; incognito and roleplay chats are never searched.</span></span></label>
           <button id="settings-memory" class="ghost-btn block">🧠 View &amp; edit memories</button>
         </section>
@@ -465,14 +518,17 @@
           <h3 class="section">Asking first</h3>
           <label class="toggle"><input id="pref-bypass-default" type="checkbox" /> <span>⚡ Bypass permissions in new chats<small class="t-hint">Tools run without asking you first. Off by default; asks once and says what still asks. Each chat can turn it off.</small></span></label>
           <label class="toggle"><input id="pref-shell-guard" type="checkbox" /> <span>Ask before a dangerous shell command (rm -rf outside the workspace, deleting phone files, git reset --hard, force-push…), even in ⚡ Auto</span></label>
+          <label class="toggle"><input id="pref-send-guard" type="checkbox" /> <span>Ask before data goes to a new place, once a chat has read text by others<small class="t-hint">A web page, a notification or an MCP answer can hold hidden instructions. After reading one, the chat asks before it uploads something to a site you did not name. With personal data in the chat (notifications, contacts, calendar, other chats) it also asks before opening addresses that carry data along or typing into pages, in ⚡ Bypass too. With nobody there, it does not send.</small></span></label>
           <h3 class="section">Help from other models</h3>
           <label class="toggle"><input id="pref-delegate" type="checkbox" /> <span>Use a helper model</span></label>
+          <label class="toggle"><input id="pref-helpercopies" type="checkbox" /> <span>Several helpers may write at the same time<small class="t-hint">Each works in its own copy of the chat's files; the app puts their changes together, and what two changed in the same place is settled by the assistant, not written over. Pushing, the phone folder, your PC, settings and memories are blocked for them (a script of the project's own that pushes is not seen). More helpers cost more tokens. Off by default.</small></span></label>
           <label class="label" for="pref-helper">Helper model</label>
           <select id="pref-helper" class="field"></select>
           <label class="label" for="pref-advisor">Advisor model <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>A stronger model the agent may ask when stuck – up to 3 times per message.</span></label>
           <select id="pref-advisor" class="field"></select>
           <label class="toggle"><input id="pref-claudecode" type="checkbox" /> <span>💻 Let models hand tasks to Claude Code<small class="t-hint">Your Claude Code in Linux, once installed and signed in. Uses your Claude plan's limits – for big coding jobs. Off by default.</small></span></label>
           <label class="toggle"><input id="pref-antigravity" type="checkbox" /> <span>🪐 Let models hand tasks to Antigravity<small class="t-hint">Your Antigravity in Linux, once installed and signed in. Uses your Google account's limits. Off by default.</small></span></label>
+          <label class="toggle"><input id="pref-codex" type="checkbox" /> <span>⌨ Let models hand tasks to Codex<small class="t-hint">Your OpenAI Codex in Linux, once installed and signed in. Uses your ChatGPT plan's limits. Off by default.</small></span></label>
           <h3 class="section">Fine-tuning</h3>
           <div id="flat-tools" class="flat-tools" hidden></div>
           <details class="pc-adv set-fold">
@@ -541,7 +597,7 @@
         <!-- 🔌 Connections -->
         <section class="set-page" data-page="connect" hidden>
           <p class="hint">Where the assistant reaches beyond this chat: tool servers, agents on your computer, other apps, and the built-in Linux.</p>
-          <button id="open-mcp" class="ghost-btn block btn-2line"><span class="b-ico">🔌</span><span class="b-txt"><b>MCP servers</b><small>Add tool servers by address or command, sign in, browse the registry</small></span></button>
+          <button id="open-mcp" class="ghost-btn block btn-2line"><span class="b-ico">🔌</span><span class="b-txt"><b>MCP servers</b><small>Add tool servers by address or command, sign in, browse the registry, show their pages in chats</small></span></button>
           <button id="open-terminal" class="ghost-btn block btn-2line"><span class="b-ico">💻</span><span class="b-txt"><b>Linux terminal</b><small>The built-in Linux: install, run commands, full terminal</small></span></button>
           <button id="open-keys" class="ghost-btn block btn-2line"><span class="b-ico">🔑</span><span class="b-txt"><b>Keys for agents</b><small id="open-keys-sum">Passwords and API keys agents can use without seeing them</small></span></button>
           <details id="gh-box" class="git-box conn-card">
@@ -563,7 +619,7 @@
             </div>
             <details class="sub-details">
               <summary>Paste a token instead</summary>
-              <p class="hint">A fine-grained token (GitHub › Settings › Developer settings › Fine-grained tokens) limited to the repos you choose, with "Contents: read and write" and an expiry date. For an organisation repo choose the organisation as <b>Resource owner</b> (the organisation may have to approve the token). Only that repo is reachable, and it stops working on its date.</p>
+              <p class="hint">A fine-grained token (GitHub › Settings › Developer settings › Fine-grained tokens) limited to the repos you choose, with "Contents: read and write" and an expiry date (for the pull requests page also "Pull requests: read and write", and "Actions", "Checks" and "Commit statuses": read). For an organisation repo choose the organisation as <b>Resource owner</b> (the organisation may have to approve the token). Only that repo is reachable, and it stops working on its date.</p>
               <div class="row gap-sm"><input id="gh-pat" class="field mono" type="password" placeholder="github_pat_…" autocomplete="off" /><button id="gh-pat-save" class="ghost-btn">Use</button></div>
             </details>
             <label class="label">Commit as <span class="dim">(filled in from your GitHub account)</span></label>
@@ -673,10 +729,15 @@
             <button id="vs-install" class="ghost-btn small">⬇ Get voices / engines</button>
           </div>
           <p id="vs-status" class="hint"></p>
+          <div id="vs-narrator"></div>
+          <p class="hint">The narrator reads what is not in quotes, once “read only the dialogue” above is off. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>What a character says is read in that character's voice – theirs in 🎭 Personas › a character › 🔊 Voice, and the other people of a card in 🎨 Look in pictures › 👥 Cast. When it is not clear who speaks, it is the character's own voice.<br>Voices of one engine follow each other at once; the phone needs about a second to change to another engine. ElevenLabs is asked for no more characters than with one voice.</span></p>
           <h3 class="section">💬 Conversation</h3>
           <label class="label" for="pref-voice-pause">It sends what you said after <span class="dim">(a pause in your words – noise around you does not count)</span></label>
           <select id="pref-voice-pause" class="field"><option value="1200">a short pause (1.2 seconds)</option><option value="1800">a normal pause (1.8 seconds)</option><option value="3000">a long pause (3 seconds)</option></select>
-          <p class="hint">Hold 🎤 (or type <code>/voice</code>) for voice mode: a hands-free conversation. Each character can have its own voice in 🎭 Personas.</p>
+          <label class="toggle"><input id="pref-voice-work" type="checkbox" /> <span>Go on listening while an agent works<small class="t-hint">What you say waits for its reply, like a message you type meanwhile; it is shown for 3 seconds first, so you can drop it. “Stop” ends the work. After about a minute without words it waits for a tap. Off: it listens only after a tap.</small></span></label>
+          <label class="toggle"><input id="pref-voice-progress" type="checkbox" /> <span>Say what an agent is doing<small class="t-hint">While it works for longer: “Reading files”, “Running a command” – one short line now and then, never a file’s name. Off by default.</small></span></label>
+          <p class="hint">Hold 🎤 (or type <code>/voice</code>) for voice mode: a hands-free conversation. While an agent works you can go on talking: it gets your words after its reply, or at once with ↪, and “stop” ends its work. Each character can have its own voice in 🎭 Personas.</p>
+          <button id="vs-interp" type="button" class="ghost-btn block btn-2line"><span class="b-ico">🌍</span><span class="b-txt"><b>Talk translator</b><small>Two people, two languages, one phone between them</small></span><span class="chev">›</span></button>
         </section>
 
         <!-- 🔔 Notifications & background -->
@@ -684,11 +745,14 @@
           <button id="open-sched" class="ghost-btn block btn-2line"><span class="b-ico">⏰</span><span class="b-txt"><b>Scheduled tasks</b><small id="open-sched-sum">What the assistant will do later, in every chat</small></span></button>
           <label class="toggle"><input id="pref-notify" type="checkbox" /> <span>Notify me when a reply finishes in the background <span class="dim">(Android)</span></span></label>
           <label class="toggle"><input id="pref-auto-resume" type="checkbox" /> <span>Try again when my OpenCode Go allowance resets <span class="dim">(after a usage-limit error)</span></span></label>
+          <label class="toggle"><input id="pref-auto-resume-agents" type="checkbox" /> <span>Send my message again when my Claude Code, Antigravity or Codex limit resets <span class="dim">(by itself, once per reset; off: the error offers it)</span></span></label>
+          <label class="toggle"><input id="pref-continue-cut" type="checkbox" /> <span>Continue a cut-off reply by itself <span class="dim">(when Android closed the app in the middle of it: on the next start, once, if that was under 2 hours ago. Off: the app asks)</span></span></label>
           <label class="toggle"><input id="pref-proactive" type="checkbox" /> <span>Characters can message me first <span class="dim">(only in chats where you allow it – “This chat” › “Can write first”)</span></span></label>
           <div id="proactive-opts" class="row gap-sm wrap">
             <label class="dim">Quiet hours <input id="pref-quiet-from" type="time" class="field small" /> to <input id="pref-quiet-to" type="time" class="field small" /></label>
             <label class="dim">At most <select id="pref-proactive-cap" class="field small"><option value="1">1</option><option value="3">3</option><option value="5">5</option><option value="10">10</option></select> a day</label>
           </div>
+          <button id="open-widgets" class="ghost-btn block btn-2line"><span class="b-ico">🏠</span><span class="b-txt"><b>Home-screen widgets</b><small>The next task, chats with a new reply, or a character’s last line on your home screen</small></span></button>
           <p class="hint" id="battery-hint" hidden>Android's battery saver can pause long agent runs and delay scheduled checks while the phone sleeps. <button id="battery-allow" class="link-btn" type="button">Run without battery limits</button></p>
           <p class="hint" id="exact-hint" hidden>Android may deliver these a few minutes late while the phone sleeps. <button id="exact-allow" class="link-btn" type="button">Allow exact timing</button></p>
         </section>
@@ -781,12 +845,18 @@
             <button id="backup-import" class="ghost-btn">⤵ Restore…</button>
           </div>
           <input id="backup-file" type="file" accept=".zip,application/zip" hidden />
-          <button id="st-import" class="ghost-btn block">⤵ Import chats (Chronicle .json or SillyTavern .jsonl)</button>
-          <input id="st-file" type="file" accept=".jsonl,.json,.txt,application/jsonl,application/json,text/plain" multiple hidden />
+          <div class="row gap st-row">
+            <button id="chats-export" class="ghost-btn">⤴ Export chats…</button>
+            <button id="st-import" class="ghost-btn">⤵ Import chats…</button>
+          </div>
+          <p class="hint">Some chats as one file, with their files if you like. Import also reads SillyTavern chats and the data export of ChatGPT or Claude.</p>
+          <input id="st-file" type="file" accept=".jsonl,.json,.txt,.zip,application/jsonl,application/json,application/zip,text/plain" multiple hidden />
           <label class="toggle"><input id="backup-keys" type="checkbox" /> <span>Include API keys in the backup</span></label>
+          <label class="toggle" id="backup-pics-row" hidden><input id="backup-pics" type="checkbox" /> <span>Include the picture history<small class="t-hint">The pictures kept in the Image Studio: <span class="hist-size"></span>. Pictures in chats are always in the backup.</small></span></label>
           <div id="move-box" class="autobackup">
             <h3 class="section">Move to another app or phone</h3>
             <p class="hint">Everything, to set up again somewhere else: chats, files, personas, memories, settings <b>with your API keys and sign-ins</b>, each chat's git history and search index, and your usage history – plus, if Linux is set up, your Linux home folder (/root: projects, SSH keys, tools' settings) as a second file. Not in it: Claude Code's sign-in (sign in again there) and Linux's installed programs (set up Linux and Claude Code again). On the new app: Restore the zip with <b>Replace</b>, set up Linux, then Import Linux home.</p>
+            <label class="toggle small" id="move-pics-row" hidden><input id="move-pics" type="checkbox" /> <span>With the picture history (<span class="hist-size"></span>)</span></label>
             <div class="row gap wrap">
               <button id="move-export" class="primary-btn">📦 Export everything</button>
               <button id="move-linux-import" class="ghost-btn">🐧 Import Linux home…</button>
@@ -817,6 +887,22 @@
             <p id="ab-status" class="hint"></p>
           </div>
           <p id="backup-status" class="hint"></p>
+          <div id="lock-box" class="autobackup" hidden>
+            <h3 class="section">🔒 App lock</h3>
+            <label class="toggle"><input id="lock-on" type="checkbox" /> <span>Open Chronicle with your fingerprint, face or screen lock</span></label>
+            <p class="hint">Keeps out someone who has your unlocked phone in their hands. It does not encrypt anything. Replies go on behind the lock. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Your chats are stored as before: in the app's own folder, which Android closes to other apps, and as readable files in the backups you make. Notifications still show what a reply says and can be answered from there – switch them off under Notifications, or lock a single chat (its ⋮ menu › More), whose notifications say only “A locked chat”. An Android box that is already open, like a yes/no question, can stay visible above the lock. This choice stays on this phone: it is not in backups.</span></p>
+            <p id="lock-note" class="hint warn-text" hidden></p>
+            <div id="lock-more" hidden>
+              <label class="label" for="lock-after">Ask again <span class="dim">(when you were in another app; an open locked chat goes by it too)</span></label>
+              <select id="lock-after" class="field">
+                <option value="0">At once</option>
+                <option value="60000">After 1 minute</option>
+                <option value="300000">After 5 minutes</option>
+                <option value="900000">After 15 minutes</option>
+              </select>
+              <label class="toggle"><input id="lock-secret" type="checkbox" /> <span>Hide Chronicle in the recent apps <span class="dim">(and no screenshots or screen recordings of it)</span></span></label>
+            </div>
+          </div>
           <h3 class="section">Storage</h3>
           <button id="storage-show" class="ghost-btn block">📦 What's using space? <span class="dim">(Settings › Storage)</span></button>
           <label class="label" for="pref-shot-hours">Screenshots the assistant takes while it works <span class="dim">(browsing, looking at a page it made) – in each chat's files, output/screenshots/</span></label>
@@ -834,6 +920,7 @@
           <label class="toggle"><input id="pref-go-usage" type="checkbox" /> <span>Show Go usage meter in the side menu</span></label>
           <label class="toggle"><input id="pref-claude-usage" type="checkbox" /> <span>Show Claude subscription usage <span class="dim">(side menu and Settings › Account &amp; models – as your Claude Code reports it)</span></span></label>
           <label class="toggle"><input id="pref-agy-usage" type="checkbox" /> <span>Show Antigravity usage <span class="dim">(side menu – as your Antigravity reports it)</span></span></label>
+          <label class="toggle"><input id="pref-codex-usage" type="checkbox" /> <span>Show Codex usage <span class="dim">(side menu – as your Codex reports it)</span></span></label>
           <button id="open-usage" class="ghost-btn block">📊 Usage history</button>
           <h3 class="section">App updates</h3>
           <label class="toggle"><input id="pref-update-check" type="checkbox" /> <span>Check for new versions <span class="dim">(GitHub releases, at most every few hours)</span></span></label>
@@ -864,6 +951,7 @@
         <div id="ctx-bar" class="ctx-bar"></div>
         <p id="ctx-source" class="hint"></p>
         <div id="ctx-rows" class="ctx-rows"></div>
+        <div id="ctx-big" class="ctx-rows"></div>
         <p id="ctx-tips" class="hint warn-text"></p>
         <button id="ctx-compact" class="ghost-btn">📝 Compact now – summarize older messages</button>
         <button id="ctx-inspect" class="ghost-btn">🔍 Inspect the prompt</button>
@@ -906,7 +994,7 @@
             <button id="prov-add-custom" class="ghost-btn">+ Other endpoint</button>
           </div>
         </div>
-        <div id="prov-edit" hidden>
+        <div id="prov-edit" data-guard hidden>
           <label class="label">Name</label>
           <input id="pv-name" class="field" maxlength="40" />
           <label class="label">Base URL <span id="pv-url-hint" class="dim">(ends in /v1)</span></label>
@@ -932,6 +1020,13 @@
             <option value="browser">Browser (WebView) – passes Cloudflare; needs CORS (Chub)</option>
             <option value="native">App network – no CORS needed (most APIs)</option>
           </select>
+          <label class="label">Kind of API <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Nearly every endpoint has chat completions. OpenAI’s newer Responses API lets a thinking model keep its thoughts between tool steps, and some models are offered only there. Auto starts with chat completions, changes to Responses for a model that is refused there, and remembers it. The Responses API takes only temperature, top P and the reply’s length: other samplers and stop strings are not sent.</span></label>
+          <select id="pv-api" class="field" aria-label="Kind of API">
+            <option value="">Auto (finds out by itself)</option>
+            <option value="chat">Chat completions</option>
+            <option value="responses">Responses</option>
+          </select>
+          <p id="pv-api-found" class="hint" hidden></p>
           </div>
           <label class="label">Model name(s) <span class="dim">(comma separated; used if the endpoint has no model list)</span></label>
           <input id="pv-models" class="field mono" placeholder="soji" autocomplete="off" spellcheck="false" />
@@ -1016,8 +1111,12 @@
         <div id="uh-chats" class="uh-models"></div>
         <label class="label">Daily token budget <span class="dim">(millions of tokens, 0 = no limit)</span></label>
         <div class="row gap-sm"><input id="uh-budget" class="field num" type="number" min="0" step="0.5" /><span id="uh-budget-note" class="hint inline"></span></div>
+        <label class="label">Limit for one reply <span class="dim">(0 = no limit)</span></label>
+        <div class="row gap-sm"><label class="hint inline">$ <input id="uh-run-usd" class="field num" type="number" min="0" step="0.5" aria-label="Dollars" /></label><label class="hint inline"><input id="uh-run-m" class="field num" type="number" min="0" step="0.5" aria-label="Millions of tokens" /> M tokens</label></div>
+        <p class="hint">A goal, a scheduled task or any other reply that passes it writes where things stand and pauses; Continue gives it the same again. Its helpers count too. Dollars are list prices: a model without a known price only counts for the tokens. Not for Claude Code, Antigravity and Codex.</p>
         <label class="label">By model (30 days)</label>
         <div id="uh-models" class="uh-models"></div>
+        <p id="uh-asof" class="hint" hidden></p>
         <button id="uh-clear" class="ghost-btn">Clear history</button>
       </div>
     </div>
@@ -1061,10 +1160,28 @@
         <div class="label">This mod asks to:</div>
         <ul id="mi-perms" class="mod-permlist"></ul>
         <p id="mi-warn" class="mod-warn" hidden>It can see your conversations or reach the network. Only install it if you trust where it came from.</p>
-        <details class="pc-adv"><summary>Show the code</summary><pre id="mi-code" class="mod-code"></pre></details>
+        <div id="mi-changes" hidden></div>
+        <details id="mi-code-box" class="pc-adv"><summary>Show the whole code</summary><pre id="mi-code" class="mod-code"></pre></details>
         <div class="row gap">
           <button id="mi-go" class="primary-btn">Install</button>
           <button id="mi-cancel" class="ghost-btn">Cancel</button>
+        </div>
+      </div>
+    </div>
+    <!-- a stage that came with a character card: asked about before it is added (decision 613) -->
+    <div id="stage-ask-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2 id="sa-title">Add the stage?</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <p id="sa-who" class="hint"></p>
+        <p id="sa-about"></p>
+        <p class="mod-warn">A stage is a small page with code, shown above the chat. It is kept closed off: it cannot load anything from the internet or see your other chats. It does read this character's replies and what you write to them, can give the character notes, and can put words in your message box. Only add it if you trust where the card came from.</p>
+        <details class="pc-adv" open><summary>Its code</summary><pre id="sa-code" class="mod-code"></pre></details>
+        <div class="row gap">
+          <button id="sa-go" class="primary-btn">Add it</button>
+          <button id="sa-no" class="ghost-btn">Leave it out</button>
         </div>
       </div>
     </div>
@@ -1102,7 +1219,7 @@
           <h2>📚 Skills</h2>
           <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
         </div>
-        <p class="hint">A skill is a set of instructions for a kind of task (a name, a description of when to use it, and Markdown steps). <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>In chats with 🛠 Tools on, the assistant sees each skill's name and description and loads the full instructions when a task matches.</span></p>
+        <p class="hint">A skill is a set of instructions for a kind of task (a name, a description of when to use it, and Markdown steps). <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>In chats with 🛠 Tools on, the assistant sees each skill's name and description and loads the full instructions when a task matches. Each line shows what the skill costs in every request and when it was last loaded (Claude Code's own use of a skill is not seen). “Put away” keeps a skill without offering it.</span></p>
         <div class="row gap-sm wrap">
           <button id="askill-make" class="primary-btn small">✨ Make one with the Skill Creator</button>
           <button id="askill-new" class="ghost-btn small">+ New</button>
@@ -1141,7 +1258,7 @@
           <h2>🔌 MCP servers</h2>
           <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
         </div>
-        <p class="hint">Connect MCP servers over <b>Streamable HTTP</b> – their tools become available to the assistant when 🛠 Tools is on. Works with:</p>
+        <p class="hint">Connect MCP servers by their address (<b>Streamable HTTP</b>, or the older <b>SSE</b>) – their tools become available to the assistant when 🛠 Tools is on. Works with:</p>
         <ul class="hint mcp-help">
           <li><b>External:</b> <code>https://mcp.deepwiki.com/mcp</code> (no key needed), or any hosted server (add its token/headers).</li>
           <li><b>On your PC / home network:</b> <code>http://192.168.1.20:8080/mcp</code>. A server that only speaks stdio can be exposed with a bridge such as <code>npx supergateway --stdio "your command" --outputTransport streamableHttp</code>.</li>
@@ -1150,7 +1267,7 @@
         <ul class="hint">
           <li><b>A command</b> (needs the built-in Linux): e.g. <code>npx -y @modelcontextprotocol/server-everything</code> or <code>uvx mcp-server-time</code>. It runs in the app's Linux; Node or uv is installed the first time.</li>
         </ul>
-        <p class="hint">Servers that need a sign-in show a <b>Sign in</b> button after the first test. Not supported: the old SSE-only transport.</p>
+        <p class="hint">Servers that need a sign-in show a <b>Sign in</b> button after the first test. A server may ask you something while one of its tools runs: a sheet says which server asks, and only you answer it.</p>
         <div id="mcp-list" class="persona-list"></div>
         <details id="mcp-reg" class="mcp-reg">
           <summary>🔎 Find a server in the MCP registry</summary>
@@ -1202,7 +1319,7 @@
           <div id="me-list" class="persona-list"></div>
           <button id="me-new" class="primary-btn">+ New persona</button>
         </div>
-        <div id="me-edit" hidden>
+        <div id="me-edit" data-guard hidden>
           <label class="label">Name</label>
           <input id="me-name" class="field" maxlength="40" />
           <label class="label">Description</label>
@@ -1239,7 +1356,7 @@
           <input id="lb-file" type="file" accept=".json,.png,.charx,application/json,image/png" multiple hidden />
           <p class="hint">Import SillyTavern World Info files (.json), chub.ai lorebooks, or the lorebook inside a character card (.png).</p>
         </div>
-        <div id="lb-edit" hidden>
+        <div id="lb-edit" data-guard hidden>
           <label class="label">Name</label>
           <input id="lb-name" class="field" maxlength="60" />
           <div class="row gap-sm lb-settings">
@@ -1249,6 +1366,16 @@
           <label class="toggle small"><input id="lb-recursive" type="checkbox" /> <span>Recursive: activated entries can trigger other entries</span></label>
           <label class="toggle small"><input id="lb-meaning" type="checkbox" /> <span>Also find entries by meaning <span class="dim">(up to 3 that fit the last messages without one of their keywords)</span></span></label>
           <p id="lb-meaning-off" class="hint" hidden>This needs smart memory: turn it on in Settings › Memory.</p>
+          <div id="lb-near" hidden>
+            <label class="label" for="lb-nearness">How close they have to be</label>
+            <select id="lb-nearness" class="field">
+              <option value="strict">Strict – only a clear fit (50 % alike)</option>
+              <option value="">Normal (40 %)</option>
+              <option value="loose">Loose – also a far one (30 %)</option>
+            </select>
+            <button id="lb-near-check" type="button" class="ghost-btn small">Compare with the open chat</button>
+            <ul id="lb-near-list" class="hint" aria-live="polite" hidden></ul>
+          </div>
           <div id="lb-entries" class="lore-entries"></div>
           <button id="lb-add-entry" class="ghost-btn block">+ Add entry</button>
           <div class="row gap">
@@ -1276,7 +1403,7 @@
             <button id="snip-restore" class="ghost-btn">Restore defaults</button>
           </div>
         </div>
-        <div id="snip-editor" hidden>
+        <div id="snip-editor" data-guard hidden>
           <label class="label">Command</label>
           <input id="snip-cmd" class="field mono" placeholder="fix" maxlength="24" />
           <label class="label">Title</label>
@@ -1311,6 +1438,7 @@
           <p class="hint">A pack is one file with snippets, recipes, skills, MCP servers and chat personas. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>You see everything in it before it is installed, and removing the pack removes all of it.</span></p>
           <p class="hint">🧩 It can also be a Claude plugin: paste its GitHub link (the repo, its folder, or a marketplace), or pick its .zip. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Its skills, commands (as snippets), agents (as personas) and remote MCP servers are installed as one pack; you see each skill's text first. Hooks and other desktop-only parts are listed but never installed.</span></p>
           <div id="pk-list" class="persona-list"></div>
+          <button id="pk-check" class="ghost-btn small" hidden>⟳ Check for newer versions</button>
           <div class="row gap-sm wrap">
             <input id="pk-url" class="field" placeholder="https://…/pack.json or github.com/…" autocomplete="off" spellcheck="false" />
             <button id="pk-import" class="ghost-btn">Get</button>
@@ -1323,6 +1451,8 @@
           <h3 id="pk-title"></h3>
           <p id="pk-desc" class="hint"></p>
           <div id="pk-warn" class="warn-box" hidden></div>
+          <p id="pk-diff" class="hint pk-diff" hidden></p>
+          <label id="pk-keep-row" class="toggle" hidden><input id="pk-keep" type="checkbox" checked /> <span>Keep what I changed<small id="pk-keep-names" class="t-hint"></small></span></label>
           <ul id="pk-items" class="pk-items"></ul>
           <ul id="pk-skipped" class="pk-items" hidden></ul>
           <div id="pk-texts"></div>
@@ -1356,7 +1486,7 @@
             <button id="rc-import" class="ghost-btn">Import</button>
           </div>
         </div>
-        <div id="rc-editor" hidden>
+        <div id="rc-editor" data-guard hidden>
           <p class="hint" id="rc-editor-hint"></p>
           <div id="rc-hidden-warn" class="warn-box" hidden></div>
           <textarea id="rc-text" class="field mono" rows="16" spellcheck="false"></textarea>
@@ -1367,6 +1497,28 @@
             <button id="rc-delete" class="danger-btn" hidden>Delete</button>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- Pick some of many chats: Export chats…, Import chats… (decision 614) -->
+    <div id="many-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2 id="many-title">Chats</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <p id="many-hint" class="hint"></p>
+        <div class="row gap-sm">
+          <input id="many-q" class="field" type="search" placeholder="Search" aria-label="Search the chats" />
+          <button id="many-all" type="button" class="ghost-btn small">Select all</button>
+        </div>
+        <div id="many-list" class="many-list"></div>
+        <label class="toggle" id="many-opt-row"><input id="many-opt" type="checkbox" /> <span><span id="many-opt-text"></span><small id="many-opt-hint" class="t-hint"></small></span></label>
+        <details id="many-more" class="pc-adv" hidden>
+          <summary id="many-more-title"></summary>
+          <div id="many-more-list" class="many-files"></div>
+        </details>
+        <button id="many-go" type="button" class="primary-btn block"></button>
       </div>
     </div>
 
@@ -1408,7 +1560,7 @@
           <div id="stage-list" class="menu-list"></div>
           <button id="stage-new" class="ghost-btn">＋ New stage</button>
         </div>
-        <div id="stage-edit" hidden>
+        <div id="stage-edit" data-guard hidden>
           <label class="label" for="stage-e-name">Name</label>
           <input id="stage-e-name" class="field" maxlength="40" />
           <label class="label" for="stage-e-wish">What should it show or do?</label>
@@ -1419,7 +1571,7 @@
             <button id="stage-e-load" class="ghost-btn small">Open an .html file</button>
             <input id="stage-e-file" type="file" accept=".html,.htm,text/html" hidden />
           </details>
-          <div class="row gap-sm"><button id="stage-e-save" class="primary-btn">Save and use here</button><button id="stage-e-back" class="ghost-btn">Back</button><button id="stage-e-del" class="ghost-btn danger">Delete</button></div>
+          <div class="row gap-sm"><button id="stage-e-save" class="primary-btn">Save and use here</button><button id="stage-e-back" class="ghost-btn" data-back>Back</button><button id="stage-e-del" class="ghost-btn danger">Delete</button></div>
         </div>
       </div>
     </div>
@@ -1446,6 +1598,7 @@
           <button id="cmp-photo" class="menu-item cm-item" hidden><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg><span class="cm-label">Take a photo</span></button>
           <button id="cmp-video" class="menu-item cm-item" hidden><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10l5-3v10l-5-3"/></svg><span class="cm-label">Record a video</span></button>
           <button id="cmp-transcribe" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg><span class="cm-label">Transcribe an audio file</span></button>
+          <button id="cmp-code" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></svg><span class="cm-label">Code box</span></button>
           <button id="cmp-impersonate" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-4L17 4l3 3L8 19z"/></svg><span class="cm-label">Write my next message</span></button>
         </div>
       </div>
@@ -1514,6 +1667,7 @@
             <div class="cm-sep" role="separator"></div>
             <button id="cm-gallery" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M21 16l-5-5-8 8"/></svg><span class="cm-label">Pictures in this chat</span></button>
             <button id="cm-export" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4"/><path d="M5 14v5h14v-5"/></svg><span class="cm-label">Export chat…</span></button>
+            <button id="cm-lock" class="menu-item cm-item" title="Opens only with your fingerprint, your face or the phone's screen lock" hidden><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><span class="cm-label">Lock this chat…</span></button>
             <button id="cm-archive" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11h14V8M10 12h4"/></svg><span class="cm-label">Archive</span></button>
             <div class="cm-sep" role="separator"></div>
             <button id="cm-delete" class="menu-item cm-item danger"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg><span class="cm-label">Delete</span></button>
@@ -1527,8 +1681,9 @@
             <button id="cm-export-html" class="menu-item"><span>🌐 Illustrated page (.html)</span><span class="dim choose-sub">To read in any browser, with the pictures drawn in the chat</span></button>
             <button id="cm-export-md" class="menu-item"><span>📝 Markdown (.md)</span><span class="dim choose-sub">To read</span></button>
             <button id="cm-export-txt" class="menu-item"><span>📄 Plain text (.txt)</span><span class="dim choose-sub">To read</span></button>
+            <button id="cm-export-many" class="menu-item"><span>🗂 With its files, or several chats (.zip)</span><span class="dim choose-sub">Imports back too; you see what goes in first</span></button>
           </div>
-          <p class="hint">The chat's workspace files, API keys and tokens are never in these files. For everything, use Settings › Data › Export backup.</p>
+          <p class="hint">API keys and tokens are never in these files; the chat's workspace files only in the .zip, when you say so. For everything, use Settings › Data › Export backup.</p>
         </div>
         <div id="cm-folder-box" hidden>
           <div id="cm-folder-list" class="menu-list"></div>
@@ -1606,7 +1761,7 @@
         <label class="label" for="key-note">Note for agents <span class="dim">(optional)</span></label>
         <input id="key-note" class="field" autocomplete="off" placeholder="What it is for" />
         <label id="key-ask-box" class="toggle"><input id="key-ask" type="checkbox" checked /> <span>Ask me the first time a chat uses it<small class="t-hint">Off: any chat and scheduled task may use it.</small></span></label>
-        <label id="key-agents-box" class="toggle"><input id="key-agents" type="checkbox" /> <span>Also for Claude Code and Antigravity<small class="t-hint">What their own commands print goes to their company as it is. A change is there from their next command, without a restart.</small></span></label>
+        <label id="key-agents-box" class="toggle"><input id="key-agents" type="checkbox" /> <span>Also for Claude Code, Antigravity and Codex<small class="t-hint">What their own commands print goes to their company as it is. A change is there from their next command, without a restart.</small></span></label>
         <p id="key-error" class="hint warn-text" role="alert"></p>
         <div class="row gap">
           <button id="key-save" class="primary-btn">Save</button>
@@ -1625,6 +1780,99 @@
         <div id="marks-list"></div>
       </div>
     </div>
+    <!-- The versions of a reply (decision 609) -->
+    <div id="versions-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2 id="versions-title">Versions</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <p id="versions-hint" class="hint"></p>
+        <div id="versions-list"></div>
+        <button id="versions-more" class="ghost-btn block">🎲 Give me 3 more · <span id="versions-cost" class="dim"></span></button>
+      </div>
+    </div>
+    <!-- /council (decision 616): the question, the models asked, the one that merges – app/council-ui.js -->
+    <div id="council-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2>👥 Ask a council</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <p class="hint">The same question to two, three or four models. You see each answer, and one of them makes a single answer of all and says where they disagree. They answer without tools.</p>
+        <textarea id="council-q" class="field" rows="3" placeholder="Your question" aria-label="Your question"></textarea>
+        <label class="toggle small"><input id="council-ctx" type="checkbox" /> <span>Send this chat along</span></label>
+        <h3 class="section">Who is asked</h3>
+        <input id="council-search" class="field" type="search" placeholder="Search models" aria-label="Search models" />
+        <div id="council-models" class="council-models"></div>
+        <label class="label" for="council-judge">Who merges the answers</label>
+        <select id="council-judge" class="field"></select>
+        <p id="council-cost" class="hint" aria-live="polite"></p>
+        <button id="council-go" class="primary-btn block">Ask</button>
+      </div>
+    </div>
+    <!-- /recap (decision 616): which days, which model, what it costs – app/recap-ui.js -->
+    <div id="recap-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2>📖 Recap of my chats</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <p class="hint">What your chats were about, what was decided, what is still open – and “previously on…” for your roleplays. It becomes a chat of its own that you can keep, share and ask about.</p>
+        <label class="label" for="recap-days">From when</label>
+        <select id="recap-days" class="field"></select>
+        <div id="recap-kinds" hidden>
+          <label class="toggle"><input id="recap-talk" type="checkbox" /> <span></span></label>
+          <label class="toggle"><input id="recap-rp" type="checkbox" /> <span></span></label>
+        </div>
+        <label class="label" for="recap-model">Written by</label>
+        <select id="recap-model" class="field"></select>
+        <p id="recap-cost" class="hint" aria-live="polite"></p>
+        <p class="hint">The chats are sent to this model. Temporary and locked chats are not read.</p>
+        <button id="recap-go" class="primary-btn block" disabled>Write the recap</button>
+      </div>
+    </div>
+    <!-- Audio overview (decision 619): what it is about, how long, who writes and who speaks – and what it costs -->
+    <div id="overview-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2>🎙 Audio overview</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <p class="hint">Two voices talk about it, like a short podcast. You get the script first; nothing is played until you tap ▶.</p>
+        <label class="label" for="ov-about">About</label>
+        <select id="ov-about" class="field"></select>
+        <label class="label" for="ov-length">Length</label>
+        <select id="ov-length" class="field"></select>
+        <label class="label" for="ov-model">Written by</label>
+        <select id="ov-model" class="field"></select>
+        <div id="ov-voices"></div>
+        <p id="ov-cost" class="hint" aria-live="polite"></p>
+        <button id="ov-go" class="primary-btn block" disabled>Write the script</button>
+      </div>
+    </div>
+    <!-- flashcards (decision 616): the decks, a deck, a card, practice – filled by app/flashcards-ui.js -->
+    <div id="cards-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2 id="cards-title">🎓 Flashcards</h2>
+          <button id="cards-back" class="ghost-btn small" data-back hidden>Back</button>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div id="cards-body"></div>
+      </div>
+    </div>
+    <!-- /learn: what this chat's corrections teach, to approve one by one (decision 609) -->
+    <div id="learn-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2>🎓 Learn from this chat</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <p id="learn-note" class="hint"></p>
+        <div id="learn-list" class="review-list"></div>
+      </div>
+    </div>
     <div id="msg-menu" class="sheet" aria-hidden="true">
       <div class="sheet-card">
         <div class="sheet-head">
@@ -1634,10 +1882,13 @@
         <div id="mm-actions" class="menu-list">
           <button id="mm-star" class="menu-item">⭐ Bookmark</button>
           <button id="mm-speak" class="menu-item">🔊 Read aloud</button>
+          <button id="mm-speak-from" class="menu-item">🔊 Read aloud from here <span class="dim">Goes on to the end, also with the screen off</span></button>
+          <button id="mm-overview" class="menu-item">🎙 Audio overview… <span class="dim">Two voices talk about this chat or message</span></button>
           <button id="mm-picture" class="menu-item">🎨 Picture this</button>
           <button id="mm-retry" class="menu-item">🔁 Retry this reply <span class="dim">The later messages are kept</span></button>
           <button id="mm-retry-guided" class="menu-item">🎯 Retry with guidance…</button>
           <button id="mm-retry-model" class="menu-item">🔁 Retry with another model…</button>
+          <button id="mm-more-versions" class="menu-item">🎲 Give me 3 more versions <br /><span id="mm-more-cost" class="dim"></span></button>
           <button id="mm-correct" class="menu-item">✏️ Correct it with an instruction… <span class="dim">Changes only what you say</span></button>
           <div class="menu-sep"></div>
           <button id="mm-timeline" class="menu-item">🕒 Timeline <span class="dim">Each step's time, tokens and cost – replay from any</span></button>
@@ -1650,6 +1901,7 @@
         </div>
         <div id="mm-rewind-box" class="menu-list" hidden>
           <p class="hint">Go back to just before this message. Your message comes back into the box so you can change it and send it again.</p>
+          <label class="toggle" id="mm-rewind-phone-row" hidden><input id="mm-rewind-phone" type="checkbox" /> <span>Also put the phone folder's files back<small class="t-hint" id="mm-rewind-phone-note"></small></span></label>
           <button id="mm-rewind-both" class="menu-item">⏪ <b>Conversation and files</b> – drop the later messages and undo the file changes they made</button>
           <button id="mm-rewind-chat" class="menu-item">💬 <b>Conversation only</b> – keep the files as they are now</button>
           <button id="mm-rewind-files" class="menu-item">📁 <b>Files only</b> – keep the messages, undo the file changes made since</button>
@@ -1708,6 +1960,13 @@
         <select id="chat-ctx" class="field"></select>
         <label class="label" id="chat-style-row">Reply style <span class="dim">(Explanatory adds why; Learning leaves small parts for you to write)</span></label>
         <select id="chat-style" class="field"></select>
+        <!-- decision 613 -->
+        <div id="chat-ambient-row">
+          <label class="label" for="chat-ambient">Background sound <span class="dim">(quiet, made in the app; only while this chat is open)</span></label>
+          <select id="chat-ambient" class="field" title="By the scene: rain, wind, fire, sea or night, when the scene sheet or the last replies name it (in English)"></select>
+        </div>
+        <!-- decision 619 -->
+        <label class="toggle" id="chat-routine-row" hidden><input id="chat-routine" type="checkbox" /> <span>🗓 Their day goes along <span class="dim">(where they are now, from the character editor › Their day)</span></span></label>
         <label class="label" for="chat-proactive">Can write first <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>When you have been quiet – needs Settings › Notifications &amp; background › Characters can message me first.</span></label>
         <select id="chat-proactive" class="field">
           <option value="">No</option>
@@ -1719,6 +1978,18 @@
         </select>
         <label class="toggle"><input id="chat-memory" type="checkbox" /> <span>Use &amp; learn memory in this chat <span class="dim">(off = incognito 🕶)</span></span></label>
         <p id="chat-memory-note" class="hint" hidden></p>
+        <!-- decision 613 -->
+        <details id="tr-box" class="pc-adv">
+          <summary>🌐 Translation <span id="tr-sum" class="dim"></span></summary>
+          <p class="hint">You write in your language and the character gets theirs; you read the replies in yours. The original is one tap away under each message. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Only the character's language goes to the chat's model; the translation is kept in this chat for you. Every message and every reply is one more small request to the model below. A model on this phone does it without the internet, but has to be loaded for it, which takes a while when the chat uses another one on the phone. Commands (/…), code and picture descriptions are not translated.</span></p>
+          <label class="toggle small"><input id="tr-on" type="checkbox" /> <span>Translate both ways in this chat</span></label>
+          <label class="label" for="tr-mine">I write and read</label>
+          <select id="tr-mine" class="field"></select>
+          <label class="label" for="tr-theirs">The character writes and reads</label>
+          <select id="tr-theirs" class="field"></select>
+          <label class="label" for="tr-model">Translated by</label>
+          <select id="tr-model" class="field"></select>
+        </details>
         <details id="story-box" class="pc-adv">
           <summary>📜 Story memory</summary>
           <p class="hint">Important events of this roleplay, kept up to date in the background and sent with every message – so the story stays consistent even after old messages leave the context window. You can edit it.</p>
@@ -1927,7 +2198,7 @@
         <div id="persona-list" class="persona-list"></div>
         <p class="hint">A persona is a name, a profile picture and a system prompt. Pick one per chat.</p>
         <button id="persona-restore" class="ghost-btn small">Restore built-in personas</button>
-        <input id="card-file" type="file" accept=".png,.json,.charx,image/png,application/json" multiple hidden />
+        <input id="card-file" type="file" accept=".png,.json,.charx,image/png,application/json,application/zip,application/octet-stream" multiple hidden />
         <p class="hint">Character cards: PNG, JSON or .charx (Character Card V1/V2/V3, as used by SillyTavern and similar apps). <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden><code>{{char}}</code> and <code>{{user}}</code> are filled in automatically.</span></p>
       </div>
     </div>
@@ -2030,6 +2301,10 @@
           <label class="label" for="pe-stage">Stage <span class="dim">(the panel above the chat; new chats start with it)</span></label>
           <select id="pe-stage" class="field"></select>
         </div>
+        <!-- decision 619 -->
+        <details class="pc-adv" id="pe-routine-box">
+          <summary>🗓 Their day <span class="routine-sum dim"></span></summary>
+        </details>
         <label class="label">Context limit <span class="dim">(sliding window for chats with this persona)</span></label>
         <select id="pe-ctx" class="field"></select>
         <label class="label">Model <span class="dim">(optional – e.g. different models in a group chat)</span></label>
@@ -2074,6 +2349,7 @@
           <select id="pe-voice" class="field"></select>
           <button id="pe-voice-test" class="ghost-btn small">▶ Test this voice</button>
           <p id="pe-voice-status" class="hint"></p>
+          <div id="pe-narrator" hidden></div>
         </details>
         <details class="pc-adv look-box" id="pe-look-box">
           <summary>🎨 Look in pictures <span class="look-sum dim"></span></summary>
@@ -2091,18 +2367,36 @@
       </div>
     </div>
 
+    <!-- /best: the attempts next to each other -->
+    <div id="tries-sheet" class="sheet full" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2>Compare the attempts</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <p id="tries-task" class="hint"></p>
+        <div id="tries-list" class="tries-list"></div>
+      </div>
+    </div>
+
     <!-- HTML preview (sandboxed) -->
     <div id="html-sheet" class="sheet full" aria-hidden="true">
       <div class="sheet-card">
         <div class="sheet-head">
           <h2>Preview</h2>
           <div class="row">
+            <button id="html-point" class="ghost-btn small" aria-pressed="false" title="Tap an element of the page and comment on it">🎯 Point</button>
             <button id="html-reload" class="ghost-btn small">↻ Reload</button>
             <button id="html-copy" class="ghost-btn small">Copy</button>
             <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
           </div>
         </div>
         <iframe id="html-frame" class="html-frame" sandbox="allow-scripts allow-forms allow-modals allow-popups" title="HTML preview"></iframe>
+        <p id="point-hint" class="hint" hidden>Tap an element of the page, then say what about it.</p>
+        <form id="point-form" class="point-form" hidden>
+          <div class="point-head"><span id="point-what" class="point-what"></span><button type="button" id="point-up" class="chip">Bigger part</button><button type="button" id="point-x" class="icon-btn small" aria-label="Not this one">×</button></div>
+          <div class="btw-row"><input id="point-text" class="field btw-input" placeholder="What about it?" aria-label="Your comment on this element" autocomplete="off" enterkeyhint="done" /><button type="submit" id="point-add" class="ghost-btn small">Add</button></div>
+        </form>
       </div>
     </div>
 
@@ -2128,8 +2422,11 @@
             <button id="git-push" class="ghost-btn">⇡ Push</button>
             <button id="git-commit" class="ghost-btn">✓ Commit now</button>
             <button id="git-ci" class="ghost-btn">Check Actions</button>
+            <button id="git-review" class="ghost-btn">🔎 Review…</button>
+            <button id="git-pulls" class="ghost-btn">Pull requests</button>
           </div>
           <p id="git-status" class="hint"></p>
+          <div id="git-merge" class="git-merge" hidden></div>
           <div id="git-log" class="git-log"></div>
           <div id="git-linux" class="git-linux" hidden>
             <button id="git-linux-btn" type="button" class="ghost-btn small">🐧 Git in this chat's Linux folder</button>
@@ -2320,6 +2617,7 @@
         </div>
         <p id="review-intro" class="hint"></p>
         <div id="review-list" class="review-list"></div>
+        <p id="review-notes" class="hint"></p>
         <label class="toggle small"><input id="review-auto" type="checkbox" /> <span>⚡ Auto-accept from now on in this chat (you can still undo)</span></label>
         <div class="row gap">
           <button id="review-apply" class="primary-btn">Apply selected</button>
@@ -2340,12 +2638,15 @@
           <span id="ask-page" class="ask-page"></span>
           <button id="ask-next" class="icon-btn small" aria-label="Next question"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
         </div>
+        <p id="ask-from" class="hint" hidden></p>
         <p id="ask-question" class="ask-question"></p>
         <div id="ask-options" class="menu-list"></div>
+        <div id="ask-form" class="ask-form" hidden></div>
         <input id="ask-other" class="field" placeholder="Or type your own answer…" autocomplete="off" />
         <div class="row gap">
           <button id="ask-send" class="primary-btn">Answer</button>
           <button id="ask-skip" class="ghost-btn">Skip – you decide</button>
+          <button id="ask-later" class="ghost-btn" hidden>Not now</button>
         </div>
       </div>
     </div>
@@ -2368,6 +2669,50 @@
           <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
         </div>
         <div id="ci-list"></div>
+      </div>
+    </div>
+    <!-- Pull requests of the chat's repository (decision 618): the list, one of them, a new one -->
+    <div id="pulls-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2>Pull requests</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div class="row gap-sm wrap pulls-top"><span id="pulls-repo" class="dim"></span><button id="pulls-again" class="ghost-btn small">🔄 Refresh</button><button id="pulls-new" class="ghost-btn small">➕ Open a pull request…</button></div>
+        <div id="pulls-list" class="menu-list"></div>
+      </div>
+    </div>
+    <div id="pull-sheet" class="sheet full" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2 id="pull-title"></h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div id="pull-body" class="pull-body"></div>
+        <div id="pull-foot" class="pull-foot" hidden><button id="pull-ask" class="primary-btn"></button></div>
+      </div>
+    </div>
+    <div id="pullnew-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2>Open a pull request</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <p id="pn-repo" class="hint"></p>
+        <label class="label" for="pn-head">From the branch</label>
+        <select id="pn-head" class="field"></select>
+        <div class="row gap-sm wrap"><button id="pn-push" class="ghost-btn small">⇡ Push this chat’s files as a new branch…</button></div>
+        <label class="label" for="pn-base">Into</label>
+        <select id="pn-base" class="field"></select>
+        <p id="pn-what" class="hint"></p>
+        <label class="label" for="pn-title">Title</label>
+        <input id="pn-title" class="field" maxlength="256" autocomplete="off" />
+        <label class="label" for="pn-text">Description</label>
+        <textarea id="pn-text" class="field" rows="8"></textarea>
+        <div class="row gap-sm wrap"><button id="pn-write" class="ghost-btn small">✨ Write both for me</button><span id="pn-write-hint" class="hint"></span></div>
+        <label class="toggle small"><input id="pn-draft" type="checkbox" /> <span>As a draft – not ready to be put in yet</span></label>
+        <p id="pn-status" class="hint"></p>
+        <button id="pn-go" class="primary-btn block">Create it on GitHub</button>
       </div>
     </div>
     <div id="todo-sheet" class="sheet" aria-hidden="true">
@@ -2397,6 +2742,22 @@
         </div>
         <div id="od-text">
           <div id="od-now" class="od-now"></div>
+          <details id="od-api" class="od-upkeep od-api" hidden>
+            <summary>🔌 For programs in Linux <span id="od-api-sum" class="dim"></span></summary>
+            <label class="toggle"><input id="od-api-on" type="checkbox" /> <span>Let programs in the app's Linux use these models<small class="t-hint">Scripts and command-line tools can then ask a downloaded model without internet, the way they would ask OpenAI. Only programs on this phone that have the key can; nothing on your Wi-Fi reaches it. It uses battery while it writes, and a chat in the app always goes first. Claude Code, Antigravity and Codex stay as they are.</small></span></label>
+            <div id="od-api-box" hidden>
+              <p id="od-api-status" class="hint" aria-live="polite"></p>
+              <button id="od-api-stop" type="button" class="ghost-btn small danger" hidden>Stop this answer</button>
+              <div class="od-api-row"><span>Address <b id="od-api-url"></b></span><button id="od-api-copy-url" type="button" class="ghost-btn small">Copy</button></div>
+              <div class="od-api-row"><span>Key <b id="od-api-key"></b></span><button id="od-api-show" type="button" class="ghost-btn small">Show</button><button id="od-api-copy-key" type="button" class="ghost-btn small">Copy</button></div>
+              <label class="toggle"><input id="od-api-env" type="checkbox" /> <span>Give Linux the address and the key<small class="t-hint">As the variables CHRONICLE_AI_URL and CHRONICLE_AI_KEY, in the assistant's commands and in a terminal you open from now on. Every program there can then read the key. Claude Code, Antigravity and Codex are not given them.</small></span></label>
+              <div class="row gap-sm wrap">
+                <button id="od-api-try" type="button" class="ghost-btn small">Copy a test command</button>
+                <button id="od-api-new" type="button" class="ghost-btn small">New key</button>
+              </div>
+              <p class="hint">It takes GET /models and POST /chat/completions: streaming, tools, and pictures for a model that sees. One request at a time. It does not know response_format, embeddings or the Responses API. It answers while Chronicle is running.</p>
+            </div>
+          </details>
           <h3 class="section">For this phone</h3>
           <div id="od-picks" class="od-picks"></div>
           <h3 class="section">All text models</h3>
@@ -2484,6 +2845,7 @@
           <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
         </div>
         <p class="hint">An audio file, or a video's sound, becomes text on this phone – offline, nothing is uploaded. Then translate it with any model.</p>
+        <button id="open-interp" type="button" class="ghost-btn block btn-2line"><span class="b-ico">🌍</span><span class="b-txt"><b>Talk translator</b><small>Two people, two languages: speak in turn, each reads and hears it in their own</small></span><span class="chev">›</span></button>
         <p id="asr-web" class="hint" hidden>Transcribing runs in the Android app.</p>
         <div id="asr-get" class="asr-get" hidden>
           <b>Get a speech model once</b>
@@ -2539,6 +2901,46 @@
           <h3 class="section">🕘 Earlier transcripts</h3>
           <div id="asr-hist" class="menu-list"></div>
         </div>
+      </div>
+    </div>
+
+    <!-- Talk translator (decision 619): the phone lies between two people, the upper half is turned round -->
+    <div id="interp-sheet" class="sheet full" aria-hidden="true">
+      <div class="sheet-card interp-card">
+          <section id="interp-theirs" class="interp-half turned">
+            <div class="interp-log"></div>
+            <div class="interp-live" dir="auto" aria-live="polite"></div>
+            <div class="interp-acts">
+              <button type="button" class="interp-mic">🎤 <span class="interp-say"></span></button>
+              <button type="button" class="icon-btn interp-type" aria-label="Type instead">⌨</button>
+            </div>
+          </section>
+          <div class="interp-bar">
+            <div class="interp-langs">
+              <select id="interp-lang-mine" class="field small" aria-label="Your language"></select>
+              <button id="interp-swap" type="button" class="icon-btn small" aria-label="Swap the languages">⇄</button>
+              <select id="interp-lang-theirs" class="field small" aria-label="The other person's language"></select>
+              <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+            </div>
+            <details id="interp-more" class="interp-more">
+              <summary id="interp-sum">Options</summary>
+              <label class="asr-opt"><span class="dim">Translate with</span> <select id="interp-model" class="field small"></select></label>
+              <p id="interp-note" class="hint"></p>
+              <label class="toggle small"><input id="interp-speak" type="checkbox" /> <span>Read the translation aloud</span></label>
+              <label class="toggle small"><input id="interp-auto" type="checkbox" /> <span>Take turns by itself <span class="dim">(after one is translated, it listens to the other)</span></span></label>
+              <label class="toggle small"><input id="interp-online" type="checkbox" /> <span>Speech recognition may go online <span class="dim">(hears more languages, often better)</span></span></label>
+              <button id="interp-voices" type="button" class="ghost-btn small" hidden>🔊 Get more voices</button>
+              <p class="hint">Heard wrong? Tap the words to correct them. Tap a translation to hear it again. Nothing is kept when you close this, unless you choose to.</p>
+            </details>
+          </div>
+          <section id="interp-mine" class="interp-half">
+            <div class="interp-log"></div>
+            <div class="interp-live" dir="auto" aria-live="polite"></div>
+            <div class="interp-acts">
+              <button type="button" class="interp-mic">🎤 <span class="interp-say"></span></button>
+              <button type="button" class="icon-btn interp-type" aria-label="Type instead">⌨</button>
+            </div>
+          </section>
       </div>
     </div>
 
@@ -2713,17 +3115,22 @@
     <div id="od-history-sheet" class="sheet" aria-hidden="true">
       <div class="sheet-card">
         <div class="sheet-head">
-          <h2>🕘 Picture history</h2>
+          <h2>🕘 Pictures</h2>
           <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
         </div>
         <div id="odh-list-view">
           <div class="row gap-sm odh-filters">
-            <input id="odh-q" class="field" type="search" placeholder="Search the prompts" aria-label="Search the prompts" />
+            <input id="odh-q" class="field" type="search" placeholder="Search: words, a character…" aria-label="Search the pictures" />
             <select id="odh-model" class="field" aria-label="Model"></select>
           </div>
           <p id="odh-count" class="hint"></p>
           <div id="odh-grid" class="odh-grid"></div>
           <button id="odh-more" type="button" class="ghost-btn small" hidden>Show more</button>
+          <h3 class="section">In your chats</h3>
+          <p id="odh-chats-count" class="hint" aria-live="polite"></p>
+          <button id="odh-chats-go" type="button" class="ghost-btn small">🖼 Show the pictures in my chats</button>
+          <div id="odh-chats-grid" class="odh-grid"></div>
+          <button id="odh-chats-more" type="button" class="ghost-btn small" hidden>Show more</button>
           <h3 class="section">Keep</h3>
           <p class="hint">Every picture made on this phone (here, or by a chat model) is kept with what it was made with – in the app's own storage, never sent anywhere.</p>
           <label class="sampler-f">Keep <select id="odh-keep" class="field"></select></label>
@@ -2745,6 +3152,16 @@
             <button id="odh-share" type="button" class="ghost-btn small">↗ Share</button>
             <button id="odh-del" type="button" class="ghost-btn small danger">🗑 Delete</button>
             <button id="odh-back" type="button" class="ghost-btn small">‹ All pictures</button>
+          </div>
+        </div>
+        <div id="odh-chatpic" class="odh-detail" hidden>
+          <img id="odh-cimg" alt="" />
+          <p id="odh-cwhen" class="dim"></p>
+          <p id="odh-cwords"></p>
+          <div class="row gap-sm wrap">
+            <button id="odh-cgo" type="button" class="primary-btn small">💬 Go to it in the chat</button>
+            <button id="odh-cbig" type="button" class="ghost-btn small">⤴ Open, save or share</button>
+            <button id="odh-cback" type="button" class="ghost-btn small">‹ All pictures</button>
           </div>
         </div>
       </div>
@@ -2841,6 +3258,7 @@
         </div>
         <div id="fm-actions" class="menu-list">
           <button id="fm-new-chat" class="menu-item">＋ New chat in this folder</button>
+          <button id="fm-setup" class="menu-item">📝 Instructions and defaults… <span id="fm-setup-now" class="dim"></span></button>
           <button id="fm-rename" class="menu-item">✏️ Rename</button>
           <div class="menu-sep"></div>
           <button id="fm-delete" class="menu-item danger">🗑 Delete folder <span class="dim">– the chats stay</span></button>
@@ -2850,6 +3268,25 @@
           <div class="row gap">
             <button id="fm-rename-save" class="primary-btn">Save</button>
             <button id="fm-rename-cancel" class="ghost-btn">Cancel</button>
+          </div>
+        </div>
+        <!-- decision 614: folders like projects -->
+        <div id="fm-setup-box" data-guard hidden>
+          <label class="label" for="fm-prompt">Instructions for every chat in this folder</label>
+          <textarea id="fm-prompt" class="field" rows="5" maxlength="6000" placeholder="e.g. This is about my garden: heavy clay, north-facing. Keep answers short."></textarea>
+          <p class="hint">Sent with every message in this folder’s chats, on top of the persona’s own. A chat on Claude Code, Codex or Antigravity starts a new session with its next message after you change them.</p>
+          <label id="fm-persona-label" class="label" for="fm-persona">New chats start with this persona</label>
+          <select id="fm-persona" class="field"></select>
+          <label class="label" for="fm-model">New chats use this model</label>
+          <select id="fm-model" class="field"></select>
+          <div id="fm-files-row">
+            <label class="label" for="fm-files">Files of new chats</label>
+            <select id="fm-files" class="field"></select>
+          </div>
+          <p class="hint">These three are for chats started with “＋ New chat in this folder”. Chats already here stay as they are.</p>
+          <div class="row gap">
+            <button id="fm-setup-save" class="primary-btn">Save</button>
+            <button id="fm-setup-cancel" class="ghost-btn">Cancel</button>
           </div>
         </div>
       </div>
@@ -2865,7 +3302,7 @@
         <!-- where: every chat's workspace, the Linux shell's disk (read-only), the phone folder linked to this chat -->
         <div id="wsm-locs" class="wsm-locs" role="tablist" aria-label="Places">
           <button id="wsm-loc-ws" class="wsm-loc on" role="tab" title="Chats' workspaces">💬 Chats</button>
-          <button id="wsm-loc-linux" class="wsm-loc" role="tab" title="Linux files (read-only)" hidden>🐧 Linux</button>
+          <button id="wsm-loc-linux" class="wsm-loc" role="tab" title="Linux files" hidden>🐧 Linux</button>
           <button id="wsm-loc-phone" class="wsm-loc" role="tab" hidden>📱 <span id="wsm-loc-phone-name"></span></button>
         </div>
         <div class="wsm-pathbar">
@@ -2874,7 +3311,7 @@
           <button id="wsm-goto" class="icon-btn small" aria-label="Go to a path" hidden><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4z"/></svg></button>
         </div>
         <div id="wsm-summary" class="wsm-summary"></div>
-        <p id="wsm-note" class="hint wsm-note" hidden>Read-only: open, save to the phone or copy into this chat. No edit, delete or rename here.</p>
+        <p id="wsm-note" class="hint wsm-note" hidden>Open, save to the phone or copy into this chat – a folder is saved as one file. Under /root you can also delete and rename; sign-ins, keys and Linux itself are left alone.</p>
         <div id="wsm-places" class="wsm-places" hidden></div>
         <div class="row gap-sm wsm-tools">
           <input id="wsm-search" class="field search-field" type="search" placeholder="Search" autocomplete="off" />
@@ -2894,6 +3331,7 @@
             <button id="wsm-share" class="ghost-btn small">⤴ Share</button>
             <button id="wsm-tochat" class="ghost-btn small" hidden>📥 Copy into this chat</button>
             <button id="wsm-phone" class="ghost-btn small" hidden>📤 To phone folder</button>
+            <button id="wsm-rename" class="ghost-btn small" hidden>✎ Rename</button>
             <button id="wsm-del" class="danger-btn small">Delete</button>
           </div>
         </div>
@@ -2935,6 +3373,7 @@
           <button id="preview-download" class="ghost-btn">⬇ Download</button>
           <button id="preview-saveas" class="ghost-btn">💾 Save as…</button>
           <button id="preview-share" class="ghost-btn">⤴ Share</button>
+          <button id="preview-overview" class="ghost-btn" hidden>🎙 Audio overview…</button>
           <button id="preview-tochat" class="ghost-btn" hidden>📥 Copy into this chat</button>
           <button id="preview-delete" class="danger-btn">Delete</button>
         </div>
@@ -2949,6 +3388,7 @@
       <button id="vm-orb" class="vm-orb" aria-label="Talk / interrupt"><span></span></button>
       <div id="vm-status" class="vm-status"></div>
       <div id="vm-text" class="vm-text"></div>
+      <div id="vm-held" class="row gap-sm wrap vm-held" hidden><button id="vm-now" class="ghost-btn">↪ Use it now</button><button id="vm-drop" class="ghost-btn">✕ Drop it</button></div>
       <button id="vm-end" class="ghost-btn">✕ End voice mode</button>
     </div>
     <!-- a simple pick-one menu for the app's own questions (export as…, keep the picture?) -->

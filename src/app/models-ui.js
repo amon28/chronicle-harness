@@ -3,6 +3,7 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { $, el, hooks, iconOnly, state, toast } from './core.js';
 import { openSheet, persist } from './chatlist.js';
+import { sumProgress } from '../worknotice.js';
 import { saveSettings } from '../store.js';
 import { refreshModels, updateModelUI } from './composer.js';
 import { rerenderLast } from './render.js';
@@ -18,8 +19,9 @@ import { cancelOther, lanEngineNow, lanOffered, makeOnOther, paintEngineChoice, 
 import { cleanPath, getWorkspace, shotName, wsPut } from '../sandbox.js';
 import { blendBack, cleanEdge, edgeFor, focusArea, growMask, maskBits, maskBox, softEdge } from '../maskwork.js';
 import { ASR_MODELS, asrBroken } from '../asr.js';
+import { RP_SAMPLERS, RP_SAMPLER_HINT } from '../rpsamplers.js';
 import { chatImageAsk, turboSizes, mirrorUrl, engineOf, chipFit, chroniclePick, turboMemNote, IMAGE_MODELS, samplersFor, samplerFor, cutFrom1024, ownId, ownKind, ownModel, speedLines, MAX_REFS, ULTRAFIX_PROMPT, ultrafixSettings, ultrafixStrength, ultrafixable, ultrafixWhyNot, isDitFamily, customDims, editsWithPictures, startsFromPictures, guidesWithPictures, turboStarts, startWhyNot, SHARED_ENCODER, TURBO_ENCODER, TURBO_GUIDE, guideWhyNot, clampGuide, strideFor, OUT_STEPS, THINK_STEPS, UPSCALERS, clampCfg, cleanCfgPart, cfgStepsFor, clampSteps, clampStrength, cleanSampler, cleanSeed, imageDims, npuVariant, shapeOf, upscalerBuild, upscalerFor, npuCanMake, SAMPLERS, familyOf, samplerName, sidesFor, TEXT_MODELS, allTextModels, ctxChoices, customFromHf, deviceLine, draftFor, fileName, fmtBytes, ggufFiles, isHelperGguf, llamaWhere, isVisionGguf, customVisions, VISIONS, visionsFor, visionOn, customHelpers, memoryWarning, modelIdOf, moeShare, streamsHere, npuBuild, picksFor, ramFor, ramGb, searchGguf, settingsOf, HELPERS, helperFor, helperOn, nearestSteps, stepMenu, stepsFor, SCHEDULES, schedulesFor, scheduleFor, scheduleName, samplerWithSchedule, stepsForHeat, suggestedFile, timingLine, tuned, urlOf, whyNot } from '../ondevice.js';
-import { checkLoaded, llamaSpeedTest, loadedLocal, localBusy, npuMathInUse, onLocalChange, retryGpu, setBeforeNative, setOnLengthRefused, setOnModelInfo, syncOnDevice, unloadLocal } from '../localllm.js';
+import { checkLoaded, letAppFirst, llamaSpeedTest, loadedLocal, localBusy, npuMathInUse, onLocalChange, retryGpu, setBeforeNative, setOnLengthRefused, setOnModelInfo, syncOnDevice, unloadLocal } from '../localllm.js';
 
 const native = Capacitor.isNativePlatform();
 const Store = globalThis.__ocmModelStore || (native ? registerPlugin('ModelStore') : null);
@@ -63,6 +65,7 @@ function listen() {
   listening = Promise.all([
     Store.addListener('progress', (e) => {
       progress.set(e.id, { done: e.done, total: e.total });
+      tellProgress();
       paintRow(e.id);
     }),
     Store.addListener('finished', (e) => finished(e)),
@@ -75,12 +78,15 @@ const isText = (m) => allTextModels().some((x) => x.id === m.id);
 const syncCustom = () => syncOnDevice(od());
 const byId = (id) => all().find((m) => m.id === id);
 const busyCount = () => progress.size;
+/** Android 16's Live Update (decision 610). A model of several files is there as a whole and as the file coming in: once. */
+const tellProgress = () => hooks.workProgress?.('download', sumProgress([...progress].filter(([id]) => !/:\d+$/.test(id) || !progress.has(id.replace(/:\d+$/, ''))).map(([, p]) => p)));
 const waiters = new Map(); // download id → resolve({ ok, error, cancelled }) for downloads made one after another
 
 function finished(e) {
   const m = byId(e.id);
   progress.delete(e.id);
   hooks.localWork?.('download', busyCount());
+  if (progress.size) tellProgress();
   const w = waiters.get(e.id);
   if (w) {
     waiters.delete(e.id);
@@ -101,7 +107,7 @@ function finished(e) {
 async function download(m) {
   if (!Store) return toast('On-device models run in the Android app');
   if (progress.has(m.id)) return; // already coming in (a second tap on Add)
-  const why = device ? whyNot(m, device) : ''; // not read yet: no warning made of zeros
+  const why = device ? whyNot(m, device, onPhone.get(fileName(m))?.bytes) : ''; // not read yet: no warning made of zeros
   if (why && !confirm(`${m.name} ${why}. Download it anyway?`)) return;
   await listen();
   progress.set(m.id, { done: 0, total: m.size });
@@ -341,7 +347,6 @@ const storageEntries = () => [...all(), TURBO_GUIDE, TURBO_ENCODER, ...(device ?
 hooks.storageModel = (name) => {
   const m = storageEntries().find((x) => fileName(x) === name);
   if (m) return { label: m.name, kind: isText(m) || m.engine === 'helper' || m.engine === 'vision' ? 'text' : m.engine === 'asr' ? 'speech' : 'image' };
-  if (name === 'anima-loras') return { label: 'Anima Turbo LoRAs', kind: 'loras', keep: true };
   if (name === SHARED_ENCODER) return { label: 'Anima Turbo picture encoder (shared)', kind: 'image' };
   const own = (od().own || []).find((x) => x.id === name);
   if (own) return { label: own.name || name, kind: 'image' };
@@ -439,7 +444,7 @@ function row(m) {
     r.append(line);
   }
   if (asrBroken(m)) r.append(el('div', 'hint od-broken', `Not working: ${asrBroken(m)}.`)); // decision 461
-  const why = !installed(m) && device && whyNot(m, device);
+  const why = !installed(m) && device && whyNot(m, device, onPhone.get(fileName(m))?.bytes);
   if (why) r.append(el('div', 'hint od-why', `Not for this phone: ${why}`));
   else if (streamsHere(m, device)) r.append(el('div', 'hint od-streams', STREAMS_NOTE));
   const bar = el('div', 'od-bar');
@@ -803,6 +808,15 @@ function settingsPanel(m) {
   grid.append(num('Temperature', 'temperature', 0, 2, 0.05, 0.8), num('Top-K', 'topK', 1, 1000, 1, 40), num('Top-P', 'topP', 0.01, 1, 0.01, 0.95));
   if (m.engine === 'llama') grid.append(num('Min-P', 'minP', 0, 1, 0.01, 0.05), num('Repeat penalty', 'repeatPenalty', 0.5, 3, 0.05, 1));
   box.append(grid);
+  if (m.engine === 'llama') {
+    // decision 612: the same fold as in a chat's samplers
+    const fold = el('details', 'pc-adv sampler-rp');
+    fold.open = RP_SAMPLERS.some(([, name]) => s[name] != null);
+    const more = el('div', 'sampler-grid');
+    for (const [, name, label, min, max, step, def] of RP_SAMPLERS) more.append(num(label, name, min, max, step, def <= 0 ? 'off' : def));
+    fold.append(el('summary', '', 'Against repeats and clichés (DRY, XTC, Adaptive-P)'), el('p', 'hint', RP_SAMPLER_HINT), more);
+    box.append(fold);
+  }
   const reset = el('button', 'ghost-btn small', 'Reset to defaults');
   reset.onclick = () => {
     if (od().settings) delete od().settings[m.id];
@@ -827,7 +841,7 @@ function renderNow() {
   // decision 427: "npu (HTP0)"
   const npu = /^npu(?: \((.+?)\))?$/.exec(l?.backend || '');
   const where = !l?.backend ? '' : gpu ? ` · on the GPU${gpu[1] ? ` (${gpu[1]})` : ''}` : npu ? ` · on the NPU${npu[1] ? ` (${npu[1]})` : ''}` : ' · on the CPU';
-  line.append(el('span', null, l ? `In memory: ${l.name}${where}` : 'No text model in memory'));
+  line.append(el('span', null, l ? `In memory: ${l.name}${where}${hooks.localApiNow?.() ? ' · working for a program in Linux' : ''}` : 'No text model in memory'));
   if (l) {
     const b = el('button', 'ghost-btn small', localBusy() ? 'Let it go after this reply' : 'Let it go');
     b.title = 'Frees its memory now; the next reply loads it again';
@@ -1606,7 +1620,7 @@ async function hfRepo(repo, anchor) {
     const info = await ggufFiles(repo);
     box.innerHTML = '';
     if (info.gated) return box.append(el('p', 'hint', 'This model needs a Hugging Face sign-in (gated) – not supported.'));
-    if (!info.files.length) return box.append(el('p', 'hint', 'No single-file GGUF here (split models are not supported).'));
+    if (!info.files.length) return box.append(el('p', 'hint', 'No GGUF model here that can be downloaded (or a part of one is missing).'));
     const pick = suggestedFile(info.files, device, info);
     box.append(el('p', 'dim', [info.arch, info.license && `licence: ${info.license}`].filter(Boolean).join(' · ') || repo));
     for (const f of info.files) {
@@ -1615,7 +1629,7 @@ async function hfRepo(repo, anchor) {
       const streams = fits && !!device?.totalMem && ramFor(f.size) > ramGb(device); // an MoE from storage (decision 436)
       const helper = isHelperGguf(f); // decision 459: a helper for this repo's models, not one to chat with
       const vision = isVisionGguf(f); // decision 544: a vision file – the models here then read pictures
-      line.append(el('span', fits ? null : 'dim', `${helper ? `${f.path.split('/').pop()} · helper: guesses ahead for the models here` : vision ? `${f.path.split('/').pop()} · vision: lets the models here read pictures` : f.quant || f.path} · ${fmtBytes(f.size)}${f === pick && fits ? ' · suggested' : ''}${streams ? ' · runs from storage (slower)' : ''}${fits ? '' : ' · too big for this phone'}`));
+      line.append(el('span', fits ? null : 'dim', `${helper ? `${f.path.split('/').pop()} · helper: guesses ahead for the models here` : vision ? `${f.path.split('/').pop()} · vision: lets the models here read pictures` : f.quant || f.path} · ${fmtBytes(f.size)}${f.parts ? ` in ${f.parts.length} parts` : ''}${f === pick && fits ? ' · suggested' : ''}${streams ? ' · runs from storage (slower)' : ''}${fits ? '' : ' · too big for this phone'}`));
       const add = el('button', f === pick ? 'primary-btn small' : 'ghost-btn small', '⬇ Add');
       add.onclick = () => addHf(info, f);
       line.append(add);
@@ -1685,6 +1699,7 @@ setBeforeNative(() => {
 hooks.freeForSpeech = async () => {
   if (generating) throw new Error('an image is being made on this phone – wait for it, then transcribe');
   clearIdleStop();
+  await letAppFirst(); // a program in Linux using a phone model (decision 620)
   await letGo('speech');
 };
 // the engine that ran last (its key: kind, model, size patch…), for why the next start happens
@@ -1884,6 +1899,7 @@ async function makeHere({ prompt, negative = '', modelId = '', steps = 0, qualit
       if (e.preview) seen = `data:image/jpeg;base64,${e.preview}`;
       // step 0: the engine is getting ready (decision 355: its own counting is turned into the steps drawn)
       onStatus(e.step ? `Step ${e.step} of ${e.total}…` : 'Getting ready…');
+      if (e.step) hooks.workProgress?.('image', { done: e.step, total: e.total }); // decision 610
       live(e);
     });
     stillWanted();
@@ -1939,7 +1955,7 @@ async function makeHere({ prompt, negative = '', modelId = '', steps = 0, qualit
     const dit = isDitFamily(kind);
     // decision 458: an NPU build that refused, so the picture was made on the GPU/CPU (and at its sizes) – said
     if (chat && npuName && r.backend !== 'npu') notUsed.push(`the NPU (it refused: ${String(r.npuError || 'no reason given').slice(0, 120)}; made ${device?.opencl ? 'on the GPU' : 'on the CPU'} at ${r.width}×${r.height})`);
-    const out = { ...r, saved, convId: saved ? convId : '', b64: r.png, url: `data:image/png;base64,${r.png}`, png: undefined, model: m.name, modelId: m.id, style: m.style, steps: heat.steps, cfg: dit ? 1 : useCfg, ...(cfgSteps ? { cfgSteps, cfgPart: usePart } : {}), sampler: dit ? '' : useSampler, samplerName: dit ? 'its own sampler' : samplerName(useSampler), schedule: useSchedule, change, guide: follow, painted: !!from?.mask, ...(fit ? { maskEdge: fit.grow, closeUp: fit.area ? Math.round((fit.W / fit.area.w) * 10) / 10 : 0 } : {}), references: refs.length, ...(kind === 'animaturbo' ? { loras: useLoras, ...(useLoras.length ? { loraNote: r.lora || '' } : {}) } : {}), seconds: Math.round((Date.now() - t0) / 1000), where: r.backend === 'npu' ? 'on the NPU' : device?.opencl ? 'on the GPU' : 'on the CPU', npuName, ...(notUsed.length ? { notUsed } : {}) };
+    const out = { ...r, saved, madeIn: convId, convId: saved ? convId : '', b64: r.png, url: `data:image/png;base64,${r.png}`, png: undefined, model: m.name, modelId: m.id, style: m.style, steps: heat.steps, cfg: dit ? 1 : useCfg, ...(cfgSteps ? { cfgSteps, cfgPart: usePart } : {}), sampler: dit ? '' : useSampler, samplerName: dit ? 'its own sampler' : samplerName(useSampler), schedule: useSchedule, change, guide: follow, painted: !!from?.mask, ...(fit ? { maskEdge: fit.grow, closeUp: fit.area ? Math.round((fit.W / fit.area.w) * 10) / 10 : 0 } : {}), references: refs.length, ...(kind === 'animaturbo' ? { loras: useLoras, ...(useLoras.length ? { loraNote: r.lora || '' } : {}) } : {}), seconds: Math.round((Date.now() - t0) / 1000), where: r.backend === 'npu' ? 'on the NPU' : device?.opencl ? 'on the GPU' : 'on the CPU', npuName, ...(notUsed.length ? { notUsed } : {}) };
     // kept in the picture history (decision 320); waited for, so a batch does not pile up copies in memory
     // – not a picture made for another phone (decision 322): its prompt is that person's
     if (!forOther) await remember(out, { prompt, negative });
@@ -1987,7 +2003,11 @@ async function ultrafixPicture(r, m, { prompt = '', negative = '', settings = {}
     clearIdleStop();
     onStatus('UltraFix: getting ready…');
     startSub = await onEngineStart((why) => onStatus(`UltraFix: starting the image engine (${why})…`));
-    sub = await Dream.addListener('progress', (e) => e.id === id && onStatus(`UltraFix: step ${e.step} of ${e.total}… (each step is every tile of the picture)`));
+    sub = await Dream.addListener('progress', (e) => {
+      if (e.id !== id) return;
+      onStatus(`UltraFix: step ${e.step} of ${e.total}… (each step is every tile of the picture)`);
+      if (e.step) hooks.workProgress?.('image', { done: e.step, total: e.total });
+    });
     stillWanted();
     const t0 = Date.now();
     const res = await Dream.generate({

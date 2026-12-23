@@ -5,10 +5,14 @@ import { picDataUrl, setPicImg } from '../picstore.js';
 import { el, groupMembers, hooks, iconOnly, personaById, pref, state, toast, userPersona } from './core.js';
 import { persist } from './chatlist.js';
 import { openImageViewer } from './extras.js';
-import { castPicKeys, cleanCast, cleanLook, MAX_CAST, MAX_CAST_PICS, picRequest, picTags, PIC_NEGATIVE } from '../rppics.js';
+import { castPicsToDrop, cleanCast, cleanLook, MAX_CAST, MAX_CAST_PICS, picRequest, picTags, PIC_NEGATIVE } from '../rppics.js';
 import { loraLabel } from '../loras.js';
-import { EXPRESSIONS_MAX, cleanExpressions, moodEmoji, moodPrompt, moodsOf, portraitKey, portraitMood } from '../rpmoods.js';
+import { EXPRESSIONS_MAX, cleanExpressions, moodAnchors, moodClue, moodEmoji, moodPrompt, moodText, moodsOf, nearestMood, portraitKey, portraitMood } from '../rpmoods.js';
 import { art } from '../store.js';
+import { cosine, loadEmbedder } from '../embed.js';
+import { sigOf } from '../stages.js';
+import { logError } from '../errorlog.js';
+import { voicePick } from './readvoices.js';
 
 /** 'off' | 'tap' | 'auto' */
 export const picsMode = () => (['off', 'tap', 'auto'].includes(pref('rpPics')) ? pref('rpPics') : 'tap');
@@ -217,10 +221,9 @@ export async function keepCastPic(url) {
   await art.put(key, await shrinkPic(url));
   return key;
 }
-/** The pictures a look no longer keeps (a row taken out, a picture removed) go from the store. */
-export function dropCastPics(oldLook, newLook) {
-  const keep = new Set(castPicKeys(newLook));
-  for (const k of castPicKeys(oldLook)) if (!keep.has(k)) art.remove(k).catch(() => {});
+/** The pictures a look (of the character with this id) no longer keeps – a row taken out, a picture removed – go from the store. */
+export function dropCastPics(oldLook, newLook, id) {
+  for (const k of castPicsToDrop(oldLook, newLook, (state.settings.personas || []).filter((p) => p.id !== id))) art.remove(k).catch(() => {});
 }
 hooks.keepCastPic = keepCastPic;
 hooks.dropCastPics = dropCastPics;
@@ -294,7 +297,7 @@ function castEditor(rows, lib, look) {
   const box = el('details', 'look-cast');
   box.open = rows.length > 0;
   const sum = el('summary', null, `👥 Cast – other characters in this card${rows.length ? ` (${rows.length})` : ''}`);
-  box.append(sum, el('p', 'hint', 'For a card with more than one character. A picture that names one of them (full or first name, or one of their other names) gets their words and LoRA instead of the card’s appearance; two named, both. Model, shape and art style stay the card’s. Pictures only – nothing here goes into the chat. A row with the card’s own character’s name holds that character’s pictures: tapping their name in the chat shows those first.'));
+  box.append(sum, el('p', 'hint', 'For a card with more than one character. A picture that names one of them (full or first name, or one of their other names) gets their words and LoRA instead of the card’s appearance; two named, both. Model, shape and art style stay the card’s. Their voice is used when a reply is read aloud. Nothing here goes into the chat. A row with the card’s own character’s name holds that character’s pictures: tapping their name in the chat shows those first.'));
   const list = el('div', 'cast-rows');
   const live = [];
   const add = (r = {}, open = true) => {
@@ -342,7 +345,9 @@ function castEditor(rows, lib, look) {
     neg.maxLength = 300;
     neg.placeholder = 'Leave out (optional)';
     neg.value = r.negative || '';
-    const it = { row, name, aliases, words, lora, w, seed, neg, extra: (r.loras || []).slice(1), pics: [...(r.pics || [])], fresh: new Set() };
+    // decision 613: how they sound when a reply is read aloud
+    const voice = voicePick({ title: 'Voice', value: r.voice, none: 'the character’s own voice', sample: () => `Hi, I'm ${name.value.trim() || 'someone in this story'}. This is how I sound.` });
+    const it = { row, name, aliases, words, lora, w, seed, neg, voice, extra: (r.loras || []).slice(1), pics: [...(r.pics || [])], fresh: new Set() };
     // decision 527: their pictures – kept in the store at once, taken out of it when the card is saved without them
     const keep = async (url) => {
       if (it.pics.length >= MAX_CAST_PICS) return toast(`At most ${MAX_CAST_PICS} pictures each`);
@@ -407,13 +412,13 @@ function castEditor(rows, lib, look) {
     lr.append(lora, w, seed);
     name.addEventListener('input', () => (rname.textContent = name.value.trim() || 'New character'));
     words.addEventListener('input', () => (rwords.textContent = words.value));
-    row.append(rsum, head, aliases, castPicStrip(it, keep), words, lr, neg, out);
+    row.append(rsum, head, aliases, castPicStrip(it, keep), words, lr, neg, voice.box, out);
     live.push(it);
     list.append(row);
     sum.textContent = `👥 Cast – other characters in this card (${live.length})`;
     return it;
   };
-  const rowOf = (it) => cleanCast([{ name: it.name.value, aliases: it.aliases.value, words: it.words.value, loras: [...(it.lora.value ? [{ file: it.lora.value, strength: it.w.value }] : []), ...it.extra], seed: it.seed.value, negative: it.neg.value, pics: it.pics }])[0];
+  const rowOf = (it) => cleanCast([{ name: it.name.value, aliases: it.aliases.value, words: it.words.value, loras: [...(it.lora.value ? [{ file: it.lora.value, strength: it.w.value }] : []), ...it.extra], seed: it.seed.value, negative: it.neg.value, pics: it.pics, voice: it.voice.read() }])[0];
   for (const r of rows) add(r, rows.length <= 3); // a few: open; many: folded
   const more = el('button', 'ghost-btn small cast-add', '+ Character');
   more.type = 'button';
@@ -424,11 +429,55 @@ function castEditor(rows, lib, look) {
 
 // ---------- the look editor (characters and your personas) ----------
 
+/** ✨ under Appearance (decision 613): a model reads the description and writes the words; Undo puts back what was there. */
+function appearanceButton(words, describe) {
+  const row = el('div', 'row gap-sm wrap look-ai');
+  const go = el('button', 'ghost-btn small look-ai-go', '✨ From the description');
+  go.type = 'button';
+  const undo = el('button', 'ghost-btn small look-ai-undo', '↩ Undo');
+  undo.type = 'button';
+  undo.hidden = true;
+  const status = el('p', 'hint look-ai-status');
+  status.hidden = true;
+  const say = (t) => {
+    status.textContent = t;
+    status.hidden = !t;
+  };
+  const put = (v) => {
+    words.value = v;
+    words.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  let before = null;
+  go.onclick = async () => {
+    go.disabled = true;
+    say('Reading the description…');
+    try {
+      const got = await describe();
+      if (!got) return say('The description says nothing about how they look.');
+      before = words.value;
+      put(got);
+      undo.hidden = false;
+      say('Written from the description – check it, then Save.');
+    } catch (e) {
+      say(`Could not write it: ${e.message || e}`);
+    } finally {
+      go.disabled = false;
+    }
+  };
+  undo.onclick = () => {
+    put(before ?? '');
+    undo.hidden = true;
+    say('');
+  };
+  row.append(go, undo);
+  return [row, status];
+}
+
 /**
  * Fills a <details> with the look's fields and gives back read() → the look (or undefined). The models and LoRAs are
  * the ones on this phone (models-ui's imageChoices).
  */
-export function lookEditor(box, look = {}, { portraitsFor, onPortraits, onAvatar } = {}) {
+export function lookEditor(box, look = {}, { portraitsFor, onPortraits, onAvatar, describe } = {}) {
   const l = cleanLook(look) || {};
   box.querySelector('.look-body')?.remove();
   const body = el('div', 'look-body');
@@ -441,6 +490,7 @@ export function lookEditor(box, look = {}, { portraitsFor, onPortraits, onAvatar
   words.placeholder = 'e.g. 1girl, silver hair, long braid, green eyes, black coat, freckles';
   words.value = l.words || '';
   body.append(el('label', 'label', 'Appearance (comma-separated English words)'), words);
+  if (describe) body.append(...appearanceButton(words, describe));
   // decision 431: how every picture of a chat with them is drawn, also scenes and pictures they are not in
   const style = el('textarea', 'field look-style');
   style.rows = 2;
@@ -758,7 +808,7 @@ export function removePortraits(p) {
     portraitUrls.delete(portraitKey(p.id, m));
     art.remove(portraitKey(p.id, m)).catch(() => {});
   }
-  dropCastPics(p.look, null); // and its cast's pictures (decision 527)
+  dropCastPics(p.look, null, p.id); // and its cast's pictures (decision 527)
 }
 
 /** 'off' | 'avatar' | 'big' */
@@ -766,16 +816,57 @@ export const portraitsMode = () => (['off', 'avatar', 'big'].includes(pref('rpPo
 
 /**
  * A finished reply shows its mood's portrait: as the reply's avatar, and with "big" also beside the text. av: the
- * avatar element; after: the element the big portrait goes after.
+ * avatar element; after: the element the big portrait goes after. msg: the reply, for a mood found by meaning.
  */
-export function showPortrait(p, text, av, after) {
+export function showPortrait(p, text, av, after, msg = null) {
   const mode = portraitsMode();
   if (mode === 'off' || !p?.id) return;
-  const mood = portraitMood(text, p.look?.portraits, p.look?.expressions);
-  if (!mood) return;
+  const drawn = p.look?.portraits || [];
+  // decision 613: none of the mood words are in it – smart memory's model compares what it means, once per reply
+  const unsure = msg && pref('smartMemory') && drawn.some((m) => m !== 'neutral') && !moodClue(text, p.look?.expressions).sure;
+  const kept = unsure && msg.mood?.of === sigOf(text) && drawn.includes(msg.mood.m) ? msg.mood.m : null;
+  const mood = kept || portraitMood(text, drawn, p.look?.expressions);
+  if (mood) paintPortrait(p, mood, av, after, mode);
+  if (!unsure || msg.mood?.of === sigOf(text) || state.current?.messages?.at(-1) !== msg) return; // only the newest: an old chat is not read again
+  if (msg.streaming || comparing.get(msg) === text) return; // drawn again meanwhile, or it could not be asked
+  comparing.set(msg, text);
+  moodByMeaning(p, text).then((m) => {
+    if (m === undefined || msg.content !== text) return;
+    msg.mood = { of: sigOf(text), ...(m ? { m } : {}) };
+    const conv = state.current?.messages?.includes(msg) && state.current;
+    if (conv?.messages.some((x) => !x.greeting)) persist(conv); // (a chat with only a greeting is not kept yet)
+    if (m && m !== mood && av.isConnected) paintPortrait(p, m, av, after, mode);
+  });
+}
+const anchorVecs = new Map(); // the moods' sentences → their vectors
+const comparing = new WeakMap(); // message → the text asked about
+const asked = new WeakSet();
+/** → a mood, null (nothing stands out), or undefined when it could not be asked. */
+async function moodByMeaning(p, text) {
+  const t = moodText(text);
+  if (!t) return null;
+  try {
+    const embed = await loadEmbedder();
+    const anchors = moodAnchors(p.look?.portraits || [], p.look?.expressions);
+    const unit = (v) => {
+      const l = Math.hypot(...v) || 1;
+      return Array.from(v, (x) => x / l);
+    };
+    const fresh = anchors.filter(([, s]) => !anchorVecs.has(s));
+    if (fresh.length) (await embed(fresh.map(([, s]) => s), 'document')).forEach((v, i) => anchorVecs.set(fresh[i][1], unit(v)));
+    const q = unit((await embed([t], 'query'))[0]);
+    return nearestMood(anchors.map(([m, s]) => [m, cosine(q, anchorVecs.get(s))]));
+  } catch (e) {
+    if (!asked.has(p)) logError('app', `A reply's mood could not be compared by meaning: ${e?.message || e}`); // the calm portrait stays
+    asked.add(p);
+    return undefined;
+  }
+}
+function paintPortrait(p, mood, av, after, mode) {
   const key = portraitKey(p.id, mood);
+  av.dataset.want = mood;
   const put = (u) => {
-    if (!u) return;
+    if (!u || av.dataset.want !== mood) return; // the picture read last is not always the one wanted last
     av.innerHTML = '';
     av.style.background = '';
     const img = el('img');
@@ -783,7 +874,8 @@ export function showPortrait(p, text, av, after) {
     img.alt = '';
     av.append(img);
     av.dataset.mood = mood;
-    if (mode === 'big' && after?.isConnected !== false && !after?.parentNode?.querySelector(':scope > .rp-portrait')) {
+    after?.parentNode?.querySelector(':scope > .rp-portrait')?.remove();
+    if (mode === 'big') {
       const big = el('img', 'rp-portrait');
       big.src = u;
       big.alt = `${p.name} – ${mood}`;
@@ -821,6 +913,9 @@ export function openGallery(conv) {
   box.setAttribute('role', 'dialog');
   const head = el('div', 'pic-gallery-head');
   head.append(el('b', null, `🖼 Pictures in this chat (${pics.length})`));
+  const all = el('button', 'ghost-btn small', '🔍 All chats'); // find one by its words, in every chat (decision 619)
+  all.onclick = () => (box.remove(), hooks.openPictureHistory?.());
+  head.append(all);
   const x = el('button', 'icon-btn pic-gallery-close', '✕');
   x.setAttribute('aria-label', 'Close');
   x.onclick = () => box.remove();

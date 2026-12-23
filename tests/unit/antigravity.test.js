@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { appendMeta, AGY_ID, AGY_SIGN_IN, agyBridge, agyBypassPick, agyPictures, agyPicturesCmd, agyUsageCmd, movedPictures, parseAgyPictures, parseAgyUsage, agyEntry, agyErrorText, agyInstallCmd, agyInstallScript, agyStatusCmd, parseAgyStatus } from '../../src/antigravity.js';
+import { agyCleanCmd, agyDeleteChats, agyListed, agyTooOld, ownFailure, setAgyCompact, appendMeta, AGY_ID, AGY_SIGN_IN, agyBridge, agyBypassPick, agyPictures, agyPicturesCmd, agyUsageCmd, movedPictures, parseAgyPictures, parseAgyUsage, agyEntry, agyErrorText, agyInstallCmd, agyInstallScript, agyStatusCmd, parseAgyStatus } from '../../src/antigravity.js';
 import { AcpClient, toolOutput } from '../../src/acp.js';
 import { bridgeSecret } from '../../src/claudecode.js';
 import { isAgentPrivate, isClaudePrivate } from '../../src/claudesecrets.js';
@@ -190,5 +190,46 @@ describe('the persona in the system prompt (decision 598)', () => {
     expect(appendMeta(null, 'You are Lia.')).toEqual({ antigravity: { systemPrompt: { append: 'You are Lia.' } } });
     expect(appendMeta({ a: 1, antigravity: { b: 2 } }, 'x')).toEqual({ a: 1, antigravity: { b: 2, systemPrompt: { append: 'x' } } });
     expect(appendMeta(null, '')).toBe(null);
+  });
+});
+
+describe('when it summarizes a long chat (decision 624)', () => {
+  it('goes to it as its own variable when it starts, only a value from the list; its own point by default', async () => {
+    const line = async () => {
+      let cmd = '';
+      await agyBridge.start({ exec: async (c) => ((cmd = c), { output: '@@FAIL start' }) }).catch(() => {});
+      return /secret|printf .*setsid/.exec(cmd) && cmd.split('\n').find((l) => l.includes('setsid nohup'));
+    };
+    expect(await line()).toContain('AGY_CLI_DISABLE_AUTO_UPDATE=true setsid');
+    expect(setAgyCompact('90%')).toBe('90%');
+    expect(await line()).toContain("AGY_CLI_AUTO_COMPACT_OVERRIDE='90%' setsid");
+    expect(setAgyCompact("9'; rm -rf /")).toBe('');
+    expect(await line()).not.toContain('COMPACT');
+  });
+  it('knows a version too old for it', () => {
+    expect(['1.5.31', '1.4.99', '0.9'].map((v) => agyTooOld(v))).toEqual([true, true, true]);
+    expect(['1.5.32', '1.6.2', '1.10.0', '2.0', '', 'x'].map((v) => agyTooOld(v))).toEqual([false, false, false, false, false, false]);
+  });
+});
+
+describe('its saved chats, deleted by its own command (decision 625)', () => {
+  const id = (n) => `0199a213-81a0-7b6c-9a55-3c1d5e7f9a0${n}`;
+  it('only ids go into a command, and only what it lists', async () => {
+    expect(agyCleanCmd([id(1), '$(x)', 'all'])).toContain(`clean --yes ${id(1)} 2>&1`);
+    const table = `ID        SIZE\n${id(1)}  3 MB\n  0199a213-81a0-7b6c-9a55-3c1d5e7f9a02  1 MB\n`;
+    expect(agyListed(table, [id(1), id(2), id(3)])).toEqual([id(1), id(2)]);
+    const ran = [];
+    const exec = async (cmd) => (ran.push(cmd.split('\n')[0]), { output: table + '@@EXIT 0\n' });
+    await agyDeleteChats([id(2)], { exec });
+    expect(ran).toEqual(['# ocm-agy chats', '# ocm-agy clean']);
+    // nothing it lists: no `clean` without an id (that would be all of them)
+    await expect(agyDeleteChats([id(9)], { exec })).rejects.toThrow('does not list these');
+    expect(ran.length).toBe(3);
+  });
+  it('says what went wrong, never an e-mail address', () => {
+    expect(ownFailure('Codex', 'ok\n@@EXIT 0')).toBe('');
+    expect(ownFailure('Codex', 'signed in as a@b.co\nno such session\n@@EXIT 2')).toBe('Codex did not delete them: no such session');
+    expect(ownFailure('Codex', '@@NONE')).toContain('is not installed');
+    expect(ownFailure('Codex', '')).toBe('Codex did not delete them');
   });
 });

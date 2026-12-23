@@ -334,6 +334,7 @@ public class SpeechPlugin extends Plugin {
             return;
         }
         final String lang = call.getString("lang");
+        final boolean offline = Boolean.TRUE.equals(call.getBoolean("offline", false));
         final long pause = Math.max(1000, Math.min(5000, call.getInt("pause", 1500)));
         main.post(() -> {
             try {
@@ -379,12 +380,27 @@ public class SpeechPlugin extends Plugin {
                 i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, pause);
                 i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, pause);
                 if (lang != null && !lang.isEmpty()) i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang);
+                // the talk translator (decision 619): nothing said goes over the network unless it was allowed
+                if (offline) i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
                 live.startListening(i);
                 call.resolve();
             } catch (Exception e) {
                 call.reject(String.valueOf(e.getMessage()));
             }
         });
+    }
+
+    /** { on }: the screen does not go dark while the talk translator is open (decision 619). */
+    @PluginMethod
+    public void keepScreen(PluginCall call) {
+        final boolean on = Boolean.TRUE.equals(call.getBoolean("on", false));
+        main.post(() -> {
+            android.app.Activity a = getActivity();
+            if (a == null) return;
+            if (on) a.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            else a.getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        });
+        call.resolve();
     }
 
     /** Stop hearing, but let the recogniser hand over what it has: liveResult or liveEnd follows. */

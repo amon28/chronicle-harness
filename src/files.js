@@ -1,10 +1,11 @@
 // Turning picked files into chat attachments.
 //  - images  → resized JPEG data URLs (sent as image parts to vision models)
-//  - PDFs    → text extracted on-device with pdf.js (works with every model)
+//  - PDFs    → text extracted on-device with pdf.js (works with every model); a scan's pages become pictures (scanpdf.js)
 //  - text / code / data files → read as UTF-8 text
 // Text attachments are inlined into the user message, like pasting the file.
 
 import { unzipSync } from 'fflate';
+import { SCAN_SIDE, looksScanned, pageRanges, scanText } from './scanpdf.js';
 
 export const MAX_FILE_BYTES = 10 * 1024 * 1024; // refuse anything bigger
 export const MAX_ZIP_BYTES = 50 * 1024 * 1024;
@@ -161,6 +162,84 @@ function loadPdfjs() {
   return pdfjsPromise;
 }
 
+// The decoders pdf.js keeps apart, for the black-and-white (fax, JBIG2) and JPEG 2000 pictures most scanners write: it asks
+// for them by name, and the built app has them under names of its own (decision 614). Read here, not in the worker, which
+// would need one folder address for all of them.
+class ScanDecoders {
+  async fetch({ filename }) {
+    const url = {
+      'jbig2.wasm': () => import('pdfjs-dist/wasm/jbig2.wasm?url'),
+      'openjpeg.wasm': () => import('pdfjs-dist/wasm/openjpeg.wasm?url'),
+    }[filename];
+    if (!url) throw new Error(`${filename} is not in the app`);
+    const r = await fetch((await url()).default);
+    if (!r.ok) throw new Error(`${filename} could not be read`);
+    return new Uint8Array(await r.arrayBuffer());
+  }
+}
+
+/** Pages of a PDF as JPEG pictures, one at a time. → [{ page, bytes, src, width, height }] (decision 614) */
+export async function pdfPagesToImages(data, pages, { max = SCAN_SIDE, onPage } = {}) {
+  const pdfjs = await loadPdfjs();
+  // pdf.js hands the bytes to its worker and empties the array: it gets a copy
+  const task = pdfjs.getDocument({ data: data.slice(), BinaryDataFactory: ScanDecoders, useWorkerFetch: false });
+  try {
+    const doc = await task.promise;
+    const out = [];
+    for (const p of pages) {
+      onPage?.(out.length + 1, pages.length);
+      const page = await doc.getPage(p);
+      const one = page.getViewport({ scale: 1 });
+      const vp = page.getViewport({ scale: max / Math.max(one.width, one.height) });
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(vp.width));
+      c.height = Math.max(1, Math.round(vp.height));
+      await page.render({ canvas: c, viewport: vp, background: 'white' }).promise;
+      const blob = await new Promise((resolve) => c.toBlob(resolve, 'image/jpeg', 0.8));
+      if (!blob) throw new Error(`Page ${p} could not be drawn`);
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      out.push({ page: p, bytes, src: toDataUrl(bytes, 'image/jpeg'), width: c.width, height: c.height });
+      c.width = c.height = 0; // a canvas keeps its memory until the next clean-up: twenty pages add up
+      page.cleanup();
+    }
+    return out;
+  } finally {
+    await task.destroy();
+  }
+}
+
+/** The attachments for the chosen pages of a scan: the file itself, then a picture per page. */
+export async function scanAttachments(scan, pages, { onPage } = {}) {
+  const shots = await pdfPagesToImages(scan.bytes, pages, { onPage });
+  const stem = scan.name.replace(/\.pdf$/i, '');
+  const wide = String(scan.pageCount).length;
+  return [
+    scanFile(scan, pages),
+    ...shots.map((s) => ({
+      kind: 'image',
+      name: `${stem}-page-${String(s.page).padStart(wide, '0')}.jpg`,
+      src: s.src,
+      bytes: s.bytes,
+      mime: 'image/jpeg',
+      note: `page ${s.page} of ${scan.pageCount} of ${scan.name}`,
+    })),
+  ];
+}
+/** The scanned file as an attachment of its own: the model is told what it is, and which pages it was given. */
+export const scanFile = (scan, pages = []) => ({
+  kind: 'file',
+  binary: true,
+  name: scan.name,
+  size: scan.size,
+  lang: '',
+  note: `PDF, scanned, ${scan.pageCount} page${scan.pageCount === 1 ? '' : 's'}`,
+  scan: { pageCount: scan.pageCount, pages },
+  text: scanText({ ...scan, pages }),
+  truncated: false,
+  // a big one is in the chat's folder already
+  ...(scan.inFolder ? { inFolder: true } : { bytes: scan.bytes }),
+});
+
 const OFFICE = /^(docx|xlsx|pptx|odt|ods|odp)$/;
 const xmlText = (x) => x.replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n)).replace(/&amp;/g, '&');
 // Excel keeps a date as a day count (45292 is 2024-01-01) and says only in its style that it is one: the number formats
@@ -258,13 +337,17 @@ async function pdfToText(file) {
   return pdfBytesToText(new Uint8Array(await file.arrayBuffer()));
 }
 
-/** A PDF's text, page by page (also for fetch_url, decision 270). → { text, pageCount, pagesRead, empty } */
+/**
+ * A PDF's text, page by page (also for fetch_url, decision 270). → { text, pageCount, pagesRead, empty, chars, blank }
+ * blank: the pages read that hold no text – scans or pictures (decision 614).
+ */
 export async function pdfBytesToText(data, max = MAX_TEXT_CHARS) {
   const MAX = max;
   const pdfjs = await loadPdfjs();
   const task = pdfjs.getDocument({ data });
   const doc = await task.promise;
   const pages = [];
+  const blank = [];
   let total = 0;
   for (let p = 1; p <= doc.numPages; p++) {
     const page = await doc.getPage(p);
@@ -281,20 +364,23 @@ export async function pdfBytesToText(data, max = MAX_TEXT_CHARS) {
     if (line) lines.push(line);
     const text = lines.join('\n').replace(/[ \t]+\n/g, '\n').trim();
     pages.push(`--- Page ${p} ---\n${text}`);
+    if (!text) blank.push(p);
     total += text.length;
     if (total > MAX) break;
   }
   const pageCount = doc.numPages;
   await task.destroy();
-  return { text: pages.join('\n\n'), pageCount, pagesRead: pages.length, empty: total === 0 };
+  return { text: pages.join('\n\n'), pageCount, pagesRead: pages.length, empty: total === 0, chars: total, blank };
 }
 
 /**
  * Convert a File into an attachment.
  * Returns { kind:'image', name, src } or { kind:'file', name, size, lang, text, note, truncated }.
+ * With scans: true a PDF whose pages are pictures comes back as { kind:'scan', name, size, bytes, pageCount, chars, text }:
+ * the caller asks which pages to send (decision 614).
  * Throws Error with a user-facing message when the file can't be used.
  */
-export async function readAttachment(file, { allowImages, tools = true }) {
+export async function readAttachment(file, { allowImages, tools = true, scans = false }) {
   if (isZip(file) && !OFFICE.test(ext(file.name))) return readZip(file);
   if (file.size > MAX_FILE_BYTES) throw new Error(`${file.name} is too large to attach (${fmtBytes(file.size)}, max 10 MB) – on the phone, 📎 › Attach a file or image takes any size (a big file goes into the chat's folder)`);
 
@@ -319,10 +405,11 @@ export async function readAttachment(file, { allowImages, tools = true }) {
     note = r.note;
   } else if (isPdf(file)) {
     const r = await pdfToText(file);
+    if (scans && looksScanned(r.chars, r.pageCount)) return { kind: 'scan', name: file.name, size: file.size, bytes: bytes0, pageCount: r.pageCount, chars: r.chars, text: r.empty ? '' : r.text };
     if (r.empty) throw new Error(`${file.name} has no selectable text (it may be a scanned PDF). Try a screenshot with a vision model instead.`);
     text = r.text;
     // what the text copy leaves out (decision 275)
-    note = `PDF, ${r.pageCount} page${r.pageCount === 1 ? '' : 's'}${r.pagesRead < r.pageCount ? `, text of pages 1–${r.pagesRead} only` : ''}, text only – figures, diagrams and the layout of formulas are not included`;
+    note = `PDF, ${r.pageCount} page${r.pageCount === 1 ? '' : 's'}${r.pagesRead < r.pageCount ? `, text of pages 1–${r.pagesRead} only` : ''}, text only – figures, diagrams and the layout of formulas are not included${r.blank.length ? `; ${r.blank.length === 1 ? 'page' : 'pages'} ${pageRanges(r.blank)} ${r.blank.length === 1 ? 'has' : 'have'} no text (a scan or a picture)` : ''}`;
   } else {
     const bytes = bytes0;
     const u16 = utf16Kind(bytes, file.name);
@@ -391,11 +478,17 @@ async function readZip(file) {
 /** How a text attachment is presented to the model inside the user message. */
 export function fileToPrompt(f, toolsOn) {
   if (f.video) return `<video name="${f.name}" info="${f.note || ''}">\n${f.text}\n</video>`; // recorded into the chat's folder (decision 229)
+  if (f.scan) {
+    // a scanned PDF (decision 614): its pages went along as pictures; the file is there for the tools
+    const at = f.inWorkspace ? `/workspace/${f.inWorkspace}` : f.inFolder ? `/workspace/uploads/${f.name}` : '';
+    return `<file name="${f.name}"${toolsOn && at ? ` path="${at}"` : ''} info="${f.note || ''}">\n${f.text}${toolsOn && at ? `\nThe file is ${at}. To see another page, turn it into a picture there (e.g. pdftoppm, if you have the shell) and look at it with view_images.` : ''}\n</file>`;
+  }
   if (f.inFolder) return `<file name="${f.name}" info="${f.note || ''}">\n${f.text}\n</file>`; // a big file put in the chat's folder (decision 249)
   if (f.zip) {
     if (toolsOn) return `<archive name="${f.name}" extracted_to="/workspace/${f.folder}/" info="${f.note}">\n${f.listing.split('\n').slice(0, 300).join('\n')}\n</archive>`;
     return `<archive name="${f.name}" info="${f.note}${f.truncated ? ', text truncated' : ''}">\n${f.text || '(no text files)'}\n</archive>`;
   }
+  if (f.missing) return `<file name="${f.name}" info="${f.note}">\n${f.text}\n</file>`; // named in a chat brought over from another app (decision 614)
   if (f.binary) {
     // a stub, never the bytes (decision 275)
     const how = `read it with run_python${f.hint ? ` (${f.hint})` : ''} or the shell, if it is on`;

@@ -19,6 +19,11 @@ import androidx.lifecycle.LifecycleOwner;
 final class Launch {
     private Launch() {}
 
+    /** Is the screen started again with an intent it was already given: rebuilt by Android, or opened from the recent apps? */
+    static boolean again(boolean rebuilt, int flags) {
+        return rebuilt || (flags & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
+    }
+
     /** How many of this app's screens are started (visible) now: MainActivity, the Chub browser over it… */
     private static int started;
     private static boolean watching;

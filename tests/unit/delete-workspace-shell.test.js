@@ -2,6 +2,7 @@
 // files (shell/work/<chat>, and shell/phone/<chat> for a mirrored phone folder). Left behind, the files come back
 // into the chat with the next shell command, and a deleted chat's files stay on the phone for ever.
 import { describe, it, expect, beforeEach } from 'vitest';
+import './helpers/fakeidb.js';
 import { fakeFs } from './helpers/fakefs.js';
 import { syncWork } from '../../src/bridge.js';
 import * as shellfs from '../../src/shellfs.js';

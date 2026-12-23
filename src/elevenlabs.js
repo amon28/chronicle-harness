@@ -128,7 +128,8 @@ export function elevenAudio(text, voice, { before = '', after = '' } = {}) {
     p.catch(() => kept.delete(id));
   }
   kept.set(id, p);
-  if (kept.size > 24) kept.delete(kept.keys().next().value);
+  // decision 613: a reply in several voices is made of many short pieces; hearing it again must not be charged again
+  if (kept.size > 80) kept.delete(kept.keys().next().value);
   return p;
 }
 /** The voice to use when none is picked: the account's first. */
@@ -136,9 +137,10 @@ export const elevenVoiceOr = async (voice) => (isElevenVoice(voice) ? voice : (a
 
 /**
  * Say it: the next piece is made while one plays. onEnd('done' | 'stopped'). → stop()
+ * onHeld(): Android stopped the sound (a call, another player, the headphones pulled out).
  * Rejects (through onFail) when the first piece cannot be made; later failures end it as 'error'.
  */
-export function elevenSpeak(text, { voice, rate = 1, onEnd, onFail }) {
+export function elevenSpeak(text, { voice, rate = 1, onEnd, onFail, onHeld }) {
   let audio = null;
   let on = true;
   let started = false;
@@ -163,7 +165,7 @@ export function elevenSpeak(text, { voice, rate = 1, onEnd, onFail }) {
       await new Promise((res, rej) => {
         audio.onended = res;
         audio.onerror = () => rej(new Error('ElevenLabs: the sound could not be played'));
-        audio.onpause = () => !on && res();
+        audio.onpause = () => (!on ? res() : !audio.ended && onHeld?.()); // it pauses at its end too
         audio.play().then(() => (started = true), rej);
       });
     }

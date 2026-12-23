@@ -20,6 +20,24 @@ export function mentionedMembers(text, members) {
   return hits.sort((a, b) => a[0] - b[0]).map(([, p]) => p);
 }
 
+/** Members named in the text without an @ ("Mira, what do you think?"), in order: who is meant when no model could say. */
+export function namedMembers(text, members) {
+  const t = String(text || '');
+  // one word only as it is written ("Will", not "will"), and never a title ("The Narrator" is not called "The")
+  const at = (p) => {
+    const first = p.name.split(/\s+/)[0];
+    const names = [p.name, ...(first.length > 2 && !/^(the|an?|old|young|sir|lady|lord|mrs?|ms|miss|dr|professor|captain|king|queen|der|die|das|el|la|los|las|le|les)\.?$/i.test(first) ? [first] : [])];
+    return Math.min(...names.filter((n) => n.length > 1).map((n) => new RegExp(`(?<![\\p{L}\\p{N}_])${esc(n)}(?![\\p{L}\\p{N}_])`, /\s/.test(n) ? 'iu' : 'u').exec(t)?.index ?? Infinity));
+  };
+  return members.map((p) => [at(p), p]).filter(([i]) => i < Infinity).sort((a, b) => a[0] - b[0]).map(([, p]) => p);
+}
+
+/** A reply that begins with the speaker's own name ("Mira: …", "**Mira:** …"), without it. */
+export function withoutOwnName(text, names) {
+  const n = names.filter(Boolean).map(esc).join('|');
+  return n ? String(text || '').replace(new RegExp(`^\\s*(?:\\[(?:${n})\\]\\s*:|(\\*\\*|__)(?:${n})(?::\\1|\\1\\s*:)|(?:${n})\\s*:)[ \\t]*\\n*`, 'iu'), '') : text;
+}
+
 /** Extra system prompt that tells a member it's in a group. */
 export function groupBlock(me, members, scenario, lead = null, scene = null) {
   const others = members.filter((p) => p.id !== me.id);

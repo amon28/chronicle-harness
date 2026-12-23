@@ -5,12 +5,18 @@
 //    and imported back on another phone.
 //  - Copy settings / Paste settings: the text web UIs use ("Steps: 20, Sampler: …"), both ways.
 //  - Tag suggestions while typing a prompt, from a tag list you import (danbooru.csv); none is downloaded.
-import { $, copyText, el, hooks, state, toast } from './core.js';
-import { openSheet } from './chatlist.js';
-import { pictures, saveSettings, tagList } from '../store.js';
+import { $, chatPersona, convIsRp, copyText, el, hooks, personaById, state, toast } from './core.js';
+import { messagesLoaded, openSheet, selectConv } from './chatlist.js';
+import { chatPics, hasWords, historyShown, madeInChat, seedsIn } from '../picfind.js';
+import { picDataUrl, setPicImg } from '../picstore.js';
+import { isPrivateChat } from '../privatechat.js';
+import { msgNode, reachMessage } from './render.js';
+import { conversations, pictures, saveSettings, tagList } from '../store.js';
+import { isTempId } from '../tempchats.js';
 import { fmtBytes } from '../files.js';
 import { openZip } from '../zipread.js';
-import { shareStream } from './extras.js';
+import { ZipWriter } from '../zipwrite.js';
+import { openImageViewer, shareStream } from './extras.js';
 import { cleanParams, insertTag, isJpeg, isPng, matchTags, MAX_TAG_FILE, paramsText, parseParams, parseTagList, pictureSize, pngText, pngWithText, wordAt } from '../imageparams.js';
 
 export { cleanParams };
@@ -23,8 +29,6 @@ export const keepCount = () => {
 const MAX_PICTURE = 40 * 1024 * 1024;
 /** The most pixels a picture from elsewhere may have to be shown (decoded it is 4 bytes a pixel). */
 const MAX_PIXELS = 6400 * 6400;
-/** An export bigger than this is refused: a zip without zip64 stops at 4 GB. */
-const MAX_EXPORT = 3.5 * 1024 ** 3;
 
 let hooksIn = { applyParams: () => '' };
 /** models-ui hands in how settings are put into the Image tab (it owns the tab's choices). */
@@ -86,13 +90,18 @@ export async function remember(r, { kind = 'made', prompt, negative } = {}) {
   try {
     const keep = keepCount();
     if (!keep) return null;
+    // made in a temporary or a locked chat: it stays there, and its words are not listed here (decision 617)
+    if (r.madeIn && (isTempId(r.madeIn) || (state.convs || []).find((c) => c.id === r.madeIn)?.locked)) return null;
     const b64 = r.b64 || String(r.url || '').split(',')[1];
     if (!b64) return null;
     const bytes = b64ToBytes(b64);
     const type = isPng(bytes) ? 'image/png' : isJpeg(bytes) ? 'image/jpeg' : '';
     if (!type || bytes.length > MAX_PICTURE) return null;
     const t = await thumbFrom(`data:${type};base64,${b64}`);
-    const meta = { id: newId(), at: Date.now(), type, bytes: bytes.length, kind, w: t?.w, h: t?.h, params: paramsOf({ ...r, upscaled: kind !== 'made' }, { prompt: prompt ?? r.prompt, negative: negative ?? r.negative }), seconds: typeof r.seconds === 'number' ? r.seconds : undefined, where: typeof r.where === 'string' ? r.where.slice(0, 40) : undefined };
+    // the chat it was made in and the character there: found by it, and hidden once that chat is locked (decision 619)
+    const conv = r.madeIn && (state.convs || []).find((c) => c.id === r.madeIn);
+    const who = conv && convIsRp(conv) ? chatPersona(conv)?.name : '';
+    const meta = { id: newId(), at: Date.now(), type, bytes: bytes.length, kind, w: t?.w, h: t?.h, params: paramsOf({ ...r, upscaled: kind !== 'made' }, { prompt: prompt ?? r.prompt, negative: negative ?? r.negative }), seconds: typeof r.seconds === 'number' ? r.seconds : undefined, where: typeof r.where === 'string' ? r.where.slice(0, 40) : undefined, chat: String(r.madeIn || '').slice(0, 64), ...(who ? { who: String(who).slice(0, 80) } : {}) };
     await pictures.put(meta, new Blob([bytes], { type }), t?.thumb || '');
     await trim(keep);
     if ($('#od-history-sheet')?.classList.contains('open')) await renderHistory();
@@ -139,14 +148,15 @@ function previewPaste() {
 // ---- the history sheet ----
 
 let all = []; // records, newest first
+let notListed = 0; // those of locked chats
 let shown = 60;
 let open = null; // the record whose picture is shown
 let openUrl = '';
 
 const filtered = () => {
-  const q = $('#odh-q').value.trim().toLowerCase();
+  const q = $('#odh-q').value.trim();
   const model = $('#odh-model').value;
-  return all.filter((r) => (!model || r.params.model === model) && (!q || `${r.params.prompt}\n${r.params.negative || ''}`.toLowerCase().includes(q)));
+  return all.filter((r) => (!model || r.params.model === model) && hasWords(`${r.params.prompt}\n${r.params.negative || ''}\n${r.who || ''}`, q));
 };
 
 async function paintCount() {
@@ -162,12 +172,32 @@ export async function openHistory() {
   $('#odh-q').value = ''; // all of it again: a search left from last time would hide the new picture
   $('#odh-model').value = '';
   $('#odh-keep').value = String(keepCount());
+  looking++;
+  busyLooking = false;
+  found = null;
+  foundShown = 60;
+  $('#odh-chats-go').hidden = false;
+  $('#odh-chats-more').hidden = true;
+  $('#odh-chats-count').textContent = 'What was drawn, shown or sent in your chats. Search above, or see all of them. Temporary and locked chats are left out.';
+  $('#odh-chats-grid').replaceChildren();
   openSheet('#od-history-sheet', true);
   await renderHistory();
 }
 
+/** The seeds of the pictures in locked chats: one kept before decision 619 does not say which chat it is from. */
+async function lockedSeeds(records) {
+  const seeds = new Set();
+  if (!records.some((r) => r.chat == null)) return seeds;
+  for (const c of (state.convs || []).filter((x) => x.locked)) for (const s of seedsIn(await messagesOf(c))) seeds.add(s);
+  return seeds;
+}
+/** A chat's messages, read for this and not kept: a chat that is not open stays out of the page's memory. */
+const messagesOf = async (c) => (messagesLoaded(c) ? c.messages : (await conversations.get(c.id).catch(() => null))?.messages) || [];
+
 async function renderHistory() {
-  all = (await pictures.list().catch(() => [])).reverse();
+  const records = (await pictures.list().catch(() => [])).reverse();
+  all = historyShown(records, state.convs, await lockedSeeds(records));
+  notListed = records.length - all.length;
   const sel = $('#odh-model');
   const was = sel.value;
   const models = [...new Set(all.map((r) => r.params.model).filter(Boolean))].sort();
@@ -200,6 +230,7 @@ function paintGrid() {
   }
   const bytes = all.reduce((n, r) => n + (r.bytes || 0), 0);
   $('#odh-count').textContent = all.length ? `${list.length === all.length ? '' : `${list.length} of `}${all.length} picture${all.length === 1 ? '' : 's'} · ${fmtBytes(bytes)} on this phone` : keepCount() ? 'No pictures yet – the ones you make are kept here.' : 'The history is off (Keep, below).';
+  if (notListed) $('#odh-count').textContent += ` · ${notListed} from locked chats not shown`;
   $('#odh-more').hidden = list.length <= shown;
   $('#odh-export').textContent = list.length && list.length < all.length ? `⬇ Export these ${list.length}` : '⬇ Export (.zip)';
   $('#odh-export').disabled = !list.length;
@@ -207,17 +238,108 @@ function paintGrid() {
   $('#odh-clear').disabled = !list.length;
 }
 
+// ---- in your chats (decision 619) ----
+
+let found = null; // the chats' pictures, newest first, once they were looked through; null: not yet
+let foundShown = 60;
+let looking = 0; // counts up: a look that a closed sheet left behind stops
+let busyLooking = false;
+let chatPic = null; // the one that is open
+
+/** Every chat but the temporary and locked ones is read once, one at a time, when you first search (nothing is sent). */
+async function lookThrough() {
+  const mine = ++looking;
+  busyLooking = true;
+  const got = [];
+  const convs = (state.convs || []).filter((c) => !isPrivateChat(c));
+  let n = 0;
+  for (const c of convs) {
+    if (++n % 20 === 0) $('#odh-chats-count').textContent = `Looking through your chats: ${n} of ${convs.length}…`;
+    const name = (m) => (m.role === 'user' ? 'you' : personaById(m.personaId || c.personaId)?.name || '');
+    for (const p of chatPics(c, await messagesOf(c), name)) got.push({ ...p, conv: c.id });
+    if (mine !== looking) return;
+  }
+  found = got.sort((a, b) => b.at - a.at);
+  busyLooking = false;
+  paintChats();
+}
+const wanted = () => (found || []).filter((p) => !isPrivateChat((state.convs || []).find((c) => c.id === p.conv)) && hasWords(p.find, $('#odh-q').value));
+function searchChats() {
+  foundShown = 60;
+  if (found) return paintChats();
+  if (busyLooking) return; // being read: painted when it is done
+  $('#odh-chats-go').hidden = true;
+  $('#odh-chats-count').textContent = 'Looking through your chats…';
+  lookThrough();
+}
+function paintChats() {
+  const list = wanted();
+  const asked = !!$('#odh-q').value.trim();
+  $('#odh-chats-count').textContent = list.length ? `${list.length} picture${list.length === 1 ? '' : 's'}${asked ? ' with these words' : ''}` : asked ? 'None with these words.' : 'No pictures in your chats.';
+  $('#odh-chats-grid').replaceChildren(
+    ...list.slice(0, foundShown).map((p) => {
+      const b = el('button', 'odh-cell');
+      b.type = 'button';
+      b.title = p.words.slice(0, 200);
+      const img = el('img');
+      img.loading = 'lazy';
+      img.alt = p.words.slice(0, 120) || 'Picture';
+      setPicImg(img, p.url);
+      b.append(img);
+      b.onclick = () => showChatPic(p);
+      return b;
+    }),
+  );
+  $('#odh-chats-more').hidden = list.length <= foundShown;
+}
+function showChatPic(p) {
+  const c = (state.convs || []).find((x) => x.id === p.conv);
+  if (!c || isPrivateChat(c)) return toast('That chat is gone or locked');
+  closeDetail();
+  chatPic = p;
+  setPicImg($('#odh-cimg'), p.url);
+  $('#odh-cimg').alt = p.words.slice(0, 200) || 'Picture';
+  $('#odh-cwhen').textContent = [p.at ? new Date(p.at).toLocaleString() : '', p.from === 'sent' ? 'you sent it' : p.who && `${p.from === 'made' ? 'drawn for' : 'from'} ${p.who}`, `in “${c.title || 'New chat'}”`].filter(Boolean).join(' · ');
+  $('#odh-cwords').textContent = p.words;
+  $('#odh-list-view').hidden = true;
+  $('#odh-chatpic').hidden = false;
+  $('#odh-chatpic').scrollIntoView({ block: 'start' });
+}
+/** To the message it is in. */
+async function goToPic() {
+  const p = chatPic;
+  if (!p) return;
+  for (const id of ['#od-history-sheet', '#studio-sheet', '#models-sheet', '#settings-sheet']) openSheet(id, false);
+  await selectConv(p.conv);
+  if (state.current?.id !== p.conv) return;
+  reachMessage(p.index);
+  msgNode(p.index)?.scrollIntoView({ block: 'center' });
+}
+/** A locked chat is deleted: its pictures, which the history no longer listed, go too – nobody could find them to delete. */
+hooks.lockedGone = async (c) => {
+  const messages = await messagesOf(c); // asked for first: they are being deleted
+  const ids = madeInChat(await pictures.list().catch(() => []), c.id, messages).map((r) => r.id);
+  if (ids.length) await pictures.remove(ids).catch(() => {});
+};
+
 /** The sheet closed: the records and the big picture go from memory. */
 function closedSheet() {
   closeDetail();
   all = [];
+  looking++;
+  busyLooking = false;
+  found = null;
+  $('#odh-chats-grid').replaceChildren();
   $('#odh-grid').replaceChildren();
 }
 function closeDetail() {
   if (openUrl) URL.revokeObjectURL(openUrl);
   openUrl = '';
   open = null;
+  chatPic = null;
   $('#odh-detail').hidden = true;
+  $('#odh-chatpic').hidden = true;
+  $('#odh-cimg').removeAttribute('src');
   $('#odh-list-view').hidden = false;
 }
 
@@ -246,43 +368,55 @@ async function fileBytes(r) {
   return r.type === 'image/png' ? pngWithText(bytes, 'parameters', paramsText(r.params)) : bytes;
 }
 
+/**
+ * The history's files as they go into a zip, one read at a time: [name, bytes, what to say], bytes null for one that could
+ * not be read; the list of them last. For its own export and, when ticked, a backup (decision 614).
+ */
+async function* historyFiles(list) {
+  const records = [];
+  let n = 0;
+  for (const r of list) {
+    const path = `pictures/${fileNameOf(r)}`;
+    const bytes = await fileBytes(r).catch(() => null);
+    if (bytes) {
+      const { thumb: _t, ...rest } = r;
+      records.push({ ...rest, file: path });
+    }
+    yield [path, bytes, `Saving the picture history… ${++n} of ${list.length}`];
+  }
+  yield ['history.json', new TextEncoder().encode(JSON.stringify({ app: 'chronicle', kind: 'picture-history', version: 1, pictures: records }, null, 1)), ''];
+}
+const bytesOf = (list) => list.reduce((n, r) => n + (r.bytes || 0), 0);
+/** The history for a backup: { count, bytes, files() }. */
+export async function historyForBackup() {
+  const list = await pictures.list().catch(() => []);
+  return { count: list.length, bytes: bytesOf(list), files: () => historyFiles(list) };
+}
 async function exportZip(list) {
   if (!list.length) return;
-  const size = list.reduce((n, r) => n + (r.bytes || 0), 0);
-  if (size > MAX_EXPORT) return toast(`That is ${fmtBytes(size)} – too much for one .zip (up to ${fmtBytes(MAX_EXPORT)}). Export fewer: search, or pick a model.`, 6000);
-  const { Zip, ZipPassThrough, strToU8 } = await import('fflate');
   const name = `chronicle-pictures-${new Date().toISOString().slice(0, 10)}.zip`;
   const status = $('#odh-count');
   try {
-    await shareStream(name, async (write) => {
-      let pending = Promise.resolve();
-      let failed = null;
-      const zip = new Zip((err, chunk) => {
-        if (err) failed = err;
-        else pending = pending.then(() => write(chunk));
-      });
-      const records = [];
-      let n = 0;
-      for (const r of list) {
-        const bytes = await fileBytes(r).catch(() => null);
-        if (!bytes) continue;
-        const path = `pictures/${fileNameOf(r)}`;
-        const f = new ZipPassThrough(path); // PNG and JPEG are compressed already
-        zip.add(f);
-        f.push(bytes, true);
-        const { thumb: _t, ...rest } = r;
-        records.push({ ...rest, file: path });
-        await pending;
-        if (failed) throw failed;
-        status.textContent = `Exporting… ${++n} of ${list.length}`;
-      }
-      const j = new ZipPassThrough('history.json');
-      zip.add(j);
-      j.push(strToU8(JSON.stringify({ app: 'chronicle', kind: 'picture-history', version: 1, pictures: records }, null, 1)), true);
-      zip.end();
-      await pending;
-      if (failed) throw failed;
-    });
+    // of any size (decision 614): it was refused over 3.5 GB
+    await shareStream(
+      name,
+      async (write) => {
+        const parts = [];
+        const zip = new ZipWriter((chunk) => parts.push(chunk));
+        const flush = async () => {
+          for (const p of parts.splice(0)) await write(p);
+        };
+        for await (const [path, bytes, say] of historyFiles(list)) {
+          if (!bytes) continue;
+          zip.file(path, { store: true }).push(bytes, true); // PNG and JPEG are compressed already
+          await flush();
+          if (say) status.textContent = say;
+        }
+        zip.end();
+        await flush();
+      },
+      { need: bytesOf(list) },
+    );
   } catch (e) {
     if (!/cancel/i.test(e?.message || '')) toast(`Could not export: ${e?.message || e}`, 5000);
   } finally {
@@ -312,8 +446,10 @@ async function importFiles(files) {
         }
       }
       const byFile = new Map(recs.filter((r) => r && typeof r.file === 'string').map((r) => [r.file, r]));
+      const backup = z.has('backup.json');
       for (const name of z.names) {
         if (!/\.(png|jpe?g)$/i.test(name) || z.size(name) > MAX_PICTURE) continue;
+        if (backup && !byFile.has(name)) continue; // a whole backup: the chats' pictures and files are not the history's (decision 614)
         items.push({ get: () => z.get(name), rec: byFile.get(name) });
       }
     } else if ((head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47) || isJpeg(head)) {
@@ -345,29 +481,51 @@ async function importFiles(files) {
   let n = 0;
   const status = $('#odh-count');
   for (const it of fresh) {
-    const bytes = await it.get().catch(() => null);
-    if (!bytes) continue;
-    const type = isPng(bytes) ? 'image/png' : isJpeg(bytes) ? 'image/jpeg' : '';
-    const dims = type && pictureSize(bytes);
-    if (!dims || !dims.width || !dims.height || dims.width * dims.height > MAX_PIXELS) continue; // too big to show
-    const rec = it.rec || {};
-    const fromPng = type === 'image/png' ? parseParams(pngText(bytes).parameters) : null;
-    const at = typeof rec.at === 'number' && rec.at > 0 && rec.at <= Date.now() ? rec.at : Date.now();
-    const url = URL.createObjectURL(new Blob([bytes], { type }));
-    const t = await thumbFrom(url);
-    URL.revokeObjectURL(url);
-    if (!t) continue; // not a picture the phone can show
-    const params = cleanParams(rec.params && typeof rec.params === 'object' ? rec.params : fromPng || {});
-    params.width ??= t.w;
-    params.height ??= t.h;
-    const kind = ['made', '4x', 'ultrafix'].includes(rec.kind) ? rec.kind : 'made';
-    const from = typeof rec.id === 'string' && ID_RX.test(rec.id) ? rec.id : undefined;
-    await pictures.put({ id: newId(at), from, at, type, bytes: bytes.length, kind, w: t.w, h: t.h, params, seconds: typeof rec.seconds === 'number' ? rec.seconds : undefined, where: typeof rec.where === 'string' ? rec.where.slice(0, 40) : undefined }, new Blob([bytes], { type }), t.thumb);
-    if (from) known.add(from);
+    if (!(await addPicture(await it.get().catch(() => null), it.rec || {}, known))) continue;
     n++;
     status.textContent = `Importing… ${n} of ${fresh.length}`;
   }
   if (keepCount()) await trim(keepCount());
+  return n;
+}
+/** One picture from a file into the history, with what its record says (checked). → was it put in? */
+async function addPicture(bytes, rec, known) {
+  if (!bytes) return false;
+  const type = isPng(bytes) ? 'image/png' : isJpeg(bytes) ? 'image/jpeg' : '';
+  const dims = type && pictureSize(bytes);
+  if (!dims || !dims.width || !dims.height || dims.width * dims.height > MAX_PIXELS) return false; // too big to show
+  const fromPng = type === 'image/png' ? parseParams(pngText(bytes).parameters) : null;
+  const at = typeof rec.at === 'number' && rec.at > 0 && rec.at <= Date.now() ? rec.at : Date.now();
+  const url = URL.createObjectURL(new Blob([bytes], { type }));
+  const t = await thumbFrom(url);
+  URL.revokeObjectURL(url);
+  if (!t) return false; // not a picture the phone can show
+  const params = cleanParams(rec.params && typeof rec.params === 'object' ? rec.params : fromPng || {});
+  params.width ??= t.w;
+  params.height ??= t.h;
+  const kind = ['made', '4x', 'ultrafix'].includes(rec.kind) ? rec.kind : 'made';
+  const from = typeof rec.id === 'string' && ID_RX.test(rec.id) ? rec.id : undefined;
+  await pictures.put({ id: newId(at), from, at, type, bytes: bytes.length, kind, w: t.w, h: t.h, params, seconds: typeof rec.seconds === 'number' ? rec.seconds : undefined, where: typeof rec.where === 'string' ? rec.where.slice(0, 40) : undefined, ...(typeof rec.chat === 'string' ? { chat: rec.chat.slice(0, 64) } : {}), ...(typeof rec.who === 'string' ? { who: rec.who.slice(0, 80) } : {}) }, new Blob([bytes], { type }), t.thumb);
+  if (from) known.add(from);
+  return true;
+}
+/**
+ * The picture history of a backup back into the history (decision 614): what is here already stays and is not doubled.
+ * settings: the restored ones, about to be saved – Keep is raised when it would throw some of these away again.
+ * → how many came in
+ */
+export async function restoreHistory(history, settings, onProgress) {
+  const have = await pictures.list().catch(() => []);
+  const known = new Set(have.flatMap((r) => [r.id, r.from].filter(Boolean)));
+  const list = history.pictures.filter((r) => !(typeof r.id === 'string' && known.has(r.id)));
+  let n = 0;
+  for (const r of list) {
+    if (await addPicture(await history.get(r.file), r, known).catch(() => false)) onProgress?.(++n, list.length);
+  }
+  const cfg = (settings.ondevice ||= { installed: {} });
+  const keep = KEEP_CHOICES.includes(cfg.history?.keep) ? cfg.history.keep : 200;
+  const total = have.length + n;
+  if (keep && total > keep) cfg.history = { ...(cfg.history || {}), keep: KEEP_CHOICES.find((k) => k >= total) || KEEP_CHOICES.at(-1) };
   return n;
 }
 
@@ -482,10 +640,25 @@ export function wireImageHistory() {
     openSheet('#od-paste-sheet', false);
     toast(note || 'Settings put in – Generate to make it', 6000);
   };
+  let typing = 0;
   $('#odh-q').addEventListener('input', () => {
     shown = 60;
     paintGrid();
+    clearTimeout(typing);
+    typing = setTimeout(() => $('#od-history-sheet').classList.contains('open') && ($('#odh-q').value.trim() || found) && searchChats(), 300);
   });
+  $('#odh-chats-go').onclick = searchChats;
+  $('#odh-chats-more').onclick = () => {
+    foundShown += 60;
+    paintChats();
+  };
+  $('#odh-cgo').onclick = goToPic;
+  $('#odh-cback').onclick = () => closeDetail();
+  $('#odh-cbig').onclick = async () => {
+    const src = chatPic && (await picDataUrl(chatPic.url));
+    if (src?.startsWith('data:')) openImageViewer(src, `${chatPic.words.replace(/[^\p{L}\p{N} _-]+/gu, ' ').trim().slice(0, 40) || 'picture'}.${/^data:image\/(png|webp|gif)/.exec(src)?.[1] || 'jpg'}`);
+    else toast('The picture is gone');
+  };
   $('#odh-model').onchange = () => {
     shown = 60;
     paintGrid();

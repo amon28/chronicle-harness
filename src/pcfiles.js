@@ -717,7 +717,8 @@ export async function runPcTool(name, args, ctx) {
       }
       const sha = await sha256Hex(bytes);
       const want = String(args.expect_sha256 || '').trim().toLowerCase().replace(/^sha256[:\s]*/, '');
-      if (want && (want.length < 8 || !sha.startsWith(want))) return { ok: false, result: `${p} changed on ${pc.name} since you read it (sha256 now ${shortHash(sha)}, you gave ${want.slice(0, 12)}), so nothing was changed. Read it again with pc_read and redo the edit on what is there now.`, display: { path: p, error: 'changed since read' }, meta: { surface: 'pc' } };
+      const changed = (when) => ({ ok: false, result: `${p} changed on ${pc.name} ${when}, so nothing was changed. Read it again with pc_read and redo the edit on what is there now.`, display: { path: p, error: 'changed since read' }, meta: { surface: 'pc' } });
+      if (want && (want.length < 8 || !sha.startsWith(want))) return changed(`since you read it (sha256 now ${shortHash(sha)}, you gave ${want.slice(0, 12)})`);
       const { text, replaced } = applyEdits(before, edits, p);
       const diff = shortDiff(before, text, p);
       if (m === 'ask') {
@@ -725,6 +726,8 @@ export async function runPcTool(name, args, ctx) {
         ctx.onStatus?.('waiting for your OK…');
         const ans = await ctx.ask(`Change ${p} on ${pc.name}?\n\n${diff}`, ['Change it', 'Not now'], ctx.signal);
         if (ans !== 'Change it') return { ok: false, result: `The user said no (${ans}). Nothing was changed on the computer.`, display: { path: p, error: 'declined' }, meta: { surface: 'pc' } };
+        // the question can stay open for long: what the user saved in the file meanwhile is not written over (decision 602)
+        if ((await sha256Hex(await pcReadFile(pc, p, MAX_EDIT_BYTES))) !== sha) return changed('while the user was asked');
       }
       const out = new TextEncoder().encode(text);
       const s = await saveOnPc(pc, p, out, { backup: args.backup !== false, existed: true });

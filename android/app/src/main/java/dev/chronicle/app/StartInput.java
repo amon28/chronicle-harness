@@ -75,6 +75,11 @@ final class StartInput {
         return downloaded != null && downloaded.isFile() ? downloaded : null;
     }
 
+    /** Decision 606: a file that came in whole takes the place of the one before it, in one step. */
+    static void place(java.io.File came, java.io.File target) throws java.io.IOException {
+        java.nio.file.Files.move(came.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+    }
+
     /**
      * Decision 495: copies of the shared encoder inside model folders (added on each card before it was shared) are
      * the same bytes – deleted. Folders are looked through a few levels down (a listed model unpacks one or two folders

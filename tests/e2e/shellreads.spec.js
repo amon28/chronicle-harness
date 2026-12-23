@@ -88,7 +88,7 @@ test.describe('reads side by side', () => {
     });
     await app.reload();
     await app.waitForSelector('body[data-ready="1"]');
-    await app.fill('#input', 'DOCALLS [["write_file",{"path":"notes.txt","content":"hello\\n"}],["shell",{"command":"grep -rn slow-look ."}],["read_file",{"path":"notes.txt"}]]');
+    await app.fill('#input', 'DOCALLS [["write_file",{"path":"notes.txt","content":"hello\\n"}],["shell",{"command":"grep -rn slow-look /workspace"}],["read_file",{"path":"notes.txt"}]]');
     await app.click('#send-btn');
     await app.waitForFunction(() => globalThis.__cmds.some((c) => c.includes('slow-look')));
     // the shell is still busy, and the read beside it is already done

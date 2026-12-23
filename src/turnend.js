@@ -10,18 +10,25 @@ export function turnEnd({ pause = 1800, now = () => Date.now(), noWords = 15000,
   let voice = 0; // how loud you are: the loudest moments while words came
   let loud = 0; // when it was last about that loud
   let levels = 0;
+  let recent = 0; // the loudest since the last words came: noise before you spoke is not your voice
+  let said = 0;
   return {
     words(t) {
       const s = String(t || '').trim();
       if (!s || s === text) return;
       text = s;
       at = now();
+      said = Math.max(said, recent);
+      recent = 0;
     },
     level(x) {
       levels++;
+      recent = Math.max(recent, x);
       if (x >= voice) voice = x;
       if (x >= voice * 0.5) loud = now();
     },
+    /** How loud the words were, 0 to 1; null when the phone does not say (decision 618). */
+    loudness: () => (levels > 10 && text ? said : null),
     over() {
       const t = now();
       if (t - t0 > longest) return true;

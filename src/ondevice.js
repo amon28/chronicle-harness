@@ -2,6 +2,7 @@
 // to a model running on it. Files are pinned to a Hugging Face commit with their size and SHA-256, so a download is
 // checked and can never change under you. Text models run on Google's LiteRT-LM (.litertlm); images on local-dream's
 // Stable Diffusion engine (MNN), credited in the Models sheet and docs/THIRD_PARTY.md.
+import { RP_SAMPLERS } from './rpsamplers.js';
 
 const HF = 'https://huggingface.co';
 const file = (repo, commit, path) => `${HF}/${repo}/resolve/${commit}/${path}`;
@@ -196,7 +197,7 @@ export const GGUF_MODELS = [
 let customModels = [];
 const CUSTOM_ID = /^hf-[0-9a-f]{12}$/;
 // an entry read from settings (perhaps imported or synced) is checked, and its file name and room made again from it
-const customOk = (m) => m && CUSTOM_ID.test(m.id) && m.engine === 'llama' && /^[0-9a-f]{64}$/.test(m.sha256) && m.sha256.startsWith(m.id.slice(3)) && m.size > 0 && okRepo(m.repo) && /^[0-9a-f]{40}$/.test(m.commit || '') && okPath(m.path);
+const customOk = (m) => m && CUSTOM_ID.test(m.id) && m.engine === 'llama' && /^[0-9a-f]{64}$/.test(m.sha256) && (m.parts ? partsOk(m.parts) && m.id === splitId(m.parts) && m.path === m.parts[0].path && !isHelperGguf(m) && !isVisionGguf(m) : m.sha256.startsWith(m.id.slice(3)) && !SPLIT.test(m.path)) && m.size > 0 && okRepo(m.repo) && /^[0-9a-f]{40}$/.test(m.commit || '') && okPath(m.path);
 // a model added before decision 429 named the first quant in its file name ("qat-q4_0" in a Q4_K file): its own again
 const ownQuant = (m) => {
   const q = typeof m.path === 'string' ? quantOf(m.path) : '';
@@ -207,7 +208,8 @@ export const setCustomModels = (list) =>
   (customModels = (Array.isArray(list) ? list : [])
     .filter(customOk)
     .map(ownQuant)
-    .map((m) => ({ ...m, custom: true, file: `${m.id}.gguf`, ctx: Math.round(Math.max(512, Math.min(4096, Number(m.ctx) || 4096))), ctxMax: Math.round(Math.max(0, Number(m.ctxMax) || 0)), mtp: !!m.mtp, minRam: ramFor(m.size, moeShare(m)), moe: moeShare(m) > 0, name: String(m.name || m.id).slice(0, 60), ...(isHelperGguf(m) ? { engine: 'helper', mtp: false, minRam: 1, desc: `Helper – guesses the next words for the models of ${m.repo}` } : isVisionGguf(m) ? { engine: 'vision', mtp: false, minRam: 1, desc: `Vision file – lets the models of ${m.repo} read pictures` } : {}) })));
+    .map((m) => (m.parts ? { ...m, size: m.parts.reduce((n, p) => n + p.size, 0) } : m))
+    .map((m) => ({ ...m, custom: true, ...customFiles(m), ctx: Math.round(Math.max(512, Math.min(4096, Number(m.ctx) || 4096))), ctxMax: Math.round(Math.max(0, Number(m.ctxMax) || 0)), mtp: !!m.mtp, minRam: ramFor(m.size, moeShare(m)), moe: moeShare(m) > 0, name: String(m.name || m.id).slice(0, 60), ...(isHelperGguf(m) ? { engine: 'helper', mtp: false, minRam: 1, desc: `Helper – guesses the next words for the models of ${m.repo}` } : isVisionGguf(m) ? { engine: 'vision', mtp: false, minRam: 1, desc: `Vision file – lets the models of ${m.repo} read pictures` } : {}) })));
 /**
  * A small "mtp-…" GGUF (decision 459): a helper model that guesses ahead for the models of its repo – how ggml-org names
  * Gemma 4's ("mtp-gemma-4-E4B-it-Q8_0.gguf") and others copy it ("mtp-ggml-model-bf16.gguf") – not a model to chat
@@ -377,6 +379,8 @@ export function ctxChoices(m) {
   return [...new Set([...CTX_STEPS.filter((n) => n <= max), m.ctx])].sort((a, b) => a - b);
 }
 const within = (x, lo, hi) => (typeof x === 'number' && Number.isFinite(x) ? Math.max(lo, Math.min(hi, x)) : undefined);
+// DRY, XTC and Adaptive-P set in a GGUF's ⚙ (decision 612): used in roleplays, when the chat and its preset set none
+const rpModelSamplers = (s) => Object.fromEntries(RP_SAMPLERS.map(([, name, , lo, hi]) => [name, within(s[name], lo, hi)]).filter(([, v]) => v !== undefined));
 /** The model as it runs here: its entry with the user's settings applied (each checked, so an odd value is ignored). */
 export function tuned(m) {
   if (!m) return m;
@@ -405,7 +409,7 @@ export function tuned(m) {
     // LiteRT-LM: GPU, CPU or the GPU else the CPU; a GGUF: the CPU unless set to the GPU (decision 309) or the NPU (427)
     backend: m.engine === 'llama' ? llamaWhere(s) : ['gpu', 'cpu'].includes(s.backend) ? s.backend : 'auto',
     mtpMode: ['on', 'off'].includes(s.mtp) ? s.mtp : 'auto',
-    samplers: { temperature: within(s.temperature, 0, 2), topK: within(s.topK == null ? s.topK : Math.round(s.topK), 1, 1000), topP: within(s.topP, 0.01, 1), minP: within(s.minP, 0, 1), repeatPenalty: within(s.repeatPenalty, 0.5, 3) },
+    samplers: { temperature: within(s.temperature, 0, 2), topK: within(s.topK == null ? s.topK : Math.round(s.topK), 1, 1000), topP: within(s.topP, 0.01, 1), minP: within(s.minP, 0, 1), repeatPenalty: within(s.repeatPenalty, 0.5, 3), ...rpModelSamplers(s) },
   };
 }
 
@@ -1154,7 +1158,8 @@ export const ramGb = (device) => (device?.totalMem || 0) / GB;
 export const fits = (m, device) => ramGb(device) >= m.minRam;
 /** What a download needs free at its peak: the file, and for a zip what it unpacks to beside it (decision 319 review). */
 export const spaceNeeded = (m) => m.size + (m.unzip ? Math.max(m.size, m.unpacked || 0) : 0);
-const enoughSpace = (m, device) => !(device?.freeBytes > 0) || device.freeBytes > spaceNeeded(m) + 256 * 1024 ** 2;
+// have: what is here already of a download left part of the way (decision 612) – that room is not asked for twice
+const enoughSpace = (m, device, have = 0) => !(device?.freeBytes > 0) || device.freeBytes > spaceNeeded(m) - have + 256 * 1024 ** 2;
 
 /**
  * "For this phone": the fast, balanced and best text models among those its RAM can hold – like Off Grid's picks,
@@ -1173,12 +1178,12 @@ export function picksFor(device, list = TEXT_MODELS) {
 }
 
 /** Why a model cannot be offered to this phone, or '' when it can. */
-export function whyNot(m, device) {
+export function whyNot(m, device, have = 0) {
   if (device?.abi && !/arm64/.test(device.abi)) return 'needs a 64-bit ARM phone';
   if (m.npuOnly && !npuVariant(device)) return "runs on the NPU of a Snapdragon 8 Elite only – the app carries Qualcomm's NPU runtime for that chip";
   if (familyOf(m) === 'animaturbo' && device?.animaTurbo === false) return 'this build of the app has no Anima Turbo engine';
   if (!fits(m, device)) return `needs about ${m.minRam} GB of RAM – this phone has ${ramGb(device).toFixed(1)} GB`;
-  if (!enoughSpace(m, device)) return `needs ${fmtBytes(spaceNeeded(m))} free – this phone has ${fmtBytes(device.freeBytes)}`;
+  if (!enoughSpace(m, device, have)) return `needs ${fmtBytes(spaceNeeded(m) - have)} ${have ? 'more ' : ''}free – this phone has ${fmtBytes(device.freeBytes)}`;
   return '';
 }
 
@@ -1293,8 +1298,52 @@ export async function searchGguf(query, fetchFn = fetch) {
 }
 
 /**
+ * A big model cut into several files (decision 612): "name-00001-of-00003.gguf", as Hugging Face and llama.cpp have it.
+ * All its parts are one model here – one size, one row, one download into a folder of its own; the engine opens the
+ * first part and finds the others beside it by their names.
+ */
+const SPLIT = /-(\d{5})-of-(\d{5})\.gguf$/i;
+const MAX_PARTS = 60;
+const partsOk = (parts) =>
+  Array.isArray(parts) &&
+  parts.length >= 2 &&
+  parts.length <= MAX_PARTS &&
+  parts.every((p, i) => {
+    const s = SPLIT.exec(p?.path || '');
+    return s && okPath(p.path) && Number(s[1]) === i + 1 && Number(s[2]) === parts.length && p.path.replace(SPLIT, '') === parts[0].path.replace(SPLIT, '') && /^[0-9a-f]{64}$/.test(p.sha256 || '') && Number.isSafeInteger(p.size) && p.size > 0;
+  });
+// from every part's SHA-256: a first part can hold only the model's description, the same in two of a repo's sizes
+const splitId = (parts) => `hf-${parts.reduce((n, p) => n ^ BigInt(`0x${p.sha256.slice(0, 12)}`), 0n).toString(16).padStart(12, '0')}`;
+/** What a model added from Hugging Face is called on the phone: one file, or a folder with its parts in it. */
+const customFiles = (m) =>
+  m.parts
+    ? { file: m.id, files: m.parts.map((p, i) => ({ repo: m.repo, commit: m.commit, path: p.path, size: p.size, sha256: p.sha256, local: `${m.id}-${String(i + 1).padStart(5, '0')}-of-${String(m.parts.length).padStart(5, '0')}.gguf` })) }
+    : { file: `${m.id}.gguf` };
+/** The parts among a repo's files as one entry each; a model with a part missing is left out. */
+function joinParts(files) {
+  const sets = new Map();
+  const out = [];
+  for (const f of files) {
+    const s = SPLIT.exec(f.path);
+    if (!s) {
+      out.push(f);
+      continue;
+    }
+    const key = `${f.path.replace(SPLIT, '')}/${s[2]}`;
+    if (!sets.has(key)) sets.set(key, []);
+    sets.get(key).push(f);
+  }
+  for (const set of sets.values()) {
+    const parts = set.sort((a, b) => (a.path < b.path ? -1 : 1)).map(({ path, size, sha256 }) => ({ path, size, sha256 }));
+    const whole = { ...set[0], size: parts.reduce((n, p) => n + p.size, 0), parts };
+    if (partsOk(parts) && !isHelperGguf(whole) && !isVisionGguf(whole)) out.push(whole);
+  }
+  return out;
+}
+
+/**
  * A repo's GGUF files, pinned to its current commit with each file's size and SHA-256 (so the download is checked
- * like the catalogue's): one-file models only – not split parts. Vision files ("mmproj…") are listed too (decision 544):
+ * like the catalogue's); a model split into parts is one entry (decision 612). Vision files ("mmproj…") are listed too (decision 544):
  * they go with the repo's models.
  */
 export async function ggufFiles(repo, fetchFn = fetch) {
@@ -1303,9 +1352,9 @@ export async function ggufFiles(repo, fetchFn = fetch) {
   if (!r.ok) throw new Error(r.status === 401 || r.status === 403 ? 'this model needs a Hugging Face sign-in (gated) – not supported' : `Hugging Face said ${r.status}`);
   const d = await r.json();
   if (!/^[0-9a-f]{40}$/.test(d?.sha || '')) throw new Error('Hugging Face did not say which version this is');
-  const files = (d.siblings || [])
-    .filter((f) => okPath(f.rfilename) && !/-\d{5}-of-\d{5}\.gguf$/i.test(f.rfilename) && /^[0-9a-f]{64}$/.test(f.lfs?.sha256 || '') && (f.lfs?.size || f.size) > 0)
-    .map((f) => ({ path: f.rfilename, size: f.lfs?.size || f.size, sha256: f.lfs.sha256, quant: quantOf(f.rfilename) }))
+  const files = joinParts((d.siblings || [])
+    .filter((f) => okPath(f.rfilename) && /^[0-9a-f]{64}$/.test(f.lfs?.sha256 || '') && (f.lfs?.size || f.size) > 0)
+    .map((f) => ({ path: f.rfilename, size: f.lfs?.size || f.size, sha256: f.lfs.sha256, quant: quantOf(f.rfilename) })))
     .sort((a, b) => a.size - b.size);
   const card = d.cardData || {};
   return { repo, commit: d.sha, license: String(card.license_name || card.license || '').slice(0, 60), gated: !!d.gated, arch: d.gguf?.architecture || '', ctxTrain: d.gguf?.context_length || 0, files };
@@ -1355,13 +1404,14 @@ export const streamsHere = (m, device) => !!m?.moe && !!device?.totalMem && ramF
 const MTP_NAME = /(^|[^a-z])mtp([^a-z]|$)/i; // "…-MTP-GGUF", not "smtp"
 /** A model added from Hugging Face, as a catalogue entry (its file name and id come from its SHA-256). */
 export function customFromHf(info, f) {
-  const id = `hf-${f.sha256.slice(0, 12)}`;
-  const base = f.path.split('/').pop().replace(/\.gguf$/i, '');
+  const id = f.parts ? splitId(f.parts) : `hf-${f.sha256.slice(0, 12)}`;
+  const base = f.path.split('/').pop().replace(SPLIT, '').replace(/\.gguf$/i, '');
   return {
     id,
     engine: 'llama',
     custom: true,
-    file: `${id}.gguf`,
+    ...(f.parts ? { parts: f.parts } : {}),
+    ...customFiles({ id, repo: info.repo, commit: info.commit, parts: f.parts }),
     name: base.slice(0, 60),
     desc: `${info.repo}${f.quant ? ` · ${f.quant}` : ''}`,
     repo: info.repo,
@@ -1448,6 +1498,18 @@ export function llamaMessages(messages, ctx = 4096, maxOut = 1024, squeeze = 1, 
   const out = kept.map((t) => ({ role: t.role, content: [t.text, t.notes].filter((x) => x.trim()).join('\n\n'), ...(t.images.length ? { images: t.images } : {}) })).filter((t) => t.content || t.images);
   if (!out.some((t) => t.role === 'user')) out.unshift({ role: 'user', content: 'Go on.' });
   return [...(sys ? [{ role: 'system', content: sys }] : []), ...out];
+}
+
+/**
+ * Continue on a llama.cpp model (decision 603): the request with the cut reply last, so the engine goes on inside it.
+ * What the prompt puts after the chat (the scene sheet, instructions for the reply) goes before that reply: after it, it
+ * became a new turn of yours, and the model answered that instead. → null when the last thing said is not a reply
+ */
+export function continueInside(messages) {
+  let at = messages.length - 1;
+  while (at >= 0 && messages[at].role === 'system') at--;
+  if (at < 0 || messages[at].role !== 'assistant' || !textOf(messages[at].content).trim()) return null;
+  return [...messages.slice(0, at), ...messages.slice(at + 1), messages[at]];
 }
 
 // ---------- UltraFix (decision 317) ----------

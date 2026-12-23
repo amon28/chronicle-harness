@@ -1,4 +1,5 @@
 import './away.js'; // first: what the rest of the app sees as document.hidden
+import './pluginguard.js'; // before any call into Java (decision 610)
 import { watchIcons, setIconPack } from './icons.js';
 import { saveSettings } from './store.js';
 import { GLOBAL } from './memory.js';
@@ -16,7 +17,9 @@ window.addEventListener('unhandledrejection', (e) => {
 document.addEventListener('visibilitychange', () => document.hidden && flushLog());
 
 import './app/choose.js';
+import './app/lock-ui.js'; // decision 610
 import './app/chatlist.js';
+import './app/chatmove-ui.js'; // decision 614
 import './app/render.js';
 import './app/engine.js';
 import './app/voicemode.js';
@@ -25,6 +28,12 @@ import './app/errlog-ui.js';
 import './app/perf-ui.js';
 import './app/git-ui.js';
 import './app/marks-ui.js';
+import './app/selectbar.js'; // decision 609
+import './app/point-ui.js'; // decision 615
+import './app/versions-ui.js';
+import './app/needsyou.js';
+import './app/suggest-ui.js';
+import './app/learn-ui.js';
 import './app/packs-ui.js';
 import './app/automation.js';
 import './app/pty-ui.js';
@@ -36,6 +45,7 @@ import './app/jobs-ui.js';
 import './app/github-ui.js';
 import './app/keys-ui.js';
 import './app/ci-ui.js';
+import './app/pulls-ui.js'; // decision 618
 import './app/timeline-ui.js';
 import './app/rppresets-ui.js';
 import './app/composer.js';
@@ -46,6 +56,8 @@ import './app/extras.js';
 import './app/imgzoom.js';
 import './app/helpers-ui.js';
 import './app/models-ui.js';
+import './app/localapi-ui.js'; // decision 620
+import './app/mcpapps-ui.js'; // decision 620
 import './app/storage-ui.js';
 import './app/adblock-ui.js'; // decision 533
 import './app/whopanel.js';
@@ -53,11 +65,14 @@ import './app/wsmanager.js';
 import './app/skills-ui.js';
 import './app/share-ui.js';
 import './app/transcribe-ui.js';
+import './app/interpreter-ui.js'; // decision 619
 import './app/plan-ui.js';
 import './app/autobackup.js';
 import './app/mods-ui.js';
 import './app/modparts-ui.js';
 import './app/stages-ui.js'; // decision 572
+import './app/translate-ui.js'; // decision 613
+import './app/ambient-ui.js'; // decision 613
 import './app/appctl-ui.js'; // decision 577
 import './app/review-ui.js';
 import './app/storymap-ui.js';
@@ -67,8 +82,18 @@ import './app/rules-ui.js';
 import './app/select-ui.js';
 import './app/charview.js';
 import './app/map-ui.js';
+import './app/chart-ui.js'; // decision 616
+import './app/flashcards-ui.js';
+import './app/council-ui.js';
+import './app/reader-ui.js';
+import './app/widgets-ui.js';
+import './app/recap-ui.js';
+import './app/overview-ui.js'; // decision 619
 import './app/private-ui.js';
 import './app/btw.js';
+import './app/codereview-ui.js';
+import './app/cutreply-ui.js';
+import './app/tries-ui.js'; // decision 615
 import './app/info.js';
 import { loadConvs, newChat, refreshUsage, setMode } from './app/chatlist.js';
 import { refreshModels, updateModelUI } from './app/composer.js';

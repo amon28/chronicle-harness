@@ -30,6 +30,7 @@ def send(o):
         print(json.dumps(o), flush=True)
 pending = {}
 sessions = {}
+limited = set()  # the "limit-me" messages already refused once
 MODELS = [{"value": "default", "name": "Default (recommended)", "description": "Opus 4.8 · Most capable"}, {"value": "sonnet", "name": "Sonnet", "description": "Sonnet 4.6 · Everyday tasks"}]
 LEVELS = {"default": ["low", "medium", "high", "xhigh"], "sonnet": ["low", "medium", "high"]}
 USAGE = ("## Usage\n\n> Claude max subscription usage\n\n### Limits\n\n**5-hour limit** — **32%** · Resets Nov 14, 3:00 PM UTC\n\n`██████░░░░░░░░░░░░░░`\n\n"
@@ -226,6 +227,16 @@ for line in sys.stdin:
         if last == "crash me":
             send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32000, "message": "Claude Agent process died: Claude Code process terminated by signal SIGBUS."}})
             continue
+        if last.startswith("limit-me "):
+            # the plan's limit is used up (decision 608): refused once per text, with the adapter's code and reset time
+            if last not in limited:
+                limited.add(last)
+                at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + int(last.split(" ")[1])))
+                send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32003, "message": "You've hit your session limit", "data": {"errorKind": "rate_limit", "resetsAt": at}}})
+                continue
+            chunk(sid, "LIMIT-OVER, asked " + str(sum(1 for x in s0["hist"] if x["text"].endswith(last))) + "x here")
+            send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
+            continue
         if last == "signed out":
             send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32000, "message": "Invalid API key · Please run /login"}})
             continue
@@ -234,7 +245,21 @@ for line in sys.stdin:
             chunk(sid, "WROTE-FIRST in " + sid)
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
             continue
-        if text.split("\n")[-1].startswith("[Continue "):
+        if last.startswith("[It is ") and "'s turn: write only " in last:
+            # a group chat on one session (decision 622): the reply names whose turn it was – with the name in front, as models do
+            name = last[7:].split("'s turn")[0]
+            if "slow-turn" in text: time.sleep(2)
+            if "long-turn" in text: time.sleep(9)
+            if "show-all" in text: sessions[sid]["showAll"] = True
+            if "show-prompt" in text or sessions[sid].get("showAll"):
+                chunk(sid, "SESSION<<" + sessions[sid]["sp"] + ">>MESSAGE<<" + text + ">>")
+            else:
+                s = sessions[sid]
+                chunk(sid, name + ": TURN of " + name + " in " + sid + " | turns here: " + str(len(s["hist"])) + (" | forked from " + s["forkedFrom"] if s.get("forkedFrom") else "") + (" | nothing new" if "wrote nothing new" in text else ""))
+            end_cursor(sid)
+            send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
+            continue
+        if any(l.startswith("[Continue ") for l in text.split("\n")):  # (a roleplay's reply instructions may follow it)
             # Continue on the last reply (decision 396): its words go on in the same session
             chunk(sid, "CONTINUED in " + sid)
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
@@ -254,7 +279,7 @@ for line in sys.stdin:
         if last.endswith("show-prompt") or "show-prompt\n\n[How to write your reply" in text:
             # decision 238: what a roleplay sends – the session's system prompt and the whole message
             s = sessions[sid]
-            chunk(sid, "SENT<<" + (sent_at or "none") + ">>SESSION<<" + s["sp"] + ">>MESSAGE<<" + text + ">>")  # SENT: decision 552
+            chunk(sid, "EFFORT<<" + s["effort"] + ">>SENT<<" + (sent_at or "none") + ">>SESSION<<" + s["sp"] + ">>MESSAGE<<" + text + ">>")  # SENT: decision 552
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
             continue
         if last == "mcp-info" or "mcp-info" in text.split("\n"):  # (a roleplay's turn has its context after your words)

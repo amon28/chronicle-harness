@@ -379,7 +379,7 @@ export function diagnoseCmd({ dir = DIR } = {}) {
     `D='${dir}'`,
     'P=$(cat "$D/bridge.pid" 2>/dev/null)',
     'if [ -n "$P" ] && [ -d "/proc/$P" ]; then echo "@@BRIDGE alive"; else echo "@@BRIDGE gone"; fi',
-    'n=0; for d in /proc/[0-9]*; do c=$(tr "\\0" " " < "$d/cmdline" 2>/dev/null) || continue; case "$c" in *claude-agent-acp*|*/bin/claude*|*claude-code/cli*|*/agy\\ acp*) n=$((n+1));; esac; done; echo "@@AGENTS $n"',
+    'n=0; for d in /proc/[0-9]*; do c=$(tr "\\0" " " < "$d/cmdline" 2>/dev/null) || continue; case "$c" in *claude-agent-acp*|*/bin/claude*|*claude-code/cli*|*/agy\\ acp*|*codex-acp*|*/codex\\ *) n=$((n+1));; esac; done; echo "@@AGENTS $n"',
     'awk \'/^MemAvailable/{print "@@MEM " int($2/1024)}\' /proc/meminfo 2>/dev/null',
     'echo "@@LOG"; tail -n 12 "$D/bridge.log" 2>/dev/null | cut -c1-240',
   ].join('\n');

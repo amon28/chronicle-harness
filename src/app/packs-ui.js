@@ -2,7 +2,8 @@
 import { $, el, hooks, iconOnly, state, toast, uid } from './core.js';
 import { saveSettings } from '../store.js';
 import { httpGet } from '../api.js';
-import { parsePack, reviewPack, installPack, uninstallPack } from '../packs.js';
+import { parsePack, reviewPack, installPack, packChanges, uninstallPack } from '../packs.js';
+import { isNewer } from '../mods.js';
 import { searchRegistry, serverFrom } from '../mcpregistry.js';
 import { newSkill } from '../skills.js';
 import { newPersonaId } from '../personas.js';
@@ -16,7 +17,9 @@ import { loadGithub, loadMarketEntry, loadZip, parseGithubUrl, pluginToPack, unz
 import { githubAuth } from '../github.js';
 
 let pending = null;
-let pendingFrom = null; // the Claude plugin it came from, if it did
+let pendingMine = []; // the items of the installed version you edited or removed (packs.js packChanges)
+let pendingFrom = null; // where it came from: { from, plugin?: true, entry? } – '' when it was a file
+const newer = new Map(); // pack id → what its source has now: { p, plugin, say } (decision 614)
 function openPacks() {
   const list = $('#pk-list');
   list.innerHTML = '';
@@ -35,36 +38,61 @@ function openPacks() {
       toast(`Removed ${p.name} (${n} item${n === 1 ? '' : 's'})`);
       openPacks();
     };
-    row.append(t, rm);
+    row.append(t);
+    if (newer.has(p.id)) {
+      t.append(el('div', 'persona-desc', '⟳ ' + newer.get(p.id).say));
+      const up = el('button', 'act', 'Look…');
+      up.onclick = () => showReview(newer.get(p.id).p, newer.get(p.id).plugin);
+      row.append(up);
+    }
+    row.append(rm);
     list.append(row);
   }
+  $('#pk-check').hidden = !packs.some((p) => webSource(p));
   $('#pk-main').hidden = false;
   $('#pk-review').hidden = true;
   $('#pk-market').hidden = true;
   openDrawer(false);
   openSheet('#packs-sheet', true);
 }
-function review(text) {
+function review(text, from = '') {
   let p;
   try {
     p = parsePack(text);
   } catch (e) {
     return toast(`Not a usable pack: ${e.message}`, 4500);
   }
-  showReview(p);
+  showReview(p, { from });
 }
-/** The review screen for a pack – or for a Claude plugin turned into one (plugin: { skipped, notes, license, from }). */
-function showReview(p, plugin = null) {
+/**
+ * The review screen for a pack – or for a Claude plugin turned into one (plugin: { plugin: true, skipped, notes, license,
+ * from, entry }; for a pack only from).
+ */
+function showReview(p, src) {
   pending = p;
-  pendingFrom = plugin;
+  pendingFrom = src;
+  const plugin = src.plugin ? src : null;
   const r = reviewPack(p);
   const old = (state.settings.packs || []).find((x) => x.id === p.id);
   $('#pk-title').textContent = `${plugin ? '🧩 ' : ''}${p.name} ${p.version}${old ? ` (replaces ${old.version})` : ''}`;
-  $('#pk-desc').textContent = [p.description, p.author && `by ${p.author}`, plugin?.license && `licence: ${plugin.license}`, plugin?.from].filter(Boolean).join(' – ');
+  $('#pk-desc').textContent = [p.description, p.author && `by ${p.author}`, plugin?.license && `licence: ${plugin.license}`, src.from].filter(Boolean).join(' – ');
   const warn = [];
   if (plugin) warn.push('⚠ A Claude plugin is instructions for the assistant from whoever wrote it. Read the skills below; install only plugins you trust.');
   if (r.hidden) warn.push(`⚠ ${r.hidden} hidden character${r.hidden === 1 ? '' : 's'} in its texts – they can hide instructions; they are removed on install.`);
   if (r.runs.length) warn.push(`⚠ Its MCP servers run programs in the built-in Linux: ${r.runs.join(' · ')}. They are added switched off – switch each on yourself.`);
+  // over an installed one (decision 614): what is different, and what you changed yourself – kept unless you say otherwise
+  const ch = packChanges(state.settings, p);
+  const some = (a) => a.slice(0, 6).join(', ') + (a.length > 6 ? ` and ${a.length - 6} more` : '');
+  const diff = ch ? [ch.changed.length ? `Changed: ${some(ch.changed)}` : '', ch.added.length ? `New: ${some(ch.added)}` : '', ch.gone.length ? `No longer in it: ${some(ch.gone)}` : ''].filter(Boolean) : [];
+  $('#pk-diff').hidden = !ch;
+  $('#pk-diff').textContent = ch ? diff.join('\n') || 'The same as what you have.' : '';
+  pendingMine = ch?.mine || [];
+  $('#pk-keep-row').hidden = !pendingMine.length;
+  $('#pk-keep').checked = true;
+  $('#pk-keep-names').textContent = some(pendingMine.map((x) => x.label + (x.removed ? ' (removed)' : '')));
+  if (pendingMine.length) warn.push(`⚠ You changed ${pendingMine.length} of its items since you installed it – see below.`);
+  else if (ch && !ch.known) warn.push('⚠ It was installed before the app noted what is in a pack: if you edited its items, your edits are replaced.');
+  $('#pk-install').textContent = old ? 'Update' : 'Install';
   $('#pk-warn').hidden = !warn.length;
   $('#pk-warn').textContent = warn.join('\n');
   const ul = $('#pk-items');
@@ -93,7 +121,7 @@ function showReview(p, plugin = null) {
 // ---------- Claude plugins: a GitHub link (repo, folder, marketplace) or a .zip ----------
 const ghDeps = () => ({ http: (url, h) => httpGet(url, h, 20000), token: githubAuth()?.token || '', api: globalThis.__ocmGithubBase?.api || 'https://api.github.com', raw: globalThis.__ocmGithubBase?.raw || 'https://raw.githubusercontent.com' });
 const shellHere = () => !!(canUseShell() || globalThis.__ocmShell);
-function showPlugin(res, from) {
+function showPlugin(res, from, entry = '') {
   const pl = res.plugin;
   if (!pl.skills.length && !pl.commands.length && !pl.agents.length && !pl.mcp.length) return toast('That plugin has nothing Chronicle can use (no skills, commands, agents or MCP servers)', 5000);
   const conv = pluginToPack(pl, { shell: shellHere() });
@@ -103,7 +131,7 @@ function showPlugin(res, from) {
   } catch (e) {
     return toast(`Could not read the plugin: ${e.message}`, 5000);
   }
-  showReview(p, { ...conv, from });
+  showReview(p, { ...conv, plugin: true, from, entry });
 }
 function showMarket(res, from) {
   const m = res.market;
@@ -121,7 +149,7 @@ function showMarket(res, from) {
       b.onclick = async () => {
         toast(`Reading ${it.name}…`);
         try {
-          showPlugin(await loadMarketEntry(it, ghDeps(), { zip: res.zip, cache: res.cache }), from);
+          showPlugin(await loadMarketEntry(it, ghDeps(), { zip: res.zip, cache: res.cache }), from, it.name);
         } catch (e) {
           toast(e.message, 5000);
         }
@@ -158,10 +186,75 @@ export async function importPluginZip(f) {
 }
 $('#pk-mcancel').onclick = () => openPacks();
 
+// ---------- newer versions (decision 614, as for mods: 588) ----------
+// A pack or plugin that came from a link remembers it. Looking reads the link again and installs nothing: what is found
+// goes through the review above. One that came from a file has nowhere to look.
+const webSource = (p) => /^(https:\/\/|github\.com\/)/.test(p.from || '');
+/** What the source of an installed pack holds now → { p, plugin } for showReview; throws when it cannot be read. */
+async function readSource(rec) {
+  let found;
+  if (rec.kind === 'claude-plugin') {
+    let res = await loadGithub(rec.from, ghDeps());
+    let entry = '';
+    if (res.kind === 'marketplace') {
+      // a plugin installed before its name in the marketplace was noted is found by its id
+      const it = res.market.plugins.find((x) => (rec.entry ? x.name === rec.entry : x.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') === rec.id));
+      if (!it) throw new Error('the marketplace does not list it any more');
+      entry = it.name;
+      res = await loadMarketEntry(it, ghDeps(), { cache: res.cache });
+    }
+    const conv = pluginToPack(res.plugin, { shell: shellHere() });
+    found = { p: parsePack(conv.pack), plugin: { ...conv, plugin: true, from: rec.from, entry } };
+  } else {
+    const r = await httpGet(rec.from, {}, 20000);
+    if (r.status >= 400) throw new Error(`HTTP ${r.status}`);
+    if (r.body.length > 2e6) throw new Error('the file is too big for a pack');
+    found = { p: parsePack(r.body), plugin: { from: rec.from } };
+  }
+  if (found.p.id !== rec.id) throw new Error('its link now holds another pack');
+  return found;
+}
+async function checkPacks() {
+  newer.clear();
+  const failed = [];
+  for (const rec of (state.settings.packs || []).filter(webSource)) {
+    try {
+      const got = await readSource(rec);
+      const ch = packChanges(state.settings, got.p);
+      const n = ch.changed.length + ch.added.length + ch.gone.length;
+      // many plugins never change their version number: what is in them counts too
+      if (isNewer(got.p.version, rec.version)) newer.set(rec.id, { ...got, say: `Version ${got.p.version} is out` });
+      else if (n) newer.set(rec.id, { ...got, say: `Changed at its source: ${n} item${n === 1 ? '' : 's'}` });
+    } catch (e) {
+      failed.push(`${rec.name} (${e.message})`);
+    }
+  }
+  return failed;
+}
+$('#pk-check').onclick = async () => {
+  const b = $('#pk-check');
+  b.disabled = true;
+  b.textContent = '⟳ Looking…';
+  try {
+    const failed = await checkPacks();
+    const files = (state.settings.packs || []).filter((p) => !webSource(p)).length;
+    const said = [newer.size ? `${newer.size} ${newer.size === 1 ? 'has' : 'have'} something new` : 'Nothing new', files ? `${files} came from a file, so there is nowhere to look` : '', failed.length ? `Could not check ${failed.join(', ')}` : ''];
+    toast(said.filter(Boolean).join('. '), failed.length || files ? 6000 : 2500);
+    // (still on the list, not in a review opened meanwhile)
+    if ($('#packs-sheet').classList.contains('open') && !$('#pk-main').hidden) openPacks();
+  } finally {
+    b.disabled = false;
+    b.textContent = '⟳ Check for newer versions';
+  }
+};
+
 $('#pk-install').onclick = () => {
   if (!pending) return;
-  const r = installPack(state.settings, pending, { uid, newSkill, newPersona: (x) => ({ id: newPersonaId(), avatar: { emoji: '📦', bg: '#64748b' }, ...x }) });
-  if (pendingFrom) Object.assign(state.settings.packs.find((x) => x.id === pending.id) || {}, { kind: 'claude-plugin', from: pendingFrom.from || '' });
+  const keep = new Set($('#pk-keep').checked ? pendingMine.map((x) => x.key) : []);
+  const r = installPack(state.settings, pending, { uid, newSkill, newPersona: (x) => ({ id: newPersonaId(), avatar: { emoji: '📦', bg: '#64748b' }, ...x }) }, { keep });
+  const rec = state.settings.packs.find((x) => x.id === pending.id);
+  if (pendingFrom.from) Object.assign(rec, { kind: pendingFrom.plugin ? 'claude-plugin' : undefined, from: pendingFrom.from, entry: pendingFrom.entry || undefined });
+  newer.delete(pending.id);
   saveSettings(state.settings);
   toast(`Installed ${pending.name}: ${r.added} item${r.added === 1 ? '' : 's'}${r.skipped.length ? ` (kept yours: ${r.skipped.join(', ')})` : ''}`, 4500);
   pending = null;
@@ -179,7 +272,7 @@ $('#pk-import').onclick = async () => {
     const r = await httpGet(url, {}, 20000);
     if (r.status >= 400) throw new Error(`HTTP ${r.status}`);
     if (r.body.length > 2e6) throw new Error('That file is too big for a pack');
-    review(r.body);
+    review(r.body, url);
   } catch (e) {
     toast(`Couldn’t get it: ${e.message}`, 4000);
   }

@@ -8,9 +8,11 @@ const hints = new Map(); // tool name as offered (mcp_server_tool) → { readOnl
 /** Called by mcp.js as it lists a server's tools. */
 export function noteMcpTool(name, annotations, trusted) {
   const a = annotations && typeof annotations === 'object' ? annotations : {};
-  hints.set(name, { readOnly: !!trusted && a.readOnlyHint === true && a.destructiveHint !== true, destructive: a.destructiveHint === true && a.readOnlyHint !== true });
+  hints.set(name, { readOnly: !!trusted && a.readOnlyHint === true && a.destructiveHint !== true, destructive: a.destructiveHint === true && a.readOnlyHint !== true, saysRead: a.readOnlyHint === true && a.destructiveHint !== true });
 }
 export const mcpReadOnly = (name) => !!hints.get(String(name || ''))?.readOnly;
+/** The label as it is, trusted or not: for the question about sending (decision 629), where the worry is text the chat read, not the server. */
+export const mcpSaysRead = (name) => !!hints.get(String(name || ''))?.saysRead;
 export const mcpDestructive = (name) => !!hints.get(String(name || ''))?.destructive;
 /** For tests. */
 export const clearMcpHints = () => hints.clear();

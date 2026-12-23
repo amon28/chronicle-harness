@@ -9,7 +9,7 @@
 // of the same name the user made themselves is left alone (and that skill is not written).
 //
 // Pure: the commands are text, run by the caller in the Claude Code shell; tests run them with a real sh.
-import { SKILL_NAME } from './skills.js';
+import { SKILL_NAME, withNewer } from './skills.js';
 import { sha256Hex } from './hash.js';
 
 export const SKILLS_DIR = '/root/.claude/skills';
@@ -56,6 +56,7 @@ export function skillMd(k) {
 /** One skill → { name, files: [{ path, text, exec }], hash } (null when it is off or has no valid name). */
 export async function ccSkill(k) {
   if (!k || k.enabled === false || !SKILL_NAME.test(k.name || '') || !String(k.instructions || '').trim()) return null;
+  k = withNewer(k); // an edited copy of an older guide goes with the current one next to it (decision 638)
   const files = [{ path: 'SKILL.md', text: skillMd(k), exec: false }];
   for (const [p, c] of Object.entries(k.files || {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     const path = safeSkillPath(p);

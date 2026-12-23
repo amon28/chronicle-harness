@@ -179,7 +179,9 @@ test.describe('/btw while the agent works', () => {
     await expect(app.locator('.msg.assistant').last()).toContainText('Answer paragraph 39');
     const reqs = await allRequests(request);
     const btw = reqs.find((r) => /quick side question/.test(String(r.messages.at(-1)?.content || '')));
-    expect(btw.tools || []).toHaveLength(0);
+    const offered = (btw.tools || []).map((t) => t.function.name); // only the ones that look (decision 615)
+    expect(offered).toContain('read_file');
+    expect(offered).not.toContain('write_file');
     expect(btw.messages.some((m) => m.role === 'tool' || m.tool_calls)).toBe(false);
     expect(JSON.stringify(btw.messages)).toContain('[called list_files');
     // the running reply's own requests never saw the question

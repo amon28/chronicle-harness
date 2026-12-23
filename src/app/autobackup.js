@@ -1,5 +1,6 @@
 // Automatic backups into a phone folder you picked: a backup zip now and then, keeping only the newest few.
 import { applyBackup, readBackup, readBackupFile, streamBackupOffThread } from '../backup.js';
+import { oldBackups, unreadNote } from '../backupzip.js';
 import { canCopyToCache, canUsePhoneFolder, listFolder, openPhoneWriter, phoneFileToCache, pickFolder, readPhoneFile, removePhoneFile } from '../phonefolder.js';
 import { ensurePersonas } from '../personas.js';
 import { fmtBytes } from '../files.js';
@@ -34,13 +35,15 @@ export async function backupNow({ quiet = false } = {}) {
     }
     // keep only the newest few of OUR backups (named exactly like this); nothing else in the folder is touched
     const mine = (await listFolder(c.folder, '', false)).filter((e) => !e.isDir && NAME_RX.test(e.name)).map((e) => e.name).sort();
-    const drop = mine.slice(0, Math.max(0, mine.length - Math.max(1, c.keep || 5)));
-    for (const n of drop) await removePhoneFile(c.folder, n).catch(() => {});
+    if (!stats.picturesUnread) c.whole = name;
+    else c.whole ||= mine.filter((n) => n !== name).at(-1) || '';
+    for (const n of oldBackups(mine, c.keep || 5, c.whole)) await removePhoneFile(c.folder, n).catch(() => {});
     c.last = Date.now();
     c.lastInfo = `${stats.chats} chats, ${fmtBytes(size)}`;
+    c.note = unreadNote(stats).trim();
     c.error = '';
     saveSettings(state.settings);
-    if (!quiet) toast(`Backed up to “${c.folder.name}” (${fmtBytes(size)})`);
+    if (!quiet) toast(`Backed up to “${c.folder.name}” (${fmtBytes(size)})${unreadNote(stats)}`, stats.picturesUnread ? 6000 : 2600);
     render();
     return true;
   } catch (e) {
@@ -109,7 +112,7 @@ function render() {
   $('#ab-keep').value = String(c.keep || 5);
   $('#ab-now').hidden = !c.folder;
   $('#ab-sync').hidden = !c.folder;
-  $('#ab-status').textContent = c.error ? `✗ ${c.error}` : c.last ? `Last backup: ${new Date(c.last).toLocaleString()} (${c.lastInfo || ''})` : c.folder ? 'No backup made yet.' : '';
+  $('#ab-status').textContent = c.error ? `✗ ${c.error}` : c.last ? `Last backup: ${new Date(c.last).toLocaleString()} (${c.lastInfo || ''})${c.note ? ` ${c.note}` : ''}` : c.folder ? 'No backup made yet.' : '';
 }
 $('#ab-pick').onclick = async () => {
   try {

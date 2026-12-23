@@ -7,11 +7,10 @@ import { cache, saveSettings } from '../store.js';
 import { openSheet, persist } from './chatlist.js';
 import { AGENT_ID, readStatus } from '../claudecode.js';
 import { canUseShell, shellStatus } from '../shell.js';
-import { AGY_ID } from '../antigravity.js';
 import { readUpdate } from '../acp.js';
 import { logError } from '../errorlog.js';
 import { CC_MODEL, isCcModel } from '../api.js';
-import { activePreset } from '../rppresets.js';
+import { activePreset, COMMON_EFFORTS } from '../rppresets.js';
 import { ccTaskInfo } from '../cctask.js';
 import { CC_SECTION, ccModelEntries, ccModelFor, mergeModelCache, nextReset, parseUsageAnswer, readConfig, resetSinceAsked, routeToClaudeCode, usageNow, usageSummary } from '../ccmodels.js';
 
@@ -29,8 +28,8 @@ const ready = () => cache('ccReady');
 const isReady = () => !!ready()?.installed;
 const rpHere = (conv = state.current) => !!conv && (convIsRp(conv) || isGroup(conv));
 // Claude Code as a chat's model: in one-on-one roleplays too (decision 238 – the card goes with the session, the
-// lorebook and author's note with each message), never in group chats (it plays one character in one session)
-const groupHere = (conv = state.current) => !!conv && isGroup(conv);
+// lorebook and author's note with each message), and in group chats (decision 622 – one session writes every member, one
+// turn each), but there only when picked by hand: a message that three members answer is three turns of the plan
 // a roleplay does not follow the last Claude Code pick of other chats: it is on Claude Code when picked in it, or when
 // its preset names a Claude Code model (decision 388)
 const presetCc = (conv) => {
@@ -39,7 +38,7 @@ const presetCc = (conv) => {
   const id = (convIsRp(conv) && activePreset(state.settings, conv)?.model) || chatPersona(conv)?.model || '';
   return isCcModel(id) ? id.slice(CC_MODEL.length) || 'default' : '';
 };
-const opts = (conv) => ({ ready: isReady(), agentId: AGENT_ID, rp: groupHere(conv), follow: !rpHere(conv), preset: presetCc(conv) });
+const opts = (conv) => ({ ready: isReady(), agentId: AGENT_ID, follow: !rpHere(conv), preset: presetCc(conv) });
 /** The Claude Code model this chat's preset names, while Claude Code is set up ('' otherwise) – for the model picker. */
 hooks.ccPresetModel = (conv = state.current) => (isReady() ? presetCc(conv) : '');
 
@@ -108,11 +107,14 @@ hooks.ccCommandsSeen = (list) => {
   cache('ccCommands', { at: Date.now(), list });
 };
 hooks.ccCommands = () => (isReady() ? cache('ccCommands')?.list || [] : []);
+/** The 🧠 levels of a Claude Code model for a preset's list (decision 608); not known until it was used once: the usual ones. */
+hooks.ccEfforts = (value) => modelCache?.effort?.[value || 'default'] || COMMON_EFFORTS;
 hooks.ccModelName = (value) => entryFor(value || 'default').name;
 
 /** The Claude Code model the open chat uses (a model object for the header and the 🧠 chip), or null. */
 hooks.ccShown = () => {
-  if (state.current?.acp?.agentId === AGY_ID) return hooks.agyShown?.(state.current) || null; // decision 589
+  const other = hooks.phoneAgentOf?.(state.current); // Antigravity, Codex (decisions 589, 601)
+  if (other) return other.shown(state.current);
   const v = ccModelFor(state.current, state.settings, opts(state.current));
   return v ? entryFor(v) : null;
 };
@@ -145,11 +147,16 @@ hooks.ccIsReady = () => isReady();
 
 function pick(m) {
   const conv = state.current;
-  if (conv?.acp?.agentId === AGY_ID) {
-    // from Antigravity to Claude Code (decision 589): its session is let go, as for a normal model
-    if (state.runs.has(conv.id)) return toast('Wait for Antigravity to finish (or stop it), then pick another model');
-    hooks.acpCloseSession?.(AGY_ID, conv.acp.sessionId, conv);
+  const other = hooks.phoneAgentOf?.(conv);
+  if (other) {
+    // from Antigravity or Codex to Claude Code (decision 589): its session is let go, as for a normal model
+    if (state.runs.has(conv.id)) return toast(`Wait for ${other.name} to finish (or stop it), then pick another model`);
+    hooks.acpCloseSession?.(other.id, conv.acp.sessionId, conv);
     delete conv.acp;
+  }
+  if (conv?.pinOwn) { // picked over its folder's model (decision 614)
+    delete conv.pinOwn;
+    delete conv.modelPin;
   }
   const rp = rpHere(conv); // a roleplay picks for itself, not for the next new chats (decision 238)
   if (!rp) {
@@ -162,13 +169,14 @@ function pick(m) {
   if (conv?.acp && conv.messages.some((x) => !x.greeting)) persist(conv);
   hooks.updateModelUI?.();
   openSheet('#model-sheet', false);
+  if (isGroup(conv) && conv.acp?.agentId === AGENT_ID) toast('Claude Code now writes everyone in this group, one turn each: a message that three of them answer uses three turns of your plan', 6000);
   if (!isReady() || ready()?.auth === 'no') toast('Sign in inside Claude Code first: Settings › Account & models › Claude Code', 4000);
   else hooks.ccWarm?.(state.current); // starts while you type the first message
 }
 
 const favKey = (m) => CC_MODEL + m.ccValue;
 /** How many of Claude Code's models are favourites (the Favorites chip's count). */
-hooks.ccFavCount = () => (isReady() && !groupHere() ? entries().filter((m) => hooks.isFav?.(favKey(m))).length : 0);
+hooks.ccFavCount = () => (isReady() ? entries().filter((m) => hooks.isFav?.(favKey(m))).length : 0);
 /**
  * Claude Code's models for the picker: notes (not signed in, its adapter missing) and one row per model, by name. The
  * picker puts the rows in A–Z among the other models (its "claude" badge and the Claude chip tell them apart); only
@@ -177,7 +185,6 @@ hooks.ccFavCount = () => (isReady() && !groupHere() ? entries().filter((m) => ho
 hooks.ccModelRows = (q, current, { onlyFav = false } = {}) => {
   const notes = [];
   const rows = [];
-  if (groupHere()) return { notes, rows };
   if (!isReady()) {
     // claude runs in the terminal, but the adapter Chronicle talks to it through is not there (a claude installed by
     // hand, or an install that stopped half way): said, instead of no Claude models and no reason
@@ -287,13 +294,13 @@ hooks.ccPickerOpened = () => {
 // a day old), Claude Code is started in the background and asked – the same hidden session as the usage
 function modelsOrUsage() {
   const stale = !modelCache?.models?.length || Date.now() - (modelCache.at || 0) > MODELS_FRESH;
-  if (isReady() && ready()?.auth !== 'no' && !groupHere() && stale) {
+  if (isReady() && ready()?.auth !== 'no' && stale) {
     refreshUsage();
     hooks.renderModelList?.(); // "Loading the models of your plan…"
   } else refreshUsage({ background: true });
 }
 /** How many Claude Code models the picker shows (the "Claude" filter chip), 0 when it is not set up here. */
-hooks.ccModelCount = () => (isReady() && !groupHere() ? entries().length : 0);
+hooks.ccModelCount = () => (isReady() ? entries().length : 0);
 
 // ---------- subscription usage ----------
 /** "/usage" in a session of the app's own (in no chat), closed afterwards. → the parsed usage or null. */
@@ -365,6 +372,9 @@ async function refreshUsage({ background = false } = {}) {
     });
   return fetching;
 }
+
+/** An agent's usage figures, asked now where they are shown at all (decision 608): what a limit that names no time needs. */
+hooks.agentUsage = (agentId) => (agentId === AGENT_ID ? (usageOn() ? refreshUsage() : null) : hooks.phoneAgents?.[agentId]?.usageNow?.());
 
 const fmtTime = (t) => (t ? new Date(t).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
 function renderUsageSheet() {

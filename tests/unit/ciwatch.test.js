@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { errorPart, fixMessage, look, NONE_AFTER, pushesIn, repoOf, runsOf, stateOf } from '../../src/ciwatch.js';
+import { errorPart, fixMessage, look, NONE_AFTER, pushedScript, pushesIn, repoOf, rerunFailed, runsOf, silentPush, stateOf } from '../../src/ciwatch.js';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setGithubAuth } from '../../src/github.js';
 
 const T = '2026-12-22T10:00:00.1234567Z ';
@@ -62,6 +66,63 @@ describe('the CI watcher (decision 591)', () => {
       expect(m).toContain('ask me before you push');
       expect(asked.every(([u, a]) => u.startsWith('https://api.github.com/repos/a/b/actions/') && a === 'Bearer gho_secret1234567890')).toBe(true);
       await expect(look({ repo: 'a/../../user', at: 0 })).rejects.toThrow('owner/name');
+    } finally {
+      globalThis.fetch = real;
+      setGithubAuth({}, () => {});
+    }
+  });
+  it('knows a push that said nothing, and where to ask (decision 611)', () => {
+    expect(silentPush('git push -q')).toEqual({ dir: '', remote: '', ref: '' });
+    expect(silentPush('cd app && git add . && git commit -qm "x" && git push --quiet origin main', '')).toEqual({ dir: 'app', remote: 'origin', ref: 'main' });
+    expect(silentPush('git -C /root/app push -uq origin HEAD:feat/x 2>/dev/null')).toEqual({ dir: '/root/app', remote: 'origin', ref: 'feat/x' });
+    expect(silentPush('(cd "my app" && git push origin >/dev/null 2>&1); echo ok', 'ok')).toEqual({ dir: 'my app', remote: 'origin', ref: '' });
+    for (const [c, o] of [['git push', 'To https://github.com/a/b.git\n   abc1234..def5678  main -> main'], ['git push', ' ! [rejected]        main -> main'], ['git push -q', 'fatal: no upstream'], ['git push', 'Everything up-to-date'], ['git push -q --dry-run'], ['git push -q --tags'], ['git push -q origin --delete x'], ['git commit -m "then git push"'], ['git status'], ['git push -q "$(evil)" main'], ['echo git push -q'], ['']]) expect(silentPush(c, o || '')).toBeNull();
+  });
+  it('asks git what went out: only what the other side has', () => {
+    const top = mkdtempSync(join(tmpdir(), 'ci611-'));
+    const env = { ...process.env, HOME: top, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+    const sh = (c) => execFileSync('sh', ['-c', c], { cwd: top, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    try {
+      mkdirSync(join(top, "it's app"));
+      const work = join(top, "it's app");
+      const git = (c) => execFileSync('sh', ['-c', `git -c user.name=Alex -c user.email=a@example.com ${c}`], { cwd: work, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      sh('git init -q --bare -b main far.git');
+      git('init -q -b main');
+      writeFileSync(join(work, 'a'), '1');
+      git('add a');
+      git('commit -qm one');
+      git(`remote add origin ${top}/far.git`);
+      const p = silentPush(`cd "it's app" && git push -q origin main`);
+      expect(sh(pushedScript(p, top))).toBe(''); // it did not get there
+      git('push -q origin main');
+      git('remote set-url --push origin https://github.com/a/b.git');
+      const sha = git('rev-parse HEAD').trim();
+      expect(pushesIn(sh(pushedScript(p, top)))).toEqual([{ repo: 'a/b', branch: 'main', sha }]);
+      expect(pushesIn(sh(pushedScript(silentPush('git push -q'), work)))).toEqual([{ repo: 'a/b', branch: 'main', sha }]); // no names in the command: the branch it is on
+    } finally {
+      rmSync(top, { recursive: true, force: true });
+    }
+  });
+  it('runs the failed jobs again, and the old result is not read as the new one', async () => {
+    setGithubAuth({ githubToken: 'gho_secret1234567890' }, () => {});
+    const asked = [];
+    const real = globalThis.fetch;
+    let answer = [201, '{}'];
+    globalThis.fetch = async (url, o) => (asked.push([o.method, url]), new Response(answer[1], { status: answer[0] }));
+    try {
+      const w = { repo: 'a/b', branch: 'main', sha: 'def5678', at: 1, state: 'failed', fixing: true, failed: [{}], runs: [{ id: 9, status: 'completed', conclusion: 'failure' }, { id: 8, status: 'completed', conclusion: 'success' }, { id: 7, status: 'in_progress', conclusion: '' }] };
+      answer = [403, '{"message":"Resource not accessible by integration"}'];
+      await expect(rerunFailed(w)).rejects.toThrow(/Actions: read and write/);
+      expect(w.state).toBe('failed');
+      answer = [201, '{}'];
+      expect(await rerunFailed(w, 5000)).toBe(1);
+      expect(asked.at(-1)).toEqual(['POST', 'https://api.github.com/repos/a/b/actions/runs/9/rerun-failed-jobs']);
+      expect(w).toMatchObject({ state: 'running', at: 5000, failed: [], again: { 9: 1 } });
+      const old = { id: 9, head_sha: 'def5678', status: 'completed', conclusion: 'failure', run_attempt: 1, created_at: new Date(0).toISOString() };
+      expect(stateOf(runsOf([old], w), w, 6000)).toBe('running');
+      expect(stateOf(runsOf([{ ...old, run_attempt: 2 }], w), w, 6000)).toBe('failed');
+      expect(stateOf(runsOf([{ ...old, run_attempt: 2, conclusion: 'success' }], w), w, 6000)).toBe('passed');
+      await expect(rerunFailed({ repo: '../x', runs: [] })).rejects.toThrow('owner/name');
     } finally {
       globalThis.fetch = real;
       setGithubAuth({}, () => {});

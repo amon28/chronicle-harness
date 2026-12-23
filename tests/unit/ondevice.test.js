@@ -253,7 +253,7 @@ describe('GGUF models', () => {
     expect(r).toEqual([{ repo: 'unsloth/Qwen3.5-2B-GGUF', downloads: 5, likes: 0 }]);
     await expect(ggufFiles('../x', f)).rejects.toThrow(/not a Hugging Face model/);
   });
-  it("lists a repo's one-file GGUFs pinned to its commit, without split parts or vision projectors", async () => {
+  it("lists a repo's GGUFs pinned to its commit, without a split one that misses a part", async () => {
     const sha = 'a'.repeat(64);
     const f = async () => ({
       ok: true,
@@ -781,5 +781,29 @@ describe("Chronicle's pick (decision 383)", () => {
     expect(chroniclePick(nova, gb(11.5, 'SM8650'))).toBe(false); // an 8 Gen 3: not the chip it was made for
     expect(chroniclePick(nova, null)).toBe(false);
     expect(chroniclePick(IMAGE_MODELS.find((x) => x.id === 'anima-turbo-11'), gb(11.5))).toBe(false); // not Chronicle's build
+  });
+});
+
+import { continueInside } from '../../src/ondevice.js';
+describe('Continue on a GGUF model (decision 603)', () => {
+  it('the cut reply comes last, so the engine goes on inside it instead of starting a new turn', () => {
+    const list = [
+      { role: 'system', content: 'You are Mira.' },
+      { role: 'user', content: 'Tell me a story.' },
+      { role: 'assistant', content: 'Once upon a' },
+      { role: 'system', content: 'Scene: a harbour.' },
+    ];
+    const r = continueInside(list);
+    expect(r.at(-1)).toEqual({ role: 'assistant', content: 'Once upon a' });
+    expect(r).toHaveLength(4);
+    expect(list.at(-1).role).toBe('system'); // the list it was given is left alone
+    // what llama.cpp is sent: still the reply last
+    const sent = llamaMessages(r);
+    expect((sent.messages || sent).at(-1)).toMatchObject({ role: 'assistant' });
+  });
+  it('nothing to go on in: null, and it is asked as before', () => {
+    expect(continueInside([{ role: 'user', content: 'hi' }])).toBeNull();
+    expect(continueInside([{ role: 'user', content: 'hi' }, { role: 'assistant', content: '' }])).toBeNull();
+    expect(continueInside([])).toBeNull();
   });
 });

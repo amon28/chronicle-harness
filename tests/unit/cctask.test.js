@@ -259,16 +259,16 @@ describe('the claude_code tool result', () => {
 
 describe('background jobs on Antigravity (decision 594)', () => {
   it('an agent model is told apart from the list’s own; learning still has its fallbacks', async () => {
-    const { isAgentModel, isAgyModel, isCcModel, setCcTextRunner, streamChat } = await import('../../src/api.js');
+    const { isAgentModel, isCcModel, setCcTextRunner, streamChat } = await import('../../src/api.js');
     const { learnCandidates } = await import('../../src/memory.js');
-    expect([isAgyModel('agy:default'), isCcModel('agy:default'), isAgentModel('agy:x'), isAgentModel('claude-code:x'), isAgentModel('glm')]).toEqual([true, false, true, true, false]);
+    expect([isCcModel('agy:default'), isAgentModel('agy:x'), isAgentModel('codex:x'), isAgentModel('claude-code:x'), isAgentModel('glm')]).toEqual([false, true, true, true, false]);
     const list = learnCandidates([{ id: 'glm-5-flash', name: 'x' }], 'agy:default', 'chat-model');
     expect(list[0]).toBe('agy:default');
     expect(list.length).toBeGreaterThan(1);
     const seen = [];
-    setCcTextRunner((job, h) => (seen.push([job.value, job.agy]), queueMicrotask(() => h.onDone?.()), { cancel() {} }));
-    for (const model of ['agy:gemini-x', 'claude-code:sonnet']) await new Promise((res) => streamChat({}, { model, messages: [{ role: 'user', content: 'a' }], sessionId: 's' }, { onDone: res, onError: res }));
-    expect(seen).toEqual([['gemini-x', true], ['sonnet', false]]);
+    setCcTextRunner((job, h) => (seen.push([job.value, job.agentId]), queueMicrotask(() => h.onDone?.()), { cancel() {} }));
+    for (const model of ['agy:gemini-x', 'codex:default', 'claude-code:sonnet']) await new Promise((res) => streamChat({}, { model, messages: [{ role: 'user', content: 'a' }], sessionId: 's' }, { onDone: res, onError: res }));
+    expect(seen).toEqual([['gemini-x', 'acp_agy_phone'], ['default', 'acp_codex_phone'], ['sonnet', '']]);
     setCcTextRunner(null);
   });
 });

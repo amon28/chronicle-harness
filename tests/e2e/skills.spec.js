@@ -99,3 +99,21 @@ test.describe('skill files', () => {
     await expect(item.locator('.skill-file-text')).toHaveValue('# Style\nHard rim light.');
   });
 });
+
+test.describe('an edited copy of an older guide', () => {
+  const old = { id: 'sk2_m', name: 'chronicle-mods', description: 'Mods', instructions: 'Mods cannot change the screens. My rule.', files: {}, enabled: true, source: 'builtin', builtinHash: 'older', createdAt: 1, updatedAt: 90000 };
+  test.use({ appSettings: { prefs: { tools: false }, agentSkills: [old], seenBuiltinSkills: ['chronicle-mods'] } });
+  test('is kept and marked; one button takes the app’s new text', async ({ app }) => {
+    app.on('dialog', (d) => d.accept().catch(() => {}));
+    await app.evaluate(() => document.querySelector('#open-askills').click());
+    const item = app.locator('#askill-list .skill-item', { hasText: 'chronicle-mods' });
+    await expect(item.locator('.skill-newer')).toHaveText('Your edited copy – the app has a newer text');
+    await expect(app.locator('.skill-newer')).toHaveCount(1);
+    await item.locator('summary').first().click();
+    await expect(item.locator('textarea').first()).toHaveValue(/My rule\./);
+    await item.locator('button', { hasText: "Use the app's new text" }).click();
+    await expect(app.locator('.skill-newer')).toHaveCount(0);
+    await item.locator('summary').first().click();
+    await expect(item.locator('textarea').first()).toHaveValue(/mod\.guard/);
+  });
+});

@@ -3,7 +3,9 @@
 // Chronicle speaks OpenAI chat format inside (system/user/assistant/tool messages, tool_calls, image_url parts);
 // this file converts that to the Messages API and the SDK's stream events back to streamChat's callbacks.
 // Everything here except runAnthropicStream / listAnthropicModels / goStreamFetch is pure.
-import { plainNetworkError } from './transient.js';
+import { plainNetworkError, withRetryAfter } from './transient.js';
+import { prefillAsk } from './prefill.js';
+import { claudeCost, isAnthropicHost } from './claudeprices.js';
 
 export const ANTHROPIC_DEFAULT_MODEL = 'claude-opus-5-5';
 export const ANTHROPIC_BASE = 'https://api.anthropic.com';
@@ -15,7 +17,7 @@ const BINDING_BETA = 'thinking-binding-controls-2026-08-01';
 // a policy refusal is re-run by the API on a model it picks for that kind of refusal, in the same call
 // ("fallbacks: 'default'"); offered for the current models that take it
 const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
-export const takesFallback = (model) => /^claude-(opus-5-5|opus-5|sonnet-5-5|fable-5(-[12])?)$/.test(String(model || ''));
+export const takesFallback = (model) => /^claude-(opus-5(-[56])?|sonnet-5-[56]|fable-5(-[12])?)$/.test(String(model || ''));
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
 
 /** The SDK's baseURL from what the user typed: no trailing slash, no /v1 (the SDK adds /v1/messages itself). */
@@ -40,6 +42,7 @@ export function anthropicModel(p, m) {
   const adaptive = caps ? !!caps.thinking?.types?.adaptive?.supported : true;
   const effort = caps ? levels : EFFORT_LEVELS;
   const vision = caps ? !!caps.image_input?.supported : true;
+  const cost = isAnthropicHost(anthropicBase(p.baseUrl)) ? claudeCost(m.id) : undefined; // decision 612
   return {
     id: `${p.id}:${m.id}`,
     apiModel: m.id,
@@ -52,6 +55,7 @@ export function anthropicModel(p, m) {
     capabilities: { tools: { supported: p.tools !== false }, reasoning: { supported: adaptive || effort.length > 0, effort } },
     modalities: { input: vision ? ['text', ...IMAGE_TYPES] : ['text'] },
     type: 'chat',
+    ...(cost ? { cost } : {}),
     anthropic: { adaptive, effort, output: Number(m.max_tokens) || undefined },
   };
 }
@@ -151,11 +155,13 @@ function flattenTools(messages) {
  * - later system messages (notes, post-history instructions) become user-side text: a mid-conversation system
  *   message has placement rules and is not on every model
  * - assistant tool_calls → tool_use blocks; consecutive role:'tool' results → ONE user message of tool_result blocks
- * - a trailing assistant message (roleplay prefill) is dropped: current models refuse prefill with a 400
+ * - a roleplay prefill (the last message, marked `prefill`) becomes an instruction to start with it, and any other
+ *   trailing assistant message is dropped: current models refuse both with a 400 (decision 608: the prefill was dropped)
  */
 export function toAnthropicMessages(input, { tools = true } = {}) {
   let msgs = (input || []).filter(Boolean);
   if (!tools) msgs = flattenTools(msgs);
+  if (msgs.at(-1)?.prefill) msgs = [...msgs.slice(0, -1), { role: 'system', content: prefillAsk(textOf(msgs.at(-1).content)) }];
   const sys = [];
   let i = 0;
   for (; i < msgs.length && msgs[i].role === 'system'; i++) if (textOf(msgs[i].content).trim()) sys.push(textOf(msgs[i].content));
@@ -259,7 +265,9 @@ export function usageOf(u) {
   const read = u.cache_read_input_tokens || 0;
   const write = u.cache_creation_input_tokens || 0;
   const prompt = (u.input_tokens || 0) + read + write;
-  return { prompt_tokens: prompt, completion_tokens: u.output_tokens || 0, total_tokens: prompt + (u.output_tokens || 0), prompt_tokens_details: { cached_tokens: read }, cache_read_input_tokens: read, cache_creation_input_tokens: write };
+  // the part stored for an hour costs more than the five-minute part (decision 612)
+  const hour = Math.min(write, u.cache_creation?.ephemeral_1h_input_tokens || 0);
+  return { prompt_tokens: prompt, completion_tokens: u.output_tokens || 0, total_tokens: prompt + (u.output_tokens || 0), prompt_tokens_details: { cached_tokens: read }, cache_read_input_tokens: read, cache_creation_input_tokens: write, ...(hour ? { cache_creation_1h_tokens: hour } : {}) };
 }
 
 /** Why a reply stopped, in the words streamChat's callers know. */
@@ -387,7 +395,7 @@ export function runAnthropicStream({ client, A, params, hasThinking, onUsageReco
           beta = false;
           continue;
         }
-        return done(() => handlers.onError?.(new Error(describeAnthropicError(e, A))));
+        return done(() => handlers.onError?.(withRetryAfter(new Error(describeAnthropicError(e, A)), e?.headers)));
       }
     }
   })();
@@ -473,7 +481,7 @@ export function goStreamFetch(GoStream) {
             // an HTTP error: a real response, so the SDK raises its typed error (AuthenticationError…)
             over = true;
             cleanup();
-            return answer(new Response(e.body || '', { status: e.status, headers: { 'content-type': 'application/json' } }));
+            return answer(new Response(e.body || '', { status: e.status, headers: { ...(e.headers || {}), 'content-type': 'application/json' } })); // its headers too: a 429 says in one how long to wait (decision 627)
           }
           fail(new TypeError(e.message || `HTTP ${e.status || ''} network error`));
         }),

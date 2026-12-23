@@ -2,7 +2,7 @@
 // picture, and the actions written to a file), driven by the app's pc_screen tool
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, renameSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -246,7 +246,11 @@ describe('the window as text', () => {
   it('wait with target: until the words are there, or gone; says so when they do not', async () => {
     globalThis.__ocmPcPoll = 30;
     const ui = join(fake, 'ui.json');
-    const set = (items) => writeFileSync(ui, JSON.stringify({ ...UI, items }));
+    // swapped in one go: the stand-in reads it every 30 ms and would now and then meet an empty file
+    const set = (items) => {
+      writeFileSync(ui + '.new', JSON.stringify({ ...UI, items }));
+      renameSync(ui + '.new', ui);
+    };
     try {
       setTimeout(() => set([...UI.items, thing('Text', 'Download complete', 9, 9)]), 200);
       const r = await run({ action: 'wait', target: 'download complete', look: 'none' }, ctx('readonly', { convId: 'w1' }));

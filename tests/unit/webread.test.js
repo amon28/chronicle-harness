@@ -59,6 +59,15 @@ describe('reading a URL', () => {
     expect(r.text).toContain('A real paragraph');
     expect(formatRead(r)).toContain('Status: ok');
   });
+  it('a big file is refused with the reason and not sent through the outside renderer (decision 606)', async () => {
+    routes['https://a.com/film.mp4'] = () => {
+      throw new Error('This is bigger than 20 MB, so it is not read as a page – download it instead (shell: curl -L -o file <url>)');
+    };
+    const r = await readUrl('https://a.com/film.mp4');
+    expect(r).toMatchObject({ ok: false, reason: 'too_big' });
+    expect(formatRead(r)).toMatch(/too_big: a big file[\s\S]*curl -L -o/);
+    expect(calls.map((c) => c.url)).toEqual(['https://a.com/film.mp4']);
+  });
   it('returns JSON, XML and robots.txt verbatim, not through the article extractor', async () => {
     routes['https://a.com/data.json'] = { status: 200, body: '{"title":"x","n":1}' };
     routes['https://a.com/robots.txt'] = { status: 200, body: 'User-agent: *\nDisallow: /admin' };

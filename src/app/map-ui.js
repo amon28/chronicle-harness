@@ -2,7 +2,7 @@
 // places with distance, "open now" when the hours can be read, and buttons that hand over to the phone's own apps.
 // Nothing from the model is inserted as HTML – its text is only read as a file path or as JSON and checked first.
 import { richBlocks } from '../markdown.js';
-import { fitView, fmtDist, haversine, mapBlockSource, openNow, openText, panned, parseMapDoc, project, tilesFor, MIN_ZOOM, MAX_ZOOM, TILE } from '../mapblock.js';
+import { fitView, fmtDist, haversine, mapBlockSource, openNow, openText, panned, parseMapDoc, pinchEnd, project, tilesFor, zoomedAt, MIN_ZOOM, MAX_ZOOM, TILE } from '../mapblock.js';
 import { createTileLoader, idbTileStore } from '../maptiles.js';
 import { OSM_ATTRIBUTION, OSM_COPYRIGHT_URL, osmConfig } from '../osm.js';
 import { el, hooks, state, toast } from './core.js';
@@ -81,6 +81,7 @@ function buildMap(doc, settings) {
   const points = [...(doc.me ? [doc.me] : []), ...doc.places.map((p) => [p.lat, p.lon]), ...(doc.line || [])];
   let w = 0;
   let cur = null; // { lat, lon, zoom }
+  let under = null; // the level shown before: its tiles, larger or smaller, until the new ones are there (decision 610)
   const fitted = () => {
     const f = fitView(points, w || 320, HEIGHT);
     return { lat: doc.center ? doc.center[0] : f.lat, lon: doc.center ? doc.center[1] : f.lon, zoom: doc.zoom ?? f.zoom };
@@ -113,6 +114,7 @@ function buildMap(doc, settings) {
   zb('+', 'Zoom in', () => zoomTo(cur.zoom + 1));
   zb('−', 'Zoom out', () => zoomTo(cur.zoom - 1));
   zb('◎', 'Show all places', () => {
+    under = Math.round(cur.zoom);
     cur = fitted();
     draw(true);
   });
@@ -155,12 +157,14 @@ function buildMap(doc, settings) {
     for (let y = oy; y < HEIGHT; y += 64) (g.moveTo(0, y + 0.5), g.lineTo(w, y + 0.5));
     g.stroke();
     const tiles = tilesFor(cur, w, HEIGHT, 12);
-    let missing = 0;
-    for (const t of tiles) {
-      const bmp = bitmaps.get(`${loader.template}|${t.z}/${t.x}/${t.y}`);
-      if (bmp) g.drawImage(bmp, t.left, t.top, TILE, TILE);
-      else missing++;
-    }
+    const bitmapOf = (t) => bitmaps.get(`${loader.template}|${t.z}/${t.x}/${t.y}`);
+    const missing = tiles.filter((t) => !bitmapOf(t)).length;
+    const paint = (t) => {
+      const bmp = bitmapOf(t);
+      if (bmp) g.drawImage(bmp, t.left, t.top, t.size || TILE, t.size || TILE);
+    };
+    if (missing && under != null && under !== tiles[0]?.z) tilesFor(cur, w, HEIGHT, 12, under).forEach(paint);
+    tiles.forEach(paint);
     if (doc.line) {
       g.beginPath();
       doc.line.forEach(([la, lo], i) => {
@@ -215,28 +219,86 @@ function buildMap(doc, settings) {
     if (!note.hidden) note.textContent = offline ? 'Offline – showing saved map tiles' : 'Map tiles are paused for a while (fair-use limit)';
   }
   function zoomTo(z) {
+    under = Math.round(cur.zoom);
     cur = { ...cur, zoom: Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z)) };
     draw(true);
   }
 
-  // drag to move (one finger; the page does not scroll while the finger started on the map)
+  // drag to move (one finger; the page does not scroll while the finger started on the map), two fingers to zoom, two
+  // taps to zoom in there (decision 610, as in the picture viewer)
+  const fingers = new Map(); // pointer id → { x, y } in the map's box
   let drag = null;
-  view.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('button, a') || !cur) return;
-    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, from: cur };
+  let pinch = null;
+  let lastTap = null; // { x, y, at }
+  const at = (e) => {
+    const r = view.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+  const two = () => {
+    const [a, b] = [...fingers.values()];
+    return { d: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
+  };
+  const hold = (id) => {
     try {
-      view.setPointerCapture(e.pointerId);
+      view.setPointerCapture(id);
     } catch {
       /* an old WebView: dragging still works while the finger stays on the map */
     }
+  };
+  view.addEventListener('pointerdown', (e) => {
+    const pin = e.target.closest('.map-pin'); // a tap on a pin picks it, but two fingers may well land on one
+    if ((!pin && e.target.closest('button, a')) || !cur || fingers.size > 1) return;
+    fingers.set(e.pointerId, at(e));
+    if (fingers.size === 2) {
+      drag = null;
+      lastTap = null;
+      pinch = { ...two(), from: cur };
+      under = Math.round(cur.zoom);
+      for (const id of fingers.keys()) hold(id);
+      return;
+    }
+    if (pin) return;
+    drag = { id: e.pointerId, ...at(e), from: cur, moved: false };
+    hold(e.pointerId);
   });
   view.addEventListener('pointermove', (e) => {
-    if (!drag || e.pointerId !== drag.id) return;
-    cur = panned(drag.from, e.clientX - drag.x, e.clientY - drag.y);
-    draw();
+    if (!fingers.has(e.pointerId)) return;
+    const p = at(e);
+    fingers.set(e.pointerId, p);
+    if (pinch) {
+      const now = two();
+      cur = zoomedAt(pinch.from, w, HEIGHT, pinch.from.zoom + Math.log2(now.d / pinch.d), pinch.mid, now.mid);
+      pinch.at = now.mid;
+      draw();
+    } else if (drag) {
+      if (Math.hypot(p.x - drag.x, p.y - drag.y) > 6) drag.moved = true;
+      cur = panned(drag.from, p.x - drag.x, p.y - drag.y);
+      draw();
+    }
   });
   const end = (e) => {
-    if (drag && e.pointerId === drag.id) drag = null;
+    if (!fingers.delete(e.pointerId)) return;
+    if (pinch) {
+      // tiles exist for whole levels only: it settles on one, around the place between the fingers
+      const mid = pinch.at || pinch.mid;
+      cur = zoomedAt(cur, w, HEIGHT, pinchEnd(Math.round(pinch.from.zoom), cur.zoom), mid);
+      pinch = null;
+      draw(true);
+      // the finger that is still down goes on moving the map
+      const [left] = [...fingers];
+      if (left) drag = { id: left[0], ...left[1], from: cur, moved: true };
+      return;
+    }
+    const was = drag;
+    drag = null;
+    if (!was || was.moved || e.type !== 'pointerup') return void (lastTap = null);
+    const now = Date.now();
+    if (lastTap && now - lastTap.at < 320 && Math.hypot(was.x - lastTap.x, was.y - lastTap.y) < 40) {
+      lastTap = null;
+      under = Math.round(cur.zoom);
+      cur = zoomedAt(cur, w, HEIGHT, cur.zoom + 1, was);
+      draw(true);
+    } else lastTap = { x: was.x, y: was.y, at: now };
   };
   view.addEventListener('pointerup', end);
   view.addEventListener('pointercancel', end);

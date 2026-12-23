@@ -1,6 +1,7 @@
 // Settings › Data › Error log (decision 177): the app's own errors, newest first – filter by kind, open the chat an
 // entry belongs to, copy or export the lot, clear it.
 import { $, el, state, toast } from './core.js';
+import { chatTitle } from './lock-ui.js';
 import { openSheet, selectConv } from './chatlist.js';
 import { shareBytes } from './extras.js';
 import { KINDS, clearLog, formatLog, onLog, readLog } from '../errorlog.js';
@@ -39,7 +40,7 @@ function render() {
     const head = el('div', 'errlog-head');
     head.append(el('span', 'errlog-kind k-' + e.kind, KINDS[e.kind] || e.kind), el('span', 'errlog-time', when(e.at) + (e.n > 1 ? ` · ×${e.n}` : '')));
     row.append(head, el('div', 'errlog-msg', (e.tool ? e.tool + ': ' : '') + e.msg));
-    const meta = [e.model, chat ? `in “${chat.title || 'a chat'}” ›` : e.title ? `in “${e.title}” (deleted)` : '', e.where].filter(Boolean).join(' · ');
+    const meta = [e.model, chat ? `in “${chatTitle(chat, 'a chat')}” ›` : e.title ? `in “${e.title}” (deleted)` : '', e.where].filter(Boolean).join(' · ');
     if (meta) row.append(el('div', 'errlog-meta', meta));
     if (chat)
       row.onclick = () => {

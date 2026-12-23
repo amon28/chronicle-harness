@@ -1012,6 +1012,7 @@ public class LocalDreamPlugin extends Plugin {
         final Uri uri = result.getData().getData();
         final String folder = call.getString("folder", "");
         final String as = call.getString("as", "");
+        final File[] coming = { null }; // a single file that is still being copied in, under a name nothing uses
         new Thread(() -> {
             try {
                 ContentResolver cr = getContext().getContentResolver();
@@ -1020,6 +1021,7 @@ public class LocalDreamPlugin extends Plugin {
                 File dir = ModelStorePlugin.inDir(getContext(), folder);
                 if (!dir.isDirectory() && !dir.mkdirs()) throw new Exception("no room in the models folder");
                 long done = 0;
+                JSObject r = new JSObject();
                 if (as.isEmpty()) {
                     if (!name.toLowerCase(java.util.Locale.ROOT).endsWith(".zip")) throw new Exception("pick a .zip of a converted model (this is " + name + ")");
                     done = unzipFlat(cr, uri, dir, folder, -1); // the zip's size is not what it unpacks to
@@ -1033,14 +1035,29 @@ public class LocalDreamPlugin extends Plugin {
                         into = StartInput.SHARED.equals(folder) ? dir : find(dir, "part0.bin", 3);
                         if (into == null) throw new Exception("a picture encoder goes with an Anima Turbo model");
                     } else if (!name.toLowerCase(java.util.Locale.ROOT).endsWith(".safetensors")) throw new Exception("pick a .safetensors file (this is " + name + ")");
-                    File out = new File(into, as);
-                    try (InputStream in = cr.openInputStream(uri); OutputStream o = new FileOutputStream(out)) {
+                    // decision 606: copied under a name of its own and put in place when it is whole and checked. One cut off
+                    // (Android closed the app) was used as if it were whole, and Cancel deleted the good one it replaced
+                    coming[0] = new File(into, "." + as + IMPORTING);
+                    try (InputStream in = cr.openInputStream(uri); OutputStream o = new FileOutputStream(coming[0])) {
                         if (in == null) throw new Exception("could not open the file");
                         done = copy(in, o, folder, total[0], 0);
                     }
                     if (total[0] > 0 && done != total[0]) throw new Exception("only " + done + " of " + total[0] + " bytes could be read");
+                    // decision 493: the sizes the picture encoder has
+                    if ("enc.bin".equals(as)) {
+                        java.util.List<String> es = TurboSizes.of(() -> importCancelled.contains(folder), coming[0]);
+                        if (es.isEmpty()) throw new Exception("this is not a picture encoder for Anima Turbo: it names no picture sizes");
+                        JSArray ez = new JSArray();
+                        for (String s : es) ez.put(s);
+                        r.put("encSizes", ez);
+                    }
+                    if (importCancelled.contains(folder)) throw new InterruptedException("cancelled");
+                    File out = new File(into, as);
+                    StartInput.place(coming[0], out);
+                    coming[0] = null;
+                    // decision 495: the copies added on each model's card before it was shared go
+                    if (StartInput.SHARED.equals(folder) && "enc.bin".equals(as)) r.put("freed", StartInput.dropCopies(dir.getParentFile(), out));
                 }
-                JSObject r = new JSObject();
                 r.put("name", name);
                 r.put("bytes", done);
                 r.put("files", known(dir));
@@ -1059,35 +1076,30 @@ public class LocalDreamPlugin extends Plugin {
                     r.put("sizes", sz);
                     r.put("loraSizes", lz);
                 }
-                // decision 493: the sizes the picture encoder has (in a zip, or added on its own)
+                // decision 493: the sizes the picture encoder in a zip has (one added on its own: above)
                 File encDir = StartInput.SHARED.equals(folder) ? dir : find(dir, "part0.bin", 3);
                 File enc = new File(encDir != null ? encDir : dir, "enc.bin");
-                if ((as.isEmpty() || "enc.bin".equals(as)) && enc.isFile()) {
+                if (as.isEmpty() && enc.isFile()) {
                     java.util.List<String> es = TurboSizes.of(() -> importCancelled.contains(folder), enc);
-                    if (es.isEmpty()) {
-                        enc.delete();
-                        if ("enc.bin".equals(as)) throw new Exception("this is not a picture encoder for Anima Turbo: it names no picture sizes");
-                    } else {
+                    if (es.isEmpty()) enc.delete();
+                    else {
                         JSArray ez = new JSArray();
                         for (String s : es) ez.put(s);
                         r.put("encSizes", ez);
-                        // decision 495: the copies added on each model's card before it was shared go
-                        if (StartInput.SHARED.equals(folder) && "enc.bin".equals(as)) r.put("freed", StartInput.dropCopies(dir.getParentFile(), enc));
                     }
                 }
-                if (importCancelled.remove(folder)) throw new InterruptedException("cancelled");
+                // (an encoder that is in place already stays: a Cancel this late came after it)
+                if (importCancelled.remove(folder) && !"enc.bin".equals(as)) throw new InterruptedException("cancelled");
                 call.resolve(r);
             } catch (Throwable e) { // decision 487: an Error too (out of memory) – on this worker it closed the app
                 // what came in is not left half there: a zip's folder goes (the next pick starts clean), a file goes
                 boolean stopped = importCancelled.remove(folder);
                 try {
                     File dir = ModelStorePlugin.inDir(getContext(), folder);
-                    if ("enc.bin".equals(as)) {
-                        // decision 494: only the encoder goes – never the model it was added to
-                        File d = StartInput.SHARED.equals(folder) ? dir : find(dir, "part0.bin", 3);
-                        if (d != null) new File(d, "enc.bin").delete();
-                    } else if (stopped || as.isEmpty()) deleteTree(dir);
-                    else new File(dir, as).delete();
+                    // decision 494: of an encoder only what came in goes – never the model it was added to (606: nor the
+                    // encoder that was there before)
+                    if (coming[0] != null) coming[0].delete();
+                    if (!"enc.bin".equals(as) && (stopped || as.isEmpty())) deleteTree(dir);
                 } catch (Exception ignored) {
                 }
                 call.reject(stopped ? "cancelled" : "Could not import it: " + e.getMessage());

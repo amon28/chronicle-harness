@@ -4,6 +4,9 @@
 
 /** A word people search for → words that appear in the labels of the settings they mean. */
 export const SYNONYMS = {
+  fingerprint: ['app lock', 'fingerprint'],
+  privacy: ['app lock', 'hide chronicle in the recent apps', 'sensitive phone access'],
+  screenshots: ['hide chronicle in the recent apps', 'screenshots'],
   battery: ['battery', 'phone status', 'notifications & background'],
   calendar: ['phone data', 'calendar'],
   contacts: ['phone data', 'contacts'],

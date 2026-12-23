@@ -16,7 +16,7 @@ test.describe('tool hook', () => {
     await app.click('#mod-examples .menu-item:has-text("Tool guard")');
     await expect(app.locator('#mi-warn')).toBeVisible(); // toolhook is a sensitive permission
     await app.click('#mi-go');
-    await expect(app.locator('#mod-list')).toContainText('hook beforeTool');
+    await expect(app.locator('#mod-list')).toContainText('checks tool calls');
     await close(app);
     await send(app, 'FETCHBLOCK please');
     await expect(app.locator('.tool-card').first()).toBeVisible();

@@ -2,7 +2,8 @@
 import { saveSettings } from '../store.js';
 import { builtinFor } from '../personas.js';
 import { looksText, bytesToText } from '../sandbox.js';
-import { MAX_FILE, newSkill, putSkillFile, removeSkillFile, skillFromFiles, skillToMd, slugName, SKILL_NAME } from '../skills.js';
+import { approxTokens } from '../files.js';
+import { MAX_FILE, cutNote, newSkill, newerBuiltin, useNewerBuiltin, putSkillFile, removeSkillFile, skillFromFiles, skillLine, skillToMd, skillUse, slugName, SKILL_NAME } from '../skills.js';
 import { uninstallPack } from '../packs.js';
 import { importPluginZip } from './packs-ui.js';
 import { newChat, openSheet, setMode } from './chatlist.js';
@@ -17,15 +18,33 @@ function render() {
   const box = $('#askill-list');
   box.innerHTML = '';
   const sk = list();
-  $('#askill-count').textContent = sk.length ? `${sk.length} skill${sk.length === 1 ? '' : 's'} · the assistant sees each name and description, and loads the full instructions when a task matches` : 'No skills yet. Make one with the Skill Creator, create one by hand, or import a SKILL.md / .zip.';
+  // what they cost: their lines go along with every request of a chat with tools (decision 615)
+  const live = sk.filter((k) => k.enabled !== false);
+  const cost = live.reduce((n, k) => n + costOf(k), 0);
+  $('#askill-count').textContent = sk.length ? `${sk.length} skill${sk.length === 1 ? '' : 's'}${live.length < sk.length ? `, ${sk.length - live.length} put away` : ''} · about ${cost.toLocaleString()} tokens in every request of a chat with tools · the assistant sees each name and description, and loads the full instructions when a task matches` : 'No skills yet. Make one with the Skill Creator, create one by hand, or import a SKILL.md / .zip.';
   // the skills of one pack or Claude plugin are one group (switched on/off and removed together), each still listed
   const groups = new Map();
+  const away = [];
   for (const k of [...sk].sort((a, b) => a.name.localeCompare(b.name))) {
-    if (!k.pack) box.append(item(k));
+    if (!k.pack && k.enabled === false) away.push(k);
+    else if (!k.pack) box.append(item(k));
     else groups.set(k.pack, [...(groups.get(k.pack) || []), k]);
   }
   for (const [id, ks] of [...groups].sort((a, b) => packName(a[0]).localeCompare(packName(b[0])))) box.append(group(id, ks));
+  if (away.length) {
+    // put away: kept, not offered, out of the way
+    const d = el('details', 'skill-group skill-away');
+    d.open = awayOpen;
+    d.addEventListener('toggle', () => (awayOpen = d.open));
+    const sum = el('summary');
+    sum.append(el('span', 'skill-group-title', `Put away – ${away.length}`), el('span', 'persona-desc', 'kept, not offered to the assistant'));
+    d.append(sum, ...away.map(item));
+    box.append(d);
+  }
 }
+let awayOpen = false;
+/** Tokens of its line in the prompt; its instructions cost only in a chat that loads them. */
+const costOf = (k) => approxTokens(skillLine(k) + '\n');
 
 const packOf = (id) => (state.settings.packs || []).find((p) => p.id === id);
 const packName = (id) => packOf(id)?.name || id;
@@ -71,8 +90,16 @@ function item(k) {
   on.type = 'checkbox';
   on.checked = k.enabled !== false;
   on.onclick = (e) => e.stopPropagation();
-  on.onchange = () => ((k.enabled = on.checked), save());
-  sum.append(on, el('span', 'slash-cmd', k.name), el('span', 'persona-desc', k.description));
+  on.setAttribute('aria-label', `Offer ${k.name} to the assistant`);
+  const offer = (v) => {
+    k.enabled = v;
+    save();
+    render();
+  };
+  on.onchange = () => offer(on.checked);
+  const about = el('span', 'skill-about');
+  about.append(el('span', 'slash-cmd', k.name), el('span', 'persona-desc', k.description), el('span', 'persona-desc skill-use', `${k.enabled === false ? 'put away' : `~${costOf(k)} tokens each time`} · ${skillUse(k)}`));
+  sum.append(on, about);
   d.append(sum);
   const desc = el('input', 'field');
   desc.value = k.description;
@@ -110,8 +137,26 @@ function item(k) {
     save();
     render();
   };
-  row.append(sv, ex, del);
-  d.append(el('div', 'label', 'Description'), desc, el('div', 'label', 'Instructions'), ins, files, row);
+  const put = el('button', 'ghost-btn small skill-put', k.enabled === false ? 'Use again' : 'Put away');
+  put.onclick = () => {
+    offer(k.enabled === false);
+    toast(k.enabled === false ? `Put away “${k.name}”: kept, not offered` : `“${k.name}” is offered again`);
+  };
+  row.append(sv, ex, put, del);
+  if (newerBuiltin(k)) {
+    // the app does not write over what you changed: it says so, and you choose (decision 638)
+    about.append(el('span', 'persona-desc skill-newer', 'Your edited copy – the app has a newer text'));
+    const now = el('button', 'ghost-btn small', "Use the app's new text");
+    now.onclick = () => {
+      if (!confirm(`Replace your edited “${k.name}” with the app's new text? Your changes to it are lost (Export keeps a copy).`)) return;
+      useNewerBuiltin(k);
+      save();
+      render();
+      toast('Updated');
+    };
+    row.append(now);
+  }
+  d.append(el('div', 'hint', `Its instructions are about ${approxTokens(k.instructions).toLocaleString()} tokens, only in a chat that loads them.`), el('div', 'label', 'Description'), desc, el('div', 'label', 'Instructions'), ins, files, row);
   return d;
 }
 
@@ -169,7 +214,10 @@ function fileBox(k) {
         editor.dataset.path = p;
         name.value = p;
         sv.textContent = 'Save file';
-        toast(from ? (from === p ? `Saved ${p}` : `Saved as ${p}`) : `Added ${p}`);
+        const long = text.value.length > MAX_FILE;
+        if (long) text.value = k.files[p]; // what was kept is what you see
+        count();
+        toast(`${from ? (from === p ? `Saved ${p}` : `Saved as ${p}`) : `Added ${p}`}${long ? ` – cut to its first ${MAX_FILE.toLocaleString()} characters` : ''}`, long ? 5000 : undefined);
         show();
         del.hidden = false;
       } catch (e) {
@@ -243,6 +291,7 @@ async function importFiles(files) {
   let added = 0;
   let handed = 0;
   const problems = [];
+  const cut = [];
   for (const f of files) {
     try {
       const entries = {};
@@ -263,7 +312,7 @@ async function importFiles(files) {
       for (const md of roots) {
         const base = md.includes('/') ? md.slice(0, md.lastIndexOf('/') + 1) : '';
         const sub = Object.fromEntries(Object.entries(entries).filter(([p]) => p.startsWith(base)));
-        const s = skillFromFiles(sub, f.name.replace(/\.(zip|md|txt)$/i, '').replace(/\.skill$/i, ''));
+        const s = skillFromFiles(sub, f.name.replace(/\.(zip|md|txt)$/i, '').replace(/\.skill$/i, ''), cut);
         const existing = list().find((k) => k.name === s.name);
         if (existing) Object.assign(existing, { ...s, updatedAt: Date.now() });
         else list().push(newSkill({ ...s, source: 'import' }));
@@ -276,7 +325,7 @@ async function importFiles(files) {
   if (added) save();
   render();
   if (!added && handed && !problems.length) return;
-  toast(added ? `Imported ${added} skill${added === 1 ? '' : 's'}${problems.length ? ` (${problems.length} failed)` : ''}` : `Could not import – ${problems[0] || 'nothing found'}`, 5000);
+  toast(added ? `Imported ${added} skill${added === 1 ? '' : 's'}${problems.length ? ` (${problems.length} failed)` : ''}${cut.length ? `. ${cutNote(cut)}` : ''}` : `Could not import – ${problems[0] || 'nothing found'}`, 5000);
 }
 $('#askill-import').onclick = () => $('#askill-file').click();
 $('#askill-plugin').onclick = () => {

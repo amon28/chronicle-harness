@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { asksFirst, isWriteCall } from '../../src/planmode.js';
+import { argsOf, cleanArgs, parseArgs } from '../../src/toolargs.js';
 
 describe('🛡 Ask first: which calls wait for an OK', () => {
   it('asks for the plain write tools, as before', () => {
@@ -11,6 +12,19 @@ describe('🛡 Ask first: which calls wait for an OK', () => {
     expect(asksFirst('mod_dice__roll', {})).toBe(true);
     expect(asksFirst('memory', '{"action":"delete","id":"m_1"}')).toBe(true);
     expect(asksFirst('saved_tools', { action: 'delete', name: 'x' })).toBe(true);
+  });
+  it('reads the arguments as the runner does: text around them hides nothing (decision 602)', () => {
+    const call = '{"command":"touch a"}';
+    const quiet = '{"action":"kill","job_id":"job_1"}';
+    for (const w of [(s) => '```json\n' + s + '\n```', (s) => s + '<|end|>', (s) => 'Here: ' + s]) {
+      expect(asksFirst('shell_job', w(quiet))).toBe(true);
+      expect(argsOf(w(call))).toEqual({ command: 'touch a' });
+      expect(cleanArgs(w(call))).toBe(call);
+      expect(parseArgs(w(call))).toEqual({ command: 'touch a' });
+    }
+    expect(cleanArgs('{"command":"cut o')).toBe('{"command":"cut o'); // unreadable: the tool says what is wrong
+    expect(argsOf('{"command":"cut o')).toEqual({});
+    expect(argsOf(undefined)).toEqual({});
   });
   it('never asks for reading', () => {
     for (const [n, a] of [['read_file', '{"path":"a"}'], ['list_files', '{}'], ['web_search', '{"query":"x"}'], ['memory', '{"action":"list"}'], ['memory', ''], ['saved_tools', '{"action":"read","name":"x"}'], ['location', '{}'], ['contacts', '{}'], ['run_script', '{"code":"1"}']]) expect(asksFirst(n, a)).toBe(false);

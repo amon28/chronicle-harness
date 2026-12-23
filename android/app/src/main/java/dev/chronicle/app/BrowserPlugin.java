@@ -111,6 +111,10 @@ public class BrowserPlugin extends Plugin {
         volatile String inject;
         /** The assistant opened a server on this phone (127.0.0.1 / localhost) itself: loopback is allowed, the LAN never. */
         volatile boolean loopback;
+        /** The ports of this phone whose pages were shown since then: a public page may only go back to one of them. */
+        final java.util.Set<Integer> localPorts = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        /** The host of the page each tab shows: a sign-in popup is public while the page behind it is still this phone's. */
+        final java.util.Map<WebView, String> pageHosts = new java.util.concurrent.ConcurrentHashMap<>();
         volatile String mainError;
         volatile int httpStatus;
         volatile String httpStatusUrl; // the page the status is about (decision 477: kept after going on to another page)
@@ -147,10 +151,19 @@ public class BrowserPlugin extends Plugin {
             hd.put("Access-Control-Allow-Origin", "*");
             hd.put("Cache-Control", "no-store");
             String reason = rt.status >= 400 ? "Error" : "OK";
-            return new android.webkit.WebResourceResponse(rt.type, "utf-8", rt.status, reason, hd, new java.io.ByteArrayInputStream(rt.body.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            try {
+                return new android.webkit.WebResourceResponse(rt.type, "utf-8", rt.status, reason, hd, new java.io.ByteArrayInputStream(rt.body.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            } catch (RuntimeException e) { // an answer Android does not take: thrown on from here it closes the app (decision 606)
+                return plain(500, "This answer cannot be given: " + e.getMessage());
+            }
         }
         if (s.offline) return new android.webkit.WebResourceResponse("text/plain", "utf-8", 503, "Offline", new java.util.HashMap<>(), new java.io.ByteArrayInputStream("offline (set by the assistant)".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         return null;
+    }
+
+    /** The statuses Android lets an answered request have: a redirect throws, and that closed the app (decision 606). */
+    static boolean canAnswer(int status) {
+        return (status >= 100 && status <= 299) || (status >= 400 && status <= 599);
     }
 
     static final String SITE_HOST = "workspace.localhost";
@@ -162,6 +175,7 @@ public class BrowserPlugin extends Plugin {
 
     private final java.util.Map<String, Sess> sessions = new java.util.concurrent.ConcurrentHashMap<>(); // plugin, UI and service-worker threads
     static final int MAX_SESSIONS = 4;
+    private final java.util.Map<String, String> crashed = new java.util.concurrent.ConcurrentHashMap<>(); // browser id → why its page is gone
 
     private Sess sess(PluginCall call) {
         String id = call.getString("id", "main");
@@ -185,6 +199,7 @@ public class BrowserPlugin extends Plugin {
             }
             x = new Sess();
             sessions.put(id, x);
+            crashed.remove(id);
         }
         x.lastUsed = android.os.SystemClock.uptimeMillis();
         return x;
@@ -295,7 +310,7 @@ public class BrowserPlugin extends Plugin {
 
             @Override
             public boolean onCreateWindow(WebView v, boolean isDialog, boolean isUserGesture, android.os.Message resultMsg) {
-                return openWindow(s, resultMsg);
+                return openWindow(s, v, resultMsg);
             }
 
             // the page closed its own window (a sign-in popup that finished): back to the tab that opened it
@@ -377,7 +392,8 @@ public class BrowserPlugin extends Plugin {
             // the page's renderer crashed or was killed for memory: without this the whole app is closed with it
             @Override
             public boolean onRenderProcessGone(WebView v, android.webkit.RenderProcessGoneDetail d) {
-                s.mainError = "the page crashed (out of memory or a renderer crash) – open it again";
+                // the session goes with it: the reason is kept for its next status, until a page is opened again (decision 606)
+                for (java.util.Map.Entry<String, Sess> e : sessions.entrySet()) if (e.getValue() == s) crashed.put(e.getKey(), "the page crashed (out of memory or a renderer crash) – open it again");
                 sessions.values().remove(s);
                 destroySess(s);
                 return true;
@@ -389,7 +405,7 @@ public class BrowserPlugin extends Plugin {
                 if (!(u.startsWith("http://") || u.startsWith("https://"))) return true;
                 String host = r.getUrl().getHost();
                 if (isSiteHost(host) && s.siteRoot != null) return false; // a link inside the served workspace
-                if (s.loopback && isLoopback(host)) return false;
+                if (isLoopback(host) && mayGoLocal(s, v, r)) return false;
                 // the assistant's browser never goes to your LAN – and says so (a dropped link left no trace, decision 268);
                 // an address the chat was allowed is gone to, but never by a redirect (decision 271)
                 if (isPrivateHost(host) && s.lanAllow.contains(host) && (!r.isRedirect() || s.lanAllow.contains(hostOf(v.getUrl())))) return false;
@@ -415,7 +431,7 @@ public class BrowserPlugin extends Plugin {
                     if (s.siteRoot != null) return serveSite(s, r.getUrl(), r.isForMainFrame());
                     return plain(404, "The workspace is not being served (open the page again)");
                 }
-                if (s.loopback && isLoopback(host)) return null;
+                if (isLoopback(host) && mayGoLocal(s, v, r)) return null;
                 // the page may load things from the internet, but never from your network or this phone – also not through a
                 // name that points there (router.lan, a vendor's name for its router: only the typed address was checked,
                 // decision 268). This runs off the screen's thread, so the name can be looked up; the answer is kept a minute.
@@ -424,7 +440,7 @@ public class BrowserPlugin extends Plugin {
                 // the chat's allowed local address – while the page shown is one of them (a public page reached from there
                 // may not load it); the page itself came through shouldOverrideUrlLoading or open
                 if (s.lanAllow.contains(host) && (r.isForMainFrame() || s.lanAllow.contains(s.mainHost))) return null;
-                String why = isPrivateHost(host) ? "a local address" : resolvesPrivate(host, s.loopback);
+                String why = isPrivateHost(host) ? "a local address" : resolvesPrivate(host, s.loopback && fromLocal(s, v, r));
                 if (why != null) {
                     noteRefused(s, (r.isForMainFrame() ? "page " : "frame or file ") + r.getUrl() + " (" + why + ")");
                     return new android.webkit.WebResourceResponse("text/plain", "utf-8", 403, "Blocked", new java.util.HashMap<>(), new java.io.ByteArrayInputStream(new byte[0]));
@@ -451,6 +467,8 @@ public class BrowserPlugin extends Plugin {
             @Override
             public void onPageStarted(WebView v, String url, Bitmap icon) {
                 s.mainHost = hostOf(url) == null ? "" : hostOf(url);
+                s.pageHosts.put(v, s.mainHost);
+                if (s.loopback && isLoopback(s.mainHost)) s.localPorts.add(portOf(android.net.Uri.parse(url)));
                 if (v == s.web) s.adBlocked.set(0); // counted per page
                 leaveLan(s, s.mainHost);
                 if (v == s.web) synchronized (s.console) {
@@ -687,6 +705,24 @@ public class BrowserPlugin extends Plugin {
         s.lanAllow = java.util.Collections.emptySet();
     }
 
+    /** Does this request come from a page of this phone? (decision 606) */
+    private static boolean fromLocal(Sess s, WebView v, WebResourceRequest r) {
+        if (isLoopback(s.pageHosts.get(v))) return true;
+        // a page that has just arrived can ask for its files before onPageStarted has said so: its Referer, which no
+        // page can make up, says it too
+        java.util.Map<String, String> h = r.getRequestHeaders();
+        String from = h == null ? null : h.get("Referer");
+        return !r.isForMainFrame() && from != null && isLoopback(hostOf(from));
+    }
+
+    private static boolean mayGoLocal(Sess s, WebView v, WebResourceRequest r) {
+        return LocalPages.may(s.loopback, fromLocal(s, v, r), r.isForMainFrame(), r.getMethod(), portOf(r.getUrl()), s.localPorts);
+    }
+
+    private static int portOf(android.net.Uri u) {
+        return u.getPort() != -1 ? u.getPort() : "https".equalsIgnoreCase(u.getScheme()) ? 443 : 80;
+    }
+
     private static void noteRefused(Sess s, String what) {
         if (s.refused.size() < 12 && !s.refused.contains(what)) s.refused.add(what);
     }
@@ -753,6 +789,7 @@ public class BrowserPlugin extends Plugin {
         s.siteRoot = call.getString("root", null);
         s.inject = call.getString("inject", null);
         s.loopback = call.getBoolean("loopback", false);
+        s.localPorts.clear();
         s.adOff = Boolean.FALSE.equals(call.getBoolean("adblock", true)); // decision 533: this page without the ad blocker
         // the exact local addresses this chat was allowed (decision 271): only when the page opened is one of them
         java.util.Set<String> lan = new java.util.HashSet<>();
@@ -783,6 +820,7 @@ public class BrowserPlugin extends Plugin {
                         hm.put(k, hdrs.optString(k, ""));
                     }
                 }
+                s.pageHosts.put(s.web, hostOf(url) == null ? "" : hostOf(url)); // the assistant's own open: known before the page's first requests
                 if (hm.isEmpty()) s.web.loadUrl(url);
                 else s.web.loadUrl(url, hm); // the page's own address only: its later requests go without them
                 awake(s);
@@ -808,6 +846,7 @@ public class BrowserPlugin extends Plugin {
                 ensure(s, w, h, mobile);
                 if (s.pendingOpen != null) s.pendingOpen.reject("Interrupted by another page");
                 s.pendingOpen = call;
+                s.loopback = false; // a page the assistant wrote is not a server on this phone (decision 606)
                 s.web.loadDataWithBaseURL("https://preview.invalid/", html, "text/html", "utf-8", null);
                 awake(s);
                 ui.postDelayed(() -> {
@@ -1011,6 +1050,13 @@ public class BrowserPlugin extends Plugin {
         final String start = call.getString("url", "");
         final String referer = call.getString("referer", "");
         final int max = call.getInt("max", 25 * 1024 * 1024);
+        // the local addresses the user allowed for this chat (decision 614): checked on every redirect, below
+        final java.util.Set<String> lan = new java.util.HashSet<>();
+        try {
+            JSArray la = call.getArray("lanAllow");
+            if (la != null) for (int i = 0; i < la.length(); i++) if (la.getString(i).matches("^[0-9.]+$")) lan.add(la.getString(i));
+        } catch (Exception ignored) {
+        }
         if (!(start.startsWith("http://") || start.startsWith("https://"))) {
             call.reject("Only http(s) addresses can be downloaded");
             return;
@@ -1028,11 +1074,14 @@ public class BrowserPlugin extends Plugin {
                     android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
                     String url = start;
                     int code = 0;
+                    String before = null;
                     for (int hop = 0; hop < 8; hop++) {
                         java.net.URL u = new java.net.URL(url);
                         // every hop, the first too: resolved, and refused when it points into a private network (a public
                         // name can point at 10.x, a redirect at 172.16.x or fc00::) – cookies are sent with it
-                        String bad = privateTarget(u, s.loopback);
+                        boolean allowed = LocalPages.lanStep(lan, u.getHost(), before);
+                        before = u.getHost();
+                        String bad = allowed ? null : privateTarget(u, s.loopback && isLoopback(hostOf(start))); // a public address never leads to this phone (606)
                         if (bad != null) {
                             call.reject("The download " + (hop > 0 ? "was redirected to" : "points at") + " a private address (" + bad + ")");
                             return;
@@ -1043,7 +1092,8 @@ public class BrowserPlugin extends Plugin {
                         c.setReadTimeout(60000);
                         if (ua != null) c.setRequestProperty("User-Agent", ua);
                         c.setRequestProperty("Accept", "*/*");
-                        if (!referer.isEmpty()) c.setRequestProperty("Referer", referer);
+                        // (a site outside is not told the address of a device on your network)
+                        if (!referer.isEmpty() && (allowed || !lan.contains(hostOf(referer)))) c.setRequestProperty("Referer", referer);
                         String ck = cm.getCookie(url);
                         if (ck != null && !ck.isEmpty()) c.setRequestProperty("Cookie", ck);
                         code = c.getResponseCode();
@@ -1160,8 +1210,10 @@ public class BrowserPlugin extends Plugin {
     @PluginMethod
     public void status(final PluginCall call) {
         // asking must not create a page (it would count towards the limit of open pages)
-        final Sess found = sessions.get(call.getString("id", "main"));
+        final String id = call.getString("id", "main");
+        final Sess found = sessions.get(id);
         final Sess s = found != null ? found : new Sess();
+        if (found == null) s.mainError = crashed.get(id);
         getActivity().runOnUiThread(() -> {
             JSObject r = new JSObject();
             r.put("url", s.web == null ? "" : s.web.getUrl());
@@ -1382,6 +1434,7 @@ public class BrowserPlugin extends Plugin {
             final int vh = s.h(); // the window as it is drawn now (on the user's screen: the room it has there)
             int h = vh;
             int want = 0;
+            int across = s.w();
             if (full) {
                 float d = s.web.getResources().getDisplayMetrics().density;
                 double vw = call.getDouble("vw", 0.0);
@@ -1393,8 +1446,12 @@ public class BrowserPlugin extends Plugin {
                 int content = clipCss > 0 ? (int) Math.round(clipCss * k) : Math.round(s.web.getContentHeight() * (sc > 0 ? sc : d));
                 want = content;
                 h = Math.min(Math.max(vh, content), vh * 4);
+                // wide: how wide the document is (CSS px). A page wider than the window (a big table) was cut at the
+                // window's right edge; now the picture is as wide as the page (decision 614)
+                double wide = call.getDouble("wide", 0.0) * k;
+                if (wide > s.w() + 2 * k) across = (int) Math.min(Math.round(wide), s.w() * 5L);
             }
-            final int fh = h, fwant = want;
+            final int fh = h, fwant = want, fw = across;
             if (kick && s.overlay == null) { // (on screen it draws anyway, and must stay fast)
                 s.web.setLayerType(View.LAYER_TYPE_NONE, null);
                 s.web.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
@@ -1404,8 +1461,8 @@ public class BrowserPlugin extends Plugin {
             // drawing on), so nothing needs resizing: what the page measures never changes, and a scrolled screen is
             // cut out of the drawing. Only if it does not paint below the window is the window stretched instead.
             final int sy = s.web.getScrollY();
-            if ((full && h > vh) || (!full && sy > 0)) {
-                afterPaint(s, kick ? 350 : 32, () -> captureDoc(s, call, full, fh, fwant, sy, kick));
+            if ((full && (h > vh || fw > s.w())) || (!full && sy > 0)) {
+                afterPaint(s, kick ? 350 : 32, () -> captureDoc(s, call, full, fw, fh, fwant, sy, kick));
                 return;
             }
             resizeAndCapture(s, call, fh, fwant, kick, "viewport");
@@ -1489,6 +1546,7 @@ public class BrowserPlugin extends Plugin {
                 }
             }
             s.tabs.clear();
+            s.pageHosts.clear();
             s.web = null;
             s.holder = null;
         }
@@ -1540,7 +1598,22 @@ public class BrowserPlugin extends Plugin {
         return empty * 50 < seen; // under 2% unpainted
     }
 
-    private void captureDoc(final Sess s, final PluginCall call, final boolean full, final int h, final int want, final int sy, final boolean kick) {
+    /** The same for the columns from `from` to the right (a page wider than the window, decision 614). */
+    static boolean paintedRight(Bitmap bmp, int from) {
+        int w = bmp.getWidth(), h = bmp.getHeight();
+        if (w <= from) return true;
+        int seen = 0, empty = 0;
+        for (int i = 0; i < 24; i++) {
+            int x = from + (int) ((long) (w - from - 1) * i / 23);
+            for (int j = 0; j < 24; j++) {
+                seen++;
+                if ((bmp.getPixel(x, (int) ((long) (h - 1) * j / 23)) >>> 24) == 0) empty++;
+            }
+        }
+        return empty * 50 < seen;
+    }
+
+    private void captureDoc(final Sess s, final PluginCall call, final boolean full, final int across, final int h, final int want, final int sy, final boolean kick) {
         if (s.web == null) {
             call.reject("No page is open");
             return;
@@ -1552,17 +1625,26 @@ public class BrowserPlugin extends Plugin {
                 // drawn straight at the size it is sent at: a tall desktop page at the phone's full density was
                 // hundreds of MB before it was scaled down
                 float k = outScale(s);
-                Bitmap big = Bitmap.createBitmap(Math.round(vw * k), Math.max(1, Math.round(tall * k)), Bitmap.Config.ARGB_8888);
+                // a page wider than the window: at most 2600 px across and 24 million in all, or it would not fit in memory
+                if (across > vw) k = (float) Math.min(k, Math.min(2600.0 / across, Math.sqrt(24e6 / ((double) across * tall))));
+                Bitmap big = Bitmap.createBitmap(Math.round(across * k), Math.max(1, Math.round(tall * k)), Bitmap.Config.ARGB_8888);
                 Canvas cv = new Canvas(big);
                 cv.scale(k, k);
                 drawPage(s, cv);
                 if (paintedBelow(big, Math.round(vh * k))) {
                     Bitmap out = big;
+                    int drawn = across;
+                    if (across > vw && !paintedRight(big, Math.round(vw * k))) {
+                        // this WebView did not draw beyond its window: the part it did draw, and the caller says so
+                        out = Bitmap.createBitmap(big, 0, 0, Math.round(vw * k), big.getHeight());
+                        big.recycle();
+                        drawn = vw;
+                    }
                     if (!full) {
                         out = Bitmap.createBitmap(big, 0, Math.round(sy * k), big.getWidth(), Math.min(big.getHeight() - Math.round(sy * k), Math.round(vh * k)));
                         big.recycle();
                     }
-                    deliver(s, call, out, full ? h : vh, want, full ? "document" : "document-scrolled");
+                    deliver(s, call, out, drawn, full ? h : vh, want, full ? "document" : "document-scrolled");
                     return;
                 }
                 big.recycle();
@@ -1570,7 +1652,7 @@ public class BrowserPlugin extends Plugin {
                 // too big for memory, or the WebView refused: the other way
             }
         }
-        if (full) resizeAndCapture(s, call, h, want, kick, "resized");
+        if (full) resizeAndCapture(s, call, h, want, kick, h > vh ? "resized" : "viewport");
         else capture(s, call, vh, 0, "viewport-unscrolled");
     }
 
@@ -1624,14 +1706,14 @@ public class BrowserPlugin extends Plugin {
                 s.web.layout(0, 0, s.widthPx, s.heightPx);
             }
         }
-        deliver(s, call, bmp, h, want, method);
+        deliver(s, call, bmp, s.w(), h, want, method);
     }
 
     /** Pictures are checked, scaled and turned into JPEG here, one at a time – not on the UI thread, which must stay free for the user's finger. */
     private final java.util.concurrent.ExecutorService shots = java.util.concurrent.Executors.newSingleThreadExecutor();
 
-    /** A drawn picture to the caller: blank check, unpainted black bottom cut off, wide pages scaled, JPEG. */
-    private void deliver(final Sess s, final PluginCall call, final Bitmap drawn, final int h, final int want, final String method) {
+    /** A drawn picture to the caller: blank check, unpainted black bottom cut off, wide pages scaled, JPEG. across: how many view px wide the drawn part is. */
+    private void deliver(final Sess s, final PluginCall call, final Bitmap drawn, final int across, final int h, final int want, final String method) {
         // what only the view can say is read here, on the UI thread; the rest (every pixel is looked at, a multi-megapixel
         // JPEG is made, then base64) took hundreds of ms of it per screenshot – while the user watched, taps were late
         final int viewW = s.w(), viewH = s.h();
@@ -1646,7 +1728,7 @@ public class BrowserPlugin extends Plugin {
                 // off and reported (how many px), never sent as a picture of the page.
                 int tail = 0;
                 // the picture may already be drawn at its output size (captureDoc): measure in its own px
-                float pre = (float) bmp.getWidth() / viewW;
+                float pre = (float) bmp.getWidth() / across;
                 int hp = bmp.getHeight(), screenP = Math.round(viewH * pre);
                 if (!blank && hp > screenP) {
                     int t = blackTail(bmp);
@@ -1684,6 +1766,7 @@ public class BrowserPlugin extends Plugin {
                 if (sc > 0) {
                     r.put("pxPerCss", sc * scaleOut);
                     r.put("viewCssWidth", Math.round(viewW / sc));
+                    r.put("cssAcross", Math.round(across / sc));
                 }
                 bmp.recycle();
                 call.resolve(r);
@@ -1787,11 +1870,13 @@ public class BrowserPlugin extends Plugin {
      * page's place. A "Sign in with Google" popup hands its result back to the page and closes itself (window.close);
      * the opener is in use again. The assistant lists, switches and closes tabs with action tabs. (decisions 207, 211)
      */
-    private boolean openWindow(final Sess s, android.os.Message resultMsg) {
+    private boolean openWindow(final Sess s, WebView opener, android.os.Message resultMsg) {
         final Activity a = getActivity();
         if (a == null || s.web == null || s.holder == null) return false;
         if (s.tabs.size() >= MAX_TABS) return inPlace(s, a, resultMsg);
         final WebView p = makeWeb(s, a);
+        String from = s.pageHosts.get(opener);
+        if (from != null) s.pageHosts.put(p, from); // until it shows a page of its own
         s.holder.addView(p, new FrameLayout.LayoutParams(s.widthPx, s.heightPx));
         p.setVisibility(View.INVISIBLE);
         s.tabs.add(p);
@@ -1827,6 +1912,12 @@ public class BrowserPlugin extends Plugin {
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 return take(r.getUrl().toString());
+            }
+
+            // every WebView shares the renderer: one that does not answer this closes the app with it (decision 606)
+            @Override
+            public boolean onRenderProcessGone(WebView v, android.webkit.RenderProcessGoneDetail d) {
+                return take(null);
             }
 
             @Override
@@ -1881,6 +1972,7 @@ public class BrowserPlugin extends Plugin {
         if (i < 0 || s.tabs.size() <= 1) return;
         if (w == s.web) activate(s, s.tabs.get(i > 0 ? i - 1 : 1));
         s.tabs.remove(w);
+        s.pageHosts.remove(w);
         if (why != null) {
             s.tabEvent = why;
             s.tabSeq++;
@@ -2057,7 +2149,8 @@ public class BrowserPlugin extends Plugin {
                         }
                         rt.glob = java.util.regex.Pattern.compile(re.toString());
                     }
-                    rt.status = Math.max(100, Math.min(599, o.optInt("status", 200)));
+                    rt.status = o.optInt("status", 200);
+                    if (!canAnswer(rt.status)) throw new Exception("status " + rt.status + " cannot be answered – 100 to 299 or 400 to 599 (no redirects)");
                     rt.body = o.optString("body", "");
                     rt.type = o.optString("type", "text/plain");
                     org.json.JSONObject h = o.optJSONObject("headers");
@@ -2275,6 +2368,7 @@ public class BrowserPlugin extends Plugin {
         // closing must not create a page (at the limit that pushed out another chat's page just to close nothing)
         final Sess s = sessions.get(call.getString("id", "main"));
         if (s == null) {
+            crashed.remove(call.getString("id", "main"));
             call.resolve();
             return;
         }

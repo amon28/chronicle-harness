@@ -10,7 +10,8 @@ import { readUrl, formatRead, enforceOperators } from './webread.js';
 import { SHOT_DIR, ttlWords } from './shotttl.js';
 import { takeScreenshot, VIEWS } from './screenshot.js';
 import { canFetchAnySite } from './api.js';
-import { callTool as mcpCall } from './mcp.js';
+import { callTool as mcpCall, runResourceTool, toolPage } from './mcp.js';
+import { keepResult } from './mcpapp.js';
 import { keyDefs, keysPrompt, maskResult, runApiRequest, runKeysTool } from './agentkeys.js';
 import { lanDefs, lanHostOf, runLanTool } from './lan.js';
 import { PERMISSION_TOOLS } from './permissions.js';
@@ -31,12 +32,14 @@ import { finishSurface } from './surface.js';
 import { sha256Hex, shortHash } from './hash.js';
 import { delegateDefs, delegatePrompt, runDelegate } from './delegate.js';
 import { runStartChat, startChatDefs, startChatPrompt } from './startchat.js';
-import { ANTIGRAVITY, claudeCodeDefs, claudeCodePrompt, runClaudeCodeTool } from './cctask.js';
+import { ANTIGRAVITY, claudeCodeDefs, claudeCodePrompt, CODEX, runClaudeCodeTool } from './cctask.js';
 import { modAuthorDefs, modAuthorPrompt, runModAuthorTool } from './modtools.js';
 import { skillDefs as agentSkillDefs, skillsPrompt, runSkillTool } from './skills.js';
+import { foldedSteps, stepsTranscript } from './foldcontext.js';
 import { goalDefs, goalPrompt, runGoalTool, ralphDefs, runRalph, scheduleDefs, schedulePrompt, runScheduleTool } from './autonomy.js';
 import { spillText, spillName, sectionList, oldSpills, searchChats, chatTranscript } from './context.js';
 import { mergeHits } from './chatindex.js';
+import { parseArgs } from './toolargs.js';
 import { scriptDefs, scriptPrompt, runScript } from './runscript.js';
 import { proposePlanDefs, planModePrompt, isWriteCall, blockedInPlan, runProposePlan } from './planmode.js';
 import { shortcutDefs, runShortcutTool } from './shortcuttools.js';
@@ -238,15 +241,16 @@ export function toolDefs(enabled, extra = []) {
   // asking for addresses on the user's own network (decision 271): for the chat's own model only
   if ((enabled.web || enabled.browser) && !enabled.helper && !enabled.noLan) t.push(...lanDefs());
   if ((enabled.web || enabled.browser || enabled.shell) && !enabled.helper) t.push(...keyDefs()); // the user's saved keys (decision 597)
-  if (enabled.delegate) t.push(...delegateDefs(enabled.agents || [], enabled.models || [], enabled.helperName || '', enabled.helperPersonas || []));
+  if (enabled.delegate) t.push(...delegateDefs(enabled.agents || [], enabled.models || [], enabled.helperName || '', enabled.helperPersonas || [], { copies: !!enabled.helperCopies }));
   if (enabled.claudecode) t.push(...claudeCodeDefs(enabled.claudecode)); // the user's Claude Code in Linux (decision 167)
   if (enabled.antigravity) t.push(...claudeCodeDefs(enabled.antigravity, ANTIGRAVITY)); // and their Antigravity (decision 590)
+  if (enabled.codex) t.push(...claudeCodeDefs(enabled.codex, CODEX)); // and their Codex (decision 601)
   if (enabled.autonomy)
     t.push(
       fn('search_chats', "Search the user's earlier chats (titles and messages) for something discussed before – a decision, a file, code, a fact. Words match where a word starts. Returns chat ids with a snippet and the date of the best match. Roleplay chats are not searched.", { query: { type: 'string', description: 'Words to look for' }, since: { type: 'string', description: 'Only messages from this date on (2026-11-01, or 7d / 3w / 2m for days, weeks, months back)' }, before: { type: 'string', description: 'Only messages before this date' }, max_results: { type: 'integer' } }, ['query']),
-      fn('read_chat', 'Read an earlier chat found with search_chats (its summary and messages; page with from). id "this": the older part of THIS chat that was compacted, as it was, tool calls and results included.', { id: { type: 'string', description: 'A chat id, or "this"' }, from: { type: 'integer', description: 'Message number to start at' }, max_chars: { type: 'integer', description: 'Default 12000' } }, ['id']),
+      fn('read_chat', 'Read an earlier chat found with search_chats (its summary and messages; page with from). id "this": the older part of THIS chat that was compacted, as it was, tool calls and results included; id "steps": the first steps of a long reply that are only a record now.', { id: { type: 'string', description: 'A chat id, "this" or "steps"' }, from: { type: 'integer', description: 'Message number to start at' }, max_chars: { type: 'integer', description: 'Default 12000' } }, ['id']),
     );
-  if (enabled.autonomy) t.push(...scriptDefs());
+  if (enabled.autonomy) t.push(...scriptDefs({ helpers: !!enabled.delegate && !enabled.helper }));
   if (enabled.planMode) t.push(...proposePlanDefs());
   if (enabled.autonomy) t.push(...goalDefs(), ...scheduleDefs(enabled.private), ...(enabled.delegate ? ralphDefs() : []));
   if (enabled.autonomy && !enabled.helper) t.push(...startChatDefs()); // decision 520
@@ -307,6 +311,7 @@ export function deferredSections(enabled) {
   const out = [];
   if (enabled.claudecode) out.push({ key: 'claudecode', names: ['claude_code'], text: claudeCodePrompt() });
   if (enabled.antigravity) out.push({ key: 'antigravity', names: ['antigravity'], text: claudeCodePrompt(ANTIGRAVITY) });
+  if (enabled.codex) out.push({ key: 'codex', names: ['codex'], text: claudeCodePrompt(CODEX) });
   if (enabled.autonomy) out.push({ key: 'schedule', names: ['schedule_task'], text: schedulePrompt() });
   if (enabled.autonomy && !enabled.helper) out.push({ key: 'startchat', names: ['start_chat'], text: startChatPrompt() });
   if (enabled.autonomy && enabled.delegate) out.push({ key: 'ralph', names: ['ralph_loop'], text: RALPH_LINE });
@@ -391,6 +396,7 @@ export function toolsSystemPrompt(enabled, fileCount, phoneFolder, phoneMode, la
   if (enabled.delegate && now('delegate')) lines.push(delegatePrompt());
   if (enabled.claudecode && now('claudecode')) lines.push(claudeCodePrompt());
   if (enabled.antigravity && now('antigravity')) lines.push(claudeCodePrompt(ANTIGRAVITY));
+  if (enabled.codex && now('codex')) lines.push(claudeCodePrompt(CODEX));
   if (enabled.autonomy) {
     const g = goalPrompt(enabled.goal);
     if (g) lines.push(g);
@@ -522,19 +528,6 @@ export function badArgsMessage(e, raw = '') {
   const near = Number.isFinite(pos) ? `\n…${raw.slice(Math.max(0, pos - 160), pos)}⟨HERE⟩${raw.slice(pos, pos + 80)}…` : `\nStart: ${raw.slice(0, 300)}`;
   const why = cutOff ? 'The arguments end abruptly – the reply was probably cut off by the output limit. Send less in one call (e.g. save_character without the lorebook, then save_lorebook separately).' : 'Check for an unescaped double quote or a raw line break inside a string (use \\" and \\n).';
   return `Error: ${e.message}. The arguments were ${raw.length} characters long. ${why}${near}`;
-}
-
-function parseArgs(raw) {
-  if (!raw || !raw.trim()) return {};
-  try {
-    return JSON.parse(raw);
-  } catch {
-    // some models wrap args oddly; try to salvage the first JSON object
-    const s = raw.indexOf('{');
-    const e = raw.lastIndexOf('}');
-    if (s >= 0 && e > s) return JSON.parse(raw.slice(s, e + 1));
-    throw new Error('Tool arguments were not valid JSON');
-  }
 }
 
 /**
@@ -846,6 +839,7 @@ async function previewPageInner(args, ctx, w, mark, seen = {}) {
 export async function runTool(call, ctx) {
   const startedAt = Date.now();
   let res = maskResult(await runToolInner(call, ctx)); // a saved key's value is in no result (decision 597), nor in a spilled file
+  ctx.onResult?.(call.name, call.arguments, res);
   res = spillResult(res, call.name, ctx.workspace);
   res = shotNote(res, ctx.settings?.prefs?.shotHours ?? 24);
   try {
@@ -984,7 +978,7 @@ async function runToolInner(call, ctx) {
         });
         // a read made with the caller's own headers (a token, a cookie) is never retried anonymously elsewhere (decision 273)
         const ownHeaders = Object.keys(opts.headers || {}).length > 0;
-        const retry = pages.filter((p) => !p.ok && p.reason !== 'local' && p.reason !== 'pdf' && p.reason !== 'not_found' && opts.format === 'text' && !onLan(p.url) && !ownHeaders).map((p) => p.url);
+        const retry = pages.filter((p) => !p.ok && p.reason !== 'local' && p.reason !== 'pdf' && p.reason !== 'too_big' && p.reason !== 'not_found' && opts.format === 'text' && !onLan(p.url) && !ownHeaders).map((p) => p.url);
         let exaText = '';
         if (retry.length && mode !== 'engines') {
           ctx.onStatus?.('Reading with Exa…');
@@ -1036,6 +1030,7 @@ async function runToolInner(call, ctx) {
       case 'edit_file':
       case 'apply_patch':
       case 'repo_map':
+      case 'find_symbol':
       case 'grep_files':
       case 'glob_files':
         return await runCodeTool(call.name, args, ctx, w);
@@ -1299,7 +1294,10 @@ async function runToolInner(call, ctx) {
           return await runDeepResearch({ ...args }, { ...ctx, saveReport: w ? (path, text) => wsPut(w, path, text, { by: 'deep_research' }) : null }, async (name, a) => {
             // its searches and page reads follow your permissions like any other call
             const b = ctx.gate ? await ctx.gate(name, JSON.stringify(a), 'deep_research') : null;
-            return b ? { ok: false, result: b.msg } : runToolInner({ name, arguments: JSON.stringify(a) }, ctx);
+            if (b) return { ok: false, result: b.msg };
+            const r = await runToolInner({ name, arguments: JSON.stringify(a) }, ctx);
+            ctx.onResult?.(name, a, r);
+            return r;
           });
         if (call.name === 'android_intent') return await runIntentTool(args, ctx);
         if (call.name === 'calendar' || call.name === 'contacts' || call.name === 'location') return await runDeviceTool(call.name, args, ctx);
@@ -1310,30 +1308,33 @@ async function runToolInner(call, ctx) {
         if (call.name === 'delegate') return await runDelegate(args, ctx);
         if (call.name === 'claude_code') return await runClaudeCodeTool(args, ctx);
         if (call.name === 'antigravity') return await runClaudeCodeTool(args, ctx, ANTIGRAVITY);
+        if (call.name === 'codex') return await runClaudeCodeTool(args, ctx, CODEX);
         if (call.name === 'goal') return runGoalTool(args, ctx);
         if (call.name === 'advisor') return await runAdvisorTool(args, ctx);
         if (call.name === 'propose_plan') return await runProposePlan(args, ctx);
         if (call.name === 'run_script') {
-          // a script's calls pass the same checks as the assistant's own: your permissions and hooks, then mod hooks
+          // a script's calls pass the same checks as the assistant's own: mod hooks, then your permissions and hooks
           // …and end with the script: a call still waiting when it is over (a question nobody answered before its time ran
           // out, a fetch) is stopped, so nothing runs – and no question stays open – after the assistant was told it stopped
           const over = new AbortController();
           const stopAll = () => over.abort();
           ctx.signal?.addEventListener?.('abort', stopAll, { once: true });
-          const sctx = { ...ctx, signal: over.signal };
+          const sctx = { ...ctx, signal: over.signal, readHelpers: true };
           const callTool = async (c) => {
+            // the mods first, then your rules: a mod that changed the call after it was allowed ran it unchecked (decision 602)
+            if (ctx.beforeTool) {
+              const g = await ctx.beforeTool(c);
+              if (g?.blocked) return { ok: false, result: g.blocked.msg };
+              if (g?.call) c = g.call;
+            }
             const b = ctx.gate ? await ctx.gate(c.name, c.arguments, 'a script', over.signal) : null;
             if (b) return { ok: false, result: b.msg };
             if (over.signal.aborted) return { ok: false, result: 'The script is over.' };
-            if (ctx.beforeTool) {
-              const g = await ctx.beforeTool(c.name, parseArgs(c.arguments));
-              if (g?.block) return { ok: false, result: `Blocked by a mod – ${g.block}` };
-              if (g?.args) c = { ...c, arguments: JSON.stringify(g.args) };
-            }
-            return await runTool(c, sctx);
+            const res = await runTool(c, sctx);
+            return ctx.afterTool ? await ctx.afterTool(c, res) : res;
           };
           try {
-            return await runScript(args, { callTool, signal: ctx.signal, onStatus: ctx.onStatus });
+            return await runScript(args, { callTool, signal: ctx.signal, onStatus: ctx.onStatus, helpers: !!(ctx.delegate && ctx.scriptHelpers) });
           } finally {
             ctx.signal?.removeEventListener?.('abort', stopAll);
             over.abort();
@@ -1349,13 +1350,20 @@ async function runToolInner(call, ctx) {
             if (Number.isNaN(since) || Number.isNaN(before)) throw new Error(`Could not read the date ${JSON.stringify(Number.isNaN(since) ? args.since : args.before)} – use 2026-11-01, or 7d / 3w / 2m.`);
             let hits = searchChats(ctx.chats.list(), args.query, { exclude: ctx.convId, max, since, before });
             // with smart memory: also the chats that talk about it in other words (not limited by date: said so)
-            if (ctx.chats.semantic && !since && !before) hits = mergeHits(hits, await ctx.chats.semantic(args.query, { exclude: ctx.convId, max }).catch(() => []), max);
+            let failed = ''; // a search that did not run is not "nothing found" (decision 612)
+            if (ctx.chats.semantic && !since && !before) hits = mergeHits(hits, await ctx.chats.semantic(args.query, { exclude: ctx.convId, max }).catch((e) => ((failed = `\n\n[Only the exact words were searched: the search by meaning failed (${e?.message || e}). Try other words for the same thing.]`), [])), max);
             const when = (t) => (t ? new Date(t).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' }) : '');
             const span = [since && `from ${when(since)}`, before && `before ${when(before)}`].filter(Boolean).join(' ');
             const rp = ' (roleplay chats are not searched)';
-            return { ok: true, result: hits.length ? hits.map((h) => `${h.id} · "${h.title}" · ${when(h.at)}${h.how === 'meaning' ? ' · (about it, in other words)' : ''}\n  ${h.snippet}`).join('\n') + `\n\nRead one with read_chat.${span ? ` Only messages ${span}.` : ''}` : `No earlier chat mentions ${JSON.stringify(args.query)}${span ? ` in messages ${span}` : ''}${rp}.`, display: { path: String(args.query || ''), count: hits.length } };
+            return { ok: true, result: hits.length ? hits.map((h) => `${h.id} · "${h.title}" · ${when(h.at)}${h.how === 'meaning' ? ' · (about it, in other words)' : ''}\n  ${h.snippet}`).join('\n') + `\n\nRead one with read_chat.${span ? ` Only messages ${span}.` : ''}${failed}` : `No earlier chat mentions ${JSON.stringify(args.query)}${span ? ` in messages ${span}` : ''}${rp}.${failed}`, display: { path: String(args.query || ''), count: hits.length } };
           }
           if (!args.id) throw new Error('read_chat needs "id": a chat id from search_chats, or "this" for the part of this chat that was compacted.');
+          if (String(args.id) === 'steps') {
+            const m = ctx.chats.list().find((x) => x.id === ctx.convId)?.messages.findLast((x) => foldedSteps(x.rounds));
+            if (!m) return { ok: true, result: 'No steps were folded in this chat: all of them are in front of you already.', display: { path: 'this chat' } };
+            const n = foldedSteps(m.rounds);
+            return { ok: true, result: `Steps #1–#${n} of the long reply, as they were:\n` + stepsTranscript(m.rounds, n, { from: Number(args.from) || 1, maxChars: Math.max(2000, Math.min(30000, Number(args.max_chars) || 12000)) }), display: { path: 'this reply' } };
+          }
           const self = String(args.id || '') === 'this';
           const c = ctx.chats.list().find((x) => x.id === (self ? ctx.convId : String(args.id || '')));
           if (self) {
@@ -1432,9 +1440,15 @@ async function runToolInner(call, ctx) {
         }
         // MCP server tools
         const route = ctx.mcpRoute?.[call.name];
+        if (route?.resources) {
+          const r = await runResourceTool(route.resources, args, { signal: ctx.signal }); // decision 620
+          return { ok: r.ok, result: clip(r.text), display: { path: args.uri || 'list' } };
+        }
         if (route) {
           ctx.onStatus?.(`Calling ${route.server.name}…`);
-          const r = await mcpCall(route.server, route.tool, args);
+          // its server may ask the user something (decision 612) – where a question can be asked at all: no helper, no scheduled run
+          const r = await mcpCall(route.server, route.tool, args, { elicit: ctx.ask && ctx.elicit ? (q) => (ctx.onStatus?.(`${route.server.name} asks you something…`), ctx.elicit(q)) : null, signal: ctx.signal, onProgress: (t) => t && ctx.onStatus?.(`${route.server.name}: ${t}`) });
+          const page = route.server.pages?.on === false ? '' : toolPage(route.server, route.tool); // its own page for this result (decision 620)
           // its pictures go to a model that can see them (like view_images); for one that cannot, the text says so
           const pics = ctx.vision && r.images?.length ? r.images : [];
           let text = r.text;
@@ -1449,7 +1463,7 @@ async function runToolInner(call, ctx) {
             }
             text = r.text.replace(/\[picture (\d+) – shown to you after this result\]/g, said ? '[picture $1 – described below]' : '[picture $1 – this model cannot see pictures]') + said;
           }
-          return { ok: !r.isError, result: clip(text), display: { server: route.server.name }, ...(pics.length ? { images: pics } : {}) };
+          return { ok: !r.isError, result: clip(text), display: { server: route.server.name, ...(page ? { app: keepResult({ server: route.server.id, tool: route.tool, uri: page }, r.raw) } : {}) }, ...(pics.length ? { images: pics } : {}) };
         }
         return { ok: false, result: `Unknown tool: ${call.name}`, display: { error: 'unknown tool' } };
       }
@@ -1479,6 +1493,7 @@ export const TOOL_LABELS = {
   local_network: ['🏠', 'Local network'],
   saved_keys: ['🔑', 'Saved keys'],
   api_request: ['🔑', 'Request with a saved key'],
+  mcp_resource: ['🔌', 'Read from an MCP server'],
   run_python: ['🐍', 'Ran Python'],
   list_files: ['📁', 'Listed files'],
   read_file: ['📄', 'Read file'],
@@ -1486,6 +1501,7 @@ export const TOOL_LABELS = {
   edit_file: ['✏️', 'Edited file'],
   apply_patch: ['🩹', 'Patched files'],
   repo_map: ['🗺', 'Mapped the code'],
+  find_symbol: ['🔎', 'Looked up a name'],
   load_tools: ['🧰', 'Loaded tools'],
   move_file: ['📁', 'Moved'],
   edit_skill: ['📚', 'Changed a skill'],
@@ -1526,6 +1542,7 @@ export const TOOL_LABELS = {
   delegate: ['🤝', 'Asked a helper'],
   claude_code: ['💻', 'Claude Code'],
   antigravity: ['🪐', 'Antigravity'],
+  codex: ['⌨', 'Codex'],
   browser: ['🧭', 'Browser'],
   preview_page: ['🖼', 'Previewed the page'],
   list_personas: ['🎭', 'Looked at personas'],

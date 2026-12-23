@@ -5,6 +5,7 @@
 // the database ("pic:<id>", store.js) and the message holds "ocmpic:<id>": a few bytes. A picture is read when it is
 // shown (an object URL), and as a data URL only where one is needed (the viewer, an export).
 import { pics } from './store.js';
+import { picIdOk } from './dbnames.js';
 
 export const PIC_REF = 'ocmpic:';
 export const isPicRef = (u) => typeof u === 'string' && u.startsWith(PIC_REF);
@@ -14,7 +15,7 @@ const TYPE = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'im
 /** Smaller than this, a picture stays in its message (an icon costs nothing). */
 export const MIN_SIZE = 4096;
 /** A picture's id: its fingerprint (the same picture twice is kept once – a forked chat's too) and its kind. */
-export const picIdOk = (id) => /^[0-9a-f]{16,64}\.(png|jpg|webp|gif)$/.test(String(id || ''));
+export { picIdOk };
 export const picType = (id) => TYPE[String(id).split('.').pop()] || 'application/octet-stream';
 const idOf = (ref) => (isPicRef(ref) ? ref.slice(PIC_REF.length) : '');
 
@@ -154,6 +155,9 @@ export async function sweepPics(chatRefs) {
   const keep = await chatRefs();
   let n = 0;
   for (const id of await pics.keys()) {
+    // the Image Studio's history is in the same store and no chat refers to it: the first sweep of the day deleted every
+    // picture in it (decision 604)
+    if (!picIdOk(id)) continue;
     if (keep.has(id) || storedNow.has(id)) continue;
     await pics.remove(id).catch(() => {});
     n++;

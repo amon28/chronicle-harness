@@ -162,12 +162,12 @@ test('a connected PC shows its whole address and can be renamed', async ({ app }
   await app.reload();
   await app.waitForSelector('body[data-ready="1"]');
   await openCard(app);
-  await app.fill('#pcf-name', 'DESKTOP-5MGJSJ8');
+  await app.fill('#pcf-name', 'DESKTOP-EXAMPLE');
   await app.fill('#pcf-url', 'http://192.168.1.20:8766');
   await app.fill('#pcf-secret', 's3cret');
   await app.click('#pcf-add');
   const item = app.locator('#pcf-list .pcf-item');
-  await expect(item).toContainText('DESKTOP-5MGJSJ8');
+  await expect(item).toContainText('DESKTOP-EXAMPLE');
   // the address is all on screen: not cut off with "…"
   const desc = item.locator('.persona-desc');
   expect(await desc.evaluate((d) => getComputedStyle(d).whiteSpace)).toBe('normal');

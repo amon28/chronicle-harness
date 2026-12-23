@@ -294,7 +294,7 @@ describe('streamChat routes Claude models through the SDK', () => {
 
   it('refusal fallback: only on the models that take it; a 400 about it is retried once without it', async () => {
     const { takesFallback } = await import('../../src/anthropic.js');
-    expect(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-opus-5'].every(takesFallback)).toBe(true);
+    expect(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-opus-5', 'claude-opus-5-6', 'claude-sonnet-5-6'].every(takesFallback)).toBe(true);
     expect(['claude-haiku-5-5', 'claude-opus-4-8', 'claude-sonnet-5'].some(takesFallback)).toBe(false);
     const calls = stubFetch((c, n) =>
       n === 1

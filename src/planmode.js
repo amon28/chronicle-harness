@@ -4,10 +4,11 @@
 
 import { mcpReadOnly } from './mcphints.js';
 import { shellReadOnly } from './shellguard.js';
+import { argsOf } from './toolargs.js';
 const fn = (name, description, properties, required = []) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
 
 // tools that change something: blocked while a plan waits for approval
-export const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'apply_patch', 'delete_file', 'move_file', 'run_python', 'shell', 'shell_job', 'phone_write', 'phone_delete', 'phone_import', 'pc_write', 'pc_edit', 'pc_import', 'pc_shell', 'pc_screen', 'save_tool', 'save_mod', 'save_skill', 'edit_skill', 'save_persona', 'save_character', 'save_lorebook', 'save_stage', 'edit_persona', 'edit_lorebook', 'manage_mod', 'ralph_loop', 'schedule_task', 'start_chat', 'browser', 'claude_code', 'antigravity']);
+export const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'apply_patch', 'delete_file', 'move_file', 'run_python', 'shell', 'shell_job', 'phone_write', 'phone_delete', 'phone_import', 'pc_write', 'pc_edit', 'pc_import', 'pc_shell', 'pc_screen', 'save_tool', 'save_mod', 'save_skill', 'edit_skill', 'save_persona', 'save_character', 'save_lorebook', 'save_stage', 'edit_persona', 'edit_lorebook', 'manage_mod', 'ralph_loop', 'schedule_task', 'start_chat', 'browser', 'claude_code', 'antigravity', 'codex']);
 const writesFor = (name, args) => {
   if (name === 'delegate') return String(args?.tools || 'none') === 'full';
   if (name === 'api_request') return !['GET', 'HEAD'].includes(String(args?.method || 'GET').toUpperCase());
@@ -20,12 +21,13 @@ const writesFor = (name, args) => {
   if (name === 'manage_mod') return true;
   // ls, cat, grep, sed -n, git status/log/diff… only look (decision 401): a model that explores with the shell is not
   // stopped in plan mode or asked about every look; anything the parser is not sure of still counts as a write
-  if (name === 'shell') return !!args?.restart || !shellReadOnly(args?.command);
-  if (name === 'shell_job') return String(args?.action || 'poll') === 'kill';
+  if (name === 'shell') return !!args?.restart || !!args?.terminal || !shellReadOnly(args?.command);
+  if (name === 'shell_job') return ['kill', 'send'].includes(String(args?.action || 'poll')); // send types into a program (decision 615)
   if (name === 'pc_job') return String(args?.action || '') === 'kill'; // decision 505: stops a command on your computer
   if (name === 'pc_screen') return !!args?.steps?.length || !['screenshot', 'read', 'wait'].includes(String(args?.action || 'screenshot')); // decision 539: a look changes nothing
+  if (name === 'mcp_resource') return false; // decision 620: it only reads
   if (name === 'calendar') return args?.action === 'add';
-  if (name === 'notifications') return ['dismiss', 'open'].includes(String(args?.action || '')); // dismissing or opening one changes something; listing reads
+  if (name === 'notifications') return ['dismiss', 'open', 'reply'].includes(String(args?.action || '')); // dismissing, opening or answering one changes something; listing reads
   if (name === 'phone_control') return String(args?.action || '') !== 'clipboard_get'; // the flashlight, volume, media keys, clipboard: all change something
   if (name.startsWith('mcp_') && mcpReadOnly(name)) return false; // a trusted server says it only reads (decision 201)
   if (name.startsWith('tool_') || name.startsWith('mcp_') || name.startsWith('mod_')) return true; // cannot tell: treated as writing
@@ -41,15 +43,7 @@ export const isWriteCall = (name, args) => writesFor(String(name || ''), args ||
 export function asksFirst(name, args) {
   const n = String(name || '');
   if (n === 'delegate' || n === 'calendar') return false;
-  let a = args;
-  if (typeof a === 'string') {
-    try {
-      a = JSON.parse(a || '{}');
-    } catch {
-      a = {};
-    }
-  }
-  return isWriteCall(n, a);
+  return isWriteCall(n, argsOf(args));
 }
 
 export const proposePlanDefs = () => [

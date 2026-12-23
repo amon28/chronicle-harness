@@ -121,3 +121,20 @@ describe('job chips', () => {
     expect(runningJobs('a', jobs)).toEqual([{ id: 'j1', cmd: 'npm test', elapsed: 4 }]);
   });
 });
+
+describe('a kill that did not work (decision 602)', () => {
+  it('says so, unless the command ended all the same', async () => {
+    const cfg = (kill) => configureJobs({ exec: () => new Promise((resolve) => (finish = resolve)), kill, onOutput: () => () => {} });
+    cfg(async () => {
+      throw new Error('no such shell');
+    });
+    const job = await started();
+    expect(await killJob(job)).toMatchObject({ killError: 'no such shell' });
+    cfg(async () => {
+      finish({ output: 'done', exit: 0 });
+      throw new Error('no such shell');
+    });
+    const snap = await killJob(await started());
+    expect(snap.killError).toBeUndefined();
+  });
+});

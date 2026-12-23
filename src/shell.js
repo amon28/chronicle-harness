@@ -7,11 +7,12 @@
 //   - a command that outlives 30 s comes back with a job handle instead of dying on a timeout (jobs.js),
 //   - the helper scripts in /usr/local/bin are installed and hash-checked from src/toolkit/ (toolkit.js).
 import { scrubToken, syncShellGithub, resetShellGithub, githubHint, syncShellSsh, resetShellSsh } from './github.js';
-import { maskKeys, syncShellKeys } from './agentkeys.js';
+import { maskKeys, ownVarNote, syncShellKeys } from './agentkeys.js';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { httpRequest } from './api.js';
-import { reapCmd, startMark } from './procs.js';
-import { configureJobs, startJob, settle, jobSnapshot, getJob, listJobs, killJob, jobOnShell, isRunning } from './jobs.js';
+import { interruptCmd, reapCmd, startMark } from './procs.js';
+import { configureJobs, startJob, settle, settleQuiet, jobSnapshot, getJob, listJobs, killJob, jobOnShell, isRunning, typeInto } from './jobs.js';
+import { KEY_NAMES, onTerminal, planTyping } from './typekeys.js';
 import { ensureToolkit, toolkitSummary } from './toolkit.js';
 import { mountSpec, prepareShell, collectShell } from './bridge.js';
 import { syncSkillScripts } from './skills.js';
@@ -272,13 +273,17 @@ export function parseGitLog(output) {
 }
 export async function chatGitLog(convId, n = 15) {
   if (!canUseShell()) return { repo: false, unavailable: true };
-  const mount = await mountSpec(null, convId);
   const cmd = `cd /workspace 2>/dev/null && command -v git >/dev/null && git rev-parse --is-inside-work-tree >/dev/null 2>&1 && { echo "@@GIT"; echo "@@BRANCH $(git rev-parse --abbrev-ref HEAD 2>/dev/null)"; echo "@@DIRTY $(git status --porcelain 2>/dev/null | wc -l)"; git log -n ${Math.max(1, Math.min(50, n | 0))} --format='@@C%x09%h%x09%ct%x09%s' 2>/dev/null; }; true`;
+  return parseGitLog(await askGit(convId, cmd));
+}
+/** A short question to git in the chat's Linux, in a shell of its own: the chat's shell and what runs there are left alone. → its output */
+export async function askGit(convId, cmd) {
+  const mount = await mountSpec(null, convId);
   const id = 'chat:' + convId + ':git';
   usedShells.add(id);
   try {
     const r = await runShell(cmd, { id, timeoutMs: 60000, mounts: mount.mounts });
-    return parseGitLog(r.output);
+    return String(r.output || '');
   } finally {
     releaseShell(id);
   }
@@ -304,6 +309,15 @@ configureJobs({
   kill: (id, o) => killShell(id, o),
   kept: (id) => takeKept(id),
   onOutput: (fn) => onShellOutput(fn),
+  // typed into the command that runs there now (decision 615) – not in the lane: that is taken by the very command
+  input: async (id, data) => {
+    if (!impl()?.input) throw new Error('This version of the app cannot type into a running command');
+    await impl().input({ id, data });
+  },
+  interrupt: async (id) => {
+    const r = await runShell(interruptCmd(id), { id: 'procs', timeoutMs: 15000 });
+    if (!/@@INT [1-9]/.test(String(r?.output || ''))) throw new Error('Nothing took the Ctrl-C');
+  },
 });
 
 const toolExec = (shellId, mounts, signal = null) => (cmd, timeoutMs = 120000) => runShell(cmd, { id: shellId, timeoutMs, mounts, signal });
@@ -393,23 +407,30 @@ const keptText = (k) => (k?.length ? ` – except what it started with nohup or 
 export function finishedResult(r, { notes = [], prep = null, post = null, job = null } = {}) {
   const out = clipOutput(r.output, 400000); // a long output is spilled to .out/ by runTool, not lost
   const endedWith = r.ended && r.exit != null && r.exit >= 0;
-  const head = r.killed
+  const head = r.error
+    ? 'could not run: ' + String(r.error).replace(/^Could not run the command: /, '') // the phone's side refused it (decision 602: this said only "exit code null")
+    : r.killed
     ? 'KILLED mid-way: the job that ran it was cancelled, so the command was stopped' + (r.exit != null ? ' (exit code ' + r.exit + ')' : '') + '; what it had written until then is kept in the files'
     : r.timedOut
     ? 'TIMED OUT after ' + (r.limitS ? r.limitS + ' s' : 'the time limit') + ' – killed: the command and what it started were stopped' + (r.reaped ? ' (' + r.reaped + ' processes)' : '') + ', so it writes nothing more' + keptText(r.kept) + '; the next command starts a fresh shell (cd and variables are reset). What it had written until then is kept. For work that needs longer than 10 minutes (a build, a big install, training), start it with the job script – job run \'<command>\' – which has no time limit, and follow it with job out <id>; after an interrupted apt-get run dpkg --configure -a first'
     : r.ended
       ? (endedWith ? 'exit code ' + r.exit + ' – ' : '') + 'the command ended the shell itself (exit or exec): the next command starts a fresh shell, so cd and variables are reset'
       : 'exit code ' + r.exit;
-  const ok = !r.killed && !r.timedOut && r.exit === 0 && (!r.ended || endedWith);
+  const ok = !r.error && !r.killed && !r.timedOut && r.exit === 0 && (!r.ended || endedWith);
   // a sync log that repeats a line is a sync log nobody reads
   const extra = uniqNotes([prep?.note, post?.note, job ? 'job ' + job.id : '', ...notes, r.timedOut ? promptHint(out) : null, !r.timedOut && !r.killed ? killedHint(out, r.exit) : null]).join('\n');
   return {
     ok,
     result: [head, out || (ok ? '(the command printed nothing – it succeeded)' : '(no output)'), cloneNote(r.cmd, out), extra].filter(Boolean).join('\n'),
     display: { path: String(r.cmd || 'shell').slice(0, 80), output: out.slice(0, 6000), ...(ok ? {} : { error: head }), ...(job ? { job: job.id } : {}) },
-    meta: { surface: 'linux-shell', bytes: bytesOf(out), exit: r.exit, job: job?.id || '' },
+    meta: { surface: 'linux-shell', bytes: bytesOf(out), exit: r.exit, job: job?.id || '', output: out },
   };
 }
+/**
+ * What a hook's command printed, and nothing the app adds around it (decision 602): the sentence for "printed nothing"
+ * and the job's id were taken for the hook's words and added to every tool result.
+ */
+export const hookOutput = (r) => maskKeys(r?.meta?.output || '');
 
 export const shellDefs = () => [
   {
@@ -420,7 +441,7 @@ export const shellDefs = () => [
         `Run a command in a small Linux (${distro === 'alpine' ? 'Alpine, busybox sh' : 'Debian 13: commands run in sh (dash) – use bash -c for bash syntax; the usual GNU tools'}) that lives inside this app. Use it for things Python alone is awkward for: installing and running tools (${distro === 'alpine' ? 'apk add nodejs python3 git curl ffmpeg' : 'apt-get install -y nodejs npm python3 git ffmpeg'}), running scripts, git, curl, grep/sed/awk, building small projects. ` +
         '/workspace is this chat workspace, mounted in (the same files as list_files and run_python: write a file there and it appears in both, delete it and it is gone from both), and /phone is the folder the user linked from their phone. No copying by hand – except a file over 32 MB (a video, an archive), which is not in /phone until phone_import puts it there (the command\'s notes list them); never look for phone files under /storage, /sdcard or /proc: the app cannot read them that way. ' +
         'The shell is persistent per chat (cd and environment variables carry over), and the helper scripts job, doctor and toolkit-pull are installed in PATH. ' +
-        'A command that runs longer than 30 s comes back as a job with an id: keep working, then follow it with shell_job (action poll, wait or kill) - do not sleep in a loop. ' +
+        'A command that runs longer than 30 s, or stops at a question, comes back as a job with an id: keep working, then follow it with shell_job (action poll, wait, send or kill) - do not sleep in a loop. ' +
         'Internet access works. It is NOT the user phone: it cannot see their files beyond the linked folder. Set timeout_s for slow commands (default: no give-up until 10 minutes; max 600). ' +
         'Small files cross between /workspace and the app by themselves (up to 32 MB each, 128 MB per command, about 4-6 MB/s); for big media, deliver on the phone and tell the user, do not try to carry gigabytes through the chat. ' +
         'node_modules and .git directories stay in the shell only (list_files/read_file do not see them), and /workspace is compared up to 20,000 files: clone big repositories and install packages under /root, and put only the results in /workspace – but a project you will edit with edit_file / apply_patch (with diffs and undo) belongs in /workspace/<name>: those tools cannot reach /root, and its .git and node_modules stay in the shell anyway. ' +
@@ -430,6 +451,7 @@ export const shellDefs = () => [
         properties: {
           command: { type: 'string', description: 'The shell command(s) to run' },
           timeout_s: { type: 'integer', description: 'Time limit in seconds (max 600): at the limit the command and what it started are killed and the shell restarts. Commands over 30 s return a job handle first. To keep something running on purpose, start it with the job script (job run \'cmd\') and follow it with job out <id> / job wait <id> inside the shell – shell_job only knows the jobs the shell tool handed back. A plain & leaves it running with no handle at all.' },
+          terminal: { type: 'boolean', description: 'Run it on a real terminal, for a program that asks or draws menus (npm create, a REPL, a login). It comes back as a job as soon as it waits; answer with shell_job send. cd and variables set in it are not kept. Not for ordinary commands' },
           restart: { type: 'boolean', description: 'Start a fresh shell first (clears cd/variables, kills anything running)' },
         },
         required: ['command'],
@@ -445,14 +467,17 @@ export const shellJobDefs = () => [
     function: {
       name: 'shell_job',
       description:
-        'Follow up a command that the shell tool returned as a job (job_… ids). One started inside the shell with the job script (job run) is followed there: job out <id>, job wait <id>, job kill <id>. poll reads what the command has printed so far and whether it is still running; wait blocks until it ends (or wait_s passes); kill stops it; list shows the jobs of this chat. The exit code and any files it wrote are there when it finishes.',
+        'Follow up a command that the shell tool returned as a job (job_… ids). One started inside the shell with the job script (job run) is followed there: job out <id>, job wait <id>, job kill <id>. poll reads what the command has printed so far and whether it is still running; wait blocks until it ends (or wait_s passes); kill stops it; list shows the jobs of this chat; send types into it when it waits for an answer (text, with Enter added; or a key) and gives back what it says then. Never send a password: the user can type one on the running command itself. The exit code and any files it wrote are there when it finishes.',
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['poll', 'wait', 'kill', 'list'], description: 'Default poll' },
+          action: { type: 'string', enum: ['poll', 'wait', 'send', 'kill', 'list'], description: 'Default poll' },
           job_id: { type: 'string', description: 'The job id the shell tool gave you' },
           lines: { type: 'integer', description: 'For poll/wait: how many last lines (default 80; 0 = everything)' },
-          wait_s: { type: 'integer', description: 'For wait: how long to wait before answering (default 30, max 60)' },
+          wait_s: { type: 'integer', description: 'For wait: how long to wait before answering (default 30, max 60). For send: the most to wait for its next words (default 8)' },
+          text: { type: 'string', description: 'For send: what to type; Enter follows' },
+          key: { type: 'string', enum: KEY_NAMES, description: 'For send: one key instead of text (or after it, then without Enter). Arrows, tab, esc and ctrl-d need a command started with terminal: true' },
+          enter: { type: 'boolean', description: 'For send: false types the text without Enter' },
         },
         additionalProperties: false,
       },
@@ -469,7 +494,7 @@ export const shellPrompt = () =>
   (distro === 'alpine'
     ? ''
     : " It is Debian on ARM64 under proot (not a VM, no root kernel access): x86_64 binaries (many SDK and toolchain zips) do not run – prefer Debian's own packages; npm is a separate package from nodejs (apt-get install -y nodejs npm); pip refuses system installs – use apt-get install -y python3-<name> or python3 -m venv /root/venv. No USB, serial or Bluetooth devices, and no raw sockets: ping, arp, ip route and nmap -sS do not work – use curl, nmap -sT -Pn. Anything that may take more than 10 minutes (a build, a toolchain install, a dev server you keep running) starts with job run '<command>' (no time limit; job out <id> to follow) – a plain command is killed at its timeout. The user's local network is reachable from here (the app's local-network grant does not limit the shell), so treat devices there with care.") +
-  ' Run doctor once on a fresh machine (it prints tools, network and writable folders) before installing anything. A command over 30 s comes back with a job id: poll it with shell_job (or job out <id> inside the shell) instead of sleeping, and check the exit code and the output before claiming success. Do not paste secrets into commands.';
+  ' Run doctor once on a fresh machine (it prints tools, network and writable folders) before installing anything. A command over 30 s comes back with a job id: poll it with shell_job (or job out <id> inside the shell) instead of sleeping, and check the exit code and the output before claiming success. Do not paste secrets into commands.' + ownVarNote();
 
 /** One exec's worth of setup: toolkit verified, /workspace and /phone in sync. Returns notes for the result. */
 async function prepare({ shellId, mount, ctx, refresh = false }) {
@@ -514,6 +539,22 @@ async function prepare({ shellId, mount, ctx, refresh = false }) {
 /** The chat shells used since the app started: only they can have left something running (jobs-ui.js looks). */
 export const usedShells = new Set();
 
+const shellMounts = new Map(); // shell id -> the folders it was last started with
+/**
+ * The folder this chat's shell is in, so the guard judges `rm -rf Holiday` by where it would run (decision 602). A new
+ * shell starts in /root (ShellPlugin); null when the shell does not say. ctx: { convId, phone } as runShellTool gets it.
+ */
+export async function shellFolder(ctx, { restart = false } = {}) {
+  const convId = ctx.convId || 'main';
+  const main = 'chat:' + convId;
+  const id = jobOnShell(main) ? main + ':aux' : main;
+  if (restart || !shellMounts.has(id)) return '/root';
+  const { mounts } = await mountSpec(ctx, convId);
+  if (mounts !== shellMounts.get(id)) return '/root'; // other folders: Android starts the shell again
+  const r = await runShell('printf \'@@PWD %s\\n\' "$(pwd -P)"', { id, timeoutMs: 10000, mounts, signal: AbortSignal.timeout(20000) }).catch(() => null);
+  return /^@@PWD (\/.*)$/m.exec(String(r?.output || ''))?.[1] || null;
+}
+
 const shq = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
 export async function runShellTool(args, ctx) {
   if (!canUseShell()) return { ok: false, result: 'The Linux shell is only available in the Android app.', display: { error: 'unavailable' } };
@@ -542,6 +583,7 @@ export async function runShellTool(args, ctx) {
   const busy = jobOnShell(id);
   const shellId = busy ? id + ':aux' : id;
   usedShells.add(shellId);
+  shellMounts.set(shellId, mount.mounts);
   const notes = busy ? ['your main shell is busy with ' + busy.id + ', so this ran in a fresh shell (cd and variables from earlier are not here)'] : [];
   const { prep, notes: setupNotes } = await prepare({ shellId, mount, ctx, refresh: !!args.restart });
   notes.push(...setupNotes);
@@ -549,7 +591,7 @@ export async function runShellTool(args, ctx) {
   const hardMs = args.timeout_s != null ? Math.round(Math.min(600, Math.max(1, Number(args.timeout_s) || 60)) * 1000) : 600000; // whole ms: Java's getInt takes 1100.0000000000002 as missing (decision 476)
   const soft = softDeadline();
   const softMs = Math.min(soft, Math.max(0, hardMs - 1000));
-  const useJobs = hardMs > soft + 5000;
+  const useJobs = hardMs > soft + 5000 || !!args.terminal; // only a job can be typed into
   // a cancelled ask_model job (decision 183): its command is killed, not left to finish and write files later
   const stopped = ctx.killOnAbort && ctx.signal ? new Promise((res) => (ctx.signal.aborted ? res('stop') : ctx.signal.addEventListener('abort', () => res('stop'), { once: true }))) : null;
 
@@ -582,6 +624,7 @@ export async function runShellTool(args, ctx) {
 
   const job = startJob({
     cmd,
+    ...(args.terminal ? { run: onTerminal(cmd), terminal: true } : {}),
     shellId,
     signal: ctx.signal,
     timeoutMs: hardMs,
@@ -599,7 +642,10 @@ export async function runShellTool(args, ctx) {
       if (job.background && job.outside.length) job.note = [job.note, outsideNote(job.outside)].filter(Boolean).join('\n');
     },
   });
-  if ((await Promise.race([settle(job, softMs), ...(stopped ? [stopped] : [])])) === 'stop' && isRunning(job)) {
+  // handed back before the time is up when it waits for an answer: a question at the end of its output and then nothing
+  // more; on a terminal any quiet moment, as a menu has no prompt to know it by (decision 615)
+  const asks = (out) => !!args.terminal || !!promptHint(String(out).slice(-400), { running: true });
+  if ((await Promise.race([settleQuiet(job, { quietMs: 2500, maxMs: softMs, asks }), ...(stopped ? [stopped] : [])])) === 'stop' && isRunning(job)) {
     await killJob(job);
     // the exec came back after the kill: its files were brought in; it never came back: bring them in here
     if (!job.collected && ctx.workspace) job.collected = await collectShell({ w: ctx.workspace, ctx, convId, mode: prep.mode, mounted: !!mount.workHost }).catch(() => ({ note: '' }));
@@ -617,11 +663,11 @@ export async function runShellTool(args, ctx) {
     return {
       ok: true,
       result:
-        '[still running after ' + Math.round(softMs / 1000) + ' s - job ' + job.id + ']\n' +
+        '[still running after ' + Math.round((Date.now() - job.started) / 1000) + ' s - job ' + job.id + ']\n' +
         'The command keeps running. Poll it with shell_job {"action":"poll","job_id":"' + job.id + '"} (or "wait", or "kill"). Do not sleep and re-run it.\n' +
         (tells ? 'Chronicle sends you a message when it ends (exit code and last lines) – if there is nothing else to do meanwhile, end your reply now instead of waiting.\n' : '') +
         (extra ? '\n' + extra + '\n' : '') +
-        (promptHint(out) ? '\n' + promptHint(out) + '\n' : '') +
+        (promptHint(out, { running: true }) ? '\n' + promptHint(out, { running: true }) + '\n' : args.terminal ? '\nIf it waits for an answer: shell_job {"action":"send","job_id":"' + job.id + '","text":"…"} (Enter is added), or a key.\n' : '') +
         '\n--- output so far ---\n' + (out || '(nothing yet)'),
       display: { path: cmd.slice(0, 80), job: job.id, running: true, output: out.slice(0, 4000) },
       meta: { surface: 'linux-shell', job: job.id, bytes: snap.bytes },
@@ -629,7 +675,7 @@ export async function runShellTool(args, ctx) {
   }
   rememberPlace(ctx.workspace, cmd, job.output);
   const outside = job.outside || [];
-  const res = finishedResult({ output: job.output, exit: job.exit, timedOut: job.timedOut, ended: job.ended, reaped: job.reaped, kept: job.kept, limitS: job.timedOut ? Math.round(hardMs / 1000) : 0, cmd }, { notes: outside.length ? [...notes, outsideNote(outside)] : notes, prep, post: forJob(job.collected, ctx), job });
+  const res = finishedResult({ output: job.output, exit: job.exit, error: job.error, timedOut: job.timedOut, ended: job.ended, reaped: job.reaped, kept: job.kept, limitS: job.timedOut ? Math.round(hardMs / 1000) : 0, cmd }, { notes: outside.length ? [...notes, outsideNote(outside)] : notes, prep, post: forJob(job.collected, ctx), job });
   if (outside.length) res.meta.outside = outside;
   return res;
 }
@@ -641,7 +687,7 @@ function jobResult(job, snap) {
   if (job && !snap.running) job.seenDone = true; // its end was seen: the chat is not told again
   const out = clipOutput(snap.output || '', 12000); // no colour codes or \r progress spam, start and end kept
   const head = snap.id + ' ' + snap.status.toUpperCase() + (snap.exit != null ? ' exit=' + snap.exit : '') + ' after ' + snap.elapsed + ' s';
-  const tail = [job?.collected?.note, snap.note, snap.error, snap.running ? promptHint(snap.output || '') : null].filter(Boolean).join('\n');
+  const tail = [job?.collected?.note, snap.note, snap.error, snap.running ? promptHint(snap.output || '', { running: true }) : null, job?.byUser ? 'The user typed into it themselves (' + job.byUser + '×).' : null].filter(Boolean).join('\n');
   const meta = { surface: 'linux-shell', job: snap.id, exit: snap.exit, bytes: bytesOf(out) };
   if (!out && snap.running) return { ok: true, result: head + '\n(no output yet)' + (tail ? '\n' + tail : ''), display: { job: snap.id, running: true }, meta };
   // an empty output is not a failure: say so, with the exit code, so it does not read as one
@@ -673,8 +719,25 @@ export async function runShellJobTool(args, ctx = {}) {
     return { ok: false, result: 'No job ' + id + ' among the shell tool\'s jobs.' + script + ' shell_job {"action":"list"} shows the jobs of this chat.', display: { error: 'unknown job' }, meta: { surface: 'linux-shell' } };
   }
   if (action === 'kill') {
+    const was = isRunning(job);
     const snap = await killJob(job);
+    // one that had ended by itself keeps its own end, and a kill that failed is said: both read KILLED and ok (decision 602)
+    if (!was) return jobResult(job, { ...snap, note: [snap.note, 'it had already ended by itself: there was nothing to kill'].filter(Boolean).join('; ') });
+    if (snap.killError) return jobResult(job, { ...snap, status: 'not killed', running: false, error: 'the app could not stop it: ' + snap.killError + ' – it may still be running (look with ps)' });
     return jobResult(job, { ...snap, status: 'killed', running: false });
+  }
+  if (action === 'send') {
+    if (!isRunning(job)) return jobResult(job, { ...jobSnapshot(job, { lines: 40 }), note: 'nothing was typed: it had already ended' });
+    const plan = planTyping(job, args);
+    if (plan.error) return { ok: false, result: plan.error, display: { job: job.id, error: 'not typed' }, meta: { surface: 'linux-shell', job: job.id } };
+    const since = Date.now() - 1;
+    try {
+      await typeInto(job, plan);
+    } catch (e) {
+      return { ok: false, result: `Not typed: ${e?.message || e}. shell_job poll shows how it is doing.`, display: { job: job.id, error: 'not typed' }, meta: { surface: 'linux-shell', job: job.id } };
+    }
+    await settleQuiet(job, { since, maxMs: Math.min(60, Math.max(1, Number(args.wait_s) || 8)) * 1000 });
+    return jobResult(job, jobSnapshot(job, { lines: Math.max(1, Math.min(400, Number(args.lines) || 40)) }));
   }
   const waitMs = action === 'wait' ? Math.min(60, Math.max(1, Number(args.wait_s) || 30)) * 1000 : 0;
   if (waitMs) await settle(job, waitMs);

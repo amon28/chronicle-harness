@@ -78,7 +78,7 @@ test('the models, Linux, Claude Code sessions and caches, and deleting the ones 
   const page = app.locator('.set-page[data-page="storage"]');
   await expect(app.locator('#stg-total')).toContainText('30 GB');
   await expect(app.locator('#stg-total')).toContainText('12 GB free');
-  const linux = page.locator('.storage-group', { hasText: 'Linux and Claude Code' });
+  const linux = page.locator('.storage-group', { hasText: '🐧 Linux, Claude Code' });
   await expect(linux.locator('summary')).toContainText('4.7 GB');
   await expect(linux).toContainText('Claude Code · a deleted chat');
   await expect(linux).toContainText('Claude Code · /root/proj');
@@ -165,7 +165,7 @@ test('moving picked things to a folder, and a deleted chat takes its Claude Code
 
   await openStorage(app);
   const page = app.locator('.set-page[data-page="storage"]');
-  const linux = page.locator('.storage-group', { hasText: 'Linux and Claude Code' });
+  const linux = page.locator('.storage-group', { hasText: '🐧 Linux, Claude Code' });
   // the sessions left from chats deleted before, ticked in one go
   await linux.locator('button', { hasText: 'Tick the 2 left from deleted chats' }).click();
   await expect(app.locator('#stg-sel')).toContainText('2 selected');
@@ -249,7 +249,7 @@ test.describe('chats that work in a workspace of your own', () => {
 
     await openStorage(app);
     const page = app.locator('.set-page[data-page="storage"]');
-    const linux = page.locator('.storage-group', { hasText: 'Linux and Claude Code' });
+    const linux = page.locator('.storage-group', { hasText: '🐧 Linux, Claude Code' });
     await linux.locator('summary').click();
     await expect(linux).toContainText('Claude Code · workspace “Website”');
     await expect(linux.locator('button', { hasText: 'Tick the 1 left from deleted chats' })).toBeVisible();
@@ -290,4 +290,62 @@ test.describe('chats that work in a workspace of your own', () => {
     }));
     expect(ids).toContain(id);
   });
+});
+
+// decision 625: Antigravity and Codex were counted in "Your files in Linux's home folder"
+test('Antigravity and Codex: their folders and saved chats, deleted by their own commands', async ({ app }) => {
+  const id = (n) => `0199a213-81a0-7b6c-9a55-3c1d5e7f9a0${n}`;
+  await app.addInitScript((ids) => {
+    const MB = 1024 ** 2;
+    const st = (globalThis.__stg = { cmds: [], fail: true });
+    globalThis.__ocmShell = {
+      status: async () => ({ available: true, installed: true }),
+      addListener: async () => ({ remove() {} }),
+      kill: async () => {},
+      exec: async ({ cmd }) => {
+        const head = cmd.split('\n')[0];
+        if (!/^# ocm-(agy|codex) (chats|clean|delete)/.test(head)) return { output: '', exit: 0 };
+        st.cmds.push(cmd);
+        // its list: the chat's helper (…03) is not a chat of its own
+        if (head.endsWith('chats')) return { output: `ID  SIZE  MODIFIED  STATUS  TITLE\n${ids[1]}  9 MB  1d  idle  a job\n@@EXIT 0\n`, exit: 0 };
+        if (head.startsWith('# ocm-codex') && st.fail) return { output: 'Error: session is open somewhere else\n@@EXIT 1\n', exit: 0 };
+        return { output: 'Deleted\n@@EXIT 0\n', exit: 0 };
+      },
+    };
+    globalThis.__ocmModelStore = {
+      list: async () => ({ models: [] }),
+      temp: async () => ({ bytes: 0, items: [] }),
+      device: async () => ({}),
+      addListener: async () => ({ remove() {} }),
+      usage: async () => ({
+        total: 900 * MB,
+        free: 900 * MB,
+        linux: { installed: true, system: 100 * MB, home: 5 * MB, claude: 0, antigravity: 300 * MB, codex: 60 * MB, other: 0 },
+        areas: { models: [], cache: [], other: [], claude: [], chatFolders: [], antigravity: [{ name: ids[1], bytes: 9 * MB }, { name: ids[2], bytes: 1 * MB }], codex: [{ name: ids[3], bytes: 20 * MB }] },
+      }),
+      removeUsage: async () => ({ freed: 1, kept: [] }),
+    };
+  }, [0, 1, 2, 3].map(id));
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openStorage(app);
+  const linux = app.locator('.storage-group', { hasText: '🐧 Linux, Claude Code, Antigravity, Codex' });
+  await expect(linux.locator('summary')).toContainText('465.0 MB');
+  await linux.locator('summary').click();
+  const line = (text) => linux.locator('.storage-row', { hasText: text });
+  await expect(line('Antigravity’s own folder (~/.gemini)')).toContainText('300.0 MB');
+  await expect(line('Codex’s own folder (~/.codex)')).toContainText('60.0 MB');
+  await line('Antigravity · 2 saved chats no chat here uses').locator('input').check();
+  await line('Codex · 1 saved chat no chat here uses').locator('input').check();
+  app.on('dialog', (d) => d.accept());
+  await app.click('#stg-delete');
+  // Codex said no: its row stays, with its reason; Antigravity's went, off its folder's size too
+  await expect(app.locator('body')).toContainText('Codex did not delete them: Error: session is open somewhere else');
+  await expect(line('Antigravity · 2 saved chats')).toHaveCount(0);
+  await expect(line('Antigravity’s own folder')).toContainText('290.0 MB');
+  await expect(line('Codex · 1 saved chat')).toHaveCount(1);
+  const cmds = await app.evaluate(() => globalThis.__stg.cmds);
+  const clean = cmds.find((c) => c.startsWith('# ocm-agy clean'));
+  expect(clean).toContain(`conversations clean --yes ${id(1)} 2>&1`); // only what it lists as a chat
+  expect(cmds.find((c) => c.startsWith('# ocm-codex delete'))).toContain(`for i in ${id(3)}; do timeout 30 codex delete --force "$i"`);
 });

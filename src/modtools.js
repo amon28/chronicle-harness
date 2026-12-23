@@ -21,10 +21,10 @@ export const modAuthorDefs = () => [
     ['id', 'name', 'description', 'permissions', 'code'],
   ),
   fn('list_mods', 'List the installed mods: id, name, version, on or off, permissions, and where in the app the user finds what each one added.', {}),
-  fn('read_mod', 'Read the code of an installed mod, e.g. to improve it.', { id: { type: 'string' } }, ['id']),
+  fn('read_mod', 'Read the code of an installed mod, e.g. to improve it – or, with logs, what it logged and which errors it had, with the line of the code.', { id: { type: 'string' }, logs: { type: 'boolean', description: 'its log instead of its code' } }, ['id']),
 ];
 
-export const modAuthorPrompt = () => '- You can write and install mods with save_mod (the user approves each install); read the chronicle-mods skill first. list_mods says what is installed and where in the app each part is, read_mod shows the code, manage_mod switches one on or off or removes it.';
+export const modAuthorPrompt = () => '- You can write and install mods with save_mod (the user approves each install); read the chronicle-mods skill first. list_mods says what is installed and where in the app each part is, read_mod shows the code or (logs) its log, manage_mod tries out a part of it (test), switches it on or off or removes it. After an install, test each part before you say it works.';
 
 export async function runModAuthorTool(name, args, ctx) {
   if (!ctx.mods) return null;
@@ -40,6 +40,10 @@ export async function runModAuthorTool(name, args, ctx) {
   if (name === 'read_mod') {
     const m = ctx.mods.read(String(args.id || ''));
     if (!m) throw new Error('No mod with that id');
+    if (args.logs) {
+      const l = ctx.mods.logs(String(args.id));
+      return { ok: true, result: l.length ? l.join('\n') : 'Nothing logged since it started.', display: { path: `${args.id} log` } };
+    }
     return { ok: true, result: m, display: { path: String(args.id) } };
   }
   return null;

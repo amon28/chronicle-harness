@@ -4,6 +4,7 @@ import { canSpeak, installVoices, listVoices, setVoiceFallback, speak } from '..
 import { ELEVEN, ELEVEN_MODEL, ELEVEN_MODELS, elevenModels, elevenReady, elevenUsage, setElevenConfig } from '../elevenlabs.js';
 import { saveSettings } from '../store.js';
 import { setPref } from './extras.js';
+import { voicePick } from './readvoices.js';
 
 setElevenConfig(() => ({ key: String(state.settings.elevenKey || '').trim(), model: pref('elevenModel') || ELEVEN_MODEL }));
 let toldAt = 0;
@@ -66,10 +67,16 @@ $('#vs-eleven-key').addEventListener('change', () => {
 });
 $('#vs-eleven-model').addEventListener('change', () => setPref('elevenModel', $('#vs-eleven-model').value));
 $('#pref-voice-pause').addEventListener('change', () => setPref('voicePause', $('#pref-voice-pause').value));
+$('#pref-voice-work').addEventListener('change', () => setPref('voiceWork', $('#pref-voice-work').checked));
+$('#pref-voice-progress').addEventListener('change', () => setPref('voiceProgress', $('#pref-voice-progress').checked)); // decision 618
 /** Called when the Voice page opens. */
 hooks.openVoiceSettings = () => {
   $('#pref-voice-pause').value = String(pref('voicePause'));
+  $('#pref-voice-work').checked = !!pref('voiceWork');
+  $('#pref-voice-progress').checked = !!pref('voiceProgress');
   if (!canSpeak()) return ($('#vs-status').textContent = 'Reading aloud is not available on this device.');
+  // decision 613: who reads the narration of every roleplay whose character has no narrator of its own
+  $('#vs-narrator').replaceChildren(voicePick({ title: 'Narrator in roleplays', value: pref('ttsNarrator'), none: 'the character’s own voice', sample: 'The door creaked open, and a cold wind blew through the hall.', onChange: (v) => setPref('ttsNarrator', v || null) }).box);
   $('#vs-engine').innerHTML = '';
   fill(pref('ttsEngine'), pref('ttsVoice'));
 };

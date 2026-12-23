@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { runManageTool, manageDefs, nearDuplicate } from '../../src/managetools.js';
+import { setLockedChats } from '../../src/memory.js';
 
 const mk = () => {
   const calls = [];
@@ -131,5 +132,20 @@ describe('memory off for the chat or its persona (decision 360)', () => {
     await runManageTool('memory', { action: 'forget', id: 'm1' }, ctx);
     expect(ctx.settings.memories).toHaveLength(2);
     expect(calls).toHaveLength(0);
+  });
+  it('what was noted in a chat you locked is not for the assistant of another chat (decision 617)', async () => {
+    const { ctx } = mk();
+    setLockedChats((id) => id === 'shut');
+    ctx.settings.memories.push({ id: 'n1', text: 'They planned the escape', scope: 'p1', kind: 'event', conv: 'shut' });
+    ctx.settings.lorebooks.push({ id: 'lb9', name: 'The escape – living lore', chatId: 'shut', entries: [{ name: 'Tunnel', keys: ['tunnel'], content: 'Under the wall.' }] });
+    const at = { ...ctx, convId: 'other' };
+    expect((await runManageTool('memory', { action: 'list', scope: 'all' }, at)).result).not.toContain('escape');
+    await expect(runManageTool('memory', { action: 'forget', id: 'n1' }, at)).rejects.toThrow('No memory');
+    expect((await runManageTool('read_lorebook', {}, at)).result).not.toContain('escape');
+    await expect(runManageTool('read_lorebook', { name: 'lb9' }, at)).rejects.toThrow('No lorebook');
+    const own = { ...ctx, convId: 'shut' };
+    expect((await runManageTool('memory', { action: 'list' }, own)).result).toContain('escape');
+    expect((await runManageTool('read_lorebook', { name: 'lb9' }, own)).result).toContain('Under the wall');
+    setLockedChats(() => false);
   });
 });

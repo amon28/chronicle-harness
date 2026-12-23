@@ -11,24 +11,32 @@ export function withNonInteractive(cmd) {
 
 const PROMPTS = [
   // a one-time setup that needs the password once (ssh-copy-id, a first login) is for the user's own Full terminal (decision 274)
-  [/password[^\n]{0,60}:\s*$/i, 'a password prompt', 'there is no one to type it: use a key or token instead (ssh -o BatchMode=yes, GIT_ASKPASS, an env var), or sudo -n; a one-time setup that needs the password once (ssh-copy-id to put a key on a server, a first login) is for the user to run themselves in their own full terminal (Settings › Connections › Linux terminal › 🖥 Full terminal)'],
-  [/passphrase[^\n]{0,60}:\s*$/i, 'a passphrase prompt', 'there is no one to type it: use an unencrypted key or ssh -o BatchMode=yes'],
+  [/password[^\n]{0,60}:\s*$/i, 'a password prompt', 'the user can type it themselves (the running command is above the message box: a tap opens a line to type in; it needs terminal: true) – never ask for it in the chat; or use a key or token instead (ssh -o BatchMode=yes, GIT_ASKPASS, an env var), or sudo -n; a one-time setup that needs the password once (ssh-copy-id to put a key on a server, a first login) is for the user to run themselves in their own full terminal (Settings › Connections › Linux terminal › 🖥 Full terminal)'],
+  [/passphrase[^\n]{0,60}:\s*$/i, 'a passphrase prompt', 'the user can type it themselves (as with a password), or use an unencrypted key or ssh -o BatchMode=yes'],
   [/\[(Y\/n|y\/N|Y\/N|y\/n)\]\??\s*$/, 'a [Y/n] question', 'rerun it with -y (or --yes / --batch / --force)'],
   [/\(yes\/no(\/\[fingerprint\])?\)\??\s*$/i, 'a (yes/no) question (ssh host key?)', 'rerun it with ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new'],
   [/Press any key/i, 'a "Press any key" prompt', 'rerun it with a non-interactive flag or pipe input (yes | cmd)'],
   [/Username for\s+\S*\s*$/i, 'a git "Username for" prompt', 'use a token in the URL or GIT_ASKPASS; GIT_TERMINAL_PROMPT=0 makes git fail instead of ask'],
   [/Continue\?\s*(\[[^\]]*\])?\s*$/i, 'a "Continue?" question', 'rerun it with -y (or --yes / --batch)'],
-  [/(^|\s)>>> $|^> $/, 'an interactive prompt (">>> " or "> ")', 'it is waiting for input: give it the input with a pipe or heredoc, or pass the script as an argument'],
+  [/(^|\s)>>> $|^> $/, 'an interactive prompt (">>> " or "> ")', 'or give it all its input at once with a pipe or heredoc'],
 ];
 
-/** One sentence if the output ends on a prompt that waits for someone to type (the last line, no newline after it); else null. */
-export function promptHint(tailText) {
+/**
+ * One sentence if the output ends on a prompt that waits for someone to type (the last line, no newline after it); else
+ * null. running: it still waits, so it can be answered (decision 615).
+ */
+export function promptHint(tailText, { running = false } = {}) {
   const text = String(tailText ?? '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '\n');
   const last = text.slice(-400).split('\n').pop();
   if (!last.trim()) return null;
   for (const [re, what, fix] of PROMPTS) {
-    if (re.test(last)) return `Hint: the command seems to be waiting at ${what} (${JSON.stringify(last.trim().slice(-60))}) and nobody can answer it; ${fix}. Stop it with shell_job kill.`;
+    if (!re.test(last)) continue;
+    const at = `${what} (${JSON.stringify(last.trim().slice(-60))})`;
+    if (!running) return `Hint: the command seems to have been waiting at ${at} and nobody answered it; ${fix}. Or start it again, and answer it with shell_job send while it runs.`;
+    return `Hint: the command seems to be waiting at ${at}. ${/pass/.test(what) ? '' : 'Answer it with shell_job send. Otherwise: '}${fix}. Stop it with shell_job kill.`;
   }
+  // any other question, while it still runs: "Project name? ", "Which one? (1-3) "
+  if (running && last.length < 200 && /\?\s*(›.*|\([^)]*\)|\[[^\]]*\])?\s*$/.test(last)) return `Hint: the command seems to be waiting at a question (${JSON.stringify(last.trim().slice(-60))}). Answer it with shell_job send, or stop it with shell_job kill.`;
   return null;
 }
 

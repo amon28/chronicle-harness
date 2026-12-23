@@ -488,7 +488,9 @@ test("a GGUF reply continued after its length limit: the line under it counts bo
   await app.click('#send-btn');
   // 3 tokens each part, at 10 tok/s; 20 prompt tokens each
   await expect(app.locator('.msg.assistant').last().locator('.act-meta')).toHaveText('40 in · 6 out · 10.0 tok/s · read 120 tok/s · CPU', { timeout: 15000 });
-  await expect(app.locator('.msg.assistant').last()).toContainText('Hello from llama.cpp. Hello from llama.cpp.');
+  // it goes on inside its own reply, nothing put between (decision 603: it was asked to in a new turn of yours)
+  await expect(app.locator('.msg.assistant').last()).toContainText('Hello from llama.cpp.Hello from llama.cpp.');
+  expect(await app.evaluate(() => globalThis.__calls.chats.at(-1).messages.at(-1))).toMatchObject({ role: 'assistant', content: 'Hello from llama.cpp.' });
 });
 
 // decision 436: a mixture of experts bigger than the phone's RAM is offered – it runs on the CPU from storage

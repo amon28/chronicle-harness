@@ -164,9 +164,37 @@ public class FolderPlugin extends Plugin {
         DocumentFile cur = root;
         for (String s : parts(path)) {
             if (cur == null) return null;
-            cur = cur.findFile(s);
+            cur = child(cur, s);
         }
         return cur;
+    }
+
+    /**
+     * What is called `name` in this folder, or null – with one query. findFile asks the provider for the name of every
+     * file beside it, one by one: seconds in a folder with thousands of pictures (decision 606). Never on the thread the
+     * native calls share.
+     */
+    private DocumentFile child(DocumentFile dir, String name) {
+        try {
+            Uri at = dir.getUri();
+            final String[] hit = { null };
+            if (children(at, DocumentsContract.getDocumentId(at), (id, n, isDir, size, mtime) -> {
+                if (hit[0] == null && name.equals(n)) hit[0] = id;
+            })) return hit[0] == null ? null : DocumentFile.fromTreeUri(getContext(), DocumentsContract.buildDocumentUriUsingTree(at, hit[0]));
+        } catch (Exception ignored) {
+        }
+        return dir.findFile(name); // a provider that does not answer the one query
+    }
+
+    /** The file a call names; null when there is none – never thrown: on a thread of its own that closes the app. */
+    private DocumentFile fileOf(PluginCall call) {
+        try {
+            DocumentFile root = root(call);
+            DocumentFile f = root == null ? null : find(root, call.getString("path", ""));
+            return f != null && f.isFile() ? f : null;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private void addEntries(DocumentFile dir, String prefix, boolean recursive, JSArray out, int[] budget) {
@@ -418,18 +446,17 @@ public class FolderPlugin extends Plugin {
 
     @PluginMethod
     public void read(PluginCall call) {
-        DocumentFile root = root(call);
-        DocumentFile f = root == null ? null : find(root, call.getString("path", ""));
-        if (f == null || !f.isFile()) {
-            call.reject("No such file: " + call.getString("path", ""));
-            return;
-        }
-        long max = Args.whole(call, "maxBytes", 25L * 1024 * 1024); // (getLong ignores a size under 2 GB: it arrives as an Integer)
-        if (f.length() > max) {
-            call.reject("That file is too big (" + (f.length() / 1024 / 1024) + " MB)");
-            return;
-        }
-        new Thread(() -> {
+        new Thread(() -> { // the look for it too (decision 606)
+            DocumentFile f = fileOf(call);
+            if (f == null) {
+                call.reject("No such file: " + call.getString("path", ""));
+                return;
+            }
+            long max = Args.whole(call, "maxBytes", 25L * 1024 * 1024); // (getLong ignores a size under 2 GB: it arrives as an Integer)
+            if (f.length() > max) {
+                call.reject("That file is too big (" + (f.length() / 1024 / 1024) + " MB)");
+                return;
+            }
             try (InputStream in = getContext().getContentResolver().openInputStream(f.getUri())) {
                 BigBytes bo = new BigBytes(getContext()); // a big file is handed over as a file path, not base64
                 byte[] buf = new byte[65536];
@@ -459,13 +486,13 @@ public class FolderPlugin extends Plugin {
             try {
                 DocumentFile dir = root;
                 for (int i = 0; i < segs.length - 1; i++) {
-                    DocumentFile next = dir.findFile(segs[i]);
+                    DocumentFile next = child(dir, segs[i]);
                     if (next == null) next = dir.createDirectory(segs[i]);
                     if (next == null || !next.isDirectory()) throw new Exception("Can't create folder " + segs[i]);
                     dir = next;
                 }
                 String name = segs[segs.length - 1];
-                DocumentFile f = dir.findFile(name);
+                DocumentFile f = child(dir, name);
                 boolean existed = f != null;
                 if (f != null && f.isDirectory()) throw new Exception(name + " is a folder");
                 if (f == null) {
@@ -573,13 +600,12 @@ public class FolderPlugin extends Plugin {
      */
     @PluginMethod
     public void copyToCache(final PluginCall call) {
-        DocumentFile root = root(call);
-        final DocumentFile f = root == null ? null : find(root, call.getString("path", ""));
-        if (f == null || !f.isFile()) {
-            call.reject("No such file: " + call.getString("path", ""));
-            return;
-        }
-        new Thread(() -> {
+        new Thread(() -> { // the look for it too (decision 606)
+            DocumentFile f = fileOf(call);
+            if (f == null) {
+                call.reject("No such file: " + call.getString("path", ""));
+                return;
+            }
             File dest = null;
             try {
                 long total = f.length();
@@ -969,13 +995,13 @@ public class FolderPlugin extends Plugin {
                     String[] segs = parts(path.isEmpty() ? name : path);
                     if (dir == null || segs.length == 0) throw new Exception("Folder or file name missing");
                     for (int i = 0; i < segs.length - 1; i++) {
-                        DocumentFile next = dir.findFile(segs[i]);
+                        DocumentFile next = child(dir, segs[i]);
                         if (next == null) next = dir.createDirectory(segs[i]);
                         if (next == null || !next.isDirectory()) throw new Exception("Can't create folder " + segs[i]);
                         dir = next;
                     }
                     String fn = segs[segs.length - 1];
-                    DocumentFile f = dir.findFile(fn);
+                    DocumentFile f = child(dir, fn);
                     if (f != null && f.isDirectory()) throw new Exception(fn + " is a folder");
                     if (f == null) f = dir.createFile(mime, fn);
                     if (f == null) throw new Exception("Couldn't create " + fn);
@@ -1037,24 +1063,30 @@ public class FolderPlugin extends Plugin {
 
     @PluginMethod
     public void remove(PluginCall call) {
-        DocumentFile root = root(call);
-        DocumentFile f = root == null ? null : find(root, call.getString("path", ""));
-        if (f == null || parts(call.getString("path", "")).length == 0) {
-            call.reject("No such file or folder");
-            return;
-        }
-        // a folder only when it is empty: DocumentFile.delete() would take everything in it along
-        DocumentFile[] kids = f.isDirectory() ? f.listFiles() : null;
-        if (kids != null && kids.length > 0) {
-            call.reject("The folder is not empty", "NOT_EMPTY");
-            return;
-        }
-        // refused (a read-only or cloud folder, a file in use): an error, not "ok": false that no caller looked at (477)
-        if (!f.delete()) {
-            call.reject("Android could not delete it (the folder's app refused)");
-            return;
-        }
-        call.resolve(new JSObject().put("ok", true));
+        new Thread(() -> {
+            try {
+                DocumentFile root = root(call);
+                DocumentFile f = root == null ? null : find(root, call.getString("path", ""));
+                if (f == null || parts(call.getString("path", "")).length == 0) {
+                    call.reject("No such file or folder");
+                    return;
+                }
+                // a folder only when it is empty: DocumentFile.delete() would take everything in it along
+                DocumentFile[] kids = f.isDirectory() ? f.listFiles() : null;
+                if (kids != null && kids.length > 0) {
+                    call.reject("The folder is not empty", "NOT_EMPTY");
+                    return;
+                }
+                // refused (a read-only or cloud folder, a file in use): an error, not "ok": false that no caller looked at (477)
+                if (!f.delete()) {
+                    call.reject("Android could not delete it (the folder's app refused)");
+                    return;
+                }
+                call.resolve(new JSObject().put("ok", true));
+            } catch (Exception e) {
+                call.reject("Could not delete it: " + e.getMessage());
+            }
+        }).start();
     }
 
     /**
@@ -1076,12 +1108,18 @@ public class FolderPlugin extends Plugin {
 
     @PluginMethod
     public void exists(PluginCall call) {
-        DocumentFile root = root(call);
-        DocumentFile f = root == null ? null : find(root, call.getString("path", ""));
-        JSObject r = new JSObject();
-        r.put("exists", f != null);
-        r.put("isDir", f != null && f.isDirectory());
-        r.put("size", f != null && f.isFile() ? f.length() : 0);
-        call.resolve(r);
+        new Thread(() -> {
+            try {
+                DocumentFile root = root(call);
+                DocumentFile f = root == null ? null : find(root, call.getString("path", ""));
+                JSObject r = new JSObject();
+                r.put("exists", f != null);
+                r.put("isDir", f != null && f.isDirectory());
+                r.put("size", f != null && f.isFile() ? f.length() : 0);
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject("Could not look for it: " + e.getMessage());
+            }
+        }).start();
     }
 }

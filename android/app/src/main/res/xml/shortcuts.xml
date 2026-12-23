@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- decision 610: what can be shared straight to a character; the characters themselves are added while the app runs (Talk.java) -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <share-target android:targetClass="dev.chronicle.app.MainActivity">
+        <data android:mimeType="text/*" />
+        <data android:mimeType="image/*" />
+        <data android:mimeType="application/pdf" />
+        <category android:name="dev.chronicle.app.category.TALK" />
+    </share-target>
+</shortcuts>

@@ -1055,6 +1055,18 @@ def _sweep_jobs():
                     os.remove(f)
                 except OSError:
                     pass
+    # what an earlier run left: JOBS is empty after a restart, so those files stayed for good, with whatever the commands
+    # printed (decision 602). 7 hours: a command runs 6 at most, and another copy of this script may still have it going
+    jobdir = os.path.join(config_dir(), "jobs")
+    for name in os.listdir(jobdir) if os.path.isdir(jobdir) else []:
+        base, ext = os.path.splitext(name)
+        if ext not in (".out", ".err") or base in JOBS:
+            continue
+        try:
+            if now - os.path.getmtime(os.path.join(jobdir, name)) > 7 * 3600:
+                os.remove(os.path.join(jobdir, name))
+        except OSError:
+            pass
 
 
 def do_job(b):
@@ -1898,6 +1910,7 @@ try:
 except OSError as e:
     sys.exit(f"Could not listen on port {port}: {e}.\nIs it already running (auto start)? Then use --show-qr, or --stop first; or pick another --port.")
 real_port = server.server_address[1]
+_sweep_jobs()
 if port_file:
     with open(port_file, "w") as f:
         f.write(str(real_port))

@@ -80,8 +80,9 @@ test('the chat menu is a short popover with a More section, and the message-box 
   await expect(app.locator('#compose-menu')).toHaveClass(/open/);
   // attach, write my next message – the prompt test and inspector are in the chat's ⋮ (decision 262) –
   // and transcribe an audio file (decision 421); no "change persona", the name at the top does it (decision 447)
-  // plus photos from the gallery (decision 567); hands-free is only the button beside the mic (574)
-  await expect(app.locator('#compose-menu .cm-item:visible')).toHaveCount(4);
+  // plus photos from the gallery (decision 567); hands-free is only the button beside the mic (574);
+  // and a code box (decision 623)
+  await expect(app.locator('#compose-menu .cm-item:visible')).toHaveCount(5);
 });
 
 test('the menu in the side list only has what you do to a chat in the list', async ({ app }) => {

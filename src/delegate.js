@@ -1,7 +1,8 @@
 // Helper agents: the assistant can hand a self-contained side job (summarise a long file, check a list, draft a
 // section) to a cheaper model and get just the answer back, which keeps the main chat's context small and cheap.
-import { helperMode } from './subagent.js';
+import { helperMode, runsInParallel } from './subagent.js';
 import { modelVia } from './models.js';
+import { copyReport } from './helpercopies.js';
 
 const fn = (name, description, properties, required = []) => ({
   type: 'function',
@@ -66,7 +67,7 @@ export function modelLines(models = []) {
   });
 }
 
-export function delegateDefs(agents = [], models = [], helper = '', personas = []) {
+export function delegateDefs(agents = [], models = [], helper = '', personas = [], { copies = false } = {}) {
   const d = [
     fn(
       'delegate',
@@ -81,6 +82,12 @@ export function delegateDefs(agents = [], models = [], helper = '', personas = [
       ['task'],
     ),
   ];
+  // several that write, at once (decision 618): only where the user switched it on
+  if (copies)
+    d[0].function.description = d[0].function.description.replace(
+      '(one script, one conversion); one at a time.',
+      "(one script, one conversion). Call delegate two or more times in ONE step with tools=\"full\" and those helpers work at the same time (3 at once), each in its own copy of the files; what each changed is then put into the chat's files, and where two changed the same lines you are told and settle it. Split the work so that each has files of its own, and name them in each task. The copies have no node_modules and no .git: run the tests yourself afterwards. Called alone, a full helper works in the chat's files directly.",
+    );
   // which model does the job: the user's helper model unless you name another from their list
   if (models.length) {
     d[0].function.parameters.properties.model = {
@@ -160,10 +167,13 @@ export async function runDelegate(args, ctx) {
   const named = args.agent ? (ctx.agents || []).find((a) => a.name === args.agent) : null;
   if (args.agent && !named) return { ok: false, result: `There is no agent "${args.agent}" in this project (.chronicle/agents/ or .claude/agents/).`, display: { error: 'no such agent' } };
   const mode = helperMode(named ? named.tools : args.tools);
+  // started by a script (decision 615): several at once, unwatched, so they only read; and the talk so far is not sent
+  // along with each of them
+  if (ctx.readHelpers && !runsInParallel(mode)) return { ok: false, result: 'A helper started from a script may only read: use tools "none" or "read".', display: { error: 'only reading' } };
   const maxSteps = Math.max(1, Math.min(20, Number(args.max_steps) || 8));
   const built = buildDelegatePrompt(task, args.files, ctx.workspace);
   const { missing } = built;
-  const fork = args.context === 'fork' && ctx.forkContext ? ctx.forkContext() : '';
+  const fork = args.context === 'fork' && !ctx.readHelpers && ctx.forkContext ? ctx.forkContext() : '';
   const prompt = fork ? `## Background: the conversation so far (you are a helper forked from it; do not continue it, do only your task)\n${fork}\n\n## Your task\n${built.prompt}` : built.prompt;
   // decision 513: a persona of the user's does the job (its role, model and tools – not its memories)
   let as = null;
@@ -190,6 +200,7 @@ export async function runDelegate(args, ctx) {
   if (r.stoppedAtLimit) notes.push(`It stopped at its limit of ${maxSteps} steps, so the job may be unfinished`);
   const issues = briefIssues(task, mode, args.files);
   if (issues.length) notes.push(`Brief check: ${issues.join('; ')}. A fuller brief (objective, scope and sources, output format and length, what is ruled out) usually gives a better result`);
-  const note = notes.length ? '\n\n[' + notes.join('. ') + ']' : '';
-  return { ok: true, result: r.text + note, display: { path: r.model, mode, task: task.slice(0, 300), output: r.text.slice(0, 6000), steps: steps.map(({ name, label, status }) => ({ name, label, status })) } };
+  const own = copyReport(r.copy); // what became of its changes, when it had files of its own (decision 618)
+  const note = (notes.length ? '\n\n[' + notes.join('. ') + ']' : '') + (own ? `\n\n[From the Chronicle app]\n${own}` : '');
+  return { ok: true, result: r.text + note, display: { path: r.model, mode, task: task.slice(0, 300), output: r.text.slice(0, 6000), steps: steps.map(({ name, label, status }) => ({ name, label, status })), ...(r.copy ? { files: r.copy.changed, copy: { conflicts: r.copy.conflicts.map((c) => c.path), dir: r.copy.dir } } : {}) } };
 }

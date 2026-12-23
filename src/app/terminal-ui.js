@@ -169,7 +169,11 @@ $('#term-switch').onclick = async () => {
 };
 $('#term-remove').onclick = async () => {
   if (!confirm('Remove the built-in Linux and everything in it?')) return;
-  await uninstallLinux();
+  try {
+    await uninstallLinux();
+  } catch (e) {
+    toast(e.message || 'Linux could not be removed', 8000); // said since decision 606: it can fail
+  }
   out().textContent = '';
   refresh();
 };

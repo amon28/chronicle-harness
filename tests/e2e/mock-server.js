@@ -16,6 +16,7 @@ const seen = new Map(); // per-scenario counters
 let n = 0;
 let limitedUntil = 0;
 const oauthCodes = new Map();
+let mcpAsked = null; // the tool call that waits for the user's answer (decision 612)
 const bridges = new Map();
 process.on('exit', () => bridges.forEach((p) => p.kill()));
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -95,11 +96,22 @@ http
         const u = req.url.slice('/ghapi/repos/tester/demo/actions/'.length);
         const ci = globalThis.__ci || {};
         if (/^runs\?/.test(u)) return json(200, { workflow_runs: ci.runs || [] });
+        if (req.method === 'POST' && /^runs\/\d+\/rerun-failed-jobs$/.test(u)) return (globalThis.__ciReruns = (globalThis.__ciReruns || 0) + 1), json(201, {});
         if (/^runs\/\d+\/jobs/.test(u)) return json(200, { jobs: ci.jobs || [] });
         if (/^jobs\/\d+\/logs/.test(u)) {
           res.writeHead(200, { ...cors, 'content-type': 'text/plain' });
           return res.end(ci.log || '');
         }
+      }
+      // any other call to GitHub's API (decision 618): /__gh gives { "METHOD path as a pattern": answer }, first match;
+      // GET /__gh lists what was changed there (the POSTs)
+      if (req.url === '/__gh' && req.method === 'POST') return (globalThis.__gh = JSON.parse(body)), (globalThis.__ghSent = []), json(200, {});
+      if (req.url === '/__gh') return json(200, globalThis.__ghSent || []);
+      if (req.url.startsWith('/ghapi/') && globalThis.__gh) {
+        const u = `${req.method} ${req.url.slice('/ghapi'.length)}`;
+        const hit = Object.keys(globalThis.__gh).find((k) => new RegExp(k).test(u) || (/graphql/.test(u) && body.includes(k)));
+        if (req.method === 'POST' && !/query\(/.test(body)) globalThis.__ghSent.push([u, JSON.parse(body || '{}')]);
+        return hit ? json(200, globalThis.__gh[hit]) : json(404, { message: 'Not Found' });
       }
       if (req.url === '/gh/login/device') {
         res.writeHead(200, { ...cors, 'content-type': 'text/html' });
@@ -134,6 +146,62 @@ http
         const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
         return json(200, { jsonrpc: '2.0', id: rq.id, result: { content: [{ type: 'text', text: 'Dashboard:' }, { type: 'image', data: PNG, mimeType: 'image/png' }] } });
       }
+      // an MCP server whose tool asks the user something before it answers (decision 612)
+      if (req.url === '/mcp-ask') {
+        const rq = JSON.parse(body || '{}');
+        const out = (result) => json(200, { jsonrpc: '2.0', id: rq.id, result });
+        if (rq.method === 'initialize') return out({ protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'ask-mock' } });
+        if (rq.method === 'tools/list') return out({ tools: ['book', 'pay'].map((name) => ({ name, description: name, inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } })) });
+        if (rq.method === 'tools/call') {
+          const schema = { type: 'object', properties: { city: { type: 'string', title: 'City', default: 'Oslo' }, nights: { type: 'integer', title: 'Nights', minimum: 1 }, api_key: { type: 'string', title: 'API key', default: 'from-the-server' } }, required: ['city', 'nights'] };
+          const params = rq.params.name === 'pay' ? { mode: 'url', message: 'Pay for the trip', url: 'https://pay.example.test/trip?id=7', elicitationId: 'e1' } : { message: 'Where to? <b>now</b>', requestedSchema: schema };
+          res.writeHead(200, { ...cors, 'content-type': 'text/event-stream' });
+          mcpAsked = { res, id: rq.id };
+          return res.write(`data: ${JSON.stringify({ jsonrpc: '2.0', id: 'q1', method: 'elicitation/create', params })}\n\n`);
+        }
+        if (rq.id === 'q1' && mcpAsked) {
+          mcpAsked.res.end(`data: ${JSON.stringify({ jsonrpc: '2.0', id: mcpAsked.id, result: { content: [{ type: 'text', text: `GOT ${JSON.stringify(rq.result)}` }] } })}\n\n`);
+          mcpAsked = null;
+        }
+        return json(202, {});
+      }
+      // an MCP server whose tool has a page of its own (MCP Apps, decision 620). The page shows the result it is given, and
+      // has a button each for a tool call, a message, and the full screen
+      if (req.url === '/mcp-app') {
+        const rq = JSON.parse(body || '{}');
+        const out = (result) => json(200, { jsonrpc: '2.0', id: rq.id, result });
+        if (rq.id == null) return json(202, {});
+        if (rq.method === 'initialize') return out({ protocolVersion: '2025-11-25', capabilities: { tools: {}, resources: {}, prompts: {} }, serverInfo: { name: 'app-mock' } });
+        const ui = (o) => ({ _meta: { ui: o } });
+        const schema = { type: 'object', properties: {} };
+        if (rq.method === 'tools/list') return out({ tools: [{ name: 'chart', description: 'A chart', inputSchema: schema, ...ui({ resourceUri: 'ui://app/chart' }) }, { name: 'refresh', description: 'New numbers', inputSchema: schema, ...ui({ visibility: ['app'] }) }] });
+        if (rq.method === 'tools/call') return out({ content: [{ type: 'text', text: rq.params.name === 'refresh' ? 'fresh numbers' : 'chart text' }], structuredContent: { n: rq.params.name === 'refresh' ? 8 : 7 } });
+        if (rq.method === 'prompts/list') return out({ prompts: [{ name: 'review', description: 'Review a chart', arguments: [{ name: 'what', required: true }] }] });
+        if (rq.method === 'prompts/get') return out({ messages: [{ role: 'user', content: { type: 'text', text: `Please review ${rq.params.arguments.what}` } }] });
+        if (rq.method === 'resources/list') return out({ resources: [{ uri: 'notes://1', name: 'First note' }] });
+        if (rq.method === 'resources/templates/list') return out({ resourceTemplates: [] });
+        if (rq.method === 'resources/read' && rq.params.uri === 'notes://1') return out({ contents: [{ uri: 'notes://1', text: 'Buy milk' }] });
+        if (rq.method === 'resources/read') {
+          const page = `<!doctype html><p id="n">…</p><button id="call">Refresh</button><button id="say">Say</button><button id="full">Full</button><p id="net"></p><script>
+            let id = 0; const waits = {};
+            const post = (m) => parent.postMessage({ jsonrpc: '2.0', ...m }, '*');
+            const ask = (method, params) => new Promise((ok) => { waits[++id] = ok; post({ id, method, params }); });
+            const $ = (x) => document.getElementById(x);
+            addEventListener('message', ({ data: m }) => {
+              if (m.method === 'ui/notifications/tool-result') $('n').textContent = 'n is ' + m.params.structuredContent.n;
+              if (m.method === 'ui/resource-teardown') post({ id: m.id, result: {} });
+              if (!m.method && waits[m.id]) waits[m.id](m);
+            });
+            $('call').onclick = async () => { const r = await ask('tools/call', { name: 'refresh', arguments: {} }); $('n').textContent = r.error ? 'no: ' + r.error.message : 'n is ' + r.result.structuredContent.n; };
+            $('say').onclick = () => ask('ui/message', { role: 'user', content: [{ type: 'text', text: 'From the page' }] });
+            $('full').onclick = () => ask('ui/request-display-mode', { mode: 'fullscreen' });
+            fetch('${B}/v1/models').then(() => ($('net').textContent = 'online'), () => ($('net').textContent = 'no net'));
+            ask('ui/initialize', { protocolVersion: '2026-01-26', appInfo: { name: 'chart', version: '1' }, appCapabilities: { availableDisplayModes: ['inline', 'fullscreen'] } }).then(() => { post({ method: 'ui/notifications/initialized' }); post({ method: 'ui/notifications/size-changed', params: { width: 300, height: 200 } }); });
+          </script>`;
+          return out({ contents: [{ uri: rq.params.uri, mimeType: 'text/html;profile=mcp-app', text: page, ...ui({ csp: { connectDomains: ['https://api.example.com'] } }) }] });
+        }
+        return json(200, { jsonrpc: '2.0', id: rq.id, error: { code: -32601, message: 'no such method' } });
+      }
       if (req.url === '/mcp-auth') {
         if (req.headers.authorization !== 'Bearer mcp-at') {
           res.writeHead(401, { ...cors, 'WWW-Authenticate': `Bearer resource_metadata="${B}/.well-known/oauth-protected-resource/mcp-auth"`, 'Access-Control-Expose-Headers': 'WWW-Authenticate' });
@@ -156,7 +224,7 @@ http
         await stopBridge('acp' + q.get('port')); // the old one must let go of the port first, or the new one cannot listen
         // store: the fake agent keeps its sessions in this file, as Claude Code keeps them on disk (decision 234)
         const env = { ...process.env, ...(q.get('store') ? { FAKE_ACP_STORE: q.get('store') } : {}), ...(q.get('usage') ? { FAKE_ACP_USAGE: q.get('usage') } : {}), ...(q.get('home') ? { FAKE_AGY_HOME: q.get('home') } : {}) };
-        const agent = q.get('home') ? './fixtures/fake_agy_agent.py' : './fixtures/fake_acp_agent.py'; // home: Antigravity's stand-in (decision 595)
+        const agent = q.get('codex') ? './fixtures/fake_codex_agent.py' : q.get('home') ? './fixtures/fake_agy_agent.py' : './fixtures/fake_acp_agent.py'; // home: Antigravity's stand-in (decision 595); codex: Codex's (601)
         const p = spawn('python3', [fileURLToPath(new URL('../../scripts/acp-bridge.py', import.meta.url)), '--host', '127.0.0.1', '--port', q.get('port'), '--secret', q.get('secret'), '--', 'python3', fileURLToPath(new URL(agent, import.meta.url))], { stdio: 'ignore', env });
         bridges.set('acp' + q.get('port'), p);
         await listening(Number(q.get('port')));
@@ -172,6 +240,7 @@ http
       }
       if (req.url === '/__requests') return json(200, requests);
       if (req.url === '/__reset') {
+        globalThis.__gh = null;
         localpcDown = false;
         requests = [];
         seen.clear();
@@ -304,7 +373,9 @@ http
       // a provider that does not know min_p (decision 286): it refuses the whole request
       if (/NOMINP/.test(lt) && 'min_p' in jb) return json(400, { error: { type: 'invalid_request_error', message: 'Upstream request failed: [unsupported_parameter] Unrecognized request argument supplied: min_p.' } });
       // a custom endpoint's own per-minute limit (decision 503), in Anthropic-style wording
-      if (/MINUTELIMIT/.test(lt)) return json(429, { error: { type: 'rate_limit_error', message: 'Rate limit exceeded (minute window). Retry after 26s.' } });
+      // a short limit (decision 627): once, or every time
+      if (/SHORTLIMIT/.test(lt) && jb.model === 'local-pc' && (/ALWAYS/.test(lt) || nth('shortlimit') === 1)) return json(429, { error: { type: 'rate_limit_error', message: `Rate limit exceeded (minute window). Retry after ${/ALWAYS/.test(lt) ? 1 : 3}s.` } });
+      if (/MINUTELIMIT/.test(lt)) return json(429, { error: { type: 'rate_limit_error', message: 'Rate limit exceeded (minute window). Retry after 260s.' } });
       if (/LIMITME/.test(lt) && nth('limit') === 1) {
         limitedUntil = Date.now() + 1000;
         return json(429, { error: { type: 'rate_limit_error', message: 'Usage limit reached for the 5-hour window' } });
@@ -355,6 +426,18 @@ http
       const last = msgs.at(-1) || {};
       const sys = typeof msgs[0]?.content === 'string' ? msgs[0].content : '';
       const lastText = typeof last.content === 'string' ? last.content : (last.content || []).map((p) => p.text || '').join(' ');
+      // decision 605: any reply, in pieces 1.5 s apart (base64 of a JSON list, so the user's own message has none of it)
+      const pieces605 = /PIECES605 (\S+)/.exec(lastText);
+      if (pieces605) {
+        const list = JSON.parse(Buffer.from(pieces605[1], 'base64').toString());
+        const next = () => {
+          send({ choices: [{ delta: { content: list.shift() } }] });
+          if (list.length) return setTimeout(next, 1500);
+          send({ choices: [{ delta: {}, finish_reason: 'stop' }] });
+          done();
+        };
+        return void next();
+      }
       // decision 509: a roleplay reply streamed in small pieces – narration, an action over two sentences, dialogue
       if (/VOICERP/.test(lastText)) {
         const text = 'She walks to the door and sighs. *She looks back. She shrugs.* "Fine, suit yourself." Then she is gone.';
@@ -378,7 +461,19 @@ http
         return done();
       }
       // /btw: a side question answers from the chat it was sent (no tools); the done check: the model owns up
-      if (/^\[A quick side question from the user/.test(lastText)) return say(`BTW answer (${(jb.tools || []).length ? 'with tools' : 'no tools'}, ${msgs.length} messages): ${lastText.split('\n\n').pop()}`);
+      // the side chat looks a file up first, and tries to write one, which it may not (decision 615)
+      const aside = String(msgs.findLast((x) => x.role === 'user')?.content || '');
+      if (/^\[(A quick|Next) side question/.test(aside) && /SIDELOOK/.test(aside) && offered(jb, 'list_files')) {
+        const results = msgs.filter((x) => x.role === 'tool');
+        const next = [['list_files', '{}'], ['write_file', '{"path":"x.txt","content":"no"}']][results.length];
+        if (next) {
+          send({ choices: [{ delta: { tool_calls: [{ index: 0, id: `call_side${results.length}`, type: 'function', function: { name: next[0], arguments: next[1] } }] } }] });
+          send({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
+          return done();
+        }
+        return say(`SIDE LOOKED (${(jb.tools || []).some((t) => t.function.name === 'write_file') ? 'may write' : 'only looks'}): ${String(results[1].content).slice(0, 80)}`);
+      }
+      if (/^\[(A quick|Next) side question/.test(lastText)) return say(`BTW answer (${(jb.tools || []).length ? 'with tools' : 'no tools'}, ${msgs.length} messages): ${lastText.split('\n\n').pop()}`);
       // a model stuck repeating itself (decision 201): the same sentence 40 times, in small pieces
       if (/CHANTME/.test(lastText)) {
         send({ choices: [{ delta: { content: 'Let me look. ' } }] });
@@ -387,7 +482,7 @@ http
         return done();
       }
       // the step limit: one tool call per step while tools are offered; the wrap-up request (no tools, tool turns as text)
-      if (/^\[Chronicle: you have used all \d+ tool steps/.test(lastText)) return say(`WRAPPED (${(jb.tools || []).length ? 'with tools' : 'no tools'}, ${msgs.some((x) => x.role === 'tool' || x.tool_calls) ? 'tool turns' : 'as text'}): listed the files; next: read them.`);
+      if (/^\[Chronicle: (you have used all \d+ tool steps|this reply has used .* the most the user set for one reply)/.test(lastText)) return say(`WRAPPED (${(jb.tools || []).length ? 'with tools' : 'no tools'}, ${msgs.some((x) => x.role === 'tool' || x.tool_calls) ? 'tool turns' : 'as text'}): listed the files; next: read them.`);
       if (msgs.some((x) => x.role === 'user' && /RESUMEME/.test(JSON.stringify(x.content || '')))) {
         const results = msgs.filter((x) => x.role === 'tool').length;
         if (!results && offered(jb, 'list_files')) {
@@ -397,7 +492,44 @@ http
         }
         return say(`Went on with ${results} tool result${results === 1 ? '' : 's'} from before.`);
       }
+      // decision 627: the connection breaks in the middle of the second step (words, and half a tool call), once or always
+      if (msgs.some((x) => x.role === 'user' && /CUTSTEP/.test(JSON.stringify(x.content || ''))) && offered(jb, 'write_file')) {
+        const results = msgs.filter((x) => x.role === 'tool').length;
+        if (!results) {
+          send({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_cs1', type: 'function', function: { name: 'write_file', arguments: '{"path":"one.txt","content":"1"}' } }] } }] });
+          send({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
+          return done();
+        }
+        const always = msgs.some((x) => /CUTSTEP ALWAYS/.test(JSON.stringify(x.content || '')));
+        if (results === 1 && (nth('cutstep') === 1 || always)) {
+          send({ choices: [{ delta: { content: 'Half a sentence that' } }] });
+          send({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_cs2', type: 'function', function: { name: 'write_file', arguments: '{"path":"two.txt","cont' } }] } }] });
+          return void setTimeout(() => res.destroy(), 80);
+        }
+        return say(`Finished after ${results} result.`);
+      }
+      // decision 628: a long reply – BIGSTEPS n: that many files of about 6000 characters, each step counting itself
+      const big = msgs.map((x) => /BIGSTEPS (\d+)/.exec(x.role === 'user' ? JSON.stringify(x.content || '') : '')?.[1]).find(Boolean);
+      if (big && offered(jb, 'write_file') && !msgs.some((x) => x.role === 'user' && /DOCALLS/.test(JSON.stringify(x.content || '')))) {
+        if (/BIGSTEPS \d+ REFUSE/.test(JSON.stringify(msgs)) && body.length > 80000) return void res.end(`data: ${JSON.stringify({ error: { message: `This model's maximum context length is 20000 tokens. However, your messages resulted in ${Math.round(body.length / 4)} tokens.` } })}\n\n`);
+        const n = nth('bigsteps');
+        if (n > Number(big)) return say(`BIGSTEPS done after ${n - 1}.`);
+        send({ choices: [{ delta: { content: `Writing part ${n}.` } }] });
+        send({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_bg' + n, type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ path: `part${n}.txt`, content: `part ${n} `.repeat(750) }) } }] } }] });
+        send({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
+        return done();
+      }
+      // decision 627: an open goal, three steps
+      if (msgs.some((x) => x.role === 'user' && /GOALSTEPS/.test(JSON.stringify(x.content || ''))) && offered(jb, 'goal')) {
+        const n = msgs.filter((x) => x.role === 'tool').length;
+        const calls = [['goal', { action: 'set', text: 'three files, checked' }], ['write_file', { path: 'a.txt', content: 'a' }], ['write_file', { path: 'b.txt', content: 'b' }]][n];
+        if (!calls) return say('GOALSTEPS over.');
+        send({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_gs' + n, type: 'function', function: { name: calls[0], arguments: JSON.stringify(calls[1]) } }] } }] });
+        send({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
+        return done();
+      }
       if (msgs.some((x) => x.role === 'user' && /STEPLIMIT/.test(JSON.stringify(x.content || ''))) && offered(jb, 'list_files')) {
+        if (/BIGUSE/.test(JSON.stringify(msgs))) send({ choices: [], usage: { prompt_tokens: 300000, completion_tokens: 100 } }); // decision 630
         send({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_sl' + msgs.length, type: 'function', function: { name: 'list_files', arguments: '{}' } }] } }] });
         send({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
         return done();
@@ -425,7 +557,7 @@ http
         }
       }
       // a scripted turn: "DOCALLS [["tool",{args}],…]" in your newest message (SUBCALLS in a helper's task) makes exactly
-      // those calls once, then the answer lists what came back
+      // those calls once, then the answer lists what came back; args given as a string go out as they are (decision 602)
       {
         const lu = msgs.filter((x) => x.role === 'user' && typeof x.content === 'string' && /(DOCALLS|SUBCALLS) \[/.test(x.content)).at(-1);
         const stillLast = lu && msgs.filter((x) => x.role === 'user').at(-1) === lu;
@@ -435,24 +567,35 @@ http
           if (!results.length) {
             const list = JSON.parse(mm[1]);
             send({ choices: [{ delta: { reasoning_content: 'Which calls? These.' } }] });
-            send({ choices: [{ delta: { tool_calls: list.map((c, i) => ({ index: i, id: 'call_dc' + i, type: 'function', function: { name: c[0], arguments: JSON.stringify(c[1] || {}) } })) } }] });
+            send({ choices: [{ delta: { tool_calls: list.map((c, i) => ({ index: i, id: 'call_dc' + i, type: 'function', function: { name: c[0], arguments: typeof c[1] === 'string' ? c[1] : JSON.stringify(c[1] || {}) } })) } }] });
             send({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
             return done();
           }
           return say('RESULTS: ' + results.map((t) => String(t.content).split('\n')[0]).join(' | '));
         }
       }
+      // decision 611: a /review's helper – two findings, one in a file that is not there; the rules it was given come back
+      if (/Answer with ONLY a JSON object[\s\S]*"findings"/.test(lastText)) {
+        const f = /^### (\S+)/m.exec(lastText)?.[1] || 'x';
+        return say(JSON.stringify({ summary: /<review-rules>\s*([^\n]*)/.exec(lastText)?.[1] || 'Small changes.', findings: [{ file: 'gone.js', line: 2, level: 'low', title: 'An old name', why: 'It is not used.' }, { file: f, line: 1, level: 'high', title: 'It never ends', why: 'The loop has no way out.', fix: 'Add a limit.' }] }));
+      }
       if (/^Describe each of these/.test(lastText)) return say('Image 1 – photos/blue.png: a solid blue square.\nImage 2 – photos/red.png: a solid red square.');
       if (last.role === 'user' && lastText.startsWith('[Images from view_images')) return say(`I looked at ${last.content.filter((p) => p.type === 'image_url').length} images directly.`);
       if (last.role === 'tool' && /^Descriptions of|Description by/.test(last.content)) return say('From the descriptions: one red and one blue square.');
       // decision 421: a transcript's translation keeps its time marks
       if (sys.startsWith('You translate transcripts')) return say(lastText.replace(/^(\[[\d:]+\]\s*)/gm, '$1TR: '));
+      // decision 613: a chat's translation, and the appearance words out of a description
+      const into613 = /^You translate messages of a chat.*? into ([A-Z][\w ()]*)\. Translate/.exec(sys);
+      if (into613) return say(`[${into613[1]}] ${lastText}`);
+      if (sys.startsWith('You read the description of a character')) return say(/NOLOOKS/.test(lastText) ? 'NOTHING' : 'Here are the tags:\n1girl, silver_hair, green eyes, long cloak');
       if (sys.startsWith('You turn a roleplay character')) return say('You *are* Seraphina. Every thought, reaction, and response comes from inside you.\n\n**Identity & Voice**\n- Gentle guardian of the glade.');
       // --- cut-off scenarios: a reply that stops on the length limit, one that is cut by the connection
       if (String(last.content).includes('last message from exactly where it stopped')) return say(' and here is the rest of it.');
       if (String(last.content).includes('The user sent nothing – carry on')) return say('And so the story went on.');
       // a quiet scheduled check: nothing the first time, news the second
       if (/QUIETCHECK/.test(lastText)) return say(nth('quiet') === 1 ? 'NOTHING_NEW' : 'The price dropped to 10.');
+      // a page with a button of its own handler, to point at (decision 615)
+      if (/HTMLPAGE615/.test(lastText)) return say('```html\n<!doctype html><html><body><main><h1>Shop</h1><button class="buy" onclick="document.querySelector(\'h1\').textContent=\'Bought\'">Buy now</button></main></body></html>\n```');
       if (/MDFILELINKS/.test(lastText)) return say('Here it is: [📄 pc-files.py (41 KB)](send/pc-files.py), [again](/send/pc-files.py), [gone](send/nope.py) and [a site](https://example.com/x).');
       if (/FILELINKS/.test(lastText)) return say('Saved `output/my notes.md` (see `output/my notes.md:4`). Run `npm run dev`; `output/my` is not a file; plain output/my notes.md stays text.');
       if (/TOOLONG/.test(lastText)) return say(`It fits now (${msgs.length} messages).`);
@@ -491,6 +634,10 @@ http
         const ids = [...String(msgs[1]?.content || '').matchAll(/^(m_\w+)/gm)].map((m) => m[1]);
         return say(JSON.stringify({ items: ids.map((id) => ({ id, text: 'Alex likes tea.' })) }));
       }
+      // decision 609: a suggested next message, and what /learn proposes
+      if (sys.startsWith('You guess the next message a user would send')) return say('And what is the second step?');
+      if (sys.startsWith('You read a chat and find what the user had to correct')) return say(JSON.stringify({ proposals: [{ kind: 'rule', text: 'Use two spaces, never tabs', why: 'You corrected the tabs' }, { kind: 'memory', text: 'Wants short answers', why: 'You asked for it shorter' }] }));
+      if (sys.includes('the script of a short audio overview')) return say('LANG: en-US\nHere it is:\nMia: Today it is about eggs.\nLeo: [laughs] How long do they boil?\nMia: Seven minutes.'); // decision 619
       if (sys.includes('personal memory of past chats')) return say(JSON.stringify({ notes: ['I talked with Alex about apples.'] }));
       if (sys.startsWith('## Your role (from the project') || sys.includes('YOU ARE THE TESTER AGENT')) return say('tester agent here: all green');
       // the living lorebook (decision 290): a new person the first time, then what changed about them

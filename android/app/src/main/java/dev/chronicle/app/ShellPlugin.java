@@ -32,10 +32,46 @@ import java.util.UUID;
 @CapacitorPlugin(name = "Shell")
 public class ShellPlugin extends Plugin {
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private final Map<String, Sh> shells = new java.util.concurrent.ConcurrentHashMap<>(); // touched by bridge, reader and exec threads
-    private volatile boolean installing = false;
+    // static, like the terminals and the two flags below: they belong to the one Linux, not to the screen that started them.
+    // After a renderer crash the app's screen – and this plugin with it – is made anew, and a second install then ran into
+    // the first one's files (decision 606)
+    private static final Map<String, Sh> shells = new java.util.concurrent.ConcurrentHashMap<>(); // touched by bridge, reader and exec threads
+    private static volatile boolean installing = false;
+    private static volatile ShellPlugin current; // the screen there is now: an install begun before it reports to it
+
+    @Override
+    public void load() {
+        current = this;
+    }
+
+    /**
+     * The screen is gone, and with it whoever waited for these shells (decision 606). A chat's shell is let go as `kill`
+     * with spare does: its input ends, so it ends when its command has, and a server started with nohup lives on (the
+     * chat finds it again by its tag, procs.js). A terminal is closed. Not on this thread: closing can wait for a write.
+     */
+    @Override
+    protected void handleOnDestroy() {
+        if (current == this) current = null;
+        final List<Sh> mine = new ArrayList<>();
+        synchronized (shells) {
+            for (Map.Entry<String, Sh> e : shells.entrySet()) if (e.getValue().by == this && shells.remove(e.getKey(), e.getValue())) mine.add(e.getValue());
+        }
+        final List<Pty> screens = new ArrayList<>();
+        for (Map.Entry<String, Pty> e : ptys.entrySet()) if (e.getValue().by == this && ptys.remove(e.getKey(), e.getValue())) screens.add(e.getValue());
+        new Thread(() -> {
+            for (Sh s : mine) {
+                try {
+                    s.in.close();
+                } catch (Exception ignored) {
+                }
+            }
+            for (Pty p : screens) p.end();
+        }, "shells-let-go").start();
+        super.handleOnDestroy();
+    }
 
     private static class Sh {
+        ShellPlugin by; // the screen that started it
         Process p;
         OutputStream in;
         final StringBuilder buf = new StringBuilder();
@@ -43,10 +79,11 @@ public class ShellPlugin extends Plugin {
         String skipUntil; // a command that timed out: drop its output up to its marker, it is not the next answer
         String mounts = ""; // the bind spec this shell was started with; a different one needs a new shell
         PluginCall pending;
+        boolean given; // the pending command is with the shell: only then can something be typed into it
         Runnable timeout;
         final Object writing = new Object(); // one command's script at a time into `in`
     }
-    private volatile boolean removing; // Linux is being deleted: nothing starts in it
+    private static volatile boolean removing; // Linux is being deleted: nothing starts in it
 
     static File linuxDirOf(Context c) {
         return new File(c.getFilesDir(), "linux");
@@ -146,7 +183,8 @@ public class ShellPlugin extends Plugin {
         JSObject o = new JSObject();
         o.put("phase", phase);
         o.put("pct", pct);
-        notifyListeners("install", o);
+        ShellPlugin now = current;
+        if (now != null) now.notifyListeners("install", o);
     }
 
     /**
@@ -167,6 +205,10 @@ public class ShellPlugin extends Plugin {
         }
         if (installing) {
             call.reject("Already installing");
+            return;
+        }
+        if (removing) {
+            call.reject("Linux is being removed – install it again when that is done");
             return;
         }
         installing = true;
@@ -217,8 +259,8 @@ public class ShellPlugin extends Plugin {
                 } else if (home.isDirectory() && !home.renameTo(keptHome)) throw new Exception("Could not keep the home folder /root");
                 // unpacked into a new, empty folder – never on top of what an earlier Linux (or a failed install) left
                 File fresh = new File(linuxDir(), "rootfs-new");
-                deleteTree(fresh);
-                if (fresh.exists()) fresh = new File(linuxDir(), "rootfs-new-" + System.currentTimeMillis());
+                Trees.delete(fresh);
+                if (Trees.there(fresh)) fresh = new File(linuxDir(), "rootfs-new-" + System.currentTimeMillis());
                 fresh.mkdirs();
                 final long all = tgz.length();
                 RootfsTar.extract(tgz, fresh, (read) -> progress("unpack", all > 0 ? (int) Math.min(99, read * 100 / all) : 0));
@@ -227,14 +269,14 @@ public class ShellPlugin extends Plugin {
                 if (root.exists()) {
                     File old = new File(linuxDir(), "rootfs-old-" + System.currentTimeMillis());
                     if (!root.renameTo(old)) throw new Exception("Could not move the old Linux aside");
-                    deleteTree(old);
+                    Trees.delete(old);
                 }
                 if (!fresh.renameTo(root)) throw new Exception("Could not put the new Linux in place");
                 // leftovers of earlier tries (a folder that could not be deleted then): another go
                 File[] olds = linuxDir().listFiles((d, n) -> n.startsWith("rootfs-old-") || n.startsWith("rootfs-new"));
-                if (olds != null) for (File o : olds) deleteTree(o);
+                if (olds != null) for (File o : olds) Trees.delete(o);
                 if (keptHome.isDirectory()) {
-                    deleteTree(home);
+                    Trees.delete(home);
                     if (!keptHome.renameTo(home)) throw new Exception("Could not put the home folder /root back");
                 }
                 stage[0] = "setting it up";
@@ -327,32 +369,14 @@ public class ShellPlugin extends Plugin {
         return sb.toString();
     }
 
-    private static void deleteTree(File f) {
-        if (!f.exists()) return;
-        try {
-            // symlinks are removed, never followed
-            if (java.nio.file.Files.isSymbolicLink(f.toPath())) {
-                f.delete();
-                return;
-            }
-        } catch (Exception ignored) {
-        }
-        // a folder the app may not read or change (a mode from the image, e.g. 0555 or 0700 as another user) is opened
-        // up first: without that its files stayed, and the folder with them (a leftover /bin broke the next install)
-        if (f.isDirectory()) {
-            f.setReadable(true, true);
-            f.setWritable(true, true);
-            f.setExecutable(true, true);
-        }
-        File[] kids = f.listFiles();
-        if (kids != null) for (File k : kids) deleteTree(k);
-        f.delete();
-    }
-
     @PluginMethod
     public void uninstall(PluginCall call) {
         if (removing) {
             call.reject("Linux is already being removed");
+            return;
+        }
+        if (installing) {
+            call.reject("Linux is being installed – remove it when that is done");
             return;
         }
         removing = true;
@@ -363,11 +387,16 @@ public class ShellPlugin extends Plugin {
                     for (Sh s : shells.values()) if (s.p != null) s.p.destroyForcibly();
                     shells.clear();
                 }
-                for (Process p : ptys.values()) p.destroyForcibly();
+                for (Pty p : ptys.values()) p.end();
                 ptys.clear();
-                deleteTree(linuxDir());
+                boolean gone = Trees.delete(linuxDir());
+                if (!gone) { // a program that was still ending wrote something meanwhile: once more
+                    Thread.sleep(1000);
+                    gone = Trees.delete(linuxDir());
+                }
                 removing = false;
-                call.resolve();
+                if (gone) call.resolve();
+                else call.reject("Part of Linux could not be removed – close the app, open it and remove it again");
             } catch (Throwable t) {
                 removing = false;
                 call.reject("Could not remove Linux: " + t.getMessage());
@@ -453,6 +482,7 @@ public class ShellPlugin extends Plugin {
         // every process this shell starts inherits it: the app finds what a chat left running (`nohup … &`) by it
         pb.environment().put("OCM_SHELL", id);
         final Sh s = new Sh();
+        s.by = this;
         s.mounts = mountsSpec == null ? "" : mountsSpec;
         s.p = pb.start();
         s.in = s.p.getOutputStream();
@@ -554,6 +584,64 @@ public class ShellPlugin extends Plugin {
         }
     }
 
+    /** Exists while something was typed into the command running in this shell (`input`), as seen inside Linux. */
+    static String typedFlag(String id) {
+        return "/tmp/.ocm-in-" + id.replaceAll("[^A-Za-z0-9]", "_");
+    }
+
+    /**
+     * The command, then the line that says it is over. What `input` typed and the program did not read is still in the
+     * shell's own input, and the shell would run it as its next command: read away first – only when something was typed,
+     * so every other command ends as it always did (decision 615). `|| :`: after `set -e` the time limit's own exit code
+     * would end the shell there, and a command that went well would be told as failed.
+     */
+    static String withMarker(String cmd, String marker, String flag) {
+        return cmd + "\n__ocm_r=$?; [ ! -e " + flag + " ] || { rm -f " + flag + "; timeout 1 cat >/dev/null 2>&1 || :; }; echo " + marker + "${__ocm_r}__\n";
+    }
+
+    /**
+     * A long command goes through a file: the shell reads what it is given in blocks, and with the end of one inside the
+     * line above, a `read` in the command took the rest of that line for your answer and nobody was told it had ended
+     * (seen with busybox). The file goes at once; the shell has it open.
+     */
+    private String viaFile(String id, String cmd) {
+        if (cmd.length() < 3000) return cmd;
+        String at = typedFlag(id).replace("ocm-in-", "ocm-cmd-");
+        try (FileOutputStream f = new FileOutputStream(new File(rootfs(), at.substring(1)))) {
+            f.write(("rm -f " + at + "\n" + cmd + "\n").getBytes(StandardCharsets.UTF_8));
+        } catch (java.io.IOException e) {
+            return cmd;
+        }
+        return ". " + at;
+    }
+
+    /**
+     * Types into the command that runs in this shell now (decision 615): its input is the shell's own, which stays open
+     * while it runs. Refused when nothing runs there – the shell itself would take the words for a command.
+     */
+    @PluginMethod
+    public void input(final PluginCall call) {
+        final String id = call.getString("id", "main");
+        final byte[] data = call.getString("data", "").getBytes(StandardCharsets.UTF_8);
+        final Sh s = shells.get(id);
+        new Thread(() -> { // writing can wait for the program to read
+            try {
+                if (s == null) throw new Exception("Nothing is running there");
+                synchronized (s.writing) {
+                    synchronized (s) {
+                        if (s.pending == null || !s.given) throw new Exception("Nothing is running there any more");
+                    }
+                    new FileOutputStream(new File(rootfs(), typedFlag(id).substring(1))).close();
+                    s.in.write(data);
+                    s.in.flush();
+                }
+                call.resolve();
+            } catch (Throwable t) {
+                call.reject(t.getMessage());
+            }
+        }, "shell-type").start();
+    }
+
     /** Runs one command in this chat's shell (started on first use) and resolves with its output and exit code. */
     @PluginMethod
     public void exec(final PluginCall call) {
@@ -595,6 +683,7 @@ public class ShellPlugin extends Plugin {
                     sh.buf.setLength(0);
                     sh.marker = "__OCMDONE" + UUID.randomUUID().toString().replace("-", "").substring(0, 10) + "_";
                     sh.pending = call;
+                    sh.given = false;
                     sh.timeout = () -> {
                         PluginCall c;
                         String out;
@@ -619,7 +708,8 @@ public class ShellPlugin extends Plugin {
                         }
                     };
                     ui.postDelayed(sh.timeout, timeoutMs);
-                    script = cmd + "\necho " + sh.marker + "$?__\n";
+                    new File(rootfs(), typedFlag(id).substring(1)).delete(); // of a command that ended its shell itself
+                    script = withMarker(viaFile(id, cmd), sh.marker, typedFlag(id));
                 }
                 // outside the lock its output is read under: a script longer than the pipe waits for the shell to take it,
                 // and the shell waits for its output to be read – with the lock held neither went on, and the timeout
@@ -628,6 +718,7 @@ public class ShellPlugin extends Plugin {
                     synchronized (sh.writing) {
                         sh.in.write(script.getBytes(StandardCharsets.UTF_8));
                         sh.in.flush();
+                        sh.given = true;
                     }
                 } catch (java.io.IOException e) {
                     // the shell ended meanwhile: not left "busy". Its end may have answered this call already
@@ -646,7 +737,25 @@ public class ShellPlugin extends Plugin {
     }
 
     // ---------- full-screen programs (vim, htop, less…): a real terminal through `script` ----------
-    private final Map<String, Process> ptys = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final Map<String, Pty> ptys = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static final class Pty {
+        final ShellPlugin by; // the screen that started it
+        final Process p;
+        final InputQueue in;
+
+        Pty(ShellPlugin by, Process p) {
+            this.by = by;
+            this.p = p;
+            in = new InputQueue(p.getOutputStream(), "pty-in");
+        }
+
+        /** Ended – never on the thread all native calls share: ending a process also closes its input, which waits for a write to it. */
+        void end() {
+            in.end("The terminal was closed");
+            p.destroyForcibly();
+        }
+    }
 
     /** Start a program on a pseudo-terminal: events ptyData { id, b64 } and ptyExit { id, code }. */
     @PluginMethod
@@ -660,8 +769,8 @@ public class ShellPlugin extends Plugin {
             return;
         }
         try {
-            Process old = ptys.remove(id);
-            if (old != null) old.destroyForcibly();
+            final Pty old = ptys.remove(id);
+            if (old != null) new Thread(old::end, "pty-end").start();
             File tmp = new File(getContext().getCacheDir(), "proot");
             List<String> tail = new ArrayList<>();
             for (String b : parseMounts(withStorage(call.getString("mounts", "")))) {
@@ -685,7 +794,8 @@ public class ShellPlugin extends Plugin {
             pb.environment().put("COLORTERM", "truecolor");
             pb.redirectErrorStream(true);
             final Process p = pb.start();
-            ptys.put(id, p);
+            final Pty pty = new Pty(this, p);
+            ptys.put(id, pty);
             new Thread(() -> {
                 try (InputStream in = p.getInputStream()) {
                     byte[] b = new byte[16384];
@@ -703,7 +813,8 @@ public class ShellPlugin extends Plugin {
                     code = p.waitFor();
                 } catch (Exception ignored) {
                 }
-                ptys.remove(id, p);
+                ptys.remove(id, pty);
+                pty.in.end("Not running");
                 JSObject o = new JSObject();
                 o.put("id", id);
                 o.put("code", code);
@@ -718,19 +829,12 @@ public class ShellPlugin extends Plugin {
     /** Keys typed in the terminal (as text; control keys are their control characters). */
     @PluginMethod
     public void ptyWrite(PluginCall call) {
-        Process p = ptys.get(call.getString("id", "pty"));
+        Pty p = ptys.get(call.getString("id", "pty"));
         if (p == null) {
             call.reject("Not running");
             return;
         }
-        try {
-            OutputStream o = p.getOutputStream();
-            o.write(call.getString("data", "").getBytes(StandardCharsets.UTF_8));
-            o.flush();
-            call.resolve();
-        } catch (Exception e) {
-            call.reject(String.valueOf(e.getMessage()));
-        }
+        p.in.write(call.getString("data", "").getBytes(StandardCharsets.UTF_8), call::resolve, call::reject);
     }
 
     /** A new window size: stty on the program's terminal, then SIGWINCH to whatever runs on it. */
@@ -756,8 +860,8 @@ public class ShellPlugin extends Plugin {
 
     @PluginMethod
     public void ptyKill(PluginCall call) {
-        Process p = ptys.remove(call.getString("id", "pty"));
-        if (p != null) p.destroyForcibly();
+        final Pty p = ptys.remove(call.getString("id", "pty"));
+        if (p != null) new Thread(p::end, "pty-end").start();
         call.resolve();
     }
 

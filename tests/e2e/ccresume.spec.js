@@ -118,7 +118,7 @@ test.describe('a chat saved by an earlier version', () => {
 // anchor it to), only the one at the end of the turn – Retry on its reply copied the session with that reply in it
 test('after a restart, Retry on the first reply goes back to before its message – the end of the reply before it', async ({ app }) => {
   const store = `/tmp/fake-acp-${Date.now()}-${Math.random().toString(36).slice(2)}.json`;
-  await startCcChat(app, 21784, store);
+  await startCcChat(app, 22041, store);
   await sendCc(app, 'echo one');
   const sid = await sidOf(app);
   await sendCc(app, 'echo two');

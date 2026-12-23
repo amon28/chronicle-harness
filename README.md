@@ -18,7 +18,7 @@ The app can also *use* Claude:
 - **With an Anthropic API key**, Claude models run inside Chronicle's own agent, billed to that key.
 - **With Claude Code**, installed in the app's built-in Linux and signed in with your own Claude account, Chronicle can hand coding work to it. Chronicle never reads or copies Claude Code's sign-in.
 
-**Google Antigravity** works the same way: the official, unmodified Antigravity CLI in the built-in Linux, signed in by you, driven over the Agent Client Protocol.
+**Google Antigravity** and **OpenAI Codex** work the same way: the official, unmodified CLI in the built-in Linux, signed in by you, driven over the Agent Client Protocol.
 
 You don't need Claude at all: any OpenAI-compatible provider works, and the app started out around [OpenCode Go](https://opencode.ai).
 

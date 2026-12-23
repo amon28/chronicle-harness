@@ -59,7 +59,7 @@ export async function runPerfScenarios(check) {
     phone: { folder: () => null, mode: () => 'auto', link: async () => null },
     todos: { set: (items) => (todos = items) },
     goal: { get: () => goal, set: (g) => (goal = g) },
-    schedules: { list: () => schedules, add: (t) => schedules.push(t), remove: (id) => schedules.splice(schedules.findIndex((t) => t.id === id) >>> 0, 1) },
+    schedules: { list: () => schedules, add: (t) => schedules.push(t), remove: (id) => schedules.splice(schedules.findIndex((t) => t.id === id) >>> 0, 1), update: (id, fn) => fn(schedules.find((t) => t.id === id)) },
     chats: { list: () => [{ id: 'chat_a', title: 'Trip planning', messages: [{ role: 'user', content: 'Book the train to Kyoto on Friday' }, { role: 'assistant', content: 'Done: the 9:10 train.' }], updatedAt: Date.now() }] },
     planMode: { blocking: () => false, set: (p) => (plan = p) },
     ask: async (q, opts) => (asked.push(q), Array.isArray(q) ? q.map((x) => x.options?.[0] || 'yes') : opts?.[0] || 'yes'),

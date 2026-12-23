@@ -1,51 +1,103 @@
 // The message box: slash commands, snippets, attachments, and the model picker.
+import { PHONE_AGENTS } from '../phoneagents.js';
+import { CODEX_COMMANDS } from '../codex.js';
 import { isCcModel, listModels, setModelRoutes } from '../api.js';
 import { withOwnContext } from '../modelcaps.js';
 import { saveSettings, cache } from '../store.js';
-import { readAttachment, fmtBytes, approxTokens, MAX_FILE_BYTES } from '../files.js';
+import { readAttachment, scanAttachments, scanFile, pdfBytesToText, fmtBytes, approxTokens, MAX_FILE_BYTES } from '../files.js';
+import { SCAN_MAX_PAGES, SCAN_PAGE_TOKENS, looksScanned, parsePages, pageRanges, scanCost, scanPresets } from '../scanpdf.js';
+import { modelPrice } from '../usage.js';
 import { canReadClipboardImages, clipboardHasImage, filesFromBase64, readClipboardImages } from '../clip.js';
+import { pricesAsOf } from '../claudeprices.js';
 import { isFree, isContributor, replacementFor, trackNewModels } from '../models.js';
 import { DEFAULT_SNIPPETS, applySnippet } from '../snippets.js';
 import { projectCommands } from '../projectfiles.js';
 import { looksText, bytesToText } from '../sandbox.js';
 import { canUseCamera, cameraError, folderFileAttachment, recordVideo, takePhoto, videoAttachment } from '../camera.js';
 import { canPickForChat, pickForChat } from '../phonefolder.js';
-import { workDir } from '../shellfs.js';
+import { workDir, readFile as readChatFile } from '../shellfs.js';
 import { canUseShell, shellStatus } from '../shell.js';
-import { anchorPopover, newChat, openDrawer, openSheet, persist, placeAbove } from './chatlist.js';
+import { getPrompt, listPrompts, serverOffers, slug } from '../mcp.js';
+import { anchorPopover, guardBack, guardForm, newChat, openDrawer, openSheet, persist, placeAbove } from './chatlist.js';
 import { $, appMode, chatPersona, convIsRp, currentModel, effortOptions, el, enabledTools, fmtTokens, groupMembers, hooks, isGroup, personas, pref, rpPersonaFlag, state, supportsImages, toast, toolsOn, uid, userName } from './core.js';
 import { avatarEl } from '../personas.js';
 import { autoGrow, impersonate, input, send } from './engine.js';
 import { modHost } from './modhost.js';
-import { chooseOne } from './choose.js';
+import { askText, chooseOne } from './choose.js';
 import { openSettings } from './settings.js';
 import { fillPresetPage } from './rppresets-ui.js';
 import { setupFence } from './fence.js';
 import { loadWs, openFiles, openWsFile, setPreviewButton, setViewing, wsMem } from './extras.js';
 import { renderMessages, updateContextChip } from './render.js';
+import { mapEffort } from '../ccmodels.js';
 import './ccmodels-ui.js';
-import './antigravity-ui.js';
+import './phoneagent-ui.js';
 
 // ---------- slash menu ----------
 let slashSel = 0;
+// ready-made questions of your MCP servers (their "prompts", decision 620): read once a run from each, when "/" is typed
+const promptsAsked = new Set();
+const mcpPrompts = [];
+function serverPrompts() {
+  const on = (sv) => sv.enabled !== false && serverOffers(sv, 'prompts');
+  for (const sv of state.settings.mcpServers.filter((x) => on(x) && !promptsAsked.has(x.id))) {
+    promptsAsked.add(sv.id);
+    listPrompts(sv)
+      .then((list) => {
+        mcpPrompts.push(...list.slice(0, 50).map((p) => ({ id: `mcp_${sv.id}_${p.name}`, cmd: `${slug(sv.name)}-${p.name}`.replace(/[^\w-]+/g, '-').slice(0, 60), title: `🔌 ${String(p.description || p.title || p.name).replace(/\s+/g, ' ').slice(0, 120)}`, text: '', prompt: { server: sv.id, name: p.name, args: (p.arguments || []).slice(0, 8) } })));
+        if (!$('#slash-menu').hidden) updateSlash();
+      })
+      .catch(() => {}); // its tools said already that it cannot be reached
+  }
+  return mcpPrompts.filter((p) => state.settings.mcpServers.some((sv) => sv.id === p.prompt.server && sv.enabled !== false));
+}
+/** Asks for what the prompt needs and puts its text into the message box: you read it and send it. */
+async function fillPrompt({ server, name, args }) {
+  const sv = state.settings.mcpServers.find((x) => x.id === server);
+  const conv = state.current;
+  input.value = '';
+  autoGrow();
+  const values = {};
+  for (const a of args) {
+    const v = await askText(`${sv.name}: ${a.title || a.name}`, '', { hint: `${a.description || ''}${a.required ? '' : ' (may stay empty)'}`.trim(), ok: 'Next' });
+    if (v === null) return;
+    if (v.trim()) values[a.name] = v;
+    else if (a.required) return toast(`“${a.title || a.name}” is needed for this one`);
+  }
+  try {
+    const text = await getPrompt(sv, name, values);
+    if (state.current !== conv) return;
+    input.value = input.value.trim() ? `${input.value.trimEnd()}\n\n${text}` : text;
+    autoGrow();
+    hooks.updateSend?.();
+    input.focus();
+  } catch (e) {
+    toast(e.message, 5000);
+  }
+}
 function slashMatches() {
   const v = input.value;
   const m = v.match(/^\/([\w-]*)$/) || v.match(/^\/([\w-]*)\s/);
   if (!m || (v.includes(' ') && !v.match(/^\/[\w-]*$/))) return null;
   const q = m[1].toLowerCase();
-  const builtins = [{ id: 'b_imp', cmd: 'impersonate', title: `Write my next message (as ${userName()})`, text: '', builtin: 'impersonate' }, { id: 'b_compact', cmd: 'compact', title: 'Summarize older messages now (add what the summary must keep)', text: '', modCmd: true }, { id: 'b_voice', cmd: 'voice', title: 'Voice mode: talk and listen, hands-free (or hold the mic)', text: '', modCmd: true }, { id: 'b_polish', cmd: 'polish', title: 'Tidy my message (spelling, grammar, flow) before I send it', text: '', modCmd: true }, { id: 'b_guide', cmd: 'guide', title: 'Steer the next reply without saying anything (e.g. /guide she finally tells the truth)', text: '', modCmd: true }, { id: 'b_imagine', cmd: 'imagine', title: 'Make an image on this phone (on-device model, offline)', text: '', modCmd: true }, { id: 'b_btw', cmd: 'btw', title: 'Ask a side question – answered beside the chat, not added to it (works while a reply runs)', text: '', modCmd: true }];
+  const builtins = [{ id: 'b_imp', cmd: 'impersonate', title: `Write my next message (as ${userName()})`, text: '', builtin: 'impersonate' }, { id: 'b_compact', cmd: 'compact', title: 'Summarize older messages now (add what the summary must keep)', text: '', modCmd: true }, { id: 'b_voice', cmd: 'voice', title: 'Voice mode: talk and listen, hands-free (or hold the mic)', text: '', modCmd: true }, { id: 'b_polish', cmd: 'polish', title: 'Tidy my message (spelling, grammar, flow) before I send it', text: '', modCmd: true }, { id: 'b_guide', cmd: 'guide', title: 'Steer the next reply without saying anything (e.g. /guide she finally tells the truth)', text: '', modCmd: true }, { id: 'b_imagine', cmd: 'imagine', title: 'Make an image on this phone (on-device model, offline)', text: '', modCmd: true }, { id: 'b_learn', cmd: 'learn', title: 'Learn from what I corrected in this chat: proposes a rule, memory or skill edit to approve', text: '', modCmd: true }, { id: 'b_cards', cmd: 'cards', title: 'My flashcards: practise what is due today', text: '', modCmd: true }, { id: 'b_council', cmd: 'council', title: 'Ask several models the same question and get one answer made of theirs', text: '', modCmd: true }, { id: 'b_recap', cmd: 'recap', title: 'What happened in my chats lately: topics, decisions, open ends, “previously on…”', text: '', modCmd: true }, { id: 'b_btw', cmd: 'btw', title: 'Side chat: ask about this chat beside it – it can look things up, nothing is added (works while a reply runs)', text: '', modCmd: true }];
   if (toolsOn(state.current)) builtins.push({ id: 'b_plan', cmd: 'plan', title: state.current?.planMode ? 'Turn plan mode off' : 'Plan first: nothing changes until you approve', text: '', builtin: 'plan' });
   if (toolsOn(state.current)) builtins.push({ id: 'b_goal', cmd: 'goal', title: 'Keep working until this is done (/goal off to drop)', text: '', modCmd: true });
+  // decision 611: /review reads what changed; the snippet of that name still takes pasted code, so the two are one line
+  if (state.current && hooks.ownReview?.(state.current)) builtins.push({ id: 'b_review', cmd: 'review', title: 'Look for mistakes in what changed (or: /review commit, /review a-branch, /review then pasted code)', text: '', modCmd: true });
+  if (toolsOn(state.current) && !convIsRp(state.current) && !isGroup(state.current) && !hooks.ccShown?.()) builtins.push({ id: 'b_best', cmd: 'best', title: 'Do a task 2 or 3 times in copies of this chat, compare, take the best (e.g. /best 2 fix the login test) – costs that many replies', text: '', modCmd: true });
   const modCmds = modHost.commands(convIsRp(state.current)).map((c) => ({ id: 'mod_' + c.mod + '_' + c.cmd, cmd: c.cmd, title: c.title, text: '', modCmd: true }));
   // project commands from the chat's workspace (.chronicle/commands/*.md, .claude/commands/*.md)
   const ws = state.current && wsMem.get(state.current.id);
   if (state.current && !ws) loadWs(state.current.id).catch(() => {});
   const proj = projectCommands(ws?.files, (b) => (looksText(b) ? bytesToText(b) : null)).map((c) => ({ id: 'p_' + c.cmd, cmd: c.cmd, title: '📁 ' + c.title, text: '', modCmd: true }));
   const recs = (hooks.recipeNames?.() || []).filter((r) => !proj.some((p) => p.cmd === r.name)).map((r) => ({ id: 'r_' + r.name, cmd: r.name, title: '🧪 ' + (r.description || 'Recipe'), text: '', modCmd: true }));
-  const ours = [...builtins, ...proj, ...recs, ...state.settings.snippets.filter((x) => !proj.some((p) => p.cmd === x.cmd)), ...modCmds];
+  const review = builtins.some((b) => b.id === 'b_review') && !proj.some((p) => p.cmd === 'review');
+  const ours = [...builtins.filter((b) => b.id !== 'b_review' || review), ...proj, ...recs, ...state.settings.snippets.filter((x) => !proj.some((p) => p.cmd === x.cmd) && !(review && x.cmd === 'review')), ...modCmds, ...serverPrompts()];
   // a Claude Code chat: Claude Code's own commands too, each marked; where Chronicle has one of the same name, both are
   // listed and Chronicle's is marked as well (decision 173)
-  const cc = hooks.ccShown?.()?.source === 'claudecode' ? hooks.ccCommands?.() || [] : [];
+  const at = hooks.ccShown?.()?.source;
+  const cc = at === 'claudecode' ? hooks.ccCommands?.() || [] : at === 'codex' ? CODEX_COMMANDS : [];
   const ccItems = cc.map((c) => ({ id: 'cc_' + c.name, cmd: c.name, title: c.description + (c.hint ? ` (${c.hint})` : ''), text: '', cc: true }));
   const names = new Set(cc.map((c) => c.name.toLowerCase()));
   for (const o of ours) if (names.has(o.cmd.toLowerCase())) o.chronicle = true;
@@ -67,11 +119,11 @@ function updateSlash() {
   if (!list) return updateMentions();
   menu.innerHTML = '';
   slashSel = Math.min(slashSel, Math.max(0, list.length - 1));
-  list.slice(0, hooks.ccShown?.() ? 12 : 8).forEach((s, i) => {
+  list.slice(0, hooks.ccShown?.() ? 13 : 9).forEach((s, i) => {
     const b = el('button', 'slash-item' + (i === slashSel ? ' sel' : ''));
     // whose command it is, at the start of its description – the columns stay where every other row has them
     const title = el('span', 'slash-title');
-    if (s.cc) title.append(el('span', 'slash-tag cc', 'Claude Code'), ' ');
+    if (s.cc) title.append(el('span', 'slash-tag cc', hooks.phoneAgentOf?.(state.current)?.name || 'Claude Code'), ' ');
     else if (s.chronicle) title.append(el('span', 'slash-tag', 'Chronicle'), ' ');
     title.append(s.title + (s.send ? ' ⏎' : ''));
     b.append(el('span', 'slash-cmd', '/' + s.cmd), title);
@@ -90,6 +142,7 @@ function updateSlash() {
 }
 function pickSnippet(s) {
   hideSlash();
+  if (s.prompt) return fillPrompt(s.prompt);
   if (s.cc) {
     // Claude Code's command: it goes to Claude Code as it is, past a Chronicle command of the same name
     input.value = `/${s.cmd} `;
@@ -248,9 +301,10 @@ function editSnippet(s) {
   $('#snip-delete').hidden = !s;
   $('#snip-main').hidden = true;
   $('#snip-editor').hidden = false;
+  guardForm($('#snip-editor'));
 }
 $('#snip-new').onclick = () => editSnippet(null);
-$('#snip-back').onclick = openSnippets;
+guardBack('#snip-back', '#snip-editor', openSnippets);
 $('#snip-save').onclick = () => {
   const cmd = $('#snip-cmd').value.trim().replace(/^\//, '').replace(/[^\w-]/g, '');
   if (!cmd) return toast('Give it a command name, e.g. "fix"');
@@ -279,7 +333,7 @@ $('#snip-restore').onclick = () => {
 $('#settings-snippets').onclick = openSnippets;
 input.addEventListener('keydown', (e) => {
   // Enter sends on hardware keyboards; on touch devices Enter inserts a newline.
-  if (e.key === 'Enter' && !e.shiftKey && (pref('enterSends') || !matchMedia('(pointer: coarse)').matches)) {
+  if (e.key === 'Enter' && !e.shiftKey && !fence.takesEnter() && (pref('enterSends') || !matchMedia('(pointer: coarse)').matches)) {
     e.preventDefault();
     send();
   }
@@ -299,6 +353,11 @@ $('#attach-btn').onclick = () => {
   anchorPopover('#compose-menu', () => placeAbove($('#compose-menu .sheet-card'), $('#attach-btn'), 264));
 };
 const closeCompose = () => openSheet('#compose-menu', false);
+// ``` sits deep in a phone keyboard's symbols: the same box from here, around what is selected (decision 623)
+$('#cmp-code').onclick = () => {
+  closeCompose();
+  fence.insert();
+};
 /**
  * What the note on a file in the chat's folder may promise (decision 275): canUseShell() only says the Linux plugin is
  * there – Linux may not be installed, and the chat may not have the shell tool (Settings › Tools & agent, tools on).
@@ -329,7 +388,9 @@ async function attachFrom(photos) {
     const small = got.filter((f) => !f.copied).map((f) => new File([f.data], f.name, { type: f.mime || '' }));
     const big = got.filter((f) => f.copied);
     const reach = big.length ? await linuxReach(conv) : null;
-    for (const f of big) state.pending.push(folderFileAttachment({ name: f.name, size: f.size }, reach));
+    const placed = [];
+    for (const f of big) placed.push(...((await bigScan(conv, f)) || [folderFileAttachment({ name: f.name, size: f.size }, reach)]));
+    if (state.current === conv || !hooks.keepAttached?.(conv, ...placed)) state.pending.push(...placed);
     if (big.length) {
       renderAttachments();
       toast(`${big.map((f) => `${f.name} (${mb(f.size)})`).join(', ')} ${big.length === 1 ? 'is' : 'are'} in this chat's folder (uploads/)`, 4500);
@@ -369,14 +430,91 @@ $('#file-input').onchange = $('#photo-input').onchange = async (e) => {
   e.target.value = '';
   attachFiles(picked);
 };
+/** Can the model of this chat be given pictures? (An agent on a PC takes text only.) */
+const seesPictures = (conv) => (conv?.acp && !conv.acp.cc ? false : !!hooks.ccShown?.() || supportsImages(hooks.chatModel()));
+/**
+ * A scanned PDF (decision 614): its pages are pictures. Asks which ones to send, with what they cost, and makes them.
+ * → the attachments, or [] when you closed the question.
+ */
+async function askScan(conv, scan) {
+  const n = scan.pageCount;
+  const cc = hooks.ccShown?.();
+  const m = cc || hooks.chatModel();
+  const tools = !conv || toolsOn(conv);
+  const what = scan.chars ? `Its ${n} pages hold almost no text (${scan.chars} characters)` : n === 1 ? 'Its page is a picture, with no text in it' : `Its ${n} pages are pictures, with no text in them`;
+  if (!seesPictures(conv)) {
+    const pick = await chooseOne(
+      `${scan.name} is a scan`,
+      [
+        ...(scan.chars ? [{ label: 'Attach its text only', value: 'text', sub: 'The little there is' }] : []),
+        ...(tools ? [{ label: 'Attach the file anyway', value: 'file', sub: 'The assistant can work on it with its tools, e.g. install text recognition in Linux' }] : []),
+        ...(conv?.acp ? [] : [{ label: 'Pick another model…', value: 'model', sub: 'One with the vision badge – then attach the file again' }]),
+      ],
+      `${what}. ${conv?.acp ? 'This agent takes text only' : `${m?.name || 'This model'} can't see pictures`}, and the app has no text recognition of its own.`,
+    );
+    if (pick === 'text') return [scanTextFile(scan)];
+    if (pick === 'file') return [scanFile(scan)];
+    if (pick === 'model') openModels();
+    return [];
+  }
+  const price = cc ? 0 : modelPrice(state.models, m?.id).p.input?.price;
+  const ctx = m?.limit?.context;
+  const fits = (k) => (ctx && k * SCAN_PAGE_TOKENS > ctx * 0.8 ? ' – may not fit this model’s memory' : '');
+  const label = (k) => (k === n ? (n === 1 ? 'Attach the page' : `All ${n} pages`) : `The first ${k} pages`);
+  const pick = await chooseOne(
+    `${scan.name} is a scan`,
+    [
+      ...scanPresets(n).map((k) => ({ label: label(k), value: k, sub: scanCost(k, price) + fits(k) })),
+      ...(n > 1 ? [{ label: 'Choose pages…', value: 'some', sub: `Like 1-3, 7 – at most ${SCAN_MAX_PAGES} at a time` }] : []),
+      ...(scan.chars ? [{ label: 'Attach its text only', value: 'text', sub: 'The little there is' }] : []),
+    ],
+    `${what}, so the model gets them as pictures. Pictures go along with your newest two messages that have some, so they count more than once.`,
+  );
+  if (pick === null) return [];
+  if (pick === 'text') return [scanTextFile(scan)];
+  let pages = pick === 'some' ? null : Array.from({ length: pick }, (_, i) => i + 1);
+  let typed = '';
+  let hint = `Pages 1 to ${n}, each about ${SCAN_PAGE_TOKENS.toLocaleString('en-US')} tokens.`;
+  while (!pages) {
+    typed = await askText('Which pages?', typed, { hint, placeholder: '1-3, 7', ok: 'Attach' });
+    if (typed === null) return [];
+    try {
+      pages = parsePages(typed, n);
+    } catch (e) {
+      hint = e.message; // asked again, with what was wrong
+    }
+  }
+  return scanAttachments(scan, pages, { onPage: (i, of) => of > 1 && toast(`Drawing page ${i} of ${of}…`, 4000) }).then((list) => {
+    toast(`${scan.name}: page${pages.length === 1 ? '' : 's'} ${pageRanges(pages)} attached, ${fmtBytes(list.reduce((s, a) => s + (a.kind === 'image' ? a.bytes.length : 0), 0))}`, 2500);
+    return list;
+  });
+}
+const scanTextFile = (scan) => ({ kind: 'file', name: scan.name, size: scan.size, lang: '', text: scan.text, note: `PDF, ${scan.pageCount} pages, mostly pictures – only its text`, truncated: false, ...(scan.inFolder ? {} : { bytes: scan.bytes, textCopy: true }) });
+/** A PDF too big to attach that is a scan (most are over 10 MB): read from the chat's folder, where Android put it. → attachments, or null */
+async function bigScan(conv, f) {
+  if (!/\.pdf$/i.test(f.name) || f.size > 80 * 1024 * 1024) return null;
+  try {
+    const bytes = await readChatFile(workDir(conv.id), `uploads/${f.name}`);
+    const r = await pdfBytesToText(bytes.slice(), 4000);
+    if (!looksScanned(r.chars, r.pagesRead)) return null;
+    const list = await askScan(conv, { name: f.name, size: f.size, bytes, pageCount: r.pageCount, chars: 0, text: '', inFolder: true });
+    return list.length ? list : null; // closed: the file is in the folder all the same
+  } catch {
+    return null; // not a PDF pdf.js can open: the plain note about the file
+  }
+}
 export async function attachFiles(picked) {
   const errors = [];
+  const conv = state.current; // the chat they are for: reading a big one takes a moment
   attaching++;
   renderAttachments();
   for (const f of picked) {
     try {
       // a binary data file is refused only in a chat without tools: with them it goes to the workspace (decision 275)
-      state.pending.push(await readAttachment(f, { allowImages: !!hooks.ccShown?.() || supportsImages(hooks.chatModel()), tools: !state.current || toolsOn(state.current) }));
+      const att = await readAttachment(f, { allowImages: !!hooks.ccShown?.() || supportsImages(hooks.chatModel()), tools: !state.current || toolsOn(state.current), scans: true });
+      const list = att.kind === 'scan' ? await askScan(conv, att) : [att];
+      // you went to another chat meanwhile: it waits in the chat it was picked for (decision 603)
+      if (state.current === conv || !hooks.keepAttached?.(conv, ...list)) state.pending.push(...list);
     } catch (err) {
       errors.push(err.message || `Could not read ${f.name}`);
     }
@@ -467,6 +605,25 @@ async function openFilePreview(f) {
   openSheet('#preview-sheet', true);
 }
 
+/** Words quoted from the chat, waiting to go with your message (decision 609). */
+function quoteChip(q, onRemove) {
+  const chip = el('div', 'file-chip quote-chip');
+  if (q.src) {
+    // an element you pointed at in the page preview (decision 615)
+    const img = el('img', 'quote-pic');
+    img.src = q.src;
+    img.alt = '';
+    chip.append(img);
+  }
+  chip.append(el('div', 'quote-text', (q.label || q.text).replace(/\s+/g, ' ').slice(0, 200)));
+  chip.title = q.text.slice(0, 1000);
+  const x = el('button', 'file-x', '×');
+  x.setAttribute('aria-label', 'Remove the quote');
+  x.onclick = onRemove;
+  chip.append(x);
+  return chip;
+}
+
 function renderAttachments() {
   setTimeout(() => hooks.updateSend?.(), 0);
   const a = $('#attachments');
@@ -484,7 +641,8 @@ function renderAttachments() {
       x.onclick = remove;
       t.append(img, x);
       a.append(t);
-    } else a.append(fileChip(att, remove));
+    } else if (att.kind === 'quote') a.append(quoteChip(att, remove));
+    else a.append(fileChip(att, remove));
   });
   if (attaching) a.append(el('div', 'file-chip loading', 'Reading…'));
   const tokens = state.pending.reduce((n, x) => n + (x.text && !(x.zip && toolsOn()) ? approxTokens(x.text) : 0), 0);
@@ -521,7 +679,9 @@ function updateModelUI() {
   const opts = effortOptions(m);
   const eb = $('#effort-btn');
   eb.hidden = !opts.length;
-  const cur = here ? here.effort : state.settings.effort?.[m?.id];
+  // an agent's roleplay: its preset's effort, as the nearest level this model has (decision 608)
+  const byPreset = cc && hooks.agentEffort?.(state.current, cc.ccValue ?? cc.value);
+  const cur = here ? here.effort : byPreset ? mapEffort(byPreset.effort, { levels: opts, hasDefault: true }) : state.settings.effort?.[m?.id];
   // a phone model thinks only when asked (decision 300): its default is off
   eb.textContent = `🧠 ${opts.includes(cur) ? effortLabel(cur, m).toLowerCase() : m?.source === 'local' ? 'off' : 'default'}`;
   eb.title = `Thinking for ${m?.name || 'this model'}`;
@@ -538,12 +698,14 @@ $('#effort-btn').onclick = async () => {
   const here = cc ? null : hooks.modelHere?.();
   const m = shownModel();
   if (!m) return;
-  // the preset's effort counts in its roleplays unless a model is picked for the chat (effortFor)
-  if (here?.preset?.effort && here.by !== 'pin') {
-    const v = await chooseOne(`🧠 Thinking – ${m.name}`, [{ label: 'Edit the preset…', sub: 'Settings › Roleplay presets', value: 'edit' }], `The roleplay preset “${here.preset.name}” sets it to ${here.preset.effort} in this chat. Pick another model for this chat to set it here.`);
+  // the preset's effort counts in its roleplays unless a model is picked for the chat (effortFor) – on an agent: unless
+  // the preset names another model than the chat's (hooks.agentEffort)
+  const preset = cc ? hooks.agentEffort?.(state.current, cc.ccValue ?? cc.value)?.preset : here?.by !== 'pin' && here?.preset?.effort ? here.preset : null;
+  if (preset) {
+    const v = await chooseOne(`🧠 Thinking – ${m.name}`, [{ label: 'Edit the preset…', sub: 'Settings › Roleplay presets', value: 'edit' }], `The roleplay preset “${preset.name}” sets it to ${preset.effort} in this chat. ${cc && !preset.model ? 'Take it out of the preset' : 'Pick another model for this chat'} to set it here.`);
     if (v === 'edit') {
       openSettings('rppreset');
-      fillPresetPage(here.preset.id); // the chat's preset, not the default one
+      fillPresetPage(preset.id); // the chat's preset, not the default one
     }
     return;
   }
@@ -690,6 +852,9 @@ hooks.favStar = favStar;
 
 /** A Claude model from a provider (claude-…, anthropic/claude-…), not Claude Code. */
 const isClaudeModel = (m) => /(^|\/)claude[-.]/i.test(String(m?.apiModel || m?.id || '').split(':').pop());
+/** The agent a chip stands for (its key), once it is there; and how many models all of them have. */
+const agentHere = (key) => (hooks.eachPhoneAgent?.() || []).find((a) => a.key === key) || null;
+const agentModels = (onlyFav = false) => (hooks.eachPhoneAgent?.() || []).reduce((n, a) => n + a.modelCount(onlyFav), 0);
 const MODEL_FILTERS = {
   all: ['All', () => true],
   fav: ['★ Favorites', (m) => isFav(m.id)],
@@ -698,7 +863,8 @@ const MODEL_FILTERS = {
   // every Claude: the user's own Claude Code in Linux (ccmodels-ui.js – its models are not in state.models) and Claude
   // models from a provider (an Anthropic key, OpenRouter…), so the chip is there in a roleplay too (decision 237)
   claude: ['Claude', (m) => isClaudeModel(m)],
-  agy: ['Antigravity', () => false], // the user's own Antigravity in Linux (decision 595): its models are not in state.models
+  // the user's own Antigravity and Codex in Linux (decisions 595, 601): their models are not in state.models
+  ...Object.fromEntries(PHONE_AGENTS.map((a) => [a.key, [a.name, () => false]])),
   free: ['Free', isFree],
   new: ['New', isNew],
   vision: ['Vision', (m) => supportsImages(m)],
@@ -727,7 +893,7 @@ function renderModelFilters() {
   bar.innerHTML = '';
   for (const [key, [label, fn]] of Object.entries(modelFilters())) {
     // Claude Code's models count under Claude, and under Reasoning and Vision (they all think and see pictures)
-    const n = key === 'claude' ? (hooks.ccModelCount?.() || 0) + state.models.filter(fn).length : key === 'agy' ? hooks.agyModelCount?.() || 0 : key === 'fav' ? state.models.filter(fn).length + (hooks.ccFavCount?.() || 0) + (hooks.agyModelCount?.(true) || 0) : state.models.filter(fn).length + (CC_TOO.has(key) ? (hooks.ccModelCount?.() || 0) + (hooks.agyModelCount?.() || 0) : 0);
+    const n = key === 'claude' ? (hooks.ccModelCount?.() || 0) + state.models.filter(fn).length : agentHere(key) ? agentHere(key).modelCount() : key === 'fav' ? state.models.filter(fn).length + (hooks.ccFavCount?.() || 0) + agentModels(true) : state.models.filter(fn).length + (CC_TOO.has(key) ? (hooks.ccModelCount?.() || 0) + agentModels() : 0);
     // Favorites is always there: it says how to add one; Local too where models can run on the phone (it says how to get one)
     if (key !== 'all' && key !== 'fav' && !n && !(key === 'local' && hooks.onDevicePossible?.())) continue;
     const b = el('button', 'filter-chip' + (modelFilter === key ? ' active' : '') + (key === 'fav' ? ' fav' : '') + (key === 'local' ? ' local' : ''), key === 'all' || (!n && (key === 'fav' || key === 'local')) ? label : `${label} ${n}`);
@@ -744,7 +910,7 @@ function renderModelList() {
   const list = $('#model-list');
   list.innerHTML = '';
   const filters = modelFilters();
-  if (!filters[modelFilter] || (modelFilter === 'claude' ? !hooks.ccModelCount?.() && !state.models.some(isClaudeModel) : modelFilter === 'agy' ? !hooks.agyModelCount?.() : modelFilter !== 'all' && modelFilter !== 'fav' && !(modelFilter === 'local' && hooks.onDevicePossible?.()) && !state.models.some(filters[modelFilter][1]) && !(CC_TOO.has(modelFilter) && hooks.ccModelCount?.()))) modelFilter = 'all';
+  if (!filters[modelFilter] || (modelFilter === 'claude' ? !hooks.ccModelCount?.() && !state.models.some(isClaudeModel) : agentHere(modelFilter) ? !agentHere(modelFilter).modelCount() : modelFilter !== 'all' && modelFilter !== 'fav' && !(modelFilter === 'local' && hooks.onDevicePossible?.()) && !state.models.some(filters[modelFilter][1]) && !(CC_TOO.has(modelFilter) && hooks.ccModelCount?.()))) modelFilter = 'all';
   renderModelFilters();
   // Local: the phone's models, and the way to download more or change their settings
   if (modelFilter === 'local') {
@@ -777,8 +943,8 @@ function renderModelList() {
     }
     if (!state.models.some((m) => m.source === 'local')) return;
   }
-  if (modelFilter === 'agy') {
-    hooks.renderAgyModels?.(list, q, shownModel());
+  if (agentHere(modelFilter)) {
+    agentHere(modelFilter).renderModels(list, q, shownModel());
     if (!list.childElementCount) list.append(el('p', 'hint pad', 'No matches.'));
     return;
   }
@@ -800,7 +966,7 @@ function renderModelList() {
   // elsewhere its models are in the same A–Z as the others (their "claude" badge tells them apart); under Favorites
   // only the starred ones
   const cc = CC_TOO.has(modelFilter) || modelFilter === 'fav' ? hooks.ccModelRows?.(q, shownModel(), { onlyFav: modelFilter === 'fav' }) || { notes: [], rows: [] } : { notes: [], rows: [] };
-  if (CC_TOO.has(modelFilter) || modelFilter === 'fav') cc.rows.push(...(hooks.agyModelRows?.(q, shownModel(), { onlyFav: modelFilter === 'fav' }) || [])); // Antigravity's (decision 589)
+  if (CC_TOO.has(modelFilter) || modelFilter === 'fav') for (const a of hooks.eachPhoneAgent?.() || []) cc.rows.push(...a.modelRows(q, shownModel(), { onlyFav: modelFilter === 'fav' })); // Antigravity's (decision 589), Codex's (601)
   if (modelFilter === 'fav' && !cc.rows.length && !state.models.some((m) => isFav(m.id))) {
     list.append(el('p', 'hint pad', 'No favorites yet – tap ☆ on a model to keep it here.'));
     return;
@@ -841,7 +1007,7 @@ function renderModelList() {
     if (m.open_weights) badges.append(el('span', 'badge', 'open'));
     const c = m.cost?.text;
     if (c?.input?.price != null && !isFree(m))
-      badges.append(el('span', 'badge dim', `$${c.input.price}/$${c.output?.price ?? '?'} /M`));
+      badges.append(Object.assign(el('span', 'badge dim', `$${c.input.price}/$${c.output?.price ?? '?'} /M`), m.cost.asOf ? { title: `Input / output per million tokens, ${pricesAsOf(m.cost.asOf)}` } : {}));
     b.append(badges);
     if (m.description) b.append(el('div', 'model-desc', m.description));
     if (isContributor(m)) b.append(el('div', 'model-desc warn', 'Needs “Allow paid endpoints that train on request data” in the OpenCode Console → Settings → Privacy.'));
@@ -858,6 +1024,7 @@ function renderModelList() {
         if (state.current.messages.some((x) => !x.greeting)) persist();
         const who = (ccPreset ? isCcModel(here?.preset?.model) : here.baseBy === 'preset') ? `its preset “${here.preset?.name}”` : here.persona?.name || 'its character';
         if (ccPreset) toast(`${m.name} for this chat – ${who} picks Claude Code elsewhere`);
+        else if (!here.base) toast(`${m.name} for this chat`); // its folder's model picked over (decision 614)
         else if (m.id !== here.base) toast(`${m.name} for this chat – ${who} picks ${modelNameOf(here.base)} elsewhere`);
         updateModelUI();
         openSheet('#model-sheet', false);
@@ -879,7 +1046,7 @@ function openModels() {
   openSheet('#model-sheet', true);
   refreshModels(true);
   hooks.ccPickerOpened?.();
-  hooks.agyPickerOpened?.();
+  for (const a of hooks.eachPhoneAgent?.() || []) a.pickerOpened();
 }
 hooks.renderModelList = () => renderModelList();
 $('#model-btn').onclick = openModels;
@@ -887,6 +1054,6 @@ $('#model-search').addEventListener('input', renderModelList);
 
 export { attaching, fileChip, hideSlash, openModels, refreshModels, renderAttachments, updateModelUI, updateSlash };
 
-// ``` + language in the message box: code box with a preview
+// ``` in the message box: its lines are tinted as a code box
 const fence = setupFence($('#input'), { onChange: () => (autoGrow(), hooks.updateSend?.())});
 hooks.refreshFence = fence.refresh;

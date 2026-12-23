@@ -50,6 +50,26 @@ public class StorageSizeTest {
         assertEquals(0, ModelStorePlugin.claudeExtras(new File(claude, "projects/missing")).size());
     }
 
+    /** Decision 625: Antigravity's and Codex's saved chats, by the id in the name; what has none is not taken for one. */
+    @Test
+    public void anotherAgentsChatsById() throws Exception {
+        String a = "0199a213-81a0-7b6c-9a55-3c1d5e7f9a01";
+        String b = "0199a213-81a0-7b6c-9a55-3c1d5e7f9a02";
+        File top = Files.createTempDirectory("ag").toFile();
+        File day = new File(top, "sessions/2026/12/23");
+        File flat = new File(top, "conversations");
+        day.mkdirs();
+        new File(flat, b).mkdirs();
+        Files.write(new File(day, "rollout-2026-12-23T08-00-00-" + a + ".jsonl").toPath(), new byte[100]);
+        Files.write(new File(day, "notes.txt").toPath(), new byte[7]);
+        Files.write(new File(flat, a + ".db").toPath(), new byte[10]);
+        Files.write(new File(flat, a + ".db-wal").toPath(), new byte[5]);
+        Files.write(new File(flat, b + "/x.bin").toPath(), new byte[3]);
+        link(new File(flat, "loop"), flat.getPath()); // never followed
+        java.util.Map<String, Long> got = ModelStorePlugin.sessionSizes(flat, new File(top, "sessions"), new File(top, "missing"));
+        assertEquals("{" + a + "=115, " + b + "=3}", got.toString());
+    }
+
     private static void link(File at, String to) throws Exception {
         Files.createSymbolicLink(at.toPath(), java.nio.file.Paths.get(to));
     }

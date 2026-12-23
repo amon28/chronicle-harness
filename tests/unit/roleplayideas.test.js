@@ -38,7 +38,7 @@ describe('lorebook (571)', () => {
   it('an entry that fits by meaning comes without its keyword', () => {
     const b = book(entry({ id: 'k', keys: ['Aldric'], content: 'THE KING' }));
     expect(text(activeLore([b], 'who rules here?'))).not.toContain('THE KING');
-    expect(text(activeLore([b], 'who rules here?', { near: new Set(['k']) }))).toContain('THE KING');
+    expect(text(activeLore([b], 'who rules here?', { near: new Map([['k', 0.5]]) }))).toContain('THE KING');
   });
   it('groups survive SillyTavern export and import', () => {
     const back = importLorebook(JSON.parse(JSON.stringify(worldInfoJson({ ...book(wolves), byMeaning: true }))));

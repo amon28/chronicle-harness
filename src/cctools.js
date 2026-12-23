@@ -3,6 +3,7 @@
 // Claude Code's session/new as they are. Pure.
 import { parseHeaders, slug } from './mcp.js';
 import { isFree, modelVia } from './models.js';
+import { pricesAsOf } from './claudeprices.js';
 import { isCcModelId } from './ccmodels.js';
 import { ORIGIN_MODEL } from './cctask.js';
 
@@ -11,8 +12,9 @@ export const SERVER = 'chronicle';
 /**
  * The phone and app tools Claude Code does not have itself. Not here: Chronicle's file, shell and Python tools
  * (Claude Code has Bash/Read/Edit/Write in the same Linux), fetch_url (it has WebFetch), delegate and ask_user (it has
- * its own subagents and questions), goals, scripts, plans, manage_mcp (Claude Code's server list is part of its
- * session: changing it from inside would start a new one). The creator tools are here since decision 250: making
+ * its own subagents and questions), goals, scripts, plans. manage_mcp since decision 608: its server list is part of
+ * its session, so a change counts from the next message (the session is copied with the new list, decision 556) – the
+ * tool's answer says so; a session one of the app's models started does not get it (mcpToolList). The creator tools are here since decision 250: making
  * personas, characters and lorebooks, each save shown to the user for approval as for any model. schedule_task since
  * decision 390: a scheduled run of a Claude Code chat goes to Claude Code (decision 287), so it can set its own.
  */
@@ -72,6 +74,7 @@ export const CC_TOOLS = new Set([
   'edit_lorebook',
   'read_lorebook',
   'shortcuts',
+  'manage_mcp', // decision 608: every change asks the user
   'app_settings', // decision 577
   'manage_chats',
   'save_mod', // decision 581: the install screen always comes first
@@ -100,16 +103,20 @@ export function ccSkillNote(name, copied, enabled = true) {
 }
 
 /** The app's tool definitions (toolDefs for the chat's switches) → the MCP tools a Claude Code chat gets. */
-export function mcpToolList(defs) {
+export function mcpToolList(defs, { origin = '' } = {}) {
   const out = [];
   for (const d of defs || []) {
     const f = d?.function;
     if (!f || !CC_TOOLS.has(f.name) || out.some((t) => t.name === f.name)) continue;
+    // a task another model handed over changes no servers (decision 608), and reads or answers nobody's messages (622)
+    if (origin === ORIGIN_MODEL && ['manage_mcp', 'notifications', 'messages'].includes(f.name)) continue;
     const schema = f.parameters && typeof f.parameters === 'object' ? { ...f.parameters } : { type: 'object', properties: {} };
     if (schema.type !== 'object') schema.type = 'object';
     schema.properties ||= {};
     // Claude Code has no use_skill: it reads a skill as Chronicle copied it into its skills folder (decision 339)
-    const description = String(f.description || f.name).replace('Call use_skill first to see the current text.', 'Read ~/.claude/skills/<name>/SKILL.md first to see the current text.');
+    const description = String(f.description || f.name)
+      .replace('Call use_skill first to see the current text.', 'Read ~/.claude/skills/<name>/SKILL.md first to see the current text.')
+      .replace('each adds tools named mcp_<server>_<tool>.', 'each adds tools you see as mcp__<server>__<tool>. A change counts from the user’s next message, not in this turn.');
     out.push({ name: f.name, description: description.slice(0, 2000), inputSchema: schema });
   }
   return out;
@@ -120,7 +127,7 @@ export function mcpToolList(defs) {
  * creator tools follow the chat's switch (decision 250); saving and editing skills follow the persona's Skills switch
  * (decision 339: skillsOn false when its toolset turns Skills off).
  */
-export const ccEnabled = (enabled, toolsOn, skillsOn = true) => (toolsOn ? { ...enabled, noLan: true, shell: false, python: false, delegate: false, advisor: false, planMode: false, claudecode: false, antigravity: false, skills: skillsOn ? enabled.skills || [] : false, vision: true } : null);
+export const ccEnabled = (enabled, toolsOn, skillsOn = true) => (toolsOn ? { ...enabled, noLan: true, shell: false, python: false, delegate: false, advisor: false, planMode: false, claudecode: false, antigravity: false, codex: false, skills: skillsOn ? enabled.skills || [] : false, vision: true } : null);
 
 // ---------- Claude Code calls Chronicle's models (decision 167) ----------
 /**
@@ -179,7 +186,7 @@ export function listModelsText(models, helperId = '', { query = '', offset = 0, 
   const page = list.slice(from, from + 80);
   const lines = page.map((m) => {
     const c = m.cost?.text;
-    const price = isFree(m) || m.source === 'local' ? 'free' : c?.input?.price != null ? `$${c.input.price} in / $${c.output?.price ?? '?'} out per M tokens` : m.anthropic ? "Anthropic's API prices" : 'price unknown';
+    const price = isFree(m) || m.source === 'local' ? 'free' : c?.input?.price != null ? `$${c.input.price} in / $${c.output?.price ?? '?'} out per M tokens${m.cost.asOf ? ` (${pricesAsOf(m.cost.asOf)})` : ''}` : m.anthropic ? "Anthropic's API prices" : 'price unknown';
     const sees = m.capabilities?.image?.input?.supported || m.modalities?.input?.includes?.('image');
     const bits = [m.limit?.context ? `${Math.round(m.limit.context / 1000)}K context` : '', sees ? 'sees images' : 'text only', m.capabilities?.tools?.supported === false ? 'no tools' : '', price].filter(Boolean);
     return `- ${m.id}${m.name && m.name !== m.id ? ` (${m.name})` : ''}${m.id === helperId ? ' [helper model – the default]' : ''}: ${bits.join(', ')} · via ${modelVia(m)}`;
@@ -250,6 +257,9 @@ export function userServers(servers, { on = true } = {}) {
   }
   return { list, deny };
 }
+
+/** The name one of those servers has in an agent's session (its tools are mcp__<name>__…), '' when it is not in it. */
+export const serverNameFor = (servers, sv) => (sv?.enabled === false ? '' : userServers((servers || []).slice(0, (servers || []).indexOf(sv) + 1)).list.at(-1)?.name || '');
 
 /** The line in the persona text that says the tools are there. */
 export const toolsLine = (names, cwd = '', claude = true) =>

@@ -2,6 +2,7 @@
 import { alternates, flattenTree, forkTree } from '../storymap.js';
 import { openSheet, selectConv } from './chatlist.js';
 import { $, el, hooks, state } from './core.js';
+import { titleById } from './lock-ui.js';
 
 function render() {
   const conv = state.current;
@@ -12,7 +13,7 @@ function render() {
   for (const n of tree) {
     const b = el('button', `smap-node${n.current ? ' current' : ''}`);
     b.style.paddingLeft = 12 + n.depth * 18 + 'px';
-    b.append(el('span', 'smap-dot', n.current ? '●' : n.depth ? '└' : '○'), el('span', 'smap-title', n.title), el('span', 'dim', `  ${n.messages} msg${n.at != null ? ` · forked after #${n.at + 1}` : ''}`));
+    b.append(el('span', 'smap-dot', n.current ? '●' : n.depth ? '└' : '○'), el('span', 'smap-title', titleById(n.id, n.title)), el('span', 'dim', `  ${n.messages} msg${n.at != null ? ` · forked after #${n.at + 1}` : ''}`));
     b.onclick = () => {
       if (n.current) return;
       openSheet('#smap-sheet', false);

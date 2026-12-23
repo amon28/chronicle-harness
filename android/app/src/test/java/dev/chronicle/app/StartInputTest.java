@@ -126,4 +126,19 @@ public class StartInputTest {
         assertTrue(shared.exists());
         assertEquals(0L, StartInput.dropCopies(root, shared));
     }
+
+    /** Decision 606: an encoder still being copied in is not used, and the one before it stays until the new one is whole. */
+    @Test
+    public void anEncoderComingInIsNotUsedYet() throws Exception {
+        java.io.File shared = java.nio.file.Files.createTempDirectory("enc").toFile();
+        java.io.File enc = new java.io.File(shared, "enc.bin"), coming = new java.io.File(shared, ".enc.bin.importing");
+        java.nio.file.Files.write(coming.toPath(), "hal".getBytes());
+        assertEquals(null, StartInput.encoderFor(null, shared));
+        java.nio.file.Files.write(enc.toPath(), "old".getBytes());
+        assertEquals(enc, StartInput.encoderFor(null, shared));
+        java.nio.file.Files.write(coming.toPath(), "half and the rest".getBytes());
+        StartInput.place(coming, enc);
+        assertEquals("half and the rest", new String(java.nio.file.Files.readAllBytes(enc.toPath())));
+        assertEquals(1, shared.list().length);
+    }
 }

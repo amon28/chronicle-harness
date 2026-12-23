@@ -4,6 +4,7 @@ import { wsPut, wsDelete, wsList, looksText, bytesToText, cleanPath, sandbox } f
 import { shellOnly } from './shellfs.js';
 import { parsePatch, applyHunks } from './patch.js';
 import { repoMap } from './repomap.js';
+import { findSymbol, formatSymbol, langOf } from './findsymbol.js';
 import { applyEdits, editPreview, sliceLines, globFiles, grepFiles, formatGrep, markSeen, seenState, checkSyntaxLocal, pythonFile } from './codeedit.js';
 import { canUseShell, shellStatus, runShell, plain } from './shell.js';
 import { lineDiff, collapseDiff } from './diff.js';
@@ -61,6 +62,17 @@ export const codeDefs = () => [
     { path: { type: 'string', description: 'Only under this folder' }, max_files: { type: 'integer', description: 'Default 200' } },
   ),
   fn(
+    'find_symbol',
+    'Where a function, class, variable or type is defined in the code of /workspace, and where it is used: definitions first, then the uses by file. Better than grep_files for a name in code: comments, strings and longer names that contain it are left out. JS/TS, Python, Java/Kotlin, C/C++, Go, Rust. Use it before you rename or change something others call.',
+    {
+      name: { type: 'string', description: 'The name as it stands in the code, e.g. formatDate' },
+      path: { type: 'string', description: 'Only under this folder, or in this file' },
+      only: { type: 'string', enum: ['all', 'definitions'], description: 'Default all' },
+      max_results: { type: 'integer', description: 'Lines at most (default 80, at most 300)' },
+    },
+    ['name'],
+  ),
+  fn(
     'move_file',
     'Rename or move a file (any kind, images and zips too) or a whole folder in /workspace; with copy: true it is copied instead. The destination must not exist unless overwrite is true.',
     { from: { type: 'string' }, to: { type: 'string' }, copy: { type: 'boolean' }, overwrite: { type: 'boolean' } },
@@ -71,7 +83,7 @@ export const codeDefs = () => [
 ];
 
 export const codePrompt = () =>
-  '- Editing files: change existing files with edit_file (exact old_text → new_text, several edits at once), not by rewriting them with write_file. Read the part you will change first (read_file with start_line/end_line shows line numbers – leave the "  12│ " prefix out of old_text). Find things with grep_files and glob_files instead of reading whole files (start with output "files" to see where something is); in an unfamiliar project start with repo_map (files and their functions/classes with line numbers). To change several files at once (or add, move and delete files together) use apply_patch. write_file refuses to replace a file that changed since you last read it (the shell, Python or the user edited it) – read it again, or pass overwrite: true if replacing it is really what you want. Every write is syntax-checked (JSON, JavaScript, Python): fix a reported problem before moving on.';
+  '- Editing files: change existing files with edit_file (exact old_text → new_text, several edits at once), not by rewriting them with write_file. Read the part you will change first (read_file with start_line/end_line shows line numbers – leave the "  12│ " prefix out of old_text). Find things with grep_files and glob_files instead of reading whole files (start with output "files" to see where something is); where a name is defined and who uses it: find_symbol; in an unfamiliar project start with repo_map (files and their functions/classes with line numbers). To change several files at once (or add, move and delete files together) use apply_patch. write_file refuses to replace a file that changed since you last read it (the shell, Python or the user edited it) – read it again, or pass overwrite: true if replacing it is really what you want. Every write is syntax-checked (JSON, JavaScript, Python): fix a reported problem before moving on.';
 
 const under = (dir) => (f) => !dir || f.path === dir || f.path.startsWith(dir + '/');
 const textOf = (w, p) => {
@@ -281,6 +293,13 @@ export async function runCodeTool(name, args, ctx, w) {
     const list = wsList(w).filter(under(dir));
     const r = repoMap(list.map((f) => f.path), (p) => textOf(w, p), { maxFiles: Math.max(10, Math.min(1000, Number(args.max_files) || 200)) });
     return { ok: true, result: r.text, display: { path: dir || '/workspace', count: r.files } };
+  }
+  if (name === 'find_symbol') {
+    const dir = cleanPath(args.path || '');
+    const { files, skipped } = searchable(wsList(w).filter((f) => langOf(f.path) && under(dir)(f)), dir, '');
+    const r = findSymbol(files, (p) => textOf(w, p), args.name);
+    for (const x of [...r.defs, ...r.uses]) markSeen(w, x.path); // as grep_files does
+    return { ok: true, result: formatSymbol(r, { max: Math.max(10, Math.min(300, Number(args.max_results) || 80)), only: args.only }) + skippedNote(skipped), display: { path: r.name, count: r.defs.length + r.uses.length } };
   }
   if (name === 'glob_files') {
     const dir = cleanPath(args.path || '');

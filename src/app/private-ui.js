@@ -35,7 +35,13 @@ function unattended(conv, o = {}) {
   if (users.at(-1)?.scheduled) return true;
   return !!conv.automation && users.length <= 1;
 }
-hooks.privateCtx = (conv, o = {}) => ({ notify: Notify, messages: Messages, geofence: Geofence, unattended: unattended(conv, o), allTasks: () => (state.convs || []).flatMap((c) => c.schedules || []) });
+/** A reply you did not ask for: written first, gone on by itself, begun by another chat or a job. It answers nobody's message in your name. */
+function unasked(conv, o = {}) {
+  const now = conv.messages?.findLast((m) => m.role === 'assistant');
+  const last = conv.messages?.findLast((m) => m.role === 'user');
+  return !!o.origin || !!(now?.streaming && (now.proactive || now.unprompted || now.autoTurn)) || !!(last?.startedBy || last?.fromApp);
+}
+hooks.privateCtx = (conv, o = {}) => ({ notify: Notify, messages: Messages, geofence: Geofence, unattended: unattended(conv, o), unasked: unasked(conv, o), allTasks: () => (state.convs || []).flatMap((c) => c.schedules || []) });
 
 // ---------- triggers: to Android, and back ----------
 
@@ -89,7 +95,7 @@ hooks.pullTriggers = async () => {
 const available = !!(Notify || Messages || Geofence);
 function summary() {
   const p = priv();
-  const on = [p.notifications && 'notifications', p.messages && 'texts & calls', p.places && 'place triggers'].filter(Boolean);
+  const on = [p.notifications && (p.replies ? 'notifications & replies' : 'notifications'), p.messages && 'texts & calls', p.places && 'place triggers'].filter(Boolean);
   const s = $('#open-private-sum');
   if (s) s.textContent = on.length ? `On: ${on.join(', ')}` : 'Notifications, texts & calls, place triggers – all off';
 }
@@ -174,6 +180,7 @@ async function notifySection(box) {
   }
   sec.append(list, el('div', 'row gap-sm wrap'));
   sec.lastChild.append(button('↻ Refresh', () => render()));
+  sec.append(toggle('priv-replies', 'Let it answer messages, too (off: it only reads). It writes into the notification’s Reply box, so the message goes out as you. You see the exact words and who gets them, and it asks every time, in Bypass too. Never in scheduled checks or by helper agents', p.replies, (on) => setPriv({ replies: on }), true));
   sec.append(toggle('priv-codes', 'Show one-time codes to the assistant (off: a code such as 123456 near “code”, “OTP” or “verification” becomes [code hidden], in notifications and texts)', p.showCodes, (on) => setPriv({ showCodes: on }), true));
   box.append(sec);
 }

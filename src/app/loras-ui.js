@@ -61,6 +61,14 @@ function setInfo(file, patch) {
   else all[file] = { ...(all[file] || {}), ...patch };
   saveSettings(state.settings);
 }
+/** A LoRA's file is gone: out of the picks and the list, with what was looked up. keepWords: moved, not deleted – your words wait for it. */
+export async function forgetLora(file, { keepWords = false } = {}) {
+  if (!keepWords) setTypedWords(file, []);
+  setInfo(file, null);
+  setPicked(lorasPicked().filter((p) => p.file !== file));
+  opened.delete(file);
+  await loadLibrary().catch(() => {});
+}
 const civGet = (url) => (globalThis.__ocmCivitaiGet || httpRequest)(url, { timeoutMs: 30000 });
 /** The file's SHA-256: kept from before while its size and date are the same, else read (a few seconds). */
 async function hashOf(x) {
@@ -462,11 +470,7 @@ function renderLibrary() {
     del.onclick = async () => {
       if (!(await confirmSheet(`Delete ${loraLabel(x.file)} from this phone?`, 'Pictures made with it stay.'))) return;
       await Dream.deleteLora({ file: x.file }).catch((e) => toast(e?.message || String(e)));
-      setTypedWords(x.file, []);
-      setInfo(x.file, null);
-      setPicked(lorasPicked().filter((p) => p.file !== x.file));
-      opened.delete(x.file);
-      await loadLibrary();
+      await forgetLora(x.file);
       renderLibrary();
     };
     const more = el('button', 'icon-btn small od-lora-more', isOpen ? '⌃' : '⌄');

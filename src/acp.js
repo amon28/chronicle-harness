@@ -1,3 +1,4 @@
+import { cleanReply, withoutEmoji } from './rpmarks.js';
 /**
  * A client for the Agent Client Protocol (ACP), through acp-bridge on a PC: Chronicle is the "editor", the PC agent
  * (Claude Code, Gemini CLI, Goose, OpenCode…) does the work there. JSON-RPC both ways: our requests (initialize,
@@ -5,7 +6,8 @@
  * We offer no file system or terminal to the agent: it works on the PC's own files.
  */
 /** The AIR extension of claude-agent-acp: with asyncTasks declared it reports background work (decision 284). */
-const ASYNC_TASKS_META = { jetbrains: { air: { version: 1, capabilities: ['asyncTasks'] } } };
+// (terminal_output_delta: Codex's adapter then sends a command's output, piece by piece – decision 601)
+const ASYNC_TASKS_META = { jetbrains: { air: { version: 1, capabilities: ['asyncTasks'] } }, terminal_output_delta: true };
 
 export class AcpClient {
   /** http(url, { method, headers, body, timeoutMs }) → { status, body } */
@@ -24,7 +26,9 @@ export class AcpClient {
     this.h = { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' };
     this.http = http;
     this.next = 0;
-    this.id = 1;
+    // not from 1 (decision 607): the bridge and the agent outlive this client, and the answer to an old turn, sent after
+    // the app was opened again, was taken for the answer to the new one with the same number
+    this.id = 1 + Math.floor(Math.random() * 1e9) * 1000;
     this.pending = new Map();
     this.onUpdate = () => {};
     this.onPermission = async () => null;
@@ -32,6 +36,7 @@ export class AcpClient {
     this.closed = false;
     this.info = null;
     this.configs = new Map(); // session id → its configOptions (model, effort, mode…), as the agent last sent them
+    this.calls = new Map(); // tool call id → what it was announced as (decision 601): a question about it may name only the id
     this.replaying = new Set(); // sessions whose session/load is under way (their history comes back as updates)
   }
   async post(msg, path = '/send') {
@@ -134,10 +139,12 @@ export class AcpClient {
       if (!m.error) return p.resolve(m.result);
       const e = new Error(m.error.message || 'The agent refused');
       e.code = m.error.code; // -32000: the agent needs a sign-in (done in the agent itself, never here)
+      if (m.error.data !== undefined) e.data = m.error.data; // a limit's reset time is in it (decision 608)
       return p.reject(e);
     }
     if (m.method === 'session/update') {
       const u = m.params?.update || {};
+      this.noteCall(u);
       if (u.sessionUpdate === 'config_option_update') this.keepConfig(m.params?.sessionId, { configOptions: u.configOptions });
       // a session being loaded replays its history as updates: said, so they are not taken for new work (decision 284)
       return this.onUpdate(u, m.params?.sessionId, this.replaying.has(m.params?.sessionId));
@@ -147,7 +154,7 @@ export class AcpClient {
       void (async () => {
         let optionId = null;
         try {
-          optionId = await this.onPermission(m.params);
+          optionId = await this.onPermission(this.withCall(m.params));
         } catch {
           optionId = null;
         }
@@ -165,6 +172,25 @@ export class AcpClient {
       return;
     }
     if (m.id != null && m.method) return this.post({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: `${m.method} is not offered by this client` } }).catch(() => {});
+  }
+  /** A tool call as it was announced, kept for a question about it (decision 601): title, input, kind, files. */
+  noteCall(u) {
+    if (!u.toolCallId || (u.sessionUpdate !== 'tool_call' && u.sessionUpdate !== 'tool_call_update')) return;
+    const was = this.calls.get(u.toolCallId) || {};
+    for (const k of ['title', 'kind', 'rawInput', 'locations']) if (u[k] != null) was[k] = u[k];
+    if (u._meta) was._meta = { ...was._meta, ...u._meta };
+    this.calls.delete(u.toolCallId);
+    if (u.status === 'completed' || u.status === 'failed') return;
+    this.calls.set(u.toolCallId, was);
+    if (this.calls.size > 200) this.calls.delete(this.calls.keys().next().value);
+  }
+  /** A permission question with what it leaves out: Codex asks about a tool of an MCP server by its id alone. */
+  withCall(p) {
+    const c = p?.toolCall;
+    const known = c?.toolCallId && this.calls.get(c.toolCallId);
+    if (!known) return p;
+    const said = Object.fromEntries(Object.entries(c).filter(([, v]) => v != null));
+    return { ...p, toolCall: { ...known, ...said, _meta: { ...known._meta, ...c._meta } } };
   }
   /**
    * One MCP request of the agent's (tools/list, tools/call on the bridge's /mcp): claimed first, so a request is
@@ -319,6 +345,34 @@ export class AcpClient {
   }
 }
 
+/**
+ * A command's output as Codex sends it (decision 601): not as content but beside it, in _meta – whole
+ * (terminal_output), or piece by piece (terminal_output_delta) – and how it ended (terminal_exit).
+ */
+function terminalOutput(u) {
+  const m = u?._meta;
+  if (!m) return {};
+  const whole = m.terminal_output?.data;
+  const more = m.terminal_output_delta?.data;
+  const code = m.terminal_exit?.exit_code;
+  return { ...(typeof whole === 'string' ? { output: whole } : typeof more === 'string' ? { more } : {}), ...(Number.isInteger(code) && code !== 0 ? { exit: code } : {}) };
+}
+/** The end of a command's output kept while it grows: both ends are shown, the middle of a long one is not. */
+const clip = (s, max = 4000) => (s.length > max ? `${s.slice(0, 2400)}\n…\n${s.slice(-(max - 2410))}` : s);
+const live = new WeakMap(); // tool card → its output so far, whole (up to 60,000 characters): cutting it as it grows would eat into it
+/** A tool card brought up to date with what an update says of it (its own fields win; output pieces are added). */
+export function mergeTool(card, t) {
+  const { more, exit, ...rest } = t;
+  Object.assign(card, rest);
+  if (more) {
+    const all = ((live.get(card) ?? card.output ?? '') + more).slice(-60000);
+    live.set(card, all);
+    card.output = clip(all);
+  }
+  if (exit != null) card.output = `${card.output ? card.output.replace(/\n+$/, '') + '\n' : ''}(exit code ${exit})`;
+  return card;
+}
+
 /** A session/update → what to change in the reply on screen: { text?, tool?: { id, title, status, kind } , plan? } */
 /** What a tool call produced, as text for its card: its text content, the files a diff touched (cut to 4000). */
 export function toolOutput(u) {
@@ -326,16 +380,19 @@ export function toolOutput(u) {
   for (const c of Array.isArray(u?.content) ? u.content : []) {
     if (c?.type === 'content' && c.content?.type === 'text' && c.content.text) parts.push(c.content.text);
     else if (c?.type === 'diff' && c.path) parts.push(`edited ${c.path}`);
+    // a picture Codex made (decision 601): where it saved it – the picture itself would be megabytes of text here
+    else if (c?.type === 'content' && c.content?.type === 'image') parts.push(c.content.uri ? `The image is saved at ${c.content.uri}` : '(a picture)');
   }
   // nothing as content (a failed MCP call is often reported only as rawOutput): its text or error, so the card says why
   if (!parts.length && u?.rawOutput != null) parts.push(rawText(u.rawOutput));
   const all = parts.filter(Boolean).join('\n');
   // both ends: what a long command came to is in its last lines (a push after the tests, decision 596)
-  return all.length > 4000 ? `${all.slice(0, 2400)}\n…\n${all.slice(-1590)}` : all;
+  return clip(all);
 }
 /** rawOutput as text: a string, an MCP result's text parts, an error's message, else the JSON. */
 function rawText(r) {
   if (typeof r === 'string') return r;
+  if (Array.isArray(r?.result?.content)) return rawText(r.result); // an MCP result as Codex wraps it (decision 601)
   if (Array.isArray(r?.content)) return r.content.map((x) => (x?.type === 'text' ? x.text : '')).filter(Boolean).join('\n');
   if (r?.error) return typeof r.error === 'string' ? r.error : r.error.message || JSON.stringify(r.error);
   if (typeof r?.message === 'string') return r.message;
@@ -361,12 +418,14 @@ export function readUpdate(u) {
     case 'agent_thought_chunk':
       return { thought: u.content?.text || '' };
     case 'tool_call': {
-      const out = toolOutput(u);
-      return { tool: { id: u.toolCallId, title: u.title || 'Tool', status: u.status || 'pending', kind: u.kind || '', ...(out ? { output: out } : {}) } };
+      const term = terminalOutput(u);
+      const out = toolOutput(u) || (term.output != null ? clip(term.output) : '');
+      return { tool: { id: u.toolCallId, title: u.title || 'Tool', status: u.status || 'pending', kind: u.kind || '', ...(out ? { output: out } : {}), ...(term.more ? { more: term.more } : {}), ...(term.exit != null ? { exit: term.exit } : {}) } };
     }
     case 'tool_call_update': {
-      const out = toolOutput(u);
-      return { tool: { id: u.toolCallId, ...(u.title ? { title: u.title } : {}), ...(u.status ? { status: u.status } : {}), ...(u.kind ? { kind: u.kind } : {}), ...(out ? { output: out } : {}) } };
+      const term = terminalOutput(u);
+      const out = toolOutput(u) || (term.output != null ? clip(term.output) : '');
+      return { tool: { id: u.toolCallId, ...(u.title ? { title: u.title } : {}), ...(u.status ? { status: u.status } : {}), ...(u.kind ? { kind: u.kind } : {}), ...(out ? { output: out } : {}), ...(term.more ? { more: term.more } : {}), ...(term.exit != null ? { exit: term.exit } : {}) } };
     }
     case 'config_option_update':
       return Array.isArray(u.configOptions) ? { config: u.configOptions } : {};
@@ -432,6 +491,32 @@ export function acpRounds(parts) {
     text = '';
   }
   return { rounds, content: text.replace(/\n{3,}/g, '\n\n').trim() };
+}
+
+/** What an agent said after its last step, without the app's own notes: what a mod's editReply gets (decision 608). */
+export const lastWords = (parts) =>
+  (parts || [])
+    .slice((parts || []).findLastIndex((p) => p.t !== 'text') + 1)
+    .filter((p) => !p.app)
+    .map((p) => p.s)
+    .join('')
+    .trim();
+/** …and the parts with other words there. */
+export function withLastWords(parts, words) {
+  const from = parts.findLastIndex((p) => p.t !== 'text') + 1;
+  const at = parts.findIndex((p, i) => i >= from && !p.app);
+  if (at < 0) return parts;
+  return parts.flatMap((p, i) => (i < from || p.app ? [p] : i === at ? [{ ...p, s: words }] : []));
+}
+
+/**
+ * A roleplay's clean-ups (rpmarks.js cleanReply) on an agent's finished reply, which is kept in parts: emojis go from all
+ * its words, the end is that of the words after its last step; the app's own notes stay (decision 608).
+ */
+export function cleanParts(parts, opts = {}) {
+  const out = opts.noEmoji ? (parts || []).map((p) => (p.t === 'text' && !p.app ? { ...p, s: withoutEmoji(p.s) } : p)) : parts || [];
+  const words = lastWords(out);
+  return words ? withLastWords(out, cleanReply(words, opts)) : out;
 }
 
 /**

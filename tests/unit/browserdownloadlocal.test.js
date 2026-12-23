@@ -72,3 +72,30 @@ describe('download from the page\'s own origin', () => {
     expect(fetched.length).toBe(1);
   });
 });
+
+describe('download from the user’s own network (decision 614)', () => {
+  const lanCall = (args, ips) => runTool({ name: 'browser', arguments: JSON.stringify(args) }, { ...ctx(), lanIps: async () => ips });
+  let got;
+  beforeEach(() => {
+    got = [];
+    globalThis.__ocmBrowser.fetchFile = async (a) => { got.push(a); return { status: 200, url: a.url, mime: 'text/csv', base64: btoa('a,b') }; };
+  });
+  it('from an allowed address, with the list the phone checks on every redirect', async () => {
+    const r = await lanCall({ action: 'download', url: 'http://192.168.1.20/data.csv' }, ['192.168.1.20']);
+    expect(r.ok, r.result).toBe(true);
+    expect(got).toHaveLength(1);
+    expect(got[0]).toMatchObject({ url: 'http://192.168.1.20/data.csv', lanAllow: ['192.168.1.20'] });
+  });
+  it('another address there is refused and says how to ask', async () => {
+    const r = await lanCall({ action: 'download', url: 'http://192.168.1.1/x' }, ['192.168.1.20']);
+    expect(r.ok).toBe(false);
+    expect(r.result).toMatch(/local_network action request/);
+    expect((await lanCall({ action: 'download', url: 'http://nas.local/x' }, ['192.168.1.20'])).ok).toBe(false);
+    expect((await lanCall({ action: 'download', url: 'http://192.168.1.20/x' }, [])).ok).toBe(false);
+    expect(got).toEqual([]);
+  });
+  it('a public address is fetched without the list', async () => {
+    await lanCall({ action: 'download', url: 'https://example.com/a.csv' }, ['192.168.1.20']);
+    expect(got[0].lanAllow).toBeUndefined();
+  });
+});

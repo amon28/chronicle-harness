@@ -3,7 +3,7 @@
 //   saved_tools  – list / read / delete / switch off the reusable Python tools made with save_tool
 //   manage_mod   – switch a mod on or off, or remove it (asks first)
 //   read_lorebook – list lorebooks, or read one (also those not attached to a character)
-import { GLOBAL, newMemory } from './memory.js';
+import { GLOBAL, hiddenBook, hiddenMemory, newMemory } from './memory.js';
 
 const fn = (name, description, properties, required = []) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
 
@@ -37,7 +37,18 @@ export const manageDefs = (enabled) => [
         ),
       ]
     : []),
-  fn('manage_mod', 'Switch an installed mod on or off, or remove it (the user is asked first). See list_mods for ids. Switching off keeps the mod and its data.', { id: { type: 'string' }, action: { type: 'string', enum: ['enable', 'disable', 'remove'] } }, ['id', 'action']),
+  fn(
+    'manage_mod',
+    'Switch an installed mod on or off, or remove it (the user is asked first). See list_mods for ids. Switching off keeps the mod and its data. action "test" runs one part of a running mod and says what it gave back and logged: what it returns is not carried out (nothing is put in the message box), what the part does itself (requests, its storage) is real.',
+    {
+      id: { type: 'string' },
+      action: { type: 'string', enum: ['enable', 'disable', 'remove', 'test'] },
+      part: { type: 'string', enum: ['tool', 'command', 'button', 'panel', 'message', 'block', 'search', 'guard', 'hook'], description: 'For test. message: what a panel’s page sends to onMessage' },
+      name: { type: 'string', description: 'For test: the part’s name; for hook the event, e.g. afterReply' },
+      input: { type: 'string', description: 'For test: JSON (tool: its arguments; guard: {"name","args"} of a call; hook: the event’s payload; message: the data) or text (command, block, search)' },
+    },
+    ['id', 'action'],
+  ),
   fn('read_lorebook', 'Without a name: list every lorebook (name, entries, which character uses it). With a name (or the character it belongs to): its entries in full. Change one with edit_lorebook.', { name: { type: 'string' } }),
 ];
 
@@ -64,6 +75,7 @@ export async function runManageTool(name, args, ctx) {
   if (name === 'memory') {
     if (ctx.memoryOff) return { ok: false, result: 'Memory is off for this chat or this persona: memories are not read or saved here. The user can switch it on in the chat settings or the persona editor.', display: { error: 'memory off' } };
     const list = (s.memories ||= []);
+    const mine = list.filter((m) => !hiddenMemory(m, ctx.convId)); // not what was noted in another chat you locked (decision 617)
     const pn = ctx.personaName || (() => '');
     const a = String(args.action || 'list');
     if (a === 'list') {
@@ -77,11 +89,11 @@ export async function runManageTool(name, args, ctx) {
         if (view === 'this_persona') return !!ctx.personaId && sc === ctx.personaId;
         return sc === GLOBAL || (!!ctx.personaId && sc === ctx.personaId);
       };
-      const all = list.filter((m) => inView(m) && (!q || String(m.text).toLowerCase().includes(q)));
+      const all = mine.filter((m) => inView(m) && (!q || String(m.text).toLowerCase().includes(q)));
       const limit = Math.max(1, Math.min(200, Number(args.limit) || 50));
       const offset = Math.max(0, Number(args.offset) || 0);
       const rows = all.slice(offset, offset + limit);
-      const others = view === 'mine' ? list.length - list.filter(inView).length : 0;
+      const others = view === 'mine' ? mine.length - mine.filter(inView).length : 0;
       const line = (m) => `${m.id} [${scopeLabel(m, pn)}${m.pinned ? ', pinned' : ''}${m.updatedAt || m.createdAt ? ', noted ' + new Date(m.updatedAt || m.createdAt).toISOString().slice(0, 10) : ''}] ${m.text}`;
       const more = offset + rows.length < all.length ? `\n… ${all.length - offset - rows.length} more – list again with offset ${offset + rows.length}.` : '';
       const note = others ? `\n(${others} memories of other personas are not shown – scope all lists them.)` : '';
@@ -104,7 +116,7 @@ export async function runManageTool(name, args, ctx) {
       ctx.save();
       return { ok: true, result: `Remembered (${m.id}, ${scopeLabel(m, pn)}): ${m.text}`, display: { path: m.text.slice(0, 60) } };
     }
-    const m = list.find((x) => x.id === args.id);
+    const m = mine.find((x) => x.id === args.id);
     if (!m) throw new Error(`No memory with id ${args.id} – call memory with action list`);
     if (a === 'edit') {
       const t = String(args.text || '').trim();
@@ -146,6 +158,19 @@ export async function runManageTool(name, args, ctx) {
     const rec = (s.mods || []).find((r) => r.id === args.id || r.name === args.id);
     if (!rec) throw new Error(`No mod "${args.id}" – call list_mods`);
     const a = String(args.action || '');
+    if (a === 'test') {
+      // decision 635: the assistant tries a part of a mod it wrote, instead of asking the user to tap and tell
+      if (ctx.mods.helper || ctx.mods.why) return { ok: false, result: 'A mod is tested by the main assistant, while the user is here.', display: { error: 'not here' } };
+      const part = String(args.part || '');
+      if (part === 'tool' && ctx.gate) {
+        // its tool as the user's rules have it (Never, Ask me): a test is no way round them
+        const no = await ctx.gate(ctx.mods.toolName(rec.id, String(args.name || '')), String(args.input || '{}'), 'a test of the mod');
+        if (no) return { ok: false, result: no.msg, display: { error: no.short } };
+      }
+      const r = await ctx.mods.test(rec.id, part, String(args.name || ''), args.input == null ? '' : typeof args.input === 'string' ? args.input : JSON.stringify(args.input), ctx.convId);
+      const back = r.error ? `Failed: ${r.error}` : `Gave back: ${typeof r.value === 'string' ? r.value : JSON.stringify(r.value, null, 1)}`;
+      return { ok: !r.error, result: `${back.length > 12000 ? `${back.slice(0, 12000)}…` : back}\n\n${r.logs.length ? `Its log meanwhile:\n${r.logs.join('\n')}` : 'It logged nothing.'}`, display: r.error ? { error: r.error.slice(0, 120) } : { path: `${rec.name}: ${[part, args.name].filter(Boolean).join(' ')}` } };
+    }
     if (a === 'remove' || a === 'disable' || a === 'enable') {
       // decision 505: with no one to ask (a scheduled or background reply) a mod and its data are not removed
       if (ctx.mods.helper) return { ok: false, result: 'Only the main assistant changes the user’s mods, not a helper task.', display: { error: 'not here' } };
@@ -154,13 +179,18 @@ export async function runManageTool(name, args, ctx) {
         const ans = await ctx.ask(`Remove the mod “${rec.name}” and its saved data?`, ['Remove it', 'Keep it']);
         if (!/^remove/i.test(String(ans))) return { ok: false, result: `The user kept the mod (${ans}).`, display: { error: 'kept' } };
       }
+      // decision 633: a mod that checks the assistant's calls is not switched off by the assistant alone
+      if (a === 'disable' && rec.guards && rec.enabled !== false) {
+        const ans = ctx.ask && !ctx.mods.why ? await ctx.ask(`Switch off the mod “${rec.name}”? It checks the assistant's tool calls before they run.`, ['Switch it off', 'Keep it on']) : '';
+        if (!/^switch it off/i.test(String(ans))) return { ok: false, result: ans ? `The user kept the mod on (${ans}).` : 'This mod checks your tool calls: only the user switches it off, and nobody is here to ask.', display: { error: 'kept' } };
+      }
       await ctx.mods[a](rec.id);
       return { ok: true, result: `${rec.name}: ${a === 'remove' ? 'removed' : a === 'enable' ? 'switched on' : 'switched off'}.`, display: { path: rec.name } };
     }
     throw new Error(`Unknown action ${a}`);
   }
   if (name === 'read_lorebook') {
-    const books = s.lorebooks || [];
+    const books = (s.lorebooks || []).filter((b) => !hiddenBook(b, ctx.convId)); // a locked chat's own is not named (decision 617)
     const users = (id) => (s.personas || []).filter((p) => p.lorebookId === id).map((p) => p.name);
     if (!args.name) {
       const count = {};

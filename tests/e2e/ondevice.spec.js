@@ -260,7 +260,7 @@ test('on-device models: picks for this phone, a checked download, a chat with th
   expect(await app.evaluate(() => globalThis.__calls.chats.at(-1))).toMatchObject({ maxTokens: 4096, backend: 'cpu', topK: 20 });
   // the chat's own samplers show the phone model's as what an empty field gives (decision 304)
   await app.click('#persona-name-btn');
-  await app.click('#chat-samplers summary');
+  await app.click('#chat-samplers > summary');
   await expect(app.locator('#cs-top_k')).toHaveAttribute('placeholder', '20');
   await expect(app.locator('#cs-temperature')).toHaveAttribute('placeholder', '0.8');
   await expect(app.locator('#cs-min_p')).toHaveAttribute('placeholder', 'default'); // LiteRT has no min-P

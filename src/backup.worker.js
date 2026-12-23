@@ -25,7 +25,7 @@ self.onmessage = async (e) => {
     db.onversionchange = () => db.close(); // the app is updating its database: let it
     const r = await writeBackupZip(
       idbSource(db),
-      { head: m.head, onProgress: (t) => self.postMessage({ progress: t }), breathe: async () => {} },
+      { head: m.head, temp: m.temp || [], onProgress: (t) => self.postMessage({ progress: t }), breathe: async () => {} },
       // each piece waits until the screen has written it: the zip never piles up in memory
       (chunk) =>
         new Promise((res) => {

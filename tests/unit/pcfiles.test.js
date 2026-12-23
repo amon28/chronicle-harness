@@ -1,7 +1,7 @@
 // Files on my PC (decision 223): the real scripts/pc-files.py on a temporary folder, driven by the app's pc_* tools.
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, existsSync, statSync, chmodSync, lstatSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, existsSync, statSync, chmodSync, lstatSync, readdirSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,10 +24,10 @@ const { runPcTool, pcHealth, pcDefs, pcPrompt, parsePairing, pcCall, onPcMoved, 
 const SCRIPT = fileURLToPath(new URL('../../scripts/pc-files.py', import.meta.url));
 const SECRET = 'test-secret-123';
 const procs = [];
-async function start(args) {
+async function start(args, env = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'pcf-'));
   const portFile = join(dir, 'port');
-  const p = spawn('python3', [SCRIPT, '--host', '127.0.0.1', '--port', '0', '--port-file', portFile, '--secret-stdin', ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const p = spawn('python3', [SCRIPT, '--host', '127.0.0.1', '--port', '0', '--port-file', portFile, '--secret-stdin', ...args], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...env } });
   p.stdin.end(SECRET + '\n');
   let out = '';
   p.stdout.on('data', (d) => (out += d));
@@ -688,4 +688,28 @@ describe('pc_job shows the last lines (decision 274)', () => {
     const all = await run('pc_job', { job, action: 'read', lines: 0 }, c);
     expect(all.result).toContain('row 1\nrow 2\n');
   }, 30000);
+});
+
+describe('decision 602', () => {
+  it('pc_edit: what the user saved while the question was open is not written over', async () => {
+    const f = join(root, 'game', 'notes602.txt');
+    writeFileSync(f, 'one\ntwo\n');
+    const edit = (ask) => run('pc_edit', { path: 'proj/notes602.txt', old_text: 'one', new_text: 'ONE' }, ctx(rw, 'ask', { ask }));
+    const r = await edit(async (q, o) => (writeFileSync(f, 'one\ntwo\nsaved by Alex\n'), o[0]));
+    expect(r.ok).toBe(false);
+    expect(r.result).toMatch(/changed on Desk while the user was asked, so nothing was changed/);
+    expect(readFileSync(f, 'utf8')).toBe('one\ntwo\nsaved by Alex\n');
+    expect((await edit(async (q, o) => o[0])).ok).toBe(true);
+    expect(readFileSync(f, 'utf8')).toBe('ONE\ntwo\nsaved by Alex\n');
+  });
+  it('pc-files.py: the output files an earlier run left are deleted at the start, newer ones and other files stay', async () => {
+    const conf = mkdtempSync(join(tmpdir(), 'pcf-conf-'));
+    const jobs = join(conf, 'chronicle-pc', 'jobs');
+    mkdirSync(jobs, { recursive: true });
+    for (const n of ['old.out', 'old.err', 'old.txt', 'new.out']) writeFileSync(join(jobs, n), 'x');
+    const old = Date.now() / 1000 - 8 * 3600;
+    for (const n of ['old.out', 'old.err', 'old.txt']) utimesSync(join(jobs, n), old, old);
+    await start([join(root, 'game')], { XDG_CONFIG_HOME: conf });
+    expect(readdirSync(jobs).sort()).toEqual(['new.out', 'old.txt']);
+  });
 });

@@ -40,7 +40,8 @@ describe('promptHint', () => {
   it('names the fix', () => {
     expect(promptHint('Proceed [Y/n] ')).toContain('-y');
     expect(promptHint('(yes/no) ')).toContain('BatchMode');
-    expect(promptHint('Password: ')).toContain('shell_job kill');
+    expect(promptHint('Password: ', { running: true })).toContain('shell_job kill');
+    expect(promptHint('Name? ', { running: true })).toContain('shell_job send'); // decision 615
   });
 });
 

@@ -4,7 +4,7 @@
 /** The tools worth a rule, grouped for the settings list. [name, label] */
 export const PERMISSION_TOOLS = [
   ['shell', '💻 Linux shell'],
-  ['shell_job', '💻 Shell jobs (poll / kill)'],
+  ['shell_job', '💻 Shell jobs (look, type into, stop)'],
   ['run_python', '🐍 Python'],
   ['browser', '🧭 Browser control'],
   ['write_file', '✏️ Write files'],
@@ -24,6 +24,7 @@ export const PERMISSION_TOOLS = [
   ['delegate', '🤝 Helper agents'],
   ['claude_code', '💻 Claude Code tasks'],
   ['antigravity', '🪐 Antigravity tasks'],
+  ['codex', '⌨ Codex tasks'],
   ['schedule_task', '⏰ Schedule tasks'],
   ['start_chat', '↗ Start new chats (asked first unless set to Allow, or in ⚡ Bypass)'],
   ['save_mod', '🧩 Install mods'],
@@ -38,6 +39,15 @@ export function toolPermission(perms, name) {
   return p[n] || (n.startsWith('mcp_') ? p['mcp_*'] : '') || (n.startsWith('mod_') ? p['mod_*'] : '') || 'allow';
 }
 
+/**
+ * Typing into a running command (shell_job send) can give a shell its next command: the stricter of your two rules, for
+ * the shell and for its jobs, counts (decision 615).
+ */
+export function typingPermission(perms) {
+  const both = ['shell', 'shell_job'].map((n) => toolPermission(perms, n));
+  return ['deny', 'ask'].find((p) => both.includes(p)) || 'allow';
+}
+
 // ---------- ⚡ Bypass permissions (a chat's conv.permMode === 'bypass') ----------
 // Like Claude Code's bypassPermissions: the chat's tools run without the app asking first. It skips the *tool
 // prompts* only; what is not a prompt about running a tool stays (see BYPASS_KEEPS and docs/DECISIONS.md 161).
@@ -49,7 +59,7 @@ export const effectivePhoneMode = (mode, bypass) => (bypass && (mode || 'ask') =
 
 // where the app keeps the GitHub token and the SSH key (github.js, linuxfiles.js HIDDEN), SSH keys in general, and
 // Claude Code's own sign-in in the app's Linux (claudesecrets.js: ~/.claude/.credentials.json, ~/.claude.json, its token)
-export const SECRET_PATH = /\.config\/(chronicle|antigravity)(\/|\b|$)|\.gemini\/oauth_creds|(^|[\s'"=:/~])\.ssh(\/|\b|$)|\bid_(rsa|ed25519|ecdsa|dsa)\b|\.claude\/(\.cred|backups)|\.claude\.json|CLAUDE_CODE_OAUTH_TOKEN|sk-ant-o[ar]t|\bclaude\s+setup-token\b/;
+export const SECRET_PATH = /\.config\/(chronicle|antigravity)(\/|\b|$)|\.gemini\/oauth_creds|\.codex\/auth\.json|(^|[\s'"=:/~])\.ssh(\/|\b|$)|\bid_(rsa|ed25519|ecdsa|dsa)\b|\.claude\/(\.cred|backups)|\.claude\.json|CLAUDE_CODE_OAUTH_TOKEN|sk-ant-o[ar]t|\bclaude\s+setup-token\b/;
 
 /**
  * A shell-guard finding Bypass never waves through: the SSH push question (it belongs to the key's own setting, and
@@ -89,13 +99,15 @@ export const BYPASS_SKIPS = [
   'the phone-folder review: changes are saved at once, like ⚡ Auto (Read-only stays read-only)',
   'saving big files from the shell into the phone folder',
   'saved Python tools, MCP and mod tools',
-  'what Antigravity asks for in an Antigravity chat, or in a task this chat hands it (Claude Code keeps its own permission mode)',
+  'what Antigravity or Codex asks for in its own chat, or in a task this chat hands it (Claude Code keeps its own permission mode)',
 ];
 export const BYPASS_KEEPS = [
   'tools you set to Never',
+  'mods of yours that check tool calls (they refuse, or have you asked)',
   'pushes with your SSH key (its own setting)',
   'commands that make keys or touch where the app keeps your tokens (or Claude Code keeps its sign-in)',
   'reading your personal data: calendar, contacts, location, Wi-Fi names, notifications, texts, calls, clipboard, photos',
+  'sending data to a place you did not name, once the chat has read both text by others and personal data of yours (Settings › Tools & agent › Asking first)',
   'handing things to other apps (texts, calls, emails, links) – they stay drafts you finish there',
   'phone controls, adding calendar events, creating characters, removing mods, setting up triggers',
 ];

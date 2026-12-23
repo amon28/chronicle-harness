@@ -52,7 +52,11 @@ public class GenerationService extends Service {
      * The ongoing notification (decision 283): the chat that is running, tapping it opens that chat, and two buttons –
      * Open, and Stop (NotifActionReceiver, kind "work": the app stops its replies and this service).
      */
-    static Notification work(Context ctx, String title, String text, String uri, boolean stop) {
+    static Notification work(Context ctx, Intent say) {
+        String title = or(say, "title", "Writing a reply…");
+        String text = or(say, "text", "Keeps going if you switch apps");
+        String uri = or(say, "uri", "chronicle://open");
+        boolean stop = say != null && say.getBooleanExtra("stop", false);
         channels(ctx);
         PendingIntent open = openApp(ctx, uri, 1);
         NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, CH_WORK)
@@ -72,17 +76,48 @@ public class GenerationService extends Service {
             i.putExtra("nid", ID_WORK);
             b.addAction(new NotificationCompat.Action.Builder(0, "Stop", PendingIntent.getBroadcast(ctx, ID_WORK, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)).build());
         }
+        if (say != null && say.hasExtra("short")) {
+            LiveUpdate.ask(b, Build.VERSION.SDK_INT, say.getStringExtra("short"), say.getIntExtra("progress", -1));
+            // swiped away: a progress that goes on must not bring it back every two seconds (decision 610)
+            Intent gone = new Intent(ctx, NotifActionReceiver.class);
+            gone.putExtra("kind", "work");
+            gone.putExtra("action", "gone");
+            b.setDeleteIntent(PendingIntent.getBroadcast(ctx, ID_WORK + 2, gone, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+        }
         return b.build();
+    }
+
+    private static String or(Intent i, String key, String otherwise) {
+        String s = i == null ? null : i.getStringExtra(key);
+        return s == null ? otherwise : s;
+    }
+
+    /** The ongoing notification was swiped away: not posted again until the next work starts. */
+    static volatile boolean dismissed = false;
+
+    private static final ServiceStarts starts = new ServiceStarts();
+
+    /** Starts the protection (or changes what a running one says). Throws when Android does not allow it now. */
+    static void begin(Context ctx, Intent i) {
+        starts.asked();
+        try {
+            androidx.core.content.ContextCompat.startForegroundService(ctx, i);
+        } catch (RuntimeException e) {
+            starts.refused();
+            throw e;
+        }
+    }
+
+    /** Ends it: now, or as soon as it has arrived – stopped on its way, Android closes the app (decision 606). */
+    static void end(Context ctx) {
+        if (starts.stop()) ctx.stopService(new Intent(ctx, GenerationService.class));
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         channels(this);
-        String title = intent != null && intent.getStringExtra("title") != null ? intent.getStringExtra("title") : "Writing a reply…";
-        String text = intent != null && intent.getStringExtra("text") != null ? intent.getStringExtra("text") : "Keeps going if you switch apps";
-        String uri = intent != null && intent.getStringExtra("uri") != null ? intent.getStringExtra("uri") : "chronicle://open";
-        boolean stop = intent != null && intent.getBooleanExtra("stop", false);
-        Notification n = work(this, title, text, uri, stop);
+        Notification n = work(this, intent);
+        dismissed = false;
         if (!running) startedAt = System.currentTimeMillis(); // a second start only changes what the notification says
         try {
             // Android 14+: special use has no time limit (dataSync stops after 6 hours on Android 15)
@@ -92,9 +127,14 @@ public class GenerationService extends Service {
         } catch (Exception e) {
             // e.g. not allowed to start from the background: the reply goes on unprotected – said, not silent
             // (KeepAlive.status gives it to the app, which tells the user once per run)
+            starts.arrived();
             ended("refused: " + why(e));
             running = false;
             stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (starts.arrived()) { // no longer wanted when it got here (decision 606)
+            stopSelfResult(startId); // not when a newer start came in between
             return START_NOT_STICKY;
         }
         running = true;

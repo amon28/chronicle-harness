@@ -31,6 +31,13 @@ export function learnCandidates(models, setting, chatModel) {
   return [...learnModelRanking(models).slice(0, 2), chatModel].filter((v, i, a) => v && a.indexOf(v) === i);
 }
 
+/**
+ * The models a setting offers, [id, name], with the chosen one also while it is not in the list (its endpoint is off,
+ * the list did not load): a <select> without it is empty, and saving the form then dropped the choice (decision 605).
+ * Claude Code's and Antigravity's have a group of their own.
+ */
+export const modelRows = (models, chosen) => [...models.map((m) => [m.id, m.name]), ...(chosen && !['auto', 'chat'].includes(chosen) && !isAgentModel(chosen) && !models.some((m) => m.id === chosen) ? [[chosen, `${chosen} (not available now)`]] : [])];
+
 export const pickLearnModel = (models, setting, chatModel) => learnCandidates(models, setting, chatModel)[0];
 
 // Memories have a scope: 'global' (added by the user, shared by every persona) or a persona id
@@ -46,6 +53,13 @@ export const isEvent = (m) => m.kind === 'event';
 // Minecraft packs on the PC" was sent with every message of it (decision 567). A setting lets them in.
 let rpGlobal = false;
 export const setRpGlobal = (on) => (rpGlobal = !!on);
+// What a persona noted in a chat you locked is for that chat alone (decision 610): the app says which chats those are.
+let lockedChat = () => false;
+export const setLockedChats = (fn) => (lockedChat = fn);
+/** Noted in a chat you locked, looked at from another one: not for its assistant, nor for its screens (decision 617). */
+export const hiddenMemory = (m, convId = null) => !!m?.conv && m.conv !== convId && !!lockedChat(m.conv);
+/** The same for a lorebook that is a locked chat's own (its living lorebook holds the story). */
+export const hiddenBook = (b, convId = null) => !!b?.chatId && b.chatId !== convId && !!lockedChat(b.chatId);
 export const visibleMemories = (memories, personaId, convId = null, rp = false) =>
   (memories || []).filter((m) => {
     if (isEvent(m)) return false;
@@ -56,19 +70,31 @@ export const visibleMemories = (memories, personaId, convId = null, rp = false) 
 
 const STOP = new Set(`the and for are but not you your with that this have has had was were will would can could about from they them their what when where which who how why its it's i'm don't just like into than then too very also been being does did doing out any all some more most such only own same other our his her she him she's he's there here these those over under again once off while`.split(' '));
 const stem = (w) => (w.length > 5 ? w.replace(/(ing|ed|es|s)$/, '') : w.length > 3 && !w.endsWith('ss') ? w.replace(/s$/, '') : w);
-export const tokenize = (s) => [...new Set((String(s || '').toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || []).filter((w) => !STOP.has(w)).map(stem))];
+// Japanese, Chinese and Thai write no spaces between words: a whole sentence was one "word" that nothing else ever had, so
+// without smart memory no fact in those languages could fit a conversation (decision 604). Such a run is split into its
+// words, of one or two characters too; the ones in every sentence (particles, "I", "is", "like") say nothing about it.
+const UNSPACED = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}ー]+/gu;
+const STOP_UNSPACED = new Set(
+  `私 僕 俺 君 彼 彼女 人 方 事 物 時 中 何 今 今日 一 二 三 言う 言っ 思う 思っ 好き 大好き する ありがとう ください だから でも けど という
+的 了 是 我 你 您 他 她 它 們 们 我们 我們 你们 你們 他们 他們 在 有 不 没 沒 没有 沒有 和 与 與 跟 就 都 也 很 太 还 還 又 再 这 這 那 哪 这个 這個 那个 那個 个 個 吗 嗎 呢 吧 啊 把 被 对 對 为 為 会 會 能 可以 要 想 说 說 去 来 來 到 上 下 里 裡 给 給 让 讓 用 从 從 但 但是 因为 因為 所以 如果 什么 什麼 怎么 怎麼 一个 一個 现在 現在 知道 喜欢 喜歡 觉得 覺得
+ที่ ใน และ เป็น ของ ไม่ มี ได้ จะ ว่า ให้ กับ ก็ แล้ว มา ไป ฉัน ผม ดิฉัน คุณ เขา เธอ เรา มัน นี้ นั้น ครับ ค่ะ คะ ไหม อะไร การ ความ อยู่ คือ จาก ด้วย นะ แต่ หรือ ถ้า มาก ชอบ ต้อง กำลัง เคย ทำ คน`.split(/\s+/),
+);
+const saysNothing = (w) => STOP_UNSPACED.has(w) || /^\p{sc=Hiragana}{1,2}$/u.test(w) || /^\p{sc=Thai}$/u.test(w);
+let segmenter;
+function unspacedWords(run) {
+  segmenter ??= typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'word' }) : false;
+  if (segmenter) return [...segmenter.segment(run)].map((x) => x.segment).filter((w) => !saysNothing(w));
+  // an old WebView has no Segmenter: pairs of characters
+  const c = [...run];
+  return c.length < 2 ? c.filter((w) => !saysNothing(w)) : c.slice(1).map((x, i) => c[i] + x).filter((w) => !saysNothing(w));
+}
+/** The words of a text that say what it is about, each once. */
+export function tokenize(s) {
+  const unspaced = [];
+  const rest = String(s || '').toLowerCase().replace(UNSPACED, (run) => (unspaced.push(...unspacedWords(run)), ' '));
+  return [...new Set([...(rest.match(/[\p{L}\p{N}]{3,}/gu) || []).filter((w) => !STOP.has(w)).map(stem), ...unspaced])];
+}
 
-/**
- * Pick which facts to send: pinned ones always, then the ones that best match what's being talked about
- * (word overlap, rarer words count more) with a little preference for recent ones. Small lists are sent whole.
- * Returns the facts in their original order.
- */
-let simCache = null;
-/** Set by the engine right before a request: Map(id → similarity) from the embedding model, or null. */
-export const setSim = (x) => (simCache = x);
-let bulletSimCache = null;
-/** Set by the engine right before a request: Map(textKey(bullet) → similarity) for past-chat note bullets, or null. */
-export const setBulletSim = (x) => (bulletSimCache = x);
 /** A short key for a piece of text (vectors of note bullets and story paragraphs are cached under it). */
 export const textKey = (s) => {
   const t = String(s || '').replace(/\s+/g, ' ').trim();
@@ -77,6 +103,11 @@ export const textKey = (s) => {
   return (h >>> 0).toString(36) + t.length.toString(36);
 };
 
+/**
+ * Pick which facts to send: pinned ones always, then the ones that best match what's being talked about
+ * (word overlap, rarer words count more) with a little preference for recent ones. Small lists are sent whole.
+ * Returns the facts in their original order.
+ */
 export function selectMemories(facts, query, limit, sim = null, { relevantOnly = false, base = 0 } = {}) {
   if (!limit || (facts.length <= limit && !relevantOnly)) return facts;
   const rel = relevantOnly ? relevance(facts, query, sim) : null;
@@ -142,17 +173,16 @@ const withAge = (m) => {
 // roleplay: only this roleplay's own notes, and only once older messages have left the prompt.
 export const episodesFor = (memories, personaId, convId = null, rp = false, trimmed = false) =>
   (memories || [])
-    .filter((m) => isEvent(m) && m.scope === personaId && (rp ? trimmed && m.conv === convId : m.conv !== convId && !m.rp))
+    .filter((m) => isEvent(m) && m.scope === personaId && (rp ? trimmed && m.conv === convId : m.conv !== convId && !m.rp && !hiddenMemory(m, convId)))
     .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
     .slice(0, 12); // the newest chats' notes; the bullets that fit what is being said are picked in pickEpisodeBullets
 
 export function memoryBlock(memories, personaId, convId = null, { rp = false, trimmed = false, query = '', limit = 0, sim = null, bulletSim = null } = {}) {
-  const bs = bulletSim ?? bulletSimCache;
   // with a conversation to go by: the facts that fit it, and the three best of the others (decision 446)
-  const vis = selectMemories(visibleMemories(memories, personaId, convId, rp), query, limit, sim ?? simCache, { relevantOnly: !!String(query || '').trim(), base: 3 });
+  const vis = selectMemories(visibleMemories(memories, personaId, convId, rp), query, limit, sim, { relevantOnly: !!String(query || '').trim(), base: 3 });
   const episodes = episodesFor(memories, personaId, convId, rp, trimmed);
   if (!vis.length && !episodes.length) return '';
-  if (!vis.length) return episodesBlock(episodes, rp, query, bs);
+  if (!vis.length) return episodesBlock(episodes, rp, query, bulletSim);
   const global = vis.filter((m) => (m.scope || GLOBAL) === GLOBAL);
   const own = vis.filter((m) => m.scope === personaId);
   const parts = [
@@ -160,9 +190,26 @@ export function memoryBlock(memories, personaId, convId = null, { rp = false, tr
   ];
   if (global.length) parts.push(`About the user:\n${global.map(withAge).join('\n')}`);
   if (own.length) parts.push(`${rp ? 'Learned in this roleplay' : 'Learned in your earlier chats with the user'}:\n${own.map(withAge).join('\n')}`);
-  const eb = episodes.length ? episodesBlock(episodes, rp, query, bs) : '';
+  const eb = episodes.length ? episodesBlock(episodes, rp, query, bulletSim) : '';
   if (eb) parts.push(eb);
   return parts.join('\n\n');
+}
+
+/**
+ * The same memories for an agent's session (Claude Code, Antigravity, Codex), as pieces for rpturn.js trimTurn: the
+ * session keeps every message, so each fact goes once, when it first fits, and again only when it changes (decision
+ * 608). `first`: the session's first message, which also gets the few best of the rest, as every request to another
+ * model does. own: this persona's, not known to the others of a group (decision 622). In a roleplay what was learned in it is in the session already, unless `trimmed` (it does not have all).
+ */
+export function memoryPieces(memories, personaId, convId = null, { rp = false, trimmed = false, first = false, query = '', limit = 0, sim = null, bulletSim = null } = {}) {
+  const facts = visibleMemories(memories, personaId, convId, rp).filter((m) => !rp || trimmed || m.pinned || (m.scope || GLOBAL) === GLOBAL);
+  const head = P('memory_block');
+  const out = selectMemories(facts, query, limit, sim, { relevantOnly: true, base: first ? 3 : 0 }).map((m) => ({ k: 'mem:' + m.id, once: true, ...((m.scope || GLOBAL) === GLOBAL ? {} : { own: true }), head, t: withAge(m) }));
+  const eps = episodesFor(memories, personaId, convId, rp, trimmed);
+  const epHead = P(rp ? 'memory_episodes_rp_head' : 'memory_episodes_head');
+  for (const g of eps.length ? pickEpisodeBullets(eps, query, 8, 1200, bulletSim, { relevantOnly: true, base: first ? 2 : 0 }) : [])
+    for (const b of g.bullets) out.push({ k: 'note:' + textKey(b), once: true, own: true, head: epHead, t: `- ${b}${!rp && g.title ? ` (from “${g.title}”)` : ''}` });
+  return out;
 }
 
 /** An episode's notes are a bullet list; each bullet is one fact: [{ text, i }]. */

@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import vm from 'node:vm';
-import { runScript, scriptDocument, SCRIPT_BLOCKED, frameChannel } from '../../src/runscript.js';
+import { runScript, scriptDocument, SCRIPT_BLOCKED, SCRIPT_HELPERS_AT_ONCE, SCRIPT_HELPERS_MAX, frameChannel } from '../../src/runscript.js';
 import { isWriteCall, planAnswer, runProposePlan, changeList, agentsInstructions, APPROVE, REJECT } from '../../src/planmode.js';
+import { runDelegate } from '../../src/delegate.js';
 import { lineDiff, collapseDiff } from '../../src/diff.js';
 
 /** Runs the sandbox page's script in a Node VM: the same code the iframe runs, with the same hello → MessagePort
@@ -41,6 +42,35 @@ return { todos: n };`;
     expect(seen).toEqual(['glob_files', 'read_file', 'read_file', 'read_file']);
     expect(r.result).toMatch(/^files 3\n\{\n "todos": 6\n\}/);
     expect(r.result).toMatch(/\[4 tool calls: glob_files, read_file×3\]/);
+  });
+  it('starts helpers: a few at once, not without end, and never one that may write (decision 615)', async () => {
+    let at = 0;
+    let most = 0;
+    const got = [];
+    const callTool = async (c) => {
+      got.push(JSON.parse(c.arguments));
+      most = Math.max(most, ++at);
+      await new Promise((r) => setTimeout(r, 15));
+      at--;
+      return { ok: true, result: 'yes', display: { path: 'Small model', steps: [{}, {}] } };
+    };
+    const code = `const r = await Promise.all(Array.from({ length: 14 }, (_, i) => tools.delegate({ task: 'Is item ' + i + ' fine?', tools: 'read' }))); print(r.filter((x) => x.ok).length, r.at(-1).result)`;
+    const r = await runScript({ code }, { callTool, helpers: true, runner: vmRunner });
+    expect(got).toHaveLength(SCRIPT_HELPERS_MAX);
+    expect(most).toBe(SCRIPT_HELPERS_AT_ONCE);
+    expect(r.result).toMatch(/^12 A script may start at most 12 helpers/);
+    expect(r.display.steps[0]).toMatchObject({ name: 'delegate', label: 'Is item 0 fine? · Small model, 2 steps', status: 'done' });
+    // where helpers are off, and one that wants to write
+    const off = await runScript({ code: `print((await tools.delegate({ task: 'x' })).result)` }, { callTool, runner: vmRunner });
+    expect(off.result).toMatch(/^Helper agents are not available/);
+    expect(await runDelegate({ task: 'write it', tools: 'full' }, { readHelpers: true, delegate: async () => ({ text: 'x' }) })).toMatchObject({ ok: false });
+  });
+  it("a helper's time does not count toward the script's own limit (decision 615)", async () => {
+    const slow = async () => (await new Promise((r) => setTimeout(r, 1300)), { ok: true, result: 'late' });
+    const r = await runScript({ code: `print((await tools.delegate({ task: 'x' })).result)`, timeout_s: 1 }, { callTool: slow, helpers: true, runner: vmRunner });
+    expect(r.result).toMatch(/^late/);
+    const s = await runScript({ code: `print((await tools.read_file({ path: 'x' })).result)`, timeout_s: 1 }, { callTool: slow, helpers: true, runner: vmRunner });
+    expect(s.result).toMatch(/longer than 1s/);
   });
   it('glob_files gives the script its files as a list: the notes after the listing are not taken for files', async () => {
     const seen = [];

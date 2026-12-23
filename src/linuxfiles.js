@@ -1,4 +1,5 @@
-// 🐧 Linux files: a read-only look at the shell's own disk, outside /workspace (a repo cloned into /root, /tmp…).
+// 🐧 Linux files: a look at the shell's own disk, outside /workspace (a repo cloned into /root, /tmp…). Files are not
+// edited here; under /root you can delete and rename (decision 614, at the end of this file).
 //
 // Listing goes through the shell (its own shell id, so a long command in a chat does not block it): only the shell
 // sees the tree as Linux does – symbolic links resolved inside the root filesystem, not on Android's disk, where a
@@ -13,6 +14,7 @@ import { Filesystem, Directory } from '@capacitor/filesystem';
 import { killShell, runShell, canUseShell, shellStatus } from './shell.js';
 import { scrubToken } from './github.js';
 import { isAgentPrivate, hasClaudeToken } from './claudesecrets.js';
+import { homeStatusCmd, parseHomeStatus } from './movedata.js';
 
 /** The GitHub token and the SSH key live here (github.js): never listed, never opened, never copied. */
 export const HIDDEN = '/root/.config/chronicle';
@@ -82,7 +84,7 @@ const resolve = (hidden) =>
     'r=$(realpath "$p" 2>/dev/null) || { echo "@@ERR missing"; exit 0; }',
     '[ -e "$r" ] || { echo "@@ERR missing"; exit 0; }',
     'case "$r/" in "$H"/*) echo "@@ERR hidden"; exit 0;; esac',
-    'case "$r" in "$C/.claude/.credentials.json"|"$C/.claude/backups"|"$C/.claude/backups/"*|"$C/.claude.json"|"$C/.claude.json."*|"$C/.config/antigravity"|"$C/.config/antigravity/"*|"$C/.gemini/oauth_creds.json") echo "@@ERR hidden"; exit 0;; esac',
+    'case "$r" in "$C/.claude/.credentials.json"|"$C/.claude/backups"|"$C/.claude/backups/"*|"$C/.claude.json"|"$C/.claude.json."*|"$C/.config/antigravity"|"$C/.config/antigravity/"*|"$C/.gemini/oauth_creds.json"|"$C/.codex/auth.json") echo "@@ERR hidden"; exit 0;; esac',
     'echo "@@REAL"',
     "printf '%s\\n' \"$r\"",
   ].join('\n');
@@ -141,7 +143,7 @@ export function treeCmd(path, { hidden = HIDDEN, cap = COPY_MAX_FILES * 4 } = {}
     resolve(hidden),
     '[ -d "$r" ] || { echo "@@ERR notdir"; exit 0; }',
     'echo "@@FILES"',
-    `find "$r" \\( -path "$H" -o -path "$C/.claude/.credentials.json" -o -path "$C/.claude/backups" -o -path "$C/.claude.json" -o -path "$C/.claude.json.*" -o -path "$C/.config/antigravity" -o -path "$C/.gemini/oauth_creds.json" -o -type d \\( -name .git -o -name node_modules \\) \\) -prune -o -type f -print0 2>/dev/null | xargs -0 -r stat -c '%s|%n' 2>/dev/null | head -n ${cap + 1}`,
+    `find "$r" \\( -path "$H" -o -path "$C/.claude/.credentials.json" -o -path "$C/.claude/backups" -o -path "$C/.claude.json" -o -path "$C/.claude.json.*" -o -path "$C/.config/antigravity" -o -path "$C/.gemini/oauth_creds.json" -o -path "$C/.codex/auth.json" -o -type d \\( -name .git -o -name node_modules \\) \\) -prune -o -type f -print0 2>/dev/null | xargs -0 -r stat -c '%s|%n' 2>/dev/null | head -n ${cap + 1}`,
     'echo "@@SKIPPED"',
     'find "$r" -path "$H" -prune -o -type d \\( -name .git -o -name node_modules \\) -prune -print 2>/dev/null | head -n 50',
     'echo "@@END"',
@@ -269,7 +271,15 @@ function run(cmd, timeoutMs = 30000) {
   });
 }
 
-const MESSAGES = { hidden: "That is private to the app (your GitHub sign-in and SSH key) or to Claude Code or Antigravity (their own sign-in) – it is not shown here.", missing: 'That path does not exist.', notdir: 'That is not a folder.', notfile: 'That is not a regular file.', denied: 'That cannot be read.' };
+const MESSAGES = {
+  outside: 'Only what is in /root can be deleted or renamed here – the rest belongs to Linux itself.',
+  protected: 'That is left alone: it holds sign-ins, keys or the settings of Claude Code, Codex, Antigravity or this app.',
+  exists: 'There is already something with that name.',
+  badname: 'That name cannot be used (no / in it, and not . or ..).',
+  system: 'That folder is made up by Linux as it is read – it cannot be saved.',
+  failed: 'Linux could not do it.',
+  hidden: "That is private to the app (your GitHub sign-in and SSH key) or to Claude Code, Antigravity or Codex (their own sign-in) – it is not shown here.", missing: 'That path does not exist.', notdir: 'That is not a folder.', notfile: 'That is not a regular file.', denied: 'That cannot be read.',
+};
 export const errorText = (code) => MESSAGES[code] || 'Could not read it (' + code + ')';
 
 /** List one folder. -> parseList(...) */
@@ -397,3 +407,156 @@ export function planPickedCopy(sel, { maxFiles = COPY_MAX_FILES, maxBytes = COPY
   }
   return { files, skipped: [...skipped], more, bytes };
 }
+
+// ---------- a folder as one .tar.gz, delete and rename (decision 614) ----------
+/** Never deleted, renamed or moved over, with everything in them (under the Linux home): sign-ins, keys, the agents' own. */
+export const KEPT = ['.ssh', '.gnupg', '.claude', '.codex', '.gemini', '.antigravity', '.config/chronicle', '.config/antigravity', '.config/gh', '.config/git', '.local/bin', '.local/share/claude'];
+/** Why a path may not be deleted or renamed ('' when it may): 'outside' /root, or 'protected' – one of KEPT, in one, or a folder one is in. */
+export function changeProblem(path, home = '/root') {
+  const n = normPath(path, '/');
+  if (!n.startsWith(home + '/')) return 'outside';
+  const rel = n.slice(home.length + 1);
+  if (/^\.claude\.json/.test(rel) || KEPT.some((k) => rel === k || rel.startsWith(k + '/') || k.startsWith(rel + '/'))) return 'protected';
+  return '';
+}
+/** The same in the shell, on where the path really is: $r is the thing itself – a link is not followed, only the folder it is in. */
+const resolveOwn = (home) =>
+  [
+    `C='${home.replace(/'/g, '')}'`,
+    'b=${p##*/}; d=$(realpath "${p%/*}/" 2>/dev/null; printf x); d=${d%x}; d=${d%?}',
+    '[ -n "$d" ] && [ -n "$b" ] || { echo "@@ERR missing"; exit 0; }',
+    'case "$b" in .|..) echo "@@ERR badname"; exit 0;; esac',
+    'r="$d/$b"',
+    'case "$r" in "$C"/?*) ;; *) echo "@@ERR outside"; exit 0;; esac',
+    'case "$r" in "$C"/.claude.json*) echo "@@ERR protected"; exit 0;; esac',
+    `for k in ${KEPT.join(' ')}; do case "$r/" in "$C/$k"/*) echo "@@ERR protected"; exit 0;; esac; case "$C/$k/" in "$r"/*) echo "@@ERR protected"; exit 0;; esac; done`,
+    '[ -e "$r" ] || [ -L "$r" ] || { echo "@@ERR missing"; exit 0; }',
+  ].join('\n');
+
+/** What deleting a path takes with it: its size, how many files, and the git repositories in it. */
+export function weighCmd(path, { home = '/root' } = {}) {
+  return [head('weigh', path), '(', decode(path), resolveOwn(home), 'echo "@@DU"', 'du -sk -- "$r" 2>/dev/null | cut -f1', 'echo "@@N"', 'find "$r" ! -type d -print0 2>/dev/null | tr -dc \'\\0\' | wc -c', 'echo "@@GIT"', 'find "$r" -name .git -prune -print 2>/dev/null | wc -l', 'echo "@@END"', ')'].join('\n');
+}
+export function deleteCmd(path, { home = '/root' } = {}) {
+  return [head('delete', path), '(', decode(path), resolveOwn(home), 'rm -rf -- "$r" 2>/dev/null', 'if [ -e "$r" ] || [ -L "$r" ]; then echo "@@ERR failed"; else echo "@@DONE"; fi', ')'].join('\n');
+}
+/** Rename inside its folder. Something of that name is never written over. */
+export function renameCmd(path, name, { home = '/root' } = {}) {
+  return [
+    head('rename', path, b64(name)),
+    '(',
+    decode(path),
+    resolveOwn(home),
+    'o=$r',
+    decode(normPath(path, '/').replace(/\/[^/]*$/, '/') + name),
+    `n=\${p##*/}; r="$d/$n"`,
+    'case "$r" in "$C"/.claude.json*) echo "@@ERR protected"; exit 0;; esac',
+    `for k in ${KEPT.join(' ')}; do case "$C/$k/" in "$r"/*) echo "@@ERR protected"; exit 0;; esac; done`,
+    'if [ -e "$r" ] || [ -L "$r" ]; then echo "@@ERR exists"; exit 0; fi',
+    'mv -nT -- "$o" "$r" 2>/dev/null',
+    'if [ -e "$o" ] || [ -L "$o" ]; then echo "@@ERR failed"; else echo "@@DONE"; fi',
+    ')',
+  ].join('\n');
+}
+const DELETE_SHELL = 'files-change'; // a big folder takes minutes to delete: not in the browser's own shell
+let changing = Promise.resolve();
+const answer = async (cmd, timeoutMs) => {
+  const p = changing.then(() => runShell(cmd, { id: DELETE_SHELL, timeoutMs })); // (one command per shell at a time)
+  changing = p.catch(() => {});
+  const r = await p;
+  if (r?.timedOut) throw new Error('Linux is still busy with it – look again in a while');
+  return sections(r?.output);
+};
+/** → { error } or { bytes, files, repos } */
+export async function weighPath(path) {
+  const bad = changeProblem(path);
+  if (bad) return { error: bad };
+  const s = await answer(weighCmd(normPath(path)), 120000);
+  if (s.error) return { error: s.error };
+  return { bytes: Number(s.DU?.[0] || 0) * 1024, files: Number(s.N?.[0] || 0), repos: Number(s.GIT?.[0] || 0) };
+}
+export async function deletePath(path) {
+  const bad = changeProblem(path);
+  if (bad) return { error: bad };
+  const s = await answer(deleteCmd(normPath(path)), 600000);
+  return s.DONE ? {} : { error: s.error || 'failed' };
+}
+export async function renamePath(path, name) {
+  const to = String(name || '').trim();
+  if (!to || to === '.' || to === '..' || /[/\p{Cc}]/u.test(to) || enc.encode(to).length > 255) return { error: 'badname' };
+  const bad = changeProblem(path) || changeProblem(joinPath(parentOf(path), to));
+  if (bad) return { error: bad };
+  const s = await answer(renameCmd(normPath(path), to), 60000);
+  return s.DONE ? {} : { error: s.error || 'failed' };
+}
+
+const PACK_SHELL = 'files-pack';
+export const PACK_DIR = '/var/tmp/chronicle-folder';
+export const PACK_FILE = `${PACK_DIR}/linux-home.tar.gz`; // (named as the home folder's, so movedata.js tells how far it is)
+/**
+ * A folder into PACK_FILE, in the background. Left out, and counted in PACK_DIR/left: the app's sign-in folder and the
+ * agents' (as in "Export everything"), private keys, and files with the GitHub token or a Claude sign-in in them.
+ */
+export function packFolderCmd(path, { hidden = HIDDEN, dir = PACK_DIR } = {}) {
+  return [
+    head('pack', path),
+    '(',
+    decode(path),
+    resolve(hidden),
+    '[ -d "$r" ] || { echo "@@ERR notdir"; exit 0; }',
+    'case "$r/" in /|/proc/*|/sys/*|/dev/*) echo "@@ERR system"; exit 0;; esac',
+    `D='${dir.replace(/'/g, '')}'; rm -rf "$D"; mkdir -p "$D"; chmod 700 "$D"`,
+    `printf '%s' '${b64(PACK_SCRIPT)}' | base64 -d > "$D/pack.sh"`,
+    'echo "@@DU"',
+    'du -skx -- "$r" 2>/dev/null | cut -f1',
+    `setsid nohup sh -c 'echo $$ > "$0/pid"; LC_ALL=C sh "$0/pack.sh" "$0" "$1" "$2" "$3"; echo $? > "$0/home.exit"' "$D" "$r" "$H" "$C" > "$D/home.log" 2>&1 < /dev/null &`,
+    'echo "@@STARTED"',
+    ')',
+  ].join('\n');
+}
+// $1 its own folder, $2 the folder, $3 the app's private folder, $4 the Linux home. Names are 0-separated: they can hold
+// anything. The GitHub token is compared inside Linux from its own file: it is in no command and no answer.
+const PACK_SCRIPT = String.raw`D=$1; r=$2; H=$3; C=$4; u=${'$'}{r%/*}
+find "$r" -xdev \( -path "$H" -o -path "$D" -o -path "$C/.claude/.credentials.json" -o -path "$C/.claude/backups" -o -path "$C/.claude.json*" -o -path "$C/.config/antigravity" -o -path "$C/.gemini/oauth_creds.json" -o -path "$C/.codex/auth.json" -o -name '.l2s.tmp_*' \) -prune -o ! -type s -print0 | sort -z > "$D/all"
+plain() { find "$r" -xdev \( -path "$H" -o -path "$D" \) -prune -o -type f -size -4096k -print0; }
+find "$r" -xdev -path "$H" -prune -o -type f \( -name id_rsa -o -name id_dsa -o -name id_ecdsa -o -name id_ed25519 -o -name id_ecdsa_sk -o -name id_ed25519_sk \) -print0 > "$D/bad"
+plain | xargs -0 -r grep -lZE -e '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----' -e '^PuTTY-User-Key-File-' -e 'sk-ant-o[ar]t[0-9]*-[A-Za-z0-9_-]{16}' -e '"claudeAiOauth"[[:space:]]*:' -- >> "$D/bad"
+if [ -s "$H/gh-token" ] && ! grep -q '^$' "$H/gh-token"; then plain | xargs -0 -r grep -lZF -f "$H/gh-token" -- >> "$D/bad"; fi
+sort -zu "$D/bad" | comm -z -12 "$D/all" - > "$D/out"
+comm -z -23 "$D/all" "$D/out" | cut -z -b$((${'$'}{#u} + 2))- > "$D/in"
+tr -dc '\0' < "$D/out" | wc -c > "$D/left"
+cd "$u/" && tar -czpf "$D/linux-home.tar.gz" --ignore-failed-read --warning=no-file-changed --no-recursion --null --verbatim-files-from -T "$D/in"
+`;
+/** How the packing is doing: movedata.js homeStatusCmd's answer, and once it is done which files were left out. */
+export const packLeftCmd = ({ dir = PACK_DIR } = {}) => `echo "@@LEFT"; cat '${dir}/left' 2>/dev/null; echo "@@NAMES"; head -c 4000 '${dir}/out' 2>/dev/null | tr '\\000\\n' '\\n?' | head -n 5; echo "@@END"`;
+/**
+ * Pack a folder and wait for it. onProgress(bytes so far). room(bytes): throws when the phone has no space for that.
+ * → { error } or { file: PACK_FILE, bytes, left: how many files stayed out, names, skipped }
+ */
+export async function packFolder(path, { onProgress, room, wait = 1500 } = {}) {
+  const p = normPath(path);
+  if (isHidden(p)) return { error: 'hidden' };
+  const r = await runShell(packFolderCmd(p), { id: PACK_SHELL, timeoutMs: 120000 });
+  if (r?.timedOut) throw new Error('Linux took too long to look through the folder');
+  const s = sections(r?.output);
+  if (s.error) return { error: s.error };
+  try {
+    await room?.(Number(s.DU?.[0] || 0) * 1024);
+    for (;;) {
+      await new Promise((r) => setTimeout(r, wait));
+      const st = parseHomeStatus((await runShell(homeStatusCmd({ dir: PACK_DIR }), { id: PACK_SHELL, timeoutMs: 30000 }))?.output);
+      if (!st.done) {
+        onProgress?.(st.bytes);
+        continue;
+      }
+      if (!st.ok) throw new Error(st.log || 'tar stopped with an error');
+      const l = sections((await runShell(packLeftCmd(), { id: PACK_SHELL, timeoutMs: 30000 }))?.output);
+      return { file: PACK_FILE, bytes: st.bytes, left: Number(l.LEFT?.[0] || 0), names: (l.NAMES || []).filter(Boolean).map((x) => x.split('/').pop()), skipped: st.skipped };
+    }
+  } catch (e) {
+    await cleanPack();
+    throw e;
+  }
+}
+/** The packed file is a copy: gone once it is saved (its packing stopped, should it still run). */
+export const cleanPack = () => runShell(`P=$(cat '${PACK_DIR}/pid' 2>/dev/null); [ -n "$P" ] && [ ! -f '${PACK_DIR}/home.exit' ] && kill -- "-$P" 2>/dev/null; rm -rf '${PACK_DIR}'`, { id: PACK_SHELL, timeoutMs: 60000 }).catch(() => {});

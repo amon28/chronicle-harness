@@ -4,6 +4,7 @@ import { SETTABLE_PAGES } from '../appctl.js';
 import { searchSettings } from '../settingsearch.js';
 import { conversations, saveSettings } from '../store.js';
 import { $, ACCENTS, applyPrefs, convIsRp, hooks, pref, state } from './core.js';
+import { toolChats } from '../chatlock.js';
 import { messagesLoaded, newFolder, renderConvList } from './chatlist.js';
 import { updateToolsChip } from './extras.js';
 import { fillSettingsForm, openSettings, readSettingsForm } from './settings.js';
@@ -115,7 +116,7 @@ hooks.appControl = (conv) => ({
   },
   folders: () => chatFolders().map((f) => f.name),
   chats: () =>
-    state.convs
+    toolChats(state.convs, conv.id) // not the locked ones (decision 610)
       .filter((c) => !convIsRp(c))
       .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
       .map((c) => ({ id: c.id, title: c.title || 'New chat', here: c.id === conv.id, folder: folderName(c), pinned: !!c.pinned, archived: !!c.archived, busy: state.runs.has(c.id), when: new Date(c.updatedAt || c.createdAt || 0).toISOString().slice(0, 10) })),
@@ -126,7 +127,7 @@ hooks.appControl = (conv) => ({
     for (const [i, id] of ids.entries()) {
       if (chatOf(id)) await hooks.loadMessages?.(chatOf(id));
       const c = chatOf(id);
-      if (!c || !messagesLoaded(c)) continue; // deleted meanwhile, or not readable: writing it would lose its messages
+      if (!c || (c.locked && c.id !== conv.id) || !messagesLoaded(c)) continue; // deleted meanwhile, or not readable: writing it would lose its messages
       if (action === 'rename') Object.assign(c, { title: titles[i], titleSource: 'user' });
       else if (action === 'pin' || action === 'unpin') Object.assign(c, { pinned: action === 'pin' || undefined, pinnedAt: action === 'pin' ? Date.now() : undefined });
       else if (action === 'archive' || action === 'unarchive') c.archived = action === 'archive';

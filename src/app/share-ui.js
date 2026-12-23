@@ -1,10 +1,12 @@
 // Share to Chronicle: what other apps share (a link, text, pictures, files) → pick what to do with it.
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { filesFromBase64 } from '../clip.js';
+import { skippedNote } from '../sharenote.js';
 import { newChat, openSheet, setMode } from './chatlist.js';
 import { $, el, hooks, state, toast } from './core.js';
 import { attachFiles } from './composer.js';
-import { updateToolsChip } from './extras.js';
+import { openTalk, updateToolsChip } from './extras.js';
+import { withShared } from '../talk.js';
 
 const isUrl = (t) => /^https?:\/\/\S+$/i.test(String(t || '').trim());
 let shared = null;
@@ -37,6 +39,7 @@ function show(s) {
   if (s.subject && s.subject !== s.text) p.append(el('div', null, s.subject));
   if (s.text) p.append(el('div', null, s.text.slice(0, 600) + (s.text.length > 600 ? '…' : '')));
   for (const f of s.files) p.append(el('div', 'share-file', `📎 ${f.name} · ${Math.max(1, Math.round(f.size / 1024))} KB`));
+  if (s.skipped) p.append(el('div', 'share-file', `⚠️ ${s.skipped}`));
   const box = $('#share-actions');
   box.innerHTML = '';
   for (const [label, prompt, send, tools] of actionsFor(s)) {
@@ -69,7 +72,21 @@ async function run(prompt, send, tools) {
   else input.focus();
 }
 
-export function handleShare(payload) {
+/** Shared straight to a character (decision 610): into the box of their chat, for you to send. */
+async function shareTo(pid, s) {
+  // the share may be what started the app: the chats first
+  for (let n = 0; !document.body.dataset.ready && n < 300; n++) await new Promise((r) => setTimeout(r, 100));
+  if (!(await openTalk(pid))) return false;
+  const input = $('#input');
+  input.value = withShared(input.value, s.text);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  if (s.files.length) await attachFiles(s.files);
+  if (s.skipped) toast(s.skipped, 6000);
+  input.focus();
+  return true;
+}
+
+export async function handleShare(payload) {
   // a recording or a video (decision 421): its address only – it goes to 🎙 Transcribe audio
   const media = (payload.files || []).filter((f) => f.uri && !f.base64);
   if (media.length && hooks.openTranscribe) return hooks.openTranscribe({ uri: media[0].uri, name: media[0].name, mime: media[0].mime });
@@ -78,8 +95,11 @@ export function handleShare(payload) {
     const name = sent[i].name || f.name;
     return new File([f], name, { type: f.type });
   });
-  if (!payload.text && !files.length) return toast('Nothing to share');
-  show({ text: (payload.text || '').trim(), subject: payload.subject || '', files });
+  const skipped = skippedNote(payload.skipped);
+  if (!payload.text && !files.length) return toast(skipped || 'Nothing to share', skipped ? 6000 : undefined);
+  const s = { text: (payload.text || '').trim(), subject: payload.subject || '', files, skipped };
+  if (payload.to && (await shareTo(payload.to, s))) return;
+  show(s);
 }
 globalThis.__ocmOnShare = handleShare; // for tests
 

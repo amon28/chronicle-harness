@@ -138,7 +138,7 @@ export function structuredRecord(messages, opts = {}) {
   return `${text.slice(0, max - 120)}\n… [record cut to fit – read_chat with id "this" reads the messages themselves]`;
 }
 
-function buildRecord(messages, { from = 0, to = messages.length, todos = null, plan = null, goal = null, focus = '', prev = '', nameOf = null }, L) {
+function buildRecord(messages, { from = 0, to = messages.length, todos = null, plan = null, goal = null, focus = '', prev = '', nameOf = null, steps: ofSteps = false }, L) {
   const users = [];
   const replies = [];
   const files = new Map(); // path → last op
@@ -147,7 +147,7 @@ function buildRecord(messages, { from = 0, to = messages.length, todos = null, p
   const urls = [];
   const searches = [];
   const steps = [];
-  const readMore = (i) => `read_chat with id "this" and from=${i} shows it in full`;
+  const readMore = (i) => `read_chat with id "${ofSteps ? 'steps' : 'this'}" and from=${i} shows it in full`;
   for (let mi = Math.max(0, from); mi < Math.min(to, messages.length); mi++) {
     const m = messages[mi];
     if (!m || m.hidden) continue;
@@ -162,6 +162,7 @@ function buildRecord(messages, { from = 0, to = messages.length, todos = null, p
     const who = nameOf?.(m) || '';
     const said = String(m.content || '').trim();
     if (said) replies.push(`#${mi}${who ? ` ${who}` : ''}: ${oneLine(said, L.reply)}`);
+    if (m.steer) users.push({ mi, line: `#${mi} (added while you worked): ${m.steer.length > L.userClip ? `${m.steer.slice(0, L.userClip)}… [${m.steer.length - L.userClip} more chars]` : m.steer}` });
     if (m.error) errors.push(`#${mi} the reply stopped: ${oneLine(m.error, 200)}`);
     const parts = [];
     for (const r of m.rounds || [])
@@ -175,6 +176,8 @@ function buildRecord(messages, { from = 0, to = messages.length, todos = null, p
           files.set(f.path, was === 'create' && f.op === 'change' ? 'create' : f.op);
         }
         const res = String(c.result || '');
+        // what the user answered to a question is their word too (decision 628)
+        if ((c.name === 'ask_user' || c.name === 'propose_plan') && ok && res.trim()) users.push({ mi, line: `#${mi} (${c.name === 'ask_user' ? 'asked' : 'about your plan'}): ${oneLine(res.replace(/\[surface=[^\]]*\]/g, ''), Math.min(700, L.userClip))}` });
         if (c.name === 'shell' || c.name === 'run_python') {
           const exit = /exit code (-?\d+)/.exec(res)?.[1];
           const how = /^TIMED OUT/.test(res) ? 'timed out' : /\[still running after \d+ s - job /.test(res) ? 'started as a job' : exit != null ? `exit ${exit}${ok ? '' : ', failed'}` : ok ? 'ok' : 'failed';
@@ -189,7 +192,7 @@ function buildRecord(messages, { from = 0, to = messages.length, todos = null, p
     if (parts.length) steps.push(`#${mi}: ${parts.join(' · ')}`);
   }
 
-  const out = [`[Structured record of messages #${from}–#${Math.max(from, to - 1)}, taken from the chat as it was (no summary was written). The original messages are kept: read_chat with id "this" reads them, tool results included.]`];
+  const out = ofSteps ? [] : [`[Structured record of messages #${from}–#${Math.max(from, to - 1)}, taken from the chat as it was (no summary was written). The original messages are kept: read_chat with id "this" reads them, tool results included.]`];
   if (prev?.trim()) out.push(`## Earlier record\n${prev.length > L.prev ? '… ' + prev.slice(-L.prev) : prev}`);
   if (goal?.text) out.push(`## Goal (${goal.status || 'active'})\n${oneLine(goal.text, 600)}`);
   if (focus?.trim()) out.push(`## The user asked to keep in particular\n${oneLine(focus, 400)}`);
@@ -216,10 +219,63 @@ function buildRecord(messages, { from = 0, to = messages.length, todos = null, p
     while (k > 0 && size + steps[k - 1].length <= L.steps) size += steps[--k].length + 1;
     out.push(`## Tool calls (✓ ok, ✗ failed)\n${k ? `[${k} earlier steps not listed]\n` : ''}${steps.slice(k).join('\n')}`);
   }
-  if (replies.length) out.push(`## What the assistant answered (start of each reply)\n${(replies.length > L.list ? replies.slice(-L.list) : replies).join('\n')}`);
+  if (replies.length) out.push(`## ${ofSteps ? 'What you said along the way (start of each)' : 'What the assistant answered (start of each reply)'}\n${(replies.length > L.list ? replies.slice(-L.list) : replies).join('\n')}`);
   const note = todoNote(todos, plan);
   if (note) out.push(`## Open to-do list / plan\n${note}`);
   return out.join('\n\n');
+}
+
+// ---------- a long reply, folded while it is being written (decision 628) ----------
+/** How many of a reply's first steps are sent as a record: the last one with a `fold` says so for all before it. */
+export const foldedSteps = (rounds) => (rounds || []).findLastIndex((r) => r?.fold) + 1;
+/**
+ * The record of a reply's steps [0, to): the same extraction as for messages, a step in the place of a message (#1 is the
+ * first). Built from the steps themselves each time, never from an older record, so nothing is worn down by repetition.
+ */
+export function stepsRecord(rounds, to, opts = {}) {
+  const list = [null, ...rounds.slice(0, to).map((r) => ({ role: 'assistant', content: r.content, rounds: [r], ...(r.steer && !r.auto ? { steer: String(r.steer) } : {}) }))];
+  return structuredRecord(list, { ...opts, from: 1, to: list.length, steps: true });
+}
+/** What folded steps loaded to work with – guidance of tools, skills – in full: a record that only names them leaves the model without. */
+export function keptGuides(rounds, to, maxChars = 20000) {
+  const last = new Map();
+  for (const r of rounds.slice(0, to))
+    for (const c of r.calls || [])
+      if ((c.name === 'load_tools' || c.name === 'use_skill') && c.status !== 'error' && c.result) {
+        const k = `${c.name} ${c.arguments || ''}`;
+        last.delete(k);
+        last.set(k, String(c.result).replace(/\n*\[surface=[^\]]*\]\s*$/, ''));
+      }
+  const out = [];
+  let left = maxChars;
+  for (const [k, t] of [...last].reverse()) {
+    if (t.length > left) {
+      out.unshift(`### ${k}\n(too long to keep here – call it again if you need it)`);
+      continue;
+    }
+    left -= t.length;
+    out.unshift(`### ${k}\n${t}`);
+  }
+  return out.join('\n\n');
+}
+/** What stands in for those steps in the request. */
+export const foldText = (n, record, short = '', { readable = true, guides = '' } = {}) =>
+  `[From the app, not the user: this reply is long. Its first ${n} steps are no longer sent in full; this is the record of them. They are done – do not do them again. Carry on from the steps that follow.${readable ? ' read_chat with id "steps" shows them as they were, results included.' : ''}]\n${short ? `In short: ${short}\n\n` : ''}${record}${guides ? `\n\n## Still in force (loaded in those steps)\n${guides}` : ''}`;
+/** read_chat id "steps": the folded steps as they were, from step `from` on. */
+export function stepsTranscript(rounds, upto, { from = 1, maxChars = 12000 } = {}) {
+  const lines = [];
+  let size = 0;
+  let i = Math.max(1, from);
+  for (; i <= upto; i++) {
+    const r = rounds[i - 1];
+    const room = Math.max(400, Math.floor((maxChars - size - 200) / Math.max(1, r.calls?.length || 1)));
+    const clip = (t) => (t.length > room ? `${t.slice(0, room)}… [${t.length - room} more characters – max_chars takes more]` : t);
+    const line = [`#${i}${r.content?.trim() ? ` ${r.content.trim()}` : ''}`, ...(r.calls || []).map((c) => `[${c.name} ${String(c.arguments || '').slice(0, 400)}]${c.status === 'error' ? ' FAILED' : ''}\n${clip(String(c.result ?? ''))}`), r.steer && !r.auto ? `(the user added: ${r.steer})` : ''].filter(Boolean).join('\n');
+    if (lines.length && size + line.length > maxChars) break;
+    lines.push(line);
+    size += line.length;
+  }
+  return lines.join('\n\n') + (i <= upto ? `\n… [${upto - i + 1} more steps – from=${i}]` : '');
 }
 
 // ---------- dead weight at send time ----------
@@ -231,7 +287,7 @@ const FAILED_TURNS = 3;
 const NEVER_STUB = new Set(['ask_user', 'propose_plan', 'view_images', 'take_photo', 'delegate', 'todo_write', 'goal']);
 // a call that changes or reads changing state (a shell, a job poll, a page) can answer differently the next time: an
 // older result of it says what was true then, so it is never left out for a newer one (decision 269)
-const STATEFUL = new Set(['shell', 'shell_job', 'pc_shell', 'pc_job', 'pc_screen', 'run_python', 'run_script', 'browser', 'preview_page', 'phone_status', 'claude_code', 'antigravity', 'ask_model', 'ask_model_status', 'fetch_url', 'web_search']);
+const STATEFUL = new Set(['shell', 'shell_job', 'pc_shell', 'pc_job', 'pc_screen', 'run_python', 'run_script', 'browser', 'preview_page', 'phone_status', 'claude_code', 'antigravity', 'codex', 'ask_model', 'ask_model_status', 'fetch_url', 'web_search']);
 export const STUB_REPEAT = '[Result left out: the same call (same tool, same arguments) was made again later – its newer result, further down, is the current one.]';
 export const stubRead = (path) => `[Result left out: ${path} was changed later in this chat, so this read is out of date – read it again if you need the current text.]`;
 

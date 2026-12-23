@@ -1,7 +1,8 @@
 // One chat as a Chronicle file (.json): everything the chat is (messages with their versions, greetings, the scene
 // tracker, story memory, author's note, group settings, the roleplay preset id) plus a copy of the characters, the
 // "you" persona and the lorebooks it uses, so it opens on another phone that does not have that character.
-// No keys or tokens, and no workspace files (a whole-app backup has those). Pure: the app passes its lists in.
+// No keys or tokens, and no workspace files (Export chats as a .zip can have those: chatzip.js). Pure: the app passes its
+// lists in.
 
 export const CHAT_EXPORT_FORMAT = 'chronicle-chat';
 export const CHAT_EXPORT_VERSION = 1;
@@ -9,10 +10,29 @@ export const CHAT_EXPORT_VERSION = 1;
 // keys that are a secret wherever they appear (also deep inside a persona or a message's tool data)
 const SECRET = /^(api_?key|apiKeys?|exaKey|ghToken|githubToken|githubRefresh|githubSshKey|microlinkKey|token|accessToken|access_token|refreshToken|refresh_token|idToken|password|passwd|secret|clientSecret|client_secret|authorization|cookie|cookies|oauth|bearer|sshKey|privateKey)$/i;
 // what belongs to this phone or this copy of the chat, not to the story: a linked phone folder, the chat's git
-// repo and coding agent (their files are not exported), schedules (they would run on both phones), what you allowed
-// here, and the list state (pinned, archived, folder)
-const LOCAL_ONLY = ['phoneFolder', 'git', 'acp', 'schedules', 'schedDone', 'resumeAt', 'silenceUntil', 'allowedTools', 'automation', 'pinned', 'pinnedAt', 'archived', 'folderId', 'streaming', 'live'];
-const MSG_LOCAL = ['streaming', 'live'];
+// repo and coding agent (their files are not exported), schedules and followed CI runs (they would run on both phones), what you allowed
+// here (as a fork: "Allow for this chat" was said for that chat), the workspace it works in (another chat's, or one you
+// named, on this phone), and the list state (pinned, archived, folder). temp: a temporary chat is never saved, so its
+// imported copy was nowhere (decision 604)
+const LOCAL_ONLY = ['phoneFolder', 'git', 'acp', 'ci', 'schedules', 'schedDone', 'resumeAt', 'silenceUntil', 'allowedTools', 'keyOks', 'sendOks', 'guardOks', 'deviceOks', 'lanGrant', 'workspace', 'temp', 'automation', 'pinned', 'pinnedAt', 'archived', 'folderId', 'streaming', 'live', 'tries'];
+const MSG_LOCAL = ['streaming', 'live', 'attempt'];
+/**
+ * Takes out of a chat what is not the story, in place – also of one read from a file: that may come from anyone. A file
+ * could switch on ⚡ Bypass, so that tools ran without asking, and nobody had seen its warning (decision 604). Only what
+ * asks more than usual stays: 🛡 Ask first, and Review or Read-only for the phone folder.
+ */
+function dropLocal(chat) {
+  for (const k of LOCAL_ONLY) delete chat[k];
+  if (chat.permMode !== 'ask') delete chat.permMode;
+  if (!['ask', 'readonly'].includes(chat.agentMode)) delete chat.agentMode;
+  return chat;
+}
+/** What replies noted of the memories and lorebook entries they made (memoryLog, loreChanges), naming the copy's own. */
+function withOwnIds(v, ids, inLog = false) {
+  if (Array.isArray(v)) return v.map((x) => withOwnIds(x, ids, inLog));
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, withOwnIds(x, ids, inLog || k === 'memoryLog' || k === 'loreChanges')]));
+  return inLog && typeof v === 'string' && ids.has(v) ? ids.get(v) : v;
+}
 
 /** A deep copy without secret-looking keys. */
 export function scrub(v) {
@@ -39,8 +59,7 @@ export function chatPersonaIds(conv) {
  * memories, now, app }. → a plain object (JSON.stringify it).
  */
 export function buildChatExport(conv, ctx = {}) {
-  const chat = scrub(JSON.parse(JSON.stringify(conv)));
-  for (const k of LOCAL_ONLY) delete chat[k];
+  const chat = dropLocal(scrub(JSON.parse(JSON.stringify(conv))));
   chat.messages = (chat.messages || []).filter((m) => !m.streaming).map((m) => {
     for (const k of MSG_LOCAL) delete m[k];
     return m;
@@ -117,7 +136,7 @@ export function parseChatExport(text) {
 }
 
 // what makes two characters "the same": everything that shapes how it plays, not ids, pictures or bookkeeping
-const IGNORE = new Set(['id', 'builtin', 'hasArt', 'art', 'avatar', 'lorebookId', 'stageId', 'createdAt', 'updatedAt', 'lastUsed', 'order', 'usedByChat', 'reimportedAt', 'reimportUndo', 'sourcePicHash', 'lastModels', 'noMemory']);
+const IGNORE = new Set(['id', 'builtin', 'shipped', 'hasArt', 'art', 'avatar', 'lorebookId', 'stageId', 'createdAt', 'updatedAt', 'lastUsed', 'order', 'usedByChat', 'reimportedAt', 'reimportUndo', 'sourcePicHash', 'lastModels', 'noMemory']);
 const stable = (v) => {
   if (Array.isArray(v)) return '[' + v.map(stable).join(',') + ']';
   if (v && typeof v === 'object')
@@ -135,9 +154,22 @@ const stable = (v) => {
 export const personaFingerprint = (p) => stable(Object.fromEntries(Object.entries(scrub(p || {})).filter(([k]) => !IGNORE.has(k))));
 const bookFingerprint = (b) => stable(Object.fromEntries(Object.entries(b || {}).filter(([k]) => k !== 'id' && k !== 'updatedAt' && k !== 'createdAt')));
 
+/** The characters of the file that are here too under the same id, but changed on one side: → [{ id, name }] (decision 614). */
+export function changedCharacters(data, personas = []) {
+  const out = [];
+  for (const ch of data.characters || []) {
+    const mine = ch?.id && personas.find((p) => p.id === ch.id);
+    if (!mine || (mine.builtin && ch.builtin) || out.some((x) => x.id === ch.id)) continue;
+    const fp = personaFingerprint(ch);
+    if (!personas.some((p) => personaFingerprint(p) === fp)) out.push({ id: ch.id, name: mine.name || ch.name || 'Character' });
+  }
+  return out;
+}
+
 /**
  * Plan an import, without changing anything. ctx: { personas, userPersonas, lorebooks, newId(), newPersonaId(),
- * newMemoryId(), now }. A character with the same id, or an identical one under another id, is reused; otherwise it
+ * newMemoryId(), now, choices? }. choices: what you said about a changed character, by id – 'mine' (use the one here),
+ * 'file' (replace it with the file's: out.replacePersonas), anything else keeps both. A character with the same id, or an identical one under another id, is reused; otherwise it
  * is added (with its own id when that is free). The chat always gets a new id, so nothing is overwritten.
  * → { conv, addPersonas, addUserPersonas, addLorebooks, art: [{ id, dataUrl }], memories, reused: [names], made: [names] }
  */
@@ -146,13 +178,23 @@ export function planChatImport(data, ctx) {
   const userPersonas = ctx.userPersonas || [];
   const lorebooks = ctx.lorebooks || [];
   const taken = new Set(personas.map((p) => p.id));
-  const out = { addPersonas: [], addUserPersonas: [], addLorebooks: [], art: [], memories: [], reused: [], made: [] };
+  const out = { addPersonas: [], addUserPersonas: [], addLorebooks: [], replacePersonas: [], art: [], memories: [], reused: [], made: [] };
 
+  const newConvId = ctx.newId();
   // lorebooks first: characters point to them
   const bookMap = new Map();
   const bookTaken = new Set(lorebooks.map((b) => b.id));
   for (const b of data.lorebooks || []) {
     if (!b?.id) continue;
+    // the chat's living lorebook is a book of its own, as in a fork: sharing the original's, undoing a reply here took
+    // entries out of that one – and on another phone it still named the old chat, so it was never written to again
+    // (decision 604)
+    if (b.chatId && b.chatId === data.chat.id) {
+      const id = 'lb_' + ctx.newId().slice(0, 8);
+      out.addLorebooks.push({ ...scrub(b), id, chatId: newConvId });
+      bookMap.set(b.id, id);
+      continue;
+    }
     const fp = bookFingerprint(b);
     const same = lorebooks.find((x) => x.id === b.id && bookFingerprint(x) === fp) || lorebooks.find((x) => bookFingerprint(x) === fp);
     if (same) bookMap.set(b.id, same.id);
@@ -170,13 +212,14 @@ export function planChatImport(data, ctx) {
     const fp = personaFingerprint(ch);
     const sameId = personas.find((p) => p.id === ch.id);
     const same = (sameId && personaFingerprint(sameId) === fp ? sameId : null) || personas.find((p) => personaFingerprint(p) === fp) || (sameId?.builtin && ch.builtin ? sameId : null);
-    if (same) {
-      map.set(ch.id, same.id);
-      out.reused.push(same.name);
+    const said = sameId ? ctx.choices?.[ch.id] : '';
+    if (same || said === 'mine') {
+      map.set(ch.id, (same || sameId).id);
+      out.reused.push((same || sameId).name);
       continue;
     }
     const { art, ...card } = scrub(ch);
-    const id = taken.has(ch.id) ? ctx.newPersonaId() : ch.id;
+    const id = said === 'file' || !taken.has(ch.id) ? ch.id : ctx.newPersonaId();
     taken.add(id);
     const p = { ...card, id };
     delete p.builtin; // an imported copy is the user's own
@@ -186,6 +229,13 @@ export function planChatImport(data, ctx) {
       p.hasArt = true;
       out.art.push({ id, dataUrl: art });
     } else delete p.hasArt;
+    if (said === 'file') {
+      // what is this phone's own stays: memory off for it, its stage, its place in the list
+      out.replacePersonas.push({ ...p, ...Object.fromEntries(['noMemory', 'stageId', 'order', 'builtin'].map((k) => [k, sameId[k]])), ...(!p.hasArt && sameId.hasArt ? { hasArt: true } : {}) });
+      out.reused.push(p.name || 'Character');
+      map.set(ch.id, id);
+      continue;
+    }
     out.addPersonas.push(p);
     out.made.push(p.name || 'Character');
     map.set(ch.id, id);
@@ -206,12 +256,11 @@ export function planChatImport(data, ctx) {
     }
   }
 
-  const src = scrub(data.chat);
-  for (const k of LOCAL_ONLY) delete src[k];
+  const src = dropLocal(scrub(data.chat));
   const now = ctx.now ?? Date.now();
   const conv = {
     ...src,
-    id: ctx.newId(),
+    id: newConvId,
     title: String(src.title || 'Imported chat').slice(0, 80),
     titleSource: src.titleSource || 'user',
     createdAt: Number(src.createdAt) || now,
@@ -231,7 +280,16 @@ export function planChatImport(data, ctx) {
   if (userPersonaId) conv.userPersonaId = userPersonaId;
   else delete conv.userPersonaId;
   delete conv.forkOf; // the chat it was forked from is not on this phone
-  out.memories = (data.memories || []).map((m) => ({ ...scrub(m), id: ctx.newMemoryId(), conv: conv.id, ...(m.scope && map.has(m.scope) ? { scope: map.get(m.scope) } : {}) }));
+  // its memories and living lorebook have new ids: the replies that made them name those, or undoing one here changed the
+  // original's (decision 604)
+  const ids = new Map([[data.chat.id, conv.id], ...bookMap]);
+  out.memories = (data.memories || []).map((m) => {
+    const id = ctx.newMemoryId();
+    if (m.id) ids.set(m.id, id);
+    return { ...scrub(m), id, conv: conv.id, ...(m.scope && map.has(m.scope) ? { scope: map.get(m.scope) } : {}) };
+  });
+  for (const [id, to] of map) ids.set(id, to);
+  conv.messages = withOwnIds(conv.messages, ids);
   out.conv = conv;
   return out;
 }

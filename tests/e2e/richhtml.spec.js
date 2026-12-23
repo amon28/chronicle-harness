@@ -37,3 +37,64 @@ test('typing ```md and pressing Enter turns the field into a code box with a fre
   await app.keyboard.type('and then I write more');
   await expect(app.locator('#input')).toHaveValue('```md\n# Title\n```\nand then I write more');
 });
+
+test('``` behind a word: only its own lines are a box, while you type and once it is sent (decision 623)', async ({ app }) => {
+  const look = () => app.evaluate(() => (({ fontFamily, fontSize, backgroundColor }) => ({ fontFamily, fontSize, backgroundColor }))(getComputedStyle(document.querySelector('#input'))));
+  await app.click('#input');
+  await app.keyboard.type('look at this');
+  const before = await look();
+  await app.keyboard.type(' ```js');
+  await app.keyboard.press('Enter');
+  await expect(app.locator('#input')).toHaveValue('look at this\n```js\n\n```\n');
+  await app.keyboard.type('foo();');
+  await app.keyboard.press('Enter'); // in a box: the next line of the code, it does not send
+  await app.keyboard.type('bar();');
+  expect(await look()).toEqual(before); // the words before it look as they did
+  await expect(app.locator('#input-tint .tint-box')).toHaveText('```js\nfoo();\nbar();\n```');
+  // the tint lies exactly behind the box's four lines: below the first line, above the free last one
+  const at = await app.evaluate(() => {
+    const i = document.querySelector('#input').getBoundingClientRect();
+    const b = document.querySelector('.tint-box').getBoundingClientRect();
+    const line = parseFloat(getComputedStyle(document.querySelector('#input')).lineHeight) || (i.height - 16) / 6;
+    return { top: (b.top - i.top - 8) / line, lines: b.height / line };
+  });
+  expect(at.top).toBeCloseTo(1, 1);
+  expect(at.lines).toBeCloseTo(4, 1);
+  await app.locator('#compose-preview button', { hasText: 'Done' }).click();
+  await app.keyboard.type('what is wrong?');
+  await app.click('#send-btn');
+  const mine = app.locator('.msg.user').last();
+  await expect(mine.locator('.code-wrap')).toHaveCount(1);
+  await expect(mine.locator('.code-wrap pre')).toHaveText('foo();\nbar();');
+  await expect(mine.locator('p').first()).toHaveText('look at this');
+  await expect(mine.locator('p').last()).toHaveText('what is wrong?');
+  await expect(app.locator('#input-tint')).toBeHidden();
+});
+
+test('``` around words in the line, over a selection, and from the 📎 menu (decision 623)', async ({ app }) => {
+  await app.fill('#input', 'say ```hello world``` twice');
+  await expect(app.locator('#input-tint .tint-part')).toHaveText('```hello world```');
+  await app.click('#send-btn');
+  const mine = app.locator('.msg.user').last();
+  await expect(mine.locator('.code-wrap pre')).toHaveText('hello world'); // no word is taken for a language
+  await expect(mine).toContainText('say');
+  await expect(mine).toContainText('twice');
+  await app.waitForFunction(() => !document.body.classList.contains('streaming'));
+
+  await app.fill('#input', 'run foo() now');
+  await app.evaluate(() => document.querySelector('#input').setSelectionRange(4, 9));
+  await app.keyboard.type('```');
+  await expect(app.locator('#input')).toHaveValue('run ```foo()``` now');
+
+  await app.fill('#input', 'run foo() now');
+  await app.evaluate(() => document.querySelector('#input').setSelectionRange(4, 9));
+  await app.click('#attach-btn');
+  await app.click('#cmp-code');
+  await expect(app.locator('#input')).toHaveValue('run\n```\nfoo()\n```\nnow');
+  await app.fill('#input', '');
+  await app.click('#attach-btn');
+  await app.click('#cmp-code');
+  await expect(app.locator('#input')).toHaveValue('```\n\n```\n');
+  await app.keyboard.press('Backspace');
+  await expect(app.locator('#input')).toHaveValue('');
+});

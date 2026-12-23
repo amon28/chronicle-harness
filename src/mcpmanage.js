@@ -17,7 +17,7 @@ export const mcpManageDefs = () => [
       action: { type: 'string', enum: ['list', 'search', 'add', 'test', 'enable', 'disable', 'set_tools', 'trust', 'remove'] },
       name: { type: 'string', description: 'test / enable / disable / set_tools / trust / remove: the server name from list. add: the name to give it (its tools are mcp_<name>_…)' },
       query: { type: 'string', description: 'search: what to look for (e.g. "github", "postgres")' },
-      url: { type: 'string', description: 'add: the address of a remote MCP server (Streamable HTTP, https://…)' },
+      url: { type: 'string', description: 'add: the address of a remote MCP server (Streamable HTTP or the older SSE, https://…)' },
       command: { type: 'string', description: 'add: a command that starts a local (stdio) server in the built-in Linux' },
       registry: { type: 'string', description: 'add: a registry entry name from search (e.g. "io.github.owner/server")' },
       option: { type: 'integer', description: 'add with registry: which of its ways to run it (from search, default the first: remote before packages)' },
@@ -39,6 +39,10 @@ async function approve(ctx, summary, yes) {
 }
 const declined = (answer) => ({ ok: false, result: `The user said no (${answer}). Ask what to change, then try again.`, display: { error: 'declined' } });
 
+/** Does this piece of an address or command look like a key (long, letters and digits or both cases mixed) and not a name? */
+const looksSecret = (p) =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(p) ||
+  p.split(/[-_.~%+]/).some((x) => (/[a-z]/i.test(x) && /\d/.test(x) && (x.length >= 16 || (x.length >= 10 && /\d\D+\d/.test(x)))) || (x.length >= 20 && /[a-z]/.test(x) && /[A-Z]/.test(x)) || x.length >= 32);
 /** A command or address as it may be shown: values of environment settings and of key/token-like parameters hidden. */
 export function masked(s) {
   let t = String(s || '');
@@ -47,7 +51,17 @@ export function masked(s) {
   t = t.replace(/\/\/[^/@\s]+@/, '//…@'); // user:password@host
   return t;
 }
-const where = (sv) => (sv.transport === 'stdio' ? `🐧 runs: ${masked(sv.command)}` : `🌐 ${masked(sv.url)}`);
+/**
+ * The same for a list the assistant reads (decision 602): also --api-key X, --token=X, --header "Authorization: Bearer X"
+ * and a key in the path. Not for the question before a server is added – there the user has to see all of what will run.
+ */
+export function maskedForList(s) {
+  let t = masked(s);
+  t = t.replace(/((?:^|\s)(?:-{1,2}[\w-]*(?:key|token|secret|pass|auth|header|cred)[\w-]*|-H))(\s*=\s*|\s+(?!--))('(?:[^']|'\\'')*'|"(?:[^"\\]|\\.)*"|[^\s'"]+)/gi, '$1$2…');
+  t = t.replace(/\b(Bearer|Basic)\s+[^\s'"]+/gi, '$1 …');
+  return t.replace(/(\/\/)?([^/?#&\s'"=:@]+)/g, (m, host, p) => (!host && looksSecret(p) ? '…' : m));
+}
+const where = (sv) => (sv.transport === 'stdio' ? `🐧 runs: ${maskedForList(sv.command)}` : `🌐 ${maskedForList(sv.url)}`);
 const line = (sv) => {
   const off = (sv.disabledTools || []).length;
   const tools = sv.toolCount != null ? ` · ${sv.toolCount - off}/${sv.toolCount} tools on` : ' · not connected yet';
@@ -60,7 +74,11 @@ const toolLine = (sv, t) => {
 };
 const NAME_RX = /^[\w .-]{1,24}$/;
 
-/** → a tool result, or null when the call is not this tool's. ctx.mcpManage: { settings(), commit(), listTools(sv), search(q), canShell(), uid() } */
+/**
+ * → a tool result, or null when the call is not this tool's. ctx.mcpManage: { settings(), commit(), listTools(sv),
+ * search(q), canShell(), uid() }; from an agent in the phone's Linux (decision 608) also agent: { serverName(sv), all }:
+ * its session has its own list of servers, so a change counts from the next message (all: it cannot leave out one tool).
+ */
 export async function runMcpManageTool(name, args, ctx) {
   if (name !== 'manage_mcp') return null;
   const mm = ctx.mcpManage;
@@ -75,6 +93,7 @@ export async function runMcpManageTool(name, args, ctx) {
     if (!sv) throw new Error(`No MCP server "${args.name}" – see action list (${list.map((x) => x.name).join(', ') || 'there are none'})`);
     return sv;
   };
+  const later = mm.agent ? ' It counts from the user’s next message, not in this turn: tell them so.' : '';
   // the change takes effect in this reply: the tools are read again
   const reload = async () => {
     try {
@@ -190,7 +209,7 @@ export async function runMcpManageTool(name, args, ctx) {
       tested = (await connect(sv)).text;
       await reload();
     }
-    return { ok: true, result: `Added ${sv.name}${on ? `. ${tested}${/^Connected/.test(tested) ? ` Its tools are offered now as mcp_${slug(sv.name)}_<tool>.` : ''}` : ' (switched off – enable it to use its tools).'}${unusedValues.length ? ` Values not used: ${unusedValues.join('; ')}.` : ''}`, display: { path: sv.name } };
+    return { ok: true, result: `Added ${sv.name}${on ? `. ${tested}${/^Connected/.test(tested) ? (mm.agent ? ` Its tools are usable from the user’s next message as mcp__${mm.agent.serverName(sv)}__<tool> – not in this turn; tell them so.` : ` Its tools are offered now as mcp_${slug(sv.name)}_<tool>.`) : later}` : ' (switched off – enable it to use its tools).'}${unusedValues.length ? ` Values not used: ${unusedValues.join('; ')}.` : ''}`, display: { path: sv.name } };
   }
 
   if (action === 'test') {
@@ -211,7 +230,7 @@ export async function runMcpManageTool(name, args, ctx) {
     if (!on) stopBridge(sv);
     const tested = on ? (await connect(sv)).text : '';
     await reload();
-    return { ok: true, result: on ? `${sv.name} is on. ${tested}` : `${sv.name} is off; its tools are no longer offered.`, display: { path: sv.name } };
+    return { ok: true, result: (on ? `${sv.name} is on. ${tested}` : `${sv.name} is off; its tools are no longer offered.`) + later, display: { path: sv.name } };
   }
 
   if (action === 'set_tools') {
@@ -237,7 +256,7 @@ export async function runMcpManageTool(name, args, ctx) {
     await reload();
     // decision 529: names that could not be checked are said (the server did not answer)
     const unchecked = known ? '' : ` (${sv.name} did not answer, so these names were not checked – list its tools with action test once it is reachable)`;
-    return { ok: true, result: `${sv.name}: ${sv.disabledTools.length ? `switched off ${sv.disabledTools.join(', ')}` : 'every tool is on'}.${unchecked}`, display: { path: sv.name } };
+    return { ok: true, result: `${sv.name}: ${sv.disabledTools.length ? `switched off ${sv.disabledTools.join(', ')}` : 'every tool is on'}.${unchecked}${later}${mm.agent?.all && sv.disabledTools.length ? ' You cannot be given a server without single tools, so while any is off, none of its tools reach you.' : ''}`, display: { path: sv.name } };
   }
 
   if (action === 'trust') {
@@ -258,7 +277,7 @@ export async function runMcpManageTool(name, args, ctx) {
     mm.commit();
     stopBridge(sv);
     await reload();
-    return { ok: true, result: `Removed ${sv.name}.`, display: { path: sv.name } };
+    return { ok: true, result: `Removed ${sv.name}.${later}`, display: { path: sv.name } };
   }
   throw new Error('action: list, search, add, test, enable, disable, set_tools, trust or remove');
 }

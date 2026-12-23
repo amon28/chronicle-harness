@@ -82,6 +82,7 @@ export function markNames(body, conv = state.current) {
   }
 }
 hooks.markNames = markNames;
+hooks.storyPeople = storyPeople;
 
 // ---------- the panel ----------
 let shade = null;

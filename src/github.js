@@ -354,16 +354,46 @@ export async function freshGithub(now = Date.now()) {
   return refreshing;
 }
 export const githubAuth = () => auth;
+/** need: the token's permission this look takes, for the words when GitHub says no. */
+const cannotSee = (need) => `GitHub does not show this to your sign-in (is the repo right, and does the token have "${need}"?)`;
 /** A GET of GitHub's REST API with the sign-in (renewed first when it runs out). Throws what is wrong in plain words. */
-export async function apiGet(path, { timeoutMs = 30000 } = {}) {
+export async function apiGet(path, { timeoutMs = 30000, need = 'Actions: read' } = {}) {
   const why = await freshGithub();
   if (why) throw new Error(why.replace(/: ask the user to sign in again/, ' – sign in again'));
   if (!auth?.token) throw new Error('Sign in to GitHub first (Settings › Connections › GitHub)');
   const r = await httpRequest(base().api + path, { headers: { Authorization: `Bearer ${auth.token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'Chronicle' }, timeoutMs });
   if (r.status === 401) throw Object.assign(new Error('GitHub does not accept the sign-in any more – sign in again'), { status: 401 });
-  if (r.status === 404 || r.status === 403) throw Object.assign(new Error(/rate limit/i.test(r.body || '') ? 'GitHub’s hourly limit is reached' : 'GitHub does not show this to your sign-in (is the repo right, and does the token have "Actions: read"?)'), { status: r.status });
+  if (r.status === 404 || r.status === 403) throw Object.assign(new Error(/rate limit/i.test(r.body || '') ? 'GitHub’s hourly limit is reached' : cannotSee(need)), { status: r.status });
   if (r.status >= 400) throw Object.assign(new Error(`GitHub answered ${r.status}`), { status: r.status });
   return r;
+}
+/** A POST to GitHub's API, for a button you tap (decision 611: run the failed jobs again; 618: a pull request) – no tool can call it. */
+export async function apiPost(path, { timeoutMs = 30000, body = null, need = 'Actions: read and write' } = {}) {
+  const why = await freshGithub();
+  if (why) throw new Error(why.replace(/: ask the user to sign in again/, ' – sign in again'));
+  if (!auth?.token) throw new Error('Sign in to GitHub first (Settings › Connections › GitHub)');
+  const r = await httpRequest(base().api + path, { method: 'POST', headers: { Authorization: `Bearer ${auth.token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'Chronicle', ...(body ? { 'Content-Type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}), timeoutMs });
+  if (r.status < 400) return r;
+  let said = '';
+  try {
+    const j = JSON.parse(r.body);
+    // "Validation Failed" says nothing by itself: the reason is in the list (a pull request exists already, no commits…)
+    said = [j.message, ...(Array.isArray(j.errors) ? j.errors : []).map((x) => (typeof x === 'string' ? x : x?.message || (x?.field ? `${x.field} is not right` : '')))].filter(Boolean).join(': ').slice(0, 300);
+  } catch {
+    /* no words of its own */
+  }
+  if (r.status === 401) said = 'it does not accept the sign-in any more – sign in again';
+  else if (/not accessible by|must have admin|resource not/i.test(said) || r.status === 404) said = `your sign-in may not do this (the token needs "${need}" for this repo)`;
+  throw Object.assign(new Error(`GitHub refused: ${said || `it answered ${r.status}`}`), { status: r.status });
+}
+/**
+ * GitHub's other API, for the two things REST cannot do (decision 618): is a review thread resolved, and "mark resolved".
+ * The same address and sign-in as above. It answers 200 also when it refused: the reason is in `errors`.
+ */
+export async function apiGraphql(query, variables) {
+  const j = JSON.parse((await apiPost('/graphql', { body: { query, variables }, need: 'Pull requests: read and write' })).body || '{}');
+  if (j.errors?.length) throw new Error(`GitHub refused: ${String(j.errors[0]?.message || 'no reason given').slice(0, 200)}`);
+  return j.data || {};
 }
 /** Output the user or the model sees never carries the token. */
 export function scrubToken(text) {

@@ -14,6 +14,8 @@ export const TOOL = 'claude_code';
  */
 export const CLAUDE = { tool: TOOL, name: 'Claude Code', plan: "the user's Claude plan", desc: "the user's own Claude Code (the official CLI in this phone's Linux, signed in to their Claude plan). It works on its own in THIS chat's files (/workspace here is its working directory), with its own Bash, Read, Edit and Write tools and this chat's skills and phone tools", uses: "the user's Claude subscription (its usage limits)" };
 export const ANTIGRAVITY = { tool: 'antigravity', name: 'Antigravity', plan: "the user's Google account", desc: "the user's own Google Antigravity (the official CLI in this phone's Linux, signed in to their Google account). It works on its own in THIS chat's files (/workspace here is its working directory), with its own shell and file tools and this chat's phone tools", uses: "the user's Antigravity limits" };
+/** OpenAI's Codex (decision 601), as Antigravity. */
+export const CODEX = { tool: 'codex', name: 'Codex', plan: "the user's ChatGPT account", desc: "the user's own OpenAI Codex (the official CLI in this phone's Linux, signed in to their ChatGPT account). It works on its own in THIS chat's files (/workspace here is its working directory), with its own shell and file tools and this chat's phone tools", uses: "the user's Codex limits" };
 /** Who started a Claude Code session: a hidden task started by one of Chronicle's models gets no ask_model (no loops). */
 export const ORIGIN_MODEL = 'model';
 
@@ -92,6 +94,25 @@ export function progressLine(p, name = CLAUDE.name) {
  *   ask(question, options, signal) → the option name the user chose (the app's ask sheet)
  * → { text, steps, stopReason, cancelled, model }
  */
+/**
+ * The user's answer to an agent's question (decision 607) → { optionId, say }. The sheet and the notification have a text
+ * box and a "you decide" button; only an option's exact name counted, and everything else told the agent its turn was
+ * cancelled, with the typed words lost. Now: an option by its name or a plain yes / no; any other words are a no, and
+ * `say` are those words, for the agent to read.
+ */
+export function pickAnswer(options, answer) {
+  const s = String(answer ?? '').trim();
+  if (!s) return { optionId: null, say: '' };
+  const low = s.toLowerCase().replace(/[.!]+$/, '');
+  const named = options.find((o) => o.name === s) || options.find((o) => String(o.name || '').toLowerCase() === low);
+  if (named) return { optionId: named.optionId, say: '' };
+  const kind = (k) => options.find((o) => o.kind === k)?.optionId || null;
+  if (/^(y|yes|ok|okay|sure|allow|allow once|allow it)$/.test(low)) return { optionId: kind('allow_once'), say: '' };
+  const no = kind('reject_once') || kind('reject_always');
+  if (/^(n|no|nope|deny|reject|don'?t|do not)$/.test(low) || /^\(no preference/.test(low)) return { optionId: no, say: '' };
+  return { optionId: no, say: s };
+}
+
 export async function runClaudeCodeTask({ client, watch, permit, ask, cwd = '/root', task, model = '', effort = '', systemPrompt = '', mcpServers = [], meta = null, signal, onProgress = () => {}, name = CLAUDE.name }) {
   if (signal?.aborted) throw new Error('Stopped');
   const p = { phase: `Starting ${name}…`, steps: [], text: '', waiting: '' };
@@ -131,7 +152,7 @@ export async function runClaudeCodeTask({ client, watch, permit, ask, cwd = '/ro
       tell();
       try {
         const ans = await ask(`${name} (in Linux, working for the assistant) wants to: ${title}`, opts.map((o) => o.name), signal);
-        return opts.find((o) => o.name === ans)?.optionId || null;
+        return pickAnswer(opts, ans).optionId;
       } finally {
         p.waiting = '';
         tell();
@@ -163,7 +184,7 @@ export async function runClaudeCodeTask({ client, watch, permit, ask, cwd = '/ro
 
 /** The tool: runs the task through ctx.claudeCode (the app's runner) and turns the outcome into a tool result. */
 export async function runClaudeCodeTool(args, ctx, who = CLAUDE) {
-  const run = who === CLAUDE ? ctx.claudeCode : ctx.antigravity;
+  const run = who === CLAUDE ? ctx.claudeCode : ctx[who.tool];
   const task = String(args?.task || '').trim();
   if (!task) throw new Error('task is required');
   if (!run) return { ok: false, result: (ctx.claudeCodeWhy || `${CLAUDE.name} is not available here.`).replace(CLAUDE.name, who.name), display: { error: 'unavailable' } };

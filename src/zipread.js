@@ -2,7 +2,7 @@
 // An "Export everything" zip can be hundreds of MB: reading it whole and unpacking every entry at once ran a phone out
 // of memory, and the restore said "not a valid backup file". Here only the central directory is read up front; an
 // entry is read and inflated when it is asked for.
-import { inflateSync } from 'fflate';
+import { Inflate, inflateSync } from 'fflate';
 
 const u16 = (b, o) => b[o] | (b[o + 1] << 8);
 const u32 = (b, o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
@@ -10,8 +10,8 @@ const u64 = (b, o) => u32(b, o) + u32(b, o + 4) * 0x100000000;
 const read = async (blob, from, to) => new Uint8Array(await blob.slice(from, to).arrayBuffer());
 const utf8 = new TextDecoder();
 let CRC;
-/** CRC-32 of bytes (what a zip stores for each file): a damaged entry is caught, not restored as garbage. */
-export function crc32(d) {
+/** CRC-32 of bytes (what a zip stores for each file): a damaged entry is caught, not restored as garbage. from: the CRC so far. */
+export function crc32(d, from = 0) {
   if (!CRC) {
     CRC = new Int32Array(256);
     for (let i = 0; i < 256; i++) {
@@ -20,7 +20,7 @@ export function crc32(d) {
       CRC[i] = c;
     }
   }
-  let c = -1;
+  let c = ~from;
   for (let i = 0; i < d.length; i++) c = CRC[(c ^ d[i]) & 255] ^ (c >>> 8);
   return ~c >>> 0;
 }
@@ -31,7 +31,10 @@ export async function isGzip(blob) {
   return h[0] === 0x1f && h[1] === 0x8b;
 }
 
-/** → { names: string[], has(name), size(name), get(name) → Promise<Uint8Array> }; throws when it is not a zip. */
+/**
+ * → { names: string[], has(name), size(name), get(name) → Promise<Uint8Array>, stream(name) → its bytes in pieces };
+ * throws when it is not a zip.
+ */
 export async function openZip(blob) {
   const size = blob.size;
   if (size < 22) throw new Error('the file is too small to be a zip');
@@ -123,5 +126,35 @@ export async function openZip(blob) {
     if (en.crc && crc32(out) !== en.crc) throw new Error(`${name} is damaged in the file (its checksum does not match, at byte ${start})`);
     return out;
   };
-  return { names: [...entries.keys()], has: (n) => entries.has(n), size: (n) => entries.get(n)?.plain ?? 0, get };
+  /** One file a piece at a time (about 1 MB of the zip each), for one too big to hold at once (decision 614). */
+  async function* stream(name) {
+    const en = entries.get(name);
+    if (!en) throw new Error(`${name} is not in the zip`);
+    if (en.method !== 0 && en.method !== 8) throw new Error(`${name} uses a compression this app cannot read (method ${en.method})`);
+    const h = await read(blob, en.local, en.local + 30);
+    if (u32(h, 0) !== 0x04034b50) throw new Error(`the zip entry ${name} is damaged`);
+    const start = en.local + 30 + u16(h, 26) + u16(h, 28);
+    let ready = [];
+    const inf = en.method === 8 ? new Inflate((chunk) => ready.push(chunk)) : null;
+    let crc = 0;
+    for (let o = 0; o < en.comp; o += 1 << 20) {
+      const end = Math.min(o + (1 << 20), en.comp);
+      const raw = await read(blob, start + o, start + end);
+      try {
+        if (inf) inf.push(raw, end === en.comp);
+        else ready.push(raw);
+      } catch (e) {
+        throw new Error(`${name} is damaged in the file (${e.message})`);
+      }
+      const now = ready;
+      ready = [];
+      for (const c of now) {
+        if (!c.length) continue;
+        crc = crc32(c, crc);
+        yield c;
+      }
+    }
+    if (en.crc && crc !== en.crc) throw new Error(`${name} is damaged in the file (its checksum does not match)`);
+  }
+  return { names: [...entries.keys()], has: (n) => entries.has(n), size: (n) => entries.get(n)?.plain ?? 0, get, stream };
 }

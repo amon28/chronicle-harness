@@ -8,6 +8,8 @@ import { openSheet, persist } from './chatlist.js';
 import { $, convIsRp, el, hooks, pref, state, toast, toolsOn } from './core.js';
 import { IMG_EXT } from './render.js';
 import { chooseOne, confirmSheet } from './choose.js';
+import { noteLines } from './linenotes-ui.js';
+import { notesMessage } from '../linenotes.js';
 import { BYPASS_KEEPS, BYPASS_SKIPS } from '../permissions.js';
 
 const MODES = { ask: '🛡 Review', auto: '⚡ Auto', readonly: '👁 Read-only' };
@@ -127,19 +129,20 @@ async function beforeOf(folder, path, kind) {
   }
 }
 /** Resolves { applied: [{path, kind, before}], rejected: [paths], failed: [paths] } once you decide. */
-hooks.reviewChanges = (folder, stage) =>
+hooks.reviewChanges = (folder, stage, conv = state.current) =>
   new Promise(async (resolve) => {
     const items = [];
     for (const [path, st] of stage) items.push({ path, ...st, before: await beforeOf(folder, path, st.kind) });
     items.sort((a, b) => a.path.localeCompare(b.path));
     current?.resolve(null);
-    current = { resolve, folder, items, picked: new Set(items.map((i) => i.path)) };
+    current = { resolve, folder, items, conv, picked: new Set(items.map((i) => i.path)), notes: [] };
     $('#review-intro').textContent = `The assistant changed ${items.length} file${items.length === 1 ? '' : 's'} in “${folder.name}”. Nothing is saved to your phone until you apply.`;
     $('#review-auto').checked = false;
     const box = $('#review-list');
     box.innerHTML = '';
     for (const it of items) box.append(reviewItem(it));
     updateApplyLabel();
+    updateNotes();
     openSheet('#review-sheet', true);
   });
 function reviewItem(it) {
@@ -168,17 +171,31 @@ function reviewItem(it) {
     const d = el('details', 'pc-adv');
     d.append(el('summary', null, `${it.kind === 'new' ? 'Show the file' : `Changes: +${st.added} −${st.removed} lines`}`));
     const pre = el('pre', 'diff');
-    for (const o of collapseDiff(ops, 2).slice(0, 400)) pre.append(el('div', o.t === '+' ? 'd-add' : o.t === '-' ? 'd-del' : o.t === '…' ? 'd-skip' : '', o.t === '…' ? `… ${o.s} …` : `${o.t === ' ' ? '  ' : o.t + ' '}${o.s}`));
+    const shown = collapseDiff(ops, 2).slice(0, 400);
+    for (const o of shown) pre.append(el('div', o.t === '+' ? 'd-add' : o.t === '-' ? 'd-del' : o.t === '…' ? 'd-skip' : '', o.t === '…' ? `… ${o.s} …` : `${o.t === ' ' ? '  ' : o.t + ' '}${o.s}`));
+    // decision 611: a tap on a line comments on it; the comments go with your decision
+    const cur = current;
+    noteLines(pre, it.path, shown, {
+      get: () => cur.notes,
+      set: (l) => {
+        cur.notes = l;
+        if (cur === current) updateNotes();
+      },
+    });
     d.append(pre);
     card.append(d);
   } else card.append(el('div', 'hint', 'Not a text file – no preview.'));
   return card;
 }
+function updateNotes() {
+  const n = current?.notes.length || 0;
+  $('#review-notes').textContent = n ? `💬 ${n} comment${n === 1 ? '' : 's'}: sent to the assistant when you tap Apply or Reject.` : 'Tap a line in a change to comment on it.';
+}
 function updateApplyLabel() {
   const n = current?.picked.size || 0;
   $('#review-apply').textContent = n ? `Apply ${n === current.items.length ? 'all ' : ''}${n} change${n === 1 ? '' : 's'}` : 'Apply nothing';
 }
-async function finish(apply) {
+async function finish(apply, tapped = true) {
   const cur = current;
   if (!cur) return;
   current = null;
@@ -208,10 +225,19 @@ async function finish(apply) {
   if (applied.length) toast(`Saved ${applied.length} change${applied.length === 1 ? '' : 's'} to “${cur.folder.name}”${rejected.length ? `, rejected ${rejected.length}` : ''}`);
   else if (rejected.length) toast('Rejected – nothing was changed');
   cur.resolve({ applied, rejected, failed });
+  if (!cur.notes.length || !cur.conv) return;
+  const text = notesMessage(cur.notes, { where: `the phone folder “${cur.folder.name}”` });
+  // after what you accepted is noted with the chat. Closed without a decision: nothing is sent, the text waits in the box
+  if (tapped) setTimeout(() => hooks.sendToChat?.(cur.conv.id, text), 300);
+  else if (state.current === cur.conv) {
+    const box = $('#input');
+    box.value = box.value.trim() ? `${box.value.trimEnd()}\n\n${text}` : text;
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+  }
 }
 $('#review-apply').onclick = () => finish(true);
 $('#review-reject').onclick = () => finish(false);
 // closing the sheet any other way = reject (nothing is ever applied by accident)
 new MutationObserver(() => {
-  if (current && !$('#review-sheet').classList.contains('open')) finish(false);
+  if (current && !$('#review-sheet').classList.contains('open')) finish(false, false);
 }).observe($('#review-sheet'), { attributes: true, attributeFilter: ['class'] });

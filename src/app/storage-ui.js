@@ -1,10 +1,11 @@
 // Settings › Storage (decision 514, owner: "can you create a settings called storage. It basically tell you what sizes
 // occupies the app. Like models, sessions, images, etc. Then I can select and delete some. Right now chronicles is
-// 40gb."). Everything the app keeps on the phone, measured: the on-device models, Linux and Claude Code's sessions in
+// 40gb."). Everything the app keeps on the phone, measured: the on-device models, Linux and the agents' sessions in
 // it, the chats' folders, the caches – from the app's own folders (ModelStore.usage) – and the chats, their files,
 // character art and pictures from its database. What can go has a box; "Delete selected" takes the ticked ones.
 import { registerPlugin, Capacitor } from '@capacitor/core';
 import { $, el, hooks, state, toast } from './core.js';
+import { chatShut, chatTitle as shownTitle } from './lock-ui.js';
 import { art, pictures, saveSettings, workspaces } from '../store.js';
 import { fmtBytes as small } from '../files.js';
 import { deleteWorkspace, getWorkspaceById, workspaceSummaries } from '../sandbox.js';
@@ -14,7 +15,11 @@ import { chatFile, chatsIn, deleteChat, loadConvs, namedWs, wsLabel } from './ch
 import { approxSize } from './settings.js';
 import { portraitOf } from '../rpmoods.js';
 import { isCardPicKey } from '../cardpics.js';
+import { loraLabel } from '../loras.js';
+import { forgetLora, lorasPicked } from './loras-ui.js';
 import { isCastPicKey } from '../rppics.js';
+import { AGY_ID, agyDeleteChats } from '../antigravity.js';
+import { CODEX_ID, codexDeleteChats } from '../codex.js';
 
 const Store = globalThis.__ocmModelStore || (Capacitor.isNativePlatform() ? registerPlugin('ModelStore') : null);
 
@@ -123,7 +128,7 @@ const btn = (text, fn) => {
 };
 const chatTitle = (id) => {
   const c = (state.convs || []).find((x) => x.id === id);
-  return c ? c.title || 'Untitled chat' : null;
+  return c ? shownTitle(c, 'Untitled chat') : null;
 };
 
 /** Decision 559: whose a chat folder is – a chat's, a workspace you made, or one chats still work in; null = left over. */
@@ -134,7 +139,7 @@ const projectOf = (path) => path.replace(/[^a-zA-Z0-9]/g, '-');
 /** A Claude Code project folder ("-chats-<chat id>", "-root-proj") → the chat it is, or the folder it ran in. */
 function claudeProject(name) {
   const c = (state.convs || []).find((x) => projectOf(`/chats/${x.id}`) === name);
-  if (c) return { label: `Claude Code · “${c.title || 'Untitled chat'}”`, live: true };
+  if (c) return { label: `Claude Code · “${shownTitle(c, 'Untitled chat')}”`, live: true };
   // a workspace you made, or a deleted chat's that others still work in (decision 559: listed as left over, and ticked)
   const shared = [...(state.settings.workspaces || []).map((w) => w.id), ...(state.convs || []).map((x) => x.workspace)].find((id) => id && projectOf(`/chats/${id}`) === name);
   if (shared) return { label: `Claude Code · workspace “${wsLabel(shared)}”`, live: true };
@@ -150,9 +155,57 @@ hooks.forgetClaudeChats = (ids) => {
   if (names.length && Store?.removeUsage) return Store.removeUsage({ area: 'claude', names }).catch(() => {});
 };
 
+/**
+ * Antigravity's and Codex's own folders, and the chats they saved (decision 625, owner: "in storage it list claude code
+ * but not agy and codex"). A chat here is known by its session; the others – deleted chats', background jobs', older
+ * sessions, your own in the terminal – are one row. They are deleted by the agent's own command.
+ */
+const OTHER_AGENTS = [
+  { key: 'antigravity', id: AGY_ID, name: 'Antigravity', folder: '~/.gemini', remove: agyDeleteChats },
+  { key: 'codex', id: CODEX_ID, name: 'Codex', folder: '~/.codex', remove: codexDeleteChats },
+];
+function agentRows(a, lx) {
+  return OTHER_AGENTS.flatMap(({ key, id, name, folder, remove }) => {
+    if (!lx[key]) return [];
+    const saved = a[key] || [];
+    const mine = (state.convs || []).filter((c) => c.acp?.agentId === id && c.acp.sessionId);
+    const of = (x) => mine.find((c) => c.acp.sessionId === x.name);
+    const known = saved.filter(of);
+    const rest = saved.filter((x) => !of(x));
+    // chats here have sessions, and none is among these: which is whose cannot be told
+    const unsure = mine.length && !known.length;
+    const del = (list, chats) => async () => {
+      if ([...(state.runs?.keys?.() || [])].some((r) => state.convs.find((c) => c.id === r)?.acp?.agentId === id)) throw new Error(`${name} is writing a reply – try again when it is done`);
+      if (!canUseShell()) throw new Error('that works in the Android app');
+      for (const c of chats) hooks.acpCloseSession?.(id, c.acp.sessionId, c);
+      await remove(list.map((x) => x.name));
+      for (const c of chats) hooks.acpSessionGone?.(id, c.acp.sessionId);
+    };
+    const base = { within: `linux:${key}`, native: true };
+    return [
+      row({ key: `linux:${key}`, label: `${name}’s own folder (${folder})`, note: `its settings, sign-in and what it made${saved.length ? '; its saved chats are listed below' : ''}`, bytes: lx[key] }),
+      ...known
+        .sort((p, q) => q.bytes - p.bytes)
+        .map((x) => row({ ...base, key: `${key}:${x.name}`, label: `${name} · “${shownTitle(of(x), 'Untitled chat')}”`, note: 'its history – the chat stays here and starts a new session, given the chat so far', bytes: x.bytes, run: del([x], [of(x)]) })),
+      ...(rest.length
+        ? [
+            row({
+              ...base,
+              key: `${key}:rest`,
+              label: unsure ? `${name} · all ${rest.length} saved chats` : `${name} · ${rest.length} saved chat${rest.length === 1 ? '' : 's'} no chat here uses`,
+              note: unsure ? 'which belong to your chats here cannot be told: those would start a new session, given the chat so far' : 'deleted chats’, background jobs’, older sessions – and your own from the Linux terminal',
+              bytes: sum(rest),
+              run: del(rest, unsure ? mine : []),
+            }),
+          ]
+        : []),
+    ];
+  });
+}
+
 // ---- moving out (decision 516): copied to a folder the user picks (an SD card's), checked, then deleted here
 const OUT = 'Chronicle';
-const DEST = { models: `${OUT}/Models`, modelsInternal: `${OUT}/Models`, claude: `${OUT}/Claude Code sessions`, chatWork: `${OUT}/Chat folders`, chatPhone: `${OUT}/Chat folders (phone copies)` };
+const DEST = { models: `${OUT}/Models`, modelsInternal: `${OUT}/Models`, loras: `${OUT}/Models/LoRAs`, claude: `${OUT}/Claude Code sessions`, chatWork: `${OUT}/Chat folders`, chatPhone: `${OUT}/Chat folders (phone copies)` };
 const safeName = (x) => String(x || '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').trim().slice(0, 80) || 'item';
 const extOf = (mime) => ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' })[String(mime).split(';')[0]] || 'bin';
 const MB = 1 << 20;
@@ -234,8 +287,9 @@ export async function openStoragePage() {
     paintTotal();
     // ---- models, by kind
     const models = [...(a.models || []).map((x) => ({ ...x, area: 'models' })), ...(a.modelsInternal || []).map((x) => ({ ...x, area: 'modelsInternal' }))].filter((x) => x.bytes > 0);
-    const kinds = { text: [], image: [], speech: [], loras: [], partial: [], other: [] };
+    const kinds = { text: [], image: [], speech: [], partial: [], other: [] };
     for (const x of models) {
+      if (x.name === 'anima-loras') continue; // listed file by file below
       const info = hooks.storageModel?.(x.name) || null;
       (kinds[info?.kind] || kinds.other).push({ ...x, info });
     }
@@ -246,20 +300,41 @@ export async function openStoragePage() {
         note: x.info ? '' : 'not one of the app’s models',
         bytes: x.bytes,
         native: true,
-        move: x.info?.keep || x.info?.kind === 'partial' ? null : { kind: 'native', area: x.area, name: x.name },
-        run: x.info?.keep
-          ? null
-          : async () => {
-              if (x.area === 'models' && hooks.storageRemoveModel) {
-                if ((await hooks.storageRemoveModel(x.name)) === false) throw new Error(`${x.info?.label || x.name} is in use`);
-              } else await Store.removeUsage({ area: x.area, names: [x.name] });
-            },
-        buttons: x.info?.keep ? [btn('Open', () => hooks.openStudio?.())] : [],
+        move: x.info?.kind === 'partial' ? null : { kind: 'native', area: x.area, name: x.name },
+        run: async () => {
+          if (x.area === 'models' && hooks.storageRemoveModel) {
+            if ((await hooks.storageRemoveModel(x.name)) === false) throw new Error(`${x.info?.label || x.name} is in use`);
+          } else await Store.removeUsage({ area: x.area, names: [x.name] });
+        },
       });
     const byBytes = (l) => l.sort((p, q) => q.bytes - p.bytes);
     group('🧠 Chat models on the phone', sum(kinds.text), byBytes(kinds.text).map(modelRow), { open: sum(kinds.text) > 1e9 });
     group('🖼 Image models', sum(kinds.image), byBytes(kinds.image).map(modelRow), { open: sum(kinds.image) > 1e9 });
-    if (kinds.loras.length) group('🎨 LoRAs', sum(kinds.loras), kinds.loras.map(modelRow), { note: 'Each LoRA is deleted on its own in the Image Studio’s LoRA list.' });
+    // each on its own (decision 614), as in the Image Studio's list; a download left part of the way can only be deleted
+    const loras = (a.loras || []).filter((x) => x.bytes > 0);
+    if (loras.length)
+      group(
+        `🎨 LoRAs (${loras.filter((x) => /\.safetensors$/i.test(x.name)).length})`,
+        sum(loras),
+        byBytes(loras).map((x) => {
+          const whole = /\.safetensors$/i.test(x.name);
+          const used = whole && lorasPicked().some((p) => p.file === x.name);
+          return row({
+            key: `lora:${x.name}`,
+            label: whole ? loraLabel(x.name) : x.name,
+            note: whole ? (used ? 'picked for the next pictures in the Image Studio' : '') : 'a download left part of the way',
+            bytes: x.bytes,
+            native: true,
+            move: whole ? { kind: 'native', area: 'loras', name: x.name } : null,
+            run: async (moved) => {
+              const r = await Store.removeUsage({ area: 'loras', names: [x.name] });
+              if (r?.kept?.length) throw new Error('it is still being downloaded');
+              if (whole) await forgetLora(x.name, { keepWords: moved === true });
+            },
+          });
+        }),
+        { note: 'Pictures made with a LoRA stay when it goes.' },
+      );
     if (kinds.speech.length) group('🎙 Speech models', sum(kinds.speech), byBytes(kinds.speech).map(modelRow));
     if (kinds.partial.length || kinds.other.length) group('⬇ Downloads left part of the way, and other files', sum(kinds.partial) + sum(kinds.other), byBytes([...kinds.partial, ...kinds.other]).map(modelRow), { open: true });
 
@@ -268,11 +343,11 @@ export async function openStoragePage() {
     const sessions = (a.claude || [])
       .map((x) => ({ ...x, ...claudeProject(x.name) }))
       .sort((p, q) => q.bytes - p.bytes);
-    const linuxTotal = (lx.system || 0) + (lx.home || 0) + (lx.claude || 0) + (lx.other || 0);
+    const linuxTotal = (lx.system || 0) + (lx.home || 0) + (lx.claude || 0) + (lx.antigravity || 0) + (lx.codex || 0) + (lx.other || 0);
     if (lx.installed || linuxTotal) {
       const lxRows = [
-        row({ key: 'linux:system', label: 'The Linux system and what was installed in it', note: 'Debian, Node, Python, Claude Code…', bytes: (lx.system || 0) + (lx.other || 0) }),
-        row({ key: 'linux:home', label: 'Your files in Linux’s home folder (/root)', bytes: lx.home || 0 }),
+        row({ key: 'linux:system', label: 'The Linux system and what was installed in it', note: 'Debian, Node, Python, Claude Code, Codex…', bytes: (lx.system || 0) + (lx.other || 0) }),
+        row({ key: 'linux:home', label: 'Your files in Linux’s home folder (/root)', note: lx.antigravity ? 'and Antigravity itself (~/.local)' : '', bytes: lx.home || 0 }),
         row({ key: 'linux:claude', label: 'Claude Code’s own folder (~/.claude)', note: 'its sessions are listed below', bytes: lx.claude || 0 }),
         ...sessions.map((x) =>
           row({
@@ -286,8 +361,9 @@ export async function openStoragePage() {
             run: () => Store.removeUsage({ area: 'claude', names: [x.name] }),
           }),
         ),
+        ...agentRows(a, lx),
       ];
-      const d = group('🐧 Linux and Claude Code', linuxTotal, lxRows, { open: linuxTotal > 2e9 });
+      const d = group(`🐧 Linux, ${['Claude Code', lx.antigravity && 'Antigravity', lx.codex && 'Codex'].filter(Boolean).join(', ')}`, linuxTotal, lxRows, { open: linuxTotal > 2e9 });
       // the sessions of chats deleted before decision 516, in one tap
       const left = sessions.filter((x) => !x.live);
       if (left.length) {
@@ -308,8 +384,12 @@ export async function openStoragePage() {
         const rm = el('button', 'ghost-btn small danger-text', '🗑 Remove Linux entirely…');
         rm.type = 'button';
         rm.onclick = async () => {
-          if (!confirm(`Remove Linux and everything in it (${fmtBytes(linuxTotal)}): the installed programs, your files in it, Claude Code and its sign-in and sessions? It can be installed again from Settings › Tools & agent.`)) return;
-          await uninstallLinux();
+          if (!confirm(`Remove Linux and everything in it (${fmtBytes(linuxTotal)}): the installed programs, your files in it, and Claude Code, Antigravity and Codex with their sign-ins and sessions? It can be installed again from Settings › Tools & agent.`)) return;
+          try {
+            await uninstallLinux();
+          } catch (e) {
+            return toast(e.message || 'Linux could not be removed', 8000); // it can fail since decision 606
+          }
           toast('Linux removed');
           // its group goes, without measuring the rest again
           for (const [k, x] of [...rows]) if (d.contains(x.el)) (rows.delete(k), picked.delete(k));
@@ -326,7 +406,7 @@ export async function openStoragePage() {
     }
 
     // ---- the chats' folders as Linux sees them, left from deleted chats
-    const left = (a.chatFolders || []).filter((x) => x.bytes > 0 && !folderOwner(x.name));
+    const left = (a.chatFolders || []).filter((x) => x.bytes > 0 && !folderOwner(x.name) && !x.name.startsWith('copy-')); // copy-…: a helper's own copy, which goes by itself (decision 618)
     if (left.length)
       group(
         '📂 Chat folders left from deleted chats',
@@ -354,7 +434,7 @@ export async function openStoragePage() {
   group(
     (n) => `💬 Chats (${n})`,
     sum(chats),
-    chats.map((x) => row({ key: `chat:${x.c.id}`, label: x.c.title || 'Untitled chat', note: 'the chat, its files and its own memories', bytes: x.bytes, move: { kind: 'chat', c: x.c }, run: () => deleteChat(x.c, { reload: false }) })),
+    chats.map((x) => row({ key: `chat:${x.c.id}`, label: shownTitle(x.c, 'Untitled chat'), note: 'the chat, its files and its own memories', bytes: x.bytes, move: chatShut(x.c) ? null : { kind: 'chat', c: x.c }, run: () => deleteChat(x.c, { reload: false }) })),
   );
   const byId = new Map((state.convs || []).map((c) => [c.id, c]));
   // decision 546: a deleted chat's files that other chats still work in are named after them
@@ -362,7 +442,7 @@ export async function openStoragePage() {
   group(
     (n) => `📁 Chat files (${n} chat${n === 1 ? '' : 's'})`,
     sum(files),
-    files.map((x) => row({ key: `files:${x.id}`, label: `${x.c ? x.c.title || 'Untitled chat' : 'a deleted chat'} – ${x.count} file${x.count === 1 ? '' : 's'}`, note: 'the chat itself stays', bytes: x.bytes, move: { kind: 'files', id: x.id, title: x.c?.title || 'a deleted chat' }, run: () => deleteWorkspace(x.id) })),
+    files.map((x) => row({ key: `files:${x.id}`, label: `${x.c ? shownTitle(x.c, 'Untitled chat') : 'a deleted chat'} – ${x.count} file${x.count === 1 ? '' : 's'}`, note: 'the chat itself stays', bytes: x.bytes, move: chatShut(x.c) ? null : { kind: 'files', id: x.id, title: x.c?.title || 'a deleted chat' }, run: () => deleteWorkspace(x.id) })),
   );
   const personas = state.settings.personas || [];
   const artRows = Object.entries(arts)
@@ -444,6 +524,7 @@ $('#stg-delete').onclick = async () => {
   const b = $('#stg-delete');
   b.disabled = true;
   let failed = 0;
+  let why = ''; // the last reason, said at the end too: that toast replaced it
   let freed = 0;
   try {
     for (const [i, x] of list.entries()) {
@@ -456,7 +537,7 @@ $('#stg-delete').onclick = async () => {
         if (x.key.startsWith('chat:')) dropRow(`files:${x.key.slice(5)}`);
       } catch (e) {
         failed++;
-        toast(`${x.label}: ${e?.message || e}`, 4000);
+        toast((why = `${x.label}: ${e?.message || e}`), 4000);
       }
     }
     await loadConvs().catch(() => {}); // the chat list without the chats that went
@@ -467,7 +548,7 @@ $('#stg-delete').onclick = async () => {
   paintTotal();
   picked = new Map([...picked].filter(([k]) => rows.has(k)));
   paintBar();
-  toast(failed ? `Deleted ${list.length - failed} of ${list.length}` : `Deleted – about ${fmtBytes(freed)} freed`, 3500);
+  toast(failed ? `Deleted ${list.length - failed} of ${list.length} – ${why}` : `Deleted – about ${fmtBytes(freed)} freed`, failed ? 7000 : 3500);
 };
 $('#stg-refresh').onclick = () => openStoragePage();
 
@@ -501,7 +582,7 @@ $('#stg-move').onclick = async () => {
       $('#stg-sel').textContent = at;
       try {
         await copyOut(x.move, folder);
-        await x.run();
+        await x.run(true);
         moved += x.bytes || 0;
         dropRow(x.key);
         if (x.key.startsWith('chat:')) dropRow(`files:${x.key.slice(5)}`);

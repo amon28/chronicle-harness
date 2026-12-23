@@ -14,6 +14,7 @@ const READ_TOOLS = new Set([
   'grep_files',
   'glob_files',
   'repo_map',
+  'find_symbol',
   'read_lorebook',
   'read_stage',
   'view_images',
@@ -30,6 +31,7 @@ const READ_TOOLS = new Set([
 const NEVER = new Set([
   'delegate',
   'antigravity', // the user's Antigravity (decision 590), for the same reason
+  'codex', // and their Codex (decision 601)
   'claude_code', // the user's Claude Code (decision 167): only the main assistant hands it work – its questions and plan cost are the user's
   'ask_user',
   'todo_write',
@@ -153,16 +155,21 @@ function stepLabel(name, raw) {
  * Runs a helper to the end.
  *   chat({ messages, tools, signal }) -> { content, toolCalls, reasoning }   one model request
  *   runTool(call) -> { ok, result }                                          runs one of the helper's tool calls
+ *   afterRound([{ call, res }]) -> text                                      added to the last result of that turn (its edits
+ *                                                                            checked once, together – decision 611)
+ *   start: the messages to begin with, in place of system and task, and mayUse(name): which tools it may call – the
+ *   side chat (/btw) brings its own (decision 615)
  * Returns { text, steps, stoppedAtLimit }.
  */
-export async function runSubagent({ task, system, tools = [], mode = 'none', maxSteps = 8, chat, runTool, signal, onStep, reasoningField }) {
-  const messages = [{ role: 'system', content: system || HELPER_SYSTEM }, { role: 'user', content: task }];
+export async function runSubagent({ task, system, start = null, tools = [], mode = 'none', maxSteps = 8, overLimit = () => '', chat, runTool, signal, onStep, afterRound, reasoningField, mayUse = (name) => helperMayUse(name, mode) }) {
+  const messages = start ? [...start] : [{ role: 'system', content: system || HELPER_SYSTEM }, { role: 'user', content: task }];
   const steps = [];
   const offered = mode === 'none' ? [] : tools;
   for (let step = 0; ; step++) {
     if (signal?.aborted) throw new Error('Cancelled');
-    const last = step >= maxSteps;
-    if (last) messages.push({ role: 'user', content: `You have used all ${maxSteps} tool steps. Stop calling tools and give your final answer now, saying what is left undone.` });
+    const over = step > 0 ? overLimit() : ''; // the reply it works for has used what the user allows one (decision 630)
+    const last = step >= maxSteps || !!over;
+    if (last) messages.push({ role: 'user', content: `${over ? `The work has reached the user's spending limit: ${over}.` : `You have used all ${maxSteps} tool steps.`} Stop calling tools and give your final answer now, saying what is left undone.` });
     const r = await chat({ messages: collapseOld(messages), tools: last ? undefined : offered.length ? offered : undefined, signal });
     const calls = last ? [] : r.toolCalls || [];
     if (!calls.length) return { text: String(r.content || '').trim() || '(the helper sent no answer)', steps, stoppedAtLimit: last };
@@ -174,6 +181,7 @@ export async function runSubagent({ task, system, tools = [], mode = 'none', max
     const planned = calls.map((c) => ({ name: c.name, label: stepLabel(c.name, c.arguments), status: 'waiting' }));
     steps.push(...planned);
     onStep?.(steps);
+    const done = [];
     for (const [i, c] of calls.entries()) {
       if (signal?.aborted) {
         for (const p of planned.slice(i)) p.status = 'not run';
@@ -184,7 +192,7 @@ export async function runSubagent({ task, system, tools = [], mode = 'none', max
       s.status = 'running';
       onStep?.(steps);
       let res;
-      if (!helperMayUse(c.name, mode)) res = { ok: false, result: `Error: the tool "${c.name}" is not available to a helper${mode === 'read' ? ' that may only read' : ''}.` };
+      if (!mayUse(c.name)) res = { ok: false, result: `Error: the tool "${c.name}" is not available to a helper${mode === 'read' ? ' that may only read' : ''}.` };
       else {
         try {
           res = await runTool(c);
@@ -195,6 +203,9 @@ export async function runSubagent({ task, system, tools = [], mode = 'none', max
       s.status = res.ok ? 'done' : 'error';
       onStep?.(steps);
       messages.push({ role: 'tool', tool_call_id: c.id, content: clip(String(res.result ?? '')) });
+      done.push({ call: c, res });
     }
+    const more = await afterRound?.(done);
+    if (more) messages.at(-1).content += `\n\n${more}`;
   }
 }

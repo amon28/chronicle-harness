@@ -13,7 +13,7 @@ test.describe('a custom endpoint', () => {
     await app.click('#send-btn');
     const err = app.locator('.msg.assistant').last().locator('.msg-error');
     await expect(err).toContainText('My PC is limiting how often it can be asked', { timeout: 15000 });
-    await expect(err).toContainText('Tap Retry in 26 s');
+    await expect(err).toContainText('Tap Retry in about 5 min');
     await expect(err).not.toContainText('OpenCode Go usage limit');
     await expect(app.locator('.msg-resume')).toHaveCount(0); // no resume planned at Go's reset
   });

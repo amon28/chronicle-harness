@@ -37,7 +37,7 @@ public class ShortcutsPlugin extends Plugin {
         Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(o.optString("uri", "chronicle://new")));
         intent.setClass(ctx, MainActivity.class);
         intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        ShortcutInfo.Builder b = new ShortcutInfo.Builder(ctx, id).setShortLabel(label).setLongLabel(o.optString("longLabel", label)).setIntent(intent);
+        ShortcutInfo.Builder b = new ShortcutInfo.Builder(ctx, id).setShortLabel(label).setLongLabel(o.optString("longLabel", label)).setIntent(intent).setRank(o.optInt("rank", 0));
         String icon = o.optString("icon", "");
         if (!icon.isEmpty()) {
             byte[] bytes = Base64.decode(icon, Base64.DEFAULT);
@@ -62,14 +62,26 @@ public class ShortcutsPlugin extends Plugin {
             List<ShortcutInfo> list = new ArrayList<>();
             int max = Math.min(sm.getMaxShortcutCountPerActivity(), 4);
             for (int i = 0; i < items.length() && list.size() < max; i++) {
-                ShortcutInfo s = build(ctx, items.getJSONObject(i));
+                ShortcutInfo s = build(ctx, items.getJSONObject(i).put("rank", i));
                 if (s != null) list.add(s);
             }
-            sm.setDynamicShortcuts(list);
+            // the characters' conversations (Talk) are in the same list and stay: replacing the whole list took them out,
+            // and Android then showed their messages as ordinary notifications (decision 610)
+            List<String> old = new ArrayList<>();
+            for (ShortcutInfo s : sm.getDynamicShortcuts()) if (!s.getId().startsWith(Talk.PREFIX) && !has(list, s.getId())) old.add(s.getId());
+            if (!old.isEmpty()) sm.removeDynamicShortcuts(old);
+            JSArray talk = call.getArray("talk");
+            if (talk != null) Talk.keep(ctx, talk.<String>toList());
+            sm.addDynamicShortcuts(list);
             call.resolve();
         } catch (Exception e) {
             call.reject(e.getMessage());
         }
+    }
+
+    private static boolean has(List<ShortcutInfo> list, String id) {
+        for (ShortcutInfo s : list) if (s.getId().equals(id)) return true;
+        return false;
     }
 
     @PluginMethod

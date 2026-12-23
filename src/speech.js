@@ -30,7 +30,7 @@ let onFallback = null;
 export const setVoiceFallback = (fn) => (onFallback = fn);
 
 /** Speak `text` (stops anything already being read). onEnd(how) fires when it finishes or is stopped. */
-export async function speak(text, { rate = 1, pitch = 1, onEnd, voice = null, engine = null } = {}) {
+export async function speak(text, { rate = 1, pitch = 1, onEnd, onPhone, onHeld, voice = null, engine = null } = {}) {
   stopSpeaking();
   const id = 's' + ++seq;
   current = { id, onEnd };
@@ -39,9 +39,11 @@ export async function speak(text, { rate = 1, pitch = 1, onEnd, voice = null, en
       voice,
       rate,
       onEnd: (how) => ended(id, how),
+      onHeld: () => current?.id === id && onHeld?.(),
       onFail: (e) => {
         if (current?.id !== id) return;
         onFallback?.(e.message);
+        onPhone?.();
         current = null;
         speak(text, { rate, pitch, onEnd }).catch(() => onEnd?.('error'));
       },
@@ -67,6 +69,28 @@ export async function speak(text, { rate = 1, pitch = 1, onEnd, voice = null, en
   u.onend = () => ended(id, 'done');
   u.onerror = () => ended(id, 'error');
   window.speechSynthesis.speak(u);
+}
+
+/**
+ * One reply in more than one voice (decision 613): parts [{ text, voice, engine }], one after the other. onEnd(how) once,
+ * for all of it. The next part of an online voice is made while this one is read – it is asked for once either way.
+ */
+export function speakParts(parts, { rate = 1, onEnd } = {}) {
+  let phone = false; // the online voice failed: the phone's voices read the rest, without trying (and saying so) again
+  const go = (i) => {
+    const p = parts[i];
+    const own = phone && online(p.engine, p.voice) ? {} : { voice: p.voice, engine: p.engine };
+    const next = parts[i + 1];
+    if (next && !phone && online(next.engine, next.voice)) elevenVoiceOr(next.voice).then((v) => elevenAudio(speechPieces(next.text)[0], v)).catch(() => {}); // a failure is met when its turn comes
+    return speak(p.text, { rate, ...own, onPhone: () => (phone = true), onEnd: (how) => (how === 'done' && next ? go(i + 1).catch(() => {}) : onEnd?.(how)) });
+  };
+  if (!parts.length) return Promise.resolve(onEnd?.('done'));
+  return go(0);
+}
+
+/** What an online voice says next, made ahead so there is no gap (decision 616). A failure is met when its turn comes. */
+export function prepareSpeech(text, { voice = null, engine = null } = {}) {
+  if (online(engine, voice)) elevenVoiceOr(voice).then((v) => elevenAudio(text, v)).catch(() => {});
 }
 
 export function stopSpeaking() {
@@ -114,12 +138,16 @@ export function listen({ lang } = {}) {
 
 // ---------- voice mode: listening in the app with live text ----------
 export const canListenLive = () => !!native?.startLive || !!WebRecognition;
+/** Can listenLive be asked to stay off the network? A browser's recogniser and Android's own listening screen cannot. */
+export const canStayOffline = () => !!native?.startLive;
 /** Native: ask for the microphone (voice mode only). → true when allowed. */
 export async function micPermission() {
   if (!native) return !!WebRecognition;
   if (!native.micPermission) return false;
   return !!(await native.micPermission())?.granted;
 }
+/** The screen stays on while the phone lies between two people (decision 619). */
+export const keepScreen = (on) => native?.keepScreen?.({ on })?.catch?.(() => {});
 let liveSubs = [];
 const unsub = () => {
   liveSubs.forEach((h) => Promise.resolve(h).then((x) => x?.remove?.()).catch(() => {}));
@@ -129,9 +157,10 @@ const unsub = () => {
  * Listen once, without a dialog. onPartial(text) while you talk, onLevel(0..1) for the meter.
  * The phone's recogniser waits for silence, which never comes beside a TV or a fan: what is said ends when the WORDS pause
  * for `pause` ms, noise or not (turnend.js, decision 587).
- * → { promise: text ('' after silence), stop() }.
+ * offline: the recogniser is asked to stay off the network (decision 619; it fails where it has no pack for the language).
+ * → { promise: text ('' after silence), stop(), finish(), loudness() } – finish: ended, with the recogniser's last words.
  */
-export function listenLive({ lang, onPartial, onLevel, pause = 1800 } = {}) {
+export function listenLive({ lang, onPartial, onLevel, pause = 1800, offline = false } = {}) {
   let stop = () => {};
   let finish = () => stop(); // end it, but let the recogniser hand over its last words
   const turn = turnEnd({ pause });
@@ -167,7 +196,7 @@ export function listenLive({ lang, onPartial, onLevel, pause = 1800 } = {}) {
           native.finishLive().catch(() => {});
           late = setTimeout(() => stop(), 1500); // it had nothing more to say (a promise settles once)
         };
-      native.startLive({ lang: lang || undefined, pause }).catch((e) => done(() => reject(e)));
+      native.startLive({ lang: lang || undefined, pause, ...(offline ? { offline } : {}) }).catch((e) => done(() => reject(e)));
       return;
     }
     if (!WebRecognition) return reject(new Error('Voice input is not available here'));
@@ -186,7 +215,7 @@ export function listenLive({ lang, onPartial, onLevel, pause = 1800 } = {}) {
     r.start();
   });
   promise.catch(() => {}).then(() => clearInterval(watch));
-  return { promise, stop: () => stop() };
+  return { promise, stop: () => stop(), finish: () => finish(), loudness: turn.loudness };
 }
 
 /**

@@ -3,6 +3,8 @@ package dev.chronicle.app;
 import android.app.ActivityOptions;
 import android.app.Notification;
 import android.app.PendingIntent;
+import android.app.RemoteInput;
+import android.app.KeyguardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -202,11 +204,14 @@ public class NotifyPlugin extends Plugin {
                 o.put("app", s.getPackageName());
                 o.put("label", label(getContext(), s.getPackageName()));
                 o.put("title", Triggers.clip(NotifyListener.title(n), 120));
+                o.put("chat", chat(n));
+                o.put("group", n != null && n.extras != null && Build.VERSION.SDK_INT >= 28 && n.extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION));
                 o.put("text", Triggers.clip(NotifyListener.text(n), 600));
                 o.put("time", s.getPostTime());
                 o.put("ongoing", s.isOngoing());
                 o.put("clearable", s.isClearable());
                 o.put("canOpen", n != null && n.contentIntent != null);
+                o.put("canReply", replyAction(n) != null);
                 out.put(o);
             }
             JSObject r = new JSObject();
@@ -240,6 +245,92 @@ public class NotifyPlugin extends Plugin {
             JSObject r = new JSObject();
             r.put("dismissed", true);
             call.resolve(r);
+        } catch (SecurityException e) {
+            call.reject("Notification access is off.", "NOT_CONNECTED");
+        } catch (Exception e) {
+            call.reject(String.valueOf(e.getMessage()));
+        }
+    }
+
+    /** The action of a notification that takes typed words (its "Reply"), or null. Never one that opens the app instead. */
+    private static Notification.Action replyAction(Notification n) {
+        if (n == null) return null;
+        java.util.List<Notification.Action> all = new java.util.ArrayList<>();
+        if (n.actions != null) all.addAll(java.util.Arrays.asList(n.actions));
+        try {
+            all.addAll(new Notification.WearableExtender(n).getActions()); // some apps offer it to watches only
+        } catch (Exception ignored) {
+        }
+        Notification.Action first = null;
+        for (Notification.Action a : all) {
+            if (a == null || a.actionIntent == null || typed(a) == null) continue;
+            if (Build.VERSION.SDK_INT >= 31 && a.actionIntent.isActivity()) continue;
+            if (Build.VERSION.SDK_INT >= 28 && a.getSemanticAction() == Notification.Action.SEMANTIC_ACTION_REPLY) return a;
+            if (first == null) first = a;
+        }
+        return first;
+    }
+
+    /** The group chat a message notification belongs to, when its app names it: the title can be the last sender alone. */
+    private static String chat(Notification n) {
+        return n == null || n.extras == null ? "" : Triggers.clip(n.extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE), 120);
+    }
+
+    private static RemoteInput typed(Notification.Action a) {
+        RemoteInput[] in = a.getRemoteInputs();
+        if (in != null) for (RemoteInput r : in) if (r.getAllowFreeFormInput()) return r;
+        return null;
+    }
+
+    /**
+     * Answer a message from its notification, as typing into it in the shade does: the app that posted it sends the words
+     * as the user. The page has asked the user with these words and this title (src/private.js); `title` is checked again
+     * here, as some apps use one notification for whichever chat wrote last.
+     */
+    @PluginMethod
+    public void reply(PluginCall call) {
+        NotifyListener l = NotifyListener.live;
+        if (l == null) {
+            call.reject("Notification access is off.", "NOT_CONNECTED");
+            return;
+        }
+        String text = call.getString("text", "");
+        if (text == null || text.trim().isEmpty()) {
+            call.reject("There is no text to send.");
+            return;
+        }
+        try {
+            StatusBarNotification s = find(l, call.getString("key", ""), appsOf(call));
+            if (s == null) {
+                call.reject("That notification is gone.", "NOT_FOUND");
+                return;
+            }
+            Notification n = s.getNotification();
+            if (!Triggers.clip(NotifyListener.title(n), 120).equals(call.getString("title", "")) || !chat(n).equals(call.getString("chat", ""))) {
+                call.reject("That notification now shows another message.", "CHANGED");
+                return;
+            }
+            Notification.Action a = replyAction(n);
+            if (a == null) {
+                call.reject("That notification takes no reply.", "NO_REPLY");
+                return;
+            }
+            KeyguardManager lock = (KeyguardManager) getContext().getSystemService(Context.KEYGUARD_SERVICE);
+            if (Build.VERSION.SDK_INT >= 31 && a.isAuthenticationRequired() && lock != null && lock.isDeviceLocked()) {
+                call.reject("The phone is locked, and that app sends replies only when it is unlocked.", "LOCKED");
+                return;
+            }
+            Bundle words = new Bundle();
+            words.putCharSequence(typed(a).getResultKey(), text);
+            Intent with = new Intent().addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+            RemoteInput.addResultsToIntent(a.getRemoteInputs(), with, words);
+            if (Build.VERSION.SDK_INT >= 28) RemoteInput.setResultsSource(with, RemoteInput.SOURCE_FREE_FORM_INPUT);
+            a.actionIntent.send(getContext(), 0, with);
+            JSObject r = new JSObject();
+            r.put("sent", true);
+            call.resolve(r);
+        } catch (PendingIntent.CanceledException e) {
+            call.reject("That notification's app no longer accepts it.", "NOT_FOUND");
         } catch (SecurityException e) {
             call.reject("Notification access is off.", "NOT_CONNECTED");
         } catch (Exception e) {

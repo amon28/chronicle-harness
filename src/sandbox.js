@@ -50,7 +50,7 @@ const loading = new Map();
 function trimCache() {
   for (const [id] of cache) {
     if (cache.size <= KEEP) break;
-    if (saveTimers[id] || saving.has(id) || sandbox.convId === id || busy(id)) continue;
+    if (saveTimers[id] || saving.has(id) || sandbox.convId === id || cache.get(id).passing || busy(id)) continue;
     cache.delete(id);
     for (const fn of onDrop) fn(id);
   }
@@ -71,7 +71,9 @@ export async function getWorkspaceById(convId) {
   }
   if (loading.has(convId)) return loading.get(convId); // two asking at once get the same one
   const p = (async () => {
-    const rec = await workspaces.get(convId).catch(() => null);
+    // a read that failed is not an empty workspace: taken for one, the next file written saved it as such, over every file
+    // the chat had (decision 604). Read once more, then the caller gets the error and nothing is kept here
+    const rec = await workspaces.get(convId).catch(() => workspaces.get(convId));
     if (cache.has(convId)) return cache.get(convId);
     const w = rec || { id: convId, files: {} };
     w.files = fileMap(w.files);
@@ -88,6 +90,17 @@ export async function getWorkspaceById(convId) {
   } finally {
     loading.delete(convId);
   }
+}
+
+/**
+ * A copy of a workspace's files for a helper (decision 618), under an id of its own: found by it like any other, but
+ * never saved and in no list – it is over with the helper (deleteWorkspace). Files are replaced, never changed in place, so the copy
+ * shares their bytes.
+ */
+export function passingCopy(w, id) {
+  const c = { id, files: fileMap({ ...w.files }), passing: true };
+  cache.set(id, c);
+  return c;
 }
 
 // ---------- a small index of every workspace (count, size, newest change, the file list without bytes) ----------
@@ -130,7 +143,7 @@ export async function workspaceSummaries() {
   const s = readSums();
   const ids = await workspaces.ids();
   const known = new Set(ids);
-  for (const id of cache.keys()) known.add(id);
+  for (const [id, w] of cache) if (!w.passing) known.add(id);
   let changed = false;
   for (const id of Object.keys(s)) if (!known.has(id)) (delete s[id], (changed = true));
   for (const id of known) {
@@ -139,7 +152,8 @@ export async function workspaceSummaries() {
       continue;
     }
     if (s[id]) continue;
-    const w = await workspaces.get(id).catch(() => null); // read once, not kept: only its summary is
+    const w = await workspaces.get(id).catch(() => false); // read once, not kept: only its summary is
+    if (w === false) continue; // could not be read now: not written down as empty, it is tried again next time (decision 604)
     listings.set(id, summarize(w || { id, files: {} }));
     changed = true;
   }
@@ -150,7 +164,8 @@ export async function workspaceSummaries() {
 export async function workspaceListing(id) {
   if (cache.has(id)) return wsListing(cache.get(id));
   if (listings.has(id)) return listings.get(id);
-  const w = await workspaces.get(id).catch(() => null);
+  const w = await workspaces.get(id).catch(() => false);
+  if (w === false) return [];
   const l = summarize(w || { id, files: {} });
   listings.set(id, l);
   return l;
@@ -163,6 +178,7 @@ const saving = new Set();
 const TYPING_QUIET = 1500;
 const TYPING_MAX = 15000;
 export function saveWorkspace(w) {
+  if (w.passing) return;
   clearTimeout(saveTimers[w.id]);
   listings.delete(w.id);
   const first = Date.now();
@@ -170,6 +186,9 @@ export function saveWorkspace(w) {
   // minutes when each write summarised the whole workspace again)
   const go = () => {
     if (sinceKey() < TYPING_QUIET && Date.now() - first < TYPING_MAX) return (saveTimers[w.id] = setTimeout(go, 500));
+    // one save of a workspace at a time: the next one compares with what the last one wrote, known only when that is done –
+    // a file deleted while it was still being saved stayed in the database and came back (decision 604)
+    if (saving.has(w.id)) return (saveTimers[w.id] = setTimeout(go, 100));
     delete saveTimers[w.id];
     summarize(w);
     const now = snapOf(w);
@@ -377,7 +396,11 @@ export function sessionChanges(w) {
   return out.sort((a, b) => a.path.localeCompare(b.path));
 }
 
-export function undoCheckpoint(w, id) {
+/**
+ * keepPhone: the phone-folder changes of that turn are not being put back now, so what was there before stays with the
+ * checkpoint, to be undone later (decision 603: a rewind threw it away). → also { phoneKept: true } then
+ */
+export function undoCheckpoint(w, id, { keepPhone = false } = {}) {
   const ck = (w.checkpoints || []).find((c) => c.id === id);
   if (!ck) return null;
   let restored = 0;
@@ -395,14 +418,45 @@ export function undoCheckpoint(w, id) {
       removed++;
     }
   }
-  w.checkpoints = w.checkpoints.filter((c) => c.id !== id);
-  saveWorkspace(w);
   const phone = ck.phone || [];
+  const phoneKept = keepPhone && phone.length > 0;
+  if (phoneKept) {
+    ck.changes = []; // these are undone now
+    delete ck.steps;
+  } else w.checkpoints = w.checkpoints.filter((c) => c.id !== id);
+  saveWorkspace(w);
   if (sandbox.convId === w.id) {
     if (write.length) sandbox.write(write);
     if (gone.length) sandbox.remove(gone);
   }
-  return { restored, removed, phone, folder: ck.folder || null };
+  return { restored, removed, phone, folder: ck.folder || null, ...(phoneKept ? { phoneKept } : {}) };
+}
+
+/** What a phone-folder change left behind cannot be put back: a file too big to be kept, replaced or deleted. */
+const phoneTooBig = (x) => !x.before && x.kind !== 'new';
+/** The phone-folder files these checkpoints changed, by name. → { paths, tooBig } (tooBig: those that cannot be put back) */
+export function phoneChangesOf(w, ids) {
+  const list = (w?.checkpoints || []).filter((c) => ids.includes(c.id)).flatMap((c) => c.phone || []);
+  return { paths: [...new Set(list.map((x) => x.path))], tooBig: [...new Set(list.filter(phoneTooBig).map((x) => x.path))] };
+}
+/**
+ * Put the phone-folder files of an undone checkpoint back, the newest change first. write(folder, path, bytes) and
+ * remove(folder, path) are the phone folder's. → { done, left: the changes that could not be (too big, folder gone) }
+ */
+export async function putPhoneBack({ phone = [], folder = null } = {}, { write, remove }) {
+  let done = 0;
+  const left = [];
+  for (const x of [...phone].reverse()) {
+    try {
+      if (!folder || phoneTooBig(x)) throw new Error('cannot be put back');
+      if (x.before) await write(folder, x.path, x.before);
+      else await remove(folder, x.path);
+      done++;
+    } catch {
+      left.push(x.path); // the folder may be gone
+    }
+  }
+  return { done, left };
 }
 
 /** Add phone-folder changes (applied after the turn, e.g. once the user accepted them) to a checkpoint, creating one if the turn changed no workspace files. */

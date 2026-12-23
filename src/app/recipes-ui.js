@@ -7,7 +7,7 @@ import { parseRecipe, parseArgs, plan, revealHidden } from '../recipes.js';
 import { projectRecipeFiles } from '../projectfiles.js';
 import { firstRun } from '../autonomy.js';
 import { looksText, bytesToText } from '../sandbox.js';
-import { openDrawer, openSheet, persist } from './chatlist.js';
+import { guardBack, guardForm, openDrawer, openSheet, persist } from './chatlist.js';
 import { renderMessages } from './render.js';
 import { runCompletion } from './engine.js';
 import { wsMem } from './extras.js';
@@ -141,6 +141,7 @@ function edit(r, { imported = false, text = null } = {}) {
   summarize();
   $('#rc-main').hidden = true;
   $('#rc-editor').hidden = false;
+  guardForm($('#rc-editor'));
 }
 function summarize() {
   try {
@@ -152,7 +153,7 @@ function summarize() {
 }
 $('#rc-text').addEventListener('input', summarize);
 $('#rc-new').onclick = () => edit(null);
-$('#rc-back').onclick = openRecipes;
+guardBack('#rc-back', '#rc-editor', openRecipes);
 $('#rc-save').onclick = () => {
   const text = revealHidden($('#rc-text').value.replace(/⟦U\+[0-9A-F]{4,6}⟧/g, '')).clean;
   let r;

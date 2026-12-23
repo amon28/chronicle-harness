@@ -9,6 +9,25 @@ export const DEFAULT_MAIN = "Write {{char}}'s next reply in a fictional chat bet
 export const RP_GUIDE = `Stay in character as {{char}} at all times. Write only {{char}}'s actions, dialogue and thoughts – never speak, act or decide for {{user}}. Be descriptive and immersive, keep the story moving, and stay consistent with the character, the scenario and earlier events.`;
 export const IMPERSONATE_PROMPT = "[Write the next message from {{user}}'s point of view, in first person, matching {{user}}'s voice and the chat's style so far. Write only {{user}}'s words and actions – nothing for {{char}} – and no commentary.]";
 
+/**
+ * Build a prompt only to look at it (the inspector's preview, the chat drawn again, /btw): what building one changes is
+ * put back – a card's {{setvar}} / {{incvar}}, the lorebook's timers, where the sliding window starts (decision 603:
+ * each look at the preview added one to a card's {{incvar}}). `window: false` keeps the new window start.
+ */
+export function onlyLooking(conv, settings, build, { window = true } = {}) {
+  const copy = (o) => (o ? { ...o } : o);
+  const was = { vars: copy(conv.vars), globalVars: copy(settings.globalVars), lore: conv._loreTimersNext, start: conv.windowStart };
+  const put = (o, k, v) => (v === undefined ? delete o[k] : (o[k] = v));
+  try {
+    return build();
+  } finally {
+    put(conv, 'vars', was.vars);
+    put(settings, 'globalVars', was.globalVars);
+    put(conv, '_loreTimersNext', was.lore);
+    if (window) put(conv, 'windowStart', was.start);
+  }
+}
+
 // ---------- macros ----------
 const pad = (n) => String(n).padStart(2, '0');
 

@@ -35,6 +35,7 @@ describe('goal', () => {
     runGoalTool({ action: 'set', text: 'All tests pass' }, h);
     expect(h.now()).toMatchObject({ status: 'active', text: 'All tests pass' });
     expect(goalPrompt(h.now())).toMatch(/## Goal \(open\)\nAll tests pass/);
+    expect(goalPrompt({ ...h.now(), steps: 7 })).toBe(goalPrompt({ ...h.now(), steps: 8 })); // decision 627: the prompt's start stays the same
     expect(goalNudge(h.now(), 1)).toMatch(/Goal check 1\/3/);
     expect(() => runGoalTool({ action: 'done' }, h)).toThrow(/evidence/);
     runGoalTool({ action: 'done', summary: 'ran pytest: 12 passed' }, h);
@@ -91,9 +92,11 @@ describe('scheduled tasks', () => {
     const { due, keep } = takeDue(tasks, now);
     expect(due.map((t) => t.id)).toEqual(['a', 'b', 'd']);
     expect(keep.find((t) => t.id === 'b').next).toBe(now - 1000 + 3600000);
-    expect(keep.find((t) => t.id === 'd')).toMatchObject({ left: 1, next: now + 3600000 }); // missed while closed: once, then from now
+    expect(keep.find((t) => t.id === 'd')).toMatchObject({ left: 1, next: now + 3600000 }); // missed while closed: once, then on at its own times
     expect(keep.some((t) => t.id === 'a')).toBe(false);
     expect(takeDue([{ id: 'e', next: now - 1, every: 60, left: 1 }], now).keep).toEqual([]);
+    // a watch's look is not a run (decision 617): it stays, with its count, until engine.js has run it
+    expect(takeDue([{ id: 'w', next: now - 1, every: 60, left: 1, watch: { kind: 'file', path: 'a' } }], now).keep).toMatchObject([{ id: 'w', left: 1 }]);
   });
   it('the tool adds, lists and cancels', () => {
     let list = [];
@@ -113,5 +116,18 @@ describe('▶ Run now on a repeating task (decision 512)', () => {
     const { due, keep } = takeDue([daily, { id: 'o', next: now + 3600000, runNow: true }], now);
     expect(due.map((t) => t.id)).toEqual(['d', 'o']);
     expect(keep).toEqual([{ id: 'd', next: now + 7 * 3600000, every: 1440 }]);
+  });
+});
+
+describe('a repeating task missed for days (decision 603)', () => {
+  it('runs once and keeps its time of day', () => {
+    const daily = { id: 'd', next: Date.parse('2026-12-19T08:00:00Z'), every: 1440 };
+    const opened = Date.parse('2026-12-21T10:17:00Z');
+    const { due, keep } = takeDue([daily], opened);
+    expect(due).toHaveLength(1);
+    expect(new Date(keep[0].next).toISOString()).toBe('2026-12-22T08:00:00.000Z');
+    // due at this very moment: the run after it is a whole period on, never now again
+    expect(takeDue([{ id: 'x', next: opened, every: 60 }], opened).keep[0].next).toBe(opened + 3600000);
+    expect(takeDue([{ id: 'x', next: opened - 3 * 3600000, every: 60 }], opened).keep[0].next).toBe(opened + 3600000);
   });
 });

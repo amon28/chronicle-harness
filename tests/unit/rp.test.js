@@ -81,3 +81,28 @@ describe('chat variables', () => {
     expect(ctx.vars.log).toBe('ab');
   });
 });
+
+describe('a prompt built only to look at it (decision 603)', () => {
+  it('leaves the variables, the lore timers and the window as they were', async () => {
+    const { onlyLooking } = await import('../../src/rp.js');
+    const conv = { vars: { affection: 3 }, windowStart: 4 };
+    const settings = { globalVars: { days: 1 } };
+    const build = () => {
+      const t = expandMacros('{{incvar::affection}}{{incglobalvar::days}}{{getvar::affection}}', { vars: (conv.vars ||= {}), globalVars: (settings.globalVars ||= {}) });
+      conv.windowStart = 9;
+      conv._loreTimersNext = { e: 1 };
+      return t;
+    };
+    expect(onlyLooking(conv, settings, build)).toBe('4');
+    expect(onlyLooking(conv, settings, build)).toBe('4'); // looked at again: the same
+    expect(conv).toEqual({ vars: { affection: 3 }, windowStart: 4 });
+    expect(settings).toEqual({ globalVars: { days: 1 } });
+    // drawing the chat needs the window it works out
+    onlyLooking(conv, settings, build, { window: false });
+    expect(conv).toEqual({ vars: { affection: 3 }, windowStart: 9 });
+    // nothing set before: nothing left behind, also when building fails
+    const empty = {};
+    expect(() => onlyLooking(empty, {}, () => ((empty.vars = { x: 1 }), (empty.windowStart = 2), null.x))).toThrow();
+    expect(empty).toEqual({});
+  });
+});

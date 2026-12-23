@@ -30,7 +30,8 @@ import java.util.concurrent.ThreadLocalRandom;
  * already holds (chronicle_llama.cpp).
  *
  * JS: Llama.load({ name, ctx, backend }) → {desc, ctxTrain, ctx, params, template, mtp, memory, backend, threads} · chat({ id, name, ctx, backend,
- * messages: [{role, content}], temperature, topK, topP, minP, repeatPenalty, maxOutput, draft, side }) with events "token"
+ * messages: [{role, content}], temperature, topK, topP, minP, repeatPenalty, dryMultiplier, dryBase, dryAllowed,
+ * xtcChance, xtcThreshold, adaptiveTarget, adaptiveDecay, maxOutput, draft, side }) with events "token"
  * {id, text}, "done" {id, text, prompt, reused, generated, prefillTps, decodeTps, ttft, drafted, accepted, stopped?},
  * "error" {id, message, tooLong?} · cancel({ id }) · unload() · status()
  */
@@ -62,7 +63,7 @@ public class LlamaPlugin extends Plugin {
 
     static native void nativeArm(long h);
 
-    static native String nativeGenerate(long h, String[] roles, byte[][] contents, float temp, int topK, float topP, float minP, float repeatPenalty, int seed, int maxOut, boolean thinking, int thinkBudget, int draft, int ngram, boolean side, byte[][] images, int[] owners, Object callback);
+    static native String nativeGenerate(long h, String[] roles, byte[][] contents, float temp, int topK, float topP, float minP, float repeatPenalty, float dryMultiplier, float dryBase, int dryAllowed, float xtcChance, float xtcThreshold, float adaptiveTarget, float adaptiveDecay, int seed, int maxOut, boolean thinking, int thinkBudget, int draft, int ngram, boolean side, byte[][] images, int[] owners, Object callback);
 
     static native String nativeInfo(long h);
     /** Decision 544: the model's vision file (its mmproj), or null for none – loaded with the chat's first picture. */
@@ -547,6 +548,25 @@ public class LlamaPlugin extends Plugin {
     }
 
     /**
+     * A model that came in several files (decision 612) is a folder: its first part, once every part is there – llama.cpp
+     * opens the others by their names, and its own error for a missing one names a file nobody here knows.
+     */
+    static File firstPart(File folder) {
+        String[] names = folder.list();
+        if (names != null) for (String n : names) {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("(.+)-00001-of-(\\d{5})\\.gguf").matcher(n);
+            if (!m.matches()) continue;
+            int count = Integer.parseInt(m.group(2));
+            for (int i = 2; i <= count; i++) {
+                if (!new File(folder, String.format(java.util.Locale.ROOT, "%s-%05d-of-%05d.gguf", m.group(1), i, count)).isFile())
+                    throw new IllegalStateException("part " + i + " of " + count + " of this model is not downloaded – download it again in Models");
+            }
+            return new File(folder, n);
+        }
+        throw new IllegalStateException("the model is not downloaded");
+    }
+
+    /**
      * A model's name as the GPU's crash records keep it, or "npu:" and its name for the NPU (decision 427): the NPU's
      * Hexagon backend runs in the app as the GPU's does, so an abort there ends the app too and is kept the same way.
      */
@@ -573,6 +593,7 @@ public class LlamaPlugin extends Plugin {
         release();
         File f = ModelStorePlugin.inDir(getContext(), name);
         if (!f.exists()) throw new IllegalStateException("the model is not downloaded");
+        if (f.isDirectory()) f = firstPart(f);
         boolean crashed = (gpu || npu) && gpuCrashed().contains(key);
         // on the GPU or the NPU: the same care (the marker, the threads), each with its own crash record
         boolean onGpu = (gpu || npu) && !crashed;
@@ -740,6 +761,14 @@ public class LlamaPlugin extends Plugin {
         final float topP = (float) Math.max(0.01, Math.min(1, call.getDouble("topP", 0.95)));
         final float minP = (float) Math.max(0, Math.min(1, call.getDouble("minP", 0.05)));
         final float rep = (float) Math.max(0.5, Math.min(3, call.getDouble("repeatPenalty", 1.0)));
+        // decision 612: DRY, XTC and Adaptive-P – sent only by a roleplay that set them; without them, off
+        final float dry = (float) Math.max(0, Math.min(5, call.getDouble("dryMultiplier", 0.0)));
+        final float dryBase = (float) Math.max(1, Math.min(4, call.getDouble("dryBase", 1.75)));
+        final int dryAllowed = Math.max(0, Math.min(100, call.getInt("dryAllowed", 2)));
+        final float xtcChance = (float) Math.max(0, Math.min(1, call.getDouble("xtcChance", 0.0)));
+        final float xtcThreshold = (float) Math.max(0, Math.min(1, call.getDouble("xtcThreshold", 0.1)));
+        final float adaptive = (float) Math.max(-1, Math.min(1, call.getDouble("adaptiveTarget", -1.0)));
+        final float adaptiveDecay = (float) Math.max(0, Math.min(0.99, call.getDouble("adaptiveDecay", 0.9)));
         final int draft = Math.max(0, Math.min(DRAFT_MAX, call.getInt("draft", 0)));
         // guesses from the chat (decision 349): up to this many at once, 0 = off
         final int ngram = Math.max(0, Math.min(NGRAM_MAX, call.getInt("ngram", 0)));
@@ -822,7 +851,7 @@ public class LlamaPlugin extends Plugin {
                 if (trying) nativeSetThreads(handle, tryThreads);
                 String figures;
                 try {
-                    figures = nativeGenerate(handle, roles, contents, temp, topK, topP, minP, rep, ThreadLocalRandom.current().nextInt(1, Integer.MAX_VALUE), maxOut, thinking, thinkBudget, draft, ngram, side, images, owners, sink);
+                    figures = nativeGenerate(handle, roles, contents, temp, topK, topP, minP, rep, dry, dryBase, dryAllowed, xtcChance, xtcThreshold, adaptive, adaptiveDecay, ThreadLocalRandom.current().nextInt(1, Integer.MAX_VALUE), maxOut, thinking, thinkBudget, draft, ngram, side, images, owners, sink);
                 } finally {
                     if (trying) nativeSetThreads(handle, loadedThreads);
                 }

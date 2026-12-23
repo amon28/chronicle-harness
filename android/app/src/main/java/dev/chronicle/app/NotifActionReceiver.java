@@ -31,6 +31,10 @@ public class NotifActionReceiver extends BroadcastReceiver {
         String text = null;
         Bundle ri = RemoteInput.getResultsFromIntent(intent);
         if (ri != null && ri.getCharSequence(KEY_TEXT) != null) text = ri.getCharSequence(KEY_TEXT).toString();
+        if ("work".equals(kind) && "gone".equals(action)) {
+            GenerationService.dismissed = true; // swiped away (decision 610)
+            return;
+        }
         if ("work".equals(kind)) {
             // the ongoing notification's Stop (decision 283): the app stops its replies and the service; with no app
             // running there is nothing to stop but the service – not queued, a later start must not stop new replies
@@ -44,7 +48,7 @@ public class NotifActionReceiver extends BroadcastReceiver {
             } catch (Exception ignored) {
             }
             KeepAlivePlugin.deliver(w);
-            ctx.stopService(new Intent(ctx, GenerationService.class));
+            GenerationService.end(ctx);
             return;
         }
         JSONObject o = new JSONObject();
@@ -76,9 +80,11 @@ public class NotifActionReceiver extends BroadcastReceiver {
                 .setAutoCancel(true)
                 .setTimeoutAfter(text != null ? 0 : 8000)
                 .setContentIntent(GenerationService.openApp(ctx, "chronicle://open?conv=" + android.net.Uri.encode(id == null ? "" : id), nid));
+        // a character's conversation keeps its messages, with yours under them (decision 610)
+        android.app.Notification talk = "reply".equals(kind) && text != null && !text.isEmpty() ? Talk.answered(ctx, nid, text) : null;
         try {
             NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-            nm.notify(nid, b.build());
+            nm.notify(nid, talk != null ? talk : b.build());
         } catch (SecurityException ignored) {
         }
     }

@@ -37,6 +37,26 @@ describe('helper agents with tools', () => {
     expect(helperMayUse('shell', 'read')).toBe(false);
   });
 
+  it('what the checks say about a turn\'s edits is read by the helper itself (decision 611)', async () => {
+    const m = scripted([{ content: '', toolCalls: [call('write_file', { path: 'a.ts' }), call('write_file', { path: 'b.ts' })] }, { content: '', toolCalls: [call('read_file', { path: 'a.ts' })] }]);
+    const turns = [];
+    await runSubagent({
+      task: 't',
+      tools: [],
+      mode: 'full',
+      chat: m.chat,
+      runTool: async (c) => ({ ok: true, result: `did ${c.name}`, display: { files: [JSON.parse(c.arguments).path] } }),
+      afterRound: async (done) => {
+        turns.push(done.map((d) => `${d.call.name} ${d.res.display.files}`));
+        return turns.length === 1 ? 'a.ts:3 wrong type' : '';
+      },
+    });
+    expect(turns).toEqual([['write_file a.ts', 'write_file b.ts'], ['read_file a.ts']]);
+    const got = m.seen[1].messages.filter((x) => x.role === 'tool').map((x) => x.content);
+    expect(got).toEqual(['did write_file', 'did write_file\n\na.ts:3 wrong type']);
+    expect(m.seen[2].messages.at(-1).content).toBe('did read_file');
+  });
+
   it('only helpers that may write go one at a time', () => {
     expect(runsInParallel('none')).toBe(true);
     expect(runsInParallel('read')).toBe(true);

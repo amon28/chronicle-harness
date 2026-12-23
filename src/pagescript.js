@@ -203,8 +203,20 @@ function whereOf(e){var W=e.ownerDocument.defaultView||window,fe=W!==window&&W.f
   var cs=W.getComputedStyle(e),hid=cs.display==='none'?'display:none':cs.visibility==='hidden'?'visibility:hidden':cs.opacity==='0'?'opacity:0':'';
   var cov=h&&h!==e&&!e.contains(h)&&!h.contains(e)?nameOf(popupOf(h)||h):'';
   return {x:x,y:y,vw:innerWidth,vh:innerHeight,l:Math.round(r.left),t:Math.round(r.top),w:Math.round(r.width),h:Math.round(r.height),zero:r.width<1||r.height<1,off:off,hidden:hid,covered:cov,self:nameOf(e)};}
+/* A saved password typed here (decision 602): the page's "show password" turned it into plain text, and the next picture
+   or page list gave it to the model. The field – and any other with the same text – is a password field again before the
+   page is shown, and its value is left out. shown: it stands in the page's own text, where it cannot be hidden. */
+var SECRETS=[];
+function isSecret(e){var v=String(e.value||'');return !!v&&SECRETS.some(function(s){return s.e===e||v.indexOf(s.v)>=0;});}
+function scrub(t){t=String(t==null?'':t);SECRETS.forEach(function(s){t=t.split(s.v).join('(saved password)');});return t;}
+function hideSecrets(){if(!SECRETS.length)return false;var ds=[document].concat(frameDocs(),shadowRoots(document)),shown=false;
+ ds.forEach(function(d){[].forEach.call(d.querySelectorAll('input,textarea'),function(e){if(!isSecret(e))return;if(e.tagName==='INPUT'){if(e.type!=='password'&&e.type!=='hidden')e.type='password';}else e.style.setProperty('-webkit-text-security','disc','important');});
+  var t=d.body?d.body.innerText:[].map.call(d.children||[],function(c){return c.innerText||''}).join(' ');if(SECRETS.some(function(s){return String(t||'').indexOf(s.v)>=0;}))shown=true;});
+ return shown;}
 window.__ocmB={
- snapshot:function(off,max){
+ html:function(){return scrub(document.documentElement.outerHTML);},
+ hideSecret:function(){return JSON.stringify({shown:hideSecrets()});},
+ snapshot:function(off,max){hideSecrets();
   var fds=frameDocs();[document].concat(fds).forEach(function(d){d.querySelectorAll('[data-ocm]').forEach(function(e){e.removeAttribute('data-ocm');});});
   var out=[],n=0,more=0,above=0,below=0,all=[].slice.call(document.querySelectorAll(SEL));
   var srs=shadowRoots(document);
@@ -220,7 +232,7 @@ window.__ocmB={
    n++;e.setAttribute('data-ocm',n);
    var line='['+n+'] '+kind(e)+' "'+label(e)+'"';
    if(e.tagName==='A'&&e.href)line+=' → '+e.href.slice(0,100);
-   if(e.value&&/input|textarea|select/i.test(e.tagName)&&e.type!=='password')line+=' = "'+String(e.value).slice(0,40)+'"';
+   if(e.value&&/input|textarea|select/i.test(e.tagName)&&e.type!=='password'&&!isSecret(e))line+=' = "'+String(e.value).slice(0,40)+'"';
    if(e.checked)line+=' (checked)';
    if(e.ownerDocument!==document)line+=' (in a frame)';
    if(inOv(e)){line+=' (in the popup)';ovN++;}
@@ -235,7 +247,7 @@ window.__ocmB={
    out.push('[frame] from '+(h||'another site')+(f.title?' "'+clean(f.title).slice(0,50)+'"':'')+' at x '+Math.round(r.left)+'–'+Math.round(r.right)+', y '+Math.round(r.top)+'–'+Math.round(r.bottom)+' – another site, so what is inside is not in this list: take a screenshot, then mouse kind click at a point inside it');});
   var full=bodyT;fds.forEach(function(d){var f=d.defaultView.frameElement,t=clean(d.body.innerText);if(t)full+=' [frame '+((f&&(f.getAttribute('src')||f.id))||'')+': '+t+']';});
   srs.forEach(function(r){var t=clean([].map.call(r.children,function(c){return c.innerText||''}).join(' '));if(t&&full.indexOf(t)<0)full+=' ['+r.host.tagName.toLowerCase()+': '+t+']';});
-  var o=Math.max(0,off|0),m=Math.max(50,Math.min(20000,max|0||6000)),text=full.slice(o,o+m),sc=scroller();
+  var o=Math.max(0,off|0),m=Math.max(50,Math.min(20000,max|0||6000)),text=(full=scrub(full)).slice(o,o+m),sc=scroller();
   var dl=window.__ocmDialogs||[],ds=window.__ocmDlgSeen||0;window.__ocmDlgSeen=dl.length;
   return JSON.stringify({overlay:ov?{what:ov.what,pct:ov.pct,frame:ov.frame,n:ovN}:null,downloads:(window.__ocmDownloads||[]).length,dialogs:dl.slice(ds).slice(-5),url:location.href,title:document.title,scrollY:Math.round(sc.scrollTop),pageHeight:sc.scrollHeight,viewHeight:sc.clientHeight,elements:out,moreElements:more+above+below,moreAbove:above,moreBelow:below,text:text,textFrom:o,textLen:full.length});},
  where:function(t){return JSON.stringify(whereOf(pick(t)));},
@@ -274,7 +286,7 @@ window.__ocmB={
   ['dragenter','dragover','drop'].forEach(function(n){e.dispatchEvent(new DragEvent(n,{bubbles:true,cancelable:true,dataTransfer:dt}))});return 'dropped '+files.length+' file(s) on the element';},
  focus:function(t){var e=pick(t);e.scrollIntoView({block:'center'});e.focus();return 'focused';},
  check:function(t,val){var e=pick(t);e.scrollIntoView({block:'center'});var on=e.type==='checkbox'||e.type==='radio'?e.checked:e.getAttribute('aria-checked')==='true';if(on!==val)e.click();return val?'checked':'unchecked';},
- typeSecret:function(t,text,submit,hosts){if(location.protocol!=='https:'||hosts.indexOf(location.hostname.toLowerCase())<0)throw new Error('The page changed – nothing was typed');var e=pick(t);if(e.tagName!=='INPUT'||e.type!=='password')throw new Error('A saved password is only typed into a password field, and this is not one. Nothing was typed.');return this.type(t,text,submit,false);},
+ typeSecret:function(t,text,submit,hosts){if(location.protocol!=='https:'||hosts.indexOf(location.hostname.toLowerCase())<0)throw new Error('The page changed – nothing was typed');var e=pick(t);if(e.tagName!=='INPUT'||e.type!=='password')throw new Error('A saved password is only typed into a password field, and this is not one. Nothing was typed.');SECRETS.push({e:e,v:text});return this.type(t,text,submit,false);},
  type:function(t,text,submit,force){var e=pick(t);if(e.isContentEditable&&!force)throw new Error('That is an editable block of the page itself, not a form field – typing would change the document. Pass force:true only if the user asked you to edit it.');e.scrollIntoView({block:'center'});e.focus();
   if(e.tagName==='SELECT'){var ok=false;for(var i=0;i<e.options.length;i++){if(clean(e.options[i].text).toLowerCase()===clean(text).toLowerCase()||e.options[i].value===text){e.selectedIndex=i;ok=true;}}
    if(!ok)throw new Error('No option "'+text+'"');e.dispatchEvent(new Event('change',{bubbles:true}));return 'selected';}
@@ -305,11 +317,11 @@ window.__ocmB={
  quiet:function(){var n=0,now=Date.now(),m=window.__ocmIn||{};for(var k in m)if(now-m[k]<5000)n++;var an=0;try{(document.getAnimations?document.getAnimations():[]).forEach(function(x){if(x.playState!=='running')return;var t=x.effect&&x.effect.getComputedTiming&&x.effect.getComputedTiming();if(t&&isFinite(t.endTime)&&t.endTime-(Number(t.localTime)||0)<3000)an++;});}catch(e){}return JSON.stringify({rs:document.readyState,inflight:n,sinceMut:now-(window.__ocmMutT||0),nav:!!window.__ocmNav,anim:an});},
  navState:function(){var n=window.__ocmNav;return JSON.stringify({pending:n?(n.u||'another page'):null,ms:n?Date.now()-n.t:0,rs:document.readyState,url:location.href});},
  get:function(prop,t,attr){var e=pick(t);
-  if(prop==='text')return clean(e.innerText||e.textContent);if(prop==='inner_html')return e.innerHTML.slice(0,20000);if(prop==='outer_html')return e.outerHTML.slice(0,20000);
-  if(prop==='value')return e.value;if(prop==='attribute')return e.getAttribute(attr);if(prop==='visible')return vis(e);if(prop==='enabled')return !e.disabled;
+  if(prop==='text')return scrub(clean(e.innerText||e.textContent));if(prop==='inner_html')return scrub(e.innerHTML).slice(0,20000);if(prop==='outer_html')return scrub(e.outerHTML).slice(0,20000);
+  if(prop==='value')return isSecret(e)?'(saved password)':e.value;if(prop==='attribute'){var av=e.getAttribute(attr);return av==null?av:scrub(av);}if(prop==='visible')return vis(e);if(prop==='enabled')return !e.disabled;
   if(prop==='checked')return !!e.checked;if(prop==='box'){var r=e.getBoundingClientRect();return {x:Math.round(r.left),y:Math.round(r.top),width:Math.round(r.width),height:Math.round(r.height)};}
   if(prop==='count')return findAll(t.selector).length;throw new Error('Unknown property '+prop);},
- queryAll:function(sel,limit){var a=findAll(sel),out=[];for(var i=0;i<a.length&&i<limit;i++){var e=a[i],o={i:i,tag:e.tagName.toLowerCase(),text:clean(e.innerText||e.textContent).slice(0,120),visible:vis(e)};if(e.href)o.href=e.href.slice(0,160);if(e.value&&e.tagName!=='LI')o.value=String(e.value).slice(0,60);if(e.id)o.id=e.id;if(e.getAttribute('class'))o.class=e.getAttribute('class').slice(0,60);out.push(o);}return JSON.stringify({total:a.length,items:out});},
+ queryAll:function(sel,limit){var a=findAll(sel),out=[];for(var i=0;i<a.length&&i<limit;i++){var e=a[i],o={i:i,tag:e.tagName.toLowerCase(),text:scrub(clean(e.innerText||e.textContent)).slice(0,120),visible:vis(e)};if(e.href)o.href=e.href.slice(0,160);if(e.value&&e.tagName!=='LI')o.value=isSecret(e)?'(saved password)':String(e.value).slice(0,60);if(e.id)o.id=e.id;if(e.getAttribute('class'))o.class=e.getAttribute('class').slice(0,60);out.push(o);}return JSON.stringify({total:a.length,items:out});},
  storage:function(kind,op,key,val){var st=kind==='session'?sessionStorage:localStorage;if(op==='set'){st.setItem(key,val);return 'set';}if(op==='remove'){st.removeItem(key);return 'removed';}if(op==='clear'){st.clear();return 'cleared';}
   if(key!=null&&key!=='')return st.getItem(key);var o={};for(var i=0;i<st.length;i++){var k=st.key(i);o[k]=String(st.getItem(k)).slice(0,200);}return o;},
  cookies:function(op,name,val){if(op==='set'){document.cookie=name+'='+encodeURIComponent(val)+'; path=/';return 'set';}

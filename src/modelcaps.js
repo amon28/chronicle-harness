@@ -20,17 +20,24 @@ export function modelCost(m = {}) {
   let input;
   let output;
   let cacheRead;
+  let cacheWrite;
   if (m.pricing && typeof m.pricing === 'object') {
     input = perMillion(m.pricing.prompt, 1e6);
     output = perMillion(m.pricing.completion, 1e6);
     cacheRead = perMillion(m.pricing.input_cache_read, 1e6);
+    cacheWrite = perMillion(m.pricing.input_cache_write, 1e6);
   } else if (m.cost && typeof m.cost === 'object' && !m.cost.text) {
     input = perMillion(m.cost.input, 1);
     output = perMillion(m.cost.output, 1);
     cacheRead = perMillion(m.cost.cache_read, 1);
+    cacheWrite = perMillion(m.cost.cache_write, 1);
   }
   if (input === undefined && output === undefined) return undefined;
-  return { text: { input: { price: input ?? 0, ...(cacheRead !== undefined ? { cache: { read: cacheRead } } : {}) }, output: { price: output ?? 0 } } };
+  // Claude's: storing for five minutes costs 1.25 times the input, for an hour twice (Anthropic's price page, decision 612)
+  const claude = /(^|\/)(anthropic\/|claude-)/i.test(String(m.id || '')) && input > 0;
+  if (claude) cacheWrite ??= input * 1.25;
+  const cache = { ...(cacheRead !== undefined && { read: cacheRead }), ...(cacheWrite > 0 && { write: cacheWrite }), ...(claude && { write1h: input * 2 }) };
+  return { text: { input: { price: input ?? 0, ...(Object.keys(cache).length ? { cache } : {}) }, output: { price: output ?? 0 } } };
 }
 
 /** → { tools, vision, reasoning, context, output, cost } for a raw model entry m of provider p ({ tools, vision, context }). */

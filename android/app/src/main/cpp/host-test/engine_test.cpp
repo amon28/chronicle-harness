@@ -7,9 +7,11 @@
 #include "gguf.h"
 
 #include <fcntl.h>
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -91,6 +93,13 @@ int main(int argc, char **argv) {
         CHECK(cpu_kept_bytes(gemma) == 16384, "Gemma's per-layer table stays on the CPU (%zu)", cpu_kept_bytes(gemma));
         CHECK(cpu_kept_bytes(own) == 16384 + 8192, "with its own output table, the token table too (%zu)", cpu_kept_bytes(own));
         CHECK(cpu_kept_bytes("/nonexistent.gguf") == 0, "a file that cannot be read: 0");
+        // decision 612: a model in parts counts as all of them, and a missing part as no model
+        const std::string p1 = tiny_gguf("kept-parts-00001-of-00002.gguf", true, false);
+        CHECK(model_files(p1).size() == 2 && model_bytes(p1) == 0, "two parts, the second missing: no size");
+        const std::string p2 = tiny_gguf("kept-parts-00002-of-00002.gguf", false, true);
+        CHECK(model_files(p1)[1] == p2 && model_bytes(p1) == model_bytes(p2) + model_bytes(gemma), "the size of both parts");
+        CHECK(cpu_kept_bytes(p1) == 16384 + 8192, "tables in different parts are all found (%zu)", cpu_kept_bytes(p1));
+        CHECK(model_files(plain).size() == 1 && model_files(p2).size() == 1, "one file is one file");
         // decision 436: from storage when the file is more than the RAM holds with a 4K chat (1.2 × file + 1.2 GB)
         
         // decision 460: the NPU needs twice what goes there and 1 GB; the GPU 1.15 times and 512 MB, as before
@@ -874,6 +883,61 @@ int main(int argc, char **argv) {
         i += n;
     }
     CHECK(valid, "the streamed text is valid UTF-8");
+
+    // decision 612: DRY, XTC and Adaptive-P – off, a reply is what it was; on, each does its own thing, and the same
+    // seed gives the same reply again
+    {
+        const std::vector<ChatMsg> rep = {{"user", "Write the sentence \"The old lamp burned low over the quiet harbour\" ten times, one after the other, on one line."}};
+        auto with = [&](const std::function<void(GenOpts &)> &set, float temp = 0) {
+            GenOpts o2;
+            o2.temp = temp;
+            o2.max_out = 96;
+            o2.seed = 7;
+            set(o2);
+            Turn t;
+            t.figures = generate(e, rep, o2, [&](const std::string &x) { t.text += x; });
+            return t;
+        };
+        // how many runs of four words come back in a text
+        auto repeats = [](const std::string &x) {
+            std::vector<std::string> w;
+            std::string cur;
+            for (char c : x + " ") {
+                if (isspace((unsigned char) c)) { if (!cur.empty()) w.push_back(cur); cur.clear(); }
+                else cur += c;
+            }
+            int n = 0;
+            std::vector<std::string> seen;
+            for (size_t i = 0; i + 4 <= w.size(); i++) {
+                const std::string r = w[i] + " " + w[i + 1] + " " + w[i + 2] + " " + w[i + 3];
+                if (std::find(seen.begin(), seen.end(), r) != seen.end()) n++;
+                seen.push_back(r);
+            }
+            return n;
+        };
+        auto none = [](GenOpts &) {};
+        const Turn off = with(none), warm = with(none, 0.9f);
+        Turn t = with([](GenOpts &x) { x.dry_multiplier = 0; x.xtc_p = 0; x.adaptive_target = -1; });
+        CHECK(t.text == off.text, "all three off: the same reply");
+        t = with([](GenOpts &x) { x.dry_multiplier = 1.5f; });
+        printf("plain: %.160s\nDRY:   %.160s\n", off.text.c_str(), t.text.c_str());
+        CHECK(repeats(off.text) == 0 || repeats(t.text) < repeats(off.text), "DRY: fewer repeated phrases (%d, was %d)", repeats(t.text), repeats(off.text));
+        t = with([](GenOpts &x) { x.dry_multiplier = 1.5f; x.dry_allowed = 1000; });
+        CHECK(t.text == off.text, "DRY that allows any length changes nothing");
+        // always, and with any second word counting: the most likely word is never taken when there is another
+        auto xtc = [](GenOpts &x) { x.xtc_p = 1; x.xtc_t = 0.01f; };
+        t = with(xtc, 0.9f);
+        CHECK(t.figures.find("error") == std::string::npos && t.text != warm.text && t.text == with(xtc, 0.9f).text, "XTC: another reply, the same again with the same seed");
+        t = with([](GenOpts &x) { x.xtc_p = 1; x.xtc_t = 0.6f; }, 0.9f);
+        CHECK(t.text == warm.text, "XTC over 0.5 can never apply: the same reply");
+        auto ad = [](GenOpts &x) { x.adaptive_target = 0.3f; };
+        t = with(ad, 0.9f);
+        printf("Adaptive-P: %.160s\n", t.text.c_str());
+        CHECK(t.figures.find("error") == std::string::npos && !t.text.empty() && t.text != warm.text && t.text == with(ad, 0.9f).text, "Adaptive-P: another reply, the same again with the same seed");
+        CHECK(with(ad, 0).text == off.text, "Adaptive-P at temperature 0: the most likely words, as without it");
+        t = with([](GenOpts &x) { x.dry_multiplier = 0.8f; x.xtc_p = 0.5f; x.adaptive_target = 0.5f; }, 0.9f);
+        CHECK(t.figures.find("error") == std::string::npos && !t.text.empty(), "all three together answer");
+    }
 
     free_engine(e);
 

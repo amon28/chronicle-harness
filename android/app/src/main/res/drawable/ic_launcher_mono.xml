@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- the launcher icon's book in one colour, for Android's themed icons (decision 610): only the shape counts, the launcher colours it -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="432" android:viewportHeight="432">
+    <!-- the spine, with its bands left out -->
+    <path android:fillColor="#FFFFFFFF" android:pathData="M142,112h10v36h-24v-22a14,14 0,0 1,14 -14zM128,156h24v32h-24zM128,196h24v32h-24zM128,236h24v32h-24zM128,276h24v36h-10a14,14 0,0 1,-14 -14z"/>
+    <!-- the cover: the frame's line and the star are holes, the star has its dot -->
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M162,112h120a14,14 0,0 1,14 14v172a14,14 0,0 1,-14 14h-120zM180,130a6,6 0,0 0,-6 6v152a6,6 0,0 0,6 6h98a6,6 0,0 0,6 -6v-152a6,6 0,0 0,-6 -6zM182,138h94v148h-94zM229,158l12,42l30,12l-30,12l-12,42l-12,-42l-30,-12l30,-12zM229,201a11,11 0,1 0,0.01 0z"/>
+</vector>

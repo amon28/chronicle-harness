@@ -6,9 +6,10 @@ import { bytesToText, looksText } from '../sandbox.js';
 import { saveSettings } from '../store.js';
 import { builtinFor } from '../personas.js';
 import { EXAMPLES, headerFor } from '../modexamples.js';
+import { collapseDiff, diffStats, lineDiff } from '../diff.js';
 import { SENSITIVE, checkCode, describePerm, isNewer, parseModFiles, parseModSource, validateManifest, whereParts } from '../mods.js';
 import { newChat, openSheet, setMode } from './chatlist.js';
-import { $, appMode, applyPrefs, convIsRp, el, hooks, iconOnly, renderMarkdown, state, toast } from './core.js';
+import { $, appMode, applyPrefs, convIsRp, el, hooks, iconOnly, pref, renderMarkdown, state, toast } from './core.js';
 import { shareBytes } from './extras.js';
 import { modHost } from './modhost.js';
 import { renderMessages, setChatPersona } from './render.js';
@@ -54,9 +55,10 @@ hooks.modMenu = (c, compact) => {
 };
 // ---------- buttons, colours and settings of mods (decision 578) ----------
 /** What a mod's button (or a panel) gives back, done as for a slash command. */
-function applyResult(r) {
+function applyResult(r, id = '') {
   if (typeof r === 'string') r = { insert: r };
   if (!r || typeof r !== 'object') return;
+  if (r.open && id) hooks.openModPanel(id, r.open);
   if (r.toast) toast(String(r.toast).slice(0, 300), 4000);
   if ('insert' in r) {
     const i = $('#input');
@@ -65,13 +67,14 @@ function applyResult(r) {
     if (r.send && i.value.trim()) $('#send-btn').click();
   }
 }
-async function press(b, node, ctx) {
+hooks.modResult = applyResult;
+async function press(b, node, ctx, msg = null) {
   if (node.disabled) return;
   const here = state.current;
   node.disabled = true;
   try {
-    const r = await modHost.pressButton(b.id, b.name, ctx);
-    if (state.current === here) applyResult(r); // you went to another chat meanwhile: its box is left alone
+    const r = await modHost.pressButton(b.id, b.name, ctx, here ? hooks.modAbout(here, { msg }) : null);
+    if (state.current === here) applyResult(r, b.id); // you went to another chat meanwhile: its box is left alone
     else if (r?.toast) toast(String(r.toast).slice(0, 300), 4000);
   } catch (e) {
     toast(`${b.mod}: ${String(e.message).slice(0, 200)}`, 4000);
@@ -86,13 +89,13 @@ hooks.modButtons = (actions, msg) => {
     const x = el('button', 'act mod-act', b.icon || b.label);
     x.title = `${b.label} · ${b.mod}`;
     x.setAttribute('aria-label', b.label);
-    x.onclick = () => press(b, x, { text: msg.content || '', role: msg.role, conversation: { id: state.current?.id, title: state.current?.title || '' } });
+    x.onclick = () => press(b, x, { text: msg.content || '', role: msg.role, conversation: { id: state.current?.id, title: state.current?.title || '' } }, msg.role === 'assistant' ? msg : null);
     actions.append(x);
   }
 };
 hooks.modChatOpen = (c) => {
   const rp = convIsRp(c);
-  if (modHost.hasHook('chatOpen', rp)) modHost.runHook('chatOpen', { conversation: { id: c.id, title: c.title || '' }, roleplay: rp }, rp);
+  if (modHost.hasHook('chatOpen', rp)) modHost.runHook('chatOpen', { conversation: { id: c.id, title: c.title || '' }, roleplay: rp }, rp, hooks.modAbout(c));
 };
 let drawnButtons = '';
 function applyModLooks() {
@@ -165,12 +168,27 @@ function stateText(rec) {
   if (!inst) return 'starting…';
   if (inst.error) return '✗ ' + inst.error.split('\n')[0].slice(0, 120);
   if (!inst.ready) return 'starting…';
-  const bits = [inst.tools.length && `${inst.tools.length} tool${inst.tools.length === 1 ? '' : 's'}`, inst.buttons?.length && `${inst.buttons.length} button${inst.buttons.length === 1 ? '' : 's'}`, inst.commands.length && `${inst.commands.length} command${inst.commands.length === 1 ? '' : 's'}`, ...inst.hooks.map((h) => 'hook ' + h)].filter(Boolean);
+  const bits = [inst.tools.length && `${inst.tools.length} tool${inst.tools.length === 1 ? '' : 's'}`, inst.buttons?.length && `${inst.buttons.length} button${inst.buttons.length === 1 ? '' : 's'}`, inst.commands.length && `${inst.commands.length} command${inst.commands.length === 1 ? '' : 's'}`, inst.guard && 'checks tool calls', ...inst.hooks.map((h) => 'hook ' + h)].filter(Boolean);
   return '✓ running' + (bits.length ? ' · ' + bits.join(', ') : '');
+}
+/** What of a theme cannot be seen right now, and why: the look the app is in, your own picture, another mod's theme (639). */
+function themeNow(id) {
+  const inst = modHost.instance(id);
+  if (!inst?.theme) return [];
+  const t = pref('theme');
+  const side = t === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : t === 'light' ? 'light' : 'dark';
+  const out = [`The app is in its ${side} look now${inst.themeSides.includes(side) ? '' : `, and this mod has no colours for it, so nothing of it shows until the look is changed (Settings › Appearance) or the mod sets ${side} too`}`];
+  if (inst.theme.includes('--app-back')) {
+    const own = [['chatBg', 'chats'], ['rpBg', 'roleplay']].filter(([k]) => ['card', 'avatar', 'scene', 'image'].includes(pref(k))).map((x) => x[1]);
+    if (own.length) out.push(`Where a picture is shown behind the chat (set for ${own.join(' and ')} in Settings › Appearance), it covers the gradient`);
+  }
+  const other = [...modHost.running.values()].filter((i) => i !== inst && i.ready && i.theme).map((i) => i.manifest.name);
+  if (other.length) out.push(`Also setting colours: ${other.join(', ')}. Where both set the same one, the mod that was started last wins`);
+  return out;
 }
 /** For the assistant: where the user finds what this mod added. */
 function whereText(id) {
-  const l = whereParts(modHost.instance(id) || {});
+  const l = [...whereParts(modHost.instance(id) || {}), ...themeNow(id)];
   return l.length ? `Where the user finds it (tell them, in these words):\n${l.map((x) => '- ' + x).join('\n')}` : 'It added nothing to the app yet: no tool, command, button, page or hook. If that is not meant, read its code (read_mod) and fix it.';
 }
 hooks.modWhere = whereText;
@@ -243,8 +261,8 @@ function renderList() {
       delete (state.settings.modData || {})[rec.id];
       delete (state.settings.modPrefs || {})[rec.id];
       save();
-      renderChips();
-      renderList();
+      hooks.modsChanged();
+      hooks.modStateGone?.(rec.id);
     };
     row.append(btn('</> Source & logs', () => showDetail(rec)));
     if (rec.enabled !== false) row.append(btn('↻ Restart', () => modHost.startOne(rec).then(() => renderList())));
@@ -314,11 +332,18 @@ $('#mod-detail-save').onclick = async () => {
     toast(e.message, 5000);
   }
 };
+// the mod as it is stored now (decision 605): after an edit that did not start, `detail` is still the version before it
+const stored = () => records().find((x) => x.id === detail.id) || detail;
 $('#mod-detail-restart').onclick = async () => {
-  await modHost.startOne(detail);
+  const rec = stored();
+  if (rec.enabled === false) return toast(`${rec.name} is switched off – switch it on in the list first`, 4000);
+  await modHost.startOne(rec);
   showLogs();
 };
-$('#mod-detail-share').onclick = () => shareBytes(`${detail.id}.js`, new TextEncoder().encode(/^\s*\/\*[!*]?\s*@mod/.test(detail.code) ? detail.code : headerFor(manifestOf(detail)) + detail.code)).catch((e) => toast(e.message, 4000));
+$('#mod-detail-share').onclick = () => {
+  const rec = stored();
+  shareBytes(`${rec.id}.js`, new TextEncoder().encode(/^\s*\/\*[!*]?\s*@mod/.test(rec.code) ? rec.code : headerFor(manifestOf(rec)) + rec.code)).catch((e) => toast(e.message, 4000));
+};
 const manifestOf = (r) => ({ id: r.id, name: r.name, version: r.version, description: r.description, author: r.author, permissions: r.permissions, ...(r.requires ? { requires: r.requires } : {}), ...(r.provides ? { provides: r.provides } : {}) });
 /** id: that mod's row is opened. */
 export function openMods(id) {
@@ -400,11 +425,31 @@ export function confirmInstall({ manifest, code, source = 'file' }) {
       ul.append(el('li', (SENSITIVE.has(p) || p === 'net:*' ? 'hot' : '') + (added ? ' new' : ''), `${p === 'net:*' || SENSITIVE.has(p) ? '⚠ ' : ''}${describePerm(p)}${added ? '  (new)' : ''}`));
     }
       for (const n of m.requires || []) if (!modHost.services()[n]) ul.append(el('li', 'new', `Needs another mod: ${offeredBy(n)}`));
+    if (old?.guards) ul.append(el('li', 'new', 'The version you have checks tool calls before they run. This one may do that differently.'));
     $('#mi-code').textContent = code;
+    showChanges(old, code);
     $('#mi-warn').hidden = !m.permissions.some((p) => SENSITIVE.has(p) || p === 'net:*');
     $('#mi-go').textContent = old ? 'Update' : 'Install';
     openSheet('#mod-install-sheet', true);
   });
+}
+/** An update: the lines that changed, before the whole code (decision 635). The header is listed above in words. */
+function showChanges(old, code) {
+  const box = $('#mi-changes');
+  box.hidden = !old;
+  box.replaceChildren();
+  $('#mi-code-box').open = false;
+  if (!old) return;
+  const body = (t) => String(t).replace(/^\s*\/\*[!*]?\s*@mod\s*\{[\s\S]*?\}\s*\*\/\s*/, '');
+  const ops = lineDiff(body(old.code), body(code));
+  const { added, removed } = diffStats(ops);
+  if (!added && !removed) return box.append(el('p', 'hint', 'The code is the same as the one you have.'));
+  box.append(el('div', 'label', `What changes in the code: ${added} line${added === 1 ? '' : 's'} added, ${removed} removed`));
+  const pre = el('pre', 'mod-code diff');
+  const shown = collapseDiff(ops, 2);
+  pre.append(...shown.slice(0, 600).map((o) => el('div', o.t === '+' ? 'd-add' : o.t === '-' ? 'd-del' : o.t === '…' ? 'd-skip' : '', o.t === '…' ? `… ${o.s}` : `${o.t} ${o.s}`)));
+  if (shown.length > 600) pre.append(el('div', 'd-skip', `… ${shown.length - 600} more lines: see the whole code below`));
+  box.append(pre);
 }
 $('#mi-go').onclick = async () => {
   const p = pendingInstall;

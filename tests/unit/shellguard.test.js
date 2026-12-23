@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { shellDanger, shellChecks, shellReadOnly, commands, lex, resolvePath, unwrap, RULES } from '../../src/shellguard.js';
+import { folderMatters, shellDanger, shellChecks, shellReadOnly, commands, lex, resolvePath, unwrap, RULES } from '../../src/shellguard.js';
+import { gateDecision } from '../../src/permissions.js';
 
 const asks = (cmd) => shellDanger(cmd);
 const names = (cmd) => commands(cmd).map((c) => c.name);
@@ -291,5 +292,40 @@ describe('shellReadOnly (plan mode, 🛡 Ask first, reads side by side – decis
       'find . $X',
     ])
       expect(shellReadOnly(c), c).toBe(false);
+  });
+});
+
+describe('decision 602: nothing hides a command from the guard', () => {
+  const rule = (cmd, o) => shellDanger(cmd, o)?.rule || null;
+  const RM = 'rm -rf /phone/DCIM';
+  it('a << that shifts is not a heredoc: the next line is still read', () => {
+    for (const a of ['(( 1 << x ))', '((x=1<<x))', '((a<<b))', 'if (( (1 << x) > 2 )); then echo; fi', 'echo $(( 1 << x ))', '((cat<<x))']) expect(rule(`${a}\n${RM}`), a).toBe(rule(RM));
+    expect(rule(RM)).toBeTruthy();
+  });
+  it('commands inside what only looks like arithmetic are read', () => {
+    for (const c of [`((${RM}))`, `echo $((${RM}); ls)`, `echo $(( $(${RM}) + 1 ))`]) expect(rule(c), c).toBe(rule(RM));
+    expect(lex('echo $((1 + 2))').subs).toEqual([]);
+  });
+  it('a heredoc with a real end stays text, however its end is written; one without hides nothing', () => {
+    for (const d of ['EOF', "'EOF'", '"EOF"', '\\EOF']) {
+      expect(rule(`cat > a.sh <<${d}\n${RM}\nEOF`), d).toBe(null);
+      expect(rule(`cat > a.sh <<${d}\ntext\nEOF\n${RM}`), d).toBe(rule(RM));
+    }
+    expect(rule(`cat <<EOF\n${RM}\n`)).toBe(rule(RM));
+  });
+  it('a push or a saved key is found behind another danger, and the other one is named', () => {
+    const push = shellDanger('git reset --hard && git push', { askPush: true });
+    expect(push.rule).toBe('ssh-push');
+    expect(push.reason).toMatch(/; also: /);
+    const secret = 'cat /root/.config/gh/hosts.yml';
+    expect(rule(secret)).toBe('credentials');
+    expect(rule(`${RM}; ${secret}`)).toBe('credentials');
+    expect(gateDecision({ perm: 'allow', mode: 'bypass', found: push, command: 'git reset --hard && git push' })).toBe('ask-danger');
+  });
+  it('knows for which commands the shell’s folder matters', () => {
+    expect(rule('rm -rf Holiday')).toBe(null);
+    expect(rule('rm -rf Holiday', { cwd: '/phone/DCIM' })).toBeTruthy();
+    expect(folderMatters('rm -rf Holiday')).toBe(true);
+    for (const c of ['ls', 'cd /workspace && ls', RM]) expect(folderMatters(c), c).toBe(false);
   });
 });

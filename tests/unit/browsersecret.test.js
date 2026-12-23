@@ -47,6 +47,29 @@ describe('typing a saved password', () => {
     await go({ action: 'reload' });
     await go({ action: 'eval', script: '1' });
   });
+  it('is made a password field again before a picture or a PDF; none when the page itself shows it (decision 602)', async () => {
+    let shown = false;
+    const order = [];
+    const ev = globalThis.__ocmBrowser.eval;
+    globalThis.__ocmBrowser.eval = async (a) => (a.js.includes(';try{window.__ocmB.hideSecret()') ? (order.push('hide'), { value: JSON.stringify({ shown }) }) : ev(a));
+    globalThis.__ocmBrowser.screenshot = async () => (order.push('picture'), { base64: 'AAAA', width: 1, height: 1 });
+    globalThis.__ocmBrowser.pdf = async () => (order.push('pdf'), { base64: 'AAAA', pages: 1 });
+    await go({ action: 'open', url: 'https://shop.example.com/login' });
+    await go({ action: 'screenshot' }).catch(() => {});
+    expect(order).not.toContain('hide'); // nothing secret on this page
+    await go(type);
+    order.length = 0;
+    await go({ action: 'screenshot' }).catch(() => {});
+    expect(order.slice(0, 2)).toEqual(['hide', 'picture']);
+    order.length = 0;
+    await go({ action: 'pdf', full: false }).catch(() => {});
+    expect(order.slice(0, 2)).toEqual(['hide', 'pdf']);
+    shown = true;
+    order.length = 0;
+    await expect(go({ action: 'screenshot' })).rejects.toThrow(/shows the saved password/);
+    await expect(go({ action: 'pdf', full: false })).rejects.toThrow(/shows the saved password/);
+    expect(order).toEqual(['hide', 'hide']);
+  });
   it('not on another site, also when the page only claims to be it', async () => {
     await go({ action: 'open', url: 'https://shop.example.com/login' });
     real = 'https://evil.com/';

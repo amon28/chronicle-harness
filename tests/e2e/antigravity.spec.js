@@ -20,7 +20,7 @@ test.beforeEach(async ({ app }) => {
         const head = cmd.split('\n')[0];
         if (id !== 'antigravity') return { output: '', exit: 0 };
         g.cmds.push(head);
-        if (head === '# ocm-agy status') return { output: (g.installed ? `@@AGY 1.6.2\n@@AUTH ${g.signed ? 'yes' : 'no'}\n` : '') + '@@END\n', exit: 0 };
+        if (head === '# ocm-agy status') return { output: (g.installed ? `@@AGY ${g.version || '1.6.2'}\n@@AUTH ${g.signed ? 'yes' : 'no'}\n` : '') + '@@END\n', exit: 0 };
         if (head === '# ocm-agy install') return { output: '@@STARTED\n', exit: 0 };
         if (head === '# ocm-agy poll') {
           if (++g.polls < 2) return { output: "@@LOG\n== Google's installer\n\n@@STATE\nrunning\n", exit: 0 };
@@ -30,8 +30,10 @@ test.beforeEach(async ({ app }) => {
         if (head === '# ocm-claude start') {
           const secret = /printf '%s\\n' '([A-Za-z0-9_-]+)' \|/.exec(cmd)[1];
           g.run = / -- (.*?) >/.exec(cmd)[1];
-          await fetch(`${globalThis.__MOCK}/__spawn-acp?port=21788&secret=${encodeURIComponent(secret)}`);
-          return { output: '@@PORT 21788\n', exit: 0 };
+          g.compact = /AGY_CLI_AUTO_COMPACT_OVERRIDE='([^']*)'/.exec(cmd)?.[1] || '';
+          g.starts = (g.starts || 0) + 1;
+          await fetch(`${globalThis.__MOCK}/__spawn-acp?port=${g.port || 21788}&secret=${encodeURIComponent(secret)}`);
+          return { output: `@@PORT ${g.port || 21788}\n`, exit: 0 };
         }
         return { output: '', exit: 0 };
       },
@@ -112,4 +114,30 @@ test('Antigravity is in the picker only when it is installed', async ({ app }) =
   await app.click('#settings-sheet [data-close]');
   await app.click('#model-btn');
   await expect(app.locator('.agy-model')).toHaveCount(1);
+});
+
+// the card is on a page of its own: picked without it on the screen
+const pick = (app, v) => app.evaluate((x) => Object.assign(document.getElementById('agy-compact'), { value: x }).dispatchEvent(new Event('change')), v);
+test('when it summarizes a long chat: picked in the card, given to it at its start, and started again for it (decision 624)', async ({ app }) => {
+  await app.evaluate(() => Object.assign(globalThis.__agy, { installed: true, signed: true, version: '1.5.10', port: 22051 }));
+  await openCard(app);
+  await expect(app.locator('#agy-status')).toContainText('installed');
+  const got = () => app.evaluate(() => [globalThis.__agy.starts || 0, globalThis.__agy.compact || '']);
+  await pick(app, '95%');
+  await expect(app.locator('#agy-compact-note')).toContainText('Antigravity 1.5.10 does not read this yet (it needs 1.5.32)');
+  expect(await got()).toEqual([0, '']); // not running: nothing to start
+  await app.evaluate(() => (globalThis.__agy.version = '1.6.2'));
+  await tap(app, 'agy-recheck');
+  await expect(app.locator('#agy-compact-note')).toHaveJSProperty('hidden', true);
+  await tap(app, 'agy-start');
+  await expect.poll(got, { timeout: 15000 }).toEqual([1, '95%']);
+  await expect(app.locator('#agy-status')).toContainText('running on', { timeout: 15000 });
+  await pick(app, '');
+  await expect.poll(got, { timeout: 15000 }).toEqual([2, '']);
+  // kept
+  await pick(app, '70%');
+  await expect.poll(got, { timeout: 15000 }).toEqual([3, '70%']);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await expect(app.locator('#agy-compact')).toHaveValue('70%');
 });

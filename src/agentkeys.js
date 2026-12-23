@@ -18,7 +18,7 @@ const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,63}$/i;
 const HEADER = /^[A-Za-z][A-Za-z0-9-]{0,59}$/;
 // variables that change how programs load or run, or which account an agent uses
 const ENV_NO = /^(PATH|HOME|USER|SHELL|PWD|OLDPWD|IFS|ENV|PS\d|TERM|LANG|TMPDIR|SHELLOPTS|BASHOPTS|BASH_.*|PROMPT_COMMAND|LD_.*|LC_.*|GIT_(SSH|EXEC|CONFIG|ASKPASS|PROXY).*|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|NODE_TLS_.*|PYTHON(PATH|HOME|STARTUP|INSPECT)|PERL5?(LIB|OPT)|RUBY(LIB|OPT)|JAVA_TOOL_OPTIONS|(HTTPS?|ALL|NO)_PROXY|SSL_CERT_.*|OCM_.*)$/i;
-const AGENT_NO = /^(ANTHROPIC|CLAUDE|GEMINI|GOOGLE|ANTIGRAVITY|AGY)_/i;
+const AGENT_NO = /^(ANTHROPIC|CLAUDE|GEMINI|GOOGLE|ANTIGRAVITY|AGY|OPENAI|CODEX)_/i;
 // never from the model: who the request is for, who it is from, and what else would steer it past the host check
 const HEADERS_NO = /^(host|authorization|proxy-.*|cookie|connection|content-length|transfer-encoding|te|upgrade|expect|forwarded|x-forwarded-.*|x-original-.*|x-rewrite-.*|x-http-method.*|x-method-override|:.*)$/i;
 const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'];
@@ -31,6 +31,21 @@ export function setAgentKeys(list) {
   masks = null;
 }
 export const agentKeys = () => keys;
+let own = []; // [{ name, value, secret?, given }] the app's own: the phone's models for programs in Linux (decision 620)
+/**
+ * The app's own variables for Linux, beside the user's: given to the shells of chats (never to Claude Code, Antigravity
+ * or Codex, which are not to change over to them) while `given`; a secret one is hidden in text also when it is not.
+ */
+export function setOwnVars(list, note = '') {
+  own = Array.isArray(list) ? list : [];
+  ownNote = note;
+  masks = null;
+}
+let ownNote = '';
+/** What the assistant's shell prompt says about them, while they are given. */
+export const ownVarNote = () => (own.some((v) => v.given) ? ownNote : '');
+/** The same variables as lines for a shell the user opened (the terminal, which has none of the saved keys). */
+export const ownVarLines = () => own.filter((v) => v.given).map((v) => `export ${v.name}=${shq(v.value)}`);
 const usable = (k) => k.enabled !== false && !!k.value;
 export const findKey = (name) => keys.find((k) => k.name.toLowerCase() === String(name || '').trim().toLowerCase()) || null;
 
@@ -90,12 +105,13 @@ function maskList() {
     if (k.user) add(b64(`${k.user}:${v}`), k.name);
     if (/\n/.test(v)) for (const line of v.split(/\r?\n/)) if (line.trim().length >= 16) add(line.trim(), k.name);
   }
+  for (const v of own) if (v.secret) for (const f of [v.value, b64(v.value), b64(v.value).replace(/=+$/, '')]) add(f, v.name);
   // longest first: one value may be part of another
   return (masks = [...out].sort((a, b) => b[0].length - a[0].length));
 }
 /** Text for a model, the log or the screen: a saved value (also as base64 or URL-encoded) shows as [key name]. */
 export function maskKeys(text) {
-  if (typeof text !== 'string' || !keys.length) return text;
+  if (typeof text !== 'string' || !(keys.length || own.length)) return text;
   let s = text;
   for (const [v, to] of maskList()) if (s.includes(v)) s = s.split(v).join(to);
   return s;
@@ -103,27 +119,27 @@ export function maskKeys(text) {
 /** The same for everything a tool gives back except pictures and files (bytes). */
 export function maskDeep(x, depth = 0) {
   if (typeof x === 'string') return maskKeys(x);
-  if (!keys.length || !x || typeof x !== 'object' || depth > 8 || ArrayBuffer.isView(x) || x instanceof ArrayBuffer) return x;
+  if (!(keys.length || own.length) || !x || typeof x !== 'object' || depth > 8 || ArrayBuffer.isView(x) || x instanceof ArrayBuffer) return x;
   if (Array.isArray(x)) return x.map((v) => maskDeep(v, depth + 1));
   if (Object.getPrototypeOf(x) !== Object.prototype) return x;
   return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, maskDeep(v, depth + 1)]));
 }
 export function maskResult(res) {
-  if (!res || !keys.length) return res;
+  if (!res || !(keys.length || own.length)) return res;
   return { ...res, result: maskDeep(res.result), ...(res.display ? { display: maskDeep(res.display) } : {}) };
 }
 
 // ---------- Linux ----------
 const shq = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
 const envKeys = (agents) => keys.filter((k) => k.kind === 'env' && usable(k) && ENV_NAME.test(k.name) && !ENV_NO.test(k.name) && !/\0/.test(k.value) && (!agents || (k.agents && !AGENT_NO.test(k.name))));
-/** The variables Claude Code and Antigravity start with: only the ones the user ticked for them. */
+/** The variables Claude Code, Antigravity and Codex start with: only the ones the user ticked for them. */
 export const agentEnvLines = () => exportLines(envKeys(true));
 /** Takes out what an earlier run of these lines put in, then sets the variables. In no file and no process's arguments. */
 function exportLines(list) {
   return ['for _k in $OCM_KEY_NAMES; do unset "$_k"; done; unset _k OCM_KEY_NAMES', ...list.map((k) => `export ${k.name}=${shq(k.value)}`), ...(list.length ? [`export OCM_KEY_NAMES='${list.map((k) => k.name).join(' ')}'`] : [])];
 }
 /**
- * The same variables as a file that every bash Claude Code or Antigravity starts reads first ($BASH_ENV, decision 600):
+ * The same variables as a file that every bash Claude Code, Antigravity or Codex starts reads first ($BASH_ENV, decision 600):
  * a key saved, changed or taken away while they run is there with their next command, without a restart. In Linux's
  * /tmp, for its user only, and gone when they stop.
  */
@@ -137,6 +153,7 @@ const given = new Set(); // the shells that hold variables now
 /** Before a command: the chat's shell gets the variables as they are now (a restarted shell too), or loses them. */
 export async function syncShellKeys(exec, shellId) {
   const list = envKeys(false);
+  for (const v of own) if (v.given && !list.some((k) => k.name === v.name)) list.push(v); // one of the user's of the same name wins
   if (!list.length && !given.has(shellId)) return;
   await exec([...exportLines(list), 'true'].join('\n'), 20000);
   if (list.length) given.add(shellId);
@@ -222,7 +239,7 @@ export async function keyRequest(key, { url, method = 'GET', headers = {}, body,
 // ---------- the tools ----------
 const describeKey = (k) => {
   const off = k.enabled === false ? ' – switched off by the user' : k.value ? '' : ' – has no value now (the user must enter it again)';
-  const use = k.kind === 'env' ? `$${k.name} in the Linux shell${k.agents && !AGENT_NO.test(k.name) ? ' (Claude Code and Antigravity too, from their next command)' : ''}` : k.kind === 'password' ? `password for ${k.hosts.join(', ')}${k.user ? ` (user name: ${k.user})` : ''}: browser action type with secret "${k.name}"` : `API key for ${k.hosts.join(', ')}: api_request with key "${k.name}"`;
+  const use = k.kind === 'env' ? `$${k.name} in the Linux shell${k.agents && !AGENT_NO.test(k.name) ? ' (Claude Code, Antigravity and Codex too, from their next command)' : ''}` : k.kind === 'password' ? `password for ${k.hosts.join(', ')}${k.user ? ` (user name: ${k.user})` : ''}: browser action type with secret "${k.name}"` : `API key for ${k.hosts.join(', ')}: api_request with key "${k.name}"`;
   return `- ${k.name}: ${use}${k.note ? ` – ${k.note}` : ''}${off}`;
 };
 export const keyDefs = () => [

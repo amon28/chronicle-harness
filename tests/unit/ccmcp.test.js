@@ -4,7 +4,8 @@ import { describe, it, expect } from 'vitest';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { toolDefs } from '../../src/tools.js';
-import { CC_TOOLS, ccEnabled, ccSkillNote, chronicleServer, mcpResult, mcpToolList, toolsLine, userServers } from '../../src/cctools.js';
+import { CC_TOOLS, ccEnabled, ccSkillNote, chronicleServer, mcpResult, mcpToolList, serverNameFor, toolsLine, userServers } from '../../src/cctools.js';
+import { ORIGIN_MODEL } from '../../src/cctask.js';
 import { AcpClient } from '../../src/acp.js';
 
 const BRIDGE = fileURLToPath(new URL('../../scripts/acp-bridge.py', import.meta.url));
@@ -19,7 +20,7 @@ describe('which Chronicle tools Claude Code gets', () => {
   it('the phone and app tools, not the ones Claude Code has itself', () => {
     const n = names(ALL);
     for (const t of ['calendar', 'contacts', 'location', 'places', 'phone_read', 'phone_write', 'phone_status', 'phone_control', 'take_photo', 'notifications', 'messages', 'browser', 'preview_page', 'memory', 'web_search', 'view_images', 'android_intent', 'search_chats']) expect(n).toContain(t);
-    for (const t of ['shell', 'shell_job', 'run_python', 'read_file', 'write_file', 'edit_file', 'grep_files', 'fetch_url', 'delegate', 'ask_user', 'run_script', 'goal', 'use_skill', 'manage_mcp', 'todo_write', 'doctor']) expect(n).not.toContain(t);
+    for (const t of ['shell', 'shell_job', 'run_python', 'read_file', 'write_file', 'edit_file', 'grep_files', 'fetch_url', 'delegate', 'ask_user', 'run_script', 'goal', 'use_skill', 'todo_write', 'doctor']) expect(n).not.toContain(t);
     expect(n.every((x) => CC_TOOLS.has(x))).toBe(true);
   });
   it('schedule_task (decision 390): a scheduled run of a Claude Code chat goes to Claude Code – with the Autonomy switch', () => {
@@ -29,10 +30,24 @@ describe('which Chronicle tools Claude Code gets', () => {
   it('the creator tools (decision 250): personas, characters, lorebooks, shortcuts – with the chat\'s creator switch', () => {
     const n = names(ALL);
     for (const t of ['list_personas', 'read_persona', 'save_persona', 'save_character', 'edit_persona', 'save_lorebook', 'edit_lorebook', 'read_lorebook', 'shortcuts', 'save_mod', 'list_mods', 'read_mod', 'manage_mod']) expect(n).toContain(t); // mods: decisions 581, 582
-    expect(n).not.toContain('manage_mcp'); // its server list is part of Claude Code's session
+    expect(n).toContain('manage_mcp'); // decision 608: a change counts from the next message
     const off = names({ ...ALL, creator: false, modAuthor: false });
-    for (const t of ['save_persona', 'save_character', 'save_lorebook', 'shortcuts', 'save_mod']) expect(off).not.toContain(t);
+    for (const t of ['save_persona', 'save_character', 'save_lorebook', 'shortcuts', 'save_mod', 'manage_mcp']) expect(off).not.toContain(t);
     expect(names({ ...ALL, creator: false, modAuthor: true })).toContain('save_mod'); // the Mod Builder on Claude Code keeps them
+  });
+  it('manage_mcp (decision 608): said as this agent sees it, and never for a task another model handed over', () => {
+    const defs = toolDefs(ccEnabled(ALL, true));
+    const d = mcpToolList(defs).find((t) => t.name === 'manage_mcp').description;
+    expect(d).toContain('mcp__<server>__<tool>');
+    expect(d).toContain('from the user’s next message');
+    expect(mcpToolList(defs, { origin: ORIGIN_MODEL }).map((t) => t.name)).not.toContain('manage_mcp');
+    // decision 622: nor does it read or answer the user's messages
+    const priv = ['notifications', 'messages'].map((name) => ({ function: { name, parameters: {} } }));
+    expect(mcpToolList(priv).map((t) => t.name)).toEqual(['notifications', 'messages']);
+    expect(mcpToolList(priv, { origin: ORIGIN_MODEL })).toEqual([]);
+    // the name its tools get is the one the session is handed
+    const servers = [{ name: 'My Notes', url: 'https://a.example/mcp' }, { name: 'my-notes', url: 'https://b.example/mcp' }, { name: 'off', url: 'https://c.example/mcp', enabled: false }];
+    expect(servers.map((s) => serverNameFor(servers, s))).toEqual([...userServers(servers).list.map((s) => s.name), '']);
   });
   it('saving and editing skills (decision 339), with the Skills switch; use_skill never (they are in ~/.claude/skills)', () => {
     const n = names(ALL);

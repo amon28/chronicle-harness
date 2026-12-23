@@ -6,6 +6,11 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        // Android starts this screen again with the link or share that first opened it: after a renderer crash, and when
+        // the app comes back from the recent-apps screen after it was closed for memory. That one is done with – a Tasker
+        // prompt ran (and was paid for) again, a share was offered again (decision 606). A new link still arrives:
+        // it comes to onNewIntent.
+        if (getIntent() != null && Launch.again(savedInstanceState != null, getIntent().getFlags())) setIntent(new android.content.Intent(this, MainActivity.class));
         // This screen can be started by any app, so the self-test (it runs the shell and every tool) needs a key only
         // adb can leave: a file in the app's folder under Android/data, which other apps cannot write to.
         //   adb shell touch /sdcard/Android/data/dev.chronicle.app/files/selftest.key
@@ -13,6 +18,11 @@ public class MainActivity extends BridgeActivity {
         // and never when the app is opened from the recent-apps screen: Android hands back the intent that last started
         // it, so the last adb self-test would run again – the app driving itself and going to the background
         boolean selftest = savedInstanceState == null && getIntent() != null && getIntent().hasExtra("selftest") && !fromHistory() && selfTestAllowed();
+        // it opens chats and logs what it finds: with the app lock on, a cable is no way round it (decision 610)
+        if (selftest && AppLock.rule.on()) {
+            android.util.Log.w("ChronicleSelfTest", "not run: the app lock is on – switch it off in Chronicle first");
+            selftest = false;
+        }
         // the web layer cannot see the intent: leave it a one-shot flag before the WebView starts
         if (selftest) {
             try (java.io.FileOutputStream out = new java.io.FileOutputStream(new java.io.File(getFilesDir(), "selftest-js.flag"))) {
@@ -38,6 +48,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(KeepAlivePlugin.class);
         registerPlugin(SecureStorePlugin.class);
         registerPlugin(SpeechPlugin.class);
+        registerPlugin(WidgetsPlugin.class); // the home-screen widget with content (decision 616)
+        registerPlugin(ReaderPlugin.class); // reading aloud outside the app: media notification, headphones (decision 616)
         registerPlugin(ChubBrowserPlugin.class);
         registerPlugin(UpdaterPlugin.class);
         registerPlugin(FolderPlugin.class);
@@ -55,6 +67,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LocalDreamPlugin.class);
         registerPlugin(LanEnginePlugin.class);
         registerPlugin(LlamaPlugin.class);
+        registerPlugin(LocalApiPlugin.class); // the phone's models for programs in Linux (decision 620)
+        registerPlugin(LockPlugin.class); // app lock and locked chats (decision 610)
         registerPlugin(AsrPlugin.class); // speech to text on the phone (decision 421)
         Launch.watch(getApplication()); // before this screen starts: it is counted too
         super.onCreate(savedInstanceState);
@@ -63,6 +77,7 @@ public class MainActivity extends BridgeActivity {
         // does that by itself at targetSdk 36; on Android 8–14 the insets would otherwise be added twice. The icon
         // colours still follow the app's theme (SystemBars.setStyle in src/app/core.js).
         androidx.activity.EdgeToEdge.enable(this);
+        closeCookies();
         // a plugin method that throws closes the whole app in Capacitor: on its thread one is noted instead (decision 411)
         // (each screen has its own bridge and plugin thread)
         CrashLog.guardPluginThread(getBridge());
@@ -105,7 +120,7 @@ public class MainActivity extends BridgeActivity {
                     android.content.Intent i = new android.content.Intent(this, GenerationService.class);
                     i.putExtra("title", "Self-test");
                     i.putExtra("text", "Running in the background");
-                    androidx.core.content.ContextCompat.startForegroundService(this, i);
+                    GenerationService.begin(this, i);
                 } catch (Exception ignored) {
                 }
                 new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> moveTaskToBack(true), 8000);
@@ -125,8 +140,21 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    /**
+     * Capacitor's cookie plugin is loaded in every app, also where it is not switched on, and opens two doors (decision
+     * 605). Its JavaScript object is in every frame of the page, the closed ones of mods, stages and scripts too, and
+     * sets a cookie for any site. And it makes the WebView's cookies those of every request of the app: a mod's request
+     * to a site you signed in to in the in-app browser was sent, and answered, as you. Nothing in the app needs either –
+     * the downloads that go with your sign-in set their Cookie header themselves (BrowserPlugin, ChubBrowserActivity).
+     * Here: the plugins are loaded by now, and the page (a turn of the main thread later) is not.
+     */
+    private void closeCookies() {
+        java.net.CookieHandler.setDefault(null);
+        if (getBridge() != null && getBridge().getWebView() != null) getBridge().getWebView().removeJavascriptInterface("CapacitorCookiesAndroidInterface");
+    }
+
     private boolean fromHistory() {
-        return (getIntent().getFlags() & android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
+        return Launch.again(false, getIntent().getFlags());
     }
 
     /** The key is good for one run: it is used up here (adb leaves a new one for the next run). */
@@ -142,6 +170,12 @@ public class MainActivity extends BridgeActivity {
         }
         android.util.Log.w("ChronicleSelfTest", "no key: adb shell touch /sdcard/Android/data/" + getPackageName() + "/files/selftest.key");
         return false;
+    }
+
+    @Override
+    public void onActivityResult(int request, int result, android.content.Intent data) {
+        if (AppLock.result(request, result)) return; // the phone's unlock screen (Android 10 and older, decision 610)
+        super.onActivityResult(request, result, data);
     }
 
     private static java.lang.ref.WeakReference<MainActivity> current = new java.lang.ref.WeakReference<>(null);

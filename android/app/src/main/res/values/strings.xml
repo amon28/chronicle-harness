@@ -8,4 +8,5 @@
     <string name="widget_new">✎  New chat</string>
     <string name="widget_voice">🎤</string>
     <string name="widget_label">Chronicle quick chat</string>
+    <string name="widget_info_label">Chronicle: next task, new replies or a character</string>
 </resources>

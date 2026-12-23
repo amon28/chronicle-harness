@@ -38,6 +38,7 @@ new MutationObserver(() => {
   }
 }).observe($('#choose-sheet'), { attributes: true, attributeFilter: ['class'] });
 hooks.chooseOne = chooseOne;
+hooks.askText = askText;
 
 // ---------- one line of text ----------
 let textPending = null;

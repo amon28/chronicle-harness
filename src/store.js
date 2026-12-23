@@ -292,7 +292,7 @@ const kvPut = (key, value) => db().then((d) => new Promise((res, rej) => {
 // API keys and tokens are kept out of IndexedDB on Android: they're encrypted with a key in the
 // Android Keystore by the native SecureStore plugin. The web build keeps them with the settings.
 const SecureStore = Capacitor.isNativePlatform() ? registerPlugin('SecureStore') : null;
-const TOP_SECRETS = ['apiKey', 'exaKey', 'ghToken', 'microlinkKey', 'githubToken', 'githubRefresh', 'githubSshKey', 'civitaiKey', 'elevenKey'];
+const TOP_SECRETS = ['apiKey', 'exaKey', 'ghToken', 'microlinkKey', 'githubToken', 'githubRefresh', 'githubSshKey', 'civitaiKey', 'elevenKey', 'localApiKey'];
 let secretsJson = null; // last written blob, to skip needless writes
 let secureOk = !!SecureStore;
 let onSecretsLost = null;
@@ -451,7 +451,9 @@ export function loadSettings() {
 // Writes are serialized; a burst of saves only writes the latest state.
 let saving = null;
 let pendingSave = null;
+let restored = false;
 export function saveSettings(s) {
+  if (restored) return saving || Promise.resolve();
   settingsCache = s;
   pendingSave = s;
   if (saving) return saving;
@@ -482,6 +484,16 @@ export function saveSettings(s) {
     saving = null;
   })();
   return saving;
+}
+/**
+ * The settings of a restored backup: the last ones saved before the app starts again (decision 605). Until then the
+ * rest of the app still has the old ones, and a save of those (a mod's storage, a model list that just came) put them
+ * back over the restored personas, memories and keys.
+ */
+export function saveRestoredSettings(s) {
+  const done = saveSettings(s);
+  restored = true;
+  return done;
 }
 
 export function cache(key, value) {
@@ -516,6 +528,16 @@ export const kvMove = {
 export const adStore = {
   get: (k) => (/^adlist:/.test(k) ? kvGet(k) : Promise.reject(new Error('not an ad list key'))),
   put: (k, v) => (/^adlist:/.test(k) ? kvPut(k, v) : Promise.reject(new Error('not an ad list key'))),
+};
+/** The pages of MCP servers shown in chats (decision 620), so a reopened chat shows one without asking its server: the newest dozen. Never in backups. */
+export const mcpPages = {
+  get: (k) => kvGet('mcpapp:' + k).catch(() => null),
+  put: async (k, page) => {
+    const list = [k, ...((await kvGet('mcpapp:list')) || []).filter((x) => x !== k)];
+    await kvPut('mcpapp:' + k, page);
+    for (const old of list.splice(12)) await kvDel('mcpapp:' + old);
+    await kvPut('mcpapp:list', list);
+  },
 };
 export const gitData = {
   get: (id) => kvGet('git:' + id).then((v) => v || null).catch(() => null),

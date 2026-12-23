@@ -15,4 +15,14 @@ public class ClipNameTest {
         assertEquals("clip-picture.png", ClipPlugin.copyName(null));
         assertEquals("clip-picture.png", ClipPlugin.copyName(".png"));
     }
+
+    /** Decision 610: it is pasted from this file, so it stays longer than what was shared once. */
+    @Test
+    public void aCopiedPictureStaysADay() {
+        long now = 1_000_000_000_000L, hour = 3_600_000L;
+        assertEquals(false, ModelStorePlugin.shareLeft("clip-cat.png", now - 23 * hour, now));
+        assertEquals(true, ModelStorePlugin.shareLeft("clip-cat.png", now - 25 * hour, now));
+        assertEquals(true, ModelStorePlugin.shareLeft("report.pdf", now - 2 * hour, now));
+        assertEquals(false, ModelStorePlugin.shareLeft("report.pdf", now - hour / 2, now));
+    }
 }

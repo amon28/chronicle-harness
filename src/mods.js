@@ -3,7 +3,9 @@
 // Each mod runs in its own sandboxed iframe (opaque origin, no storage, no DOM access to the app, Content-Security-Policy
 // that blocks every network request). The only way out is postMessage to the host below, which checks the permissions the
 // user approved. See docs/MODS.md.
+import { themeCss, themeRefused, themeSaid } from './modtheme.js';
 import { Capacitor, CapacitorHttp, registerPlugin } from '@capacitor/core';
+import { JAIL } from './jail.js';
 import { shim } from './modshim.js';
 import { frameChannel } from './runscript.js';
 import { unsafe } from './websearch.js';
@@ -24,7 +26,7 @@ export const PERMISSIONS = {
   roleplay: 'In roleplays: read the characters’ names and the scene sheet, change the sheet, and give the character notes it follows',
   send: 'Write into the message box and send messages by itself (uses your allowance; at most 30 times an hour)',
   share: 'Work together with your other mods: offer them things and use what they offer (what one may see can reach the other)',
-  toolhook: 'See every tool call the assistant makes (with its arguments and result) and block or change it',
+  toolhook: 'See every tool call the assistant makes (with its arguments and result), and block it, change it or have you asked first',
 };
 // permissions that expose your conversations or reach the network are marked as sensitive in the install screen
 export const SENSITIVE = new Set(['chat', 'request', 'toolhook', 'edit', 'model', 'roleplay', 'send', 'share']);
@@ -44,16 +46,6 @@ export function isNewer(a, b) {
 export const slug = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
 const MAX_CODE = 400_000;
 
-/** The app colours a mod's theme may set (decision 578). */
-export const THEME_KEYS = ['bg', 'bg-2', 'bg-3', 'line', 'text', 'text-2', 'text-3', 'accent', 'accent-ink', 'user', 'danger', 'code', 'rp-action', 'rp-quote'];
-/** { dark: { bg: '#…' }, light: {…} } → a style sheet of colours and nothing else; '' when there is nothing in it. */
-export function themeCss(theme) {
-  const vars = (o) => THEME_KEYS.filter((k) => /^#[0-9a-f]{6}$/i.test(String(o?.[k] ?? ''))).map((k) => `--${k}${k.startsWith('rp-') ? '-def' : ''}:${o[k]}`).join(';');
-  const dark = vars(theme?.dark);
-  const light = vars(theme?.light);
-  const system = (kind, css) => `@media (prefers-color-scheme:${kind}){html:root:not([data-theme]){${css}}}`;
-  return [dark && `html:root[data-theme="dark"],html:root[data-theme="amoled"]{${dark}}`, dark && system('dark', dark), light && `html:root[data-theme="light"]{${light}}`, light && system('light', light)].filter(Boolean).join('\n');
-}
 /** The settings a mod declares → cleaned; its values are kept apart from mod.storage. */
 export function cleanModSettings(list) {
   const out = [];
@@ -122,12 +114,13 @@ export function checkCode(code) {
 // ---------- the sandboxed runtime (modshim.js) ----------
 /** The page the iframe loads: a CSP that forbids everything but this one inline script. */
 export function modDocument(token, manifest, code, services = {}) {
-  const body = shim(token, manifest, services).replace('/*MODCODE*/', () => code.replace(/<\/script/gi, '<\\/script'));
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'"></head><body><script>${body.replace(/<\/script/gi, '<\\/script')}</script></body></html>`;
+  const body = shim(token, manifest, services, code.split('\n').length).replace('/*MODCODE*/', () => code.replace(/<\/script/gi, '<\\/script'));
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'"></head><body><script>${JAIL}
+${body.replace(/<\/script/gi, '<\\/script')}</script></body></html>`;
 }
 
 /** The hooks a mod may have, by permission. The app checks too: inside the frame a mod could cheat its own check. */
-const HOOK_PERM = { beforeRequest: 'request', afterReply: 'chat', userMessage: 'chat', chatOpen: 'chat', settingsChanged: '', editReply: 'edit', beforeTool: 'toolhook', afterTool: 'toolhook', sceneChange: 'roleplay' };
+const HOOK_PERM = { beforeRequest: 'request', afterReply: 'chat', userMessage: 'chat', chatOpen: 'chat', settingsChanged: '', editReply: 'edit', beforeTool: 'toolhook', afterTool: 'toolhook', sceneChange: 'roleplay', stateChanged: 'storage' };
 /** What a mod says it registered → only what its permissions cover (decision 583). */
 export function allowedParts(m, has) {
   const l = (x, perm) => (has(perm) && Array.isArray(x) ? x.slice(0, 60) : []);
@@ -139,11 +132,18 @@ export function allowedParts(m, has) {
     buttons: l(m.buttons, 'buttons').filter((b) => b.place !== 'message' || has('chat')),
     blocks: l(m.blocks, 'blocks').filter((b) => /^[a-z][a-z0-9-]{1,30}$/.test(b?.name)),
     services: l(m.services, 'share').filter((x) => /^[a-z][a-z0-9-]{1,30}$/.test(x?.name) && Array.isArray(x.fns)),
+    guard: !!m.guard && has('toolhook'),
     hooks: (Array.isArray(m.hooks) ? m.hooks : []).map(String).filter((h) => (h.startsWith('mod:') ? has('share') : Object.hasOwn(HOOK_PERM, h) && (!HOOK_PERM[h] || has(HOOK_PERM[h])))),
   };
 }
 
-const TIMEOUT = { button: 90000, tool: 30000, command: 15000, hook: 2500 };
+/** The app's own slash commands: one of a mod's with such a name is not used (decision 633). */
+export const OWN_COMMANDS = new Set(['impersonate', 'compact', 'plan', 'goal', 'review', 'best', 'btw', 'council', 'recap', 'cards', 'voice', 'learn', 'imagine', 'guide', 'polish', 'unpolish']);
+const TIMEOUT = { button: 90000, tool: 30000, command: 90000, block: 15000, hook: 2500, guard: 20000 };
+/** How much a mod may keep with one reply (mod.state), as JSON. */
+export const MAX_STATE = 20_000;
+/** What still works while a guard is broken: looking at mods, and the install screen – so it can be mended. */
+const MENDING = new Set(['list_mods', 'read_mod', 'save_mod']);
 
 const CREDENTIALS = /^(authorization|cookie|proxy-authorization)$/i;
 const hostOf = (url) => {
@@ -226,6 +226,45 @@ export function syntaxError(code) {
   }
 }
 
+/**
+ * Where that mistake is: { line, text }, or null. The compiler above does not say, a page's error event does – so the code
+ * is handed to a closed frame that cannot run it: a mistake anywhere stops the whole script, and should there be none
+ * after all, the first word in it is a throw.
+ */
+export function syntaxPlace(code) {
+  return new Promise((resolve) => {
+    let f = null;
+    const done = (v) => {
+      clearTimeout(t);
+      window.removeEventListener('message', heard);
+      f?.remove();
+      resolve(v);
+    };
+    const key = 's' + Math.random().toString(36).slice(2);
+    const lines = String(code).split('\n');
+    const heard = (e) => {
+      if (!f || e.source !== f.contentWindow || e.data?.key !== key) return;
+      const line = Number(e.data.line) - 1;
+      done(line >= 1 && line <= lines.length ? { line, text: lines[line - 1].trim().slice(0, 160) } : null);
+    };
+    const t = setTimeout(() => done(null), 1500);
+    window.addEventListener('message', heard);
+    try {
+      f = document.createElement('iframe');
+      f.setAttribute('sandbox', 'allow-scripts');
+      f.setAttribute('aria-hidden', 'true');
+      f.style.cssText = 'position:fixed;width:0;height:0;border:0;visibility:hidden;pointer-events:none';
+      // (all on one line: the code starts on the second)
+      const first = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'"></head><body><script>addEventListener('error', (e) => { e.preventDefault(); parent.postMessage({ key: '${key}', line: e.lineno }, '*'); });</script>`;
+      f.srcdoc = `${first}<script>throw 0; (async () => {\n${String(code).replace(/<\/script/gi, '<\\/script')}\n});</script></body></html>`;
+      document.body.append(f);
+    } catch {
+      done(null);
+    }
+  });
+}
+const placeText = (p) => (p?.line ? ` (main.js line ${p.line}: ${p.text})` : '');
+
 export class ModInstance {
   constructor(manifest, code, host) {
     this.manifest = manifest;
@@ -251,10 +290,12 @@ export class ModInstance {
 
   start() {
     const wrong = syntaxError(this.code);
-    if (wrong) {
-      this.fail(wrong);
-      return Promise.resolve({ ok: false, error: wrong });
-    }
+    if (wrong)
+      return syntaxPlace(this.code).then((p) => {
+        const error = wrong + placeText(p);
+        if (!this.stopped) this.fail(error);
+        return { ok: false, error };
+      });
     return new Promise((resolve) => {
       const f = document.createElement('iframe');
       f.setAttribute('sandbox', 'allow-scripts'); // no same-origin, no popups, no forms, no top navigation
@@ -280,10 +321,13 @@ export class ModInstance {
   }
   /** The mod's frame loaded another page (decision 273): it is not the mod any more, so it is stopped. */
   left() {
-    this.stop();
     this.fail('The mod loaded another page into its frame, so it was stopped (a mod runs only in its own page)');
+    this.stop();
   }
   stop() {
+    this.stopped = true;
+    this.resolveStart?.({ ok: false, error: 'The mod was stopped' });
+    this.resolveStart = null;
     this.channel?.close();
     clearTimeout(this.startTimer);
     for (const p of this.pending.values()) p.reject(new Error('The mod was stopped'));
@@ -297,8 +341,15 @@ export class ModInstance {
   /** A line in the mod's log (Mods screen), with the time. */
   note(text) {
     this.logs.push(`${new Date().toTimeString().slice(0, 8)} ${String(text).slice(0, 500)}`);
+    this.noted = (this.noted || 0) + 1;
     if (this.logs.length > 200) this.logs.shift();
     this.host.logged?.(this.manifest?.id);
+  }
+  /** A line of its code, as said in its log and to the assistant that wrote it: " (main.js line 12: …)". */
+  place(at) {
+    const n = Number(at) || 0;
+    const text = n > 0 ? this.code.split('\n')[n - 1]?.trim().slice(0, 160) : '';
+    return text ? placeText({ line: n, text }) : '';
   }
   has(p) {
     return this.manifest.permissions.includes(p);
@@ -312,12 +363,14 @@ export class ModInstance {
         Object.assign(this, allowedParts(m, (p) => this.has(p)));
         this.resolveStart?.({ ok: true, tools: this.tools.length, commands: this.commands.length, hooks: this.hooks });
         this.resolveStart = null;
+        this.host.guardSeen?.(this);
         this.host.changed();
         this.host.relink?.();
         break;
       case 'parts': // added or taken away while it runs (decision 583)
         if (!this.ready) break;
         Object.assign(this, allowedParts(m, (p) => this.has(p)));
+        this.host.guardSeen?.(this);
         this.host.changed();
         this.host.relink?.();
         break;
@@ -328,23 +381,31 @@ export class ModInstance {
         this.host.refresh?.(this.manifest.id, String(m.name || ''));
         break;
       case 'error':
-        this.fail(m.error || 'The mod failed to start');
+        this.fail((m.error || 'The mod failed to start') + this.place(m.at));
         break;
       case 'status':
         this.status = m.text || '';
-        this.host.changed();
+        // only its chip is drawn again: a status can change all the time, and with all of it the Mods list was redrawn
+        // under what you were typing in a mod's settings (decision 605)
+        (this.host.statusChanged || this.host.changed).call(this.host);
         break;
       case 'toast':
         this.host.toast(`${this.manifest.name}: ${m.text}`);
         break;
       case 'log':
-        this.note(m.text);
+        this.note(String(m.text) + this.place(m.at));
         break;
       case 'result': {
         const p = this.pending.get(m.id);
         if (p) {
           this.pending.delete(m.id);
-          m.ok ? p.resolve(m.value) : p.reject(new Error(m.error || 'failed'));
+          if (m.ok) p.resolve(m.value);
+          else {
+            const e = new Error(m.error || 'failed');
+            e.place = this.place(m.at); // for the log, and for the assistant that wrote it: not for a pop-up
+            if (e.place) this.note(`${p.what}: ${e.message}${e.place}`);
+            p.reject(e);
+          }
         }
         break;
       }
@@ -355,12 +416,19 @@ export class ModInstance {
       case 'theme':
         if (!this.has('theme')) break;
         this.theme = themeCss(m.theme);
+        this.themeOff = themeRefused(m.theme);
+        this.themeSaid = themeSaid(m.theme);
+        this.themeSides = ['dark', 'light'].filter((s) => themeCss({ [s]: m.theme?.[s] }));
+        for (const t of this.themeOff) this.note(`mod.theme: ${t}`);
         if (this.ready) this.host.changed();
         break;
       case 'setting':
       case 'ask':
       case 'app':
       case 'service':
+      case 'state.get':
+      case 'state.set':
+      case 'dialog':
       case 'storage.get':
       case 'storage.set':
       case 'storage.remove':
@@ -373,7 +441,7 @@ export class ModInstance {
     try {
       let value;
       if (m.type === 'fetch') {
-        value = await modFetch(m.url, m.opts || {}, { allowed: (host) => this.has('net:*') || this.has('net:' + host) });
+        value = await modFetch(m.url, m.opts || {}, { allowed: (host) => this.has('net:*') || this.manifest.permissions.some((p) => p.toLowerCase() === 'net:' + host) });
       } else if (m.type === 'setting') {
         const s = this.options?.find((x) => x.key === m.k);
         if (!s) throw new Error(`This mod has no setting "${m.k}"`);
@@ -387,11 +455,17 @@ export class ModInstance {
         const what = String(m.what || '');
         const perm = { 'chat.info': 'chat', 'chat.messages': 'chat', 'chat.insert': 'send', 'chat.send': 'send', 'rp.get': 'roleplay', 'rp.scene': 'roleplay', 'rp.note': 'roleplay' }[what];
         if (!perm || !this.has(perm)) throw new Error(`No ${perm || what} permission`);
-        value = await this.host.appCall(this.manifest, what, m.args);
+        value = await this.host.appCall(this.manifest, what, m.args, m.at);
+      } else if (m.type === 'dialog') {
+        value = await this.dialog(m);
+      } else if (m.type === 'state.get' || m.type === 'state.set') {
+        if (!this.has('storage')) throw new Error('No storage permission');
+        this.usesState = true;
+        value = await this.host.appCall(this.manifest, m.type, m.v, m.at);
       } else {
         if (!this.has('storage')) throw new Error('No storage permission');
         const data = this.host.data(this.manifest.id);
-        if (m.type === 'storage.get') value = m.k in data ? data[m.k] : null;
+        if (m.type === 'storage.get') value = Object.hasOwn(data, m.k) ? data[m.k] : null;
         else if (m.type === 'storage.set') {
           const next = { ...data, [m.k]: m.v };
           if (JSON.stringify(next).length > 256_000) throw new Error('Storage is full (256 KB per mod)');
@@ -409,15 +483,41 @@ export class ModInstance {
       this.post({ type: 'reply', id: m.id, ok: false, error: String(err.message || err) });
     }
   }
-  invoke(kind, name, payload, timeout) {
+  /** mod.confirm and mod.choose: only while something you started is running; its time does not run out meanwhile. */
+  async dialog(m) {
+    if (![...this.pending.values()].some((p) => p.tap)) throw new Error('mod.confirm and mod.choose work only while a button, a command or a tap in a panel is being answered');
+    if (this.asking) throw new Error('One question at a time');
+    const list = Array.isArray(m.options) ? m.options.filter((o) => o?.label) : null;
+    if (list && !list.length) throw new Error('mod.choose needs a list of options');
+    if (!String(m.text || '').trim()) throw new Error('mod.confirm and mod.choose need a text');
+    this.asking = true;
+    for (const p of this.pending.values()) p.hold();
+    try {
+      return await this.host.dialog(this.manifest, { text: String(m.text).slice(0, 600), yes: String(m.yes || ''), no: String(m.no || ''), ...(list ? { options: list.slice(0, 30) } : {}) });
+    } finally {
+      this.asking = false;
+      for (const p of this.pending.values()) p.go();
+    }
+  }
+  /** tap: something you tapped or typed yourself (see dialog). */
+  /** The panels being drawn or answering a tap right now: they know what they are changing. */
+  busyPanels() {
+    return [...this.pending.values()].filter((p) => p.kind === 'panel' || p.kind === 'panelMessage').map((p) => p.name);
+  }
+  invoke(kind, name, payload, timeout, { tap = false } = {}) {
     if (!this.ready) return Promise.reject(new Error(this.error || 'The mod is not running'));
     return new Promise((resolve, reject) => {
       const id = ++this.seq;
-      const t = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`${this.manifest.name} took too long (${Math.round(timeout / 1000)} s)`));
-      }, timeout);
-      this.pending.set(id, { resolve: (v) => (clearTimeout(t), resolve(v)), reject: (e) => (clearTimeout(t), reject(e)) });
+      let t = null;
+      const run = () => {
+        t = setTimeout(() => {
+          this.pending.delete(id);
+          reject(new Error(`${this.manifest.name} took too long (${Math.round(timeout / 1000)} s)`));
+        }, timeout);
+      };
+      run();
+      const p = { kind, name, what: `${kind} ${name}`, tap, hold: () => clearTimeout(t), go: () => this.pending.has(id) && run(), resolve: (v) => (clearTimeout(t), resolve(v)), reject: (e) => (clearTimeout(t), reject(e)) };
+      this.pending.set(id, p);
       this.post({ type: 'invoke', id, kind, name, ...payload });
     });
   }
@@ -436,7 +536,10 @@ export function whereParts(inst) {
   const out = [];
   if (at('box').length) out.push(`Button beside the message box (the row of chips under it): ${names(at('box'), btn)}`);
   if (under.length) out.push(`Button under ${sides.size === 1 && sides.has('assistant') ? "each of the assistant's messages" : sides.size === 1 && sides.has('user') ? "each of the user's messages" : 'each message'}: ${names(under, btn)}`);
-  if (inst.commands?.length) out.push(`Typed in the message box, also in its “/” menu: ${names(inst.commands, (c) => '/' + c.name)}`);
+  const cmds = (inst.commands || []).filter((c) => !OWN_COMMANDS.has(c.name));
+  const taken = (inst.commands || []).filter((c) => OWN_COMMANDS.has(c.name));
+  if (cmds.length) out.push(`Typed in the message box, also in its “/” menu: ${names(cmds, (c) => '/' + c.name)}`);
+  if (taken.length) out.push(`Not used, because the app has its own command of that name (give it another): ${names(taken, (c) => '/' + c.name)}`);
   if (inst.panels?.length) out.push(`Page at the chat's ⋮ › More › Mod panels: ${names(inst.panels, btn)}`);
   const pinned = (inst.panels || []).filter((p) => p.pin);
   if (pinned.length) out.push(`Also always on screen, in a strip above the message box: ${names(pinned, btn)}`);
@@ -446,16 +549,20 @@ export function whereParts(inst) {
   if (inst.status) out.push(`Status chip under the message box: ${inst.status}`);
   if (inst.tools?.length) out.push(`Tool for the assistant, in chats with 🛠 Tools on (nothing on screen): ${names(inst.tools)}`);
   if (inst.sources?.length) out.push(`Asked with every web search: ${names(inst.sources)}`);
-  if (inst.theme) out.push('Colours of the whole app');
+  if (inst.theme) out.push(...inst.themeSaid);
+  if (inst.themeOff?.length) out.push(`Colours not used: ${inst.themeOff.join('; ')}`);
   if (inst.options?.length) out.push(`Its own settings: Settings › Tools & agent › Mods, tap the mod's name: ${names(inst.options)}`);
   const quiet = (inst.hooks || []).filter((h) => h !== 'settingsChanged');
+  if (inst.guard) out.push('Checks every tool call the assistant makes before it runs (nothing on screen until it refuses one or has you asked)');
   if (quiet.length) out.push(`Works by itself, nothing to tap: ${quiet.join(', ')}`);
   return out;
 }
 
 /** All running mods + what the app asks of them. */
 export class ModHost {
-  constructor({ getSettings, save, toast, onChange, ask = null, app = null, onRefresh = null, onLog = null }) {
+  constructor({ getSettings, save, toast, onChange, onStatus = onChange, ask = null, app = null, onRefresh = null, onLog = null, dialog = null }) {
+    this.askYou = dialog;
+    this.saidAt = new Map(); // mod id|what → when a failure was last shown
     this.app = app;
     this.refresh = onRefresh;
     this.logged = onLog;
@@ -468,16 +575,47 @@ export class ModHost {
     this.save = save;
     this.toast = toast;
     this.onChange = onChange;
+    this.onStatus = onStatus;
     this.running = new Map();
   }
   changed() {
     this.onChange?.();
   }
+  statusChanged() {
+    this.onStatus?.();
+  }
   list() {
     return this.getSettings().mods || [];
   }
   data(id) {
-    return (this.getSettings().modData || {})[id] || {};
+    const all = this.getSettings().modData || {};
+    return (Object.hasOwn(all, id) && all[id]) || {};
+  }
+  /** Which mods check tool calls is kept with them: one that does and is not running must not be passed by (decision 633). */
+  guardSeen(inst) {
+    const rec = this.list().find((r) => r.id === inst.manifest.id);
+    if (!rec || !!rec.guards === !!inst.guard) return;
+    if (inst.guard) rec.guards = true;
+    else delete rec.guards;
+    this.save();
+  }
+  async dialog(manifest, q) {
+    if (!this.askYou) throw new Error('Not available here');
+    return this.askYou(manifest, q);
+  }
+  /** A hook that failed was skipped: said, but not at every call. */
+  failed(inst, what, e) {
+    if (!e.place) inst.note?.(`${what}: ${e.message}`);
+    const key = `${inst.manifest.id}|${what}`;
+    if (Date.now() - (this.saidAt.get(key) || 0) < 60000) return;
+    this.saidAt.set(key, Date.now());
+    this.toast(`${inst.manifest.name}: ${e.message}`);
+  }
+  /** What a handler is told about where it is; the chat's title only for a mod that may read chats. */
+  about(inst, about) {
+    if (!about) return {};
+    const { title, ...chat } = about.chat || {};
+    return { ...about, chat: ['chat', 'request', 'edit'].some((p) => inst.has(p)) ? { ...chat, title: title || '' } : chat };
   }
   setData(id, v) {
     const s = this.getSettings();
@@ -510,10 +648,10 @@ export class ModHost {
     map.set(id, [...seen, now]);
   }
   /** mod.chat and mod.roleplay: the app's side is app/mods-ui.js. */
-  async appCall(manifest, what, args) {
+  async appCall(manifest, what, args, at) {
     if (!this.app) throw new Error('Not available here');
     if (what === 'chat.send') this.hourly(this.sent, manifest.id, 'This mod sent 30 messages in the last hour – that is the limit');
-    return this.app(manifest, what, args);
+    return this.app(manifest, what, args, at);
   }
   // --- mods working together (decision 583; the idea is Cordis's: services, and plugins that wait for them) ---
   /** The running mods in the order of the list (the user can move one up): the order hooks run in. */
@@ -599,7 +737,7 @@ export class ModHost {
   async renderBlock(name, text, rp) {
     const inst = this.live(rp).find((i) => (i.blocks || []).some((b) => b.name === name));
     if (!inst) return null;
-    return pageOf(await inst.invoke('block', name, { args: String(text).slice(0, 50000) }, TIMEOUT.command));
+    return pageOf(await inst.invoke('block', name, { args: String(text).slice(0, 50000) }, TIMEOUT.block));
   }
   themeCss() {
     return [...this.running.values()].filter((i) => i.ready && i.theme).map((i) => i.theme).join('\n');
@@ -609,18 +747,20 @@ export class ModHost {
     for (const inst of this.live(rp)) for (const b of inst.buttons || []) if (b.place === place) out.push({ ...b, id: inst.manifest.id, mod: inst.manifest.name });
     return out;
   }
-  async pressButton(id, name, ctx) {
+  async pressButton(id, name, ctx, about) {
     const inst = this.running.get(id);
     if (!inst?.ready) throw new Error('That mod is not running');
-    return inst.invoke('button', name, { args: inst.has('chat') ? ctx : {} }, TIMEOUT.button);
+    return inst.invoke('button', name, { args: inst.has('chat') ? ctx : {}, ctx: this.about(inst, about) }, TIMEOUT.button, { tap: true });
   }
-  async panelMessage(id, name, data) {
+  async panelMessage(id, name, data, about, tap = false) {
     const inst = this.running.get(id);
     if (!inst?.ready) throw new Error('That mod is not running');
-    return inst.invoke('panelMessage', name, { args: data }, TIMEOUT.button);
+    return inst.invoke('panelMessage', name, { args: data, ctx: this.about(inst, about) }, TIMEOUT.button, { tap });
   }
   async startAll() {
-    await Promise.all(this.list().filter((m) => m.enabled !== false).map((m) => this.startOne(m)));
+    // (one installed in the first moments runs already)
+    await Promise.all(this.list().filter((m) => m.enabled !== false && !this.running.has(m.id)).map((m) => this.startOne(m)));
+    this.started = true; // from here on, a mod that is not there was not just late
   }
   async startOne(rec) {
     this.stopOne(rec.id, true);
@@ -681,21 +821,24 @@ export class ModHost {
       }),
     );
   }
-  async callTool(fullName, args, ctx = {}) {
+  async callTool(fullName, args, ctx = {}, about = null) {
     for (const inst of this.running.values()) {
       const t = inst.tools.find((x) => toolName(inst.manifest.id, x.name) === fullName);
-      if (t) return stringify(await inst.invoke('tool', t.name, { args, ctx }, TIMEOUT.tool));
+      if (t) return stringify(await inst.invoke('tool', t.name, { args, ctx: { ...this.about(inst, about), ...ctx } }, TIMEOUT.tool));
     }
     throw new Error(`No mod tool called ${fullName}`);
   }
   commands(rp) {
     const out = [];
-    for (const inst of this.live(rp)) for (const c of inst.commands) out.push({ cmd: c.name, title: `${c.description || c.name} · ${inst.manifest.name}`, mod: inst.manifest.id });
+    for (const inst of this.live(rp)) for (const c of inst.commands) if (!OWN_COMMANDS.has(c.name)) out.push({ cmd: c.name, title: `${c.description || c.name} · ${inst.manifest.name}`, mod: inst.manifest.id });
     return out;
   }
-  async runCommand(cmd, args, ctx = {}) {
+  async runCommand(cmd, args, ctx = {}, about = null) {
     for (const inst of this.live(ctx.rp)) {
-      if (inst.commands.some((c) => c.name === cmd)) return inst.invoke('command', cmd, { args, ctx }, TIMEOUT.command);
+      if (!OWN_COMMANDS.has(cmd) && inst.commands.some((c) => c.name === cmd)) {
+        const r = await inst.invoke('command', cmd, { args, ctx: { ...this.about(inst, about), ...ctx } }, TIMEOUT.command, { tap: true });
+        return r && typeof r === 'object' && r.open ? { ...r, mod: inst.manifest.id } : r;
+      }
     }
     return undefined;
   }
@@ -703,31 +846,33 @@ export class ModHost {
     return this.live(rp).filter((i) => i.status).map((i) => ({ id: i.manifest.id, name: i.manifest.name, text: i.status }));
   }
   /** Run a hook through every mod that registered it, one after another. A slow or failing mod is skipped. */
-  async runHook(event, payload, rp) {
+  async runHook(event, payload, rp, about = null) {
     let cur = payload;
     for (const inst of this.live(rp)) {
       if (!inst.hooks.includes(event)) continue;
       try {
-        const r = await inst.invoke('hook', event, { payload: cur }, TIMEOUT.hook);
+        const r = await inst.invoke('hook', event, { payload: cur, ctx: this.about(inst, about) }, TIMEOUT.hook);
         if (r != null && event === 'userMessage' && typeof r === 'string') cur = r;
         else if (event === 'editReply' && typeof r === 'string' && r.trim()) cur = { ...cur, content: r.slice(0, 200000) };
       } catch (e) {
-        inst.note?.('hook ' + event + ': ' + e.message);
-        this.toast(`${inst.manifest.name}: ${e.message}`);
+        this.failed(inst, event, e);
       }
     }
     return cur;
   }
+  /** News for one mod alone (stateChanged). */
+  tell(inst, event, payload, about) {
+    inst.invoke('hook', event, { payload, ctx: this.about(inst, about) }, TIMEOUT.hook).catch((e) => this.failed(inst, event, e));
+  }
   /** Let mods with the "request" permission adjust the prompt just before it is sent. */
-  async beforeRequest(messages, info, rp) {
+  async beforeRequest(messages, info, rp, about = null) {
     let cur = messages;
     for (const inst of this.live(rp)) {
       if (!inst.hooks.includes('beforeRequest')) continue;
       try {
-        cur = applyRequestEdit(cur, await inst.invoke('hook', 'beforeRequest', { payload: requestView(cur, info) }, TIMEOUT.hook));
+        cur = applyRequestEdit(cur, await inst.invoke('hook', 'beforeRequest', { payload: requestView(cur, info), ctx: this.about(inst, about) }, TIMEOUT.hook));
       } catch (e) {
-        inst.note?.('beforeRequest: ' + e.message);
-        this.toast(`${inst.manifest.name}: ${e.message}`);
+        this.failed(inst, 'beforeRequest', e);
       }
     }
     return cur;
@@ -738,53 +883,150 @@ export class ModHost {
     for (const inst of this.live(rp)) for (const p of inst.panels || []) out.push({ id: inst.manifest.id, mod: inst.manifest.name, ...p });
     return out;
   }
-  async renderPanel(id, name) {
+  async renderPanel(id, name, about = null) {
     const inst = this.running.get(id);
     if (!inst?.ready) throw new Error('That mod is not running');
-    const v = await inst.invoke('panel', name, { args: {} }, TIMEOUT.tool);
+    const v = await inst.invoke('panel', name, { ctx: this.about(inst, about) }, TIMEOUT.tool);
     return pageOf(v);
+  }
+  /**
+   * The guards (mod.guard, decision 633), asked where the app checks every call – the assistant's own, a helper's, the
+   * side chat's, a script's, an agent's. They can only refuse a call or have you asked, never let through what your own
+   * rules stop. A guard that fails, is too slow or is not running refuses: a lock that opens when it breaks is none.
+   * → { block, mod } | { asks: [{ mod, id, text, key }] } | null
+   */
+  async guard(name, args, rp, about = null) {
+    const asks = [];
+    for (const rec of this.list()) {
+      if (rec.enabled === false) continue;
+      let inst = this.running.get(rec.id);
+      if (!rec.guards && !inst?.guard && !(inst?.resolveStart && (rec.permissions || []).includes('toolhook'))) continue;
+      if (rp !== undefined && rec.where && (rec.where === 'rp') !== !!rp) continue;
+      const mend = MENDING.has(name);
+      if (!inst?.ready && !mend) inst = await this.whenReady(rec.id);
+      if (inst?.ready && !inst.guard) continue; // it has none any more
+      if (!inst?.ready) {
+        if (mend || !rec.guards) continue; // (one that never ran is not known to be a guard)
+        const why = this.waiting.has(rec.id) ? `it waits for another mod (${this.waiting.get(rec.id).join(', ')})` : inst?.error || 'it did not start';
+        return { mod: rec.name, block: `the mod “${rec.name}” checks tool calls and is not running (${why.slice(0, 300)}), so nothing is run until the user restarts it or switches it off: Settings › Tools & agent › Mods.` };
+      }
+      let r;
+      try {
+        r = await inst.invoke('guard', 'guard', { payload: { name, args }, ctx: this.about(inst, about) }, TIMEOUT.guard);
+      } catch (e) {
+        if (mend) continue;
+        this.failed(inst, 'guard', e);
+        return { mod: rec.name, block: `the mod “${rec.name}” checks tool calls and failed on this one: ${e.message}. The user can restart it or switch it off: Settings › Tools & agent › Mods.` };
+      }
+      if (typeof r?.block === 'string') return { mod: rec.name, block: r.block.trim().slice(0, 2000) || 'not allowed' };
+      if (typeof r?.ask === 'string') asks.push({ mod: rec.name, id: rec.id, text: r.ask.trim().slice(0, 1000), key: typeof r.key === 'string' ? r.key.slice(0, 200) : '' });
+    }
+    return asks.length ? { asks } : null;
+  }
+  /** Could any mod have something to say about a tool call here? (cheap, asked before every call) */
+  guarded() {
+    return this.list().some((r) => r.enabled !== false && (r.guards || (r.permissions || []).includes('toolhook')));
+  }
+  /** A mod that is just starting (the app was opened a moment ago): waited for, at most as long as a start may take. */
+  async whenReady(id, ms = 6500) {
+    const end = Date.now() + ms;
+    for (;;) {
+      const inst = this.running.get(id);
+      if (inst?.ready || inst?.error || this.waiting.has(id) || Date.now() > end || (!inst && this.started)) return inst;
+      await new Promise((r) => setTimeout(r, 60));
+    }
   }
   /**
    * Mods with the "toolhook" permission see each tool call before it runs. A hook may return
    * { block: 'reason' } to stop it, or { args: {...} } to change what it is called with.
-   * → { block?: string, args: object }
+   * → { block?: string, mod?: string, args: object }
    */
-  async beforeTool(name, args, rp) {
+  async beforeTool(name, args, rp, about = null) {
     let cur = args;
     for (const inst of this.live(rp)) {
       if (!inst.hooks.includes('beforeTool')) continue;
       try {
-        const r = await inst.invoke('hook', 'beforeTool', { payload: { name, args: cur } }, TIMEOUT.hook);
+        const r = await inst.invoke('hook', 'beforeTool', { payload: { name, args: cur }, ctx: this.about(inst, about) }, TIMEOUT.hook);
         if (r && typeof r === 'object') {
-          if (typeof r.block === 'string' && r.block.trim()) return { block: `${inst.manifest.name}: ${r.block.slice(0, 300)}`, args: cur };
+          if (typeof r.block === 'string' && r.block.trim()) return { block: `${inst.manifest.name}: ${r.block.slice(0, 2000)}`, mod: inst.manifest.name, args: cur };
           if (r.args && typeof r.args === 'object' && !Array.isArray(r.args)) cur = r.args;
         }
       } catch (e) {
-        inst.note?.('beforeTool: ' + e.message);
+        this.failed(inst, 'beforeTool', e);
       }
     }
     return { args: cur };
   }
   /** After a tool ran: a hook may return { result: 'text' } to replace what the assistant sees. */
-  async afterTool(name, args, result, rp) {
+  async afterTool(name, args, result, rp, about = null, ok = true) {
     let cur = result;
     for (const inst of this.live(rp)) {
       if (!inst.hooks.includes('afterTool')) continue;
       try {
-        const r = await inst.invoke('hook', 'afterTool', { payload: { name, args, result: cur } }, TIMEOUT.hook);
+        const r = await inst.invoke('hook', 'afterTool', { payload: { name, args, result: cur, ok }, ctx: this.about(inst, about) }, TIMEOUT.hook);
         if (r && typeof r === 'object' && typeof r.result === 'string') cur = r.result.slice(0, 60000);
       } catch (e) {
-        inst.note?.('afterTool: ' + e.message);
+        this.failed(inst, 'afterTool', e);
       }
     }
     return cur;
+  }
+  /**
+   * One part of a running mod run by the assistant that wrote it (manage_mod test, decision 635). What it gives back is
+   * told, not done: no text goes into the message box, no page opens. What the part does itself (a request, its storage)
+   * is real. → { value, error, logs: the lines it logged meanwhile }
+   */
+  async tryPart(id, part, name, input, about) {
+    const inst = this.running.get(id);
+    if (!inst?.ready) throw new Error(inst?.error || 'The mod is not running');
+    const lists = { tool: inst.tools, command: inst.commands, button: inst.buttons, panel: inst.panels, block: inst.blocks, search: inst.sources };
+    const said = (l) => (l || []).map((x) => x.name).join(', ') || 'none';
+    if (lists[part] && !lists[part].some((x) => x.name === name)) throw new Error(`This mod has no ${part} “${name}” (it has: ${said(lists[part])})`);
+    if (part === 'hook' && !inst.hooks.includes(name)) throw new Error(`This mod has no handler for “${name}” (it has: ${inst.hooks.join(', ') || 'none'})`);
+    if (part === 'guard' && !inst.guard) throw new Error('This mod has no mod.guard');
+    const ctx = this.about(inst, about);
+    let data = input;
+    try {
+      data = JSON.parse(input);
+    } catch {
+      /* a text */
+    }
+    const obj = data && typeof data === 'object' ? data : {};
+    const calls = {
+      tool: () => ['tool', name, { args: obj, ctx }, TIMEOUT.tool],
+      command: () => ['command', name, { args: String(input ?? ''), ctx }, TIMEOUT.command, { tap: true }],
+      button: () => ['button', name, { args: inst.has('chat') ? { text: '', draft: '', ...obj } : {}, ctx }, TIMEOUT.button, { tap: true }],
+      panel: () => ['panel', name, { ctx }, TIMEOUT.tool],
+      message: () => ['panelMessage', name, { args: data, ctx }, TIMEOUT.button, { tap: true }],
+      block: () => ['block', name, { args: String(input ?? '') }, TIMEOUT.block],
+      search: () => ['source', name, { args: { query: String(input ?? ''), opts: {} } }, TIMEOUT.tool],
+      guard: () => ['guard', 'guard', { payload: { name: '', args: {}, ...obj }, ctx }, TIMEOUT.guard],
+      hook: () => ['hook', name, { payload: data ?? {}, ctx }, TIMEOUT.hook],
+    };
+    if (!calls[part]) throw new Error(`part is one of: ${Object.keys(calls).join(', ')}`);
+    const from = inst.noted || 0;
+    const out = {};
+    try {
+      out.value = await inst.invoke(...calls[part]());
+    } catch (e) {
+      out.error = e.message + (e.place || '');
+    }
+    const n = (inst.noted || 0) - from;
+    return { ...out, logs: n > 0 ? inst.logs.slice(-n) : [] };
   }
   hasHook(event, rp) {
     return this.live(rp).some((i) => i.hooks.includes(event));
   }
 }
 
-export const toolName = (modId, tool) => `mod_${modId.replace(/-/g, '_')}__${tool}`.slice(0, 64);
+/** The name the model sees: at most 64 characters, and two that begin alike stay two (decision 633). */
+export function toolName(modId, tool) {
+  const s = `mod_${modId.replace(/-/g, '_')}__${tool}`;
+  if (s.length <= 64) return s;
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return `${s.slice(0, 56)}_${(h >>> 0).toString(36)}`;
+}
 const pageOf = (v) => (typeof v?.html === 'string' ? { html: v.html.slice(0, 400000) } : stringify(v));
 const stringify = (v) => (v == null ? '(no output)' : typeof v === 'string' ? v : JSON.stringify(v, null, 2));
 
@@ -809,6 +1051,8 @@ export function applyRequestEdit(messages, edit) {
   if (typeof edit.system === 'string' && out[0]?.role === 'system' && typeof out[0].content === 'string') out[0] = { ...out[0], content: edit.system.slice(0, 200000) };
   const pre = clean(edit.prepend);
   if (pre.length) out.splice(out[0]?.role === 'system' ? 1 : 0, 0, ...pre);
-  out.push(...clean(edit.append));
+  // a preset's start of the reply stays the last thing the model reads: it writes on from there
+  const post = clean(edit.append);
+  if (post.length) out.splice(out.at(-1)?.prefill ? out.length - 1 : out.length, 0, ...post);
   return out;
 }

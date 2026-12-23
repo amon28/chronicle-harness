@@ -171,8 +171,15 @@ export function fitView(points, w, h, { pad = 32, maxZoom = 17 } = {}) {
  * The tiles a view needs: [{ z, x, y, left, top }] with left/top = where the tile goes in the box (CSS px), nearest
  * the middle first, at most `max`. Columns wrap around the date line; rows outside the map are left out.
  */
-export function tilesFor(view, w, h, max = 12) {
-  const z = Math.max(0, Math.min(MAX_ZOOM, Math.round(view.zoom)));
+export function tilesFor(view, w, h, max = 12, level = Math.round(view.zoom)) {
+  const z = Math.max(0, Math.min(MAX_ZOOM, level));
+  // between two levels (two fingers on the map, decision 610), or a level that stands in for another: the tiles are
+  // worked out in their own size and then drawn larger or smaller; each carries its size
+  const s = 2 ** (view.zoom - z);
+  if (s !== 1) {
+    const flat = tilesFor({ ...view, zoom: z }, w / s, h / s, max, z);
+    return flat.map((t) => ({ ...t, left: t.left * s, top: t.top * s, size: TILE * s }));
+  }
   const n = 2 ** z;
   const c = lonLatToPx(view.lon, view.lat, z);
   const left = c.x - w / 2;
@@ -200,6 +207,26 @@ export function panned(view, dx, dy) {
   const n = TILE * 2 ** view.zoom;
   const p = pxToLonLat((((c.x - dx) % n) + n) % n, Math.max(0, Math.min(n, c.y - dy)), view.zoom);
   return { lat: p.lat, lon: p.lon, zoom: view.zoom };
+}
+
+/**
+ * A view at another zoom, with the place that was under `from` now under `to` (both in CSS px from the box's top-left
+ * corner): where two fingers hold the map, or the point tapped twice (decision 610).
+ */
+export function zoomedAt(view, w, h, zoom, from, to = from) {
+  const z = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom));
+  const c = lonLatToPx(view.lon, view.lat, view.zoom);
+  const s = 2 ** (z - view.zoom);
+  const n = TILE * 2 ** z;
+  const x = (c.x + from.x - w / 2) * s - (to.x - w / 2);
+  const y = (c.y + from.y - h / 2) * s - (to.y - h / 2);
+  return { ...pxToLonLat(((x % n) + n) % n, Math.max(0, Math.min(n, y)), z), zoom: z };
+}
+/** The whole level a pinch ends on (tiles exist only for those): the nearest, but a clear small pinch counts for one. */
+export function pinchEnd(started, now) {
+  const near = Math.round(now);
+  const z = near === started && Math.abs(now - started) > 0.2 ? started + Math.sign(now - started) : near;
+  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z));
 }
 
 // ---------- opening hours ----------

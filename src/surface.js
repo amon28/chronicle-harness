@@ -34,6 +34,7 @@ export const SURFACES = {
   edit_file: 'workspace',
   grep_files: 'workspace',
   glob_files: 'workspace',
+  find_symbol: 'workspace',
   list_files: 'workspace',
   delete_file: 'workspace',
   view_images: 'workspace',

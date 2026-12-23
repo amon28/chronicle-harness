@@ -1,11 +1,17 @@
 // The agent's plan tools: a to-do chip + list, and the question sheet for ask_user.
 import { openSheet, selectConv } from './chatlist.js';
 import { $, el, hooks, state, toast } from './core.js';
+import { chatShut, chatTitle, openShut } from './lock-ui.js';
 import { persist } from './chatlist.js';
 import { acceptEvent, testEvent, PER_HOUR } from '../triggers.js';
 import { netName } from '../lan.js';
 import { forgetChatOks } from '../device.js';
 import { toolLabel } from '../tools.js';
+import { changeTask, pauseTask, resumeTask } from '../autonomy.js';
+import { describeWatch, parseWatch } from '../watches.js';
+import { whenWords } from '../schedmsg.js';
+import { modelRows } from '../memory.js';
+import { checkForm } from '../mcpask.js';
 
 // ---------- to-do list ----------
 function updateTodoChip() {
@@ -68,36 +74,199 @@ function updateSchedChip() {
   const l = state.current?.schedules || [];
   const btn = $('#sched-btn');
   btn.hidden = !l.length;
-  if (l.length) btn.textContent = `⏰ ${l.length}`;
+  const on = l.filter((t) => !t.paused).length;
+  if (l.length) btn.textContent = on ? `⏰ ${on}` : '⏰ paused';
 }
 hooks.scheduleChanged = updateSchedChip;
 $('#sched-btn').onclick = () => openScheduled();
 $('#open-sched').onclick = () => openScheduled();
 
 const when = (t) => new Date(t).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+/** A time as a date-and-time field holds it (the phone's own time). */
+const fieldTime = (t) => new Date(t - new Date(t).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+const UNITS = [['1', 'minutes'], ['60', 'hours'], ['1440', 'days']];
+/** Changed from the sheet: saved, and Android's alarm, place list and the chip follow. */
+function taskChanged(c) {
+  persist(c);
+  hooks.syncTriggers?.();
+  hooks.syncWakePlan?.();
+  updateSchedChip();
+}
+/**
+ * ✏ Edit, and + New (decision 611): the task's form, in its own row. t: null for a new one in chat c.
+ * A trigger's event and a recipe's steps are not changed here; what can be is shown.
+ */
+function taskForm(c, t, close) {
+  const f = el('div', 'sched-row sched-form');
+  const label = (text, node) => {
+    const l = el('label', 'label', text);
+    l.append(node);
+    f.append(l);
+    return node;
+  };
+  const field = (tag, cls, props = {}) => Object.assign(el(tag, 'field ' + cls), props);
+  const prompt = t?.recipe || t?.watch?.kind === 'pull' ? null : label('What to do', field('textarea', 'sched-f-prompt', { rows: 4, value: t?.prompt || '', placeholder: 'e.g. Tell me what is new on this page', maxLength: 4000 }));
+  if (t?.recipe) f.append(el('div', 'sched-prompt', t.prompt), el('p', 'hint', 'Its steps are changed in Recipes.'));
+  let next, every, unit, quiet, kind, target, part;
+  const pull = t?.watch?.kind === 'pull'; // a pull request you follow (decision 618): only when it looks can be changed
+  if (pull) f.append(el('div', 'sched-prompt', t.prompt), el('p', 'hint', 'The app looks and tells you what is new. No model runs.'));
+  if (t?.when) f.append(el('p', 'hint', 'What starts it cannot be changed here: ask the assistant for a new one instead.'));
+  else {
+    next = label('Next run', field('input', 'sched-f-next', { type: 'datetime-local', value: fieldTime(t?.next || Date.now() + 3600000) }));
+    const u = t?.every ? [...UNITS].reverse().find(([n]) => t.every % Number(n) === 0)[0] : '60';
+    const rep = el('div', 'row gap-sm');
+    every = field('input', 'num sched-f-every', { type: 'number', min: 0, value: t?.every ? t.every / Number(u) : '', placeholder: 'once' });
+    every.setAttribute('aria-label', 'Repeat every');
+    unit = field('select', 'sched-f-unit');
+    unit.setAttribute('aria-label', 'Repeat unit');
+    for (const [v, n] of UNITS) unit.append(new Option(n, v));
+    unit.value = u;
+    rep.append(every, unit);
+    f.append(el('div', 'label', 'Repeat every'), rep);
+    if (!t?.recipe && !pull) {
+      kind = label('Run it', field('select', 'sched-f-kind'));
+      for (const [v, n] of [['', 'Every time'], ['page', 'Only when a web page changed'], ['command', 'Only when a Linux command’s answer changed'], ['file', 'Only when a file of this chat changed']]) kind.append(new Option(n, v));
+      const w = t?.watch;
+      kind.value = w?.kind || '';
+      target = field('input', 'sched-f-target', { value: w ? w.url || w.command || w.path : '' });
+      part = field('input', 'sched-f-part', { value: w?.part || '', placeholder: 'Part of the page, e.g. #price (optional)' });
+      part.setAttribute('aria-label', 'Part of the page (a CSS selector)');
+      const wh = el('p', 'hint');
+      const show = () => {
+        const k = kind.value;
+        target.hidden = wh.hidden = !k;
+        part.hidden = k !== 'page';
+        target.placeholder = { page: 'https://…', command: 'git ls-remote https://… HEAD', file: 'notes/todo.md' }[k] || '';
+        target.setAttribute('aria-label', { page: 'Web address', command: 'Command', file: 'File' }[k] || 'What to look at');
+        wh.textContent = { page: 'The app looks by itself, which costs no tokens; the model only runs when the page is different. Without a part, a clock or an advert on it counts too.', command: 'Runs in this chat’s Linux, 25 seconds at most. The model only runs when its answer is different.', file: 'The model only runs when the file is different, new or gone.' }[k] || '';
+        quiet.closest('label').hidden = !!k; // a watch is quiet by itself
+      };
+      f.append(target, part, wh);
+      kind.addEventListener('change', show);
+      quiet = el('input');
+      quiet.type = 'checkbox';
+      quiet.className = 'sched-f-quiet';
+      quiet.checked = !!t?.quiet;
+      const ql = el('label', 'toggle');
+      ql.append(quiet, ' ', el('span', null, 'Quiet – only shows up when something is new'));
+      f.append(ql);
+      show();
+    }
+  }
+  // a model of its own. A chat on an agent has none to choose: its session is that agent's
+  let model;
+  if (!t?.recipe && !pull && !c.acp) {
+    model = label('Answered by', field('select', 'sched-f-model'));
+    for (const [v, n] of [['', 'The chat’s model'], ...modelRows(state.models, t?.model)]) model.append(new Option(n, v));
+    model.value = t?.model || '';
+  }
+  const acts = el('div', 'row gap-sm wrap');
+  const save = el('button', 'primary-btn small sched-f-save', 'Save');
+  save.onclick = async () => {
+    const ch = {};
+    if (prompt) {
+      if (!prompt.value.trim()) return toast('Write what it should do');
+      ch.prompt = prompt.value;
+    }
+    if (next) {
+      const at = new Date(next.value).getTime();
+      const n = Math.round(Number(every.value) * Number(unit.value)) || 0;
+      if (!Number.isFinite(at)) return toast('Pick the date and time of the next run');
+      if (at <= Date.now() && !(t && fieldTime(t.next) === next.value && n)) return toast('That time has passed – pick a later one');
+      if (n && n < 5) return toast('Every 5 minutes is the shortest');
+      if ((kind?.value || pull) && !n) return toast('Something to watch repeats: fill in “Repeat every”');
+      // the field has no seconds: a time you did not touch stays as it was
+      if (!t || fieldTime(t.next) !== next.value) ch.next = at;
+      ch.every = n;
+      if (quiet) ch.quiet = quiet.checked;
+    }
+    if (model) Object.assign(ch, { model: model.value, modelName: state.models.find((m) => m.id === model.value)?.name || model.value });
+    let seen = null;
+    if (kind) {
+      try {
+        ch.watch = kind.value ? parseWatch({ [kind.value]: target.value, ...(kind.value === 'page' ? { part: part.value } : {}) }) : null;
+        if (ch.watch && JSON.stringify(ch.watch) !== JSON.stringify(t?.watch)) {
+          save.disabled = true;
+          save.textContent = 'Taking a first look…';
+          const w = hooks.watchFor(c);
+          const no = await w.refused(ch.watch);
+          if (no) throw new Error(no);
+          seen = await w.look(ch.watch);
+        }
+      } catch (e) {
+        save.disabled = false;
+        save.textContent = 'Save';
+        return toast(String(e?.message || e), 5000);
+      }
+    }
+    // the task as it is now: one that ran meanwhile is a new object, and the changes went into the old one (decision 617)
+    const live = t && c.schedules?.find((x) => x.id === t.id);
+    if (t && !live) {
+      toast('This task has run and is gone meanwhile – make a new one', 5000);
+      return close();
+    }
+    const task = live || { id: 'st_' + Math.random().toString(36).slice(2, 8), created: Date.now() };
+    changeTask(task, ch);
+    if (seen) task.seen = seen;
+    if (!t) c.schedules = [...(c.schedules || []), task];
+    else if (task.paused && ch.next) delete task.paused; // a new time for a paused one: it is wanted again
+    taskChanged(c);
+    toast(t ? 'Saved' : 'Scheduled in this chat');
+    close();
+  };
+  const no = el('button', 'ghost-btn small', 'Cancel');
+  no.onclick = close;
+  acts.append(save, no);
+  f.append(acts);
+  return f;
+}
 /** Every chat's scheduled tasks: when next, how often, quiet or not, the last runs – run one now, cancel it, open its chat. */
 function openScheduled() {
   const box = $('#sched-list');
   box.innerHTML = '';
   const soon = (c) => (c.schedules?.length ? Math.min(...c.schedules.map((t) => t.next ?? Infinity)) : Infinity);
   const chats = (state.convs || []).filter((c) => c.schedules?.length || c.schedDone?.length).sort((a, b) => (b === state.current) - (a === state.current) || soon(a) - soon(b));
-  if (!chats.length) box.append(el('p', 'hint pad', 'Nothing is scheduled. Ask the assistant to "check this every hour" or "remind me tomorrow at 9" – it sets it up with schedule_task.'));
+  // a chat with no message yet is not kept, and neither would its task be
+  if (state.current?.messages?.length) {
+    const add = el('button', 'ghost-btn small sched-new', '+ New in this chat');
+    add.onclick = () => add.replaceWith(taskForm(state.current, null, openScheduled));
+    box.append(add);
+  }
+  if (!chats.length) box.append(el('p', 'hint pad', 'Nothing is scheduled. Ask the assistant to "check this every hour" or "remind me tomorrow at 9" – it sets it up.'));
   for (const c of chats) {
-    box.append(el('h3', 'section', c.title || 'New chat'));
-    for (const t of [...(c.schedules || [])].sort((a, b) => (a.next ?? Infinity) - (b.next ?? Infinity))) {
+    box.append(el('h3', 'section', chatTitle(c)));
+    if (chatShut(c)) {
+      // a locked chat (decision 610): that it has tasks, not what they are
+      const n = c.schedules?.length || 0;
       const row = el('div', 'sched-row');
+      const b = el('button', 'ghost-btn small', 'Unlock to see them');
+      b.onclick = async () => (await openShut(c, { menu: true })) && openScheduled();
+      row.append(el('div', 'hint', n ? `${n} scheduled` : 'Its tasks have run'), b);
+      box.append(row);
+      continue;
+    }
+    for (const t of [...(c.schedules || [])].sort((a, b) => (a.next ?? Infinity) - (b.next ?? Infinity))) {
+      const row = el('div', 'sched-row' + (t.paused ? ' paused' : ''));
       row.append(el('div', 'sched-prompt', t.prompt));
       // a trigger (notification / place) runs on an event, not at a time
-      const meta = t.when ? [t.when.place ? `📍 place · ${t.when.place.on === 'leave' ? 'leave' : 'arrive'} ${t.when.place.label} (${t.when.place.radius} m)` : `🔔 notification · ${t.when.notification?.label || t.when.notification?.app}${t.when.notification?.contains ? ` containing “${t.when.notification.contains}”` : ''}`, `quiet · at most ${PER_HOUR} an hour`].join(' · ') : [`next ${when(t.next)}`, t.every ? `every ${t.every >= 60 && t.every % 60 === 0 ? `${t.every / 60} h` : `${t.every} min`}` : 'once', t.left != null ? `${t.left} runs left` : '', t.quiet ? 'quiet – only when something is new' : ''].filter(Boolean).join(' · ');
-      row.append(el('div', 'hint', meta));
+      const meta = t.when ? [t.when.place ? `📍 place · ${t.when.place.on === 'leave' ? 'leave' : 'arrive'} ${t.when.place.label} (${t.when.place.radius} m)` : `🔔 notification · ${t.when.notification?.label || t.when.notification?.app}${t.when.notification?.contains ? ` containing “${t.when.notification.contains}”` : ''}`, `quiet · at most ${PER_HOUR} an hour`].join(' · ') : [t.paused ? '' : `next ${when(t.next)}`, t.every ? whenWords(`every ${t.every} min`) : 'once', t.left != null ? `${t.left} runs left` : '', t.watch?.kind === 'pull' ? 'tells you when there is something new' : t.watch ? `runs only ${describeWatch(t.watch)}` : t.quiet ? 'quiet – only when something is new' : ''].filter(Boolean).join(' · ');
+      const own = t.model ? ` · answered by ${state.models.some((m) => m.id === t.model) ? t.modelName || t.model : `the chat’s model (${t.modelName || t.model} is not available now)`}` : '';
+      row.append(el('div', 'hint', `${t.paused ? '⏸ Paused · ' : ''}${meta}${own}`));
       if (t.history?.length) {
         const h = el('div', 'sched-history');
-        for (const r of [...t.history].reverse().slice(0, 4)) h.append(el('div', null, `${when(r.at)} – ${r.result}`));
+        for (const r of [...t.history].reverse().slice(0, 4)) h.append(el('div', null, `${when(r.at)} – ${r.result}${r.n > 1 ? ` (${r.n} times)` : ''}`));
         row.append(h);
       }
       const acts = el('div', 'row gap-sm wrap');
       const run = el('button', 'ghost-btn small', '▶ Run now');
-      run.onclick = () => {
+      // each tap changes the task as it is then: one that ran meanwhile is a new object (decision 617)
+      const tap = (fn) => () => {
+        const now = c.schedules?.find((x) => x.id === t.id);
+        if (now) return fn(now);
+        toast('This task has run meanwhile');
+        openScheduled();
+      };
+      run.onclick = tap((t) => {
         if (t.when) {
           const r = acceptEvent(t, testEvent(t)); // a test run: its message says nothing happened
           if (!r.ok) return toast(r.why.replace(/^skipped – /, 'Not now – '));
@@ -105,9 +274,9 @@ function openScheduled() {
         persist(c);
         hooks.runSchedulesNow?.();
         if (state.runs.has(c.id)) toast('The chat is busy – it runs as soon as the current reply is done');
-        else toast(t.quiet ? 'Checking – it shows up only if something is new' : 'Running it now');
-        setTimeout(openScheduled, 400);
-      };
+        else toast(t.watch?.kind === 'pull' ? 'Looking on GitHub – you are told if something is new' : t.watch ? 'Looking – the model runs only if something changed' : t.quiet ? 'Checking – it shows up only if something is new' : 'Running it now');
+        setTimeout(() => $('#sched-sheet').classList.contains('open') && openScheduled(), 400); // closed meanwhile: it stays closed
+      });
       const cancel = el('button', 'ghost-btn small', 'Cancel');
       cancel.onclick = () => {
         c.schedules = c.schedules.filter((x) => x.id !== t.id);
@@ -116,6 +285,18 @@ function openScheduled() {
         updateSchedChip();
         openScheduled();
       };
+      const pause = el('button', 'ghost-btn small sched-pause', t.paused ? '▶ Resume' : '⏸ Pause');
+      pause.onclick = tap((t) => {
+        const r = t.paused ? resumeTask(t) : (pauseTask(t), { ok: true });
+        if (!r.ok) {
+          toast(r.why, 4000);
+          return edit.onclick(); // its time passed meanwhile: the form asks for a new one
+        }
+        taskChanged(c);
+        openScheduled();
+      });
+      const edit = el('button', 'ghost-btn small sched-edit', '✏ Edit');
+      edit.onclick = tap((t) => row.replaceWith(taskForm(c, t, openScheduled)));
       const open = el('button', 'ghost-btn small', 'Open chat');
       open.onclick = () => {
         openSheet('#sched-sheet', false);
@@ -124,14 +305,14 @@ function openScheduled() {
       // its notification vibrates, or comes without vibrating (decision 408)
       const buzz = el('button', 'ghost-btn small sched-buzz', t.buzz === false ? '🔕 No vibration' : '📳 Vibrates');
       buzz.title = 'Whether the phone vibrates for this task\'s notification';
-      buzz.onclick = () => {
+      buzz.onclick = tap((t) => {
         if (t.buzz === false) delete t.buzz;
         else t.buzz = false;
         persist(c);
         hooks.syncWakePlan?.(); // the notice Android shows when the app could not run it
         openScheduled();
-      };
-      acts.append(run, buzz, cancel, ...(c === state.current ? [] : [open]));
+      });
+      acts.append(run, edit, pause, buzz, cancel, ...(c === state.current ? [] : [open]));
       row.append(acts);
       box.append(row);
     }
@@ -158,7 +339,12 @@ function grantsOf(c) {
     if (k) out.push({ key: 'akey:' + id, text: `🔑 Use your key ${k.name}` });
   }
   for (const w of c?.deviceOks || []) out.push({ key: 'dev:' + w, text: DEVICE_OK[w] || w });
-  for (const t of c?.allowedTools || []) out.push({ key: 'tool:' + t, text: `✅ ${toolLabel(t)} without asking` });
+  for (const h of c?.sendOks || []) out.push({ key: 'send:' + h, text: `🌐 Send data to ${h.startsWith('mcp_') ? toolLabel(h) : h}` });
+  for (const k of c?.guardOks || []) {
+    const i = k.indexOf(':');
+    out.push({ key: 'guard:' + k, text: `🧩 ${(state.settings.mods || []).find((m) => m.id === k.slice(0, i))?.name || k.slice(0, i)}: do not ask again about “${k.slice(i + 1)}”` });
+  }
+  for (const t of c?.allowedTools || []) out.push({ key: 'tool:' + t, text: `✅ ${t === 'shell_job:send' ? '⌨ Typing into a running command' : toolLabel(t)} without asking` });
   return out;
 }
 function updateGrantsChip() {
@@ -173,6 +359,8 @@ function updateGrantsChip() {
 function takeBack(c, key) {
   if (key === 'lan') delete c.lanGrant;
   else if (key.startsWith('akey:')) c.keyOks = (c.keyOks || []).filter((id) => id !== key.slice(5));
+  else if (key.startsWith('send:')) c.sendOks = (c.sendOks || []).filter((h) => h !== key.slice(5));
+  else if (key.startsWith('guard:')) c.guardOks = (c.guardOks || []).filter((k) => k !== key.slice(6));
   else if (key.startsWith('dev:')) {
     c.deviceOks = (c.deviceOks || []).filter((w) => w !== key.slice(4));
     forgetChatOks(c.id, key.slice(4));
@@ -234,8 +422,19 @@ function syncAsking() {
   state.asking = new Set(queue.map((r) => r.convId));
   hooks.syncRuns?.(); // repaints the chat list
 }
+/**
+ * One notification per chat, and it is known which question it shows (decision 607): a second question of the same chat
+ * replaced the first one's notification, and its "Allow" answered the first – another command than the one on screen.
+ */
+function tellNext(convId) {
+  if (queue.some((x) => x.convId === convId && x.told)) return; // the one on screen waits for its answer first
+  const r = queue.find((x) => x.convId === convId && (x.form || x.questions.length === 1));
+  // a server's form is not answered from the shade: the notification only opens the chat (decision 612)
+  if (r?.form) r.told = hooks.notifyAsk?.({ convId, convTitle: r.convTitle, question: `${r.form.server.name} asks: ${r.form.message}`, form: true }) === true;
+  else if (r) r.told = hooks.notifyAsk?.({ convId, convTitle: r.convTitle, question: r.questions[0].question, options: r.questions[0].options, inApp: r.questions[0].inApp }) === true;
+}
 function resolveReq(r, answers) {
-  hooks.clearAskNotification?.(r.convId);
+  if (r.told || !queue.some((x) => x !== r && x.convId === r.convId && x.told)) hooks.clearAskNotification?.(r.convId);
   const i = queue.indexOf(r);
   if (i >= 0) queue.splice(i, 1);
   if (shown === r) {
@@ -245,11 +444,17 @@ function resolveReq(r, answers) {
   syncAsking();
   updateChip();
   r.resolve(answers);
+  tellNext(r.convId);
 }
-/** An answer from a notification: the oldest question waiting in that chat gets it. */
-hooks.answerAsk = (convId, answer) => {
+/** What a chat asks (decision 609, for “Needs you”). */
+hooks.askingText = (convId) => {
   const r = queue.find((x) => x.convId === convId);
-  if (!r || answer == null || answer === '') return;
+  return r ? r.questions[r.page]?.question || '' : '';
+};
+/** An answer from a notification: the question that notification showed gets it, no other. */
+hooks.answerAsk = (convId, answer) => {
+  const r = queue.find((x) => x.convId === convId && x.told);
+  if (!r || r.form || answer == null || answer === '') return;
   resolveReq(r, r.questions.map((_, i) => (i === 0 ? String(answer) : SKIP)));
 };
 function updateChip() {
@@ -259,6 +464,9 @@ function updateChip() {
 function paint() {
   const r = shown;
   if (!r) return;
+  for (const id of ['#ask-from', '#ask-form', '#ask-later']) $(id).hidden = !r.form;
+  $('#ask-options').hidden = $('#ask-other').hidden = !!r.form;
+  if (r.form) return paintForm(r);
   const q = r.questions[r.page];
   const multi = r.questions.length > 1;
   $('#ask-title').textContent = multi ? `Questions` : 'Question';
@@ -307,14 +515,16 @@ function showHere() {
   }
   updateChip();
 }
-hooks.askUser = ({ questions, convId, convTitle, signal }) =>
+hooks.askUser = ({ questions, convId, convTitle, signal }) => putQuestion({ convId, convTitle, questions: questions.map((q) => ({ question: q.question, options: q.options || [], ...(q.inApp ? { inApp: true } : {}) })), answers: [] }, signal);
+const putQuestion = ({ convId, convTitle, ...what }, signal) =>
   new Promise((resolve, reject) => {
-    const r = { convId, convTitle, questions: questions.map((q) => ({ question: q.question, options: q.options || [] })), answers: [], page: 0, resolve, reject, hidden: false };
+    const r = { convId, convTitle, page: 0, resolve, reject, hidden: false, ...what };
+    if (signal?.aborted) return reject(new Error('Stopped'));
     queue.push(r);
     syncAsking();
     showHere();
     // in the background: the question also goes to a notification you can answer from the shade
-    if (r.questions.length === 1) hooks.notifyAsk?.({ convId, convTitle, question: r.questions[0].question, options: r.questions[0].options });
+    tellNext(convId);
     signal?.addEventListener('abort', () => {
       const i = queue.indexOf(r);
       if (i < 0) return;
@@ -325,12 +535,100 @@ hooks.askUser = ({ questions, convId, convTitle, signal }) =>
       }
       syncAsking();
       updateChip();
+      if (r.told) hooks.clearAskNotification?.(convId); // its question is gone: a tap on it must not answer another
       reject(new Error('Stopped'));
+      tellNext(convId);
     });
   });
+
+// ---------- a question of an MCP server's own (decision 612) ----------
+// The same sheet, headed by the server's name: its form, or a page it wants opened – shown in full, opened only by your
+// tap and in your own browser. Its words are text, never links or markup. Nothing the app knows is filled in; what the
+// server itself put there as a start is, but never in a field that looks like a password or key.
+hooks.askForm = ({ server, tool, message, fields, link, wait, convId, convTitle, signal }) => {
+  const values = Object.fromEntries((fields || []).map((f) => [f.key, f.def]));
+  return putQuestion({ convId, convTitle, questions: [], form: { server, tool, message, fields, link, wait, values, errors: {}, opened: false } }, signal);
+};
+function paintForm(r) {
+  const { server, tool, message, fields, link, values, errors, opened } = r.form;
+  $('#ask-title').textContent = `${server.name} asks`;
+  $('#ask-pager').hidden = true;
+  $('#ask-from').textContent = `From the MCP server “${server.name}” (${server.at || 'it runs in the built-in Linux'}), while its tool ${tool} runs. ${link ? 'The page opens in your browser; the app does not see what you do there.' : 'Your answer goes to this server, not to the assistant.'}`;
+  $('#ask-question').textContent = message;
+  const box = $('#ask-form');
+  box.innerHTML = '';
+  if (link) {
+    const p = el('p', 'ask-link');
+    p.append(link.before, el('b', null, link.host), link.after);
+    box.append(p);
+    if (link.warn) box.append(el('p', 'ask-bad', `⚠ ${link.warn}`));
+    if (opened) box.append(el('p', 'hint', 'Done there? Then the tool is asked again.'));
+  }
+  if (fields?.some((f) => f.secret)) box.append(el('p', 'ask-bad', '⚠ This looks like a question for a password or key. Servers are not allowed to ask for those here: decline, unless you are sure.'));
+  for (const f of fields || []) box.append(formRow(f, values, errors[f.key]));
+  $('#ask-send').textContent = link ? (opened ? 'Done – go on' : 'Open in the browser') : `Send to ${server.name.slice(0, 24)}`;
+  $('#ask-skip').textContent = 'Decline';
+}
+function formRow(f, values, error) {
+  const row = el('div', 'ask-field');
+  const id = `ask-f-${f.key.replace(/[^\w-]/g, '_')}`;
+  const title = `${f.title}${f.required || f.kind === 'bool' ? '' : ' (optional)'}`;
+  let input;
+  if (f.kind === 'bool' || f.kind === 'many') {
+    if (f.kind === 'many') row.append(el('div', 'label', title));
+    for (const o of f.kind === 'many' ? f.options : [{ label: title }]) {
+      const l = el('label', 'toggle small');
+      const c = el('input');
+      c.type = 'checkbox';
+      c.checked = f.kind === 'bool' ? values[f.key] === true : values[f.key].includes(o.value);
+      c.onchange = () => (values[f.key] = f.kind === 'bool' ? c.checked : c.checked ? [...values[f.key], o.value] : values[f.key].filter((v) => v !== o.value));
+      l.append(c, el('span', null, o.label));
+      row.append(l);
+      input ||= c;
+    }
+  } else {
+    const l = el('label', 'label', title);
+    l.htmlFor = id;
+    input = el(f.kind === 'one' ? 'select' : 'input', 'field');
+    if (f.kind === 'one') for (const o of [{ value: '', label: 'Pick one…' }, ...f.options]) input.append(Object.assign(el('option', null, o.label), { value: o.value }));
+    else {
+      input.type = f.secret ? 'password' : f.kind === 'number' ? 'text' : { email: 'email', uri: 'url', date: 'date', 'date-time': 'datetime-local' }[f.format] || 'text';
+      if (f.kind === 'number') input.inputMode = 'decimal';
+      input.autocomplete = 'off'; // Android's own fill-in stays out of it too
+    }
+    input.value = values[f.key];
+    input.oninput = () => (values[f.key] = input.value);
+    row.append(l, input);
+  }
+  input.id = id;
+  if (f.hint) row.append(el('p', 'hint', f.hint));
+  if (error) {
+    input.setAttribute('aria-invalid', 'true');
+    row.append(el('p', 'ask-bad', error));
+  }
+  return row;
+}
+function sendForm(r) {
+  const { fields, link, values, wait, opened } = r.form;
+  if (link) {
+    if (opened) return resolveReq(r, { action: 'accept' });
+    import('./extras.js').then((m) => m.openExternal(link.url)).catch(() => window.open(link.url, '_blank'));
+    if (!wait) return resolveReq(r, { action: 'accept' });
+    r.form.opened = true; // the tool did not start: it is asked again when they are done there
+    return paint();
+  }
+  const { errors, content } = checkForm(fields, values);
+  if (!errors) return resolveReq(r, { action: 'accept', content });
+  r.form.errors = errors;
+  paint();
+  $('#ask-form [aria-invalid]')?.focus();
+}
+$('#ask-later').onclick = () => shown?.form && resolveReq(shown, { action: 'cancel' });
+
 $('#ask-send').onclick = () => {
   const r = shown;
   if (!r) return;
+  if (r.form) return sendForm(r);
   const v = $('#ask-other').value.trim();
   if (v) r.answers[r.page] = v;
   if (r.questions.length === 1) return v ? choose(v) : toast('Type an answer, or pick one of the options');
@@ -344,6 +642,7 @@ $('#ask-other').addEventListener('keydown', (e) => e.key === 'Enter' && (e.preve
 $('#ask-skip').onclick = () => {
   const r = shown;
   if (!r) return;
+  if (r.form) return resolveReq(r, { action: 'decline' });
   if (r.questions.length === 1) return resolveReq(r, [SKIP]);
   r.answers[r.page] = SKIP;
   if (r.page < r.questions.length - 1) r.page++;

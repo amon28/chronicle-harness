@@ -2,7 +2,7 @@
 // - PNG with a tEXt chunk "chara" (V2, base64 JSON) or "ccv3" (V3)
 // - plain JSON (chara_card_v2 / chara_card_v3, or legacy V1 fields at the top level)
 // - .charx (zip with card.json + assets)
-import { unzipSync, strFromU8 } from 'fflate';
+import { openCharx, withoutPics } from './charx.js';
 import { importLorebook } from './lore.js';
 
 const b64ToStr = (b64) => new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
@@ -141,7 +141,7 @@ function normalize(json) {
 }
 
 /**
- * Read a card file. Returns { card, image: Blob|null }.
+ * Read a card file. Returns { card, image: Blob|null, pics? } – pics: a .charx's own pictures (charx.js openCharx).
  */
 export async function readCard(file) {
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -172,15 +172,8 @@ export async function readCard(file) {
     return { card: normalize(json), image: new Blob([bytes], { type: 'image/png' }) };
   }
   if (name.endsWith('.charx') || (bytes[0] === 0x50 && bytes[1] === 0x4b)) {
-    const z = unzipSync(bytes);
-    if (!z['card.json']) throw new Error('card.json missing in .charx');
-    const json = JSON.parse(strFromU8(z['card.json']));
-    const icon = (json.data?.assets || []).find((a) => a.type === 'icon');
-    let image = null;
-    const path = icon?.uri?.replace(/^embeded:\/\/|^embedded:\/\//, '');
-    const imgEntry = (path && z[path]) || Object.entries(z).find(([k]) => /^assets\/.*\.(png|jpe?g|webp)$/i.test(k))?.[1];
-    if (imgEntry) image = new Blob([imgEntry]);
-    return { card: normalize(json), image };
+    const x = openCharx(bytes);
+    return { card: normalize(x.json), image: x.image && new Blob([x.image.bytes], { type: x.image.mime }), pics: x.pics, left: x.left };
   }
   const text = new TextDecoder().decode(bytes);
   return { card: normalize(JSON.parse(text)), image: null };
@@ -209,10 +202,20 @@ export function cardPrompt(c) {
   return parts.join('\n\n');
 }
 
-/** Persona → Character Card V2 JSON. */
-export function personaToCard(p, lorebook) {
+/**
+ * Persona → Character Card V2 JSON. stage: the page that goes along (decision 613: { name, about, html }); keepPics:
+ * the pictures in its texts stay addresses – for .charx, which takes them along.
+ */
+export function personaToCard(p, lorebook, { stage = null, keepPics = false } = {}) {
   const card = p.card || {};
-  return {
+  const extensions = { ...(card.extensions || {}) };
+  // the character's note as it is now: one you emptied came back from the imported card's own extensions (decision 604)
+  if (card.depth_prompt !== undefined) delete extensions.depth_prompt;
+  if (card.depth_prompt) extensions.depth_prompt = card.depth_prompt;
+  delete extensions.chronicle; // what an earlier file said; it is written anew
+  if (stage?.html) extensions.chronicle = { stage: { name: stage.name, ...(stage.about ? { about: stage.about } : {}), html: stage.html } };
+  if (p.routine?.entries?.length) extensions.chronicle = { ...extensions.chronicle, routine: p.routine }; // their day (decision 619)
+  const out = {
     spec: 'chara_card_v2',
     spec_version: '2.0',
     data: {
@@ -233,12 +236,15 @@ export function personaToCard(p, lorebook) {
       tags: card.tags || [],
       creator: card.creator || 'Chronicle',
       character_version: '1',
-      extensions: { ...(card.extensions || {}), ...(card.depth_prompt ? { depth_prompt: card.depth_prompt } : {}) },
+      extensions,
       ...(lorebook
         ? {
             character_book: {
               name: lorebook.name,
               scan_depth: lorebook.scanDepth || 4,
+              token_budget: lorebook.budgetTokens || 2048,
+              recursive_scanning: lorebook.recursive !== false,
+              ...(lorebook.byMeaning ? { by_meaning: true, ...(lorebook.nearness ? { nearness: lorebook.nearness } : {}) } : {}), // read back by importLorebook (decision 604)
               extensions: {},
               entries: lorebook.entries.map((e, i) => ({
                 keys: e.keys,
@@ -273,11 +279,13 @@ export function personaToCard(p, lorebook) {
         : {}),
     },
   };
+  if (!keepPics) out.data = withoutPics(out.data);
+  return out;
 }
 
 /** Make a PNG card: the avatar image (or a generated one) with the card JSON embedded. */
-export async function exportCardPng(p, lorebook, artUrl = null) {
-  const json = JSON.stringify(personaToCard(p, lorebook));
+export async function exportCardPng(p, lorebook, artUrl = null, opts = {}) {
+  const json = JSON.stringify(personaToCard(p, lorebook, opts));
   // full art that is already a PNG: keep the original pixels, just (re)write the card data
   if (artUrl?.startsWith('data:image/png;base64,')) {
     const bin = atob(artUrl.slice(22));

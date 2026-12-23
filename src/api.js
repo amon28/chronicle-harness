@@ -2,7 +2,8 @@
 // On Android (Capacitor) requests go through the native GoStream plugin, which
 // streams over HttpURLConnection and so isn't subject to browser CORS rules.
 // In a plain browser, requests go to an optional proxy (see /proxy).
-import { plainNetworkError } from './transient.js';
+import { agentOfModel } from './phoneagents.js';
+import { plainNetworkError, withRetryAfter } from './transient.js';
 import { bridgeBytes } from './bridgebytes.js';
 import { modelAbilities } from './modelcaps.js';
 import { Capacitor, registerPlugin, CapacitorHttp } from '@capacitor/core';
@@ -91,7 +92,7 @@ export function setModelRoutes(models, providers) {
   for (const m of models || []) {
     if (!m.source && responsesOnly(m)) responsesModels.set(m.id, m.capabilities?.reasoning?.effort || []);
     if (m.source === 'zen') modelRoutes[m.id] = m.api?.['chat-completions']?.base_url || ZEN_CHAT_BASE;
-    else if (m.source === 'custom') modelRoutes[m.id] = { providerId: m.providerId, apiModel: m.apiModel, ...(m.anthropic ? { anthropic: m.anthropic } : {}) };
+    else if (m.source === 'custom') modelRoutes[m.id] = { providerId: m.providerId, apiModel: m.apiModel, ...(m.anthropic ? { anthropic: m.anthropic } : {}), ...(m.responsesOnly ? { responsesOnly: true } : {}) };
   }
 }
 
@@ -160,7 +161,7 @@ async function providerGet(p, url) {
   const r = await fetch(url, { headers: h });
   return { status: r.status, body: await r.text() };
 }
-const trimBase = (u) => String(u || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
+const trimBase = (u) => String(u || '').trim().replace(/\/+$/, '').replace(/\/(chat\/completions|responses)$/, '');
 
 /**
  * What is left on an endpoint that says so (decision 195): DeepSeek's balance (GET {origin}/user/balance – its API has
@@ -271,6 +272,7 @@ export async function listProviderModels(p) {
         modalities: { input: a.vision ? ['text', 'image/jpeg', 'image/png'] : ['text'] },
         // the price the provider lists (OpenRouter's pricing) – usage priced these at $0 before (decision 275)
         ...(a.cost ? { cost: a.cost } : {}),
+        ...(responsesOnly(m) ? { responsesOnly: true } : {}), // its list says so, as OpenCode's does (decision 612)
         // decision 507: which abilities the endpoint's switches decided, and a name only typed in (not listed by it)
         switches: a.switches,
         ...(!fetched.some((f) => f.id === m.id) ? { typed: true } : {}),
@@ -351,15 +353,43 @@ async function listGoModels(settings) {
 }
 
 /**
- * Any request (used for MCP). Android: native HTTP (no CORS). Resolves { status, headers, body }.
+ * Any request (used for MCP). Android: native HTTP (no CORS). Resolves { status, headers, body }. For an MCP server that talks while it works (decision 612): onText(piece, ctl) gets
+ * the answer as it comes – ctl.hold() stops the clock (the user is being asked something), ctl.go() starts it again,
+ * ctl.done() is enough read. timeoutMs 0 = kept open until `signal` ends it (its text goes to onText only).
  */
-export function httpRequest(url, { method = 'GET', headers = {}, body = null, timeoutMs = 30000 } = {}) {
+export function httpRequest(url, { method = 'GET', headers = {}, body = null, timeoutMs = 30000, onText = null, signal = null } = {}) {
+  let timer = 0;
+  let expire = () => {};
+  const hold = () => clearTimeout(timer);
+  const go = () => {
+    hold();
+    if (timeoutMs) timer = setTimeout(() => expire(), timeoutMs);
+  };
   if (!isNative) {
     const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), timeoutMs);
+    expire = () => ctrl.abort();
+    go();
+    if (signal?.aborted) ctrl.abort();
+    signal?.addEventListener('abort', expire);
     return fetch(url, { method, headers, body, signal: ctrl.signal })
-      .then(async (r) => ({ status: r.status, headers: Object.fromEntries([...r.headers].map(([k, v]) => [k.toLowerCase(), v])), body: await r.text() }))
-      .finally(() => clearTimeout(t));
+      .then(async (r) => {
+        const meta = { status: r.status, headers: Object.fromEntries([...r.headers].map(([k, v]) => [k.toLowerCase(), v])) };
+        if (!onText || !r.ok || !r.body) return { ...meta, body: await r.text() };
+        const reader = r.body.getReader();
+        const dec = new TextDecoder();
+        const ctl = { hold, go, done: () => reader.cancel().catch(() => {}), ...meta };
+        let out = '';
+        for (let p = await reader.read(); !p.done; p = await reader.read()) {
+          const text = dec.decode(p.value, { stream: true });
+          if (timeoutMs) out += text;
+          onText(text, ctl);
+        }
+        return { ...meta, body: out };
+      })
+      .finally(() => {
+        hold();
+        signal?.removeEventListener('abort', expire);
+      });
   }
   return new Promise((resolve, reject) => {
     const id = `req-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -368,20 +398,36 @@ export function httpRequest(url, { method = 'GET', headers = {}, body = null, ti
     const subs = [];
     const cleanup = () => subs.forEach((s) => s.then((h) => h.remove()));
     // timed out: the request on the phone is let go too (decision 476: it held a connection for up to 5 minutes)
-    const timer = setTimeout(() => end(() => (GoStream.cancel?.({ id })?.catch?.(() => {}), reject(new Error('Request timed out')))), timeoutMs);
+    const drop = () => GoStream.cancel?.({ id })?.catch?.(() => {});
+    const stop = () => end(() => (drop(), reject(new Error('Stopped'))));
+    expire = () => end(() => (drop(), reject(new Error('Request timed out'))));
+    let ended = false;
     function end(fn) {
-      clearTimeout(timer);
+      if (ended) return;
+      ended = true;
+      hold();
+      signal?.removeEventListener('abort', stop);
       cleanup();
       fn();
     }
+    go();
+    signal?.addEventListener('abort', stop);
+    const ctl = { hold, go: () => !ended && go(), done: () => end(() => (drop(), resolve({ ...meta, body: out }))) };
     subs.push(GoStream.addListener('response', (e) => e.id === id && (meta = { status: e.status, headers: e.headers || {} })));
-    subs.push(GoStream.addListener('chunk', (e) => e.id === id && (out += e.data)));
+    subs.push(
+      GoStream.addListener('chunk', (e) => {
+        if (e.id !== id || ended) return;
+        if (timeoutMs || !onText) out += e.data;
+        onText?.(e.data, ctl);
+      }),
+    );
     subs.push(GoStream.addListener('done', (e) => e.id === id && end(() => resolve({ ...meta, body: out }))));
     subs.push(GoStream.addListener('error', (e) => e.id === id && end(() => (e.status ? resolve({ status: e.status, headers: e.headers || {}, body: e.body || '' }) : reject(new Error(e.message || 'Network error'))))));
     const h = { ...headers };
     if (method !== 'GET' && method !== 'POST') h['X-Http-Method'] = method;
+    if (signal?.aborted) return stop();
     Promise.all(subs)
-      .then(() => GoStream.start({ id, url, headers: h, body: body ?? (method === 'POST' ? '' : undefined) }))
+      .then(() => !ended && GoStream.start({ id, url, headers: h, body: body ?? (method === 'POST' ? '' : undefined) }))
       .catch((err) => end(() => reject(err)));
   });
 }
@@ -435,7 +481,16 @@ function nativeGet(url, headers, timeoutMs = 20000, lanAllow = []) {
       cleanup();
       fn();
     };
-    subs.push(GoStream.addListener('chunk', (e) => e.id === id && (body += e.data)));
+    subs.push(
+      GoStream.addListener('chunk', (e) => {
+        if (e.id !== id) return;
+        const first = !body;
+        body += e.data;
+        // a PDF: its bytes are no use as text – the caller reads it another way (webread.js). Let go here, or one past
+        // the phone's size limit for a page would be refused before anyone saw that it is a PDF (decision 606)
+        if (first && body.startsWith('%PDF')) end(() => (GoStream.cancel({ id }).catch(() => {}), resolve({ status: 200, body })));
+      }),
+    );
     subs.push(GoStream.addListener('done', (e) => e.id === id && end(() => resolve({ status: 200, body }))));
     subs.push(
       GoStream.addListener('error', (e) => {
@@ -449,23 +504,51 @@ function nativeGet(url, headers, timeoutMs = 20000, lanAllow = []) {
   });
 }
 
-/** Incremental SSE parser. Calls onEvent(dataString) for each `data:` event. */
-function sseParser(onEvent) {
+/**
+ * Incremental SSE parser. Calls onEvent(dataString) for each `data:` event. Its `.end()`, once the server has sent
+ * everything, reads what is left (decision 603): a last event the server did not close with a blank line – or, when no
+ * event ever came, the whole body as plain JSON (onJson), the way some endpoints answer an error or a reply they did
+ * not stream. Both were thrown away before: an empty reply, with no word about why.
+ */
+export function sseParser(onEvent, onJson = null) {
   let buf = '';
-  return (chunk) => {
+  let events = 0;
+  let plain = ''; // what came that is not an event, while there is none
+  const read = (raw) => {
+    const data = raw
+      .split(/\r?\n/)
+      .filter((l) => l.startsWith('data:'))
+      .map((l) => l.slice(5).replace(/^ /, ''))
+      .join('\n');
+    if (!data) return void (!events && (plain += raw + '\n'));
+    events++;
+    onEvent(data);
+  };
+  const parse = (chunk) => {
     buf += chunk;
     let idx;
     while ((idx = buf.search(/\r?\n\r?\n/)) !== -1) {
       const raw = buf.slice(0, idx);
       buf = buf.slice(idx).replace(/^\r?\n\r?\n/, '');
-      const data = raw
-        .split(/\r?\n/)
-        .filter((l) => l.startsWith('data:'))
-        .map((l) => l.slice(5).replace(/^ /, ''))
-        .join('\n');
-      if (data) onEvent(data);
+      read(raw);
     }
   };
+  parse.end = () => {
+    const rest = buf;
+    buf = '';
+    if (rest.trim()) read(rest);
+    if (events || !onJson) return;
+    const body = plain.replace(/^:.*$/gm, '').trim(); // without the ": still working" lines
+    if (!/^[{[]/.test(body)) return;
+    let j;
+    try {
+      j = JSON.parse(body);
+    } catch {
+      return; // cut off half way, or not JSON
+    }
+    onJson(Array.isArray(j) ? j[0] : j);
+  };
+  return parse;
 }
 
 function describeError(status, body) {
@@ -505,11 +588,11 @@ export const SAMPLER_KEYS = ['max_tokens', 'top_p', 'min_p', 'top_k', 'frequency
  */
 export const CC_MODEL = 'claude-code:';
 export const isCcModel = (id) => typeof id === 'string' && id.startsWith(CC_MODEL);
-/** The same on the user's Antigravity (decision 594): "agy:<model value>", only while their switch for it is on. */
-export const AGY_MODEL = 'agy:';
-export const isAgyModel = (id) => typeof id === 'string' && id.startsWith(AGY_MODEL);
-/** A background job's model that is an agent in the phone's Linux, not one of the app's own list. */
-export const isAgentModel = (id) => isCcModel(id) || isAgyModel(id);
+/**
+ * A background job's model that is an agent in the phone's Linux, not one of the app's own list: Claude Code's, or
+ * "agy:…" / "codex:…" (decisions 594, 601), which run only while the user's switch for that agent is on.
+ */
+export const isAgentModel = (id) => isCcModel(id) || !!agentOfModel(id);
 let ccTextRunner = null;
 export const setCcTextRunner = (fn) => (ccTextRunner = fn);
 
@@ -553,13 +636,65 @@ function learnUnsupported(model, param) {
     /* kept in memory only */
   }
 }
+/**
+ * Which API an endpoint of your own is asked with (decision 612): "chat" (/chat/completions, what nearly every one
+ * has) or "responses" (/responses, OpenAI's newer one – some models are only there). On Auto a model starts on chat
+ * completions; one that is refused there because it wants the other is asked there, and that is remembered for it.
+ */
+const API_KEY_LS = 'ocm_endpoint_api';
+let learnedApi = null;
+function apiMap() {
+  if (learnedApi) return learnedApi;
+  learnedApi = {};
+  try {
+    const j = JSON.parse(globalThis.localStorage?.getItem(API_KEY_LS) || '{}');
+    if (j && typeof j === 'object' && !Array.isArray(j)) learnedApi = j;
+  } catch {
+    /* none kept */
+  }
+  return learnedApi;
+}
+function saveApiMap() {
+  try {
+    globalThis.localStorage?.setItem(API_KEY_LS, JSON.stringify(apiMap()));
+  } catch {
+    /* kept in memory only */
+  }
+}
+/** What Auto found for an endpoint's models: [the model's name there, …] that use the Responses API. */
+export const learnedResponses = (providerId) => Object.keys(apiMap()).filter((k) => k.startsWith(providerId + ':') && apiMap()[k] === 'responses').map((k) => k.slice(providerId.length + 1));
+/** The endpoint was changed (another address, another choice): Auto finds out again. */
+export function forgetApi(providerId) {
+  for (const k of Object.keys(apiMap())) if (!providerId || k.startsWith(providerId + ':')) delete apiMap()[k];
+  saveApiMap();
+}
+function apiFor(model, route, provider) {
+  if (!provider || isAnthropic(provider)) return 'chat';
+  if (provider.api === 'responses' || provider.api === 'chat') return provider.api;
+  return apiMap()[model] || (route?.responsesOnly ? 'responses' : 'chat');
+}
+/**
+ * Whether a refusal says the model is on the other API: OpenAI names it ("only supported in v1/responses and not in
+ * v1/chat/completions"), a server without the path answers 404 or 405 – but not when it is the model it did not find.
+ */
+export function wantsOtherApi(text, current) {
+  const t = String(text || '');
+  const status = Number(/\bHTTP (\d{3})\b/.exec(t)?.[1]) || 0;
+  if (status < 400 || status >= 500 || [401, 402, 403, 408, 429].includes(status)) return false;
+  const other = current === 'chat' ? /\bv1\/responses\b|\bresponses (api|endpoint)\b/i : /\bchat[/ ]completions\b/i;
+  if (other.test(t)) return true;
+  return (status === 404 || status === 405) && !/\bmodel\b[^.]*\b(not found|not exist|unknown|not available)\b|\b(unknown|invalid|no such) model\b|model_not_found/i.test(t);
+}
+
 /** The parameter a refused request names, when it is one this request sent and could do without. */
 export function refusedParam(text, sent) {
   const t = String(text || '');
   if (!/\b4(00|22)\b|unsupported|unrecogni[sz]ed|unknown|not supported|not permitted|not allowed|extra (inputs|fields)|invalid/i.test(t)) return null;
-  if (!/unsupported|unrecogni[sz]ed|unknown|not supported|not permitted|not allowed|extra (inputs|fields)|invalid param|invalid argument|does not support/i.test(t)) return null;
+  if (!/unsupported|unrecogni[sz]ed|unknown|not supported|not permitted|not allowed|extra (inputs|fields)|invalid param|invalid argument|does not support|must be verified to generate/i.test(t)) return null;
   const named = (k) => new RegExp(`(^|[^a-z_])${k}([^a-z_]|$)`, 'i').test(t);
-  return sent.find((k) => named(k) || (k === 'stream_options' && named('include_usage'))) || null;
+  // the Responses API's own names for them (decision 612)
+  const also = { stream_options: 'include_usage', reasoning_summary: 'reasoning[._]summary|generate reasoning summaries', reasoning_effort: 'reasoning[._]effort', max_tokens: 'max_output_tokens', include: 'encrypted[ _.]content' };
+  return sent.find((k) => named(k) || (also[k] && named(`(?:${also[k]})`))) || null;
 }
 let onParamDropped = null;
 /** The app is told when a parameter was left out, to say so once (decision 286). */
@@ -570,6 +705,7 @@ export function streamChat(settings, opts, handlers) {
   let cancelled = false;
   let emitted = false;
   let tries = 0;
+  let switched = ''; // Auto tried the other API (decision 612): what the first one said
   const seen = (fn) => (...a) => {
     emitted = true;
     return fn?.(...a);
@@ -582,20 +718,46 @@ export function streamChat(settings, opts, handlers) {
     // an OpenAI-compatible endpoint is asked for its token counts and given the 🧠 level (decision 507); one that does not
     // know them refuses the request, which is then sent without them – and without them for that model from then on
     const r = routeOf(opts.model);
-    const own = !!r?.providerId && !r.missing && !isAnthropic(providersById[r.providerId]);
+    const provider = r?.providerId && !r.missing ? providersById[r.providerId] : null;
+    const own = !!provider && !isAnthropic(provider);
     if (own) {
       o.skipParams = skip;
-      if (!skip.has('stream_options')) sent.push('stream_options');
-      if (opts.reasoningEffort && opts.reasoningEffort !== 'off' && !skip.has('reasoning_effort')) sent.push('reasoning_effort');
+      const was = apiFor(opts.model, r, provider);
+      o.api = switched ? (was === 'chat' ? 'responses' : 'chat') : was;
+      const thinks = opts.reasoningEffort && opts.reasoningEffort !== 'off' && !skip.has('reasoning_effort');
+      if (o.api === 'responses') {
+        // refusals say which of these to leave out: summaries need a verified account at OpenAI, a model that does not
+        // think has no sealed thinking to give
+        if (!skip.has('include')) sent.push('include');
+        if (thinks && !skip.has('reasoning_summary')) sent.push('reasoning_summary');
+      } else {
+        if (!skip.has('stream_options')) sent.push('stream_options');
+        if (marksCache(provider, r) && !skip.has('cache_control')) sent.push('cache_control');
+      }
+      if (thinks) sent.push('reasoning_effort');
     }
     inner = streamChatOnce(settings, o, {
       ...handlers,
+      onDone: (...a) => {
+        // Auto: it answered on the other API – there from now on
+        if (switched && !cancelled) {
+          apiMap()[opts.model] = o.api;
+          saveApiMap();
+        }
+        return handlers.onDone?.(...a);
+      },
       onContent: seen(handlers.onContent),
       onReasoning: seen(handlers.onReasoning),
       onToolCallDelta: seen(handlers.onToolCallDelta),
       onError: (e) => {
-        const p = !cancelled && !emitted && tries < 4 && refusedParam(e?.message || e, sent);
-        if (!p) return handlers.onError?.(e);
+        const auto = own && provider.api !== 'chat' && provider.api !== 'responses';
+        if (auto && !cancelled && !emitted && !switched && wantsOtherApi(e?.message || e, o.api)) {
+          switched = String(e?.message || e);
+          return go();
+        }
+        const p = !cancelled && !emitted && tries < 6 && refusedParam(e?.message || e, sent);
+        // the other API is not there either: what the first one said is the useful word
+        if (!p) return handlers.onError?.(switched && !emitted && wantsOtherApi(e?.message || e, o.api) ? new Error(switched) : e);
         tries++;
         learnUnsupported(opts.model, p);
         onParamDropped?.(opts.model, p);
@@ -610,6 +772,38 @@ export function streamChat(settings, opts, handlers) {
       inner?.cancel();
     },
   };
+}
+
+/** Claude through OpenRouter: like Anthropic's own API it only caches what the request marks (decision 627). */
+export const marksCache = (provider, route) => /(^|\.)openrouter\.ai$/i.test(hostOf(provider?.baseUrl)) && /^~?anthropic\//i.test(String(route?.apiModel || ''));
+const hostOf = (u) => {
+  try {
+    return new URL(String(u)).hostname;
+  } catch {
+    return '';
+  }
+};
+/**
+ * The cache marks of such a request: the end of the system prompt, and the end of the chat's history. When nothing
+ * follows the history that is the field for the whole request, which OpenRouter puts on the last part; when notes that
+ * change every turn come after it (memories, the scene sheet), a mark of its own on the last part before them.
+ */
+export function withCacheMarks(messages, hour = false) {
+  const cc = hour ? { type: 'ephemeral', ttl: '1h' } : { type: 'ephemeral' };
+  const marked = (m) => {
+    const parts = typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : Array.isArray(m.content) ? [...m.content] : [];
+    const at = parts.findLastIndex((p) => p?.type === 'text' && p.text?.trim());
+    return at < 0 ? m : { ...m, content: parts.map((p, i) => (i === at ? { ...p, cache_control: cc } : p)) };
+  };
+  const list = [...(messages || [])];
+  let head = 0;
+  while (list[head]?.role === 'system') head++;
+  if (head) list[head - 1] = marked(list[head - 1]);
+  let last = list.length - 1;
+  while (last >= head && list[last].role === 'system') last--;
+  if (last < head || last === list.length - 1) return { messages: list, cache_control: cc };
+  list[last] = marked(list[last]);
+  return { messages: list };
 }
 
 /** The chat-completions request's optional fields: token counts, max tokens, 🧠 level, samplers, tools. */
@@ -631,19 +825,25 @@ function chatBodyExtras(body, { provider, skipParams, reasoningEffort, temperatu
   }
 }
 
-function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort, temperature, samplers, tools, kind, source, skipParams }, handlers) {
+/** A model reached over the Claude API with the user's own key: it takes no prefill (decision 608). */
+export const isClaudeApi = (id) => isAnthropic(providersById[routeOf(id)?.providerId]);
+
+function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort, temperature, samplers, tools, kind, source, skipParams, roleplay, api }, handlers) {
   // a model offered only through the Responses API (decision 550); every other way gets no sealed reasoning items
-  const viaResponses = !isAgentModel(model) && !isLocalModel(model) && usesResponses(model) && !routeOf(model);
+  // (an endpoint of your own: as it is set, or what Auto found – decision 612)
+  const viaResponses = !isAgentModel(model) && !isLocalModel(model) && (api === 'responses' || (usesResponses(model) && !routeOf(model)));
   if (!viaResponses && messages?.some((m) => m && m.oaiReasoning)) messages = messages.map(({ oaiReasoning: _o, ...m }) => m);
+  // a roleplay prefill is marked for the Claude API only (decision 608); a field they do not know makes some providers refuse
+  if (messages?.some((m) => m && m.prefill) && !isClaudeApi(model)) messages = messages.map(({ prefill: _p, ...m }) => m);
   if (isAgentModel(model)) {
-    const agy = isAgyModel(model);
-    if (ccTextRunner) return ccTextRunner({ value: model.slice((agy ? AGY_MODEL : CC_MODEL).length), messages, sessionId, agy }, handlers);
-    queueMicrotask(() => handlers.onError?.(new Error(`${agy ? 'Antigravity' : 'Claude Code'} is not set up on this phone`)));
+    const agent = agentOfModel(model);
+    if (ccTextRunner) return ccTextRunner({ value: model.slice((agent?.prefix || CC_MODEL).length), messages, sessionId, agentId: agent?.id || '', effort: reasoningEffort }, handlers);
+    queueMicrotask(() => handlers.onError?.(new Error(`${agent?.name || 'Claude Code'} is not set up on this phone`)));
     return { cancel() {} };
   }
   if (isLocalModel(model)) {
     syncOnDevice(settings?.ondevice); // a GGUF added from Hugging Face is known even before the model list loads
-    return streamLocal({ model, messages, temperature, sessionId, samplers, tools, reasoningEffort }, handlers, (p) => handlers.onReasoning?.(`Downloading the on-device model… ${p}%\n`));
+    return streamLocal({ model, messages, temperature, sessionId, samplers, tools, reasoningEffort, roleplay }, handlers, (p) => handlers.onReasoning?.(`Downloading the on-device model… ${p}%\n`));
   }
   const route = routeOf(model);
   if (route?.missing) {
@@ -656,12 +856,15 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
   // the Claude thinking blocks kept on a stored reply mean nothing to other providers (and some refuse unknown fields)
   if (messages?.some((m) => m && m.anthropic)) messages = messages.map(({ anthropic: _a, ...m }) => m);
   const body = viaResponses
-    ? responsesBody({ model, messages, tools, reasoningEffort, temperature, samplers, efforts: responsesModels.get(model) })
+    ? provider
+      ? responsesBody({ model: route.apiModel, messages, tools: provider.tools === false ? null : tools, reasoningEffort, temperature, samplers: { max_tokens: Number(provider.maxTokens) || undefined, ...samplers }, own: true, skip: skipParams })
+      : responsesBody({ model, messages, tools, reasoningEffort, temperature, samplers, efforts: responsesModels.get(model) })
     : {
         model: provider ? route.apiModel : model,
         messages,
         stream: true,
       };
+  if (!viaResponses && marksCache(provider, route) && !skipParams?.has('cache_control')) Object.assign(body, withCacheMarks(body.messages, settings?.prefs?.cacheHour === true));
   if (!viaResponses) chatBodyExtras(body, { provider, skipParams, reasoningEffort, temperature, samplers, tools });
   // Tool calls arrive as fragments (index, id, name, argument chunks) across many deltas.
   const toolCalls = [];
@@ -670,9 +873,15 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
   let finishReason = '';
   let sawDone = false;
   let lastUsage = null;
+  let opencode = null;
   const finish = (err) => {
     if (finished) return;
     finished = true;
+    // an endpoint that says what was stored, not for how long: as long as we asked (decision 627)
+    if (body.messages && settings?.prefs?.cacheHour === true && lastUsage?.prompt_tokens_details?.cache_write_tokens && marksCache(provider, route)) lastUsage.cache_creation_1h_tokens ??= lastUsage.prompt_tokens_details.cache_write_tokens;
+    // told once, at the end (decision 603): some endpoints send the count so far with every piece, and the reply showed
+    // all of them added up
+    if (lastUsage || opencode) handlers.onUsage?.(lastUsage || undefined, opencode || undefined);
     if (lastUsage) recordUsage(model, lastUsage, usageKind(), chatIdOf(sessionId), sourceOf(source, sessionId, kind));
     if (err) handlers.onError?.(err);
     else {
@@ -688,31 +897,40 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
   // the Responses API's events (decision 550): its tool calls fill the same list, its sealed reasoning items go to onDone
   const resp = { toolCalls };
   const onResp = viaResponses ? responsesEvents(resp, handlers) : null;
-  const parse = sseParser((data) => {
-    if (onResp) {
+  const parse = sseParser(
+    (data) => {
+      if (data === '[DONE]') {
+        sawDone = true;
+        return;
+      }
       let j;
       try {
         j = JSON.parse(data);
       } catch {
         return;
       }
+      take(j);
+    },
+    // the whole answer in one piece, not streamed (decision 603): read as if it had come as one event
+    (j) => {
+      if (!j || typeof j !== 'object') return;
+      if (onResp && !j.type && Array.isArray(j.output)) {
+        j.output.forEach((item, i) => take({ type: 'response.output_item.done', item, output_index: i }));
+        return take({ type: `response.${j.status || 'completed'}`, response: j });
+      }
+      if (onResp && j.error) return take({ type: 'error', ...j });
+      const c = j.choices?.[0];
+      if (c) sawDone = true; // it is all here, also without a finish reason
+      take(c?.message && !c.delta ? { ...j, choices: [{ ...c, delta: c.message }] } : j);
+    },
+  );
+  function take(j) {
+    if (finished || !j) return;
+    if (onResp) {
       onResp(j);
       if (resp.error) return finish(new Error(resp.error));
       if (resp.finishReason) finishReason = resp.finishReason;
-      if (resp.usage && resp.usage !== lastUsage) {
-        lastUsage = resp.usage;
-        handlers.onUsage?.(resp.usage);
-      }
-      return;
-    }
-    if (data === '[DONE]') {
-      sawDone = true;
-      return;
-    }
-    let j;
-    try {
-      j = JSON.parse(data);
-    } catch {
+      if (resp.usage) lastUsage = resp.usage;
       return;
     }
     if (j.error) {
@@ -736,10 +954,10 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
       }
     }
     if (j.usage) lastUsage = j.usage;
-    if (j.usage || j.opencode) handlers.onUsage?.(j.usage, j.opencode);
-  });
+    if (j.opencode) opencode = j.opencode;
+  }
 
-  const url = viaResponses ? baseUrl(settings) + RESPONSES_PATH : provider ? trimBase(provider.baseUrl) + '/chat/completions' : typeof route === 'string' ? route + '/chat/completions' : baseUrl(settings) + CHAT_PATH;
+  const url = viaResponses && provider ? trimBase(provider.baseUrl) + '/responses' : viaResponses ? baseUrl(settings) + RESPONSES_PATH : provider ? trimBase(provider.baseUrl) + '/chat/completions' : typeof route === 'string' ? route + '/chat/completions' : baseUrl(settings) + CHAT_PATH;
   const hdrs = provider ? providerHeaders(provider) : headers(settings, sessionId);
   const payload = JSON.stringify(body);
 
@@ -752,6 +970,7 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
       GoStream.addListener('done', (e) => {
         if (e.id !== id) return;
         cleanup();
+        parse.end();
         finish();
       }),
     );
@@ -759,7 +978,7 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
       GoStream.addListener('error', (e) => {
         if (e.id !== id) return;
         cleanup();
-        finish(new Error((e.status ? describeError(e.status, e.body || '') : plainNetworkError(e.message) || e.message || 'Network error') + (body.thinking && e.status === 400 ? ' – OpenCode may not take 🧠 off for this model: tap 🧠 back to default.' : '')));
+        finish(withRetryAfter(new Error((e.status ? describeError(e.status, e.body || '') : plainNetworkError(e.message) || e.message || 'Network error') + (body.thinking && e.status === 400 ? ' – OpenCode may not take 🧠 off for this model: tap 🧠 back to default.' : '')), e.headers));
       }),
     );
     Promise.all(subs)
@@ -781,7 +1000,7 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
   (async () => {
     try {
       const res = await fetch(url, { method: 'POST', headers: hdrs, body: payload, signal: ctrl.signal });
-      if (!res.ok) throw new Error(describeError(res.status, await res.text()) + (body.thinking && res.status === 400 ? ' – OpenCode may not take 🧠 off for this model: tap 🧠 back to default.' : ''));
+      if (!res.ok) throw withRetryAfter(new Error(describeError(res.status, await res.text()) + (body.thinking && res.status === 400 ? ' – OpenCode may not take 🧠 off for this model: tap 🧠 back to default.' : '')), res.headers);
       const reader = res.body.getReader();
       const dec = new TextDecoder();
       for (;;) {
@@ -789,6 +1008,7 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
         if (done) break;
         parse(dec.decode(value, { stream: true }));
       }
+      parse.end();
       finish();
     } catch (e) {
       if (e.name === 'AbortError') return finish();

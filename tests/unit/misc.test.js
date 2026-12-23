@@ -247,9 +247,9 @@ describe('tidy memories', () => {
 
 import { dropReferenceLeaks, pickEpisodeBullets } from '../../src/memory.js';
 describe('memory hygiene', () => {
-  const skill = 'Folder: C:\\Users\\amon2\\Documents\\Character Cards. The user imports cards into Chub and SillyTavern. Builder: Build cards.bat';
+  const skill = 'Folder: C:\\Users\\alex1\\Documents\\Character Cards. The user imports cards into Chub and SillyTavern. Builder: Build cards.bat';
   it('drops memories that only come from a skill the assistant read', () => {
-    const out = dropReferenceLeaks({ add: ['I learned Alex keeps cards in C:\\Users\\amon2\\Documents\\Character Cards.', 'Alex likes strong coffee.'], update: [], remove: [] }, 'make me a card for Vega', [skill]);
+    const out = dropReferenceLeaks({ add: ['I learned Alex keeps cards in C:\\Users\\alex1\\Documents\\Character Cards.', 'Alex likes strong coffee.'], update: [], remove: [] }, 'make me a card for Vega', [skill]);
     expect(out.add).toEqual(['Alex likes strong coffee.']);
   });
   it('keeps what the user said themselves, even if the skill mentions it too', () => {

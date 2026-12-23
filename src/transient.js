@@ -27,6 +27,41 @@ export function plainNetworkError(t, who = 'the provider') {
   return '';
 }
 
+/** Remembers on the error how long the server asked to wait (its Retry-After header), when it said so. */
+export function withRetryAfter(err, headers) {
+  const h = (k) => (typeof headers?.get === 'function' ? headers.get(k) : headers?.[k]);
+  const ms = Number(h('retry-after-ms'));
+  const s = h('retry-after');
+  const sec = ms > 0 ? ms / 1000 : Number(s) >= 0 && String(s ?? '').trim() ? Number(s) : s ? (Date.parse(s) - Date.now()) / 1000 : NaN;
+  if (Number.isFinite(sec) && sec >= 0) err.retryAfter = sec;
+  return err;
+}
+/** The wait an error's words name ("Retry after 26s", "try again in 1m12.5s"), in seconds; null when they name none. */
+export function waitNamed(t) {
+  const m = String(t || '').match(/(?:retry|try again|retrying)\s+(?:after|in)\s+((?:\d+(?:\.\d+)?\s*(?:milliseconds?|ms|minutes?|min|m|hours?|h|seconds?|secs?|s)(?![a-z])\s*)+)/i);
+  if (!m) return null;
+  let sec = 0;
+  for (const [, n, u] of m[1].matchAll(/(\d+(?:\.\d+)?)\s*(milliseconds?|ms|minutes?|min|m|hours?|h|seconds?|secs?|s)/gi)) sec += Number(n) * (/^(ms|milli)/i.test(u) ? 0.001 : /^m/i.test(u) ? 60 : /^h/i.test(u) ? 3600 : 1);
+  return sec;
+}
+/** The longest a reply waits by itself for a rate limit to pass. */
+export const RATE_WAIT_MAX = 120;
+/**
+ * A short rate limit (decision 627): how many seconds to wait before the same request is sent again, or null when
+ * waiting is no answer – not a limit at all, one that lasts longer, a used-up plan, credits that ran out. A limit that
+ * does not say how long: 15, 30, then 60 seconds; not for an OpenCode Go model, whose limits are its plan's (they have
+ * a resume of their own).
+ */
+export function rateWait(e, { go = false, tries = 0 } = {}) {
+  const t = String(e?.message || e || '');
+  if (isOverloaded(t) || !/\b429\b|rate.?limit|too many requests/i.test(t)) return null;
+  if (/usage limit|FreeUsageLimit|insufficient|credit balance/i.test(t)) return null;
+  const said = e?.retryAfter ?? waitNamed(t);
+  if (said == null && /quota|credit|billing|per[- ]day|daily|\bRPD\b|\bTPD\b|weekly|monthly/i.test(t)) return null;
+  if (said == null) return go ? null : [15, 30, 60][tries] ?? 60;
+  return said <= RATE_WAIT_MAX ? Math.max(1, Math.ceil(said)) : null;
+}
+
 /**
  * What a "429 / rate limit" error means for this model (decision 503). Every one was read as an OpenCode Go usage
  * limit, a custom endpoint's per-minute limit too ("Rate limit exceeded (minute window). Retry after 26s." → "You hit
@@ -35,11 +70,9 @@ export function plainNetworkError(t, who = 'the provider') {
  */
 export function rateLimitNote(m, t) {
   const s = String(t || '');
-  const wait = s.match(/(?:retry|try again)\s+(?:after|in)\s+(\d+(?:\.\d+)?)\s*(s|sec|seconds?|ms|m|min|minutes?)\b/i);
+  const sec = waitNamed(s);
   let when = 'in a moment';
-  if (wait) {
-    const n = Number(wait[1]), u = wait[2].toLowerCase();
-    const sec = u === 'ms' ? n / 1000 : u.startsWith('m') ? n * 60 : n;
+  if (sec != null) {
     when = sec < 90 ? `in ${Math.max(1, Math.ceil(sec))} s` : `in about ${Math.ceil(sec / 60)} min`;
   }
   if (m && !m.source) return { go: true, text: 'You hit an OpenCode Go usage limit — open the menu to see when it resets.' };

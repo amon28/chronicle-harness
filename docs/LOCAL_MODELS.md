@@ -124,7 +124,7 @@ MediaPipe LLM Inference is deprecated in favour of LiteRT-LM. MLC, ONNX Runtime 
    picked at start, prompt reuse (longest shared start, plus checkpoints for Qwen 3.5's recurrent layers), side
    requests that keep the chat's memory, real "continue", Qwen 3.5's MTP head behind a speed test measured on the
    phone, a GGUF list (LFM3 1.7B, Qwen 3.5 2B/9B MTP, K2 Horizon 3.7B, Spark X2.6 4B) and Hugging Face GGUF search.
-   Not yet: OpenCL on Adreno (llama.cpp's OpenCL backend), split GGUFs, vision models (mmproj).
+   Not yet: OpenCL on Adreno (llama.cpp's OpenCL backend), vision models (mmproj). (Split GGUFs work since decision 612.)
 3. **Speech.** Moonshine speech-to-text in place of the system recogniser when chosen; Kokoro voices.
 4. **Documents.** On-device embeddings and PDF text, as a chat tool.
 5. **Image generation (beta).** SD 1.5 on Qualcomm NPU.

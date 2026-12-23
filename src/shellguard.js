@@ -25,6 +25,7 @@ export function lex(src) {
   const tokens = [];
   const subs = [];
   const heredocs = []; // delimiters waiting for the next newline
+  let arithEnd = -1; // where a (( … )) being read ends
   let i = 0;
   let word = null;
   const startWord = () => (word ||= { t: 'w', v: '', dyn: false, glob: false, quoted: false });
@@ -56,7 +57,10 @@ export function lex(src) {
     startWord();
     if (s[i + 1] === '(') {
       const end = closeParen(i + 2);
-      if (s[i + 2] !== '(') subs.push(s.slice(i + 2, end)); // $(( arithmetic )) is not a command
+      // $(( arithmetic )) is not a command, the $( ) inside it are; $((rm x); ls) only looks like it (decision 602)
+      const inner = s[i + 2] === '(' ? closeParen(i + 3) : -1;
+      if (inner >= 0 && inner + 1 === end) subs.push(...lex(s.slice(i + 3, inner)).subs);
+      else subs.push(s.slice(i + 2, end));
       word.v += '$(…)';
       word.dyn = true;
       i = end + 1;
@@ -83,11 +87,16 @@ export function lex(src) {
     i = stop + 1;
   };
   const readHeredocBodies = () => {
-    // i is just after a newline: skip each pending heredoc's body up to its delimiter line
+    // i is just after a newline: skip each pending heredoc's body up to its delimiter line. No such line: it was not a
+    // heredoc (a << in arithmetic) or was never closed – its lines are read as commands, not hidden (decision 602)
     while (heredocs.length) {
       const { delim, strip } = heredocs.shift();
+      const from = i;
       for (;;) {
-        if (i >= s.length) return;
+        if (i >= s.length) {
+          i = from;
+          break;
+        }
         const nl = s.indexOf('\n', i);
         const line = s.slice(i, nl < 0 ? s.length : nl);
         i = nl < 0 ? s.length : nl + 1;
@@ -149,6 +158,12 @@ export function lex(src) {
       i++;
       continue;
     }
+    // (( 1 << x )): bash's arithmetic, where << is a shift and no heredoc – it hid the lines after it from the guard. What
+    // is inside is still read as commands: dash, the app's own shell, runs ((rm x)) as one (decision 602)
+    if (c === '(' && s[i + 1] === '(' && !word && i > arithEnd) {
+      const end = closeParen(i + 2);
+      if (s[end + 1] === ')') arithEnd = end;
+    }
     // redirections: [n]> [n]>> >| &> &>> < << <<- <<< >&n
     const red = /^(\d*)(>>|>\||>&|>|&>>|&>|<<<|<<-|<<|<&|<>|<)/.exec(s.slice(i));
     if (red && (!word || /^\d+$/.test(word.v) || red[1] === '')) {
@@ -171,13 +186,17 @@ export function lex(src) {
           if (inner.includes('$')) dyn = true;
           target += inner;
           i = end < 0 ? s.length : end + 1;
+        } else if (s[i] === '\\') {
+          target += s[i + 1] ?? ''; // <<\EOF: the delimiter is EOF
+          i += 2;
         } else {
           if (s[i] === '$' || s[i] === '`') dyn = true;
           target += s[i++];
         }
       }
-      if (op === '<<' || op === '<<-') heredocs.push({ delim: target, strip: op === '<<-' });
-      else if (!(op === '>&' && /^\d+$|^-$/.test(target)) && op !== '<&') tokens.push({ t: 'redir', v: op, target, dyn });
+      if (op === '<<' || op === '<<-') {
+        if (i > arithEnd) heredocs.push({ delim: target, strip: op === '<<-' });
+      } else if (!(op === '>&' && /^\d+$|^-$/.test(target)) && op !== '<&') tokens.push({ t: 'redir', v: op, target, dyn });
       continue;
     }
     const op = OPS.find((o) => s.startsWith(o, i));
@@ -602,9 +621,9 @@ function touchesClaudeSignIn(c) {
 // git credential fill all printed the token. Now a word is resolved against the folder the line cd'd into, a glob is
 // matched against the files it could hit, and tools that take whole folders (cp -r, tar, grep -r, scp -r…) ask on a
 // folder that holds them. A private key (id_rsa, id_ed25519… – not .pub) asks wherever it is.
-const SECRET_FILES = ['/root/.gemini/oauth_creds.json', '/root/.config/antigravity/plugin-secrets.json', '/root/.config/chronicle/gh-token', '/root/.config/chronicle/ssh/id_ed25519', '/root/.config/chronicle/ssh/id_rsa', '/root/.config/gh/hosts.yml', '/root/.git-credentials', '/root/.ssh/id_rsa', '/root/.ssh/id_ed25519', '/root/.ssh/id_ecdsa', '/root/.ssh/id_dsa', '/root/.ssh/id_ed25519_sk', '/root/.ssh/id_ecdsa_sk'];
+const SECRET_FILES = ['/root/.codex/auth.json', '/root/.gemini/oauth_creds.json', '/root/.config/antigravity/plugin-secrets.json', '/root/.config/chronicle/gh-token', '/root/.config/chronicle/ssh/id_ed25519', '/root/.config/chronicle/ssh/id_rsa', '/root/.config/gh/hosts.yml', '/root/.git-credentials', '/root/.ssh/id_rsa', '/root/.ssh/id_ed25519', '/root/.ssh/id_ecdsa', '/root/.ssh/id_dsa', '/root/.ssh/id_ed25519_sk', '/root/.ssh/id_ecdsa_sk'];
 const SECRET_DIRS = ['/root/.config/antigravity', '/root/.config/chronicle', '/root/.config/gh'];
-const HOLDS_SECRETS = ['/', '/root', '/root/.config', '/root/.config/antigravity', '/root/.gemini', '/root/.config/chronicle', '/root/.config/chronicle/ssh', '/root/.config/gh', '/root/.ssh'];
+const HOLDS_SECRETS = ['/', '/root', '/root/.config', '/root/.config/antigravity', '/root/.gemini', '/root/.codex', '/root/.config/chronicle', '/root/.config/chronicle/ssh', '/root/.config/gh', '/root/.ssh'];
 const KEY_NAMES = ['id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa', 'id_ed25519_sk', 'id_ecdsa_sk'];
 // ssh and friends use a key with -i / -o IdentityFile=…: that is using it, not handing it out
 const USES_KEYS = new Set(['ssh', 'scp', 'sftp', 'ssh-copy-id', 'rsync', 'sshfs', 'autossh', 'mosh']);
@@ -641,7 +660,7 @@ function touchesSecretFile(c) {
       if (whole && HOLDS_SECRETS.some((d) => re.test(d))) return `${c.name} on ${w.v} would take the GitHub sign-in or SSH keys with it`;
       continue;
     }
-    if (/^\/root\/(\.config\/antigravity|\.gemini\/oauth_creds)/.test(p)) return `it reads or copies the sign-in of the user's Antigravity or Gemini CLI (${w.v}) – only that program may use it`;
+    if (/^\/root\/(\.config\/antigravity|\.gemini\/oauth_creds|\.codex\/auth\.json)/.test(p)) return `it reads or copies the sign-in of the user's Antigravity, Gemini CLI or Codex (${w.v}) – only that program may use it`;
     if (isSecretPath(p)) return `it reads or copies ${KEY_NAMES.includes(leaf) ? 'an SSH private key' : 'the GitHub sign-in the app keeps for git'} (${w.v})`;
     if (whole && HOLDS_SECRETS.includes(p)) return `${c.name} on ${w.v} would take the GitHub sign-in or SSH keys with it`;
   }
@@ -660,7 +679,20 @@ function findPaths(c) {
 }
 
 /**
- * Does this command need the user's OK first? → null, or { reason, rule, command } for the first match.
+ * Could the folder the shell is in change what the guard says about this command? `rm -rf Holiday` after a
+ * `cd /phone/DCIM` was judged as if in /workspace: for such a command the caller finds out where the shell is
+ * (decision 602).
+ */
+export function folderMatters(cmd) {
+  const said = (cwd) => JSON.stringify(shellDanger(cmd, { cwd }));
+  const here = said(WORKSPACE);
+  return [null, '/phone', '/root/.claude', ...HOLDS_SECRETS].some((d) => said(d) !== here);
+}
+
+/**
+ * Does this command need the user's OK first? → null, or { reason, rule, command }: a push or credentials finding
+ * first, since those ask where others do not (⚡ Bypass, the guard switched off) – `git reset --hard && git push` asked
+ * nothing there, as only the first finding of the line was looked at. The others are named after it (decision 602).
  * `cwd` is where the shell is assumed to start: the workspace unless the caller knows better (the chat's shell keeps
  * the folder an earlier command cd'd into, and starts in /root) – pass it when known, or null for "not known", which
  * makes a relative rm -r ask (decision 274). A `cd` in the line itself is followed.
@@ -672,15 +704,20 @@ export function shellDanger(cmd, { cwd = WORKSPACE, askPush = false } = {}) {
   } catch {
     return null; // a line the parser cannot read is not worse than before
   }
+  const found = [];
   for (const c of list) {
+    const add = (reason, rule) => found.push({ reason, rule, command: [c.name, ...c.args.map((a) => a.v)].join(' ').slice(0, 200) });
     // the SSH key is on and the user asked to confirm every push with it
-    if (askPush && c.name === 'git' && gitSub(c.args).sub === 'push') return { reason: 'a push while the SSH key is switched on (you asked to confirm every push)', rule: 'ssh-push', command: [c.name, ...c.args.map((a) => a.v)].join(' ').slice(0, 200) };
+    if (askPush && c.name === 'git' && gitSub(c.args).sub === 'push') add('a push while the SSH key is switched on (you asked to confirm every push)', 'ssh-push');
     for (const r of RULES) {
       const reason = r.test(c);
-      if (reason) return { reason, rule: r.id, command: [c.name, ...c.args.map((a) => a.v)].join(' ').slice(0, 200) };
+      if (reason) add(reason, r.id);
     }
   }
-  return null;
+  const first = found.find((f) => f.rule === 'ssh-push') || found.find((f) => f.rule === 'credentials') || found[0];
+  if (!first) return null;
+  const also = [...new Set(found.map((f) => f.reason))].filter((r) => r !== first.reason);
+  return also.length ? { ...first, reason: `${first.reason}; also: ${also.slice(0, 3).join('; ')}${also.length > 3 ? '; …' : ''}` } : first;
 }
 
 // ---------- for the "done" check ----------

@@ -3,8 +3,11 @@
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import hljs from 'highlight.js/lib/common';
-import { isRichHtml, scopeCss } from './richhtml.js';
+import { isRichHtml, ownIds, plainCss, scopeCss } from './richhtml.js';
 import { cardPicHtml } from './cardpics.js';
+import { webAddress, webAddresses } from './webpics.js';
+import { POINT_SCRIPT } from './pointpage.js';
+import { plainFences } from './userfence.js';
 
 marked.setOptions({ gfm: true, breaks: true });
 // a picture kept from a character's text (decision 430): drawn from the app's store by hydrateRich – a card-pic: address
@@ -235,9 +238,10 @@ window.open=function(u){if(u&&/^(https?:|mailto:|tel:)/i.test(String(u)))parent.
 })();<\/script>`;
 
 function withGuard(doc) {
-  if (/<head[^>]*>/i.test(doc)) return doc.replace(/<head[^>]*>/i, (m) => m + PREVIEW_GUARD);
-  if (/<html[^>]*>/i.test(doc)) return doc.replace(/<html[^>]*>/i, (m) => m + '<head>' + PREVIEW_GUARD + '</head>');
-  return PREVIEW_GUARD + doc;
+  const guard = PREVIEW_GUARD + POINT_SCRIPT;
+  if (/<head[^>]*>/i.test(doc)) return doc.replace(/<head[^>]*>/i, (m) => m + guard);
+  if (/<html[^>]*>/i.test(doc)) return doc.replace(/<html[^>]*>/i, (m) => m + '<head>' + guard + '</head>');
+  return guard + doc;
 }
 
 /** Turn previewable code into a full HTML document for the sandboxed iframe. */
@@ -279,20 +283,83 @@ function highlight(codeEl, lang, allowAuto) {
 }
 
 // ---------- HTML-styled text (character cards often have a designed description / greeting) ----------
-const RISKY_STYLE = /position\s*:\s*(fixed|sticky)|expression\s*\(|behavior\s*:|-moz-binding|url\(\s*['"]?(?!data:image\/)/i;
+const RISKY_STYLE = /position\s*:\s*(fixed|sticky)|expression\s*\(|behavior\s*:|-moz-binding|image-set\s*\(|url\(\s*['"]?(?!data:image\/)/i;
 DOMPurify.addHook?.('afterSanitizeAttributes', (node) => {
-  const st = node.getAttribute?.('style');
+  const st = plainCss(node.getAttribute?.('style') || '');
   if (st && RISKY_STYLE.test(st)) node.setAttribute('style', st.split(';').filter((d) => !RISKY_STYLE.test(d)).join(';'));
 });
+let ours = false; // only a reply's ids: mermaid cleans its drawings with the same DOMPurify
+DOMPurify.addHook?.('uponSanitizeAttribute', (_node, a) => {
+  if (ours) a.attrValue = ownIds(a.attrName, a.attrValue);
+});
+// What a reply never has (decision 605): a <style> outside a designed card is about the whole app (`body{display:none}`
+// blanked it while a reply was still arriving), and a <form> can put another site in the app's place – Android does not
+// ask the app about a page opened by POST. No <button> either: the ones in a reply are the app's own.
+const NEVER = ['form', 'button', 'textarea', 'select', 'iframe', 'object', 'embed', 'link', 'meta', 'base', 'style'];
+function clean(html, config) {
+  ours = true;
+  try {
+    return DOMPurify.sanitize(html, config);
+  } finally {
+    ours = false;
+  }
+}
 
 let richN = 0;
 function richHtml(text) {
   const id = 'rich' + ++richN;
   const css = [];
   const body = String(text).replace(/<style\b[^>]*>([\s\S]*?)(?:<\/style>|$)/gi, (_, c) => (css.push(c), ''));
-  const clean = DOMPurify.sanitize(body, { FORBID_TAGS: ['form', 'input', 'button', 'textarea', 'select', 'iframe', 'object', 'embed', 'link', 'meta', 'base', 'style'], ADD_ATTR: ['align', 'valign', 'color', 'face', 'size', 'bgcolor', 'border', 'cellpadding', 'cellspacing', 'width', 'height'] });
+  const inner = clean(body, { FORBID_TAGS: [...NEVER, 'input'], ADD_ATTR: ['align', 'valign', 'color', 'face', 'size', 'bgcolor', 'border', 'cellpadding', 'cellspacing', 'width', 'height'] });
   const style = css.length ? `<style>${scopeCss(css.join('\n'), `[data-rich="${id}"]`).replace(/</g, '\\3c ')}</style>` : '';
-  return `<div class="rich-html" data-rich="${id}">${style}${clean}</div>`;
+  return `<div class="rich-html" data-rich="${id}">${style}${inner}</div>`;
+}
+/** A reply's text → safe HTML, not yet drawn: code boxes and the rest are made of it by renderMarkdown. */
+export const replyHtml = (text) => (isRichHtml(text) ? richHtml(cardPicHtml(text)) : clean(cardPicHtml(markdownHtml(text)), { FORBID_TAGS: NEVER }));
+
+/**
+ * "Pictures from the web: loaded when tapped" (decision 413): a button in the place of everything that would ask
+ * another site – loading one tells that site your address. Here, for every text the app draws, while it is written too
+ * (decision 605). An address you tapped stays loaded: a reply being written is drawn anew all the time.
+ */
+const tapped = new Set();
+export const tappedPics = () => tapped.size;
+function holdWebPics(root) {
+  const at = (el, ...names) => webAddresses(names.map((n) => el.getAttribute(n)), location.href);
+  for (const el of root.querySelectorAll('*')) {
+    if (!root.contains(el)) continue; // went with the one around it
+    if (/^(img|picture|video|audio)$/.test(el.localName)) {
+      const from = [el, ...el.querySelectorAll('img, source, track')].flatMap((x) => at(x, 'src', 'srcset', 'poster'));
+      if (!from.length || from.every((u) => tapped.has(u))) continue;
+      const what = el.localName === 'video' ? 'video' : el.localName === 'audio' ? 'sound' : 'picture';
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'ghost-btn small web-pic-load';
+      b.textContent = `🖼 Load ${what} from ${[...new Set(from.map((u) => new URL(u).hostname))].join(', ')}`;
+      b.title = el.getAttribute('alt') || from[0];
+      b.dataset.webPic = el.outerHTML;
+      b.dataset.webFrom = JSON.stringify(from);
+      el.replaceWith(b);
+      continue;
+    }
+    // no place for a button: a table's background, a picture inside a drawing, a drawing's filter
+    const svg = /svg$/.test(el.namespaceURI);
+    for (const a of [...el.attributes]) {
+      const loads = a.localName === 'background' || (a.localName === 'href' && !/^(a|area)$/.test(el.localName));
+      if (loads ? webAddress(a.value, location.href) : svg && /url\(\s*(?!['"]?(#|data:))/i.test(a.value)) el.removeAttributeNode(a);
+    }
+  }
+}
+/** The tap on such a button (app/render.js). */
+export function loadWebPic(b) {
+  for (const u of JSON.parse(b.dataset.webFrom)) tapped.add(u);
+  const t = document.createElement('template');
+  t.innerHTML = b.dataset.webPic;
+  b.replaceWith(t.content);
+}
+/** HTML drawn before you tapped (the finished part of a reply being written): what you loaded shows, not its button. */
+export function showTapped(root) {
+  for (const b of root.querySelectorAll('.web-pic-load[data-web-pic]')) if (JSON.parse(b.dataset.webFrom).every((u) => tapped.has(u))) loadWebPic(b);
 }
 
 const LANG_LABEL = { xml: 'html', javascript: 'js', typescript: 'ts', python: 'python', bash: 'bash', plaintext: 'text' };
@@ -302,11 +369,18 @@ const LANG_LABEL = { xml: 'html', javascript: 'js', typescript: 'ts', python: 'p
  * opts.streaming: true while the reply is still arriving (skips expensive auto-detect)
  * opts.collapseLines: collapse code boxes longer than this many lines (0 = never)
  * opts.wrap: wrap long lines in code boxes by default
+ * opts.webPics: 'tap' = pictures from the web wait for a tap
  */
 export function renderMarkdown(text, opts = {}) {
-  const html = isRichHtml(text) ? richHtml(cardPicHtml(text)) : DOMPurify.sanitize(cardPicHtml(markdownHtml(text)));
-  const div = document.createElement('div');
-  div.innerHTML = html;
+  // built in a <template>: in the page itself an <img> starts loading at once, even in a <div> that is never shown
+  // (decision 605)
+  const t = document.createElement('template');
+  t.innerHTML = '<div></div>';
+  const div = t.content.firstChild;
+  div.innerHTML = replyHtml(text);
+  if (opts.webPics === 'tap') holdWebPics(div);
+  // the only fields a reply has are the boxes of a task list
+  div.querySelectorAll('input:not([type="checkbox"])').forEach((x) => x.remove());
   // the code box still being written is left uncoloured until its closing ``` arrives: colouring it again on every
   // frame was a large part of a streaming redraw (decision 239)
   const pres = div.querySelectorAll('pre');
@@ -331,8 +405,8 @@ export function renderMarkdown(text, opts = {}) {
     const btns = document.createElement('span');
     btns.className = 'code-btns';
     const lines = raw.replace(/\n$/, '').split('\n').length;
-    if (lang === 'mermaid' || lang === 'map') {
-      // drawn as a diagram (or a map) by hydrateRich() once the reply is complete
+    if (['mermaid', 'map', 'chart', 'cards'].includes(lang)) {
+      // drawn as a diagram (a map, a chart, cards) by hydrateRich() once the reply is complete
       const tb = document.createElement('button');
       tb.className = 'code-btn';
       tb.dataset.diagramToggle = '1';
@@ -452,7 +526,7 @@ export function looksLikeCode(text) {
 /** User messages: render Markdown, auto-wrapping pasted code in a code box. */
 export function renderUserText(text, opts) {
   if (looksLikeCode(text)) return renderMarkdown('```\n' + text + '\n```', opts);
-  return renderMarkdown(text, opts);
+  return renderMarkdown(plainFences(text), opts); // ``` where you put it, also behind a word (decision 623)
 }
 
 
@@ -460,13 +534,16 @@ export function renderUserText(text, opts) {
 let katexP, mermaidP;
 const svgCache = new Map();
 let mermaidN = 0;
-const darkMode = () => {
+export const darkMode = () => {
   const t = document.documentElement.dataset.theme;
   return t ? t !== 'light' : matchMedia('(prefers-color-scheme: dark)').matches;
 };
 
-/** Other fenced blocks the app draws itself: richBlocks.map(wrap, text) is set by app/map-ui.js (it needs the chat's files). */
-export const richBlocks = {};
+/**
+ * Other fenced blocks the app draws itself: richBlocks.map(wrap, text) is set by app/map-ui.js (it needs the chat's files),
+ * richBlocks.own[language](wrap, text) by app/chart-ui.js and app/flashcards-ui.js (decision 616).
+ */
+export const richBlocks = { own: {} };
 
 export async function hydrateRich(root) {
   // pictures kept from a character's texts (decision 430): richBlocks.cardPic(hash) → data URL, set by app/render.js
@@ -492,6 +569,17 @@ export async function hydrateRich(root) {
     }
   }
   richBlocks.mods?.(root); // decision 583: app/modparts-ui.js
+  // after the mods: one you installed for the same kind of block draws it instead
+  for (const w of root.querySelectorAll('.code-wrap[data-lang]:not([data-done])')) {
+    const draw = Object.hasOwn(richBlocks.own, w.dataset.lang) && !w.closest('.streaming-msg') ? richBlocks.own[w.dataset.lang] : null;
+    if (!draw) continue;
+    w.dataset.done = '1';
+    try {
+      draw(w, w.querySelector('pre')?.textContent || '');
+    } catch (e) {
+      console.warn(`${w.dataset.lang} block failed`, e); // its code box stays
+    }
+  }
   const maths = root.querySelectorAll('.math:not([data-done])');
   if (maths.length) {
     katexP ||= Promise.all([import('katex'), import('katex/dist/katex.min.css')]).then(([k]) => k.default);

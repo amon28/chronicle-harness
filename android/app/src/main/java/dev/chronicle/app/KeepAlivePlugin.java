@@ -6,7 +6,6 @@ import android.content.Intent;
 import android.os.Build;
 
 import androidx.core.app.NotificationCompat;
-import androidx.core.content.ContextCompat;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -61,16 +60,24 @@ public class KeepAlivePlugin extends Plugin {
         call.resolve(r);
     }
 
-    @PluginMethod
-    public void start(PluginCall call) {
+    /** What the ongoing notification is to say, from the page. short, progress, max: only for a Live Update (610). */
+    private Intent say(PluginCall call) {
         Intent i = new Intent(getContext(), GenerationService.class);
         i.putExtra("title", call.getString("title", "Writing a reply…"));
         i.putExtra("text", call.getString("text", "Keeps going if you switch apps"));
         i.putExtra("uri", call.getString("uri", "chronicle://open"));
         i.putExtra("stop", Boolean.TRUE.equals(call.getBoolean("stop", false)));
+        String words = call.getString("short", null);
+        if (words != null) LiveUpdate.put(i, words, call.getData().optDouble("progress", -1), call.getData().optDouble("max", 0));
+        return i;
+    }
+
+    @PluginMethod
+    public void start(PluginCall call) {
+        Intent i = say(call);
         JSObject r = new JSObject();
         try {
-            ContextCompat.startForegroundService(getContext(), i);
+            GenerationService.begin(getContext(), i);
             // asked for: the service itself may still be refused a moment later (status() tells)
             r.put("started", true);
         } catch (Exception e) {
@@ -86,10 +93,10 @@ public class KeepAlivePlugin extends Plugin {
     public void update(PluginCall call) {
         JSObject r = new JSObject();
         r.put("updated", GenerationService.running);
-        if (GenerationService.running) {
+        if (GenerationService.running && !GenerationService.dismissed) {
             try {
                 NotificationManager nm = (NotificationManager) getContext().getSystemService(android.content.Context.NOTIFICATION_SERVICE);
-                nm.notify(GenerationService.ID_WORK, GenerationService.work(getContext(), call.getString("title", "Writing a reply…"), call.getString("text", ""), call.getString("uri", "chronicle://open"), Boolean.TRUE.equals(call.getBoolean("stop", false))));
+                nm.notify(GenerationService.ID_WORK, GenerationService.work(getContext(), say(call)));
             } catch (SecurityException e) {
                 r.put("updated", false);
             }
@@ -110,6 +117,7 @@ public class KeepAlivePlugin extends Plugin {
         r.put("asleepMs", stood[1]);
         r.put("stallAt", stood[2]);
         r.put("notifications", enabled());
+        r.put("live", LiveUpdate.on(getContext()));
         android.os.PowerManager pm = (android.os.PowerManager) getContext().getSystemService(android.content.Context.POWER_SERVICE);
         r.put("batteryFree", pm != null && pm.isIgnoringBatteryOptimizations(getContext().getPackageName()));
         call.resolve(r);
@@ -117,7 +125,7 @@ public class KeepAlivePlugin extends Plugin {
 
     @PluginMethod
     public void stop(PluginCall call) {
-        getContext().stopService(new Intent(getContext(), GenerationService.class));
+        GenerationService.end(getContext());
         call.resolve();
     }
 
@@ -186,6 +194,9 @@ public class KeepAlivePlugin extends Plugin {
                 .setStyle(new NotificationCompat.BigTextStyle().bigText(call.getString("body", "")))
                 .setAutoCancel(true)
                 .setContentIntent(GenerationService.openApp(getContext(), call.getString("uri", "chronicle://open"), nid));
+        // a character's message: with the picture, as a conversation (decision 610)
+        JSObject person = call.getObject("person");
+        if (person != null) Talk.put(getContext(), b, nid, person, call.getString("body", ""), call.getString("chat", ""));
         // a reply box and/or buttons, answered without opening the app (NotifActionReceiver)
         String kind = call.getString("kind", "");
         String title = call.getString("title", "Reply ready");

@@ -24,6 +24,8 @@ import java.io.InputStream;
 /** Pictures on the phone's clipboard (copied from Photos, Gboard's clipboard, a browser, a screenshot preview…). */
 @CapacitorPlugin(name = "Clip")
 public class ClipPlugin extends Plugin {
+    /** A copied picture in the share folder; ModelStorePlugin keeps those for a day. */
+    static final String COPIED = "clip-";
 
     private ClipboardManager cm() {
         return (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
@@ -94,13 +96,13 @@ public class ClipPlugin extends Plugin {
         String n = name == null ? "" : name.replaceAll(".*/", "").replaceAll("[^A-Za-z0-9._-]", "_");
         if (!n.matches("(?i).+\\.(png|jpe?g|gif|webp)")) n = "picture.png";
         if (n.length() > 80) n = n.substring(n.length() - 80);
-        return "clip-" + n;
+        return COPIED + n;
     }
 
     /** A picture this app put on the clipboard (copyImage): its own share folder, so it may be pasted back in. */
     private boolean ownCopy(Uri u) {
         return u != null && "content".equals(u.getScheme()) && (getContext().getPackageName() + ".fileprovider").equals(u.getAuthority())
-                && u.getPath() != null && u.getPath().startsWith("/share/clip-") && !u.getPath().contains("..");
+                && u.getPath() != null && u.getPath().startsWith("/share/" + COPIED) && !u.getPath().contains("..");
     }
 
     /**
@@ -118,7 +120,7 @@ public class ClipPlugin extends Plugin {
                 if (bytes.length == 0) throw new Exception("no picture");
                 File dir = new File(getContext().getCacheDir(), "share");
                 if (!dir.isDirectory() && !dir.mkdirs()) throw new Exception("no room to keep it");
-                File[] old = dir.listFiles((d, n) -> n.startsWith("clip-"));
+                File[] old = dir.listFiles((d, n) -> n.startsWith(COPIED));
                 if (old != null) for (File f : old) f.delete();
                 File out = new File(dir, name);
                 try (FileOutputStream fo = new FileOutputStream(out)) {

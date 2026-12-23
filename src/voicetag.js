@@ -63,3 +63,12 @@ export const clock = (s) => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.fl
 export const AUDIO_EXT = /\.(wav|mp3|m4a|aac|ogg|opus|oga|flac|weba|webm)$/i;
 const MIME = { wav: 'audio/wav', mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', ogg: 'audio/ogg', opus: 'audio/ogg', oga: 'audio/ogg', flac: 'audio/flac', weba: 'audio/webm', webm: 'audio/webm' };
 export const audioMime = (name) => MIME[String(name).split('.').pop().toLowerCase()] || 'audio/wav';
+
+/** What a voice of someone may be: a voice of a text-to-speech app on the phone, or an ElevenLabs one. → voice or undefined (decision 613) */
+export function cleanVoice(v) {
+  if (!v || typeof v !== 'object') return undefined;
+  const s = (x, n) => String(x ?? '').trim().slice(0, n);
+  const out = { name: s(v.name, 200), engine: s(v.engine, 200), label: s(v.label, 80) };
+  if (!out.name && !out.engine) return undefined;
+  return Object.fromEntries(Object.entries(out).filter(([, x]) => x));
+}

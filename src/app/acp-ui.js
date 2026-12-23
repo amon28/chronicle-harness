@@ -1,31 +1,38 @@
 // 🖥 PC agents: a chat whose replies come from an ACP agent on your computer (through scripts/acp-bridge.py).
-import { $, chatPersona, chatPrompt, convIsRp, el, enabledTools, hooks, iconOnly, pref, state, toast, toolsOn, uid, userName } from './core.js';
+import { $, chatPersona, chatPrompt, convIsRp, el, enabledTools, hooks, iconOnly, personaById, pref, state, toast, toolsOn, uid, userName } from './core.js';
+import { chatTitle, logTitle } from './lock-ui.js';
 import { askText } from './choose.js';
 import { perfReport } from '../perf.js';
 import { fileToPrompt } from '../files.js';
 import { saveSettings } from '../store.js';
 import { httpRequest, setCcTextRunner } from '../api.js';
 import { logError } from '../errorlog.js';
-import { AcpClient, acpRounds, agentReplyText, readUpdate } from '../acp.js';
+import { AcpClient, acpRounds, agentReplyText, mergeTool, readUpdate } from '../acp.js';
 import { AGENT_ID, bridgeMcpToken, bridgeSecret, ccErrorText, chatCwd, diagnoseBridge, isAuthError, isOwnBridgeUrl } from '../claudecode.js';
+import { CODEX_COMMANDS, CODEX_ID, CODEX_NAME, CODEX_NOTE, codexBridge, codexErrorText, codexPick, codexQuestion } from '../codex.js';
+import { phoneAgent, PHONE_AGENTS } from '../phoneagents.js';
 import { AGY_ID, AGY_NAME, agyBridge, agyBypassPick, agyCopyPictures, agyErrorText, agyPictures, appendMeta, movedPictures } from '../antigravity.js';
 import { isBypass } from '../permissions.js';
 import { sshAsksPush } from '../github.js';
 import { chronicleServer, mcpResult, SERVER, toolsLine, userServers } from '../cctools.js';
-import { flattenForCc, ORIGIN_MODEL, runClaudeCodeTask, taskSystemPrompt } from '../cctask.js';
+import { flattenForCc, ORIGIN_MODEL, pickAnswer, runClaudeCodeTask, taskSystemPrompt } from '../cctask.js';
 import { hostPath, workDir } from '../shellfs.js';
-import { effortStep, modelStep, readConfig, withEarlierTurns } from '../ccmodels.js';
+import { earlierIsCut, effortStep, modelStep, readConfig, withEarlierTurns } from '../ccmodels.js';
 import { newChat, persist, renderConvList } from './chatlist.js';
 import { rerenderLast, updateHeader } from './render.js';
 import { bgFromText, bgLive, bgOf, endConvTasks, endSessionTasks, isTerminal, noteTask } from '../ccbg.js';
 import { IDLE_MS, idleSessions } from '../ccidle.js';
+import { renewExpiring } from '../mcp.js';
+import { olderVersions } from '../versions.js';
 import { repeatEvery, trimTurn } from '../rpturn.js';
+import { folderBlock } from '../folders.js';
 
 const agents = () => (state.settings.acpAgents ||= []);
 /** The agents in the phone's own Linux (decision 589): how each is called, started, reached, and what its errors say. */
 const PHONE = {
   [AGENT_ID]: { name: 'Claude Code', secret: () => bridgeSecret(), token: () => bridgeMcpToken(), probe: () => (globalThis.__ocmBridgeProbe || diagnoseBridge)(), ensure: () => hooks.claudeCodeEnsure?.(), says: ccErrorText, seen: (o) => hooks.ccConfigSeen?.(o), modelName: (v) => hooks.ccModelName?.(v), key: 'cc:' },
-  [AGY_ID]: { name: AGY_NAME, secret: () => agyBridge.secret(), token: () => agyBridge.mcpToken(), probe: () => (globalThis.__ocmBridgeProbe || agyBridge.diagnose)(), ensure: () => hooks.agyEnsure?.(), says: agyErrorText, seen: (o, how) => hooks.agyConfigSeen?.(o, how), modelName: (v) => hooks.agyModelName?.(v), key: 'agy:' },
+  [AGY_ID]: { name: AGY_NAME, secret: () => agyBridge.secret(), token: () => agyBridge.mcpToken(), probe: () => (globalThis.__ocmBridgeProbe || agyBridge.diagnose)(), ensure: (conv) => hooks.phoneAgents?.[AGY_ID]?.ensure(conv), says: agyErrorText, seen: (o, how) => hooks.phoneAgents?.[AGY_ID]?.configSeen(o, how), modelName: (v) => hooks.phoneAgents?.[AGY_ID]?.modelName(v), key: 'agy:' },
+  [CODEX_ID]: { name: CODEX_NAME, secret: () => codexBridge.secret(), token: () => codexBridge.mcpToken(), probe: () => (globalThis.__ocmBridgeProbe || codexBridge.diagnose)(), ensure: (conv) => hooks.phoneAgents?.[CODEX_ID]?.ensure(conv), says: codexErrorText, seen: (o, how) => hooks.phoneAgents?.[CODEX_ID]?.configSeen(o, how), modelName: (v) => hooks.phoneAgents?.[CODEX_ID]?.modelName(v), key: 'codex:' },
 };
 /** What a chat's agent is called in the app's own texts. */
 const nameOf = (conv) => PHONE[conv?.acp?.agentId]?.name || 'The agent';
@@ -153,7 +160,7 @@ function ccSessionArgs(conv, agent, origin = '', handle = null) {
   const own = userServers(state.settings.mcpServers, { on: toolsOn(conv) && enabledTools(conv).mcp !== false });
   const toolNames = token ? all : []; // without the bridge's token the phone tools do not reach Claude Code
   const mcpServers = [...(toolNames.length ? [chronicleServer(agent.url, handle || handleOf(conv), token)] : []), ...own.list.filter((s) => agent.id === AGENT_ID || !own.deny.some((d) => d.startsWith(`mcp__${s.name}__`)))];
-  // Antigravity has no way to be told "not this tool": a server with tools you switched off stays out of it whole. The
+  // Antigravity and Codex have no way to be told "not this tool": a server with tools you switched off stays out of it whole. The
   // rest below is Claude Code's own (its adapter reads _meta.claudeCode)
   if (agent.id !== AGENT_ID) return { toolNames, mcpServers, meta: null };
   // Chronicle asks for its own tools itself (your permissions, Ask first, Bypass): Claude Code need not ask again
@@ -177,6 +184,8 @@ const sessionMeta = (conv, sid, meta, persona, reopen = false) => (sysHas(conv, 
 /** A session that died (the app's Linux was stopped while the chat was away) is picked up when the chat is shown,
  * not when you press send – quiet, and a failure changes nothing: the send's own ladder says what is wrong then.
  * cGiven ({ client, ready, cwd }: tests) stands in for the looked-up client. */
+const handed = new Map(); // session id → the MCP sign-ins it was given (in memory only)
+const signIns = (servers) => servers.map((s) => (s.name === SERVER ? '' : (s.headers || []).find((h) => /^authorization$/i.test(h.name))?.value || '')).join('\n');
 const prewarming = new WeakMap(); // conv → the pick-up in progress: a send waits for it instead of doing it twice
 hooks.ccPrewarm = (conv, cGiven = null) => {
   touch(conv?.acp?.sessionId);
@@ -195,6 +204,7 @@ async function prewarm(conv, cGiven) {
     if (c.client.sessions?.has(sid)) return;
     const folder = agent?.phone ? await chatFolder(conv).catch(() => '') : '';
     const cwd = cGiven?.cwd ?? (agent?.phone ? folder || agent.cwd || '/root' : '.');
+    if (agent?.phone && toolsOn(conv)) await renewExpiring(state.settings.mcpServers);
     const { toolNames, mcpServers, meta } = agent?.phone ? ccSessionArgs(conv, agent) : { mcpServers: [], meta: null };
     const quiet = (p, secs) => {
       let t;
@@ -205,6 +215,7 @@ async function prewarm(conv, cGiven) {
     const [first, second] = reopenOrder(c.client, sid, cwd, { mcpServers, meta: agent?.phone && sysHas(conv, sid) ? sessionMeta(conv, sid, meta, personaPrompt(conv, { tools: toolNames, cwd: folder }), true) : meta });
     const a = await quiet(first(), 120).then((ok) => ({ ok: !!ok }), () => ({ ok: false }));
     const b = a.ok ? a : await quiet(second(), 120).then((ok) => ({ ok: !!ok }), () => ({ ok: false }));
+    if (b.ok) handed.set(sid, signIns(mcpServers));
     if (b.ok) (c.client.sessions ||= new Set()).add(sid); // what the send checks: with the sid here it skips its ladder
   } catch {
     /* quiet: the send's own ladder says what is wrong */
@@ -231,12 +242,18 @@ function idleSoon(ms = globalThis.__ocmCcIdleMs || IDLE_MS) {
   clearTimeout(idleTimer);
   idleTimer = setTimeout(closeIdle, ms + 50);
 }
+/** Every agent in the phone's Linux (decision 607: only Claude Code's sessions were let go). */
 function closeIdle() {
-  const cl = clients.get(AGENT_ID)?.client;
-  if (!cl || cl.closed || !cl.sessions?.size) return;
+  const nexts = Object.keys(PHONE).map(closeIdleOf).filter((x) => x != null);
+  if (nexts.length) idleSoon(Math.min(...nexts));
+}
+function closeIdleOf(id) {
+  const cl = clients.get(id)?.client;
+  if (!cl || cl.closed || !cl.sessions?.size) return null;
   const caps = cl.info?.agentCapabilities || {};
-  if (!caps.sessionCapabilities?.close || !(caps.loadSession || caps.sessionCapabilities?.resume)) return;
-  for (const sid of usedAt.keys()) if (!cl.sessions.has(sid)) usedAt.delete(sid); // closed or forked away already
+  if (!caps.sessionCapabilities?.close || !(caps.loadSession || caps.sessionCapabilities?.resume)) return null;
+  const open = new Set([...clients.values()].flatMap((c) => [...(c.client.sessions || [])]));
+  for (const sid of usedAt.keys()) if (!open.has(sid)) usedAt.delete(sid); // closed or forked away already
   const { close, next } = idleSessions({
     live: [...cl.sessions],
     usedAt,
@@ -250,7 +267,7 @@ function closeIdle() {
     cl.sessions.delete(sid); // at once: a send from now on picks the session up again instead of prompting a closed one
     cl.closeSession(sid).catch(() => {});
   }
-  if (next != null) idleSoon(next);
+  return next;
 }
 /** Leaving a chat: its session is kept for a while from now, then let go when nothing runs in it. */
 hooks.ccLeft = (conv) => touch(conv?.acp?.sessionId);
@@ -258,7 +275,7 @@ hooks.ccLeft = (conv) => touch(conv?.acp?.sessionId);
 hooks.ccOpenChats = () => {
   const cl = clients.get(AGENT_ID)?.client;
   if (!cl || cl.closed) return [];
-  return [...(cl.sessions || [])].map((sid) => state.convs.find((x) => x.acp?.sessionId === sid)).filter(Boolean).map((c) => (c.title || '').trim() || 'New chat');
+  return [...(cl.sessions || [])].map((sid) => state.convs.find((x) => x.acp?.sessionId === sid)).filter(Boolean).map((c) => chatTitle(c).trim());
 };
 
 /**
@@ -299,14 +316,16 @@ function startAuto(conv, sid, client, task) {
   const prev = conv.messages.findLast((m) => m.role === 'assistant' && m.acpParts);
   const why = String(task?.desc || '').replace(/[_*`]/g, '').slice(0, 200);
   const note = `_(${nameOf(conv)} went on by itself${why && !/without a prompt/i.test(why) ? ` – ${why}` : ' – a task it left running in the background ended'})_\n\n`;
-  const msg = { role: 'assistant', content: '', streaming: true, at: Date.now(), model: prev?.model || nameOf(conv), personaId: conv.personaId, acpParts: [{ t: 'text', s: note }], unprompted: true };
+  const msg = { role: 'assistant', content: '', streaming: true, at: Date.now(), model: prev?.model || nameOf(conv), personaId: prev?.personaId || conv.personaId, acpParts: [{ t: 'text', app: true, s: note }], unprompted: true };
   conv.messages.push(msg);
-  // decision 501: the note's length – Claude Code's text goes on in the same part, so a turn of text alone is one part too
-  const at = { conv, msg, phone: !!PHONE[conv.acp?.agentId], auto: true, client, turnTask: task?.id || null, idle: null, noteLen: note.length };
+  const at = { conv, msg, phone: !!PHONE[conv.acp?.agentId], auto: true, client, turnTask: task?.id || null, idle: null };
   const run = {
     stopped: false,
     cancel() {
       run.stopped = true;
+      // as a turn of your own (decision 607): its open question and the app's tool it runs stop too
+      for (const ac of mcpRuns.get(conv.id) || []) ac.abort();
+      dropQuestions(conv.id);
       if (at.turnTask && client?.stopTask) client.stopTask(sid, at.turnTask).catch(() => client.cancel(sid));
       else client?.cancel(sid);
       setTimeout(() => finishAuto(sid), STOP_WAIT);
@@ -322,7 +341,8 @@ function startAuto(conv, sid, client, task) {
 function armAuto(sid, at, r) {
   clearTimeout(at.idle);
   const working = at.msg.acpParts.some((p) => p.t === 'tool' && (p.status === 'pending' || p.status === 'in_progress'));
-  const wait = r.ctx ? 1500 : at.turnTask ? 15 * 60000 : working ? 5 * 60000 : 60000;
+  // the usage that ends a turn – not one said in the middle of it (decision 607: a tool still ran, and the rest was lost)
+  const wait = r.ctx && !at.turnTask && !working ? 1500 : at.turnTask ? 15 * 60000 : working ? 5 * 60000 : 60000;
   at.idle = setTimeout(() => finishAuto(sid), wait);
 }
 /**
@@ -350,11 +370,13 @@ function noteFallback(at, configOptions) {
   at.msg.model = labelled(at.conv, name);
   at.startModel = cfg.model;
   if (at.conv.acp) at.conv.acp.fellBack = { to: name };
-  logError('claudecode', `${nameOf(at.conv)} fell back from ${at.msg.fallbackFrom} to ${name} for a reply in "${at.conv.title || 'a chat'}"`, { conv: at.conv.id, title: at.conv.title });
+  logError('claudecode', `${nameOf(at.conv)} fell back from ${at.msg.fallbackFrom} to ${name} for a reply in "${logTitle(at.conv)}"`, { conv: at.conv.id, title: logTitle(at.conv, '') });
 }
-function finishAuto(sid) {
+/** quiet: the chat is gone or its agent is – what is written stays, nothing is announced or synced. */
+function finishAuto(sid, { quiet = false } = {}) {
   const at = bySession.get(sid);
   if (!at?.auto) return;
+  dropQuestions(at.conv.id);
   clearTimeout(at.idle);
   bySession.delete(sid);
   lastEnd.set(sid, Date.now());
@@ -367,28 +389,47 @@ function finishAuto(sid) {
   }
   msg.streaming = false;
   delete msg.note;
-  // decision 501: nothing came after the note – no other part, and its own text no longer than the note. (A turn of
-  // text alone was one part too, and was taken out with all it said.)
-  if (msg.acpParts.length <= 1 && String(msg.acpParts[0]?.s || '').length <= (at.noteLen || Infinity)) {
-    // nothing came after the note: no reply to keep
+  // decision 501: nothing came after the note – no reply to keep (a turn of text alone is one: it was taken out once)
+  const said = msg.acpParts.some((p) => p.t !== 'text' || (!p.app && p.s));
+  const steps = msg.acpParts.some((p) => p.t !== 'text');
+  if (!said) {
     const i = conv.messages.indexOf(msg);
     if (i >= 0) conv.messages.splice(i, 1);
-  } else msg.content = compose(msg);
-  if (conv.acp) conv.acp.seen = historySig(conv.messages); // the session has this turn: not "the chat changed"
-  if (at.phone && conv.acp && conv.messages.at(-1) === msg) msg.acpEnd = { sid, sig: conv.acp.seen, ...(at.endCursor ? { cursor: at.endCursor } : {}) }; // decisions 389, 534
-  noteEnd(conv, sid);
+  } else {
+    hooks.cleanAgentReply?.(conv, msg, { stopped: at.run?.stopped || quiet }); // decision 608
+    msg.content = compose(msg);
+  }
+  // the session has this turn: not "the chat changed"
+  const known = () => {
+    if (conv.acp) conv.acp.seen = historySig(conv.messages);
+    if (at.phone && conv.acp && conv.messages.at(-1) === msg) msg.acpEnd = { sid, sig: conv.acp.seen, ...(at.endCursor ? { cursor: at.endCursor } : {}) }; // decisions 389, 534
+    noteEnd(conv, sid);
+  };
+  known();
   hooks.endRun(conv, at.run, { finished: true });
-  if (at.phone)
+  if (at.phone && !quiet)
     Promise.resolve(hooks.ccSyncWorkspace?.(conv, 'b')) // what it wrote, into the chat's 📁
-      .then(() => conv.git?.auto && msg.acpParts.length > 1 && hooks.gitAutoCommit?.(conv, msg)) // and a commit (decision 288)
+      .then(() => conv.git?.auto && steps && hooks.gitAutoCommit?.(conv, msg)) // and a commit (decision 288)
       .catch(() => {});
   persist(conv);
   if (state.current === conv) rerenderLast();
-  if (msg.acpParts.length > 1) {
-    hooks.replyDone?.(msg);
-    hooks.livingLoreAfter?.(conv, msg);
-    if (at.phone) hooks.afterAgentReply?.(conv, msg); // decision 400
-  }
+  if (!said || quiet) return;
+  // decision 608: a mod may rewrite this reply too – unless the chat went on in the meantime
+  Promise.resolve(at.run?.stopped ? false : hooks.modEditAgent?.(conv, msg, () => conv.messages.at(-1) === msg && conv.acp?.sessionId === sid && !state.runs.has(conv.id)))
+    .catch(() => false)
+    .then((changed) => {
+      if (changed) {
+        msg.content = compose(msg);
+        known();
+        persist(conv);
+        if (state.current === conv) rerenderLast();
+      }
+      if (!steps) return;
+      hooks.translateReply?.(conv, msg); // decision 613
+      hooks.replyDone?.(msg);
+      hooks.livingLoreAfter?.(conv, msg);
+      if (at.phone) hooks.afterAgentReply?.(conv, msg); // decision 400
+    });
 }
 hooks.acpFinishAuto = finishAuto;
 /** The chat took out turns its session still has (a quiet scheduled check with nothing new): not a change of the chat. */
@@ -417,7 +458,7 @@ function onUpdate(u, sid, replay = false, client = null) {
   // itself (when such a command ends) becomes a reply in its chat instead of updates that land nowhere
   if (r.task) {
     if (r.task.type === 'turn' || at?.turnTask === r.task.id) {
-      if (!isTerminal(r.task.state) && r.task.state === 'running' && !at) startAuto(owner, sid, client, r.task);
+      if (!isTerminal(r.task.state) && r.task.state === 'running' && !at && !state.runs.has(owner.id)) startAuto(owner, sid, client, r.task);
       else if (at?.auto && isTerminal(r.task.state)) finishAuto(sid);
       return;
     }
@@ -426,6 +467,8 @@ function onUpdate(u, sid, replay = false, client = null) {
   }
   if (!at) {
     // between turns: content is Claude Code going on by itself – not a late chunk of the turn that just ended
+    // – and not while a message of yours is being got ready: two replies at once left the chat "writing" for good (decision 607)
+    if (state.runs.has(owner.id)) return;
     if (!(r.text || r.thought || r.tool || r.plan) || Date.now() - (lastEnd.get(sid) || 0) < LATE_MS) return;
     at = startAuto(owner, sid, client, null);
   }
@@ -446,14 +489,14 @@ function onUpdate(u, sid, replay = false, client = null) {
   if (r.endCursor) at.endCursor = r.endCursor; // where this turn ends (decision 534): kept with the reply
   if (r.text) {
     const last = msg.acpParts[msg.acpParts.length - 1];
-    if (last?.t === 'text') last.s += r.text;
+    if (last?.t === 'text' && !last.app) last.s += r.text; // the app's own notes stay apart from its words (decision 608)
     else msg.acpParts.push({ t: 'text', s: r.text, at: Date.now() });
   }
   if (r.thought) msg.reasoning = (msg.reasoning || '') + r.thought;
   if (r.tool) {
     const t = msg.acpParts.find((p) => p.t === 'tool' && p.id === r.tool.id);
-    if (t) Object.assign(t, r.tool);
-    else msg.acpParts.push({ t: 'tool', at: Date.now(), ...r.tool });
+    if (t) mergeTool(t, r.tool);
+    else msg.acpParts.push(mergeTool({ t: 'tool', at: Date.now() }, r.tool));
     const p = t || msg.acpParts.at(-1);
     if (p.at && p.ms == null && (p.status === 'completed' || p.status === 'failed')) p.ms = Date.now() - p.at; // the timeline (decision 593)
   }
@@ -464,6 +507,7 @@ function onUpdate(u, sid, replay = false, client = null) {
     // the next message gives all of it again (decision 403)
     if (conv.acp.ctx?.used > 0 && r.ctx.used != null && r.ctx.used < conv.acp.ctx.used * 0.6) {
       delete conv.acp.turnSent;
+      conv.acp.cut = true; // and it no longer holds the whole chat: the story memory goes too (decision 608)
       conv.acp.turnResets = (conv.acp.turnResets || 0) + 1; // a turn under way does not keep its record either
     }
     conv.acp.ctx = { ...r.ctx, at: Date.now() }; // the 🪟 chip shows the agent's own context, not Chronicle's estimate
@@ -489,6 +533,7 @@ hooks.ccClient = async (id = AGENT_ID) => {
 hooks.acpCloseSession = (agentId, sid, conv = null) => {
   const c = clients.get(agentId);
   if (sid && c && !c.client.closed) c.ready.then(() => c.client.closeSession(sid)).catch(() => {});
+  finishAuto(sid, { quiet: true }); // a turn it took by itself ends with it (decision 607)
   bySession.delete(sid);
   // the chat's handle and its tool runs go with the session: a deleted chat's conv is not kept alive
   if (conv) {
@@ -499,6 +544,8 @@ hooks.acpCloseSession = (agentId, sid, conv = null) => {
     mcpRuns.delete(conv.id);
   }
 };
+/** A session's files were deleted (Settings › Storage, decision 625): not live any more, also where the agent cannot close one – the next message finds it gone and starts a new one. */
+hooks.acpSessionGone = (agentId, sid) => clients.get(agentId)?.client.sessions?.delete(sid);
 /** The phone's own Claude Code: its connection is dropped when the bridge is restarted or stopped. */
 hooks.acpForget = (agentId) => {
   clients.get(agentId)?.client.close();
@@ -507,6 +554,7 @@ hooks.acpForget = (agentId) => {
 };
 /** Stop or Restart on the card, the bridge gone (decision 508): the chip and the keep-alive showed their tasks running for good. */
 function endAgentTasks(agentId) {
+  for (const [sid, at] of [...bySession]) if (at.auto && at.conv.acp?.agentId === agentId) finishAuto(sid, { quiet: true }); // decision 607: they kept "writing"
   for (const cv of state.convs || []) if (cv.acp?.agentId === agentId) endConvTasks(cv.id);
 }
 const askAborts = new Map(); // chat id → the AbortController of its open permission questions
@@ -515,15 +563,24 @@ function dropQuestions(convId) {
   askAborts.get(convId)?.abort();
   askAborts.delete(convId);
 }
-/** ⚡ Bypass in a chat, for what Antigravity asks in it (decision 595): the option to pick, or null – the user is asked. */
-const bypassPick = (conv, agentId, p) => (agentId === AGY_ID && isBypass(conv) ? agyBypassPick(p, { guard: pref('shellGuard') !== false, askPush: sshAsksPush() }) : null);
+/**
+ * What Antigravity or Codex asks in a chat, answered without the user: ⚡ Bypass (decision 595), and what Codex asks that
+ * needs no question in any mode (601) → the option to pick, or null – the user is asked.
+ */
+const bypassPick = (conv, agentId, p, folder = '') => {
+  if (!phoneAgent(agentId)) return null;
+  if (isBypass(conv)) return agyBypassPick(p, { guard: pref('shellGuard') !== false, askPush: sshAsksPush() });
+  return agentId === CODEX_ID ? codexPick(p, { server: SERVER, folder, askFirst: conv.permMode === 'ask' }) : null;
+};
+/** What a question is about, in the words of its title – or better, where the agent's own say too little. */
+const questionOf = (agentId, p, folder = '') => (agentId === CODEX_ID ? codexQuestion(p.toolCall, folder) : p.toolCall?.title || 'do something');
 async function onPermission(p) {
   if (permits.has(p.sessionId)) return permits.get(p.sessionId)(p); // a hidden task's question: its own wording, its chat
   // a question goes to the chat that owns its session – never to whichever chat was touched last
   let at = bySession.get(p.sessionId);
   if (!at) {
     const conv = state.convs.find((x) => x.acp?.sessionId === p.sessionId);
-    if (conv) at = { conv, phone: !!PHONE[conv.acp.agentId] };
+    if (conv) at = { conv, phone: !!PHONE[conv.acp.agentId], folder: PHONE[conv.acp.agentId] ? await chatFolder(conv).catch(() => '') : '' };
   }
   if (!at) {
     logError('claudecode', 'A permission question came from a session no chat owns – answered "cancelled"', { session: p.sessionId });
@@ -531,16 +588,20 @@ async function onPermission(p) {
   }
   const opts = p.options || [];
   if (!opts.length) return null;
-  const bypass = at.phone && bypassPick(at.conv, at.conv.acp?.agentId, p);
+  const bypass = at.phone && bypassPick(at.conv, at.conv.acp?.agentId, p, at.folder);
   if (bypass) return bypass;
-  const title = p.toolCall?.title || 'do something';
+  const title = questionOf(at.conv.acp?.agentId, p, at.folder);
   // decision 508: Stop (and the end of the turn) takes the question away – it stayed on screen, and came before the
   // next turn's questions with an answer the agent no longer waited for
   let ac = askAborts.get(at.conv.id);
   if (!ac) askAborts.set(at.conv.id, (ac = new AbortController()));
   const ans = await hooks.askUser({ questions: [{ question: `${at?.phone ? `${nameOf(at.conv)} wants to` : 'The agent on your PC wants to'}: ${title}`, options: opts.map((o) => o.name) }], convId: at?.conv.id, convTitle: at?.conv.title || 'PC agent', signal: ac.signal }).catch(() => null);
-  const pick = opts.find((o) => o.name === ans?.[0]);
-  return pick?.optionId || null;
+  const { optionId, say } = pickAnswer(opts, ans?.[0]);
+  if (say && !ac.signal.aborted) {
+    hooks.queueText?.(at.conv, say); // what you typed instead of a yes or no: your next message (decision 607)
+    toast(`Not allowed – your answer is sent when ${at.phone ? nameOf(at.conv) : 'the agent'} is done with this turn`, 4500);
+  }
+  return optionId;
 }
 
 /**
@@ -562,6 +623,7 @@ hooks.ccTask = async (conv, { task, model = '', effort = '', signal, onProgress 
   if (agentId === AGENT_ID) await hooks.ccSyncSkills?.().catch(() => {});
   const handle = newHandle();
   mcpChats.set(handle, { conv, origin: ORIGIN_MODEL });
+  if (toolsOn(conv)) await renewExpiring(state.settings.mcpServers);
   // the chat's own session's shape, with this task's handle and tools (origin: without ask_model)
   const { toolNames, mcpServers, meta } = ccSessionArgs(conv, agent, ORIGIN_MODEL, handle);
   const stopTools = () => {
@@ -573,13 +635,13 @@ hooks.ccTask = async (conv, { task, model = '', effort = '', signal, onProgress 
     const r = await runClaudeCodeTask({
       client: c.client,
       watch: (sid, fn) => (fn ? watchers.set(sid, fn) : watchers.delete(sid)),
-      permit: (sid, fn) => (fn ? permits.set(sid, (q) => bypassPick(conv, agentId, q) || fn(q)) : permits.delete(sid)),
+      permit: (sid, fn) => (fn ? permits.set(sid, (q) => bypassPick(conv, agentId, q, folder) || fn({ ...q, toolCall: { ...q.toolCall, title: questionOf(agentId, q, folder) } })) : permits.delete(sid)),
       ask: (question, options, sig) => hooks.askUser({ questions: [{ question, options }], convId: conv.id, convTitle: conv.title || 'a chat', signal: sig }).then((a) => a?.[0]),
       cwd,
       task,
       model,
       effort: effort || '',
-      systemPrompt: taskSystemPrompt({ toolsLine: toolsLine(toolNames, folder, agentId === AGENT_ID), cwd: folder }),
+      systemPrompt: taskSystemPrompt({ toolsLine: [toolsLine(toolNames, folder, agentId === AGENT_ID), agentId === CODEX_ID ? CODEX_NOTE : ''].filter(Boolean).join('\n\n'), cwd: folder }),
       mcpServers,
       meta,
       signal,
@@ -587,7 +649,7 @@ hooks.ccTask = async (conv, { task, model = '', effort = '', signal, onProgress 
       name: kind.name,
     });
     // pictures it made for the task: into the chat's files, and named there (decision 595)
-    const pics = agentId === AGY_ID && folder ? agyPictures([{ t: 'tool', title: 'image', output: r.text }, ...(r.outputs || []).map((o) => ({ t: 'tool', ...o }))]) : [];
+    const pics = agentId !== AGENT_ID && folder ? agyPictures([{ t: 'tool', title: 'image', output: r.text }, ...(r.outputs || []).map((o) => ({ t: 'tool', ...o }))]) : [];
     if (pics.length) {
       const got = await agyCopyPictures(pics, folder).catch(() => ({}));
       r.text = movedPictures(r.text, got);
@@ -610,7 +672,7 @@ hooks.ccTask = async (conv, { task, model = '', effort = '', signal, onProgress 
  * a hidden session with no tools at all (Claude Code only writes text), closed afterwards. One at a time: every job is
  * a Claude Code process under proot, and several at once would only slow each other down.
  */
-const textQueues = { [AGENT_ID]: Promise.resolve(), [AGY_ID]: Promise.resolve() }; // one job at a time per agent
+const textQueues = Object.fromEntries([AGENT_ID, ...PHONE_AGENTS.map((a) => a.id)].map((id) => [id, Promise.resolve()])); // one job at a time per agent
 /**
  * A one-off session's own folder (decision 553): /chats/<name>, so Claude Code keeps its record under its own project
  * (~/.claude/projects/-chats-<name>), not under /root's with the terminal's sessions. `clear()` deletes that record –
@@ -625,15 +687,15 @@ async function scratchFolder(name) {
 }
 hooks.ccScratchFolder = scratchFolder;
 export const JOBS_FOLDER = 'cc-jobs';
-const AGY_JOBS_FOLDER = 'agy-jobs';
 const CC_TEXT_LIMIT_MS = globalThis.__ocmCcTextLimitMs || 5 * 60 * 1000;
-setCcTextRunner(({ value, messages, agy = false }, h) => {
-  // Antigravity (decision 594): the user's own choice, off unless they switched it on – checked here for every job
-  if (agy && !hooks.agyJobsOn?.()) {
-    queueMicrotask(() => h.onError?.(new Error('Background jobs on Antigravity are switched off (Settings › Account & models › Antigravity in Linux)')));
+setCcTextRunner(({ value, messages, agentId = '', effort = '' }, h) => {
+  const other = phoneAgent(agentId);
+  // Antigravity (decision 594), Codex (601): the user's own choice, off unless they switched it on – checked here for every job
+  if (other && !hooks.phoneAgents?.[other.id]?.jobsOn()) {
+    queueMicrotask(() => h.onError?.(new Error(`Background jobs on ${other.name} are switched off (Settings › Account & models › ${other.name} in Linux)`)));
     return { cancel() {} };
   }
-  const id = agy ? AGY_ID : AGENT_ID;
+  const id = other?.id || AGENT_ID;
   const { name, ensure, says } = PHONE[id];
   const ac = new AbortController();
   const job = async () => {
@@ -646,19 +708,20 @@ setCcTextRunner(({ value, messages, agy = false }, h) => {
     const { system, task } = flattenForCc(messages);
     // its own folder, its record deleted before (a line written after the last clear) and after (decision 553): jobs run
     // one at a time, so no other job's session is in it
-    // Antigravity keeps its own history, which is not the app's to delete
-    const scratch = agy ? { ...(await scratchFolder(AGY_JOBS_FOLDER)), clear: async () => {} } : await scratchFolder(JOBS_FOLDER);
+    // Antigravity keeps its own history, which is not the app's to delete; Codex keeps none of these (ephemeral, below)
+    const scratch = other ? { ...(await scratchFolder(other.jobsFolder)), clear: async () => {} } : await scratchFolder(JOBS_FOLDER);
     await scratch.clear();
     const r = await runClaudeCodeTask({
       client: c.client,
       watch: (sid, fn) => (fn ? watchers.set(sid, fn) : watchers.delete(sid)),
       permit: (sid, fn) => (fn ? permits.set(sid, fn) : permits.delete(sid)),
-      ask: async () => null, // Claude Code has no tools here; Antigravity's cannot be taken away, so what it asks for is refused
+      ask: async () => null, // Claude Code has no tools here; the others' cannot be taken away, so what it asks for is refused
       cwd: scratch.cwd || agent.cwd || '/root',
       task,
       model: value && value !== 'default' ? value : '',
+      effort: effort || '',
       systemPrompt: [system, 'This is a background text job for the Chronicle app: answer with the requested text only, without tools.'].filter(Boolean).join('\n\n'),
-      ...(agy ? {} : { meta: { claudeCode: { options: { tools: [] } } } }),
+      ...(other ? (id === CODEX_ID ? { meta: { codex: { ephemeral: true } } } : {}) : { meta: { claudeCode: { options: { tools: [] } } } }),
       signal: ac.signal,
     }).finally(() => scratch.clear());
     if (r.cancelled) throw new Error('Stopped');
@@ -702,18 +765,31 @@ hooks.agentPreview = (conv) => {
     note: conv.acp.sessionId ? 'The session is already running: it keeps the prompt it started with (a changed prompt starts a new one).' : 'The first message starts a session with this prompt.',
   };
 };
+/** The agent's own slash command a message starts with ("/compact" → "compact"), or ''. */
+hooks.agentCommand = (conv, text) => {
+  const kind = PHONE[conv?.acp?.agentId];
+  const word = kind === PHONE[AGENT_ID] || kind === PHONE[CODEX_ID] ? /^\/([\w:.-]+)(?:\s|$)/.exec(typeof text === 'string' ? text.trim() : '')?.[1] || '' : '';
+  if (!word) return '';
+  const known = kind === PHONE[CODEX_ID] ? CODEX_COMMANDS.some((x) => x.name === word) : ['compact', 'context', 'usage', 'cost', 'clear', 'init', 'review'].includes(word) || (hooks.ccCommands?.() || []).some((x) => x?.name === word);
+  return known ? word : '';
+};
 /**
  * opts.say: what goes to the session instead of your last message (decision 287) – a "carry on" with nothing typed,
  * which adds no message to the chat. opts.guidance: a /guide note for this reply, sent with it. opts.proactive: the
  * chat writes first (decision 392) – the reply is marked as such, so it waits for you before writing first again.
  * opts.extend: with say, Continue on the last reply (decision 396) – the session's answer is added to that reply.
+ * opts.as: the member of a group who speaks (guest: somebody else you @mentioned); midway: others answer after it; out.run: this run, to see whether it was stopped.
+ * opts.quiet: a scheduled check that is taken back out when it found nothing – nothing is learned from it (608).
  */
-hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, extend = false } = {}) => {
+hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, extend = false, quiet = false, alts = null, as = null, guest = false, midway = false, out = null } = {}) => {
+  as = hooks.groupAgent?.(conv) ? as || hooks.groupSpeaker(conv) : null; // a group: whose turn it is (decision 622)
   let agent = agents().find((a) => a.id === conv.acp.agentId);
   // a turn Claude Code took by itself is over once you send (decision 284)
   finishAuto(conv.acp?.sessionId);
   // the turn begins: the last turn's entry is dropped, so history replayed by a session/load cannot land in a finished reply
   bySession.delete(conv.acp?.sessionId);
+  for (const k of ['resumeAt', 'resumeOf', 'resumeOffer']) delete conv[k]; // a new reply replaces any planned retry (decision 608)
+  let failed = null; // the error it ended with
   // a chat that picked Claude Code in the model picker: the bridge is started on the first message (no card needed)
   const kind = PHONE[conv.acp.agentId]; // Claude Code or Antigravity in the phone's Linux; none: an agent on a PC
   const who = kind?.name || 'the agent';
@@ -723,7 +799,7 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
   // (a reply of the normal model with tool steps has no parts to add to: that one gets a new message)
   const tail = conv.messages.at(-1);
   const ext = extend && say && tail?.role === 'assistant' && (Array.isArray(tail.acpParts) || !tail.rounds?.length) ? tail : null;
-  const msg = ext || { role: 'assistant', content: '', streaming: true, at: Date.now(), model: ccName ? (ccName.startsWith(who) ? who : `${who} · ${ccName}`) : agent?.name || (picked ? who : 'PC agent'), personaId: conv.personaId, acpParts: [], ...(proactive ? { proactive: true } : {}) };
+  const msg = ext || { role: 'assistant', content: '', streaming: true, at: Date.now(), model: ccName ? (ccName.startsWith(who) ? who : `${who} · ${ccName}`) : agent?.name || (picked ? who : 'PC agent'), personaId: as?.id || conv.personaId, acpParts: [], ...(as && guest ? { guest: true } : {}), ...(proactive ? { proactive: true } : {}), ...olderVersions(alts) };
   if (ext) {
     if (!Array.isArray(ext.acpParts)) ext.acpParts = ext.content ? [{ t: 'text', s: ext.content }] : [];
     if (ext.content && !/\s$/.test(ext.content)) ext.acpParts.push({ t: 'text', s: ' ' });
@@ -744,6 +820,7 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
       wake();
     },
   };
+  if (out) out.run = run;
   const stopP = stopped.then(() => Promise.reject(STOPPED));
   stopP.catch(() => {}); // only ever awaited through step()
   const step = (p) => Promise.race([p, stopP]);
@@ -757,6 +834,13 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
     const late = new Promise((_, rej) => (t = setTimeout(() => rej(new Error(`${what} did not finish in ${secs} s`)), secs * 1000)));
     return step(Promise.race([p, late]).finally(() => clearTimeout(t)));
   };
+  // a session being made that nobody waits for any more (Stop, a timeout) is closed when it arrives (decision 607): each
+  // one left a process of a few hundred MB in Linux until the restart
+  const session = (client, p, secs, what) =>
+    within(p, secs, what).catch((e) => {
+      p.then((nid) => typeof nid === 'string' && client.closeSession?.(nid)).catch(() => {});
+      throw e;
+    });
   let watch = null;
   // 🩺 how long each step took (decision 251): kept in the Timing history when Timings is on
   const timing = { who, t0: performance.now(), marks: [], first: 0, others: [...state.runs.keys()].filter((id) => id !== conv.id && state.convs.find((x) => x.id === id)?.acp).length };
@@ -777,8 +861,11 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
   let reached = false; // the message reached the agent's session (any agent: `sent` is Claude Code's only)
   let turnNext = null; // what this session has of the roleplay context once this message is sent (decision 403)
   let compacting = false; // a /compact: what the session had of it is summarised away
+  let asCommand = false; // a slash command it answers itself (/usage): no reply of the story or the persona
+  let prefill = ''; // what this reply was asked to start with (decision 608)
+  let cutShort = false; // it was stopped before its end
   let resets = 0; // compactions seen before this message (one during it: its record is not kept)
-  let made = []; // decision 595: the pictures Antigravity made this turn, copied into the chat's files
+  let made = []; // decision 595: the pictures Antigravity or Codex made this turn, copied into the chat's files
   let again = ''; // decision 595: the last message answered anew in the same session – what the session is told first
   const liAt = say ? null : conv.messages.findLast((m) => m.role === 'user'); // the user message this reply answers, pinned before any step (edits mid-turn must not retarget it)
   try {
@@ -787,7 +874,7 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
     if (picked || agent.phone) {
       stage(`starting ${who}…`);
       const wasUp = !!clients.get(conv.acp.agentId) && !clients.get(conv.acp.agentId).client.closed;
-      await within(Promise.resolve(kind?.ensure()), 180, `Starting ${who}`);
+      await within(Promise.resolve(kind?.ensure(conv)), 180, `Starting ${who}`);
       mark(wasUp ? `${who} was running` : `${who} started (it was not running)`);
       agent = agents().find((a) => a.id === conv.acp.agentId) || agent;
       if (!agent) throw new Error('it did not start');
@@ -809,6 +896,7 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
     if (cc) {
       if (kind === PHONE[AGENT_ID]) await within(Promise.resolve(hooks.ccSyncSkills?.()).catch(() => {}), 60, 'Copying the skills').catch((e) => (e === STOPPED ? Promise.reject(e) : null));
       mark('skills copied');
+      await step(renewExpiring(toolsOn(conv) ? state.settings.mcpServers : []));
       ({ toolNames, mcpServers, meta } = ccSessionArgs(conv, agent));
       if (folder) {
         stage("syncing this chat's files with Linux…");
@@ -831,6 +919,12 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
     // why a new session starts, when one does (decision 234): said in the reply and kept in the error log – it costs the
     // whole chat as context again, so "the chat changed" must not stand in for every reason
     let why = '';
+    // an MCP server's sign-in was renewed since this session was handed it: opened again with the new one (decision 607)
+    if (sid && c.client.sessions?.has(sid) && handed.has(sid) && handed.get(sid) !== signIns(mcpServers) && c.client.info?.agentCapabilities?.sessionCapabilities?.resume && !bgOf(conv.id).some(bgLive)) {
+      c.client.sessions.delete(sid);
+      await step(Promise.resolve(c.client.closeSession?.(sid)).catch(() => {}));
+      mark("session closed to give it an MCP server's new sign-in");
+    }
     if (sid && !c.client.sessions?.has(sid)) {
       // Claude Code was started again (Android stops the app's Linux after a while in the background), or the app was:
       // the session is still on disk – reopened by session/load, else session/resume
@@ -846,6 +940,7 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
       const a = skipLoad && !resumeFirst ? { ok: false } : await tryBack(first);
       const b = a.ok ? a : skipLoad && resumeFirst ? { ok: false } : await tryBack(second);
       mark(b.ok ? 'earlier session reopened' : 'earlier session could not be reopened');
+      handed.delete(sid);
       if (!b.ok) {
         const err = a.err || b.err || '';
         why = `${idleClosed.has(sid) ? "This chat's session had been closed to save memory while you were away, and Claude Code could not reopen it" : `${who} had been restarted (Android stops the app's Linux after a while in the background) and could not reopen this chat's session`}${err ? ` (${err.slice(0, 160)})` : c.client.info?.agentCapabilities?.loadSession || c.client.info?.agentCapabilities?.sessionCapabilities?.resume ? '' : ` – this ${who} cannot reopen sessions`}`;
@@ -856,9 +951,16 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
     // bridge's port and this run's handle, which are new after every restart – and a session reopened later is handed
     // the new address anyway (decision 235). Tools sorted: a different order is no change.
     const servers = mcpServers.map((x) => (x.name === SERVER ? x.name : x.name + '@' + (x.url || x.args?.join(' ') || ''))).sort().join(',');
-    const shape = cc ? [cwd, [...toolNames].sort().join(','), servers] : [];
+    // decision 608: and the servers' tools you switched off – a session keeps the list it started with, so one switched
+    // off (here or in Settings) went on being offered in a running chat
+    const deny = [...(meta?.claudeCode?.options?.disallowedTools || [])].sort().join(',');
+    const shapeOf = (srv) => (cc ? [cwd, [...toolNames].sort().join(','), srv] : []);
     // 'v2:' marks this form (folder | tools | servers, each on its own): an earlier one-piece form is told apart by it
-    const sig = sigOf(persona) + (cc ? '#v2:' + shape.map(sigOf).join('|') : '');
+    const sigWith = (srv) => sigOf(persona) + (cc ? '#v2:' + shapeOf(srv).map(sigOf).join('|') : '');
+    const sig = sigWith(servers + (deny ? '!' + deny : ''));
+    // a session from before 608 is taken as it is: updating the app should not cost a copy
+    if (sid && cc && deny && !conv.acp.denyIn && conv.acp.promptSig === sigWith(servers)) conv.acp.promptSig = sig;
+    if (cc) conv.acp.denyIn = true;
     // a chat saved by an earlier version (its setup in one piece): taken as it is when the persona is the same – updating
     // the app should not cost a new session
     const old = String(conv.acp.promptSig || '').split('#');
@@ -883,7 +985,7 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
       if (cc && c.client.canFork && wf === nf && (c.client.takesSystemPrompt || was[0] === now[0])) {
         stage(`${why} – copying the session with the new setup…`);
         try {
-          const nid = await within(c.client.forkSession(sid, null, cwd, { systemPrompt: persona, mcpServers, meta: metaOf(sid) }), 120, 'Copying the session');
+          const nid = await session(c.client, c.client.forkSession(sid, null, cwd, { systemPrompt: persona, mcpServers, meta: metaOf(sid) }), 120, 'Copying the session');
           keepSys(conv, sid, nid);
           c.client.closeSession?.(sid).catch?.(() => {});
           endSessionTasks(sid); // decision 508: its background tasks went with it
@@ -894,7 +996,7 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
           conv.acp.sessionId = nid;
           conv.acp.promptSig = sig;
           mark(`session copied with the new setup (${why})`);
-          msg.acpParts.push({ t: 'text', s: `_(${why[0].toUpperCase() + why.slice(1)}: the session was copied with the new setup – it keeps the conversation.)_\n\n` });
+          msg.acpParts.push({ t: 'text', app: true, s: `_(${why[0].toUpperCase() + why.slice(1)}: the session was copied with the new setup – it keeps the conversation.)_\n\n` });
           why = '';
         } catch (e) {
           if (e === STOPPED) throw e;
@@ -927,7 +1029,7 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
           priorSid = sid; // the session the fork replaces, rolled back to if the send fails
           // forked from the session the cursor belongs to – after an earlier fork that is the original one, which is closed
           // but whose stored history the adapter forks from (decision 255)
-          const nid = await within(c.client.forkSession(u.acpCursorSid || sid, u.acpCursor, cwd, { systemPrompt: persona, mcpServers, meta: metaOf(u.acpCursorSid || sid) }), 120, 'Going back in the session');
+          const nid = await session(c.client, c.client.forkSession(u.acpCursorSid || sid, u.acpCursor, cwd, { systemPrompt: persona, mcpServers, meta: metaOf(u.acpCursorSid || sid) }), 120, 'Going back in the session');
           keepSys(conv, u.acpCursorSid || sid, nid);
           c.client.closeSession?.(sid).catch?.(() => {});
           endSessionTasks(sid); // decision 508: its background tasks went with it
@@ -950,7 +1052,7 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
         stage('going back to before your last message…');
         try {
           priorSid = sid;
-          const nid = await within(c.client.forkSession(p.acpEnd.sid, p.acpEnd.cursor, cwd, { systemPrompt: persona, mcpServers, meta: metaOf(p.acpEnd.sid) }), 120, 'Going back in the session');
+          const nid = await session(c.client, c.client.forkSession(p.acpEnd.sid, p.acpEnd.cursor, cwd, { systemPrompt: persona, mcpServers, meta: metaOf(p.acpEnd.sid) }), 120, 'Going back in the session');
           keepSys(conv, p.acpEnd.sid, nid);
           c.client.closeSession?.(sid).catch?.(() => {});
           endSessionTasks(sid);
@@ -973,7 +1075,7 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
         stage('going back to this version of the reply…');
         try {
           priorSid = sid;
-          const nid = await within(c.client.forkSession(p.acpEnd.sid, null, cwd, { systemPrompt: persona, mcpServers, meta: metaOf(p.acpEnd.sid) }), 120, 'Going back in the session');
+          const nid = await session(c.client, c.client.forkSession(p.acpEnd.sid, null, cwd, { systemPrompt: persona, mcpServers, meta: metaOf(p.acpEnd.sid) }), 120, 'Going back in the session');
           keepSys(conv, p.acpEnd.sid, nid);
           c.client.closeSession?.(sid).catch?.(() => {});
           endSessionTasks(sid); // decision 508: its background tasks went with it
@@ -1008,7 +1110,7 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
       stage(why ? `${why} – starting a new session with the chat so far…` : 'starting a session…');
       // decision 598: your switch – the persona in Antigravity's system prompt, when it offers that
       const inSys = kind === PHONE[AGY_ID] && !!persona && pref('agySysPersona') === true && c.client.takesAppend;
-      sid = await within(c.client.newSession(cwd, { systemPrompt: persona, mcpServers, meta: inSys ? appendMeta(meta, persona) : meta }), 180, `Starting ${cc ? `a session with ${who}` : 'a session'}`);
+      sid = await session(c.client, c.client.newSession(cwd, { systemPrompt: persona, mcpServers, meta: inSys ? appendMeta(meta, persona) : meta }), 180, `Starting ${cc ? `a session with ${who}` : 'a session'}`);
       mark(why ? `new session started (${why.split(' (')[0].slice(0, 80)})` : 'new session started');
       if (inSys) keepSys(conv, null, sid);
       conv.acp.promptSig = sig;
@@ -1017,22 +1119,23 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
       freshSid = sid;
       freshClient = c.client;
       if (why && li > 0) {
-        msg.acpParts.push({ t: 'text', s: `_(A new ${cc ? who : 'agent'} session: ${why}. It was given the chat so far as context.)_\n\n` });
-        logError(cc ? 'claudecode' : 'reply', `New session for "${conv.title || 'a chat'}": ${why}`, { conv: conv.id, title: conv.title });
-      } else if (conv.acp.sessionId && !picked && !agent.phone) msg.acpParts.push({ t: 'text', s: `_(A new session on the PC – it does not remember the earlier turns.)_\n\n` });
+        msg.acpParts.push({ t: 'text', app: true, s: `_(A new ${cc ? who : 'agent'} session: ${why}. It was given the chat so far as context.)_\n\n` });
+        logError(cc ? 'claudecode' : 'reply', `New session for "${logTitle(conv)}": ${why}`, { conv: conv.id, title: logTitle(conv, '') });
+      } else if (conv.acp.sessionId && !picked && !agent.phone) msg.acpParts.push({ t: 'text', app: true, s: `_(A new session on the PC – it does not remember the earlier turns.)_\n\n` });
       conv.acp.sessionId = sid;
     }
     if (picked) {
       // the model picked for this chat, then the 🧠 effort for it (when that model has effort levels)
       // decision 596: back on the agent's own pick, the model the session started with is set again (it went on with the
       // one picked before, under the other name)
-      if (fresh && kind === PHONE[AGY_ID]) {
+      if (fresh && phoneAgent(agent.id)) {
         conv.acp.ownModel = readConfig(c.client.configs.get(sid)).model;
         delete conv.acp.ownEffort;
       }
-      const ms = modelStep(c.client.configs.get(sid), conv.acp.model || (kind === PHONE[AGY_ID] ? conv.acp.ownModel : ''));
+      const ms = modelStep(c.client.configs.get(sid), conv.acp.model || (phoneAgent(agent.id) ? conv.acp.ownModel : ''));
       if (ms) await step(c.client.setConfigOption(sid, ...ms));
-      const want = state.settings.effort?.[`${kind.key}${conv.acp.model || 'default'}`];
+      // the roleplay preset's own effort first, as on any other model (decision 608)
+      const want = hooks.agentEffort?.(conv)?.effort || state.settings.effort?.[`${kind.key}${conv.acp.model || 'default'}`];
       let eff = effortStep(c.client.configs.get(sid), want);
       // decision 595: an agent with no "default" among its levels (Antigravity): the level it had before yours is put
       // back when you choose Default again
@@ -1048,12 +1151,22 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
       // decision 536: the last reply fell back to another model; your pick is set again for this one – and it says so
       if (ms && conv.acp.fellBack) msg.backFrom = conv.acp.fellBack.to;
       delete conv.acp.fellBack;
-      startModel = readConfig(c.client.configs.get(sid)).model;
+      const cfgNow = readConfig(c.client.configs.get(sid));
+      startModel = cfgNow.model;
+      // the picked model is not offered any more: another one answers, so the reply says that one's name (decision 607)
+      const asked = conv.acp.model;
+      if (asked && asked !== 'default' && cfgNow.models.length && !cfgNow.models.some((o) => o.value === asked) && cfgNow.model !== asked) {
+        const name = cfgNow.models.find((o) => o.value === cfgNow.model)?.name || cfgNow.model || 'its default model';
+        if (conv.acp.notOffered !== asked) msg.acpParts.push({ t: 'text', app: true, s: `_(${kind.modelName(asked)} is not offered by ${who} now – ${name} answers. Pick another one in the model list.)_\n\n` });
+        conv.acp.notOffered = asked;
+        msg.model = labelled(conv, name);
+      } else delete conv.acp.notOffered;
     }
+    if (!handed.has(sid)) handed.set(sid, signIns(mcpServers));
     (c.client.sessions ||= new Set()).add(sid);
     // a chat started from the Claude Code card records cursors too (decision 508: only one that picked a Claude Code model
     // did, so Retry or an edit there always started a new session with the chat as text)
-    bySession.set(sid, { conv, msg, phone: !!agent.phone, timing, user: cc && !say ? conv.messages[li] : null, startModel });
+    bySession.set(sid, { conv, msg, phone: !!agent.phone, folder, timing, user: cc && !say ? conv.messages[li] : null, startModel });
     entryKey = sid;
     onStop = () => {
       c.client.cancel(sid);
@@ -1064,19 +1177,28 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
     const last = say ? null : conv.messages[li];
     // a chat that comes to Claude Code with messages already in it: the new session gets them as context
     // a roleplay: what this reply needs now (world info the last messages trigger, author's note…) goes with the message
-    // Claude Code's own slash command (/compact, /context…) goes as it was typed: a time line or roleplay context in front
+    // Claude Code's (or Codex's) own slash command (/compact, /context…) goes as it was typed: a time line or roleplay context in front
     // of it made it a plain message, which Claude Code answered instead of running the command (decision 403)
     const typed = String(say || last?.content || '').trim();
-    const word = !say && kind === PHONE[AGENT_ID] ? /^\/([\w:.-]+)(?:\s|$)/.exec(typed)?.[1] : '';
-    const command = !!word && (['compact', 'context', 'usage', 'cost', 'clear', 'init', 'review'].includes(word) || ((kind === PHONE[AGENT_ID] && hooks.ccCommands?.()) || []).some((x) => x?.name === word));
+    const word = say ? '' : hooks.agentCommand(conv, typed);
+    const command = !!word;
     compacting = command && word === 'compact';
+    asCommand = command && ['compact', 'context', 'usage', 'cost', 'clear', 'status'].includes(word);
     // a roleplay: the parts of it the session already has unchanged are not sent again (decision 403)
-    if (cc && !command) await hooks.readyLore?.(conv);
-    const full = cc && !command ? hooks.rpTurnContext?.(conv) : null;
+    if (cc && !command) await step(Promise.resolve(hooks.readyLore?.(conv)));
+    // decision 608: a new session that cannot be given all of the chat needs its story memory
+    if (fresh && conv.acp) {
+      if (earlierIsCut(before)) conv.acp.cut = true;
+      else delete conv.acp.cut;
+    }
+    if (cc && !command) hooks.readyAgentMemory?.(conv, as);
+    const full = cc && !command ? hooks.rpTurnContext?.(conv, { as, extend: !!ext, goOn: !!ext || (!!say && !as), first: conv.acp.turnSent?.sid !== sid || (!!as && !conv.acp.turnSent.met?.[as.id]) }) : null;
+    prefill = full?.prefill || '';
     const trimmed = full?.pieces ? trimTurn(full, conv.acp.turnSent, sid, repeatEvery(pref('ccRpRepeat'))) : null;
     turnNext = trimmed?.next || null;
+    if (as && turnNext) turnNext.met = { ...(conv.acp.turnSent?.sid === sid ? conv.acp.turnSent.met : {}), [as.id]: 1 }; // who spoke in it: each gets their best memories at their first turn
     resets = conv.acp.turnResets || 0;
-    const turn = trimmed || full;
+    const turn = trimmed ? { ...trimmed, rp: full.rp, last: full.last } : full;
     // messages of the user whose reply never reached Claude Code (stopped, or a step timed out before sending): they go
     // with this one, instead of counting as "the chat changed" and costing a new session (decision 252)
     // decision 497: files attached to a message go with it, as they do to any other model – they were left out, so
@@ -1090,7 +1212,14 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
       return [...blocks, String(m?.content || ''), pics(m)].filter((x) => x.trim()).join('\n\n');
     };
     const missed = fresh ? [] : conv.messages.slice(0, Math.max(0, li)).filter((m) => m.acpUnsent && m.role === 'user' && (String(m.content || '').trim() || m.files?.length || m.imagePaths?.length));
-    const missedText = missed.length ? `[Earlier message${missed.length > 1 ? 's' : ''} of mine that did not reach you – the reply was stopped before it was sent:\n${missed.map((m) => withFiles(m).trim()).join('\n\n')}]\n\n` : '';
+    // going back to before this message: what went along with it then goes along again (decision 607)
+    const along = forked && last?.acpWith ? last.acpWith : '';
+    if (forked && last && last.acpFolderWas !== undefined) conv.acp.folderSaid = last.acpFolderWas;
+    const missedText = along + (missed.length ? `[Earlier message${missed.length > 1 ? 's' : ''} of mine that did not reach you – the reply was stopped before it was sent:\n${missed.map((m) => withFiles(m).trim()).join('\n\n')}]\n\n` : '');
+    // what the app's /review found since the last message: told with this one. It made the session start anew, with the
+    // whole chat sent again (decision 617)
+    const asides = fresh ? [] : conv.messages.slice(0, Math.max(0, li)).filter((m) => m.acpAside === true && m.role === 'assistant' && m.content?.trim());
+    const asideText = asides.length ? `[From the Chronicle app: the user had it review the code meanwhile. What it found:\n${asides.map((m) => m.content.trim().slice(0, 8000)).join('\n\n')}]\n\n` : '';
     const note = guidance.trim() ? `\n\n[For this reply only – follow it, never mention it: ${guidance.trim()}]` : '';
     // the phone folder linked, changed or let go since the session was last told (decision 480): said with this message,
     // not in the session's prompt – a new prompt cost a new session with the whole chat sent again
@@ -1100,8 +1229,8 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
     // Claude Code is told today's date, not the time: each message says when it was sent, in the user's time (decision 289)
     // – not in a roleplay: the story keeps its own time, and the real one only pulled it out (decision 552)
     const clock = cc && !command && !convIsRp(conv) ? sentLine() + '\n' : '';
-    const said = command && !missedText ? typed : clock + withTurn(turn, again + folderNote + missedText + (say || (command ? last?.content || '' : withFiles(last))) + note);
-    const names = hooks.rpCharName?.(conv) ? { userName: userName(conv), charName: hooks.rpCharName(conv) } : {};
+    const said = command && !missedText && !asideText ? typed : clock + withTurn(turn, again + folderNote + asideText + missedText + (say || (command ? last?.content || '' : withFiles(last))) + note);
+    const names = hooks.rpCharName?.(conv) ? { userName: userName(conv), charName: hooks.rpCharName(conv), ...(as ? { nameOf: (m) => personaById(m.personaId)?.name || '' } : {}) } : {};
     let text = (picked || agent.phone) && fresh ? withEarlierTurns(conv.messages.slice(0, Math.max(0, li)).map((m) => (m.acpParts?.length ? { ...m, content: agentReplyText(m.acpParts) } : m.role === 'user' && (m.files?.length || (folder && m.imagePaths?.length)) ? { ...m, content: withFiles(m) } : m)), said, undefined, names) : said;
     // an agent that takes no system prompt: the persona at the top of the session's first message instead
     const hasPersona = c.client.takesSystemPrompt || sysHas(conv, sid);
@@ -1135,33 +1264,52 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
     const onSent = () => {
       sent = cc;
       reached = true;
-      for (const m of conv.messages.slice(0, Math.max(0, li))) if (m.role === 'user') delete m.acpUnsent; // they reach it now
+      for (const m of conv.messages.slice(0, Math.max(0, li))) if (m.acpAside) m.acpAside = 'told';
+        else if (m.role === 'user') delete m.acpUnsent; // they reach it now
+      if (last?.role === 'user') {
+        delete last.acpWith;
+        delete last.acpFolderWas;
+        if (missedText && !fresh) last.acpWith = missedText;
+        if (folderNote) last.acpFolderWas = conv.acp.folderSaid || '';
+      }
       if (last?.role === 'user') last.acpSigBefore = historySig(conv.messages.slice(0, li)); // the chat before it, as the session has it
       // the session's last turn is this message's (decision 595); a carry-on is no message of its own
       if (last?.role === 'user') conv.acp.turnOf = { sid, sig: last.acpSigBefore, said: textSig(last.content) };
       else delete conv.acp.turnOf;
     };
+    if (run.stopped) throw STOPPED; // Stop while the message was put together: nothing is sent (decision 607)
     const r = await Promise.race([c.client.prompt(sid, text, { onSent }), stopped.then(() => new Promise((res) => setTimeout(() => res({ stopReason: 'cancelled', silent: true }), STOP_WAIT)))]);
+    cutShort = r?.stopReason === 'cancelled';
     if (r?.silent) delete conv.acp?.turnOf; // it never said it stopped: a stuck session is not asked again, a new one is started
-    if (r?.stopReason && r.stopReason !== 'end_turn') msg.acpParts.push({ t: 'text', s: `\n\n_(stopped: ${r.stopReason})_` });
+    if (r?.stopReason && r.stopReason !== 'end_turn') msg.acpParts.push({ t: 'text', app: true, s: `\n\n_(stopped: ${r.stopReason})_` });
   } catch (e) {
     if (e === STOPPED) {
-      if (!msg.acpParts.length) msg.acpParts.push({ t: 'text', s: '_(stopped before it was sent)_' });
+      if (!msg.acpParts.length) msg.acpParts.push({ t: 'text', app: true, s: '_(stopped before it was sent)_' });
     } else if (ext) toast(`Continue failed: ${kind ? kind.says(e) : e.message}`, 5000); // the reply itself stays as it was
-    else msg.error = kind ? kind.says(e) : `The agent on your PC: ${e.message}`;
-    if (msg.error) logError(picked || agent?.phone ? 'claudecode' : 'reply', msg.error, { conv: conv.id, title: conv.title, model: msg.model });
+    else {
+      msg.error = kind ? kind.says(e) : `The agent on your PC: ${e.message}`;
+      failed = e;
+    }
+    if (msg.error) logError(picked || agent?.phone ? 'claudecode' : 'reply', msg.error, { conv: conv.id, title: logTitle(conv, ''), model: msg.model });
   } finally {
     // also of a turn you stopped or that failed (decision 596); a Linux that does not answer holds the end up only so long
-    if (folder && kind === PHONE[AGY_ID]) made = await Promise.race([bringPictures(conv, msg, folder).catch(() => []), new Promise((res) => setTimeout(() => res([]), 8000))]);
+    if (folder && phoneAgent(agent?.id)) made = await Promise.race([bringPictures(conv, msg, folder).catch(() => []), new Promise((res) => setTimeout(() => res([]), 8000))]);
     clearInterval(watch);
     dropQuestions(conv.id); // a question of this turn is not left for the next one (decision 508)
     const pend = composing.get(msg);
     if (pend) { clearTimeout(pend); composing.delete(msg); } // the turn's own final compose replaces the pending one
-    msg.content = compose(msg);
     const endCursor = bySession.get(entryKey)?.endCursor; // where the turn ended in its session (decision 534)
     bySession.delete(entryKey); // the turn is over: a late chunk lands nowhere, not unseen in a finished reply
     lastEnd.set(entryKey, Date.now());
     touch(entryKey);
+    // decision 608: a roleplay's clean-ups and a mod's editReply, as on any other model – before the chat's fingerprint is
+    // kept below, or the next message would find "the chat changed" and start a new session
+    if (sent && !asCommand) {
+      const partial = run.stopped || cutShort || !!msg.error;
+      hooks.cleanAgentReply?.(conv, msg, { stopped: partial, prefill });
+      if (!partial && !quiet && !ext) await Promise.resolve(hooks.modEditAgent?.(conv, msg)).catch(() => false);
+    }
+    msg.content = compose(msg);
     msg.streaming = false;
     delete msg.note;
     // a Claude Code reply that never reached it: it and the message it answered are not part of what the session saw
@@ -1192,11 +1340,12 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
     if (sent && conv.acp && (picked || agent?.phone) && entryKey && conv.messages.at(-1) === msg) msg.acpEnd = { sid: entryKey, sig: conv.acp.seen, ...(endCursor ? { cursor: endCursor } : {}) };
     if (sent) noteEnd(conv, entryKey);
     if (sent && conv.acp && (turnNext || compacting)) {
+      if (compacting) conv.acp.cut = true;
       if (compacting || (conv.acp.turnResets || 0) !== resets) delete conv.acp.turnSent;
       else conv.acp.turnSent = turnNext;
     }
     hooks.endRun(conv, run, { finished: true });
-    for (const p of msg.acpParts || []) if (p.t !== 'text' && p.output) hooks.ciSaw?.(conv, p.output, p.at); // what it pushed (decision 591)
+    for (const p of msg.acpParts || []) if (p.t !== 'text' && (p.output || agent?.phone)) hooks.ciSaw?.(conv, p.output, p.at, agent?.phone && p.status === 'completed' ? { command: p.title } : {}); // what it pushed (decision 591)
     // what Claude Code wrote, into the chat's 📁 – after the reply is done (decision 254): a slow or stuck sync no
     // longer keeps the reply "writing" with Stop doing nothing; the next sync of this chat waits for it (bridge.js)
     if (folder) {
@@ -1205,28 +1354,30 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
         // with Git history on, what Claude Code changed this turn is a commit, as a model's reply is (decision 288)
         .then(() => made.length && showPictures(conv, msg, made))
         .then(() => sent && conv.git?.auto && hooks.gitAutoCommit?.(conv, msg))
-        .catch((e) => logError('claudecode', `Bringing ${who}'s files into the chat did not finish: ${e?.message || e}`, { conv: conv.id, title: conv.title }))
+        .catch((e) => logError('claudecode', `Bringing ${who}'s files into the chat did not finish: ${e?.message || e}`, { conv: conv.id, title: logTitle(conv, '') }))
         .finally(() => clearTimeout(t));
     }
     if (pref('perfTrace')) perfReport(...ccTimingReport(conv, timing, msg));
     persist(conv);
     if (state.current === conv) rerenderLast();
-    hooks.replyDone?.(msg);
-    if (sent && !msg.error && msg.content) hooks.livingLoreAfter?.(conv, msg); // the living lorebook (decision 290)
-    if (sent && (picked || agent?.phone)) hooks.afterAgentReply?.(conv, msg); // title, story memory, tracker (decision 400)
+    if (sent && !quiet && !msg.error) hooks.translateReply?.(conv, msg); // decision 613
+    if (!quiet) hooks.replyDone?.(msg);
+    if (failed && kind && (!say || as) && !quiet) hooks.planAgentResume?.(conv, msg, failed); // its plan's limit: tried again at the reset, if you want that
+    if (sent && !quiet && !msg.error && msg.content) hooks.livingLoreAfter?.(conv, msg); // the living lorebook (decision 290)
+    if (sent && !quiet && !asCommand && (picked || agent?.phone)) hooks.afterAgentReply?.(conv, msg, { midway }); // title, story memory, tracker (decision 400)
   }
   return msg;
 };
 
 const textSig = (s) => `${String(s || '').length}:${String(s || '').slice(0, 80)}${String(s || '').slice(-80)}`;
 /**
- * Pictures Antigravity made (decision 595): its image tool saves in its own folder, where neither 📁 nor the reply could
+ * Pictures Antigravity or Codex made (decisions 595, 601): their image tools save in their own folder, where neither 📁 nor the reply could
  * reach them. Copied into images/ of the chat's folder, and the reply names them there. → their paths in the workspace.
  */
 async function bringPictures(conv, msg, folder) {
   const paths = agyPictures(msg.acpParts);
   if (!paths.length) return [];
-  const got = await agyCopyPictures(paths, folder).catch((e) => (logError('antigravity', `Its pictures could not be copied into the chat's files: ${e?.message || e}`, { conv: conv.id, title: conv.title }), {}));
+  const got = await agyCopyPictures(paths, folder).catch((e) => (logError(phoneAgent(conv.acp?.agentId)?.key === 'codex' ? 'codex' : 'antigravity', `Its pictures could not be copied into the chat's files: ${e?.message || e}`, { conv: conv.id, title: logTitle(conv, '') }), {}));
   for (const p of msg.acpParts) {
     if (p.t === 'text') p.s = movedPictures(p.s, got);
     else if (p.output) p.output = movedPictures(p.output, got);
@@ -1269,7 +1420,7 @@ hooks.ccRpTestMessages = (conv) => {
   const msgs = conv.messages || [];
   const last = msgs[msgs.length - 1];
   const names = hooks.rpCharName?.(conv) ? { userName: userName(conv), charName: hooks.rpCharName(conv) } : {};
-  const said = withTurn(hooks.rpTurnContext?.(conv) || null, String(last?.content || ''));
+  const said = withTurn(hooks.rpTurnContext?.(conv, { first: true }) || null, String(last?.content || ''));
   const text = msgs.length > 1 ? withEarlierTurns(msgs.slice(0, -1), said, undefined, names) : said;
   return [
     { role: 'system', content: personaPrompt(conv) },
@@ -1278,6 +1429,9 @@ hooks.ccRpTestMessages = (conv) => {
 };
 
 export function withTurn(turn, body) {
+  if (turn?.last) return `${withTurn({ ...turn, last: '' }, body)}\n\n${turn.last}`; // a group: whose turn it is (decision 622)
+  // no roleplay: only what the app remembers (decision 608)
+  if (turn?.rp === false) return (turn.before?.trim() ? `[From the Chronicle app, not typed by the user: what it remembers that may fit this message]\n${turn.before.trim()}\n[End of what it remembers]\n\n` : '') + body;
   const before = turn?.before?.trim() ? `[Roleplay context for this reply – follow it, never mention it]\n${turn.before.trim()}\n[End of context]\n\n` : '';
   const after = turn?.after?.trim() ? `\n\n[How to write your reply – follow it, never mention it]\n${turn.after.trim()}\n[End]` : '';
   return before + body + after;
@@ -1291,7 +1445,7 @@ export function historySig(messages, { greetings = true } = {}) {
     // never reached the session (decisions 252, 254): neither the reply nor the message it answered – the message goes
     // with the next send, and until then the session's view of the chat is without both. The greeting counts (decision
     // 281): the session is given it, so another one picked after is a change; greetings: false is the form saved before
-    if ((!greetings && m.greeting) || m.acpUnsent) continue;
+    if ((!greetings && m.greeting) || m.acpUnsent || m.acpAside || (m.overview && m.hidden)) continue; // (an audio overview is only yours, decision 621; aside: the app's own /review, told below – decision 617)
     const t = `${m.role}|${m.hidden ? 1 : 0}|${m.content || ''}\n`;
     for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 16777619);
     n++;
@@ -1304,10 +1458,11 @@ export function historySig(messages, { greetings = true } = {}) {
  * (tools, rules) but speaks as the persona. The default assistant with no prompt adds nothing.
  */
 export function personaPrompt(conv, { tools = [], cwd = '', oldFolderLine = false } = {}) {
-  const claude = conv?.acp?.agentId !== AGY_ID; // Antigravity: without the lines on Claude Code's ToolSearch and skills
+  const claude = !phoneAgent(conv?.acp?.agentId); // Antigravity, Codex: without the lines on Claude Code's ToolSearch and skills
   // a one-on-one roleplay (decision 238): the character's roleplay prompt as this app builds it, the parts that stay
   // the same – the world info and author's note that change come with each message (rpTurn below)
-  const rp = hooks.rpSessionPrompt?.(conv);
+  const group = hooks.groupSessionPrompt?.(conv); // everyone in it, one turn each (decision 622)
+  const rp = !group && hooks.rpSessionPrompt?.(conv);
   if (rp) {
     const char = hooks.rpCharName?.(conv) || 'the character';
     return [
@@ -1332,7 +1487,10 @@ export function personaPrompt(conv, { tools = [], cwd = '', oldFolderLine = fals
         ? ` The phone folder "${conv.phoneFolder.name}" is linked to this chat.`
         : ' No phone folder is linked to this chat yet: phone_folder (action link) asks the user to pick one, and it stays linked in this chat.'
       : ' A phone folder can be linked to this chat: a message from the app says when one is, or phone_folder (action status) tells you; when none is, action link asks the user to pick one, and it stays linked in this chat.';
-  const line = toolsLine(tools, cwd, claude) + (tools.length ? folderLine : '');
+  const about = toolsLine(tools, cwd, claude) + (tools.length ? folderLine : '') + (conv?.acp?.agentId === CODEX_ID ? `${tools.length ? '\n\n' : ''}${CODEX_NOTE}` : '');
+  // the chat folder's own instructions (decision 614): part of the prompt, so changing them starts a new session, as a changed persona does
+  const line = [folderBlock(state.settings, conv), about].filter(Boolean).join('\n\n');
+  if (group) return [group, line].filter(Boolean).join('\n\n');
   if (!p || (!prompt && (p.id === 'general' || !p.name))) return line;
   const name = p.name || 'the assistant';
   return [
@@ -1381,7 +1539,7 @@ function renderAgents() {
 hooks.acpNewChat = (a) => {
   document.querySelectorAll('.sheet.open [data-close]').forEach((x) => x.click());
   newChat({ focus: true });
-  state.current.acp = { agentId: a.id, ...(a.id === AGY_ID ? { cc: true } : {}) }; // Antigravity: always the chat's own folder
+  state.current.acp = { agentId: a.id, ...(phoneAgent(a.id) ? { cc: true } : {}) }; // Antigravity, Codex: always the chat's own folder
   state.current.title = a.phone ? a.name : `🖥 ${a.name}`;
   updateHeader();
   renderConvList();
@@ -1405,7 +1563,7 @@ export function ccTimingReport(conv, timing, msg = {}) {
   const t0 = timing.t0;
   const end = performance.now();
   const s = (t) => `${((t - t0) / 1000).toFixed(1)} s`;
-  const lines = [`${timing.who || 'Claude Code'} reply in “${(conv.title || 'a chat').replace(/\s+/g, ' ').slice(0, 40)}”:`];
+  const lines = [`${timing.who || 'Claude Code'} reply in “${logTitle(conv).replace(/\s+/g, ' ').slice(0, 40)}”:`];
   let prev = t0;
   let slow = ['', 0];
   for (const [name, t] of timing.marks) {
@@ -1421,5 +1579,5 @@ export function ccTimingReport(conv, timing, msg = {}) {
   const thinking = timing.first ? timing.first - sentAt : 0;
   if (thinking > slow[1]) slow = [`${timing.who || 'Claude Code'} itself, until its first words`, thinking];
   const line = `first words after ${(firstMs / 1000).toFixed(1)} s · slowest: ${slow[0] || '–'} (${(slow[1] / 1000).toFixed(1)} s)${timing.others ? ` · ${timing.others} other at the same time` : ''}`;
-  return [lines.join('\n'), { label: `${timing.who || 'Claude Code'} reply – “${(conv.title || 'a chat').slice(0, 30)}”`, slow: firstMs >= 15000, line }];
+  return [lines.join('\n'), { label: `${timing.who || 'Claude Code'} reply – “${logTitle(conv).slice(0, 30)}”`, slow: firstMs >= 15000, line }];
 }

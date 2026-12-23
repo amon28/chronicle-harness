@@ -31,12 +31,12 @@ export function isClaudePrivate(p, home = '/root') {
 
 /**
  * The same for the user's Antigravity and Gemini CLI (decision 589): ~/.config/antigravity is where Antigravity keeps
- * secrets in files, ~/.gemini/oauth_creds.json is Gemini CLI's sign-in. Its sign-in proper goes to the system keyring.
+ * secrets in files, ~/.gemini/oauth_creds.json is Gemini CLI's sign-in. And OpenAI Codex's own (601): ~/.codex/auth.json. Its sign-in proper goes to the system keyring.
  */
-export const GOOGLE_PRIVATE = ['.config/antigravity', '.gemini/oauth_creds.json'];
+export const AGENT_PRIVATE = ['.config/antigravity', '.gemini/oauth_creds.json', '.codex/auth.json'];
 export function isAgentPrivate(p, home = '/root') {
   const n = norm(p);
-  return isClaudePrivate(p, home) || GOOGLE_PRIVATE.some((t) => n === `${home}/${t}` || n.startsWith(`${home}/${t}/`));
+  return isClaudePrivate(p, home) || AGENT_PRIVATE.some((t) => n === `${home}/${t}` || n.startsWith(`${home}/${t}/`));
 }
 
 /** A file name (anywhere, e.g. copied into a workspace) that is a copy of Claude Code's sign-in. */

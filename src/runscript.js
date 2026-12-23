@@ -3,18 +3,24 @@
 // intermediate results never enter the context. The program runs in a sandboxed iframe (opaque origin, no network,
 // no storage, no access to the app); every tool call goes through postMessage to the same runTool the assistant uses,
 // with the same checks.
+import { JAIL } from './jail.js';
 
 const fn = (name, description, properties, required = []) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
 
 export const SCRIPT_MAX_CALLS = 200;
 export const SCRIPT_TIMEOUT_S = 300;
 // what a script cannot call: talking to the user, nesting scripts or helpers, changing the plan or what is installed
-export const SCRIPT_BLOCKED = new Set(['run_script', 'claude_code', 'antigravity', 'ask_user', 'propose_plan', 'delegate', 'ralph_loop', 'goal', 'todo_write', 'schedule_task', 'start_chat', 'save_tool', 'save_mod', 'save_skill', 'edit_skill', 'save_persona', 'save_character', 'save_lorebook', 'save_stage', 'edit_persona', 'edit_lorebook', 'manage_mod', 'memory', 'saved_tools', 'shortcuts', 'manage_mcp', 'app_settings', 'manage_chats', 'phone_folder', 'reload_tools']);
+// helpers a script starts (tools.delegate, decision 615): they only read, a few at once, and not without end – each is
+// a model at work on the user's account
+export const SCRIPT_HELPERS_MAX = 12;
+export const SCRIPT_HELPERS_AT_ONCE = 3;
+export const SCRIPT_BLOCKED = new Set(['run_script', 'claude_code', 'antigravity', 'codex', 'ask_user', 'propose_plan', 'ralph_loop', 'goal', 'todo_write', 'schedule_task', 'start_chat', 'save_tool', 'save_mod', 'save_skill', 'edit_skill', 'save_persona', 'save_character', 'save_lorebook', 'save_stage', 'edit_persona', 'edit_lorebook', 'manage_mod', 'memory', 'saved_tools', 'shortcuts', 'manage_mcp', 'app_settings', 'manage_chats', 'phone_folder', 'reload_tools']);
 
-export const scriptDefs = () => [
+export const scriptDefs = ({ helpers = false } = {}) => [
   fn(
     'run_script',
-    'Run a short JavaScript program (async, in a sandbox without network) that calls your tools and prints a compact result – for repetitive work across many files or items: `for (const f of (await tools.glob_files({pattern:"src/**/*.js"})).paths) { … }` (glob_files also gives `paths`, the matching files as a list; its result text ends with notes after the "path<TAB>size" lines, so do not parse that text as file names). Call a tool with `await tools.NAME(args)` → `{ ok, result }` (result is the text you would get). print(...) / console.log(...) is what you get back; a returned value is printed too. Independent calls can run at once: `await Promise.all(paths.map((path) => tools.read_file({ path })))`. Use it when you would otherwise make three or more similar calls, or to keep only the part you need of a big result (a long listing, a large file, JSON); for one or two calls just call the tool.',
+    'Run a short JavaScript program (async, in a sandbox without network) that calls your tools and prints a compact result – for repetitive work across many files or items: `for (const f of (await tools.glob_files({pattern:"src/**/*.js"})).paths) { … }` (glob_files also gives `paths`, the matching files as a list; its result text ends with notes after the "path<TAB>size" lines, so do not parse that text as file names). Call a tool with `await tools.NAME(args)` → `{ ok, result }` (result is the text you would get). print(...) / console.log(...) is what you get back; a returned value is printed too. Independent calls can run at once: `await Promise.all(paths.map((path) => tools.read_file({ path })))`. Use it when you would otherwise make three or more similar calls, or to keep only the part you need of a big result (a long listing, a large file, JSON); for one or two calls just call the tool.' +
+      (helpers ? ` await tools.delegate({ task, tools: "read" }) starts a helper agent from the script (tools "none" or "read" only; ${SCRIPT_HELPERS_AT_ONCE} work at once, at most ${SCRIPT_HELPERS_MAX} in one script; their time does not count toward timeout_s): for one judgement per item over many items, when a pattern cannot decide it. Each helper costs tokens – filter with the other tools first.` : ''),
     {
       code: { type: 'string', description: 'The body of an async function. Example: const r = await tools.grep_files({ pattern: "TODO" }); print(r.result.split("\\n").length + " hits")' },
       timeout_s: { type: 'integer', description: `Most seconds it may run (default 120, at most ${SCRIPT_TIMEOUT_S})` },
@@ -74,7 +80,8 @@ export function scriptDocument(token, code) {
   );
 })();`;
   const body = shim.replace('/*CODE*/', () => String(code));
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'"></head><body><script>${body.replace(/<\/script/gi, '<\\/script')}</script></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'"></head><body><script>${JAIL}
+${body.replace(/<\/script/gi, '<\\/script')}</script></body></html>`;
 }
 
 /**
@@ -135,7 +142,7 @@ function iframeRunner(doc, onMessage, token) {
  * (an iframe in the app; tests pass their own).
  * → { ok, result, display }
  */
-export async function runScript(args, { callTool, signal, onStatus, runner = iframeRunner } = {}) {
+export async function runScript(args, { callTool, signal, onStatus, helpers = false, runner = iframeRunner } = {}) {
   const code = String(args.code || '');
   if (!code.trim()) throw new Error('code is required');
   const limitS = Math.max(1, Math.min(SCRIPT_TIMEOUT_S, Number(args.timeout_s) || 120));
@@ -143,6 +150,9 @@ export async function runScript(args, { callTool, signal, onStatus, runner = ifr
   const printed = [];
   let size = 0;
   const calls = [];
+  let helped = 0; // helpers started
+  let working = 0; // …and at work now
+  const queue = []; // …and waiting for one to finish
   const steps = []; // what the card shows: each call, what it was about, and whether it worked
   const startedAt = Date.now();
   return await new Promise((resolve) => {
@@ -152,6 +162,7 @@ export async function runScript(args, { callTool, signal, onStatus, runner = ifr
       if (finished) return;
       finished = true;
       clearTimeout(timer);
+      queue.splice(0).forEach((go) => go());
       signal?.removeEventListener?.('abort', onAbort);
       handle?.stop();
       const used = calls.length ? `[${calls.length} tool call${calls.length === 1 ? '' : 's'}: ${summarize(calls)}]` : '[no tool calls]';
@@ -160,7 +171,29 @@ export async function runScript(args, { callTool, signal, onStatus, runner = ifr
     };
     const onAbort = () => finish(false, '[stopped]');
     signal?.addEventListener?.('abort', onAbort);
-    const timer = setTimeout(() => finish(false, `[stopped: the script ran longer than ${limitS}s]`), limitS * 1000);
+    let left = limitS * 1000;
+    let since = 0;
+    let timer = null;
+    const clock = () => {
+      since = Date.now();
+      timer = setTimeout(() => finish(false, `[stopped: the script ran longer than ${limitS}s]`), left);
+    };
+    clock();
+    // the script's clock stands still while a helper works: that takes minutes, and has its own limit of steps
+    const helperTurn = async (work) => {
+      while (!finished && working >= SCRIPT_HELPERS_AT_ONCE) await new Promise((go) => queue.push(go));
+      if (finished) return { ok: false, result: 'The script is over.' };
+      if (!working++) {
+        clearTimeout(timer);
+        left = Math.max(1000, left - (Date.now() - since));
+      }
+      try {
+        return await work();
+      } finally {
+        if (!--working && !finished) clock();
+        queue.shift()?.();
+      }
+    };
     const onMessage = async (m) => {
       if (!m || m.__script !== token || finished) return;
       if (m.type === 'print') {
@@ -174,13 +207,18 @@ export async function runScript(args, { callTool, signal, onStatus, runner = ifr
         let res;
         if (SCRIPT_BLOCKED.has(name)) res = { ok: false, result: `${name} cannot be called from a script – call it directly.` };
         else if (calls.length >= SCRIPT_MAX_CALLS) res = { ok: false, result: `A script may make at most ${SCRIPT_MAX_CALLS} tool calls.` };
+        else if (name === 'delegate' && !helpers) res = { ok: false, result: 'Helper agents are not available in this script.' };
+        else if (name === 'delegate' && helped >= SCRIPT_HELPERS_MAX) res = { ok: false, result: `A script may start at most ${SCRIPT_HELPERS_MAX} helpers.` };
         else {
+          if (name === 'delegate') helped++;
           calls.push(name);
           const step = { name, label: stepLabel(m.args), status: 'running' };
           steps.push(step);
           onStatus?.(`script · ${calls.length} call${calls.length === 1 ? '' : 's'} · ${name}`);
           try {
-            const r = await callTool({ id: `${token}-${calls.length}`, name, arguments: JSON.stringify(m.args ?? {}) });
+            const call = { id: `${token}-${calls.length}`, name, arguments: JSON.stringify(m.args ?? {}) };
+            const r = name === 'delegate' ? await helperTurn(() => callTool(call)) : await callTool(call);
+            if (name === 'delegate' && r.ok) step.label += ` · ${[r.display?.path, r.display?.steps?.length ? `${r.display.steps.length} step${r.display.steps.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ')}`;
             res = { ok: !!r.ok, result: String(r.result ?? '').replace(/\n*\[surface=[^\]]*\]\s*$/, '') };
             if (Array.isArray(r.paths)) res.paths = r.paths; // glob_files: the files as a list, so a script need not parse the text
           } catch (e) {
@@ -203,7 +241,7 @@ const STEPS_SHOWN = 60;
 /** One line about a call: its path, pattern, command, address or query – what the card lists. */
 function stepLabel(a) {
   if (!a || typeof a !== 'object') return '';
-  const v = a.path ?? a.pattern ?? a.command ?? a.url ?? a.query ?? a.urls?.[0] ?? a.name ?? '';
+  const v = a.path ?? a.pattern ?? a.command ?? a.url ?? a.query ?? a.urls?.[0] ?? a.name ?? a.task ?? '';
   const t = String(v).replace(/\s+/g, ' ').trim();
   return t.length > 70 ? t.slice(0, 69) + '…' : t;
 }

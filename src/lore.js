@@ -96,9 +96,27 @@ function onePerGroup(starting, picked, stuck) {
   return left;
 }
 
+// How close an entry's meaning has to be to the last messages (decision 612): a lorebook's own choice. Normal is a
+// little stricter than recall (0.35): a wrong entry misleads the story.
+const NEAR_MIN = { strict: 0.5, normal: 0.4, loose: 0.3 };
+const NEAR_MAX = 3;
+/** The entries of these books that are compared by meaning: [{ id, text }]. One that is always on needs no finding. */
+export const nearTexts = (books) =>
+  books
+    .flatMap((b) => b.entries || [])
+    .filter((e) => e.enabled !== false && !e.constant && e.content?.trim())
+    .slice(0, 1500)
+    .map((e) => ({ id: e.id, text: `${e.name || e.keys?.[0] || ''}: ${e.content.trim()}`.slice(0, 1000) }));
+/** Of the likenesses found (Map entry id → 0–1), the ones that start: at most three, each close enough for its own book. */
+export function pickNear(books, sims) {
+  const min = new Map(books.flatMap((b) => (b.entries || []).map((e) => [e.id, NEAR_MIN[b.nearness] || NEAR_MIN.normal])));
+  return new Map([...sims].filter(([id, s]) => s >= (min.get(id) ?? 1)).sort((a, b) => b[1] - a[1]).slice(0, NEAR_MAX));
+}
+
 /**
  * books: lorebooks; scanText: recent messages (+ draft); opts.budgetTokens.
- * near: ids of entries whose meaning fits the last messages (decision 571) – they start as if a key was there.
+ * near: Map of the entries whose meaning fits the last messages (decision 571) → how much – they start as if a key was
+ * there, and their hit says so (`near`).
  * An entry's `group` (names, comma separated): of the entries of one group that start, one is picked, by weight.
  * Returns { before, after, depth: [{depth, role, content}], hits, text } — `text` = before+after (legacy).
  */
@@ -127,7 +145,10 @@ export function activeLore(books, scanText, { budgetTokens = 2048, turn = null, 
       if (delayed(h.entry)) continue;
       if (!stuck(h.entry)) {
         if (cooling(h.entry)) continue;
-        if (!(step === 0 && near?.has(h.entry.id)) && !entryActive(h.entry, scan)) continue;
+        if (!entryActive(h.entry, scan)) {
+          if (step > 0 || !near?.has(h.entry.id)) continue;
+          h.near = near.get(h.entry.id);
+        }
         const p = h.entry.probability;
         if (p != null && p < 100 && Math.random() * 100 >= p) continue;
       }
@@ -169,6 +190,18 @@ export function activeLore(books, scanText, { budgetTokens = 2048, turn = null, 
 }
 
 export const newLorebook = (name = 'New lorebook') => ({ id: 'lb_' + Math.random().toString(36).slice(2, 10), name, entries: [], scanDepth: 4, budgetTokens: 2048, recursive: true });
+/**
+ * "Discard" in the lorebook editor, whose fields write into the book as you type: `book` is put back to `was`, the copy
+ * from when the editor opened. Only the entries in `touched` (ids you changed, added or deleted) go back: what a chat's
+ * living lorebook (decision 290) wrote into the others meanwhile stays (decision 604).
+ */
+export function discardEdits(book, was, touched) {
+  const had = new Set(was.entries.map((e) => e.id));
+  const now = new Map(book.entries.map((e) => [e.id, e]));
+  const entries = [...was.entries.map((e) => (!e.id || touched.has(e.id) ? e : now.get(e.id))).filter(Boolean), ...book.entries.filter((e) => e.id && !had.has(e.id) && !touched.has(e.id))];
+  for (const k of Object.keys(book)) delete book[k];
+  return Object.assign(book, was, { entries });
+}
 export const newEntry = () => ({
   id: 'le_' + Math.random().toString(36).slice(2, 10),
   name: '',
@@ -271,7 +304,8 @@ export function worldInfoJson(book) {
       groupWeight: Number(e.groupWeight ?? 100),
     };
   });
-  return { name: book.name || 'Lorebook', entries, ...(book.byMeaning ? { by_meaning: true } : {}) };
+  // the book's own settings beside the entries: SillyTavern takes them from its own, this app reads them back (decision 604)
+  return { name: book.name || 'Lorebook', scan_depth: book.scanDepth || 4, token_budget: book.budgetTokens || 2048, recursive_scanning: book.recursive !== false, entries, ...(book.byMeaning ? { by_meaning: true, ...(book.nearness ? { nearness: book.nearness } : {}) } : {}) };
 }
 
 /** A lorebook from a card's character_book, an ST World Info JSON ({entries:{…}}), or a V2 book JSON. */
@@ -287,6 +321,6 @@ export function importLorebook(json, fallbackName, id) {
     scanDepth: book.scan_depth || book.scanDepth || 4,
     budgetTokens: book.token_budget || 2048,
     recursive: book.recursive_scanning !== false,
-    ...(book.by_meaning || raw.some((e) => e.vectorized || e.extensions?.vectorized) ? { byMeaning: true } : {}), // SillyTavern marks single entries
+    ...(book.by_meaning || raw.some((e) => e.vectorized || e.extensions?.vectorized) ? { byMeaning: true, ...(['strict', 'loose'].includes(book.nearness) ? { nearness: book.nearness } : {}) } : {}), // SillyTavern marks single entries
   };
 }

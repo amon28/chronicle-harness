@@ -142,6 +142,9 @@ export function explainFailure(message, { site = false, loopback = false } = {})
   if (/Cannot read propert|of (null|undefined)\b|is not a function|is not iterable|in JSON at position|is not valid JSON/i.test(m)) return { side: 'no answer from the page', why: `the page gave Chronicle's browser code no usable answer – it was probably loading another page at that moment, or its own scripts got in the way; read it again [${m}]` };
   return { side: 'the page', why: m };
 }
+/** The page's renderer crashed: the phone keeps saying so until a page is opened again (decision 606). → a sentence or '' */
+const crashOf = (st) => (/^the page crashed/.test(st?.error || '') ? st.error.replace(/^the/, 'The').replace(/ – open it again$/, '') : '');
+
 /**
  * What got through before an action failed: the address and title the page reached, and the page errors / console
  * errors it had logged (the probes collect them in window.__ocmErr and window.__ocmLog). Never waits long: the page
@@ -158,6 +161,7 @@ export async function pageSoFar(api, { known = [] } = {}) {
   const title = String(o.t || st?.title || '');
   const errs = [...new Set([...known, ...(Array.isArray(o.e) ? o.e : []), ...(Array.isArray(o.l) ? o.l : [])].map((x) => String(x).slice(0, 300)))].slice(0, 10);
   const out = [];
+  if (crashOf(st)) out.push(`${crashOf(st)}: it is not open any more.`);
   if (url && !/^about:blank$/i.test(url)) out.push(`What got through before it failed: the page was at ${url}${title ? ` (title "${title.slice(0, 120)}")` : ''}.`);
   if (errs.length) out.push(`Page errors and console errors logged so far (the page's own JavaScript):\n- ${errs.join('\n- ')}`);
   else if (url && Array.isArray(o.e)) out.push('The page had logged no JavaScript errors.');
@@ -336,14 +340,16 @@ export async function captureFrame(api, { full = false } = {}) {
       await waitForPaint(api);
       if (i) await sleep(400 * i);
       const dims = full ? await pageDims(api) : null;
-      shot = await api.screenshot({ full, kick: i > 0, ...(dims ? { clip: dims.h, vw: dims.w } : {}) });
+      shot = await api.screenshot({ full, kick: i > 0, ...(dims ? { clip: dims.h, vw: dims.w, wide: dims.sw || 0 } : {}) });
       if (!shot?.blank) {
         const notes = [];
         if (full && shot.tall) {
           notes.push(`full-page picture ${METHOD_NOTE[shot.method] || ''}`.trim());
           if (shot.method === 'resized' && held) notes.push(`${held} element${held === 1 ? '' : 's'} sized in CSS vh ${held === 1 ? 'was' : 'were'} kept at ${held === 1 ? 'its' : 'their'} screen height`);
         }
-        if (full && dims?.sw && shot.viewCssWidth && dims.sw > shot.viewCssWidth + 2) notes.push(`the page is ${dims.sw} CSS px wide but the window shows ${shot.viewCssWidth}: the picture covers the left ${shot.viewCssWidth} px only (whatever is further right is cut off – scroll sideways, or look at the desktop view)`);
+        const across = shot.cssAcross || shot.viewCssWidth; // a page wider than its window is drawn as wide as it is (decision 614)
+        if (full && dims?.sw && across > shot.viewCssWidth + 2) notes.push(`the page is ${dims.sw} CSS px wide, wider than its window (${shot.viewCssWidth}): the picture shows ${across >= dims.sw - 2 ? 'all of it' : `the left ${across} px`}`);
+        else if (full && dims?.sw && shot.viewCssWidth && dims.sw > shot.viewCssWidth + 2) notes.push(`the page is ${dims.sw} CSS px wide but the window shows ${shot.viewCssWidth}: the picture covers the left ${shot.viewCssWidth} px only (whatever is further right is cut off – scroll sideways, or look at the desktop view)`);
         if (shot.method === 'viewport-unscrolled') notes.push("the page is scrolled, but this phone's browser could only draw it from the top: the picture may show the top of the page rather than where it is scrolled to – read the text instead, or scroll to the top and use a full_page screenshot");
         return { shot, blank: false, verdict: 'ok', message: [...notes, snapNote(snap), await tallNotes(api, shot, dims), await animNote(api)].filter(Boolean).join('; ') };
       }
@@ -568,6 +574,10 @@ const pg = async (api, expr) => {
   if (r?.__error) throw new Error(r.__error);
   return r;
 };
+/** Before a picture of a page a saved password was typed on: a field that shows it is a password field again (decision 602). */
+const hideSecret = async (S, api, what) => {
+  if (S.secretTyped && (await pg(api, 'window.__ocmB.hideSecret()'))?.shown) throw new Error(`The page shows the saved password that was typed in its own text, so no ${what} is made. Go on to the next page first, or read the page (the password is left out there).`);
+};
 const data = (title, v, raw = false, tail = false) => {
   let t = raw ? String(v) : JSON.stringify(v, null, 1);
   const cut = t.length > 20000;
@@ -657,7 +667,7 @@ export const browserDefs = () => [
           adblock: { type: 'boolean', description: 'For open: false opens this page without the ad blocker (only when the page is broken without its ads or trackers – a missing video player, a form that does nothing). The blocker is on by default, like Brave.' },
           wait_ms: { type: 'integer', description: 'For open / read: wait this long for the page to finish rendering. Without it, open waits until the page is done: loaded, no requests in flight, no changes for 0.3 s (most pages: under a second)' },
           force: { type: 'boolean', description: 'For type: allow typing into an editable block of the page itself (this edits the document)' },
-          full_page: { type: 'boolean', description: 'For screenshot: capture the whole page (up to 4 screens)' },
+          full_page: { type: 'boolean', description: 'For screenshot: capture the whole page (up to 4 screens tall, and as wide as the page is)' },
           paper: { type: 'string', enum: ['a4', 'letter'], description: 'For pdf: paper size (default a4)' },
           landscape: { type: 'boolean', description: 'For pdf: landscape pages' },
           name: { type: 'string', description: 'For pdf: the file name (saved in /workspace/output/pdf/). For download: the file name to save as (default: the one the server gives). For state: the saved state\'s name (default "session" – /workspace/browser-state/<name>.json)' },
@@ -789,7 +799,10 @@ const TEXTY = /^(text\/|application\/(json|xml|javascript|x-yaml|yaml|toml|x-sh|
 async function downloadWithSession(api, ctx, url, { name, referer, preview = 6000, fetcher = null, label = '' } = {}) {
   const get = fetcher || api.fetchFile;
   if (!get) throw new Error('Downloading with the browser\'s sign-in needs the phone app.');
-  const r = await get({ url, referer: referer || '' });
+  // on the user's own network: from an address they allowed for this chat, on the network it was allowed on (decision
+  // 614); the phone checks each redirect against the same list
+  const lan = !fetcher && lanHostOf(url) ? (await ctx.lanIps?.().catch(() => [])) || [] : [];
+  const r = await get({ url, referer: referer || '', ...(lan.includes(lanHostOf(url)) ? { lanAllow: lan } : {}) });
   const where = r.url && r.url !== url && !label ? ` (redirected to ${String(r.url).split('?')[0]})` : '';
   if (r.tooBig) return { ok: false, text: `${url} is larger than ${r.limitMb || 25} MB – too large to download here.` };
   const bytes = await bridgeBytes(r); // a big download comes as a cache file
@@ -1160,9 +1173,10 @@ async function runAction(args, ctx, S, api, N) {
   } else {
     // the phone keeps only a few pages open and closes the one used longest ago: notice it, and reopen below
     let evicted = false;
+    let crash = '';
     if (S.openUrl && api.status && action !== 'download') {
       const st = await api.status().catch(() => null);
-      if (st && !st.url) (S.openUrl = ''), (evicted = true);
+      if (st && !st.url) (S.openUrl = ''), (evicted = true), (crash = crashOf(st));
     }
     if (!S.openUrl && action !== 'download') {
       if (!S.lastPage) throw new Error('No page is open – call browser with action "open" first.');
@@ -1181,7 +1195,7 @@ async function runAction(args, ctx, S, api, N) {
       }
       if (S.netGone) N.note += '[Routes, extra headers and offline mode you set were forgotten when the browser closed – set them again with route if you still need them.]\n';
       S.netGone = false;
-      N.note += `[${evicted ? 'The phone had closed this page (it keeps only a few pages open at once, or the page crashed)' : 'The browser had been closed after the last reply'}, so ${S.lastPage.url} was opened again. Sign-ins are kept, but the page itself started over${S.lastPage.y > 0 ? ` (scrolled back to about ${S.lastPage.y}px)` : ''} and the element numbers are new.]\n\n`;
+      N.note += `[${crash ? `${crash} – if it does so again, the page is too heavy for this phone` : evicted ? 'The phone had closed this page (it keeps only a few pages open at once, or the page crashed)' : 'The browser had been closed after the last reply'}, so ${S.lastPage.url} was opened again. Sign-ins are kept, but the page itself started over${S.lastPage.y > 0 ? ` (scrolled back to about ${S.lastPage.y}px)` : ''} and the element numbers are new.]\n\n`;
       if (args.id != null && !args.selector && !['read', 'screenshot', 'scroll', 'key', 'handoff', 'eval'].includes(action)) {
         const s0 = await run(api, 'window.__ocmB.snapshot()');
         return { ok: true, result: N.note + `Your ${action} was not done (the old element numbers no longer apply). Here is the page now:\n\n${fmt(s0)}`, display: { path: 'N.note' } };
@@ -1354,7 +1368,7 @@ async function runAction(args, ctx, S, api, N) {
       const v = await pg(api, `window.__ocmB.queryAll(${JSON.stringify(args.selector)},${Math.min(200, Number(args.limit) || 50)})`);
       return data(`${v.total} match(es) for ${args.selector}`, v.items);
     } else if (action === 'content') {
-      const html = String(await pg(api, 'document.documentElement.outerHTML'));
+      const html = String(await pg(api, 'window.__ocmB.html()'));
       const o = Number(args.offset) | 0;
       const m = Math.max(50, Math.min(20000, Number(args.max_chars) | 0 || 6000)); // decision 458: the default the tool states
       return data(`HTML characters ${o}–${Math.min(html.length, o + m)} of ${html.length}`, html.slice(o, o + m), true);
@@ -1526,6 +1540,7 @@ async function runAction(args, ctx, S, api, N) {
     } else if (action === 'screenshot') {
       say('Taking a screenshot…');
       if (args.selector) await pg(api, `window.__ocmB.reveal(${T(args)})`); // a screenshot of an element: bring it on screen first
+      await hideSecret(S, api, 'screenshot');
       const { shot, blank, message: capNote0 } = await captureFrame(api, { full: !!args.full_page });
       let capNote = capNote0;
       if (blank) {
@@ -1599,7 +1614,8 @@ async function runAction(args, ctx, S, api, N) {
       const site = same && S.site && isSiteUrl(url);
       const own = site || (same && S.loopback && isLoopbackUrl(url));
       const no = own ? null : unsafe(url);
-      if (no) {
+      if (no && lanHostOf(url) && !((await ctx.lanIps?.().catch(() => [])) || []).includes(lanHostOf(url))) throw new Error(`That address is not allowed (${no}): it is on the user's own network. Only with their OK for this chat: local_network action request, with this address.`);
+      if (no && !lanHostOf(url)) {
         const why = no !== 'local address' ? '' : isSiteUrl(url) && !here ? ' A workspace file can be downloaded while its page is open: open the page again, then download (or click its link).' : ` Downloads reach the web${here ? ` and the origin of the page that is open (${new URL(here).origin}) when it is a workspace page or a server on this phone` : ''} – no other address on this phone or your network. To save a file the page links to, click its link.`;
         throw new Error(`That address is not allowed (${no}).${why}`);
       }
@@ -1628,6 +1644,7 @@ async function runAction(args, ctx, S, api, N) {
       say('Making the PDF…');
       let out;
       try {
+        await hideSecret(S, api, 'PDF');
         out = await api.pdf({ paper: args.paper || 'a4', landscape: !!args.landscape, previews: 3 });
       } finally {
         await pg(api, 'window.__ocmB.reclip()').catch(() => {});
@@ -1682,8 +1699,11 @@ async function runAction(args, ctx, S, api, N) {
       if (args.routes !== undefined || args.offline !== undefined) {
         if (!api.route) throw new Error('route is only available in the Android app (it answers requests in the phone\'s browser).');
         const routes = (Array.isArray(args.routes) ? args.routes : []).slice(0, 50).map((r) => {
+          const code = Number(r?.status) || 200;
+          // Android takes no redirect as an answer to a request, and throws: it closed the app (decision 606)
+          if (!Number.isInteger(code) || code < 100 || code > 599 || (code >= 300 && code < 400)) throw new Error(`route needs a status from 100 to 299 or 400 to 599, not ${r.status}${code >= 300 && code < 400 ? ' – Android allows no redirect as an answer. Route the address it leads to instead, or answer 200 with type text/html and <meta http-equiv="refresh" content="0;url=…">' : ''}. No route was changed.`);
           const json = r && typeof r.body === 'object' && r.body !== null;
-          return { pattern: String(r?.pattern || r?.url || ''), status: Number(r?.status) || 200, body: json ? JSON.stringify(r.body) : String(r?.body ?? ''), type: String(r?.type || r?.content_type || (json ? 'application/json' : 'text/plain')), headers: r?.headers && typeof r.headers === 'object' ? r.headers : {} };
+          return { pattern: String(r?.pattern || r?.url || ''), status: code, body: json ? JSON.stringify(r.body) : String(r?.body ?? ''), type: String(r?.type || r?.content_type || (json ? 'application/json' : 'text/plain')), headers: r?.headers && typeof r.headers === 'object' ? r.headers : {} };
         }).filter((r) => r.pattern);
         if (routes.length || S.routed) S.scripted = 'route';
         S.routed = !!routes.length || (args.routes === undefined && !!S.routed);

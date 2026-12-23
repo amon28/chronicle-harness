@@ -76,7 +76,7 @@ export const HOME_TAR = `${MOVE_DIR}/linux-home.tar.gz`;
  */
 // .l2s.tmp_*: git's half-written temporary objects under proot's hard-link emulation – they point at themselves and
 // cannot be opened (an interrupted git write leaves them); git never uses them
-export const HOME_EXCLUDES = ['.l2s.tmp_*', './.claude/.credentials.json', './.claude.json', './.claude.json.backup*', './.claude/backups', './.config/chronicle', './.config/antigravity', './.gemini/oauth_creds.json', './.cache', './.npm/_cacache'];
+export const HOME_EXCLUDES = ['.l2s.tmp_*', './.claude/.credentials.json', './.claude.json', './.claude.json.backup*', './.claude/backups', './.config/chronicle', './.config/antigravity', './.gemini/oauth_creds.json', './.codex/auth.json', './.cache', './.npm/_cacache'];
 const q = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 
 /** Pack /root into HOME_TAR in the background (it can take longer than one command may run). */

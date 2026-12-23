@@ -81,6 +81,7 @@ export function matchesNotification(w, ev) {
  * Mutates the task. → { ok, why }
  */
 export function acceptEvent(t, ev, now = Date.now()) {
+  if (t.paused && !ev.test) return { ok: false, why: 'skipped – the task is paused' };
   const fired = (t.fired || []).filter((x) => now - x < 3600_000);
   if (fired.length >= PER_HOUR) {
     t.fired = fired;
@@ -114,6 +115,7 @@ export function triggerSpecs(convs, settings) {
   const places = [];
   for (const c of convs || [])
     for (const t of c.schedules || []) {
+      if (t.paused) continue; // decision 611: Android stops watching for it until it is resumed
       if (t.when?.notification && priv.notifications && appAllowed(t.when.notification.app, priv)) notifications.push({ id: t.id, convId: c.id, app: t.when.notification.app, label: t.when.notification.label || '', contains: t.when.notification.contains || '' });
       if (t.when?.place && priv.places) places.push({ id: t.id, convId: c.id, lat: t.when.place.lat, lon: t.when.place.lon, radius: t.when.place.radius, on: t.when.place.on, label: t.when.place.label });
     }

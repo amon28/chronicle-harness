@@ -35,6 +35,18 @@ test.describe('answering from notifications', () => {
     await app.evaluate((id) => globalThis.__tap({ kind: 'reply', id, text: 'thanks from the notification' }), convId);
     await expect(app.locator('.msg.user').last()).toContainText('thanks from the notification');
   });
+  test('a question too long for a notification has no answer buttons there: it is read in the app first (decision 622)', async ({ app }) => {
+    await app.addInitScript(fake);
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    await app.evaluate(() => (globalThis.__away = true));
+    await app.fill('#input', `DOCALLS [["ask_user",{"question":"${'Read this first. '.repeat(45)}THE-END","options":["Yes","No"]}]]`);
+    await app.click('#send-btn');
+    await expect.poll(() => app.evaluate(() => globalThis.__notes.find((n) => n.kind === 'ask')?.body || '')).toContain('Open Chronicle to read all of it and answer');
+    const n = await app.evaluate(() => globalThis.__notes.find((x) => x.kind === 'ask'));
+    expect(n.actions).toEqual([]);
+    expect(n.reply).toBeFalsy();
+  });
 });
 
 // decision 579: while a reply runs Android keeps the page "visible", and says by itself that the app is in the background

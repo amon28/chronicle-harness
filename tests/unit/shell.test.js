@@ -18,7 +18,7 @@ vi.mock('../../src/api.js', () => ({
     return { status: 404, headers: {}, body: '' };
   },
 }));
-const { debianImage, clipOutput, plain, runShellTool, runShellJobTool, shellDefs, shellJobDefs, setShellSoftLimit, finishedResult, NOT_RUN, uninstallLinux } = await import('../../src/shell.js');
+const { debianImage, clipOutput, plain, runShellTool, runShellJobTool, shellDefs, shellJobDefs, setShellSoftLimit, finishedResult, hookOutput, NOT_RUN, shellFolder, uninstallLinux } = await import('../../src/shell.js');
 const { toolkitMeta } = await import('../../src/toolkit.js');
 const { getJob, listJobs } = await import('../../src/jobs.js');
 
@@ -286,5 +286,54 @@ describe('a path outside /workspace in the file tools (decision 276)', () => {
     const w = { id: 'x', files: {} };
     await expect(writeFileTool({ path: '/root/app/x.js', content: 'a' }, {}, w)).rejects.toThrow(/outside \/workspace/);
     expect(Object.keys(w.files)).toEqual([]);
+  });
+});
+
+describe('decision 602', () => {
+  it('a command the phone refused says why, not "exit code null"', () => {
+    const r = finishedResult({ output: '', exit: null, error: 'Could not run the command: the shell is gone', cmd: 'ls' });
+    expect(r.ok).toBe(false);
+    expect(r.result).toMatch(/^could not run: the shell is gone/);
+  });
+  it('a hook’s output is what it printed, without the app’s own lines', async () => {
+    const quiet = finishedResult({ output: '', exit: 0, cmd: 'true' }, { job: { id: 'job_1' } });
+    expect(quiet.result).toMatch(/printed nothing[\s\S]*job job_1/);
+    expect(hookOutput(quiet)).toBe('');
+    expect(hookOutput(finishedResult({ output: 'formatted\n', exit: 0, cmd: 'x' }, { job: { id: 'job_1' } })).trim()).toBe('formatted');
+  });
+  it('knows the folder the chat’s shell was left in', async () => {
+    const ctx = { convId: 'c602', workspace: { id: 'c602', files: {} } };
+    let at = '/phone/DCIM';
+    const exec0 = globalThis.__ocmShell.exec;
+    globalThis.__ocmShell.exec = (a) => (a.cmd.includes('@@PWD') ? Promise.resolve({ output: at ? `@@PWD ${at}\n` : '', exit: 0 }) : exec0(a));
+    expect(await shellFolder(ctx)).toBe('/root'); // not started yet
+    await runShellTool({ command: 'cd /phone/DCIM', timeout_s: 5 }, ctx);
+    expect(await shellFolder(ctx)).toBe('/phone/DCIM');
+    expect(await shellFolder(ctx, { restart: true })).toBe('/root');
+    at = '';
+    expect(await shellFolder(ctx)).toBe(null); // it does not say: the guard asks
+  });
+  it('killing a job that had ended by itself keeps its own end', async () => {
+    setShellSoftLimit(20);
+    const ctx = { convId: 'c603', workspace: { id: 'c603', files: {} } };
+    const run = runShellTool({ command: sleepCmd, timeout_s: 100 }, ctx);
+    const id = /job_\w+/.exec((await run).result)[0];
+    pending.shift()({ output: 'broken\n', exit: 1 });
+    await tick(20);
+    const r = await runShellJobTool({ action: 'kill', job_id: id }, ctx);
+    expect(r.ok).toBe(false);
+    expect(r.result).toMatch(/already ended by itself/);
+    expect(r.result).not.toMatch(/KILLED/);
+  });
+  it('a kill that failed is not reported as killed', async () => {
+    setShellSoftLimit(20);
+    const ctx = { convId: 'c604', workspace: { id: 'c604', files: {} } };
+    const id = /job_\w+/.exec((await runShellTool({ command: sleepCmd, timeout_s: 100 }, ctx)).result)[0];
+    globalThis.__ocmShell.kill = async () => {
+      throw new Error('no answer');
+    };
+    const r = await runShellJobTool({ action: 'kill', job_id: id }, ctx);
+    expect(r.ok).toBe(false);
+    expect(r.result).toMatch(/could not stop it: .*no answer/);
   });
 });
