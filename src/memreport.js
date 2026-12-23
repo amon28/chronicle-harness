@@ -3,9 +3,11 @@
 // the adapter and one Claude Code per open session. Pure: the script and the reading of its output.
 
 /** The biggest 12 programs (memory in kB, pid, name, command line), their sum, and the phone's memory. */
+// (through cat: a program that ends between the list and its reading made mawk, Debian's and Ubuntu's awk, stop with no
+// answer at all – decision 648)
 export const MEM_SCRIPT = [
-  `awk '/^Name:/{n=$2} /^VmRSS:/{k=split(FILENAME,a,"/"); print $2, a[k-1], n}' /proc/[0-9]*/status 2>/dev/null | sort -rn | head -n 12 | while read -r r p n; do c=$(tr '\\000\\n' '  ' 2>/dev/null < "/proc/$p/cmdline" | cut -c1-200); printf '%s\\t%s\\t%s\\t%s\\n' "$r" "$p" "$n" "$c"; done`,
-  `awk '/^VmRSS:/{s+=$2; k++} END{print "@@ALL", s+0, k+0}' /proc/[0-9]*/status 2>/dev/null`,
+  `cat /proc/[0-9]*/status 2>/dev/null | awk '/^Name:/{n=$2} /^Pid:/{p=$2} /^VmRSS:/{print $2, p, n}' | sort -rn | head -n 12 | while read -r r p n; do c=$(tr '\\000\\n' '  ' 2>/dev/null < "/proc/$p/cmdline" | cut -c1-200); printf '%s\\t%s\\t%s\\t%s\\n' "$r" "$p" "$n" "$c"; done`,
+  `cat /proc/[0-9]*/status 2>/dev/null | awk '/^VmRSS:/{s+=$2; k++} END{print "@@ALL", s+0, k+0}'`,
   `awk '/^(MemTotal|MemAvailable|SwapTotal|SwapFree):/{sub(":","",$1); print "@@" $1, $2}' /proc/meminfo 2>/dev/null`,
 ].join('\n');
 

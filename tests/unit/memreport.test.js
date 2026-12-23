@@ -60,4 +60,15 @@ describe('memory report', () => {
     expect(m.procs.length).toBeGreaterThan(0);
     expect(m.procs.every((p) => p.pid > 0 && p.kb >= 0)).toBe(true);
   });
+
+  it('a program that ends while the report is made does not empty it (decision 648)', () => {
+    const gone = MEM_SCRIPT.replaceAll('/proc/[0-9]*/status', '/proc/999999998/status /proc/[0-9]*/status');
+    expect(gone).not.toBe(MEM_SCRIPT);
+    const m = parseMem(execFileSync('/bin/sh', ['-c', gone]).toString());
+    expect(m.count).toBeGreaterThan(0);
+    expect(m.allKb).toBeGreaterThan(0);
+    const me = m.procs.find((p) => p.pid === process.pid);
+    if (me) expect(me.cmd).toContain('node'); // the pid is the program's own, not another line's
+    expect(m.procs.length).toBeGreaterThan(0);
+  });
 });

@@ -12942,3 +12942,15 @@ Which of the three it was on the phone is not known.
 **How it was checked:** eslint; new browser test `rpcolors647.spec.js` (both colours picked, looked at in the sample and in a chat), which fails without the change. No full run.
 
 **Not tested on a phone:** it.
+
+## 648. The memory report came out empty when a program ended while it was made
+
+**Asked:** the public push of 643–647: the unit test "runs in a real shell and lists itself" failed on GitHub (it passed here, and in the run before).
+
+**Found:** the script gave awk every program's status file at once. A program that ends between the list and its reading leaves a file that is gone, and mawk (the awk of Debian and Ubuntu, so most likely the phone's) then stops with no answer: "0 programs, 0 MB" in the memory report.
+
+**Changed:** `memreport.js`: the files go through `cat`, which skips the missing one; the pid comes from the file's own line. The other scripts read these files one at a time and were not affected.
+
+**How it was checked:** eslint; a new unit test with a file that is not there, which fails on the code before; 60 reports in a row while thousands of programs started and ended: none empty.
+
+**Not tested on a phone:** it.
