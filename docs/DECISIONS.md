@@ -12848,3 +12848,18 @@ Which of the three it was on the phone is not known.
 **How it was checked:** eslint; all unit tests, new ones with the old prompts' hashes and an edited prompt, which fail on the code before; browser tests for personas, mods and skills. No full browser run.
 
 **Not tested on a phone:** any of it.
+
+## 642. The "latest" release is made new for every build
+
+**Asked:** "In the public repo I do notice the release says 1 month but it has the new changelogs", then "yes push both changes".
+
+**Found:** each build updated one release in place. GitHub shows the day a release was first published, and the tag `latest` stayed on the commit of 22 November, so the "Source code" downloads were of that day as well. Apart from that, `main` went red because one download of a test model from Hugging Face failed.
+
+**Changed:**
+- `scripts/publish-release.sh` takes the place of the ready-made action: the new release is uploaded as a draft and checked by size, the tag moves to the commit, then the old release goes and the draft is published. An upload that fails leaves the old release as it is.
+- The tag stays `latest`: the app's updater and the README's link need it.
+- The two test models are downloaded with up to 6 retries.
+
+**Cost:** for a moment there is no release, and GitHub's download count starts at zero with every build. If GitHub refuses the last step five times, the new release stays a draft until the next build or until it is published by hand.
+
+**How it was checked:** eslint; 4 new unit tests run the script against a stand-in for GitHub: the normal way, a failed and a short upload, GitHub not answering, what a broken-off run left. The real thing is only seen when the build on GitHub runs.

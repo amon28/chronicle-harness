@@ -67,8 +67,8 @@ jobs:
       - name: Fetch two small models (pinned, checked)
         run: |
           mkdir -p "$RUNNER_TEMP/gguf" && cd "$RUNNER_TEMP/gguf"
-          curl -sfL -o smol.gguf https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/09816acd5d99df7be770d85ea30822623dab342c/SmolLM2-135M-Instruct-Q4_0.gguf
-          curl -sfL -o qwen35-mtp.gguf https://huggingface.co/unsloth/Qwen3.5-0.8B-MTP-GGUF/resolve/cf8a611f6ed2c2060046219a19f12cd3d5ecd67c/Qwen3.5-0.8B-Q4_0.gguf
+          curl -sSfL --retry 6 --retry-all-errors --retry-delay 10 -o smol.gguf https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/09816acd5d99df7be770d85ea30822623dab342c/SmolLM2-135M-Instruct-Q4_0.gguf
+          curl -sSfL --retry 6 --retry-all-errors --retry-delay 10 -o qwen35-mtp.gguf https://huggingface.co/unsloth/Qwen3.5-0.8B-MTP-GGUF/resolve/cf8a611f6ed2c2060046219a19f12cd3d5ecd67c/Qwen3.5-0.8B-Q4_0.gguf
           printf '%s  %s\n' bcc3af2849ad6095af57e9b5cd43775256efdc66e306acb529172f92d0c04b03 smol.gguf 380a01e92fb3eae00c2da19e41f2fa28eb407a5e458cdfcd43391e57e46f7d20 qwen35-mtp.gguf | sha256sum -c
 
       - name: Build the engine and check it
