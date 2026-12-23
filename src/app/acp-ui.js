@@ -9,7 +9,7 @@ import { httpRequest, setCcTextRunner } from '../api.js';
 import { logError } from '../errorlog.js';
 import { AcpClient, acpRounds, agentReplyText, mergeTool, readUpdate } from '../acp.js';
 import { AGENT_ID, bridgeMcpToken, bridgeSecret, ccErrorText, chatCwd, diagnoseBridge, isAuthError, isOwnBridgeUrl } from '../claudecode.js';
-import { CODEX_COMMANDS, CODEX_ID, CODEX_NAME, CODEX_NOTE, codexBridge, codexErrorText, codexPick, codexQuestion } from '../codex.js';
+import { CODEX_COMMANDS, CODEX_ID, CODEX_NAME, CODEX_NOTE, codexBridge, codexErrorText, codexPick, codexQuestion, mcpStartupReport } from '../codex.js';
 import { phoneAgent, PHONE_AGENTS } from '../phoneagents.js';
 import { AGY_ID, AGY_NAME, agyBridge, agyBypassPick, agyCopyPictures, agyErrorText, agyPictures, appendMeta, movedPictures } from '../antigravity.js';
 import { isBypass } from '../permissions.js';
@@ -72,14 +72,14 @@ async function onMcp({ chat, method, params }) {
   if (!conv) throw Object.assign(new Error('This chat is not open in Chronicle any more – send the message again from the chat'), { code: -32002 });
   // a hidden task a model started (decision 167): the chat's tools, but no ask_model (no loops)
   const origin = at.origin || '';
-  if (method === 'tools/list') return { tools: hooks.ccTools?.(conv, { origin }) || [] };
+  if (method === 'tools/list') return { tools: hooks.ccTools?.(conv, { origin, agentId: at.agentId || conv.acp?.agentId }) || [] };
   if (method !== 'tools/call') throw Object.assign(new Error(`${method} is not offered`), { code: -32601 });
   const ac = new AbortController();
   const key = origin ? chat : conv.id;
   const set = mcpRuns.get(key) || new Set();
   mcpRuns.set(key, set.add(ac));
   try {
-    const r = await hooks.ccRunTool(conv, String(params?.name || ''), params?.arguments || {}, { signal: ac.signal, origin });
+    const r = await hooks.ccRunTool(conv, String(params?.name || ''), params?.arguments || {}, { signal: ac.signal, origin, agentId: at.agentId || conv.acp?.agentId });
     // a picture Claude Code showed you (show_image, decision 225): under its reply, like in any chat
     if (!origin && r?.display?.shown?.length) {
       const m = conv.messages.at(-1);
@@ -127,21 +127,24 @@ function clientFor(agent) {
   client.onUpdate = (u, sid, replay) => {
     // the phone's Claude Code announces its slash commands right after a session opens – often before the app has
     // put that session with its chat (or its hidden job): taken here, whichever session it is (decision 173)
-    if (agent.id === AGENT_ID && u?.sessionUpdate === 'available_commands_update') {
+    // (Antigravity's and Codex's as well: decision 643)
+    if (agent.phone && u?.sessionUpdate === 'available_commands_update') {
       const r = readUpdate(u);
-      if (r.commands) hooks.ccCommandsSeen?.(r.commands);
+      if (r.commands) hooks.agentCommandsSeen?.(agent.id, r.commands);
     }
+    const dead = agent.id === CODEX_ID && mcpStartupReport(u);
+    if (dead) return mcpNotStarted(agent.name, dead);
     return onUpdate(u, sid, replay, client);
   };
   client.onPermission = onPermission;
   // the answer to a permission question could not be delivered, even after retries: said, not left hanging (decision 254)
   client.onPermissionLost = (p) => {
-    logError('claudecode', `Your answer to "${p?.toolCall?.title || 'a permission question'}" did not reach ${agent.phone ? agent.name : 'the agent'} – it may still be waiting for it. Stop the reply and send again.`);
+    logError(logKind(agent.id), `Your answer to "${p?.toolCall?.title || 'a permission question'}" did not reach ${agent.phone ? agent.name : 'the agent'} – it may still be waiting for it. Stop the reply and send again.`);
     toast(`Your answer did not reach ${agent.phone ? agent.name : 'the agent'} – Stop the reply and send again`, 6000);
   };
   if (agent.phone) client.onMcp = onMcp; // only the phone's own bridge has the MCP endpoint we hand out
   // a Chronicle tool answered after Claude Code had stopped waiting for it: into the error log (decision 178)
-  client.onMcpLate = ({ tool, seconds, error }) => logError('claudecode', `${agent.name} had stopped waiting for ${tool || 'a Chronicle tool'} – Chronicle finished it after ${seconds} s, but the answer could not be delivered (${error})`, { tool });
+  client.onMcpLate = ({ tool, seconds, error }) => logError(logKind(agent.id), `${agent.name} had stopped waiting for ${tool || 'a Chronicle tool'} – Chronicle finished it after ${seconds} s, but the answer could not be delivered (${error})`, { tool });
   client.onClose = () => {
     clients.delete(agent.id);
     endAgentTasks(agent.id); // decision 508: the connection is gone, and the background tasks its sessions ran
@@ -155,7 +158,7 @@ function clientFor(agent) {
 /** What Claude Code reads when a session starts – its MCP servers and the tool options (a model's hidden task passes
  * its own handle and origin): one place for a send's new session, the ladder's reopen and the prewarm, so a session picked up early is the one the send would have made. */
 function ccSessionArgs(conv, agent, origin = '', handle = null) {
-  const all = (hooks.ccTools?.(conv, { origin }) || []).map((t) => t.name);
+  const all = (hooks.ccTools?.(conv, { origin, agentId: agent.id }) || []).map((t) => t.name);
   const token = PHONE[agent.id]?.token();
   const own = userServers(state.settings.mcpServers, { on: toolsOn(conv) && enabledTools(conv).mcp !== false });
   const toolNames = token ? all : []; // without the bridge's token the phone tools do not reach Claude Code
@@ -271,12 +274,24 @@ function closeIdleOf(id) {
 }
 /** Leaving a chat: its session is kept for a while from now, then let go when nothing runs in it. */
 hooks.ccLeft = (conv) => touch(conv?.acp?.sessionId);
-/** The chats whose Claude Code session is open now (the memory report). */
-hooks.ccOpenChats = () => {
-  const cl = clients.get(AGENT_ID)?.client;
-  if (!cl || cl.closed) return [];
-  return [...(cl.sessions || [])].map((sid) => state.convs.find((x) => x.acp?.sessionId === sid)).filter(Boolean).map((c) => chatTitle(c).trim());
-};
+const deadSaid = new Set(); // the servers a toast was shown for: once per app run – every new session reports them again
+/** An MCP server of yours that Codex could not start (decision 645): a word and the error log, not a reply in the chat. */
+function mcpNotStarted(who, { server, text, own }) {
+  logError(logKind(CODEX_ID), text, { tool: server });
+  if (own || deadSaid.has(server)) return;
+  deadSaid.add(server);
+  toast(`${who} could not start the MCP server “${server}” – its tools are missing in its chats. Not using it now? Switch it off in Settings › Connections › MCP servers`, 7000);
+}
+/** Under which kind the error log keeps an agent's trouble (decision 644: all of it said Claude Code). */
+function logKind(agentId) {
+  return phoneAgent(agentId)?.tool || 'claudecode';
+}
+/** The chats whose session is open now, by agent (the memory report): [{ name, chats }] – Claude Code, and any other that runs. */
+hooks.agentOpenChats = () =>
+  [{ id: AGENT_ID, name: 'Claude Code' }, ...PHONE_AGENTS]
+    .map(({ id, name }) => ({ id, name, cl: clients.get(id)?.client }))
+    .filter(({ id, cl }) => id === AGENT_ID || (cl && !cl.closed))
+    .map(({ name, cl }) => ({ name, chats: (cl && !cl.closed ? [...(cl.sessions || [])] : []).map((sid) => state.convs.find((x) => x.acp?.sessionId === sid)).filter(Boolean).map((c) => chatTitle(c).trim()) }));
 
 /**
  * How a session from before is opened again: session/resume first when the agent offers it (decision 404) – it goes on
@@ -443,7 +458,7 @@ hooks.ccStopTask = (conv, t) => {
   noteTask(conv.id, t.sid, { id: t.id, state: 'stopping' });
   c.client.stopTask(t.sid, t.id).catch((e) => {
     noteTask(conv.id, t.sid, { id: t.id, state: 'running' });
-    toast(`Claude Code did not stop it: ${String(e?.message || e).slice(0, 120)}`);
+    toast(`${phoneAgent(conv.acp.agentId)?.name || 'Claude Code'} did not stop it: ${String(e?.message || e).slice(0, 120)}`);
   });
   return true;
 };
@@ -501,7 +516,6 @@ function onUpdate(u, sid, replay = false, client = null) {
     if (p.at && p.ms == null && (p.status === 'completed' || p.status === 'failed')) p.ms = Date.now() - p.at; // the timeline (decision 593)
   }
   if (r.plan) msg.note = r.plan;
-  if (r.commands && conv.acp?.agentId === AGENT_ID) hooks.ccCommandsSeen?.(r.commands);
   if (r.ctx && conv.acp) {
     // its context fell by much: Claude Code compacted by itself, and the roleplay context it had is summarised away –
     // the next message gives all of it again (decision 403)
@@ -620,9 +634,9 @@ hooks.ccTask = async (conv, { task, model = '', effort = '', signal, onProgress 
   await c.ready;
   const folder = await chatFolder(conv, true);
   const cwd = folder || agent.cwd || '/root';
-  if (agentId === AGENT_ID) await hooks.ccSyncSkills?.().catch(() => {});
+  await hooks.ccSyncSkills?.(agentId).catch(() => {});
   const handle = newHandle();
-  mcpChats.set(handle, { conv, origin: ORIGIN_MODEL });
+  mcpChats.set(handle, { conv, origin: ORIGIN_MODEL, agentId });
   if (toolsOn(conv)) await renewExpiring(state.settings.mcpServers);
   // the chat's own session's shape, with this task's handle and tools (origin: without ask_model)
   const { toolNames, mcpServers, meta } = ccSessionArgs(conv, agent, ORIGIN_MODEL, handle);
@@ -768,9 +782,11 @@ hooks.agentPreview = (conv) => {
 /** The agent's own slash command a message starts with ("/compact" → "compact"), or ''. */
 hooks.agentCommand = (conv, text) => {
   const kind = PHONE[conv?.acp?.agentId];
-  const word = kind === PHONE[AGENT_ID] || kind === PHONE[CODEX_ID] ? /^\/([\w:.-]+)(?:\s|$)/.exec(typeof text === 'string' ? text.trim() : '')?.[1] || '' : '';
+  const word = kind ? /^\/([\w:.-]+)(?:\s|$)/.exec(typeof text === 'string' ? text.trim() : '')?.[1] || '' : '';
   if (!word) return '';
-  const known = kind === PHONE[CODEX_ID] ? CODEX_COMMANDS.some((x) => x.name === word) : ['compact', 'context', 'usage', 'cost', 'clear', 'init', 'review'].includes(word) || (hooks.ccCommands?.() || []).some((x) => x?.name === word);
+  const id = conv?.acp?.agentId;
+  const said = (hooks.agentCommands?.(id) || []).some((x) => x?.name === word);
+  const known = said || (id === CODEX_ID ? CODEX_COMMANDS.some((x) => x.name === word) : id === AGENT_ID && ['compact', 'context', 'usage', 'cost', 'clear', 'init', 'review'].includes(word));
   return known ? word : '';
 };
 /**
@@ -888,13 +904,13 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
     stage(cc ? `connecting to ${who}…` : 'connecting to the agent on your PC…');
     await within(c.ready, 90, cc ? `Connecting to ${who}` : 'Connecting to the PC agent');
     mark('connected');
-    // Claude Code gets Chronicle's skills (~/.claude/skills), its phone tools (the "chronicle" MCP server on the
+    // it gets Chronicle's skills (Claude Code in ~/.claude/skills, the others in ~/.agents/skills: decision 643), its phone tools (the "chronicle" MCP server on the
     // bridge) and the user's own MCP servers (decision 166)
     let mcpServers = [];
     let meta = null;
     let toolNames = [];
     if (cc) {
-      if (kind === PHONE[AGENT_ID]) await within(Promise.resolve(hooks.ccSyncSkills?.()).catch(() => {}), 60, 'Copying the skills').catch((e) => (e === STOPPED ? Promise.reject(e) : null));
+      if (kind) await within(Promise.resolve(hooks.ccSyncSkills?.(conv.acp.agentId)).catch(() => {}), 60, 'Copying the skills').catch((e) => (e === STOPPED ? Promise.reject(e) : null));
       mark('skills copied');
       await step(renewExpiring(toolsOn(conv) ? state.settings.mcpServers : []));
       ({ toolNames, mcpServers, meta } = ccSessionArgs(conv, agent));
@@ -943,7 +959,7 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
       handed.delete(sid);
       if (!b.ok) {
         const err = a.err || b.err || '';
-        why = `${idleClosed.has(sid) ? "This chat's session had been closed to save memory while you were away, and Claude Code could not reopen it" : `${who} had been restarted (Android stops the app's Linux after a while in the background) and could not reopen this chat's session`}${err ? ` (${err.slice(0, 160)})` : c.client.info?.agentCapabilities?.loadSession || c.client.info?.agentCapabilities?.sessionCapabilities?.resume ? '' : ` – this ${who} cannot reopen sessions`}`;
+        why = `${idleClosed.has(sid) ? `This chat's session had been closed to save memory while you were away, and ${who} could not reopen it` : `${who} had been restarted (Android stops the app's Linux after a while in the background) and could not reopen this chat's session`}${err ? ` (${err.slice(0, 160)})` : c.client.info?.agentCapabilities?.loadSession || c.client.info?.agentCapabilities?.sessionCapabilities?.resume ? '' : ` – this ${who} cannot reopen sessions`}`;
         sid = null;
       }
     }
@@ -1120,7 +1136,7 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
       freshClient = c.client;
       if (why && li > 0) {
         msg.acpParts.push({ t: 'text', app: true, s: `_(A new ${cc ? who : 'agent'} session: ${why}. It was given the chat so far as context.)_\n\n` });
-        logError(cc ? 'claudecode' : 'reply', `New session for "${logTitle(conv)}": ${why}`, { conv: conv.id, title: logTitle(conv, '') });
+        logError(cc ? logKind(agent.id) : 'reply', `New session for "${logTitle(conv)}": ${why}`, { conv: conv.id, title: logTitle(conv, '') });
       } else if (conv.acp.sessionId && !picked && !agent.phone) msg.acpParts.push({ t: 'text', app: true, s: `_(A new session on the PC – it does not remember the earlier turns.)_\n\n` });
       conv.acp.sessionId = sid;
     }
@@ -1290,7 +1306,7 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
       msg.error = kind ? kind.says(e) : `The agent on your PC: ${e.message}`;
       failed = e;
     }
-    if (msg.error) logError(picked || agent?.phone ? 'claudecode' : 'reply', msg.error, { conv: conv.id, title: logTitle(conv, ''), model: msg.model });
+    if (msg.error) logError(picked || agent?.phone ? logKind(agent?.id) : 'reply', msg.error, { conv: conv.id, title: logTitle(conv, ''), model: msg.model });
   } finally {
     // also of a turn you stopped or that failed (decision 596); a Linux that does not answer holds the end up only so long
     if (folder && phoneAgent(agent?.id)) made = await Promise.race([bringPictures(conv, msg, folder).catch(() => []), new Promise((res) => setTimeout(() => res([]), 8000))]);
@@ -1354,7 +1370,7 @@ hooks.acpRespond = async (conv, { say = '', guidance = '', proactive = false, ex
         // with Git history on, what Claude Code changed this turn is a commit, as a model's reply is (decision 288)
         .then(() => made.length && showPictures(conv, msg, made))
         .then(() => sent && conv.git?.auto && hooks.gitAutoCommit?.(conv, msg))
-        .catch((e) => logError('claudecode', `Bringing ${who}'s files into the chat did not finish: ${e?.message || e}`, { conv: conv.id, title: logTitle(conv, '') }))
+        .catch((e) => logError(logKind(conv.acp?.agentId), `Bringing ${who}'s files into the chat did not finish: ${e?.message || e}`, { conv: conv.id, title: logTitle(conv, '') }))
         .finally(() => clearTimeout(t));
     }
     if (pref('perfTrace')) perfReport(...ccTimingReport(conv, timing, msg));
@@ -1574,7 +1590,7 @@ export function ccTimingReport(conv, timing, msg = {}) {
   const sentAt = timing.marks.findLast?.(([n]) => n.startsWith('message sent'))?.[1] || prev;
   if (timing.first) lines.push(`  ${s(timing.first).padStart(7)}  first words from ${timing.who || 'Claude Code'} (+${((timing.first - sentAt) / 1000).toFixed(1)} s after sending)`);
   lines.push(`  ${s(end).padStart(7)}  ${msg.error ? 'ended with an error' : 'reply done'}`);
-  if (timing.others) lines.push(`  ${timing.others} other Claude Code repl${timing.others === 1 ? 'y was' : 'ies were'} running at the same time (one Claude Code, sharing the phone)`);
+  if (timing.others) lines.push(`  ${timing.others} other agent repl${timing.others === 1 ? 'y was' : 'ies were'} running at the same time (sharing the phone)`);
   const firstMs = timing.first ? timing.first - t0 : end - t0;
   const thinking = timing.first ? timing.first - sentAt : 0;
   if (thinking > slow[1]) slow = [`${timing.who || 'Claude Code'} itself, until its first words`, thinking];

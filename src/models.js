@@ -1,3 +1,4 @@
+import { agentOfModel } from './phoneagents.js';
 // Model list helpers: free/contributor detection, "new" tracking and
 // replacements for models OpenCode removed or renamed.
 
@@ -25,11 +26,11 @@ export function hasUsableModel(settings = {}, models = [], ccModels = []) {
 /**
  * Can the app call this model now (decision 391)? The same as a send: an OpenCode Go key, or a model of its own source
  * (a custom endpoint, the on-device model), or a Claude Code model (its runner says when Claude Code
- * is not set up). Jobs the app starts by itself (titles, writing first, persona drafts) ask this, not "is there a Go key".
+ * is not set up; Antigravity's and Codex's the same, decision 644). Jobs the app starts by itself (titles, writing first, persona drafts) ask this, not "is there a Go key".
  */
 export function canCallModel(settings = {}, models = [], id = '') {
   if (!id) return false;
-  if (String(id).startsWith('claude-code:')) return true;
+  if (String(id).startsWith('claude-code:') || agentOfModel(id)) return true;
   if (settings.apiKey) return true;
   return ownSource((models || []).find((x) => x?.id === id));
 }

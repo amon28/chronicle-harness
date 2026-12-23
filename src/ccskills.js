@@ -8,11 +8,16 @@
 // hash), and the list of names Chronicle owns is kept outside ~/.claude (in the Claude Code state folder). A folder
 // of the same name the user made themselves is left alone (and that skill is not written).
 //
+// OpenAI's Codex and Google's Antigravity read ~/.agents/skills instead (both say so in their documentation), so they get
+// the same skills there (decision 643): one copy for the two, with a list of its own of what Chronicle wrote.
+//
 // Pure: the commands are text, run by the caller in the Claude Code shell; tests run them with a real sh.
 import { SKILL_NAME, withNewer } from './skills.js';
 import { sha256Hex } from './hash.js';
 
 export const SKILLS_DIR = '/root/.claude/skills';
+export const AGENTS_SKILLS_DIR = '/root/.agents/skills'; // Codex and Antigravity (decision 643)
+const LONG = 20000; // Antigravity gives a skill called by name only up to 24,000 bytes (decision 643)
 export const MARKER = '.chronicle-skill';
 const MAX_CMD = 400000; // bytes of file text per write command (the shell reads the command from a pipe, no ARG_MAX)
 const MAX_DESC = 1024;
@@ -36,7 +41,8 @@ export function safeSkillPath(p) {
 }
 
 /** The SKILL.md Claude Code reads: frontmatter on the first line, description quoted (a JSON string is valid YAML). */
-export function skillMd(k) {
+export function skillMd(k, dir = SKILLS_DIR) {
+  const claude = dir === SKILLS_DIR;
   const desc = String(k.description || '').replace(/\s+/g, ' ').trim().slice(0, MAX_DESC) || k.name;
   return [
     '---',
@@ -44,20 +50,20 @@ export function skillMd(k) {
     `description: ${JSON.stringify(desc)}`,
     '---',
     '',
-    `<!-- Written by Chronicle from its skill "${k.name}" – edit it in Chronicle (Settings › Tools & agent › Skills); changes here are replaced. Chronicle's own tools named below (browser, phone_read, memory…) are the mcp__chronicle__* tools in Claude Code. -->`,
+    `<!-- Written by Chronicle from its skill "${k.name}" – edit it in Chronicle (Settings › Tools & agent › Skills); changes here are replaced. Chronicle's own tools named below (browser, phone_read, memory…) are the mcp__chronicle__* tools${claude ? ' in Claude Code' : ' here'}.${!claude && String(k.instructions || '').length > LONG ? ` This text is long: when it breaks off, read the rest in ${dir}/${k.name}/SKILL.md.` : ''} -->`,
     '',
     // a skill's files are in its folder here, not where Chronicle's own runner puts them (decision 508: an imported
     // plugin's CLAUDE_SKILL_DIR became /workspace/skills/<name>, which does not exist in Claude Code's Linux)
-    String(k.instructions || '').trim().replace(/\/workspace\/skills\/([A-Za-z0-9_.-]+)/g, `${SKILLS_DIR}/$1`),
+    String(k.instructions || '').trim().replace(/\/workspace\/skills\/([A-Za-z0-9_.-]+)/g, `${dir}/$1`),
     '',
   ].join('\n');
 }
 
 /** One skill → { name, files: [{ path, text, exec }], hash } (null when it is off or has no valid name). */
-export async function ccSkill(k) {
+export async function ccSkill(k, dir = SKILLS_DIR) {
   if (!k || k.enabled === false || !SKILL_NAME.test(k.name || '') || !String(k.instructions || '').trim()) return null;
   k = withNewer(k); // an edited copy of an older guide goes with the current one next to it (decision 638)
-  const files = [{ path: 'SKILL.md', text: skillMd(k), exec: false }];
+  const files = [{ path: 'SKILL.md', text: skillMd(k, dir), exec: false }];
   for (const [p, c] of Object.entries(k.files || {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     const path = safeSkillPath(p);
     if (!path || typeof c !== 'string') continue;
@@ -68,11 +74,11 @@ export async function ccSkill(k) {
 }
 
 /** The enabled skills, ready to write; `signature` changes whenever any of them (or the set) does. */
-export async function ccSkills(skills) {
+export async function ccSkills(skills, dir = SKILLS_DIR) {
   const seen = new Set();
   const list = [];
   for (const k of skills || []) {
-    const s = await ccSkill(k);
+    const s = await ccSkill(k, dir);
     if (!s || seen.has(s.name)) continue;
     seen.add(s.name);
     list.push(s);
@@ -155,7 +161,7 @@ export function skillsWriteCmds(items, { dir, skills = SKILLS_DIR } = {}) {
  * Throws when the plan did not run (no Linux, the shell refused).
  */
 export async function syncCcSkills(skills, { exec, dir, skillsDir = SKILLS_DIR, prepared = null } = {}) {
-  const { list } = prepared || (await ccSkills(skills));
+  const { list } = prepared || (await ccSkills(skills, skillsDir));
   const plan = parsePlan((await exec(skillsPlanCmd(list, { dir, skills: skillsDir })))?.output);
   if (!plan.ok) throw new Error('the skills could not be listed in Linux');
   const need = list.filter((s) => plan.need.includes(s.name));

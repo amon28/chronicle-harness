@@ -101,7 +101,10 @@ export function parseCodexStatus(out) {
 }
 
 /**
- * Two of Codex's own settings, for the sessions Chronicle starts (decision 626): `CODEX_CONFIG`, the adapter's documented
+ * Codex reads a project's AGENTS.md but not its CLAUDE.md: `project_doc_fallback_filenames`, its own documented setting,
+ * names the second as what to read where the first is missing (decision 643).
+ *
+ * Two more of Codex's own settings, for the sessions Chronicle starts (decision 626): `CODEX_CONFIG`, the adapter's documented
  * way, "JSON object merged into the Codex session config". Its config.toml is not touched.
  * - memories: its notes between chats, off as OpenAI ships it; the switch is sent both ways, so that it says what is true;
  * - compactAt: the tokens at which it summarises a chat. Codex takes no more than 90% of the model's context, which is
@@ -113,7 +116,7 @@ export function setCodexOwn({ memories, compactAt } = {}) {
   own = { memories: memories === true, compactAt: CODEX_COMPACT.includes(Number(compactAt)) ? Number(compactAt) : 0 };
   return own;
 }
-export const codexConfig = () => JSON.stringify({ features: { memories: own.memories }, ...(own.compactAt ? { model_auto_compact_token_limit: own.compactAt } : {}) });
+export const codexConfig = () => JSON.stringify({ features: { memories: own.memories }, project_doc_fallback_filenames: ['CLAUDE.md'], ...(own.compactAt ? { model_auto_compact_token_limit: own.compactAt } : {}) });
 
 /**
  * Codex cannot use its own sandbox here (it needs kernel features Android's Linux does not give): `external-sandbox` is
@@ -253,3 +256,21 @@ export const CODEX_COMMANDS = [
 
 /** What it is told of this Linux beside the app's tools: its own instructions say the network is closed, which it is not. */
 export const CODEX_NOTE = "You run inside the Chronicle app's own Debian Linux on the user's phone. The network works here for your commands, whatever your instructions say about restricted access. Commands that change something, and edits outside your working directory, are shown to the user first.";
+
+/**
+ * Codex's adapter reports an MCP server that did not start as a tool call nobody made ("mcp__<server>__startup",
+ * failed), some 30 s after a session opened – between turns, so it read as Codex going on by itself (decision 645).
+ * → { server, text, own } or null; own: the server was left out because Codex's own config has one of that name.
+ */
+export function mcpStartupReport(u) {
+  const id = /^mcp_startup\.(.+)\.[0-9a-f-]{8,}$/i.exec(String(u?.toolCallId || ''));
+  if (!id || !/^tool_call/.test(u.sessionUpdate || '')) return null;
+  let server = id[1];
+  try {
+    server = decodeURIComponent(server);
+  } catch {
+    /* as it is */
+  }
+  const text = (u.content || []).map((c) => c?.content?.text || '').join('\n').replace(/^\[codex-acp[^\]]*\]\s*/, '').trim();
+  return { server, text: text || `MCP server \`${server}\` did not start`, own: /was not started, because/.test(text) };
+}

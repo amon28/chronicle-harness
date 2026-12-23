@@ -1320,7 +1320,9 @@
           <button id="me-new" class="primary-btn">+ New persona</button>
         </div>
         <div id="me-edit" data-guard hidden>
-          <label class="label">Name</label>
+          <label class="label" for="me-label">ID name <span class="dim">(only you see it, in your lists – empty: the name below)</span></label>
+          <input id="me-label" class="field" maxlength="40" />
+          <label class="label" for="me-name">Name <span class="dim">(the one the agent sees)</span></label>
           <input id="me-name" class="field" maxlength="40" />
           <label class="label">Description</label>
           <textarea id="me-desc" class="field" rows="5" placeholder="Appearance, background, personality of your character…"></textarea>

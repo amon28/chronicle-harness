@@ -4,7 +4,7 @@ import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AcpClient, mergeTool, readUpdate } from '../../src/acp.js';
-import { codexBridge, codexConfig, setCodexOwn, CODEX_SIGN_IN, codexErrorText, codexInstallScript, codexPick, codexQuestion, codexStatusCmd, innerCommand, parseCodexQuota, parseCodexStatus } from '../../src/codex.js';
+import { codexBridge, codexConfig, setCodexOwn, CODEX_SIGN_IN, codexErrorText, codexInstallScript, codexPick, codexQuestion, codexStatusCmd, innerCommand, parseCodexQuota, parseCodexStatus, mcpStartupReport } from '../../src/codex.js';
 import { agentResumeTime } from '../../src/autoresume.js';
 import { usageLine } from '../../src/ccmodels.js';
 import { agentModelValue, agentOfModel, PHONE_AGENTS, phoneAgent } from '../../src/phoneagents.js';
@@ -147,10 +147,22 @@ describe('its own memory and auto-compact (decision 626)', () => {
     };
     // what the shell makes of it is JSON
     const inShell = (l) => JSON.parse(execFileSync('sh', ['-c', `${/CODEX_CONFIG='[^']*'/.exec(l)[0]}; printf %s "$CODEX_CONFIG"`]).toString());
-    expect(inShell(await line())).toEqual({ features: { memories: false } });
+    expect(inShell(await line())).toEqual({ features: { memories: false }, project_doc_fallback_filenames: ['CLAUDE.md'] });
     setCodexOwn({ memories: true, compactAt: '100000' });
-    expect(inShell(await line())).toEqual({ features: { memories: true }, model_auto_compact_token_limit: 100000 });
+    expect(inShell(await line())).toEqual({ features: { memories: true }, project_doc_fallback_filenames: ['CLAUDE.md'], model_auto_compact_token_limit: 100000 });
     setCodexOwn({ memories: 'yes', compactAt: "1'; rm" }); // only what the card offers
-    expect(codexConfig()).toBe('{"features":{"memories":false}}');
+    expect(codexConfig()).toBe('{"features":{"memories":false},"project_doc_fallback_filenames":["CLAUDE.md"]}');
+  });
+});
+
+describe('an MCP server that did not start (decision 645)', () => {
+  const call = (id, text) => ({ sessionUpdate: 'tool_call', toolCallId: id, status: 'failed', content: [{ type: 'content', content: { type: 'text', text } }] });
+  const uuid = '1b4e28ba-2fa1-11d2-883f-0016d3cca427';
+  it('is told from a real tool call', () => {
+    expect(mcpStartupReport(call(`mcp_startup.comfyui.${uuid}`, '[codex-acp forwarded startup error] MCP server `comfyui` failed to start: timed out'))).toEqual({ server: 'comfyui', text: 'MCP server `comfyui` failed to start: timed out', own: false });
+    expect(mcpStartupReport(call(`mcp_startup.my.box%20a.${uuid}`, '')).server).toBe('my.box a');
+    expect(mcpStartupReport(call(`mcp_startup.x.${uuid}`, '[codex-acp] MCP server `x` was not started, because the Codex config already defines one')).own).toBe(true);
+    expect(mcpStartupReport(call('call_1', 'mcp_startup'))).toBeNull();
+    expect(mcpStartupReport({ sessionUpdate: 'agent_message_chunk' })).toBeNull();
   });
 });

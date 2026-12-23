@@ -200,7 +200,7 @@ $('#ws-where-change').onclick = async () => {
         return { label: `⇄ ${wsLabel(x.id)}`, sub: `${count(x.n)}${users > 1 ? ` · ${users} chats work in it` : ''}`, value: x.id };
       }),
   ];
-  let pick = await chooseOne('Work in which files?', options, 'The chat uses that workspace from its next message: its /workspace, its Linux folder and Claude Code’s folder. Nothing is copied, moved or deleted.');
+  let pick = await chooseOne('Work in which files?', options, 'The chat uses that workspace from its next message: its /workspace, its Linux folder and its agent’s folder. Nothing is copied, moved or deleted.');
   if (pick === NEW) {
     const name = await askText('New workspace', '', { placeholder: 'A name, e.g. Website', ok: 'Create', max: 60 });
     const w = name === null ? null : newWorkspace(name);

@@ -25,6 +25,8 @@ const linux = async (app, port, ready = true) => {
         ptyKill: async () => {},
         exec: async ({ id, cmd }) => {
           const head = cmd.split('\n')[0];
+          if (head === '# ocm-claude skills') return (g.skills = cmd), { output: [...cmd.matchAll(/^chk (\S+) /gm)].map((m) => `@@NEED ${m[1]}`).join('\n') + '\n@@PLANNED\n', exit: 0 };
+          if (head === '# ocm-claude skills-write') return (g.wrote = (g.wrote || '') + cmd), { output: [...cmd.matchAll(/echo "@@WROTE (\S+)"/g)].map((m) => `@@WROTE ${m[1]}`).join('\n') + '\n', exit: 0 };
           if (id !== 'codex') return { output: '', exit: 0 };
           if (head === '# ocm-codex status') return { output: (g.installed ? `@@CODEX 0.179.0\n@@AUTH ${g.signed ? 'yes' : 'no'}\n` : '') + '@@END\n', exit: 0 };
           if (head === '# ocm-codex install') return { output: '@@STARTED\n', exit: 0 };
@@ -159,6 +161,27 @@ test('its own slash commands: in the "/" menu under its name, and sent as typed'
   await app.fill('#input', '/review-branch main');
   await app.click('#send-btn');
   await expect(last(app)).toContainText('turns=[hi | /review-branch main]', { timeout: 15000 });
+  // decision 643: what it announced itself – a skill is called as $name; its /logout is left out
+  await app.fill('#input', '/');
+  await expect(app.locator('#slash-menu')).not.toContainText('/logout');
+  await app.fill('#input', '/meeting');
+  await app.locator('#slash-menu .slash-item', { hasText: '$meeting-notes' }).click();
+  await expect(app.locator('#input')).toHaveValue('$meeting-notes ');
+  await app.fill('#input', '/goal green tests');
+  await app.click('#send-btn');
+  await expect(app.locator('.msg.assistant')).toHaveCount(3);
+});
+
+test('gets the enabled skills in the folder it reads, before its first message (decision 643)', async ({ app }) => {
+  await linux(app, 22054);
+  await pick(app);
+  await say(app, 'hi');
+  await expect(last(app)).toContainText('turns=[hi]', { timeout: 15000 });
+  const g = await app.evaluate(() => ({ plan: globalThis.__codex.skills, wrote: globalThis.__codex.wrote }));
+  expect(g.plan).toContain("K='/root/.agents/skills'");
+  expect(g.plan).toContain('chk chronicle-mods ');
+  expect(g.wrote).toContain("K='/root/.agents/skills'");
+  expect(g.wrote).not.toContain('/root/.claude/skills');
 });
 
 test('a failed command shows its output and exit code; its usage is in the side menu', async ({ app }) => {
@@ -187,10 +210,10 @@ test('its memory notes and when it summarizes: given to it at its start, started
   expect(await got()).toEqual([0, null]); // not running: nothing to start
   await expect(app.locator('#codex-status')).toContainText('installed');
   await tap(app, 'codex-start');
-  await expect.poll(got, { timeout: 15000 }).toEqual([1, { features: { memories: false }, model_auto_compact_token_limit: 100000 }]);
+  await expect.poll(got, { timeout: 15000 }).toEqual([1, { features: { memories: false }, project_doc_fallback_filenames: ['CLAUDE.md'], model_auto_compact_token_limit: 100000 }]);
   await expect(app.locator('#codex-status')).toContainText('running on', { timeout: 15000 });
   await set('codex-memories', { checked: true });
-  await expect.poll(got, { timeout: 15000 }).toEqual([2, { features: { memories: true }, model_auto_compact_token_limit: 100000 }]);
+  await expect.poll(got, { timeout: 15000 }).toEqual([2, { features: { memories: true }, project_doc_fallback_filenames: ['CLAUDE.md'], model_auto_compact_token_limit: 100000 }]);
   await app.reload();
   await app.waitForSelector('body[data-ready="1"]');
   await expect(app.locator('#codex-memories')).toBeChecked();

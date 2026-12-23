@@ -1,7 +1,7 @@
 // The message box: slash commands, snippets, attachments, and the model picker.
 import { PHONE_AGENTS } from '../phoneagents.js';
-import { CODEX_COMMANDS } from '../codex.js';
-import { isCcModel, listModels, setModelRoutes } from '../api.js';
+import { agentOfModel } from '../phoneagents.js';
+import { isAgentModel, listModels, setModelRoutes } from '../api.js';
 import { withOwnContext } from '../modelcaps.js';
 import { saveSettings, cache } from '../store.js';
 import { readAttachment, scanAttachments, scanFile, pdfBytesToText, fmtBytes, approxTokens, MAX_FILE_BYTES } from '../files.js';
@@ -96,10 +96,11 @@ function slashMatches() {
   const ours = [...builtins.filter((b) => b.id !== 'b_review' || review), ...proj, ...recs, ...state.settings.snippets.filter((x) => !proj.some((p) => p.cmd === x.cmd) && !(review && x.cmd === 'review')), ...modCmds, ...serverPrompts()];
   // a Claude Code chat: Claude Code's own commands too, each marked; where Chronicle has one of the same name, both are
   // listed and Chronicle's is marked as well (decision 173)
-  const at = hooks.ccShown?.()?.source;
-  const cc = at === 'claudecode' ? hooks.ccCommands?.() || [] : at === 'codex' ? CODEX_COMMANDS : [];
-  const ccItems = cc.map((c) => ({ id: 'cc_' + c.name, cmd: c.name, title: c.description + (c.hint ? ` (${c.hint})` : ''), text: '', cc: true }));
-  const names = new Set(cc.map((c) => c.name.toLowerCase()));
+  const shown = hooks.ccShown?.();
+  const cc = shown ? hooks.agentCommands?.(hooks.phoneAgentOf?.(state.current)?.id || (shown.source === 'claudecode' ? '' : agentOfModel(shown.id)?.id)) || [] : [];
+  // Codex calls a skill as $name (decision 643)
+  const ccItems = cc.map((c) => ({ id: 'cc_' + c.name, cmd: c.name.replace(/^\$/, ''), lead: c.name.startsWith('$') ? '$' : '/', title: c.description + (c.hint ? ` (${c.hint})` : ''), text: '', cc: true }));
+  const names = new Set(ccItems.map((c) => c.cmd.toLowerCase()));
   for (const o of ours) if (names.has(o.cmd.toLowerCase())) o.chronicle = true;
   const all = [];
   for (const o of ours) {
@@ -126,7 +127,7 @@ function updateSlash() {
     if (s.cc) title.append(el('span', 'slash-tag cc', hooks.phoneAgentOf?.(state.current)?.name || 'Claude Code'), ' ');
     else if (s.chronicle) title.append(el('span', 'slash-tag', 'Chronicle'), ' ');
     title.append(s.title + (s.send ? ' ⏎' : ''));
-    b.append(el('span', 'slash-cmd', '/' + s.cmd), title);
+    b.append(el('span', 'slash-cmd', (s.lead || '/') + s.cmd), title);
     b.onmousedown = (e) => e.preventDefault();
     b.onclick = () => pickSnippet(s);
     menu.append(b);
@@ -145,8 +146,8 @@ function pickSnippet(s) {
   if (s.prompt) return fillPrompt(s.prompt);
   if (s.cc) {
     // Claude Code's command: it goes to Claude Code as it is, past a Chronicle command of the same name
-    input.value = `/${s.cmd} `;
-    input.dataset.ccCmd = s.cmd;
+    input.value = `${s.lead || '/'}${s.cmd} `;
+    if (s.lead !== '$') input.dataset.ccCmd = s.cmd;
     autoGrow();
     return input.focus();
   }
@@ -686,6 +687,8 @@ function updateModelUI() {
   eb.textContent = `🧠 ${opts.includes(cur) ? effortLabel(cur, m).toLowerCase() : m?.source === 'local' ? 'off' : 'default'}`;
   eb.title = `Thinking for ${m?.name || 'this model'}`;
   hooks.updatePresetChip?.();
+  hooks.refreshStart?.();
+  hooks.syncTemp?.();
   hooks.toolsChanged?.(); // the tools chip says when this model cannot use tools (decision 275)
 }
 hooks.updateModelUI = () => updateModelUI();
@@ -910,7 +913,7 @@ function renderModelList() {
   const list = $('#model-list');
   list.innerHTML = '';
   const filters = modelFilters();
-  if (!filters[modelFilter] || (modelFilter === 'claude' ? !hooks.ccModelCount?.() && !state.models.some(isClaudeModel) : agentHere(modelFilter) ? !agentHere(modelFilter).modelCount() : modelFilter !== 'all' && modelFilter !== 'fav' && !(modelFilter === 'local' && hooks.onDevicePossible?.()) && !state.models.some(filters[modelFilter][1]) && !(CC_TOO.has(modelFilter) && hooks.ccModelCount?.()))) modelFilter = 'all';
+  if (!filters[modelFilter] || (modelFilter === 'claude' ? !hooks.ccModelCount?.() && !state.models.some(isClaudeModel) : agentHere(modelFilter) ? !agentHere(modelFilter).modelCount() : modelFilter !== 'all' && modelFilter !== 'fav' && !(modelFilter === 'local' && hooks.onDevicePossible?.()) && !state.models.some(filters[modelFilter][1]) && !(CC_TOO.has(modelFilter) && (hooks.ccModelCount?.() || agentModels())))) modelFilter = 'all';
   renderModelFilters();
   // Local: the phone's models, and the way to download more or change their settings
   if (modelFilter === 'local') {
@@ -1016,14 +1019,14 @@ function renderModelList() {
       if (hooks.ccLeave?.() === false) return; // a chat that had picked Claude Code is a normal chat again (not while it writes)
       // a chat whose preset or character picks the model: this chat keeps the one picked here (neither is changed)
       const here = hooks.modelHere?.();
-      // a preset on Claude Code decides too (decision 388): a normal model picked here is this chat's only
-      const ccPreset = state.current ? hooks.ccPresetModel?.(state.current) : '';
+      // a preset on Claude Code or another agent decides too (decisions 388, 644): a normal model picked here is this chat's only
+      const ccPreset = state.current ? hooks.presetAgentName?.(state.current) : '';
       if ((here?.decides || ccPreset) && state.current) {
         if (m.id === here.base && !ccPreset) delete state.current.modelPin;
         else state.current.modelPin = m.id;
         if (state.current.messages.some((x) => !x.greeting)) persist();
-        const who = (ccPreset ? isCcModel(here?.preset?.model) : here.baseBy === 'preset') ? `its preset “${here.preset?.name}”` : here.persona?.name || 'its character';
-        if (ccPreset) toast(`${m.name} for this chat – ${who} picks Claude Code elsewhere`);
+        const who = (ccPreset ? isAgentModel(here?.preset?.model) : here.baseBy === 'preset') ? `its preset “${here.preset?.name}”` : here.persona?.name || 'its character';
+        if (ccPreset) toast(`${m.name} for this chat – ${who} picks ${ccPreset} elsewhere`);
         else if (!here.base) toast(`${m.name} for this chat`); // its folder's model picked over (decision 614)
         else if (m.id !== here.base) toast(`${m.name} for this chat – ${who} picks ${modelNameOf(here.base)} elsewhere`);
         updateModelUI();

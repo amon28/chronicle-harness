@@ -5,6 +5,7 @@ import { COMMON_EFFORTS, PRESET_FIELDS, STARTERS, activePreset, exportPreset, im
 import { persist } from './chatlist.js';
 import { $, effortOptions, hooks, pref, state, toast } from './core.js';
 import { CC_MODEL, isCcModel } from '../api.js';
+import { agentModelValue, agentOfModel } from '../phoneagents.js';
 import { fillSamplerBox, isRpConv } from './engine.js';
 import { shareBytes } from './extras.js';
 import { askText, chooseOne, confirmSheet } from './choose.js';
@@ -23,6 +24,8 @@ function valuesOf(id) {
   return v;
 }
 
+/** Is this model in the list now: a normal one, Claude Code's, or another agent's (decision 644)? */
+const offered = (id) => state.models.some((m) => m.id === id) || (hooks.ccJobModels?.() || []).some(([x]) => x === id) || (hooks.agentChatModels?.() || []).some(([, rows]) => rows.some(([x]) => x === id));
 function fillModelSelects(v) {
   const sel = $('#rp-preset-model');
   sel.innerHTML = '';
@@ -36,8 +39,15 @@ function fillModelSelects(v) {
     for (const [id, name] of cc) g.append(new Option(name, id));
     sel.append(g);
   }
+  // Antigravity's and Codex's the same (decision 644)
+  for (const [title, rows] of hooks.agentChatModels?.() || []) {
+    const g = document.createElement('optgroup');
+    g.label = title;
+    for (const [id, name] of rows) g.append(new Option(name, id));
+    sel.append(g);
+  }
   // a model that is not in the list now (another provider, offline, Claude Code not set up): kept, and said
-  if (v.model && !state.models.some((m) => m.id === v.model) && !cc.some(([id]) => id === v.model)) sel.append(new Option(`${modelName(v.model)} (not available now)`, v.model));
+  if (v.model && !offered(v.model)) sel.append(new Option(`${modelName(v.model)} (not available now)`, v.model));
   sel.value = v.model || '';
   sel.disabled = !editing;
   fillEffort(v);
@@ -47,7 +57,8 @@ function fillEffort(v = valuesOf(editing)) {
   const m = state.models.find((x) => x.id === id);
   // Claude Code's models have levels too, and a preset that leaves the model to the chat can still set one – for an
   // Antigravity or Codex roleplay as well (decision 608)
-  let opts = isCcModel(id) ? hooks.ccEfforts?.(id.slice(CC_MODEL.length)) || [] : id ? effortOptions(m) : COMMON_EFFORTS;
+  const agent = agentOfModel(id);
+  let opts = agent ? hooks.phoneAgents?.[agent.id]?.efforts(agentModelValue(id)) || [] : isCcModel(id) ? hooks.ccEfforts?.(id.slice(CC_MODEL.length)) || [] : id ? effortOptions(m) : COMMON_EFFORTS;
   if (v.effort && !opts.includes(v.effort) && (v.model || '') === id && !m) opts = [...opts, v.effort]; // one the tool set
   $('#rp-preset-effort-row').hidden = !editing || !opts.length;
   const sel = $('#rp-preset-effort');
@@ -116,7 +127,7 @@ export function capturePreset(prefsBefore, samplersBefore) {
   S().rpSamplers = samplersBefore;
   const model = $('#rp-preset-model').value || '';
   // a model that is not in the list right now offers no efforts on the page: its own is kept, not read as "default"
-  const away = model && model === p.model && !state.models.some((m) => m.id === model) && !(hooks.ccJobModels?.() || []).some(([id]) => id === model);
+  const away = model && model === p.model && !offered(model);
   p.effort = away ? p.effort || '' : $('#rp-preset-effort').value || '';
   p.model = model;
 }
@@ -125,7 +136,7 @@ export function capturePreset(prefsBefore, samplersBefore) {
 hooks.presetTool = {
   settings: () => S(),
   standard: () => valuesOf(''),
-  models: () => [...(state.models || []), ...(hooks.ccJobModels?.() || []).map(([id, name]) => ({ id, name }))],
+  models: () => [...(state.models || []), ...[...(hooks.ccJobModels?.() || []), ...(hooks.agentChatModels?.() || []).flatMap(([, rows]) => rows)].map(([id, name]) => ({ id, name }))],
   save: (list, defaultId) => {
     hooks.flushSettings?.();
     S().rpPresets = list;
@@ -267,6 +278,8 @@ hooks.fillChatPreset = fillChatPreset;
 // ---------- one tap from a roleplay chat: the preset chip by the message box ----------
 function modelName(id) {
   if (isCcModel(id)) return (hooks.ccJobModels?.() || []).find(([x]) => x === id)?.[1] || `Claude Code · ${hooks.ccModelName?.(id.slice(CC_MODEL.length)) || id.slice(CC_MODEL.length)}`;
+  const agent = agentOfModel(id);
+  if (agent) return hooks.phoneAgents?.[agent.id]?.modelName(agentModelValue(id)) || `${agent.name} · ${agentModelValue(id)}`;
   return state.models.find((m) => m.id === id)?.name || id;
 }
 /** Show the chip in roleplays only, with the preset this chat uses. */

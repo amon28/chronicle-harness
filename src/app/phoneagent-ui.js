@@ -8,9 +8,11 @@ import { canPty, canUseShell, LOGIN_SHELL, plain, shellStatus } from '../shell.j
 import { logError } from '../errorlog.js';
 import { ccModelEntries, mergeModelCache, nextReset, readConfig, resetSinceAsked, usageLine, usageNow } from '../ccmodels.js';
 import { ccTaskInfo } from '../cctask.js';
-import { agentOfModel, phoneAgent, PHONE_AGENTS } from '../phoneagents.js';
+import { isNewer, latestVersion } from '../ccupdate.js';
+import { httpRequest } from '../api.js';
+import { agentModelValue, agentOfModel, phoneAgent, PHONE_AGENTS } from '../phoneagents.js';
 import { AGY_COMPACT_SINCE, AGY_ID, agyBridge, agyEntry, agyInstall, agyPoll, agyStatus, agyTooOld, agyUsage, parseAgyUsage, setAgyCompact } from '../antigravity.js';
-import { CODEX_ID, codexBridge, codexEntry, codexInstall, codexPoll, codexStatus, parseCodexQuota, setCodexOwn } from '../codex.js';
+import { CODEX_ID, CODEX_PKG, codexBridge, codexEntry, codexInstall, codexPoll, codexStatus, parseCodexQuota, setCodexOwn } from '../codex.js';
 
 /** The agents' own parts, by id: hooks.phoneAgents[AGY_ID].ensure() … (what is set below, once per agent). */
 const parts = (hooks.phoneAgents ||= {});
@@ -18,6 +20,19 @@ const parts = (hooks.phoneAgents ||= {});
 hooks.phoneAgentOf = (conv) => parts[conv?.acp?.agentId] || null;
 /** Every one of them (the picker, the side menu, the job lists). */
 hooks.eachPhoneAgent = () => PHONE_AGENTS.map((a) => parts[a.id]).filter(Boolean);
+/**
+ * The agent a chat with no messages of its own yet starts on, because its roleplay preset or its persona names one of
+ * its models (decision 644, as 388 and 567 did for Claude Code), or null: → { part, id, value }. Not in a group, not
+ * when another model was picked in the chat, and only while that agent is set up.
+ */
+hooks.agentPreset = (conv = state.current) => {
+  if (!conv || conv.acp || conv.modelPin || isGroup(conv) || (conv.messages || []).some((m) => !m.greeting)) return null;
+  const id = hooks.presetModelId?.(conv) || '';
+  const part = parts[agentOfModel(id)?.id];
+  return part?.canAnswer() ? { part, id, value: agentModelValue(id) } : null;
+};
+/** The other agents' models for a preset's or persona's list: [[title, [[id, label]]]], one group for each set up. */
+hooks.agentChatModels = () => hooks.eachPhoneAgent().map((a) => [`${a.name} (${a.account})`, a.chatModels()]).filter(([, rows]) => rows.length);
 
 const RESET_JOBS = [['helperModel', 'auto'], ['learnModel', 'auto'], ['advisorModel', ''], ['asrTrModel', '']];
 const until = (t) => {
@@ -58,7 +73,8 @@ function addPhoneAgent(id, spec) {
     const installed = !!st?.installed;
     at$('stop').hidden = at$('chat').hidden = !running();
     at$('install').disabled = !!st?.unavailable || !!st?.installing || !!polling;
-    at$('install').textContent = installed ? 'Update' : 'Install';
+    const upd = newer();
+    at$('install').textContent = installed ? (upd ? `Update to ${upd}` : 'Update') : 'Install';
     at$('start').disabled = !installed || !!starting;
     at$('start').textContent = running() ? 'Restart' : 'Start';
     if (!st) return;
@@ -66,15 +82,38 @@ function addPhoneAgent(id, spec) {
     if (st.unavailable) parts.push(st.unavailable);
     else {
       parts.push(st.installing || polling ? 'Installing…' : installed ? `✓ ${NAME} ${st.version} installed` : 'Not installed yet.');
+      if (upd && !st.installing && !polling) parts.push(`⬆ Update available: ${upd}`);
       if (installed) parts.push(st.auth === 'yes' ? `✓ signed in (in ${NAME})` : `not signed in yet – sign in inside ${NAME} (step 2)`);
       if (running()) parts.push(`● running on 127.0.0.1:${bridge.state().port}`);
     }
     at$('status').textContent = parts.join(' · ');
     spec.shown?.();
   }
+  /** Its newest version, when the npm registry has a newer one than the one here ('' otherwise) – decision 644, as 248. */
+  const newer = () => {
+    const [mine, last] = [me.version(), cache(`${key}Latest`)?.version || ''];
+    return spec.pkg && mine && last && isNewer(last, mine) ? last : '';
+  };
+  let checking = null;
+  /** Asked at most about once a day, when its status was read; said once for each new version. */
+  function checkUpdate() {
+    if (!spec.pkg || checking) return;
+    checking = latestVersion({ http: (u, o) => (globalThis.__ocmNpmHttp || httpRequest)(u, o), known: cache(`${key}Latest`), pkg: spec.pkg })
+      .then((l) => {
+        if (l && l.at !== cache(`${key}Latest`)?.at) cache(`${key}Latest`, l);
+        render();
+        const v = newer();
+        if (!v || cache(`${key}LatestTold`) === v) return;
+        cache(`${key}LatestTold`, v);
+        toast(`${NAME} ${v} is out (you have ${me.version()}) – ${WHERE} › Update`, 6000);
+      })
+      .catch(() => {})
+      .finally(() => (checking = null));
+  }
   function seen(s) {
     if (!s?.answered) return; // Linux busy: nothing is known now that was not before
     cache(`${key}Ready`, s.installed ? { installed: true, auth: s.auth, version: s.version, at: Date.now() } : null);
+    if (s.installed) checkUpdate();
   }
   async function refresh() {
     if (!canUseShell()) st = { unavailable: `${NAME} in Linux works in the Android app, with the built-in Linux.` };
@@ -167,6 +206,7 @@ function addPhoneAgent(id, spec) {
   };
   at$('stop').onclick = async () => {
     hooks.acpForget?.(id);
+    hooks.ccSkillsForget?.();
     await bridge.stop().catch(() => {});
     toast(`${NAME} in Linux stopped`);
     refresh();
@@ -250,7 +290,7 @@ function addPhoneAgent(id, spec) {
   ];
   const entryOf = (value) => entries().find((m) => m.value === (value || '')) || { id: modelId(value), value, name: `${NAME} · ${value}`, ...thinking(value) };
   me.modelName = (value) => entryOf(value).name;
-  me.shown = (conv) => ({ ...entryOf(conv.acp.model), source: spec.source });
+  me.shown = (conv, value = conv.acp?.model) => ({ ...entryOf(value), source: spec.source });
 
   const offered = () => {
     const conv = state.current;
@@ -261,6 +301,8 @@ function addPhoneAgent(id, spec) {
   // Background text jobs on it (decision 594): the user's own choice, off by default – the terms may not allow it
   me.canAnswer = () => isReady() && ready()?.auth !== 'no'; // set up and, as far as known, signed in
   me.jobsOn = () => pref(prefs.jobs) === true && isReady() && ready()?.auth !== 'no';
+  me.chatModels = () => (me.canAnswer() ? entries().map((m) => [m.id, m.name]) : []); // for a chat of your own: no jobs switch needed
+  me.efforts = (value) => entryOf(value).capabilities.reasoning.effort;
   me.jobModels = () => (me.jobsOn() ? entries().map((m) => [m.id, m.name]) : []);
   $(`#pref-${key}-jobs`).checked = pref(prefs.jobs) === true;
   $(`#pref-${key}-jobs`).onchange = () => {
@@ -493,6 +535,7 @@ codexMem.onchange = codexCompact.onchange = () => {
   return startSetting(CODEX_ID, 'Codex', { codexMemories: own.memories, codexCompactAt: own.compactAt });
 };
 addPhoneAgent(CODEX_ID, {
+  pkg: CODEX_PKG,
   bridge: codexBridge,
   entry: codexEntry,
   install: codexInstall,

@@ -30,7 +30,7 @@ import { forgetKeptChats } from '../localllm.js';
 import { guardBack, guardForm, markDeleted, newChat, openDrawer, openSheet, refreshUsage, selectConv } from './chatlist.js';
 import { refreshModels } from './composer.js';
 import { askText } from './choose.js';
-import { $, ACCENTS, applyPrefs, defaultChatPersona, defaultPersona, defaultRpPersona, el, fmtTokens, hooks, iconOnly, pref, renderMarkdown, rpColor, rpPersonaFlag, state, toast, uid, userName, userPersona } from './core.js';
+import { $, ACCENTS, applyPrefs, defaultChatPersona, defaultPersona, defaultRpPersona, el, fmtTokens, hooks, iconOnly, pref, renderMarkdown, rpColor, rpPersonaFlag, state, toast, uid, userName, userPersona, userPersonaLabel } from './core.js';
 import { chatTitle } from './lock-ui.js';
 import { historyForBackup, restoreHistory } from './imagehistory.js';
 import { canExportLinux, canPickToCache, canUsePhoneFolder, exportLinuxFile, pickFileToCache, pickIntoLinux } from '../phonefolder.js';
@@ -266,7 +266,7 @@ function fillSettingsForm({ refresh = false } = {}) {
   $('#pref-story-every').value = String(pref('storyEvery'));
   labelFastModelOption();
   $('#pref-story-model').value = pref('storyModel');
-  $('#me-summary').textContent = `${userName()}${userPersona()?.description ? ' – ' + userPersona().description.slice(0, 60) : ''}`;
+  $('#me-summary').textContent = `${userPersonaLabel(userPersona())}${userPersona()?.description ? ' – ' + userPersona().description.slice(0, 60) : ''}`;
   $('#pref-autocompact').checked = pref('autoCompact');
   {
     const fill = (sel, opts, v) => {
@@ -1315,7 +1315,7 @@ $('#move-linux-import').onclick = async () => {
     }
     const s = await homeTar(unpackHomeCmd(file), 'Unpacking into /root');
     if (!s.ok) throw new Error('unpacking failed (is it a .tar.gz from Export everything?)' + (s.log ? ': ' + s.log : ''));
-    moveSay(`✓ Linux home folder restored (${fmtBytes(r.bytes)}). Set up Claude Code again in Settings › Account & models if you use it, and sign in there.`);
+    moveSay(`✓ Linux home folder restored (${fmtBytes(r.bytes)}). Set up Claude Code, Antigravity or Codex again in Settings › Account & models if you use them, and sign in there.`);
   } catch (e) {
     moveSay('✗ ' + e.message);
   }

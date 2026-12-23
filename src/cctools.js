@@ -92,18 +92,22 @@ export const CC_TOOLS = new Set([
  * copied ([first, second] results of the sync), the same already, a folder of the user's own by that name (left
  * alone), switched off (no folder), or the copy failed or is still going on.
  */
-export function ccSkillNote(name, copied, enabled = true) {
+export function ccSkillNote(name, copied, enabled = true, home = '~/.claude/skills') {
   if (!name) return '';
-  const dir = `~/.claude/skills/${name}/SKILL.md`;
-  if (!enabled) return 'It is switched off, so it is not in ~/.claude/skills.';
+  const dir = `${home}/${name}/SKILL.md`;
+  if (!enabled) return `It is switched off, so it is not in ${home}.`;
   if (copied === 'slow') return `It is being copied to ${dir}; read it there in a moment.`;
-  if (!Array.isArray(copied)) return `It could not be copied to ~/.claude/skills (it is saved in Chronicle); it will be there after the next message.`;
+  if (!Array.isArray(copied)) return `It could not be copied to ${home} (it is saved in Chronicle); it will be there after the next message.`;
   if (copied.some((r) => r?.user?.includes(name))) return `${dir} is a skill folder of the user's own, so Chronicle left it alone: what is there is NOT this skill. To change this skill, rewrite it whole with save_skill.`;
   return `Its current text is in ${dir}.`;
 }
 
+/** Where an agent in the phone's Linux finds Chronicle's skills (ccskills.js writes them there). */
+export const skillsHome = (claude = true) => (claude ? '~/.claude/skills' : '~/.agents/skills');
+
 /** The app's tool definitions (toolDefs for the chat's switches) → the MCP tools a Claude Code chat gets. */
-export function mcpToolList(defs, { origin = '' } = {}) {
+export function mcpToolList(defs, { origin = '', claude = true } = {}) {
+  const home = skillsHome(claude);
   const out = [];
   for (const d of defs || []) {
     const f = d?.function;
@@ -114,8 +118,10 @@ export function mcpToolList(defs, { origin = '' } = {}) {
     if (schema.type !== 'object') schema.type = 'object';
     schema.properties ||= {};
     // Claude Code has no use_skill: it reads a skill as Chronicle copied it into its skills folder (decision 339)
-    const description = String(f.description || f.name)
-      .replace('Call use_skill first to see the current text.', 'Read ~/.claude/skills/<name>/SKILL.md first to see the current text.')
+    // Codex and Antigravity: the same in ~/.agents/skills (decision 643)
+    const own = !claude && f.name === 'save_skill' ? ` The skill is kept in Chronicle and copied to ${home} for you: a SKILL.md you write yourself stays in this Linux only.` : '';
+    const description = (String(f.description || f.name).slice(0, 2000 - own.length) + own)
+      .replace('Call use_skill first to see the current text.', `Read ${home}/<name>/SKILL.md first to see the current text.`)
       .replace('each adds tools named mcp_<server>_<tool>.', 'each adds tools you see as mcp__<server>__<tool>. A change counts from the user’s next message, not in this turn.');
     out.push({ name: f.name, description: description.slice(0, 2000), inputSchema: schema });
   }
@@ -135,7 +141,7 @@ export const ccEnabled = (enabled, toolsOn, skillsOn = true) => (toolsOn ? { ...
  * persona's toolset) and the session was not itself started by one of Chronicle's models (no loops: a Claude Code
  * task a model started cannot start a model again).
  */
-export function crossTools({ delegate = false, origin = '' } = {}) {
+export function crossTools({ delegate = false, origin = '', agent = null } = {}) {
   if (!delegate || origin === ORIGIN_MODEL) return [];
   return [
     {
@@ -164,7 +170,7 @@ export function crossTools({ delegate = false, origin = '' } = {}) {
     { name: 'ask_model_cancel', description: 'Stop a running ask_model job. A step it is in the middle of (Python, a shell command, a shell job it started) is killed, not left to finish; the answer says what that step had already written (kept) and only returns once it has stopped – if it cannot be stopped within 15 s it says so, and ask_model_status shows "cancelling" until it has.', inputSchema: { type: 'object', properties: { job_id: { type: 'string' } }, required: ['job_id'] } },
     {
       name: 'list_models',
-      description: "The user's AI models in Chronicle that ask_model can use, A–Z: id, name, context window, whether it sees images, price (or free), and where it runs and who pays (via: an Anthropic API key, another provider key of theirs, OpenCode, this phone – never your own Claude subscription). The helper model is marked. Shows 80 at a time – use query to find one (part of its id or name, e.g. \"sonnet\") or offset for the next page.",
+      description: `The user's AI models in Chronicle that ask_model can use, A–Z: id, name, context window, whether it sees images, price (or free), and where it runs and who pays (via: an Anthropic API key, another provider key of theirs, OpenCode, this phone – never ${agent ? `${agent.account}, which you run on` : "your own Claude subscription"}). The helper model is marked. Shows 80 at a time – use query to find one (part of its id or name, e.g. "sonnet") or offset for the next page.`,
       inputSchema: { type: 'object', properties: { query: { type: 'string', description: 'Only models whose id or name contains this (any case; several words must all match)' }, offset: { type: 'integer', description: 'Skip this many (the next page: 80, 160…)' } } },
     },
   ];
@@ -174,7 +180,7 @@ export function crossTools({ delegate = false, origin = '' } = {}) {
 export const askableModels = (models) => (models || []).filter((m) => m && m.id && !isCcModelId(m.id) && m.source !== 'claudecode');
 
 /** list_models' answer: one line per model, A–Z, 80 a page; query narrows it (decision 214). */
-export function listModelsText(models, helperId = '', { query = '', offset = 0, personas = [] } = {}) {
+export function listModelsText(models, helperId = '', { query = '', offset = 0, personas = [], agent = null } = {}) {
   const all = askableModels(models);
   if (!all.length) return 'No models are set up in Chronicle.';
   const words = String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
@@ -195,7 +201,7 @@ export function listModelsText(models, helperId = '', { query = '', offset = 0, 
   const head = `${words.length ? `${list.length} of ${all.length} models match "${query}"` : `${list.length} model${list.length === 1 ? '' : 's'}`}${list.length > page.length ? `, showing ${from + 1}–${end}` : ''} (the helper model first, then A–Z; ids for ask_model's "model"):`;
   const more = end < list.length ? `\n… ${list.length - end} more: call list_models with offset ${end}${words.length ? ' (and the same query)' : ', or use query to find one by name'}.` : '';
   // who pays: you (Claude Code) run on the Claude subscription; none of these do (decision 215)
-  const note = '\nNone of these is your own Claude subscription: you, Claude Code, run on that. ask_model on a model "via Anthropic API key" uses the same Claude models billed per token to that key.';
+  const note = agent ? `\nNone of these uses ${agent.account}: you, ${agent.name}, run on that.` : '\nNone of these is your own Claude subscription: you, Claude Code, run on that. ask_model on a model "via Anthropic API key" uses the same Claude models billed per token to that key.';
   // decision 513: the personas ask_model's "persona" takes
   const who = personas.length ? `\nPersonas that can do a job (ask_model's "persona", optional): ${personas.slice(0, 40).map((p) => `${p.name}${p.id && p.id !== p.name ? ` (${p.id})` : ''}`).join('; ')}${personas.length > 40 ? ' …' : ''}.` : '';
   return `${head}\n${lines.join('\n')}${more}${who}${note}`;

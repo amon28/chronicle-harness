@@ -12,6 +12,8 @@ import { logError } from '../errorlog.js';
 import { CC_MODEL, isCcModel } from '../api.js';
 import { activePreset, COMMON_EFFORTS } from '../rppresets.js';
 import { ccTaskInfo } from '../cctask.js';
+import { CODEX_COMMANDS, CODEX_ID } from '../codex.js';
+import { agentOfModel, phoneAgent } from '../phoneagents.js';
 import { CC_SECTION, ccModelEntries, ccModelFor, mergeModelCache, nextReset, parseUsageAnswer, readConfig, resetSinceAsked, routeToClaudeCode, usageNow, usageSummary } from '../ccmodels.js';
 
 const USAGE_FRESH = 4 * 60 * 1000; // a background refresh at most this often
@@ -32,15 +34,19 @@ const rpHere = (conv = state.current) => !!conv && (convIsRp(conv) || isGroup(co
 // turn each), but there only when picked by hand: a message that three members answer is three turns of the plan
 // a roleplay does not follow the last Claude Code pick of other chats: it is on Claude Code when picked in it, or when
 // its preset names a Claude Code model (decision 388)
+/** The model the chat's roleplay preset names, else its persona's own (decision 567): any id, also one of another agent. */
+hooks.presetModelId = (conv = state.current) => (!conv || isGroup(conv) ? '' : (convIsRp(conv) && activePreset(state.settings, conv)?.model) || chatPersona(conv)?.model || '');
 const presetCc = (conv) => {
-  if (!conv || isGroup(conv)) return '';
-  // decision 567: else the persona's own model, when that is a Claude Code one
-  const id = (convIsRp(conv) && activePreset(state.settings, conv)?.model) || chatPersona(conv)?.model || '';
+  const id = hooks.presetModelId(conv);
   return isCcModel(id) ? id.slice(CC_MODEL.length) || 'default' : '';
 };
 const opts = (conv) => ({ ready: isReady(), agentId: AGENT_ID, follow: !rpHere(conv), preset: presetCc(conv) });
-/** The Claude Code model this chat's preset names, while Claude Code is set up ('' otherwise) – for the model picker. */
-hooks.ccPresetModel = (conv = state.current) => (isReady() ? presetCc(conv) : '');
+/** The agent whose model this chat's preset or persona names, while that agent is set up: its name ('' otherwise) – for the model picker. */
+hooks.presetAgentName = (conv = state.current) => {
+  if (presetCc(conv)) return isReady() ? 'Claude Code' : '';
+  const a = agentOfModel(hooks.presetModelId(conv));
+  return a && hooks.phoneAgents?.[a.id]?.canAnswer() ? a.name : '';
+};
 
 hooks.ccStatusSeen = (st) => {
   if (!st || st.unavailable) return;
@@ -107,6 +113,20 @@ hooks.ccCommandsSeen = (list) => {
   cache('ccCommands', { at: Date.now(), list });
 };
 hooks.ccCommands = () => (isReady() ? cache('ccCommands')?.list || [] : []);
+/**
+ * The "/" commands of whichever agent, as it announced them itself (decision 643): Antigravity's and Codex's too, their
+ * skills among them. Codex's until it said something: the ones it is known to have. Its /logout stays out: a tap on
+ * the wrong line would end the sign-in.
+ */
+hooks.agentCommandsSeen = (agentId, list) => {
+  const a = phoneAgent(agentId);
+  if (!a) return agentId === AGENT_ID ? hooks.ccCommandsSeen(list) : undefined;
+  if (Array.isArray(list) && list.length) cache(a.key + 'Commands', { at: Date.now(), list: list.filter((c) => c.name !== 'logout') });
+};
+hooks.agentCommands = (agentId) => {
+  const a = phoneAgent(agentId);
+  return a ? cache(a.key + 'Commands')?.list || (agentId === CODEX_ID ? CODEX_COMMANDS : []) : hooks.ccCommands();
+};
 /** The 🧠 levels of a Claude Code model for a preset's list (decision 608); not known until it was used once: the usual ones. */
 hooks.ccEfforts = (value) => modelCache?.effort?.[value || 'default'] || COMMON_EFFORTS;
 hooks.ccModelName = (value) => entryFor(value || 'default').name;
@@ -115,11 +135,18 @@ hooks.ccModelName = (value) => entryFor(value || 'default').name;
 hooks.ccShown = () => {
   const other = hooks.phoneAgentOf?.(state.current); // Antigravity, Codex (decisions 589, 601)
   if (other) return other.shown(state.current);
+  const first = hooks.agentPreset?.(state.current); // a new chat whose preset or persona names one of their models
+  if (first) return first.part.shown(state.current, first.value);
   const v = ccModelFor(state.current, state.settings, opts(state.current));
   return v ? entryFor(v) : null;
 };
 /** At send: a chat whose model is a Claude Code one becomes a Claude Code chat. */
-hooks.ccRoute = (conv) => routeToClaudeCode(conv, state.settings, opts(conv));
+hooks.ccRoute = (conv) => {
+  const first = hooks.agentPreset?.(conv);
+  if (!first) return routeToClaudeCode(conv, state.settings, opts(conv));
+  conv.acp = { agentId: first.part.id, cc: true, ...(first.value ? { model: first.value } : {}) };
+  return true;
+};
 
 /** A normal model was picked: a chat that picked Claude Code goes back to being a normal chat. */
 hooks.ccLeave = () => {
@@ -165,7 +192,8 @@ function pick(m) {
   }
   if (conv?.acp && conv.acp.agentId !== AGENT_ID) toast('This chat talks to a PC agent – new chats will use Claude Code');
   else if (conv?.acp) conv.acp.model = m.ccValue;
-  else if (conv && (rp || conv.messages.some((x) => !x.greeting))) conv.acp = { agentId: AGENT_ID, cc: true, model: m.ccValue };
+  // (its persona names an agent's model: without this the one picked here did not count – decision 644)
+  else if (conv && (rp || hooks.presetAgentName(conv) || conv.messages.some((x) => !x.greeting))) conv.acp = { agentId: AGENT_ID, cc: true, model: m.ccValue };
   if (conv?.acp && conv.messages.some((x) => !x.greeting)) persist(conv);
   hooks.updateModelUI?.();
   openSheet('#model-sheet', false);

@@ -201,7 +201,7 @@ async function showLinuxGit() {
   }
   if (state.current !== conv) return;
   box.innerHTML = '';
-  if (!g.repo) return void box.append(el('p', 'hint', g.unavailable ? 'Linux is not available here.' : 'No git repository in this chat\'s Linux folder yet. Ask Claude Code to “start a git repo here and commit” and it shows up here.'));
+  if (!g.repo) return void box.append(el('p', 'hint', g.unavailable ? 'Linux is not available here.' : 'No git repository in this chat\'s Linux folder yet. Ask the assistant to “start a git repo here and commit” and it shows up here.'));
   box.append(el('p', 'dim', `Branch ${g.branch || '?'} · ${g.commits.length}${g.commits.length === 15 ? '+' : ''} commit${g.commits.length === 1 ? '' : 's'}${g.dirty ? ` · ${g.dirty} file${g.dirty === 1 ? '' : 's'} changed since the last commit` : ''}`));
   for (const c of g.commits) {
     const row = el('div', 'git-row');

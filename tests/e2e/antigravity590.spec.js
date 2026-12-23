@@ -62,3 +62,19 @@ test('a normal model hands a task to Antigravity and gets its answer', async ({ 
   expect(last.tools.some((t) => t.function.name === 'claude_code')).toBe(false); // its own switch
   expect(last.messages.filter((m) => m.role === 'tool')[0].content).toContain("on the user's Google account; it took 1 step: edit]");
 });
+
+// decision 644: said for Claude Code only
+test('a helper asked for by an Antigravity model’s name is pointed to its tool; a test reply on it says which switch it needs', async ({ app, request }) => {
+  await app.evaluate(() => localStorage.setItem('ocm.cache.agyModels', JSON.stringify({ current: 'neo-1', models: [{ value: 'neo-1', name: 'Neo One' }], effort: {} })));
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  const told = async (calls) => {
+    await app.fill('#input', `DOCALLS ${JSON.stringify(calls)}`);
+    await app.click('#send-btn');
+    await expect.poll(async () => JSON.stringify((await (await request.get(MOCK + '/__requests')).json()).filter((r) => r.messages).at(-1)?.messages.at(-1) || ''), { timeout: 20000 }).toContain('Antigravity');
+    await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 20000 });
+    return (await (await request.get(MOCK + '/__requests')).json()).filter((r) => r.messages).at(-1).messages.filter((m) => m.role === 'tool').map((m) => m.content).join('\n');
+  };
+  expect(await told([['delegate', { task: 'say hi', model: 'Antigravity Neo One' }]])).toContain('give the task to the antigravity tool instead, with model \\"neo-1\\"'.replaceAll('\\', ''));
+  expect(await told([['test_roleplay_reply', { character: 'Mira', model: 'agy:neo-1' }]])).toContain('Antigravity cannot make a test reply: that is a background job');
+});

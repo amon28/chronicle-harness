@@ -810,9 +810,9 @@ button.go-usage-link { font-size: 0.75rem; }
 .mode-count { font-family: var(--mono); font-size: 0.6875rem; color: var(--text-3); margin-left: 2px; }
 
 /* roleplay text colours */
-.rp-on .md em, .rp-on .user-text em { color: var(--rp-action, var(--rp-action-def)); }
+.rp-on .md em, .rp-on.md em, .rp-on .user-text em { color: var(--rp-action, var(--rp-action-def)); }
 .rp-on .rp-q { color: var(--rp-quote, var(--rp-quote-def)); }
-.rp-on .md em .rp-q { color: var(--rp-quote, var(--rp-quote-def)); }
+.rp-on .md em .rp-q, .rp-on.md em .rp-q { color: var(--rp-quote, var(--rp-quote-def)); }
 .rp-color-row { align-items: center; flex-wrap: wrap; margin-top: 6px; }
 .rp-color { display: inline-flex; align-items: center; gap: 6px; font-size: 0.875rem; }
 .rp-color input[type=color] { width: 34px; height: 30px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: none; }

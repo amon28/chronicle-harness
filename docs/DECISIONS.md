@@ -12863,3 +12863,82 @@ Which of the three it was on the phone is not known.
 **Cost:** for a moment there is no release, and GitHub's download count starts at zero with every build. If GitHub refuses the last step five times, the new release stays a draft until the next build or until it is published by hand.
 
 **How it was checked:** eslint; 4 new unit tests run the script against a stand-in for GitHub: the normal way, a failed and a short upload, GitHub not answering, what a broken-off run left. The real thing is only seen when the build on GitHub runs.
+
+## 643. Codex and Antigravity get Chronicle's skills
+
+**Asked:** with screenshots of the same question ("can you check chronicle skills?") in Codex, Claude Code and Antigravity: "not sure if it is the model other harness seems to be having a hard time".
+
+**Found:** not the models. Chronicle copied its skills only to Claude Code's folder, `~/.claude/skills`. Codex reads `~/.agents/skills`, Antigravity that one and folders of its own, so both had none.
+
+**Changed:**
+- The enabled skills are copied to `~/.agents/skills` too, before a session of Codex or Antigravity and before a task handed to them. As with Claude Code, only folders Chronicle wrote are ever changed or removed. Antigravity cuts long texts, so a long skill says where the rest is.
+- `save_skill` and `edit_skill` name the folder the agent really reads. The hint is there and not in the session prompt: changing that prompt would start every open session anew (decision 480).
+- The "/" menu lists the commands and skills the agent itself announces; a Codex skill is written `$name`. Its `/logout` is left out.
+- Codex reads a project's CLAUDE.md when there is no AGENTS.md (its own setting for this). Antigravity has no such setting.
+- "Write for me" works in their chats once their background jobs are on; before, it said nothing useful.
+- `engine_test` removed its second file only on the first run, so its check for a missing part failed on the second. That made `main` red on GitHub; the engine itself was right.
+
+**How it was checked:** with 644.
+
+## 644. What else worked for Claude Code and not for Codex or Antigravity
+
+**Asked:** "find other gaps too in the other harness".
+
+**Found and changed** (a read through the code found 16):
+- **Roleplay presets and personas** can name one of their models; a new chat starts there, with the preset's thinking level. Picking another model in the chat still wins. This needs no background-jobs switch: it is your own chat. It also counts now when you pick another Claude model in a new chat whose persona names an agent's; that pick was ignored.
+- **Only Codex or Antigravity set up, no key:** the start screen asked for a key and Settings opened at every start. Now it says to pick the agent. New chats still do not start there by themselves (589).
+- **Without an OpenCode Go key** jobs set to them (titles, translation, `/learn`) were refused although the switch was on.
+- **Compact now** in the context sheet is there for Codex, which has `/compact`; Antigravity only does it by itself.
+- **Write it** for a pull request uses the helper model when the agent's jobs are off, instead of a hint that did not help.
+- **`test_roleplay_reply`** can use their models when their background jobs are on, and says why when not.
+- **A newer Codex** is said once and on its card, asked of the npm registry as for Claude Code (248). Antigravity has no such place that we know of.
+- **Names:** permission questions of a handed task, a session that could not be reopened, a background task, the timings report, the error log and what `list_models` tells the agent all said Claude Code. The error log has a kind for each now.
+- **`delegate`** asked for one of their models points to their tool.
+- **The memory report** knows their programs and open chats; the "Linux, busiest programs" part runs when only they are up.
+- **A temporary chat** with them says that the agent keeps it in its own history; the app does not touch that.
+- **The start screen** follows a model picked while it shows; it kept the old name.
+- **The picker's** Vision and Reasoning chips no longer jump to All when only their models are in them.
+
+**Left out on purpose:** group chats (622), new chats following their last pick (589), using them as the model to fall back to (594).
+
+**GitHub:** the browser tests ran into their limit of 20 minutes; the last run that passed took 20 as well. The limit is 35 now.
+
+**How it was checked:** eslint; all unit tests; the full browser suite: 1,015 passed, 1 failed (it expected the start screen's old words; corrected, and it passes). New tests: `agents644` (unit and browser), and more in `ccskills`, `codex`, `ccmcp`, `memreport`, `agy595` and `agyjobs`; they fail on the code before. Codex and Antigravity are stand-ins there. Two more in `antigravity590` for the `delegate` hint and for `test_roleplay_reply` with the jobs off, written after the change and not run on the code before. Not covered by a test of their own: the names in a handed task's question, the timings report, "Write it", and a real `test_roleplay_reply` on them.
+
+**Not tested on a phone:** any of it, and nothing with the real Codex or Antigravity.
+
+## 645. An MCP server Codex cannot start is a notice, not a reply
+
+**Asked:** (screenshot: "Codex went on by itself" with a failed tool card `mcp__comfyui__startup` and the dots still running) "this error shows up. This mcp is not available. In claude code it usually shows up as a message. Agy doesn't show one."
+
+**Found:** Codex's adapter reports each MCP server that did not start as a failed tool call that nobody made, about 30 seconds after a session opens. That is mostly after its reply, so the app took it for Codex going on by itself, and the chat stayed "writing" for up to a minute. It has no switch for it. In Claude Code the model is told and mentions it in its reply; Antigravity says nothing, so there is nothing to show.
+
+**Changed:** the report no longer goes into the chat. A notice names the server and says where to switch it off, once per server until the app is started again; the whole reason goes in the error log under Codex each time. When Codex left your server out because its own config has one with that name, only the log says so.
+
+**How it was checked:** eslint; a unit test and a browser test with the adapter's exact message, sent after a reply; the browser test fails on the code before. Browser tests of Codex and of background turns: 17 passed. No full browser run.
+
+**Not tested on a phone:** any of it, and nothing with the real Codex.
+
+## 646. An ID name for each of your own personas
+
+**Asked:** (screenshot of Your personas, one named "… v2") "Add persona id name. The id name is the one that shows in the list. The persona name is the one that agent sees."
+
+**Found:** a persona of yours had one name. It was in your lists, and it was also `{{user}}`, "The user is called …", the writer's name in story notes and the name looked for in pictures. So two versions of one person could only be told apart by a name the agent got as well.
+
+**Changed:** an optional "ID name" above the name in the editor. The list, the "You are" choice in a chat and the line in Settings show it; the list also says what the agent sees. Everything that is sent uses the name, as before. Empty: the name in both places, so personas made before stay as they are. A chat you export as Chronicle .json carries it with the persona.
+
+**How it was checked:** eslint; a new browser test, with the text that is sent looked at; all unit tests; the browser tests of personas (16). No full browser run.
+
+**Not tested on a phone:** any of it.
+
+## 647. The roleplay colour sample shows the *actions* colour
+
+**Asked:** (screenshot of Settings › Roleplay › Text colours) "I put gray but in the box it looks white."
+
+**Found:** the sample box carries both classes of the rule itself, and the rule for *actions* only looked inside a box that has them. So the sample's actions stayed in the plain text colour; its dialogue was right. Chats were not affected.
+
+**Changed:** `style.css`: the rule for actions, and the one for dialogue inside them, also match the box itself.
+
+**How it was checked:** eslint; new browser test `rpcolors647.spec.js` (both colours picked, looked at in the sample and in a chat), which fails without the change. No full run.
+
+**Not tested on a phone:** it.

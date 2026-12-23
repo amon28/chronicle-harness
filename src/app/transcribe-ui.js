@@ -388,7 +388,7 @@ $('#asr-tr-go').onclick = async () => {
   if (!rec?.pieces?.length || trHandle || translating) return;
   const to = $('#asr-to').value.trim() || 'English';
   const model = $('#asr-tr-model').value;
-  if (!model || !canCallModel(state.settings, state.models, model)) return toast('Pick a model you can use (an OpenCode Go key, your own endpoint, an on-device model or Claude Code).', 5000);
+  if (!model || !canCallModel(state.settings, state.models, model)) return toast('Pick a model you can use (an OpenCode Go key, your own endpoint, an on-device model, or an agent such as Claude Code or Codex).', 5000);
   setPref('asrTo', to);
   setPref('asrTrModel', model);
   // decision 471: the transcript it was started for, whatever is opened meanwhile (it wrote into the one on screen)

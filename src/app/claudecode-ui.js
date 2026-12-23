@@ -9,7 +9,7 @@ import { openSheet } from './chatlist.js';
 import { canPty, canUseShell, LOGIN_SHELL, plain, runShell, shellStatus } from '../shell.js';
 import { MEM_SCRIPT, memText, parseMem } from '../memreport.js';
 import { AGENT_ID, DIR, NODE_MIN, agentEntry, autoMemoryCmd, parseCcSetting, authLabel, bridgeHealthy, bridgeState, ccExec, diagnoseBridge, cleanCwd, pollInstall, readStatus, setChatsMount, startBridge, startInstall, stopBridge } from '../claudecode.js';
-import { ccSkills, syncCcSkills } from '../ccskills.js';
+import { AGENTS_SKILLS_DIR, SKILLS_DIR, ccSkills, syncCcSkills } from '../ccskills.js';
 import { hostPath } from '../shellfs.js';
 import { cache } from '../store.js';
 import { httpRequest } from '../api.js';
@@ -240,19 +240,25 @@ hooks.ccRunning = () => bridgeState().running;
  * 166), before a Claude Code session starts and whenever they changed: a signature of all of them is compared
  * first, so an unchanged set costs nothing. Only the folders Chronicle wrote are ever changed or removed.
  */
-let skillsSynced = null; // the signature last written (null: not yet in this app run)
-let skillsSyncing = null;
-hooks.ccSyncSkills = async () => {
-  if (skillsSyncing) return skillsSyncing;
-  skillsSyncing = (async () => {
-    const prepared = await ccSkills(state.settings.agentSkills);
-    if (prepared.signature === skillsSynced) return null;
-    const r = await syncCcSkills(null, { exec: (cmd) => ccExec(cmd), dir: DIR, prepared });
-    if (r.wrote.length >= r.need.length) skillsSynced = prepared.signature; // a partial write is retried on the next send
-    if (r.user.length) console.warn('Claude Code skills: a folder of your own has the name, so it was left alone:', r.user.join(', '));
+const skillCopies = {
+  claude: { skillsDir: SKILLS_DIR, dir: DIR, synced: null, syncing: null }, // synced: the signature last written (null: not yet in this app run)
+  agents: { skillsDir: AGENTS_SKILLS_DIR, dir: `${DIR}/agents`, synced: null, syncing: null }, // Codex and Antigravity (decision 643)
+};
+/** An agent was stopped: its skills are looked at again at the next start (Linux may have been set up anew meanwhile). */
+hooks.ccSkillsForget = () => Object.values(skillCopies).forEach((at) => (at.synced = null));
+/** For whom: an agent's id – Claude Code's folder for Claude Code (and with none given), ~/.agents/skills for the others. */
+hooks.ccSyncSkills = async (agentId = AGENT_ID) => {
+  const at = skillCopies[agentId === AGENT_ID ? 'claude' : 'agents'];
+  if (at.syncing) return at.syncing;
+  at.syncing = (async () => {
+    const prepared = await ccSkills(state.settings.agentSkills, at.skillsDir);
+    if (prepared.signature === at.synced) return null;
+    const r = await syncCcSkills(null, { exec: (cmd) => ccExec(cmd), dir: at.dir, skillsDir: at.skillsDir, prepared });
+    if (r.wrote.length >= r.need.length) at.synced = prepared.signature; // a partial write is retried on the next send
+    if (r.user.length) console.warn(`${at.skillsDir}: a folder of your own has the name, so it was left alone:`, r.user.join(', '));
     return r;
-  })().finally(() => (skillsSyncing = null));
-  return skillsSyncing;
+  })().finally(() => (at.syncing = null));
+  return at.syncing;
 };
 /** Before a message to the phone agent: running and answering with our secret, else started again. */
 /**
@@ -262,7 +268,7 @@ hooks.ccSyncSkills = async () => {
  */
 let warming = null;
 hooks.ccWarm = (conv) => {
-  const other = hooks.phoneAgentOf?.(conv); // Antigravity, Codex (decisions 589, 601)
+  const other = hooks.phoneAgentOf?.(conv) || hooks.agentPreset?.(conv)?.part; // Antigravity, Codex (decisions 589, 601, 644)
   if (other) return other.warm(conv);
   const cc = conv?.acp ? conv.acp.agentId === AGENT_ID : !!hooks.ccShown?.();
   // the background protection is held while a Claude Code chat is the open one: Android stopping the app's Linux
@@ -328,7 +334,7 @@ $('#cc-mem').onclick = async () => {
   out.textContent = 'Looking…';
   try {
     const r = await runShell(MEM_SCRIPT, { id: 'mem', timeoutMs: 20000 });
-    out.textContent = memText(parseMem(r?.output), hooks.ccOpenChats?.() || []);
+    out.textContent = memText(parseMem(r?.output), hooks.agentOpenChats?.() || []);
   } catch (e) {
     out.textContent = `Linux did not answer: ${e.message || e}`;
   } finally {
@@ -354,7 +360,7 @@ $('#cc-start').onclick = async () => {
 };
 $('#cc-stop').onclick = async () => {
   hooks.acpForget?.(AGENT_ID);
-  skillsSynced = null;
+  hooks.ccSkillsForget();
   await stopBridge().catch(() => {});
   toast('Claude Code in Linux stopped');
   refresh();

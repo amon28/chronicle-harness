@@ -26,6 +26,7 @@ for line in sys.stdin:
         sid = "g" + str(len(sessions) + 1)
         sessions[sid] = {"model": "gemini-4-neon", "effort": "medium", "hist": [], "cwd": p.get("cwd", "")}
         ok(i, {"sessionId": sid, "configOptions": config(sessions[sid])})
+        upd(sid, {"sessionUpdate": "available_commands_update", "availableCommands": [{"name": "usage", "description": "Tokens and quota"}, {"name": "meeting-notes", "description": "Notes from a meeting"}]})
     elif how == "session/set_config_option":
         s = sessions[sid]
         s["model" if p["configId"] == "model" else "effort"] = p["value"]

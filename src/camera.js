@@ -85,7 +85,7 @@ export function folderFileAttachment(f, { hasLinux = true, shellOn = hasLinux } 
   const where = !hasLinux
     ? `It is saved in this chat's folder as uploads/${f.name}; working with it needs the built-in Linux, which is not set up yet.`
     : shellOn
-      ? `It is in this chat's folder as uploads/${f.name} – in the Linux shell /workspace/uploads/${f.name}; Claude Code finds it in its working folder. ${how}`
-      : `It is in this chat's folder on the phone as uploads/${f.name} – not in the app's workspace, so read_file and run_python cannot open it, and this chat has no shell tool (Settings › Tools & agent › “Run commands in the built-in Linux” turns it on). Claude Code finds it in its working folder.`;
+      ? `It is in this chat's folder as uploads/${f.name} – in the Linux shell /workspace/uploads/${f.name}; an agent such as Claude Code or Codex finds it in its working folder. ${how}`
+      : `It is in this chat's folder on the phone as uploads/${f.name} – not in the app's workspace, so read_file and run_python cannot open it, and this chat has no shell tool (Settings › Tools & agent › “Run commands in the built-in Linux” turns it on). an agent such as Claude Code or Codex finds it in its working folder.`;
   return { kind: 'file', name: f.name, size: f.size, lang: '', note: `${video ? 'video' : 'file'}, ${MB(f.size)}, in the chat's folder`, text: `[A ${video ? 'video' : 'file'} the user added from the phone: ${f.name}, ${MB(f.size)}. ${where}]`, truncated: false, video, inFolder: true };
 }

@@ -1,5 +1,6 @@
 import { test, expect, send, MOCK, lastRequest } from './helpers.js';
 import { fileURLToPath } from 'node:url';
+import { BUILTIN_PERSONAS } from '../../src/personas.js';
 
 const fx = (f) => fileURLToPath(new URL('./fixtures/' + f, import.meta.url));
 const requests = async (request) => (await (await request.get(MOCK + '/__requests')).json()).filter((r) => r.messages);
@@ -334,5 +335,37 @@ test.describe('a lorebook on your own persona', () => {
     expect(sys).toContain('USER-LORE-MARKER');
     await app.click('#persona-name-btn');
     await expect(app.locator('#chat-lore label', { hasText: 'comes with your persona' })).toHaveCount(1);
+  });
+});
+
+test.describe('an ID name for your own persona (decision 646)', () => {
+  test.use({ appSettings: { personas: [...BUILTIN_PERSONAS.map((p) => ({ ...p, builtin: true })), { id: 'p_guide', name: 'Guide', prompt: 'You help {{user}} keep the lighthouse.' }], defaultPersonaId: 'p_guide', userPersonas: [{ id: 'up_a', name: 'Alex v2', description: 'The second one.' }, { id: 'up_b', name: 'Alex', description: 'The first one.' }], defaultUserPersonaId: 'up_a' } });
+  test('shows in your lists; the agent gets only the name', async ({ app, request }) => {
+    const rename = async (label, name) => {
+      await app.locator('#me-list .persona-item').first().click();
+      await app.fill('#me-label', label);
+      await app.fill('#me-name', name);
+      await app.click('#me-save');
+    };
+    await app.click('#persona-name-btn');
+    await app.click('#chat-me-manage');
+    await expect(app.locator('#me-list .persona-title').first()).toHaveText('Alex v2 · default');
+    await rename('Alex v2', 'Alex');
+    await expect(app.locator('#me-list .persona-title').first()).toHaveText('Alex v2 · default');
+    await expect(app.locator('#me-list .persona-desc').first()).toContainText('The agent sees “Alex”');
+    await closeSheets(app);
+    await app.click('#persona-name-btn');
+    await expect(app.locator('#chat-me option').first()).toHaveText('Default (Alex v2)');
+    await expect(app.locator('#chat-me option[value="up_a"]')).toHaveText('Alex v2');
+    await closeSheets(app);
+    await send(app, 'hello');
+    const sent = JSON.stringify((await requests(request)).at(-1).messages);
+    expect(sent).toContain('You help Alex keep the lighthouse.');
+    expect(sent).not.toContain('Alex v2');
+    // emptied: its name again
+    await app.click('#persona-name-btn');
+    await app.click('#chat-me-manage');
+    await rename('', 'Alex');
+    await expect(app.locator('#me-list .persona-title').first()).toHaveText('Alex · default');
   });
 });

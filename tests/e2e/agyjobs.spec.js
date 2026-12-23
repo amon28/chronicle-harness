@@ -77,3 +77,21 @@ test('off until you switch it on; then a job runs on it; off again sets the job 
   await expect(app.locator('#input')).not.toHaveValue(/polish/, { timeout: 15000 });
   expect(await app.evaluate(() => globalThis.__agyStarts)).toBe(0); // a normal model did it
 });
+
+test('Write for me in its chat: on its own model once the switch is on, and off it says where the switch is (decision 643)', async ({ app }) => {
+  await app.click('#model-btn');
+  await app.locator('.agy-model').first().click();
+  await app.fill('#input', 'hello');
+  await app.click('#send-btn');
+  await expect(app.locator('#ask-sheet')).toContainText('Antigravity wants to: Edit main.py', { timeout: 20000 });
+  await app.click('#ask-options .menu-item:has-text("Allow")');
+  await expect(app.locator('#stop-btn, #send-btn.stop')).toHaveCount(0);
+  await app.fill('#input', '/impersonate');
+  await app.click('#send-btn');
+  await expect(app.locator('#toast')).toContainText('switch those on for Antigravity');
+  await flip(app);
+  await close(app);
+  await app.fill('#input', '/impersonate');
+  await app.click('#send-btn');
+  await expect(app.locator('#input')).toHaveValue(/^CC-JOB\(/, { timeout: 25000 });
+});

@@ -117,6 +117,20 @@ test('its models are listed before the first message; the thinking level is set,
   await expect(app.locator('#effort-btn')).toBeHidden();
 });
 
+test('its own slash commands, skills among them, are in the "/" menu and sent as typed (decision 643)', async ({ app }) => {
+  await open(app, 22055);
+  await pick(app, 'Antigravity · Gemini Neon');
+  await say(app, 'hello');
+  await expect(last(app)).toContainText('turn 1', { timeout: 30000 });
+  await app.fill('#input', '/meeting');
+  await app.locator('#slash-menu .slash-item', { hasText: '/meeting-notes' }).click();
+  await expect(app.locator('#input')).toHaveValue('/meeting-notes ');
+  await say(app, '/meeting-notes today');
+  await expect(last(app)).toContainText('turn 2', { timeout: 30000 });
+  const prompt = (await sent(app, 'session/prompt')).at(-1).prompt;
+  expect(prompt.map((b) => b.text || '').join('')).toBe('/meeting-notes today');
+});
+
 test('its usage is in the side menu, and can be switched off', async ({ app }) => {
   await open(app, 21894);
   await pick(app, 'Antigravity · Gemini Neon');

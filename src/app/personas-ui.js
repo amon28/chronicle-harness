@@ -3,6 +3,7 @@
 import { stepsFromLines } from '../quest.js';
 import { Capacitor } from '@capacitor/core';
 import { CC_MODEL, streamChat, downloadCardFromLink } from '../api.js';
+import { agentModelValue, agentOfModel } from '../phoneagents.js';
 import { canCallModel } from '../models.js';
 import { drawPortrait, drawnInOrder, keepCastPic, lookEditor, removePortraits, shrinkPic } from './rppics-ui.js';
 import { APPEARANCE_SYSTEM, applyCastChanges, cleanAppearance, cleanLook, MAX_CAST_PICS } from '../rppics.js';
@@ -18,7 +19,7 @@ import { sha256Hex, shortHash } from '../hash.js';
 import { discardEdits, pickNear, newLorebook, newEntry, importLorebook, worldInfoJson } from '../lore.js';
 import { ensurePersonas, restoreBuiltins, builtinFor, avatarEl, imageToAvatar, imageToArt, newPersonaId, AVATAR_COLORS } from '../personas.js';
 import { anchorPopover, guardBack, guardForm, openDrawer, openSheet, persist, placeBeside, renderConvList, selectConv, setMode } from './chatlist.js';
-import { $, appMode, cardFor, chatPersona, chatPrompt, convIsRp, currentModel, defaultChatPersona, defaultRpPersona, el, enabledToolsAll, fmtTokens, groupMembers, hooks, iconOnly, isGroup, lorebookById, memoryOn, personaById, personas, pref, rpPersonaFlag, state, toast, uid, userPersona, userPersonaById } from './core.js';
+import { $, appMode, cardFor, chatPersona, chatPrompt, convIsRp, currentModel, defaultChatPersona, defaultRpPersona, el, enabledToolsAll, fmtTokens, groupMembers, hooks, iconOnly, isGroup, lorebookById, memoryOn, personaById, personas, pref, rpPersonaFlag, state, toast, uid, userPersona, userPersonaById, userPersonaLabel } from './core.js';
 import { chatShut, chatTitle, openShut, titleById } from './lock-ui.js';
 import { BUILTIN_STYLES } from '../outputstyles.js';
 import { KITS_MAX, TOOL_GROUPS, TOOLSET_PRESETS, cleanKit, personaToolset, picksFrom, toolsetFrom } from '../toolset.js';
@@ -582,7 +583,7 @@ $('#story-rebuild').onclick = async () => {
 function fillUserPersonaSelect(sel, value) {
   sel.innerHTML = '';
   const def = userPersonaById(state.settings.defaultUserPersonaId);
-  [['', `Default (${def?.name || 'User'})`], ...state.settings.userPersonas.map((u) => [u.id, u.name])].forEach(([v, l]) => {
+  [['', `Default (${userPersonaLabel(def)})`], ...state.settings.userPersonas.map((u) => [u.id, userPersonaLabel(u)])].forEach(([v, l]) => {
     const o = el('option', null, l);
     o.value = v;
     sel.append(o);
@@ -617,7 +618,7 @@ function openMePersonas() {
     const b = el('button', 'persona-item');
     b.append(el('span', 'slash-cmd big', '👤'));
     const t = el('div', 'persona-text');
-    t.append(el('div', 'persona-title', u.name + (u.id === state.settings.defaultUserPersonaId ? ' · default' : '')), el('div', 'persona-desc', u.description || 'No description'));
+    t.append(el('div', 'persona-title', userPersonaLabel(u) + (u.id === state.settings.defaultUserPersonaId ? ' · default' : '')), el('div', 'persona-desc', `${u.label && u.label !== u.name ? `The agent sees “${u.name}” · ` : ''}${u.description || 'No description'}`));
     b.append(t, el('span', 'chev', '›'));
     b.onclick = () => editMe(u);
     list.append(b);
@@ -629,6 +630,7 @@ function openMePersonas() {
 }
 function editMe(u) {
   meDraft = u ? { ...u } : { id: 'up_' + uid().slice(0, 8), name: '', description: '' };
+  $('#me-label').value = meDraft.label || '';
   $('#me-name').value = meDraft.name;
   $('#me-desc').value = meDraft.description;
   fillLoreSelect($('#me-lorebook'), meDraft.lorebookId);
@@ -643,8 +645,9 @@ $('#me-new').onclick = () => editMe(null);
 guardBack('#me-back', '#me-edit', openMePersonas);
 $('#me-save').onclick = () => {
   const name = $('#me-name').value.trim();
-  if (!name) return toast('Give your persona a name');
-  const u = { ...meDraft, name: name.slice(0, 40), description: $('#me-desc').value, lorebookId: $('#me-lorebook').value || undefined, look: meLook?.read() };
+  if (!name) return toast('Give your persona a name the agent sees');
+  const label = $('#me-label').value.trim().slice(0, 40);
+  const u = { ...meDraft, name: name.slice(0, 40), label: label && label !== name ? label : undefined, description: $('#me-desc').value, lorebookId: $('#me-lorebook').value || undefined, look: meLook?.read() };
   const i = state.settings.userPersonas.findIndex((x) => x.id === u.id);
   if (i >= 0) state.settings.userPersonas[i] = u;
   else state.settings.userPersonas.push(u);
@@ -1307,7 +1310,10 @@ function openPersonaEditor(id, opts = {}) {
   // saving the persona does not drop it – as the preset's and advisor's selects keep theirs (decision 303)
   // Claude Code's models too (decision 567): only the providers' were offered, so a new Claude model never showed here
   const cc = hooks.ccJobModels?.() || [];
-  const gone = draft.model && !state.models.some((m) => m.id === draft.model) && !cc.some(([id]) => id === draft.model) ? [[draft.model, `${draft.model.replace(CC_MODEL, 'Claude Code · ')} (not available now)`]] : [];
+  const agents = hooks.agentChatModels?.() || []; // Antigravity's and Codex's (decision 644)
+  const known = draft.model && [...cc, ...agents.flatMap(([, rows]) => rows)].some(([id]) => id === draft.model);
+  const whose = agentOfModel(draft.model);
+  const gone = draft.model && !known && !state.models.some((m) => m.id === draft.model) ? [[draft.model, `${whose ? `${whose.name} · ${agentModelValue(draft.model) || 'its own pick'}` : draft.model.replace(CC_MODEL, 'Claude Code · ')} (not available now)`]] : [];
   [['', 'Chat’s selected model (default)'], ...state.models.map((m) => [m.id, m.name]), ...gone].forEach(([v, l]) => {
     const o = el('option', null, l);
     o.value = v;
@@ -1317,6 +1323,12 @@ function openPersonaEditor(id, opts = {}) {
     const g = document.createElement('optgroup');
     g.label = 'Claude Code (your subscription) – for a group, pick it in the chat';
     for (const [id, name] of cc) g.append(new Option(name, id));
+    ms.append(g);
+  }
+  for (const [title, rows] of agents) {
+    const g = document.createElement('optgroup');
+    g.label = `${title} – not in groups`;
+    for (const [id, name] of rows) g.append(new Option(name, id));
     ms.append(g);
   }
   ms.value = draft.model || '';

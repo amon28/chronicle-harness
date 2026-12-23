@@ -2,7 +2,7 @@
 # points before and after each turn to fork at, model + reasoning_effort options, its usage over quota/status, a command's
 # output beside its content (_meta), and a question about an MCP tool that carries only the call's id.
 #   "ask {toolCall}" asks for permission · "tool {rawInput}" asks for an MCP tool · "run" runs a command that fails
-import json, sys
+import json, sys, time
 MODELS = [{"value": "gpt-neo", "name": "GPT Neo"}, {"value": "gpt-mini", "name": "GPT Mini"}]
 LEVELS = [{"value": l, "name": l.title()} for l in ("low", "medium", "high")]
 sessions, waiting = {}, {}
@@ -37,6 +37,7 @@ for line in sys.stdin:
         sid = "x%d" % (len(sessions) + 1)
         sessions[sid] = s
         ok(i, {"sessionId": sid, "configOptions": config(s)})
+        upd(sid, {"sessionUpdate": "available_commands_update", "availableCommands": [{"name": n, "description": d} for n, d in (("review-branch", "Review against a branch"), ("goal", "Set a goal"), ("logout", "Sign out"), ("$meeting-notes", "Notes from a meeting"))]})
     elif how == "session/set_config_option":
         sessions[sid]["model" if p["configId"] == "model" else "effort"] = p["value"]
         ok(i, {"configOptions": config(sessions[sid])})
@@ -65,6 +66,9 @@ for line in sys.stdin:
         chunk(sid, "%s (%s, %s) new=%d fork=%d persona=%d turns=[%s]" % (sid, s["model"], s["effort"], calls["new"], calls["fork"], s["persona"].count("Nova"), " | ".join(s["turns"])))
         upd(sid, {"sessionUpdate": "cursor_update", "cursorId": "after:t-%d" % n, "capabilities": {"fork": {}}})
         ok(i, {"stopReason": "end_turn"})
+        if last == "deadmcp":  # as codex-acp's McpStartupReporter does, well after the turn
+            time.sleep(3)
+            upd(sid, {"sessionUpdate": "tool_call", "toolCallId": "mcp_startup.comfy%20ui.1b4e28ba-2fa1-11d2-883f-0016d3cca427", "kind": "other", "title": "mcp__comfy ui__startup", "status": "failed", "content": [{"type": "content", "content": {"type": "text", "text": "[codex-acp forwarded startup error] MCP server `comfy ui` failed to start: MCP client for `comfy ui` timed out after 30 seconds."}}]})
     elif i == 900 and "result" in m:
         j, sid = waiting.pop(900)
         chunk(sid, "answer: " + str(m["result"]["outcome"].get("optionId", "cancelled")))

@@ -1,6 +1,6 @@
 // Talking to the model: building the prompt (SillyTavern-style pipeline, sliding window, samplers),
 // streaming replies, agent tool loops, group turns, swipes/branches, story memory, auto-compact and memory learning.
-import { PHONE_AGENTS, phoneAgent } from '../phoneagents.js';
+import { agentOfModel, PHONE_AGENTS, phoneAgent } from '../phoneagents.js';
 import { changesSince, filesBeforeStep, replayAt, replayCut } from '../timeline.js';
 import { checkable, checkNote, checkScript, kindOf, parseCheck } from '../codecheck.js';
 import { parseContextError, fitAfterContextError } from '../contexterror.js';
@@ -23,7 +23,7 @@ import { ensureVectors, loadEmbedder, similarities } from '../embed.js';
 import { newMemory, textKey, bulletsOf, episodesFor, selectStory, storyUnits, learnBatch, memoryBlock, memoryPieces, dropReferenceLeaks, extractMemories, applyMemoryChanges, worthLearning, pickLearnModel, learnCandidates, visibleMemories, extractEpisode, applyEpisode, isEvent, snapshotMemories, diffMemories, revertMemoryLog, applyMemoryLog } from '../memory.js';
 import { mentionedMembers, groupBlock, namedMembers, pickSpeakers, mergeSameRole, withoutOwnName } from '../group.js';
 import { changedGuidance, guidanceFor, guideSigs, shownFromWorkspace, toolDefs, toolLabel, toolsSystemPrompt, runTool, skillDefs } from '../tools.js';
-import { askableModels, ccAliasName, ccEnabled, ccSkillNote, ccToolRefusal, ccSpillHint, checkArgs, crossTools, listModelsText, mcpToolList, serverNameFor } from '../cctools.js';
+import { askableModels, ccAliasName, ccEnabled, ccSkillNote, ccToolRefusal, ccSpillHint, checkArgs, crossTools, listModelsText, mcpToolList, serverNameFor, skillsHome } from '../cctools.js';
 import { ORIGIN_MODEL } from '../cctask.js';
 import { AGENT_ID as CLAUDE_AGENT } from '../claudecode.js';
 import { agentReplyText, agentTurnForModel, cleanParts, lastWords, withLastWords } from '../acp.js';
@@ -299,7 +299,7 @@ const effortFor = (conv, persona, model) =>
  */
 hooks.agentEffort = (conv = state.current, value = conv?.acp?.model) => {
   if (!conv || !convIsRp(conv)) return null;
-  const effort = agentPresetEffort(state.settings, conv, (phoneAgent(conv.acp?.agentId)?.prefix || CC_MODEL) + (value || 'default'));
+  const effort = agentPresetEffort(state.settings, conv, (phoneAgent(conv.acp?.agentId)?.prefix || hooks.agentPreset?.(conv)?.part.prefix || CC_MODEL) + (value || 'default'));
   return effort ? { effort, preset: activePreset(state.settings, conv) } : null;
 };
 hooks.modelFor = (conv = state.current) => (conv ? modelFor(conv, chatPersona(conv)) : state.settings.model);
@@ -2026,6 +2026,14 @@ function ccHint(asked, conv) {
   } catch {
     /* not set up */
   }
+  // …or only their Antigravity or Codex (decision 644)
+  for (const a of hooks.eachPhoneAgent?.() || []) {
+    const theirs = a.taskInfo?.(conv);
+    const { tool } = phoneAgent(a.id);
+    if (!theirs || !enabledTools(conv)?.[tool]) continue;
+    const it = findModel(theirs.models.map((x) => ({ id: x.value, name: x.name })), String(asked).replace(new RegExp(`^${a.prefix}|\\s*\\(?${a.name}\\)?\\s*`, 'gi'), ' ').trim());
+    if (it.id) return ` "${asked}" is a model of the user's ${a.name}: give the task to the ${tool} tool instead, with model "${it.id}".`;
+  }
   if (!info || !enabledTools(conv)?.claudecode) return '';
   const m = findModel(info.models.map((x) => ({ id: x.value, name: x.name })), String(asked).replace(/^cc:/, '').replace(/\s*\(?claude code\)?\s*/i, ' ').trim());
   if (m.id) return ` "${asked}" is a model of the user's Claude Code: give the task to the claude_code tool instead, with model "${m.id}".`;
@@ -2495,7 +2503,7 @@ hooks.mcpPageCall = async (conv, serverId, tool, args, { signal, onWait = () => 
  * The tools a Claude Code chat gets as the "chronicle" MCP server: the chat's own switches (tools on/off, the groups
  * in Settings › Tools & agent, the persona's toolset), minus what Claude Code has itself (cctools.js CC_TOOLS).
  */
-hooks.ccTools = (conv, { origin = '' } = {}) => {
+hooks.ccTools = (conv, { origin = '', agentId = conv?.acp?.agentId } = {}) => {
   const all = enabledTools(conv);
   const { toolset, toolPicks } = personaTools(chatPersona(conv));
   const skillsOn = toolset?.skills !== false;
@@ -2505,7 +2513,7 @@ hooks.ccTools = (conv, { origin = '' } = {}) => {
   // it, one taken from a group that is on (they were left out here, so a group sent all of its tools)
   const defs = applyToolPicks(toolDefs(on), toolPicks, () => toolDefs(ccEnabled(enabledToolsAll(conv), true, skillsOn)));
   // …and Chronicle's own models as helpers (ask_model, list_models), unless a model started this session (decision 167)
-  return [...mcpToolList(defs, { origin }), ...crossTools({ delegate: !!all.delegate, origin })];
+  return [...mcpToolList(defs, { origin, claude: !phoneAgent(agentId) }), ...crossTools({ delegate: !!all.delegate, origin, agent: phoneAgent(agentId) })];
 };
 const helperModelId = () => learnCandidates(state.models, pref('helperModel'), currentModel()).find((id) => state.models.some((x) => x.id === id)) || '';
 /**
@@ -2761,14 +2769,14 @@ const NO_FILE_TOOLS = new Set(['app_settings', 'manage_mcp', 'manage_chats', 'sa
  * have read the list before a save), once more – an unchanged set costs a hash per skill. At most 20 s: the answer
  * does not wait longer, and the copy goes on.
  */
-async function ccCopySkills() {
-  const copy = Promise.resolve(hooks.ccSyncSkills?.()).then(async (a) => [a, await hooks.ccSyncSkills?.()]);
+async function ccCopySkills(agentId) {
+  const copy = Promise.resolve(hooks.ccSyncSkills?.(agentId)).then(async (a) => [a, await hooks.ccSyncSkills?.(agentId)]);
   return Promise.race([copy.catch(() => 'failed'), new Promise((res) => setTimeout(() => res('slow'), 20000))]);
 }
-hooks.ccRunTool = async (conv, name, args, { signal, origin = '' } = {}) => {
-  const tools = hooks.ccTools(conv, { origin });
+hooks.ccRunTool = async (conv, name, args, { signal, origin = '', agentId = conv?.acp?.agentId } = {}) => {
+  const tools = hooks.ccTools(conv, { origin, agentId });
   if (!tools.some((t) => t.name === name)) {
-    if (origin === ORIGIN_MODEL && (name === 'ask_model' || name === 'list_models' || name.startsWith('ask_model_'))) return { ok: false, result: `${name} is not available here: this Claude Code task was started by one of Chronicle's models, and it cannot start a model again (no loops).` };
+    if (origin === ORIGIN_MODEL && (name === 'ask_model' || name === 'list_models' || name.startsWith('ask_model_'))) return { ok: false, result: `${name} is not available here: this ${phoneAgent(agentId)?.name || 'Claude Code'} task was started by one of Chronicle's models, and it cannot start a model again (no loops).` };
     if (origin === ORIGIN_MODEL && (name === 'notifications' || name === 'messages')) return { ok: false, result: `${name} is not available here: this task was started by one of Chronicle's models, and only the chat's own assistant may read or answer the user's messages.` };
     if (origin === ORIGIN_MODEL && name === 'manage_mcp') return { ok: false, result: 'manage_mcp is not available here: this task was started by one of Chronicle\'s models, and only the chat\'s own assistant changes the user\'s MCP servers.' };
     return { ok: false, result: `${name} is not available in this chat (switched off in Chronicle, Settings › Tools & agent or the chat's 🛠).` };
@@ -2787,7 +2795,7 @@ hooks.ccRunTool = async (conv, name, args, { signal, origin = '' } = {}) => {
     if (why) return { ok: false, result: `Changing the MCP servers needs the user's own OK, and ${why}: say what you would change, and why. list, search and test work.` };
   }
   const gateName = name === 'ask_model' ? 'delegate' : name;
-  const agentName = (origin ? '' : hooks.phoneAgentName?.(conv)) || 'Claude Code';
+  const agentName = phoneAgent(agentId)?.name || 'Claude Code'; // a task handed over too (decision 644: it asked as Claude Code)
   const ws = await getWorkspace(conv.id);
   wsMem.set(conv.id, ws);
   const mounted = !!(await hooks.ccChatMounted?.(conv));
@@ -2869,8 +2877,9 @@ hooks.ccRunTool = async (conv, name, args, { signal, origin = '' } = {}) => {
     // session picks it up – and the answer says where Claude Code finds it, or why it is not there (339 review)
     onSkillsChanged: async (name) => {
       saveSettings(state.settings);
-      const copied = await ccCopySkills();
-      return ccSkillNote(name, copied, (state.settings.agentSkills || []).find((k) => k.name === name)?.enabled !== false);
+      const claude = !phoneAgent(agentId); // Codex and Antigravity have their own copy (decision 643)
+      const copied = await ccCopySkills(claude ? undefined : agentId);
+      return ccSkillNote(name, copied, (state.settings.agentSkills || []).find((k) => k.name === name)?.enabled !== false, skillsHome(claude));
     },
     onStatus: () => {},
     // a picture being made (decision 314): the picture so far and the step, under Claude Code's reply
@@ -2900,7 +2909,7 @@ hooks.ccRunTool = async (conv, name, args, { signal, origin = '' } = {}) => {
   ctx.gate = (n, a, via, sig) => gateToolCall(conv, n, a, { signal: sig || signal, via: `${via || 'a helper agent'} for ${agentName}`, hookList, runHookCmd, canAsk: false });
   let res;
   try {
-    if (name === 'list_models') res = { ok: true, result: listModelsText(state.models, helperModelId(), { query: args?.query, offset: args?.offset, personas: personas() }) };
+    if (name === 'list_models') res = { ok: true, result: listModelsText(state.models, helperModelId(), { query: args?.query, offset: args?.offset, personas: personas(), agent: phoneAgent(agentId) }) };
     else if (name === 'ask_model_status' || name === 'ask_model_cancel') res = await modelJobTool(conv, name, args);
     else if (name === 'ask_model') res = await askModelFor(conv, args, ctx, signal || new AbortController().signal, { sync: mounted ? (prefer) => syncWork(ws, conv.id, { prefer }) : null });
     else res = await abortable(runTool({ name, arguments: argText }, ctx), signal || new AbortController().signal, toolLimitMs(name, argText), () => cleanupTool(name, conv.id));
@@ -6707,9 +6716,12 @@ async function impersonate() {
   const persona = personaById(lastA?.personaId) || chatPersona(conv);
   // a chat on Claude Code writes your line with the Claude Code model picked for it, in a session of its own (the
   // chat's session is not told: it would take the line as said) – not with the preset's model (decision 287)
-  const cc = conv.acp?.agentId === 'acp_claude_phone' && (conv.acp.cc || conv.acp.model);
-  if (conv.acp && !cc) return toast(`Write for me is not available in a chat with ${hooks.phoneAgentName?.(conv) || 'a PC agent'}`);
-  const model = cc ? CC_MODEL + (conv.acp.model || 'default') : modelFor(conv, persona);
+  // Antigravity and Codex the same, where their background jobs are on (decision 643)
+  const other = hooks.phoneAgentOf?.(conv);
+  const onAgent = onClaudeCode(conv) ? CC_MODEL + (conv.acp.model || 'default') : other ? ccJobModel(conv) : '';
+  if (other && !onAgent) return toast(`Write for me is a background job: switch those on for ${other.name} in Settings › Account & models › ${other.name} in Linux`, 6000);
+  if (conv.acp && !onAgent) return toast(`Write for me is not available in a chat with ${hooks.phoneAgentName?.(conv) || 'a PC agent'}`);
+  const model = onAgent || modelFor(conv, persona);
   const input = $('#input');
   const before = input.value;
   input.value = '';
@@ -6779,25 +6791,29 @@ hooks.rpTest = async ({ characterId, presetId, message = '', history = [], model
     conv.messages.push({ role: 'assistant', greeting: true, content: X(card.first_mes), personaId: persona.id, model: '' });
   }
   conv.messages.push({ role: 'user', content: X(message || '*{{user}} smiles.* Hi! How has your day been?') });
-  const ok = (id) => id && (isCcModel(id) || state.models.some((x) => x.id === id));
+  const ok = (id) => id && (isAgentModel(id) || state.models.some((x) => x.id === id));
   if (modelId && !ok(modelId)) throw new Error(`No model "${modelId}" in the user's model list`);
   // a preset on Claude Code (decision 388): its own model – modelFor would quietly answer with another one
   const presetModel = activePreset(state.settings, conv)?.model;
-  const model = modelId || (isCcModel(presetModel) ? presetModel : modelFor(conv, persona));
+  const model = modelId || (isAgentModel(presetModel) ? presetModel : modelFor(conv, persona));
   // on Claude Code (decision 418): the reply is made by Claude Code, from what a Claude Code roleplay sends it – the
   // session's prompt and the first message with its context – in a one-off session, on the user's Claude plan
-  const cc = isCcModel(model);
+  // on Antigravity or Codex the same (decision 644), once their background jobs are allowed
+  const agent = agentOfModel(model);
+  if (agent && !hooks.phoneAgents?.[agent.id]?.jobsOn()) throw new Error(`${agent.name} cannot make a test reply: that is a background job, and the user has not switched those on for it (Settings › Account & models › ${agent.name} in Linux) or it is not set up. Give a normal model with "model", or ask them.`);
+  const cc = isAgentModel(model);
+  const by = agent?.name || 'Claude Code';
   if (cc && !hooks.ccRpTestMessages) throw new Error('Claude Code is not set up on this phone (Settings › Account & models › Claude Code in Linux)');
   const m = state.models.find((x) => x.id === model);
   // Claude Code takes the nearest level it has (effortStep): the preset's for its own model, else the 🧠 one
-  const effort = cc ? agentPresetEffort(state.settings, conv, model) || state.settings.effort?.[ccModelId(model.slice(CC_MODEL.length))] || '' : effortFor(conv, persona, model);
+  const effort = cc ? agentPresetEffort(state.settings, conv, model) || state.settings.effort?.[agent ? model : ccModelId(model.slice(CC_MODEL.length))] || '' : effortFor(conv, persona, model);
   const so = cc ? {} : samplerOpts(conv, persona); // Claude Code takes no samplers
   const messages = onlyLooking(conv, state.settings, () => (cc ? hooks.ccRpTestMessages(conv) : apiMessages(conv, { persona, modelId: model })));
   delete conv._loreTimersNext; // nothing of a test is kept
   // where the reply's length limit comes from: the character's own samplers win over the preset's (samplerOpts)
   const preset = activePreset(state.settings, conv);
   const ps = preset ? preset.samplers || {} : state.settings.rpSamplers || {};
-  const maxFrom = cc ? 'nobody: Claude Code takes no samplers, so only the prompts set the length' : persona.samplers?.max_tokens != null ? 'the character' : ps.max_tokens != null ? (preset ? `the preset "${preset.name}"` : 'Standard') : 'nobody: the model’s own default';
+  const maxFrom = cc ? `nobody: ${by} takes no samplers, so only the prompts set the length` : persona.samplers?.max_tokens != null ? 'the character' : ps.max_tokens != null ? (preset ? `the preset "${preset.name}"` : 'Standard') : 'nobody: the model’s own default';
   const RP = (k) => presetPref(state.settings, conv, k, pref);
   const fields = { rpMain: RP('rpMain'), rpPhi: RP('rpPhi'), rpNote: RP('rpNote'), rpPrefill: RP('rpPrefill') };
   const say = (label, text) => lengthLines(text).map((l) => ({ where: label, line: l }));
@@ -6841,7 +6857,7 @@ hooks.rpTest = async ({ characterId, presetId, message = '', history = [], model
     character: persona.name,
     preset: preset ? preset.name : 'Standard',
     model,
-    ...(cc ? { claudeCode: true } : {}),
+    ...(cc ? { by, account: agent ? `${agent.account}'s limits` : "the user's Claude plan" } : {}),
     effort: cc || effortOptions(m).includes(effort) ? effort : '',
     samplers: { ...(so.samplers || {}), ...(so.temperature != null ? { temperature: so.temperature } : {}) },
     maxFrom,
@@ -7542,7 +7558,7 @@ function autoGrow() {
  * running (Claude Code's bridge is up, or a chat used the shell): this starts nothing.
  */
 async function linuxTop() {
-  if (!canUseShell() || !(hooks.ccBridgeUp?.() || usedShells.size)) return '';
+  if (!canUseShell() || !(hooks.ccBridgeUp?.() || (hooks.eachPhoneAgent?.() || []).some((a) => a.bridge.state().running) || usedShells.size)) return '';
   const r = await runShell(LINUX_TOP, { id: 'perf', timeoutMs: 10000 }).catch(() => null);
   const out = String(r?.output || '').trim();
   return out ? `Linux, busiest programs over 1 s (100% = one CPU core):\n${out}` : '';

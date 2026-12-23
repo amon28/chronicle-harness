@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ccSkill, ccSkills, skillMd, safeSkillPath, skillsPlanCmd, skillsWriteCmds, parsePlan, syncCcSkills, MARKER } from '../../src/ccskills.js';
+import { AGENTS_SKILLS_DIR, ccSkill, ccSkills, skillMd, safeSkillPath, skillsPlanCmd, skillsWriteCmds, parsePlan, syncCcSkills, MARKER } from '../../src/ccskills.js';
 
 const sh = (cmd) => ({ output: execFileSync('sh', ['-c', cmd], { encoding: 'utf8' }) });
 const exec = async (cmd) => sh(cmd);
@@ -94,6 +94,29 @@ describe('Claude Code skills from Chronicle skills', () => {
     expect(parsePlan('@@NEED big-a\n@@USER x\n@@REMOVED old\n@@PLANNED')).toEqual({ need: ['big-a'], same: [], user: ['x'], removed: ['old'], ok: true });
     expect(skillsWriteCmds(big.list, { dir: '/x', skills: '/y' })).toHaveLength(2);
     expect(() => skillsPlanCmd([{ name: 'x; rm -rf /', hash: 'abc' }], { dir: '/x' })).toThrow();
+  });
+});
+
+describe('Codex and Antigravity read ~/.agents/skills (decision 643)', () => {
+  it('their copy names their own folder, and says where the rest of a long text is', () => {
+    const k = skill('pdf-tools', { instructions: 'Run /workspace/skills/pdf-tools/scripts/run.sh.' });
+    const md = skillMd(k, AGENTS_SKILLS_DIR);
+    expect(md).toContain('/root/.agents/skills/pdf-tools/scripts/run.sh');
+    expect(md).not.toMatch(/Claude Code|\.claude/);
+    expect(md).not.toContain('breaks off');
+    expect(skillMd({ ...k, instructions: 'x'.repeat(30000) }, AGENTS_SKILLS_DIR)).toContain('read the rest in /root/.agents/skills/pdf-tools/SKILL.md');
+    expect(skillMd({ ...k, instructions: 'x'.repeat(30000) })).not.toContain('breaks off');
+  });
+  it('beside Claude Code’s copy: removing in one leaves the other', async () => {
+    const { dir, skillsDir } = place();
+    const other = { dir: join(dir, 'agents'), skillsDir: skillsDir + '-agents' };
+    const set = [skill('notes'), skill('more')];
+    await syncCcSkills(set, { exec, dir, skillsDir });
+    expect((await syncCcSkills(set, { exec, ...other })).wrote.sort()).toEqual(['more', 'notes']);
+    expect((await syncCcSkills([set[0]], { exec, ...other })).removed).toEqual(['more']);
+    expect(readdirSync(skillsDir).sort()).toEqual(['more', 'notes']);
+    expect(readdirSync(other.skillsDir)).toEqual(['notes']);
+    expect((await syncCcSkills(set, { exec, dir, skillsDir })).same.sort()).toEqual(['more', 'notes']);
   });
 });
 

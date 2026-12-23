@@ -138,7 +138,7 @@ import { openSettings } from './app/settings.js';
   if (!state.settings.apiKey)
     Promise.resolve(modelsLoaded)
       .catch(() => {})
-      .then(() => !hasUsableModel(state.settings, state.models, hooks.ccJobModels?.() || []) && openSettings());
+      .then(() => !hasUsableModel(state.settings, state.models, [...(hooks.ccJobModels?.() || []), ...(hooks.agentChatModels?.() || [])]) && openSettings());
   hooks.restoreDraft?.();
   hooks.renderQuickBar?.();
   watchIcons(); // icons in place of the interface's emoji (line icons first; another pack redraws them)

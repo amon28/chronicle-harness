@@ -1,5 +1,5 @@
 // The app's own error log (decision 177): what went wrong, also when nothing on screen says so – a crash in the app's
-// code, a failed reply, a tool error, an error toast that vanished, Claude Code failing to install or start, Android
+// code, a failed reply, a tool error, an error toast that vanished, Claude Code, Antigravity or Codex failing to install or start, Android
 // refusing background work. Kept on the phone only (localStorage), the newest 500, and only the error text: never the
 // message you wrote or a tool's arguments.
 import { maskKeys } from './agentkeys.js';
@@ -7,7 +7,7 @@ import { isTempId } from './tempchats.js';
 
 const KEY = 'ocm.errlog';
 export const MAX = 500;
-export const KINDS = { app: 'App', reply: 'Replies', tool: 'Tools', message: 'Messages', claudecode: 'Claude Code', android: 'Android' };
+export const KINDS = { app: 'App', reply: 'Replies', tool: 'Tools', message: 'Messages', claudecode: 'Claude Code', antigravity: 'Antigravity', codex: 'Codex', android: 'Android' };
 
 let mem = null; // the log in memory; written back shortly after a change
 let timer = null;

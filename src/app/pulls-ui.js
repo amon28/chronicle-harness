@@ -434,7 +434,9 @@ $('#pn-push').onclick = async () => {
 /** Who drafts: the agent's small-jobs model in its chat, else the helper model, else the chat's own. '' when nobody can. */
 function writer() {
   const conv = form.conv;
-  if (conv.acp || hooks.ccShown?.()) return hooks.ccJobModel?.(conv) || '';
+  // the agent in an agent's chat; Antigravity and Codex only with their background jobs on – else the helper model (decision 644)
+  const job = conv.acp || hooks.ccShown?.() ? hooks.ccJobModel?.(conv) : '';
+  if (job) return job;
   const own = hooks.modelHere?.(conv)?.model || state.settings.model;
   const id = learnCandidates(state.models, state.settings.prefs?.helperModel || 'auto', own)[0] || own;
   return canCallModel(state.settings, state.models, id) ? id : '';

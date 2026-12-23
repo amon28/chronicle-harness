@@ -1591,7 +1591,14 @@ $('#drawer-temp').onclick = () => {
   newChat({ focus: true, temp: true });
   openDrawer(false);
 };
-hooks.syncTemp = () => ($('#temp-bar').hidden = !state.current?.temp);
+hooks.syncTemp = () => {
+  $('#temp-bar').hidden = !state.current?.temp;
+  // Antigravity and Codex keep each session in a history of their own, which the app does not touch (decisions 589, 644)
+  const a = hooks.phoneAgentOf?.(state.current)?.name;
+  const says = a ? `👻 Temporary chat – not saved here, but ${a} keeps it in its own history` : '👻 Temporary chat – not saved, gone when you leave it';
+  const line = $('#temp-bar span');
+  if (line.dataset.says !== says) line.textContent = line.dataset.says = says; // not each time: its emoji is drawn as an icon
+};
 
 function newChat(opts = {}) {
   leaving(state.current, () => startChat(opts));

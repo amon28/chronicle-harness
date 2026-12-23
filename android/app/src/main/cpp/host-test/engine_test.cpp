@@ -95,6 +95,7 @@ int main(int argc, char **argv) {
         CHECK(cpu_kept_bytes("/nonexistent.gguf") == 0, "a file that cannot be read: 0");
         // decision 612: a model in parts counts as all of them, and a missing part as no model
         const std::string p1 = tiny_gguf("kept-parts-00001-of-00002.gguf", true, false);
+        std::remove(model_files(p1)[1].c_str()); // left by the run before: this test runs once per model
         CHECK(model_files(p1).size() == 2 && model_bytes(p1) == 0, "two parts, the second missing: no size");
         const std::string p2 = tiny_gguf("kept-parts-00002-of-00002.gguf", false, true);
         CHECK(model_files(p1)[1] == p2 && model_bytes(p1) == model_bytes(p2) + model_bytes(gemma), "the size of both parts");

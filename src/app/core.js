@@ -109,6 +109,8 @@ if (!Array.isArray(state.settings.userPersonas) || !state.settings.userPersonas.
 }
 const userPersonaById = (id) => state.settings.userPersonas.find((u) => u.id === id);
 const userPersona = (conv = state.current) => userPersonaById(conv?.userPersonaId) || userPersonaById(state.settings.defaultUserPersonaId) || state.settings.userPersonas[0];
+/** How you see it in your lists: its ID name (decision 646), else its name. Never sent: the agent gets `name`. */
+const userPersonaLabel = (u) => u?.label || u?.name || 'User';
 const userName = (conv) => (userPersona(conv)?.name || '').trim() || 'User';
 // card personas imported before the structured prompt existed: switch them to card mode
 for (const p of state.settings.personas) {
@@ -396,4 +398,4 @@ function fmtUsage(u) {
   return parts.join(' · ');
 }
 
-export { cardFor, iconOnly, personaTools, $, ACCENTS, rpColor, PREF_DEFAULTS, appMode, applyPrefs, chatPersona, chatPrompt, convIsRp, copyText, currentModel, defaultChatPersona, defaultPersona, defaultRpPersona, effortOptions, el, enabledTools, enabledToolsAll, fmtTokens, fmtUsage, groupMembers, hooks, isGroup, lorebookById, mdOpts, memoryOn, personaById, personas, pref, renderMarkdown, rpPersonaFlag, setAppMode, state, supportsImages, toast, toolsOn, uid, userName, userPersona, userPersonaById };
+export { cardFor, iconOnly, personaTools, $, ACCENTS, rpColor, PREF_DEFAULTS, appMode, applyPrefs, chatPersona, chatPrompt, convIsRp, copyText, currentModel, defaultChatPersona, defaultPersona, defaultRpPersona, effortOptions, el, enabledTools, enabledToolsAll, fmtTokens, fmtUsage, groupMembers, hooks, isGroup, lorebookById, mdOpts, memoryOn, personaById, personas, pref, renderMarkdown, rpPersonaFlag, setAppMode, state, supportsImages, toast, toolsOn, uid, userName, userPersona, userPersonaById, userPersonaLabel };

@@ -80,6 +80,12 @@ describe('which Chronicle tools Claude Code gets', () => {
     expect(ccSkillNote('a-b', 'slow')).toContain('being copied');
     expect(ccSkillNote('a-b', 'failed')).toContain('after the next message');
     expect(ccSkillNote('', [null, null])).toBe('');
+    // Codex and Antigravity have them in ~/.agents/skills (decision 643)
+    expect(ccSkillNote('a-b', [null, null], true, '~/.agents/skills')).toBe('Its current text is in ~/.agents/skills/a-b/SKILL.md.');
+    const own = mcpToolList(toolDefs(ccEnabled(ALL, true)), { claude: false });
+    expect(own.find((t) => t.name === 'edit_skill').description).toContain('Read ~/.agents/skills/<name>/SKILL.md first');
+    expect(own.find((t) => t.name === 'save_skill').description).toContain('copied to ~/.agents/skills for you');
+    expect(JSON.stringify(own)).not.toContain('.claude/skills');
   });
   it("follows the chat's switches: tools off → none; a group off → its tools gone", () => {
     expect(names(ALL, false)).toEqual([]);

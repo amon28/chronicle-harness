@@ -8,6 +8,8 @@ import { bgLive, bgOf, onBgChange } from '../ccbg.js';
 import { openSheet } from './chatlist.js';
 import { $, el, hooks, state, toast } from './core.js';
 
+const agentName = () => hooks.phoneAgentName?.(state.current) || 'Claude Code';
+
 const RECENT_MS = 20 * 60000; // a finished helper stays on the chip this long
 const live = (j) => j.state === 'running' || j.state === 'cancelling';
 const secs = (ms) => {
@@ -50,11 +52,11 @@ function bgCard(t, now) {
   if (t.summary) card.append(el('div', 'helper-now', t.summary));
   if (t.lastTool && bgLive(t)) card.append(el('div', 'helper-now dim', `Last step: ${t.lastTool}`));
   if (t.out) card.append(el('div', 'helper-files dim', `Output: ${t.out}`));
-  if (bgLive(t) && !t.reported) card.append(el('div', 'hint', 'Claude Code said it started this. This Claude Code version does not say when it ends – update it with Settings › Account & models › Claude Code in Linux › Update.'));
+  if (bgLive(t) && !t.reported) card.append(el('div', 'hint', `${agentName()} said it started this. This version of it does not say when it ends – update it with Settings › Account & models › ${agentName()} in Linux › Update.`));
   if (t.state === 'running' && t.reported && t.canStop !== false) {
     const stop = el('button', 'ghost-btn small helper-cancel', 'Stop');
     stop.onclick = () => {
-      if (hooks.ccStopTask?.(state.current, t)) toast('Asking Claude Code to stop it…');
+      if (hooks.ccStopTask?.(state.current, t)) toast(`Asking ${agentName()} to stop it…`);
     };
     card.append(stop);
   }

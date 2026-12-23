@@ -614,7 +614,7 @@ export function rpTestReport(r, showPrompt = false) {
   const L = [];
   const sampl = Object.entries(r.samplers || {}).map(([k, v]) => `${k} ${Array.isArray(v) ? JSON.stringify(v) : v}`).join(', ');
   L.push(`Test of ${r.character} with the preset "${r.preset}" – model ${r.model}${r.effort ? `, reasoning ${r.effort}` : ''}. Nothing was saved.`);
-  if (r.claudeCode) L.push("Made by Claude Code on the user's Claude plan, in a one-off session: the prompt is what a new Claude Code roleplay session gets (its session prompt, then the message with the roleplay context), so this is like the first reply of a new session. Later in a long chat Claude Code also has every earlier message in its session.");
+  if (r.by) L.push(`Made by ${r.by} on ${r.account}, in a one-off session: the prompt is what a new ${r.by} roleplay session gets (its session prompt, then the message with the roleplay context), so this is like the first reply of a new session. Later in a long chat ${r.by} also has every earlier message in its session.`);
   L.push(`Samplers sent: ${sampl || 'none (the model’s defaults)'}. Max reply length (max_tokens) from ${r.maxFrom}.`);
   const tr = Object.entries(r.trims || {}).filter(([, v]) => v).map(([k]) => k);
   if (tr.length) L.push(`Clean-up after the reply (the Roleplay page): ${tr.join(', ')} – the numbers below are for the reply as the user sees it.`);

@@ -40,7 +40,7 @@ test.describe('no OpenCode Go key, an endpoint of your own', () => {
 test.describe('nothing to chat with', () => {
   test.use({ appSettings: { apiKey: '' } });
   test('the start screen says what can be added', async ({ app }) => {
-    await expect(app.locator('.empty')).toContainText('Add an OpenCode Go API key, your own endpoint, an on-device model or Claude Code');
+    await expect(app.locator('.empty')).toContainText('Add an OpenCode Go API key, your own endpoint, an on-device model, Claude Code, Antigravity or Codex');
   });
 });
 

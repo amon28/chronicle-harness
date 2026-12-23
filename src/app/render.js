@@ -122,13 +122,29 @@ const scrollBottom = (force) => {
   if (messagesEl.querySelector('.msg')) requestAnimationFrame(follow); // not on the start screen: that one stays where it is
 };
 
+/** Another model on the start screen's line, or an agent picked where it asked for one: drawn again when its words differ (decision 644). */
+hooks.refreshStart = () => {
+  const old = messagesEl.querySelector(':scope > .empty');
+  if (!old || !state.current || state.current.messages?.length) return;
+  const now = emptyState();
+  if (now.textContent !== old.textContent) old.replaceWith(now);
+};
 function emptyState() {
   const wrap = el('div', 'empty');
   // decision 504: only when nothing else can answer either – your own endpoint, an on-device model or Claude Code works
   // without an OpenCode Go key
-  if (!state.settings.apiKey && !state.models.some((m) => m.source && m.source !== 'claudecode' && m.source !== 'zen') && !hooks.ccModelCount?.()) {
+  if (!state.settings.apiKey && !state.models.some((m) => m.source && m.source !== 'claudecode' && m.source !== 'zen') && !hooks.ccModelCount?.() && !hooks.ccShown?.()) {
     wrap.append(el('div', 'empty-logo', 'opencode'));
-    wrap.append(el('p', null, 'Add an OpenCode Go API key, your own endpoint, an on-device model or Claude Code to start chatting.'));
+    // decision 644: only Antigravity or Codex is set up – a new chat does not start on them by itself (589)
+    const ready = (hooks.eachPhoneAgent?.() || []).filter((a) => a.canAnswer()).map((a) => a.name);
+    if (ready.length) {
+      wrap.append(el('p', null, `Pick ${ready.join(' or ')} for this chat to start.`));
+      const pick = el('button', 'primary-btn', 'Pick a model');
+      pick.onclick = openModels;
+      wrap.append(pick);
+      return wrap;
+    }
+    wrap.append(el('p', null, 'Add an OpenCode Go API key, your own endpoint, an on-device model, Claude Code, Antigravity or Codex to start chatting.'));
     const b = el('button', 'primary-btn', 'Open settings');
     b.onclick = () => openSettings('account');
     wrap.append(b);
@@ -1919,7 +1935,7 @@ function openAgentContextSheet(ag) {
 
   const pct = ag.size && ag.used != null ? ag.used / ag.size : 0;
   const model = hooks.ccShown?.()?.name;
-  $('#ctx-model').textContent = `${ag.name}${model && ag.name === 'Claude Code' ? ` · ${model.replace(/^Claude Code · /, '')}` : ''} · context window ${ag.size ? fmtTokens(ag.size) : 'unknown'} tokens`;
+  $('#ctx-model').textContent = `${ag.name}${model && model !== ag.name ? ` · ${model.replace(`${ag.name} · `, '')}` : ''} · context window ${ag.size ? fmtTokens(ag.size) : 'unknown'} tokens`;
   $('#ctx-total').textContent = ag.used == null ? 'Not reported yet' : `${ag.used.toLocaleString()} tokens used · ${Math.round(pct * 1000) / 10}%`;
   const at = state.current.acp?.ctx?.at;
   $('#ctx-source').textContent = ag.used == null ? `${ag.name} reports its context after its first reply.` : `As ${ag.name} reported it after its last reply${at ? ` (${new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })})` : ''}.`;
@@ -1940,11 +1956,11 @@ function openAgentContextSheet(ag) {
     row.append(el('span', 'ctx-label', label), el('span', 'ctx-num', num));
     rows.append(row);
   }
-  const cc = ag.name === 'Claude Code';
-  $('#ctx-tips').textContent = pct > 0.7 ? `${ag.name} compacts its context by itself when it is nearly full.${cc ? ' To do it now, use Compact below (Claude Code’s /compact).' : ''}` : '';
+  const can = ag.name === 'Claude Code' || ag.name === 'Codex'; // both have /compact; Antigravity only does it by itself
+  $('#ctx-tips').textContent = pct > 0.7 ? `${ag.name} compacts its context by itself when it is nearly full.${can ? ` To do it now, use Compact below (${ag.name}’s /compact).` : ''}` : '';
   const compact = $('#ctx-compact');
-  compact.hidden = !cc;
-  compact.textContent = '📝 Compact now – Claude Code’s /compact';
+  compact.hidden = !can;
+  compact.textContent = `📝 Compact now – ${ag.name}’s /compact`;
   compact.disabled = !!state.stream || ag.used == null;
   // the inspector shows what Chronicle gives the agent: the session's prompt and what goes with the next message (decision 394)
   $('#ctx-inspect').hidden = !hooks.agentPreview;

@@ -27,10 +27,11 @@ describe('memory report', () => {
   });
 
   it('says how many Claude Code processes there are and which chats hold a session', () => {
-    const t = memText(parseMem(out), ['The inn', 'Dungeon']);
+    const t = memText(parseMem(out), [{ name: 'Claude Code', chats: ['The inn', 'Dungeon'] }, { name: 'Codex', chats: [] }]);
     expect(t).toContain('Phone: 1.0 GB free of 11.0 GB · swap 3.0 GB used of 4.0 GB');
     expect(t).toContain('Claude Code processes: 2, 791 MB');
     expect(t).toContain('Chats with an open Claude Code session: 2 – The inn, Dungeon');
+    expect(t).toContain('Chats with an open Codex session: none');
     expect(t).toMatch(/402 MB {2}Claude Code – one per open session \(pid 901\)/);
     expect(t).toContain('Claude Code adapter (pid 880)');
     expect(t).not.toContain('sort'); // under 1 MB: the report's own helpers
@@ -39,6 +40,17 @@ describe('memory report', () => {
   it('does not take a command that mentions claude for Claude Code', () => {
     expect(kindOf('bash', 'bash -c cat claude.md')).toBe('other');
     expect(kindOf('node', 'node /usr/bin/claude')).toBe('claude');
+  });
+
+  it('knows Codex and Antigravity too (decision 644)', () => {
+    expect(kindOf('node', 'node /usr/local/bin/codex-acp')).toBe('codexAdapter');
+    expect(kindOf('codex', '/usr/local/lib/node_modules/@openai/codex/vendor/codex app-server')).toBe('codex');
+    expect(kindOf('agy', '/root/.local/bin/agy acp')).toBe('agy');
+    expect(kindOf('bash', 'bash -c cat codex.md')).toBe('other');
+    const t = memText(parseMem('200000\t5\tcodex\tcodex app-server\n100000\t6\tnode\tnode /usr/bin/codex-acp\n90000\t7\tagy\tagy acp'));
+    expect(t).toContain('Codex processes: 2, 293 MB');
+    expect(t).toContain('Antigravity processes: 1, 88 MB');
+    expect(t).not.toContain('Claude Code');
   });
 
   it('runs in a real shell and lists itself', () => {

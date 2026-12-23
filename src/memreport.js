@@ -14,12 +14,15 @@ export function kindOf(name = '', cmd = '') {
   const s = `${cmd} ${name}`;
   if (/acp-bridge\.py/.test(s)) return 'bridge';
   if (/claude-(agent|code)-acp/.test(s)) return 'adapter';
+  if (/codex-acp/.test(s)) return 'codexAdapter';
+  if (/(^|[\s/])codex(\s|$)|@openai\/codex/.test(s)) return 'codex';
+  if (/(^|[\s/])agy(\s|$)/.test(s)) return 'agy';
   if (/(^|[\s/])claude(\s|$)|@anthropic-ai\/claude-code|claude-code\/cli/.test(s)) return 'claude';
   if (/(^|\/)proot(\s|$)|libproot/.test(s)) return 'proot';
   if (/^dev\.chronicle/.test(name) || /^dev\.chronicle/.test(cmd)) return 'app';
   return 'other';
 }
-const LABEL = { bridge: 'Claude Code bridge', adapter: 'Claude Code adapter', claude: 'Claude Code – one per open session', proot: 'proot (runs Linux)', app: 'Chronicle' };
+const LABEL = { bridge: 'bridge to an agent', adapter: 'Claude Code adapter', claude: 'Claude Code – one per open session', codexAdapter: 'Codex adapter', codex: 'Codex', agy: 'Antigravity', proot: 'proot (runs Linux)', app: 'Chronicle' };
 
 /** The script's output → { procs: [{ kb, pid, name, cmd, kind }], allKb, count, totalKb, availKb, swapKb, swapFreeKb } */
 export function parseMem(out) {
@@ -43,14 +46,16 @@ export function parseMem(out) {
 
 const mb = (kb) => (kb >= 1024 * 1024 ? `${(kb / 1024 / 1024).toFixed(1)} GB` : `${Math.round(kb / 1024)} MB`);
 
-/** The report as text. sessions: the chats with an open Claude Code session (their titles). */
+/** The report as text. sessions: each agent's chats with an open session, [{ name, chats: their titles }] (decision 644). */
 export function memText(m, sessions = []) {
   const lines = [];
   if (m.totalKb) lines.push(`Phone: ${mb(m.availKb)} free of ${mb(m.totalKb)}${m.swapKb ? ` · swap ${mb(m.swapKb - m.swapFreeKb)} used of ${mb(m.swapKb)}` : ''}`);
   if (m.count) lines.push(`Chronicle's programs: ${mb(m.allKb)} in ${m.count} (memory shared between them is counted in each, so it is a bit less)`);
-  const cc = m.procs.filter((p) => p.kind === 'claude');
-  if (cc.length) lines.push(`Claude Code processes: ${cc.length}, ${mb(cc.reduce((s, p) => s + p.kb, 0))}`);
-  lines.push(`Chats with an open Claude Code session: ${sessions.length ? `${sessions.length} – ${sessions.join(', ')}` : 'none'}`);
+  for (const [name, kinds] of [['Claude Code', ['claude']], ['Codex', ['codex', 'codexAdapter']], ['Antigravity', ['agy']]]) {
+    const mine = m.procs.filter((p) => kinds.includes(p.kind));
+    if (mine.length) lines.push(`${name} processes: ${mine.length}, ${mb(mine.reduce((s, p) => s + p.kb, 0))}`);
+  }
+  for (const { name, chats } of sessions) lines.push(`Chats with an open ${name} session: ${chats.length ? `${chats.length} – ${chats.join(', ')}` : 'none'}`);
   if (m.procs.length) {
     lines.push('', 'Biggest programs:');
     for (const p of m.procs.filter((x) => x.kb >= 1024)) lines.push(`  ${mb(p.kb).padStart(7)}  ${LABEL[p.kind] || p.name || '?'} (pid ${p.pid})`);

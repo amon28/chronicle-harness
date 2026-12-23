@@ -128,8 +128,8 @@ export function importPreset(text, fallbackName = 'Imported preset') {
 /** The fields a preset has, with what each one is, for the tool's description and its answers. */
 export const PRESET_FIELD_HELP = {
   name: 'its name',
-  model: 'the model id it picks for the chat ("" = the chat’s own model; "claude-code:<model>" = a Claude Code model, the new roleplay starts on Claude Code)',
-  effort: 'reasoning effort for that model, a Claude Code one too, or for the chat’s own model when model is "" ("" = the model’s default)',
+  model: 'the model id it picks for the chat ("" = the chat’s own model; "claude-code:<model>", "codex:<model>", "agy:<model>" = a model of Claude Code, Codex or Antigravity: the new roleplay starts there)',
+  effort: 'reasoning effort for that model, an agent’s too, or for the chat’s own model when model is "" ("" = the model’s default)',
   samplers: 'temperature, max_tokens, top_p, min_p, top_k, frequency_penalty, presence_penalty, repetition_penalty; for GGUF models on the phone also dry_multiplier, dry_base, dry_allowed_length, xtc_probability, xtc_threshold, adaptive_target, adaptive_decay (numbers; leave one out for the model default)',
   rpMain: 'the main roleplay prompt',
   rpPhi: 'the post-history instructions (sent after the chat, just before the reply)',
