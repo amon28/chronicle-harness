@@ -296,6 +296,22 @@ public class PhonePlugin extends Plugin {
      * and with scan: true also { networks: [{ ssid, rssi, freqMhz, security }], fresh, ageMs }.
      * Rejects DENIED (no precise location), LOCATION_OFF, NO_WIFI.
      */
+    /** Where a process of the app crashed in native code, from Android 12+'s record of it (decision 563); "" when it has none. */
+    static String nativeCrash(Context c, int pid) {
+        if (Build.VERSION.SDK_INT < 31 || pid <= 0) return "";
+        try {
+            ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
+            for (android.app.ApplicationExitInfo e : am.getHistoricalProcessExitReasons(c.getPackageName(), pid, 1)) {
+                if (e.getReason() != android.app.ApplicationExitInfo.REASON_CRASH_NATIVE) return "Android ended it, reason " + e.getReason() + ", status " + e.getStatus();
+                try (java.io.InputStream in = e.getTraceInputStream()) {
+                    return Tombstone.read(in);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
+    }
+
     /**
      * Why the app stopped the last few times (decision 406): Android's own record of each ended process (killed for
      * memory, a crash, not answering…), with its memory then, and each time the screen's WebView ended while the app
@@ -321,6 +337,13 @@ public class PhonePlugin extends Plugin {
                     o.put("pid", e.getPid()); // decision 433: matched with what the on-device model was doing
                     String d = e.getDescription();
                     o.put("desc", d == null ? "" : d.length() > 300 ? d.substring(0, 300) : d);
+                    // decision 562: where a native crash was, from the record Android 12+ keeps of it
+                    if (Build.VERSION.SDK_INT >= 31 && e.getReason() == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE) {
+                        try (java.io.InputStream in = e.getTraceInputStream()) {
+                            o.put("native", Tombstone.read(in));
+                        } catch (Exception ignored) {
+                        }
+                    }
                     list.put(o);
                 }
             } catch (Exception ignored) {

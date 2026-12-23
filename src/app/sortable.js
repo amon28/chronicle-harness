@@ -1,10 +1,12 @@
 // Long-press an item, then drag it to another place in its list or grid (touch and mouse).
+// With onHold, holding alone lifts the item and calls onHold(el) – a menu, as on Android's home screen; it returns a function
+// that closes it, called when the finger moves on and the drag begins (decision 586).
 // A quick tap or a scroll never starts a drag. Calls onDone(newOrderOfItemElements) after a drop that moved something.
 //
 // While a drag is going on the page is locked (every scrollable parent gets overflow:hidden, so the browser cannot scroll
 // under your finger), the list scrolls by itself when you hold the item near its edge, and the other items slide
 // aside instead of jumping.
-export function makeSortable(box, { item, onDone, delay = 380 }) {
+export function makeSortable(box, { item, onDone, onHold = null, delay = 380 }) {
   let drag = null;
   let swallowClick = false;
   const items = () => [...box.querySelectorAll(item)];
@@ -83,14 +85,19 @@ export function makeSortable(box, { item, onDone, delay = 380 }) {
   };
 
   box.addEventListener('pointerdown', (e) => {
-    if (box.classList.contains('no-drag')) return; // a sorted or searched list: there is no "your order" to change
+    if (box.classList.contains('no-drag') && !onHold) return; // a sorted or searched list: there is no "your order" to change
     if (e.button > 0 || drag) return;
     const el = e.target.closest(item);
     if (!el || !box.contains(el)) return;
     const st = { el, x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, id: e.pointerId, active: false, timer: null, moved: false, ghost: null, dx: 0, dy: 0, scrollers: [], raf: 0, settleAt: 0 };
     drag = st;
     st.timer = setTimeout(() => {
+      if (!el.isConnected) return void (drag = null); // the list was drawn again under the finger
       st.active = true;
+      // decision 595: Android's own long press comes a moment after ours, and by then the menu can be under the finger: it
+      // selected the menu's words and took the touch away, so the icon could not be moved
+      document.documentElement.classList.add('holding');
+      getSelection?.()?.removeAllRanges();
       st.scrollers = scrollers();
       lock(st.scrollers);
       el.classList.add('sorting');
@@ -107,7 +114,10 @@ export function makeSortable(box, { item, onDone, delay = 380 }) {
       g.style.top = r.top + 'px';
       document.body.append(g);
       st.ghost = g;
-      st.raf = requestAnimationFrame(edgeScroll);
+      st.x = st.sx;
+      st.y = st.sy;
+      if (onHold) st.unhold = onHold(el) || (() => {});
+      else st.raf = requestAnimationFrame(edgeScroll);
     }, delay);
   });
 
@@ -123,6 +133,13 @@ export function makeSortable(box, { item, onDone, delay = 380 }) {
         return;
       }
       e.preventDefault();
+      if (drag.unhold) {
+        if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) <= 12) return; // still only held
+        if (box.classList.contains('no-drag')) return; // the menu, but no order of your own to change
+        drag.unhold();
+        drag.unhold = null;
+        drag.raf = requestAnimationFrame(edgeScroll);
+      }
       drag.x = e.clientX;
       drag.y = e.clientY;
       drag.ghost.style.transform = `translate(${e.clientX - drag.sx}px, ${e.clientY - drag.sy}px) scale(1.04)`;
@@ -143,6 +160,7 @@ export function makeSortable(box, { item, onDone, delay = 380 }) {
     const st = drag;
     drag = null;
     if (!st.active) return;
+    document.documentElement.classList.remove('holding');
     unlock(st.scrollers);
     st.el.classList.remove('sorting');
     st.ghost?.remove();
@@ -154,4 +172,6 @@ export function makeSortable(box, { item, onDone, delay = 380 }) {
   window.addEventListener('pointercancel', end);
   box.addEventListener('click', (e) => swallowClick && (e.stopPropagation(), e.preventDefault()), true);
   box.addEventListener('contextmenu', (e) => e.target.closest(item) && e.preventDefault()); // Android long-press menu
+  document.addEventListener('contextmenu', (e) => drag?.active && e.preventDefault()); // …also when it lands on the menu that opened
+  document.addEventListener('selectstart', (e) => drag?.active && e.preventDefault());
 }

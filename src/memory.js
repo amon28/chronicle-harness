@@ -1,6 +1,6 @@
 // Long-term memory about the user: short facts/preferences stored on the device,
 // injected into the system prompt, and learned from conversations by a small model.
-import { isCcModel, streamChat } from './api.js';
+import { isAgentModel, streamChat } from './api.js';
 import { learnModelRanking } from './models.js';
 import { P } from './prompts.js';
 
@@ -26,7 +26,7 @@ export function clip(s, n) {
 export function learnCandidates(models, setting, chatModel) {
   if (setting && setting !== 'auto' && setting !== 'chat' && models.some((m) => m.id === setting)) return [setting];
   // Claude Code (decision 169): first, and the automatic choice after it when Claude Code cannot answer (not running…)
-  if (isCcModel(setting)) return [setting, ...learnCandidates(models, 'auto', chatModel)];
+  if (isAgentModel(setting)) return [setting, ...learnCandidates(models, 'auto', chatModel)];
   if (setting === 'chat') return [chatModel];
   return [...learnModelRanking(models).slice(0, 2), chatModel].filter((v, i, a) => v && a.indexOf(v) === i);
 }
@@ -42,10 +42,14 @@ export const isEvent = (m) => m.kind === 'event';
 // - chat personas (assistants): persistent – learned in one chat, known in every chat with that persona;
 // - roleplay: one memory per roleplay (chat) – it carries the chat's id (m.conv) and is only used there,
 //   so a new roleplay with the same character starts fresh (the character card is what persists).
+// Facts about you (scope global) are the assistants': a roleplay has its own persona for you, and "to fix later: the
+// Minecraft packs on the PC" was sent with every message of it (decision 567). A setting lets them in.
+let rpGlobal = false;
+export const setRpGlobal = (on) => (rpGlobal = !!on);
 export const visibleMemories = (memories, personaId, convId = null, rp = false) =>
   (memories || []).filter((m) => {
     if (isEvent(m)) return false;
-    if ((m.scope || GLOBAL) === GLOBAL) return true;
+    if ((m.scope || GLOBAL) === GLOBAL) return !rp || rpGlobal;
     if (m.scope !== personaId) return false;
     return rp ? m.conv === convId : !m.conv;
   });
@@ -418,7 +422,7 @@ export function learnBatch(messages, i, upto, every = 1) {
 }
 
 /** Ask a model for a persona's updated first-person notes about one chat. Resolves an array of strings. */
-export function extractEpisode(settings, { model, name, existing, transcript, sessionId, character = '' }) {
+export function extractEpisode(settings, { model, name, existing, transcript, sessionId, character = '', story = '' }) {
   return new Promise((resolve, reject) => {
     let out = '';
     streamChat(
@@ -430,7 +434,7 @@ export function extractEpisode(settings, { model, name, existing, transcript, se
         kind: 'memory',
         messages: [
           { role: 'system', content: P('memory_episode', { name, character: character || '(a helpful assistant)' }) },
-          { role: 'user', content: `EXISTING NOTES:\n${existing || '(none yet)'}\n\nNEW MESSAGES:\n${transcript}` },
+          { role: 'user', content: `EXISTING NOTES:\n${existing || '(none yet)'}\n\n${story ? `ALREADY KEPT – the story memory, sent with these notes (do NOT note its events again; note what ${name} feels, promised or learned that is not in it):\n${story.slice(0, 4000)}\n\n` : ''}NEW MESSAGES:\n${transcript}` },
         ],
       },
       {

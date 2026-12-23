@@ -507,7 +507,11 @@ static void loras() {
         CHECK(anima::slotsConfig(j40, 40, &sc, &m, &err) && m == old2new, "the 2.9B build's map: %s", err.c_str());
         CHECK(!anima::slotsConfig(j40, 28, &sc, &m, &err) && err.find("40 blocks") != std::string::npos && m.empty(), "a 40-block json on 28 pieces: %s", err.c_str());
         CHECK(!anima::slotsConfig(R"({"lora_block_map":[0,40]})", 40, &sc, &m, &err), "a map past the blocks");
-        CHECK(anima::slotsConfig("not json", 28, &sc, &m, &err), "an unreadable file: the defaults");
+        CHECK(anima::slotsConfig("not json", 28, &sc, &m, &err) && m.empty(), "an unreadable file: the defaults");
+        // decision 566: a 2.9B build from before its file had the map
+        CHECK(anima::slotsConfig(R"({"s":256,"parts":[{"blocks":[0,10]}]})", 40, &sc, &m, &err) && m == old2new, "40 blocks and no map: Anima 2.9B's");
+        CHECK(anima::slotsConfig("", 40, &sc, &m, &err) && m == old2new, "40 blocks and no file: the same");
+        CHECK(anima::slotsConfig(R"({"s":256,"nblocks":40})", 40, &sc, &m, &err) && m.empty(), "exported without a map on purpose: none");
         remove(old28.c_str()), remove(new40.c_str());
     }
     remove(kp.c_str());

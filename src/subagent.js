@@ -15,6 +15,7 @@ const READ_TOOLS = new Set([
   'glob_files',
   'repo_map',
   'read_lorebook',
+  'read_stage',
   'view_images',
   'doctor',
   'use_skill',
@@ -28,6 +29,7 @@ const READ_TOOLS = new Set([
 // assistant's plan, install things for future chats, or change the phone folder (that needs the user's review).
 const NEVER = new Set([
   'delegate',
+  'antigravity', // the user's Antigravity (decision 590), for the same reason
   'claude_code', // the user's Claude Code (decision 167): only the main assistant hands it work – its questions and plan cost are the user's
   'ask_user',
   'todo_write',
@@ -39,8 +41,11 @@ const NEVER = new Set([
   'save_persona',
   'shortcuts',
   'manage_mcp',
+  'app_settings',
+  'manage_chats',
   'save_character',
   'save_lorebook',
+  'save_stage',
   'edit_persona',
   'edit_lorebook',
   'edit_skill',
@@ -49,6 +54,7 @@ const NEVER = new Set([
   'manage_mod',
   'phone_folder',
   'show_image', // only the main reply is on screen
+  'send_audio',
   'make_image', // (the picture would go under a reply nobody sees)
   'phone_write',
   'phone_delete',

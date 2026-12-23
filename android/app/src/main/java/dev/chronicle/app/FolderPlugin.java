@@ -125,6 +125,10 @@ public class FolderPlugin extends Plugin {
             return;
         }
         Uri uri = result.getData().getData();
+        new Thread(() -> writeSaveAs(call, uri), "save-as").start(); // not on the screen's thread: a big file froze the app
+    }
+
+    private void writeSaveAs(PluginCall call, Uri uri) {
         try (OutputStream out = getContext().getContentResolver().openOutputStream(uri, "wt")) {
             if (out == null) throw new Exception("could not open the file for writing");
             out.write(Base64.decode(call.getString("data", ""), Base64.DEFAULT));
@@ -133,7 +137,7 @@ public class FolderPlugin extends Plugin {
             r.put("saved", true);
             r.put("name", d != null && d.getName() != null ? d.getName() : call.getString("name", "file"));
             call.resolve(r);
-        } catch (Exception e) {
+        } catch (Throwable e) { // also a file too big for the memory left
             call.reject("Could not save: " + e.getMessage());
         }
     }
@@ -817,6 +821,13 @@ public class FolderPlugin extends Plugin {
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
         i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        // decision 567: the photo picker (the gallery's albums, Google Photos); it answers like the file picker, and on
+        // a phone without one it is the file picker for pictures and videos
+        if (Boolean.TRUE.equals(call.getBoolean("photos", false))) {
+            i = new androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(20).createIntent(
+                getContext(),
+                new androidx.activity.result.PickVisualMediaRequest.Builder().setMediaType(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo.INSTANCE).build());
+        }
         startActivityForResult(call, i, "onPickedForChat");
     }
 

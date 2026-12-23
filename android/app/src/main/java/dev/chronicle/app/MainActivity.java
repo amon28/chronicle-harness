@@ -149,8 +149,8 @@ public class MainActivity extends BridgeActivity {
 
     /**
      * In the background Chromium treats the app's page as hidden and throttles its timers (once a second, then once a
-     * minute), so an agent run that polls a shell job or waits for a page crawls. While the keep-alive service runs,
-     * the page is told its window is still visible, so the run goes on at full speed.
+     * minute) or freezes it, so an agent run crawls or stands still. While the keep-alive service runs, the page is told
+     * its window is still visible (OcmWebView), so the run goes on at full speed; called when the service starts or ends.
      */
     static void keepJsAwake() {
         new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
@@ -207,8 +207,9 @@ public class MainActivity extends BridgeActivity {
 
     private void wakeWeb() {
         try {
-            if (GenerationService.running && getBridge() != null && getBridge().getWebView() != null) {
-                getBridge().getWebView().dispatchWindowVisibilityChanged(android.view.View.VISIBLE);
+            if (getBridge() == null || getBridge().getWebView() == null) return;
+            if (getBridge().getWebView() instanceof OcmWebView) ((OcmWebView) getBridge().getWebView()).syncVisibility();
+            if (GenerationService.running) {
                 getBridge().getWebView().onResume();
                 getBridge().getWebView().resumeTimers();
             }
@@ -220,6 +221,7 @@ public class MainActivity extends BridgeActivity {
     public void onStop() {
         super.onStop();
         stopped = true;
+        tellAway(true);
         wakeWeb();
     }
 
@@ -227,5 +229,14 @@ public class MainActivity extends BridgeActivity {
     public void onStart() {
         super.onStart();
         stopped = false;
+        tellAway(false);
+    }
+
+    /** The page may be kept "visible" in the background: the app's code is told where it really is (src/away.js). */
+    private void tellAway(boolean away) {
+        try {
+            if (getBridge() != null && getBridge().getWebView() != null) getBridge().getWebView().evaluateJavascript("window.__ocmAway&&window.__ocmAway(" + away + ")", null);
+        } catch (Throwable ignored) {
+        }
     }
 }

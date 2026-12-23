@@ -2,6 +2,8 @@
 // place. One self-contained .html file – the pictures are inside it; a picture from the web stays a link, so opening
 // the file loads nothing from anywhere. Pure.
 import { withPicSlots } from './rppics.js';
+import { stripStage } from './stages.js';
+import { voiceAsText } from './voicetag.js';
 
 const esc = (s) =>
   String(s ?? '')
@@ -15,7 +17,7 @@ const SAFE_IMG = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
 /** One message's text as HTML: paragraphs, *actions*, **bold**, its pictures (drawn ones in place). */
 export function messageHtml(content, pics = {}) {
   const nonce = 'Q';
-  const { text, tags } = withPicSlots(String(content || '').replace(/<choices>[\s\S]*?<\/choices>/gi, '').trim(), nonce);
+  const { text, tags } = withPicSlots(voiceAsText(stripStage(content).replace(/<choices>[\s\S]*?<\/choices>/gi, '').trim()), nonce);
   let h = esc(text)
     .replace(/!\[([^\]\n]*)\]\((https?:\/\/[^)\s]+)\)/g, (_m, alt, url) => `<a href="${url}" rel="noreferrer">🖼 ${alt || 'a picture on the web'}</a>`)
     .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')

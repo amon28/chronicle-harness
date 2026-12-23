@@ -26,10 +26,10 @@ function load() {
 export function modelPrice(models, id) {
   const m = (models || []).find((x) => x.id === id);
   const p = m?.cost?.text || {};
-  const known = typeof p.input?.price === 'number' || typeof p.output?.price === 'number' || /^(local|cc):/.test(String(id || '')) || m?.source === 'local' || m?.source === 'claudecode' || (!!m && isFree(m));
+  const known = typeof p.input?.price === 'number' || typeof p.output?.price === 'number' || /^(local|cc|agy):/.test(String(id || '')) || m?.source === 'local' || m?.source === 'claudecode' || m?.source === 'antigravity' || (!!m && isFree(m));
   return { p, known };
 }
-const tokenValue = (p, x) => ((x.in - (x.cached || 0)) * (p.input?.price || 0) + (x.cached || 0) * (p.input?.cache?.read ?? p.input?.price ?? 0) + x.out * (p.output?.price || 0)) / 1e6;
+export const tokenValue = (p, x) => ((x.in - (x.cached || 0)) * (p.input?.price || 0) + (x.cached || 0) * (p.input?.cache?.read ?? p.input?.price ?? 0) + x.out * (p.output?.price || 0)) / 1e6;
 
 const CHATS_KEY = 'ocm.usageChats';
 const SESSION_SUFFIX = /-(memory|title|compact|group|story|vision|helper|lore|card-edit|tidy|episode|tracker|correct|polish|delegate|btw|advisor)$/;

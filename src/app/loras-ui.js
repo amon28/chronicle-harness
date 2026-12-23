@@ -600,6 +600,7 @@ async function findOnCivitai(more = false) {
   }
 }
 
+const coming = new Map(); // download id → the file name it will have
 const downloading = new Map(); // versionId → what it says while it downloads
 function renderFound() {
   const box = $('#od-civ-results');
@@ -668,7 +669,9 @@ async function download(item, v) {
   }
   if (!library) await loadLibrary();
   const id = `civ-${v.versionId}`;
-  const name = loraFileName(v.file.name, (library || []).map((x) => x.file));
+  // decision 565: not the name of one still coming in either (two versions often share theirs)
+  const name = loraFileName(v.file.name, [...(library || []).map((x) => x.file), ...coming.values()]);
+  coming.set(id, name);
   downloading.set(v.versionId, 'starting…');
   renderFound();
   const subs = [];
@@ -694,6 +697,7 @@ async function download(item, v) {
     toast(`Could not download ${item.name}: ${e?.message || e}`, 7000);
   } finally {
     downloading.delete(v.versionId);
+    coming.delete(id);
     for (const s2 of subs) (await s2)?.remove?.();
     renderFound();
   }

@@ -1,7 +1,7 @@
 // Decision 539: the PC's screen, like computer use – the real scripts/pc-files.py (its test fake for the screen: a
 // picture, and the actions written to a file), driven by the app's pc_screen tool
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,7 +16,7 @@ vi.mock('../../src/api.js', () => ({
 }));
 vi.mock('../../src/sandbox.js', () => ({ cleanPath: (p) => p, looksText: () => true, bytesToText: (b) => new TextDecoder().decode(b), wsPut: () => '' }));
 
-const { runPcTool, pcHealth, pcDefs, pcPrompt } = await import('../../src/pcfiles.js');
+const { runPcTool, pcHealth, pcDefs, pcPrompt, findItem } = await import('../../src/pcfiles.js');
 const { isWriteCall } = await import('../../src/planmode.js');
 const { CC_TOOLS } = await import('../../src/cctools.js');
 
@@ -63,15 +63,22 @@ async function start(args, env = {}) {
 }
 
 let fake;
+const thing = (t, n, x, y, more = {}) => ({ t, n, x, y, w: 80, h: 20, v: '', s: '', ...more });
+const UI = {
+  window: 'notes.txt - Notepad',
+  items: [thing('MenuItem', 'File', 30, 40), thing('MenuItem', 'Edit', 80, 40), thing('Text', 'Save', 500, 500), thing('Button', 'Save', 600, 700), thing('Button', "Don't save", 700, 700), thing('Button', 'Close tab', 10, 10), thing('Button', 'Close window', 20, 10), thing('Edit', 'File name:', 400, 600, { v: 'notes', s: 'has the focus' }), thing('Taskbar', 'File Explorer', 900, 1420)],
+  cut: 0, ocr: false, why: '',
+};
 let pc;
 let shareOnly;
 beforeAll(async () => {
   fake = mkdtempSync(join(tmpdir(), 'pcs-fake-'));
   writeFileSync(join(fake, 'screen.png'), png(1280, 720));
   writeFileSync(join(fake, 'screen.json'), JSON.stringify({ screen_width: 2560, screen_height: 1440 }));
+  writeFileSync(join(fake, 'ui.json'), JSON.stringify(UI));
   const url = await start(['--full'], { PC_FILES_SCREEN_FAKE: fake });
   const h = await pcHealth({ url, secret: SECRET });
-  pc = { id: 'w', name: 'Desk', url, secret: SECRET, full: true, screen: h.screen, os: 'Windows 11' };
+  pc = { id: 'w', name: 'Desk', url, secret: SECRET, full: true, screen: h.screen, ui: h.ui, os: 'Windows 11' };
   const share = mkdtempSync(join(tmpdir(), 'pcs-share-'));
   shareOnly = { id: 's', name: 'Laptop', url: await start([share], { PC_FILES_SCREEN_FAKE: fake }), secret: SECRET };
 }, 20000);
@@ -138,4 +145,179 @@ describe('pc_screen: the computer’s screen, like computer use', () => {
     const anon = await fetch(`${pc.url}/screen`, { method: 'POST', body: '{}' });
     expect(anon.status).toBe(401);
   });
+});
+
+// decision 560: on Windows without the pc-screen helper the text went into the PowerShell script itself, where ’ ends a string too
+describe('typing and keys through PowerShell', () => {
+  // the script's own key and typing code, without its server
+  const src = readFileSync(SCRIPT, 'utf8');
+  const part = src.slice(src.indexOf('_VK = {'), src.indexOf('def _tool_input('));
+  const py = (code) =>
+    execFileSync('python3', ['-I', '-'], { encoding: 'utf8', input: `import base64, json\nclass Refused(Exception): pass\n_ORIGIN = [0, 0]\n_WIN_TYPES = ''\nout = []\n_ps = lambda s, timeout=30: out.append(s)\n${part}\n${code}\n` });
+  it('text is passed as data, whatever quotes it has', () => {
+    const script = JSON.parse(py(`_win_input({'text': "It’s 'done' (50%)"}, 'type', None, None)\nprint(json.dumps(out[0]))`));
+    const line = script.trim().split('\n').at(-1);
+    expect(line).not.toMatch(/[’]|done/);
+    expect(Buffer.from(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/.exec(line)[1], 'base64').toString()).toBe("It’s 'done' {(}50{%}{)}");
+  });
+  it('a + at the end is the key', () => {
+    expect(JSON.parse(py(`print(json.dumps([_keys(k) for k in ['+', 'ctrl++', 'ctrl+shift+t', 'ctrl + c', 'ctrl+-']]))`))).toEqual([['+'], ['ctrl', '+'], ['ctrl', 'shift', 't'], ['ctrl', 'c'], ['ctrl', '-']]);
+    expect(py(`_win_input({'keys': 'ctrl++'}, 'key', None, None)\nprint('keybd_event(187,' in out[0], 'keybd_event(17,' in out[0])`).trim()).toBe('True True');
+  });
+});
+
+// decision 561: found on a real PC – pc-screen's wheel counts the other way, so scrolling down went up; and max_width 0
+// (full size) was taken as "not given"
+describe('through the pc-screen helper', () => {
+  const src = readFileSync(SCRIPT, 'utf8');
+  const def = (name) => {
+    const i = src.indexOf(`def ${name}(`);
+    return src.slice(i, src.indexOf('\ndef ', i));
+  };
+  const run = (code) =>
+    JSON.parse(
+      execFileSync('python3', ['-I', '-'], {
+        encoding: 'utf8',
+        input: `import base64, json, os, sys\nclass Refused(Exception): pass\nfull, SCREEN_FAKE, IS_WIN, asked = True, "", False, []\n_ORIGIN = [0, 0]\n_helper_token = lambda: "t"\n_keys = lambda k: k\nSCREEN, PILLOW, _shot_size = [3000, 2000], True, {}\n_png_size = lambda d: tuple(json.loads(d))\ndef _shrink(d, w):\n    asked.append(["shrink", w])\n    s = json.loads(d)\n\n    return (json.dumps([w, round(s[1] * w / s[0])]).encode() if PILLOW and s[0] > w else d), ""\ndef _helper(path, body):\n    asked.append([path, body])\n    return ("{}" if path == "/input" else json.dumps([round(n * body["scale"]) for n in SCREEN]).encode()), {}\n${def('do_input')}\n${def('_helper_shot')}\n${def('do_screen')}\n_o, sys.stdout = sys.stdout, sys.stderr\n${code}\n_o.write(json.dumps(asked))\n`,
+      }),
+    );
+  it('scrolling down scrolls down; other actions go as they are', () => {
+    expect(run("do_input({'type': 'scroll', 'dy': 3})\ndo_input({'type': 'scroll', 'dy': -2, 'x': 5, 'y': 6})\ndo_input({'type': 'move', 'x': 1, 'y': 2})")).toEqual([
+      ['/input', { type: 'scroll', dy: -3 }],
+      ['/input', { type: 'scroll', dy: 2, x: 5, y: 6 }],
+      ['/input', { type: 'move', x: 1, y: 2 }],
+    ]);
+  });
+  const looks = (code) => run(code).filter((a) => a[0] === '/shot').map((a) => Math.round(a[1].scale * 1000) / 1000);
+  it('asks for the small picture once the size is known, and for the full one again when the screen changed', () => {
+    expect(looks('do_screen({})\ndo_screen({})\ndo_screen({})')).toEqual([1, 0.427, 0.427]);
+    // a new resolution: its size is learnt again, and what is told to the phone is the new one
+    expect(looks('do_screen({})\nSCREEN[:] = [1920, 1080]\nr = do_screen({})\nassert (r["screen_width"], r["screen_height"], r["width"]) == (1920, 1080, 1280), r\ndo_screen({})')).toEqual([1, 0.427, 1, 0.667]);
+  });
+  it('without Pillow the first picture is small as well', () => {
+    expect(looks('PILLOW = False\nr = do_screen({})\nassert (r["width"], r["screen_width"]) == (1280, 3000), r\ndo_screen({})')).toEqual([1, 0.427, 0.427]);
+  });
+  it('max_width 0 is the full size', () => {
+    const widths = (b) => run(`do_screen(${b})`).filter((a) => a[0] === 'shrink').map((a) => a[1]);
+    expect(widths("{'max_width': 0}")).toEqual([]);
+    expect(widths('{}')).toEqual([1280]);
+    expect(widths("{'max_width': 800}")).toEqual([800]);
+  });
+});
+
+// decision 569: a look as text, clicks by name, several actions in one call – a picture each time was the slow part
+describe('the window as text', () => {
+  const run = (args, c = ctx()) => runPcTool('pc_screen', args, c);
+  it('read lists what is in the window, numbered; no picture, no question in read-only', async () => {
+    const r = await run({ action: 'read' }, ctx('readonly', { convId: 'r1' }));
+    expect(r.ok).toBe(true);
+    expect(r.images).toBeUndefined();
+    expect(r.result).toContain('"notes.txt - Notepad"');
+    expect(r.result).toContain('[4] Button "Save"');
+    expect(r.result).toContain('[8] Edit "File name:" = "notes" (has the focus)');
+  });
+  it('a click by its words or number goes to its place on the desktop, and the next look is text again', async () => {
+    const before = inputs().length;
+    await run({ action: 'read' }, ctx('auto', { convId: 'r2' }));
+    const r = await run({ action: 'click', target: 'save' }, ctx('auto', { convId: 'r2' }));
+    expect(r.images).toBeUndefined();
+    expect(r.result).toMatch(/^click at Button "Save"\./);
+    await run({ action: 'click', element: 1, look: 'none' });
+    expect(inputs().slice(before).map((i) => [i.x, i.y])).toEqual([[600, 700], [30, 40]]);
+  });
+  it('steps run in order in one call and stop at the first that fails', async () => {
+    const before = inputs().length;
+    const r = await run({ steps: [{ action: 'click', target: 'File' }, { action: 'type', target: 'File name', text: 'a.txt' }, { action: 'key', keys: 'enter' }], look: 'none' });
+    expect(r.ok).toBe(true);
+    expect(inputs().slice(before).map((i) => i.type)).toEqual(['click', 'click', 'type', 'key']);
+    globalThis.__ocmPcFind = 0;
+    const bad = await run({ steps: [{ action: 'click', target: 'Edit' }, { action: 'click', target: 'Print' }, { action: 'key', keys: 'enter' }], look: 'text' });
+    expect(bad.ok).toBe(false);
+    expect(bad.result).toMatch(/Step 2 \(click\) failed, the rest was not done: "Print" is not in the window/);
+    expect(inputs().slice(before + 4).map((i) => i.type)).toEqual(['click']);
+  });
+  it('steps ask in Review and are refused in read-only when one of them does something', async () => {
+    const steps = [{ action: 'wait', seconds: 0 }, { action: 'key', keys: 'enter' }];
+    expect((await run({ steps }, ctx('readonly'))).ok).toBe(false);
+    expect((await run({ steps }, ctx('ask', { convId: 'r9', ask: async () => 'Not now' }))).ok).toBe(false);
+    expect(isWriteCall('pc_screen', { steps })).toBe(true);
+    expect(isWriteCall('pc_screen', { action: 'read' })).toBe(false);
+  });
+  it('wait with target: until the words are there, or gone; says so when they do not', async () => {
+    globalThis.__ocmPcPoll = 30;
+    const ui = join(fake, 'ui.json');
+    const set = (items) => writeFileSync(ui, JSON.stringify({ ...UI, items }));
+    try {
+      setTimeout(() => set([...UI.items, thing('Text', 'Download complete', 9, 9)]), 200);
+      const r = await run({ action: 'wait', target: 'download complete', look: 'none' }, ctx('readonly', { convId: 'w1' }));
+      expect(r.result).toMatch(/"download complete" is there \(after \d+ s\)/);
+      setTimeout(() => set(UI.items), 200);
+      expect((await run({ action: 'wait', target: 'download complete', gone: true, look: 'none' })).result).toMatch(/is gone/);
+      const bad = await run({ steps: [{ action: 'wait', target: 'Never', seconds: 1 }, { action: 'key', keys: 'enter' }], look: 'none' });
+      expect(bad.ok).toBe(false);
+      expect(bad.result).toMatch(/Step 1 \(wait\) failed, the rest was not done: "Never" did not come up after 1 s/);
+    } finally {
+      set(UI.items);
+    }
+  });
+  it('words that fit several are asked about; a button wins over a text, the window over the taskbar', () => {
+    expect(findItem(UI.items, 'close').many).toHaveLength(2);
+    expect(findItem(UI.items, 'file').item.x).toBe(30);
+    expect(findItem(UI.items, 'explorer').item.t).toBe('Taskbar');
+  });
+  it('a PC that cannot read its screen is offered pictures only', async () => {
+    const old = { ...pc, ui: '' };
+    const d = pcDefs([old]).find((x) => x.function.name === 'pc_screen').function;
+    expect(d.parameters.properties.action.enum).not.toContain('read');
+    expect(d.parameters.properties.steps).toBeUndefined();
+    const r = await run({ action: 'read' }, { ...ctx(), settings: { pcFiles: [old] } });
+    expect(r.result).toContain('version 8');
+  });
+});
+
+// the kept PowerShell itself (PWSH=<path to pwsh> to run it): the scripts are Windows' own, the way they are run is not
+describe.runIf(process.env.PWSH)('one PowerShell kept running', () => {
+  it('answers many scripts from one process, says an error, and is started again when it died', () => {
+    const src = readFileSync(SCRIPT, 'utf8');
+    const part = src.slice(src.indexOf('_PS_HOST = '), src.indexOf('def _ps_once('));
+    const types = src.slice(src.indexOf('_WIN_TYPES = '), src.indexOf('def _win_shot('));
+    const ui = src.slice(src.indexOf('_WIN_UI = '), src.indexOf('def do_ui('));
+    const out = execFileSync('python3', ['-I', '-'], {
+      encoding: 'utf8',
+      env: process.env,
+      input: `import base64, json, os, secrets, socket, subprocess, sys, threading, time
+IS_WIN = False
+class Refused(Exception): pass
+_ps_once = lambda s, t: 'once'
+${part}
+${types}
+${ui}
+_o = _ps_open
+_ps_open = lambda: _o(os.environ['PWSH'])
+r = [_ps('$PID'), _ps('$PID'), _ps('"caf\u00e9 \u2019"; 1..2')]
+try: _ps('throw "no such thing"')
+except Refused as e: r.append(str(e.args))
+_ps_kept['proc'].kill(); _ps_kept['proc'].wait()
+r.append(_ps('$PID'))
+for s in (_WIN_TYPES, _WIN_UI.replace('ASK_OCR', '$true')):
+    b = base64.b64encode(s.encode()).decode()
+    r.append(_ps("$e = $null; [void][System.Management.Automation.Language.Parser]::ParseInput([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + b + "')), [ref]$null, [ref]$e); $e.Count"))
+t = time.time()
+for _ in range(50): _ps('1')
+r.append((time.time() - t) * 20)
+p = _ps_kept['proc']; _ps_kept['sock'].shutdown(2); p.wait(5)
+_ps_drop()
+_ps_kept['not_before'] = time.time() + 60
+r.append(_ps('1'))
+print(json.dumps(r))`,
+    });
+    const r = JSON.parse(out);
+    expect(r[1]).toBe(r[0]);
+    expect(r[2]).toBe('caf\u00e9 \u2019\n1\n2');
+    expect(r[3]).toContain('no such thing');
+    expect(r[4]).not.toBe(r[0]);
+    expect(r.slice(5, 7)).toEqual(['0', '0']); // both Windows scripts parse
+    console.log(`one script: ${r[7].toFixed(1)} ms`);
+    expect(r[8]).toBe('once');
+  }, 60000);
 });

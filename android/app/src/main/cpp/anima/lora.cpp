@@ -286,14 +286,23 @@ bool LoraSet::load(const std::vector<LoraUse> &uses, std::string *err) {
 
 bool slotsConfig(const std::string &text, int blocks, float *s, std::vector<int> *map, std::string *err) {
     map->clear();
+    // decision 566: 40 blocks is Anima 2.9B, and the first build of it came before its file said where Anima's 28 went:
+    // every block but the 12 new ones (the owner's handoff, checked there on the weights)
+    static const std::vector<int> OLD2NEW = {0, 1, 3, 4, 6, 7, 9, 10, 12, 13, 15, 16, 18, 19, 20, 22, 23, 25, 26, 28, 29, 31, 32, 34, 35, 37, 38, 39};
+    if (blocks == 40) *map = OLD2NEW;
     nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
-    if (!j.is_object()) return true; // an unreadable file: the build's defaults, as before
+    if (!j.is_object()) return true; // no file, or an unreadable one: the build's defaults, as before
     if (j.contains("s") && j["s"].is_number() && j["s"].get<double>() > 0) *s = j["s"].get<float>();
     if (j.contains("nblocks") && j["nblocks"].is_number_integer() && blocks > 0 && j["nblocks"].get<int>() != blocks) {
+        map->clear();
         *err = "lora_slots.json is for a model with " + std::to_string(j["nblocks"].get<int>()) + " blocks, the pieces have " + std::to_string(blocks);
         return false;
     }
-    if (!j.contains("lora_block_map")) return true;
+    if (!j.contains("lora_block_map")) {
+        if (j.contains("nblocks")) map->clear(); // exported since 554, and without a map on purpose
+        return true;
+    }
+    map->clear();
     const auto &m = j["lora_block_map"];
     bool ok = m.is_array() && !m.empty();
     for (size_t i = 0; ok && i < m.size(); i++) {

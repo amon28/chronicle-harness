@@ -602,9 +602,9 @@ function touchesClaudeSignIn(c) {
 // git credential fill all printed the token. Now a word is resolved against the folder the line cd'd into, a glob is
 // matched against the files it could hit, and tools that take whole folders (cp -r, tar, grep -r, scp -r…) ask on a
 // folder that holds them. A private key (id_rsa, id_ed25519… – not .pub) asks wherever it is.
-const SECRET_FILES = ['/root/.config/chronicle/gh-token', '/root/.config/chronicle/ssh/id_ed25519', '/root/.config/chronicle/ssh/id_rsa', '/root/.config/gh/hosts.yml', '/root/.git-credentials', '/root/.ssh/id_rsa', '/root/.ssh/id_ed25519', '/root/.ssh/id_ecdsa', '/root/.ssh/id_dsa', '/root/.ssh/id_ed25519_sk', '/root/.ssh/id_ecdsa_sk'];
-const SECRET_DIRS = ['/root/.config/chronicle', '/root/.config/gh'];
-const HOLDS_SECRETS = ['/', '/root', '/root/.config', '/root/.config/chronicle', '/root/.config/chronicle/ssh', '/root/.config/gh', '/root/.ssh'];
+const SECRET_FILES = ['/root/.gemini/oauth_creds.json', '/root/.config/antigravity/plugin-secrets.json', '/root/.config/chronicle/gh-token', '/root/.config/chronicle/ssh/id_ed25519', '/root/.config/chronicle/ssh/id_rsa', '/root/.config/gh/hosts.yml', '/root/.git-credentials', '/root/.ssh/id_rsa', '/root/.ssh/id_ed25519', '/root/.ssh/id_ecdsa', '/root/.ssh/id_dsa', '/root/.ssh/id_ed25519_sk', '/root/.ssh/id_ecdsa_sk'];
+const SECRET_DIRS = ['/root/.config/antigravity', '/root/.config/chronicle', '/root/.config/gh'];
+const HOLDS_SECRETS = ['/', '/root', '/root/.config', '/root/.config/antigravity', '/root/.gemini', '/root/.config/chronicle', '/root/.config/chronicle/ssh', '/root/.config/gh', '/root/.ssh'];
 const KEY_NAMES = ['id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa', 'id_ed25519_sk', 'id_ecdsa_sk'];
 // ssh and friends use a key with -i / -o IdentityFile=…: that is using it, not handing it out
 const USES_KEYS = new Set(['ssh', 'scp', 'sftp', 'ssh-copy-id', 'rsync', 'sshfs', 'autossh', 'mosh']);
@@ -641,6 +641,7 @@ function touchesSecretFile(c) {
       if (whole && HOLDS_SECRETS.some((d) => re.test(d))) return `${c.name} on ${w.v} would take the GitHub sign-in or SSH keys with it`;
       continue;
     }
+    if (/^\/root\/(\.config\/antigravity|\.gemini\/oauth_creds)/.test(p)) return `it reads or copies the sign-in of the user's Antigravity or Gemini CLI (${w.v}) – only that program may use it`;
     if (isSecretPath(p)) return `it reads or copies ${KEY_NAMES.includes(leaf) ? 'an SSH private key' : 'the GitHub sign-in the app keeps for git'} (${w.v})`;
     if (whole && HOLDS_SECRETS.includes(p)) return `${c.name} on ${w.v} would take the GitHub sign-in or SSH keys with it`;
   }

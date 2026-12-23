@@ -5,6 +5,8 @@ import { Capacitor } from '@capacitor/core';
 import { isCcModel, setModelRoutes } from '../api.js';
 import { withOwnContext } from '../modelcaps.js';
 import { isErrorText, logError } from '../errorlog.js';
+import { setRpGlobal } from '../memory.js';
+import { canSpeak } from '../speech.js';
 import { loadSettings, saveSettings, cache, setSaveErrorHandler, setSecretsLostHandler } from '../store.js';
 import { renderMarkdown as mdRender } from '../markdown.js';
 import { ensureSnippets } from '../snippets.js';
@@ -122,11 +124,11 @@ const toolsOn = (conv = state.current) => conv?.tools ?? chatPersona(conv)?.tool
 /** A persona's tools: from its tool kits when it has any (decision 453), else its own groups and single picks. */
 const personaTools = (p) => personaToolset(p, state.settings.toolKits);
 const enabledTools = (conv = state.current) => applyToolset(enabledToolsAll(conv), personaTools(chatPersona(conv)).toolset);
-const enabledToolsAll = (conv = state.current) => ({ web: pref('toolWeb'), python: pref('toolPython'), files: true, phone: canUsePhoneFolder() && pref('toolPhone'), pc: pcList(state.settings).length ? pcList(state.settings) : false, intents: canOpenApps() && pref('toolIntents'), device: canUseDevice() && pref('toolDevice'), phonectl: canUsePhoneCtl() && pref('toolPhoneCtl'), private: privateOn(), skills: (state.settings.agentSkills || []).filter((k) => k.enabled !== false), delegate: pref('toolDelegate'), creator: pref('toolCreate'), browser: canControlBrowser() && pref('toolBrowser'), shell: canUseShell() && pref('toolShell'), preview: canControlBrowser() && pref('toolPreview'), modAuthor: !!(pref('modTools') || chatPersona(conv)?.modTools), autonomy: true, memoryTool: memoryOn(conv), goal: conv?.goal || null, planMode: !!conv?.planMode, plan: conv?.plan || null, advisor: !!pref('advisorModel') && (state.models.some((m) => m.id === pref('advisorModel')) || (isCcModel(pref('advisorModel')) && !!hooks.ccJobModels?.().length)), claudecode: (pref('toolClaudeCode') && hooks.ccTaskInfo?.(conv)) || false, image: pref('toolImage') !== false && !!hooks.canMakeImage?.() && (hooks.imageChoices?.() || true) });
+const enabledToolsAll = (conv = state.current) => ({ web: pref('toolWeb'), python: pref('toolPython'), files: true, phone: canUsePhoneFolder() && pref('toolPhone'), pc: pcList(state.settings).length ? pcList(state.settings) : false, intents: canOpenApps() && pref('toolIntents'), voice: canSpeak() && pref('voiceClips'), device: canUseDevice() && pref('toolDevice'), phonectl: canUsePhoneCtl() && pref('toolPhoneCtl'), private: privateOn(), skills: (state.settings.agentSkills || []).filter((k) => k.enabled !== false), delegate: pref('toolDelegate'), creator: pref('toolCreate'), browser: canControlBrowser() && pref('toolBrowser'), shell: canUseShell() && pref('toolShell'), preview: canControlBrowser() && pref('toolPreview'), modAuthor: !!(pref('modTools') || chatPersona(conv)?.modTools), autonomy: true, memoryTool: memoryOn(conv), goal: conv?.goal || null, planMode: !!conv?.planMode, plan: conv?.plan || null, advisor: !!pref('advisorModel') && (state.models.some((m) => m.id === pref('advisorModel')) || (isCcModel(pref('advisorModel')) && !!hooks.ccJobModels?.().length)), claudecode: (pref('toolClaudeCode') && hooks.ccTaskInfo?.(conv)) || false, antigravity: (pref('toolAntigravity') && hooks.agyTaskInfo?.(conv)) || false, image: pref('toolImage') !== false && !!hooks.canMakeImage?.() && (hooks.imageChoices?.() || true) });
 
 // ---------- preferences ----------
 const pref = (k) => state.settings.prefs?.[k] ?? PREF_DEFAULTS[k];
-const PREF_DEFAULTS = { ccIdleAgent: true, ccIdleRp: false, thinking: 'stream', compactStyle: 'both', checkWork: true, shellGuard: true, bypassDefault: false, advisorModel: '', textSize: 'm', enterSends: false, showStats: true, showTimes: true, updateCheck: true, notifyDone: true, autoResume: true, proactive: false, proactiveCap: 3, quietFrom: '22:00', quietTo: '08:00', autoContinue: true, ttsAuto: false, ttsDialogue: true, ttsSkipActions: false, ttsRate: 1, ttsEngine: '', ttsVoice: '', episodes: true, episodeEvery: 16, highlight: true, useMemory: true, learn: true, learnEvery: 3, crossRecall: false, learnModel: 'auto', tools: true, toolWeb: true, toolPython: true, maxSteps: 20, wrapUp: true, leanTools: 'auto', pyTimeout: 120, codeCollapse: 20, codeWrap: false, searchProvider: 'auto', autoTitle: true, autoCompact: true, compactAt: 0.8, outputStyle: 'default', showGoUsage: true, showClaudeUsage: true, perfTrace: false, memLimit: 12, smartMemory: false, toolPhone: true, toolIntents: true, toolDevice: true, toolPhoneCtl: true, modTools: false, fallbackModel: '', toolDelegate: true, toolClaudeCode: false, lazyTools: true, toolCreate: true, toolImage: true, dailyBudgetM: 0, toolBrowser: false, tracker: false, trackerFields: '', livingLore: false, toolShell: false, toolPreview: true, helperModel: 'auto', agentMode: 'ask', ctxLimitRp: 0, ctxLimitOther: 0, storyMemory: true, storyEvery: 16, storyModel: 'auto', userName: '', theme: 'system', iconPack: 'line', accent: '', toolsRp: false, mode: 'chat', rpColors: true, rpAction: '', rpQuote: '', tint: true, chatBg: 'none', rpBg: 'none', bgDim: 72, rpImpersonate: '', rpNames: false, rpNoEmoji: false, rpChoices: false, rpPics: 'tap', webPics: 'show', rpPortraits: 'avatar', ccRpRepeat: '10', asrLang: '', asrModel: '', asrTimes: false, asrTo: 'English', asrTrModel: '', asrKind: 'talk', asrWords: '', asrBackend: 'cpu', asrBackendLlama: 'cpu', asrBackendNpu: 'npu', rpPrefill: '', rpNote: '', rpNoteDepth: 4, rpNoteRole: 'system', rpTrim: false, rpFixMarks: true, rpLore: true, rpRecall: true, shotHours: 24, rpNameLinks: true };
+const PREF_DEFAULTS = { showAgyUsage: true, agyJobs: false, agySysPersona: false, codeCheck: true, ciFollow: true, voicePause: '1800', elevenModel: '', voiceClips: false, rpAboutYou: false, livingEvery: '4', ccIdleAgent: true, ccIdleRp: false, thinking: 'stream', compactStyle: 'both', checkWork: true, shellGuard: true, bypassDefault: false, advisorModel: '', textSize: 'm', enterSends: false, showStats: true, showTimes: true, updateCheck: true, notifyDone: true, autoResume: true, proactive: false, proactiveCap: 3, quietFrom: '22:00', quietTo: '08:00', autoContinue: true, ttsAuto: false, ttsDialogue: true, ttsSkipActions: false, ttsRate: 1, ttsEngine: '', ttsVoice: '', episodes: true, episodeEvery: 16, highlight: true, useMemory: true, learn: true, learnEvery: 3, crossRecall: false, learnModel: 'auto', tools: true, toolWeb: true, toolPython: true, maxSteps: 20, wrapUp: true, leanTools: 'auto', pyTimeout: 120, codeCollapse: 20, codeWrap: false, searchProvider: 'auto', autoTitle: true, autoCompact: true, compactAt: 0.8, outputStyle: 'default', showGoUsage: true, showClaudeUsage: true, perfTrace: false, memLimit: 12, smartMemory: false, toolPhone: true, toolIntents: true, toolDevice: true, toolPhoneCtl: true, modTools: false, fallbackModel: '', toolDelegate: true, toolClaudeCode: false, lazyTools: true, toolCreate: true, toolImage: true, dailyBudgetM: 0, toolBrowser: false, tracker: false, trackerFields: '', livingLore: false, toolShell: false, toolPreview: true, helperModel: 'auto', agentMode: 'ask', ctxLimitRp: 0, ctxLimitOther: 0, storyMemory: true, storyEvery: 16, storyModel: 'auto', userName: '', theme: 'system', iconPack: 'line', accent: '', toolsRp: false, mode: 'chat', rpColors: true, rpAction: '', rpQuote: '', tint: true, chatBg: 'none', rpBg: 'none', bgDim: 72, rpImpersonate: '', rpNames: false, rpNoEmoji: false, rpChoices: false, rpPics: 'tap', webPics: 'show', rpPortraits: 'avatar', ccRpRepeat: '10', asrLang: '', asrModel: '', asrTimes: false, asrTo: 'English', asrTrModel: '', asrKind: 'talk', asrWords: '', asrBackend: 'cpu', asrBackendLlama: 'cpu', asrBackendNpu: 'npu', rpPrefill: '', rpNote: '', rpNoteDepth: 4, rpNoteRole: 'system', rpTrim: false, rpFixMarks: true, rpLore: true, rpRecall: true, shotHours: 24, rpNameLinks: true };
 // The roleplay colours were stored even when never changed (the Settings form saves every field), as the dark theme's
 // values – on the light theme those are unreadable (2.4:1 and 1.8:1). Those two values count as "not picked".
 const OLD_RP_DEFAULTS = { rpAction: '#9aa4b2', rpQuote: '#f0b35a' };
@@ -137,6 +139,7 @@ const rpColor = (k) => {
 };
 const ACCENTS = ['', '#3b82f6', '#8b5cf6', '#ec4899', '#ef4444', '#f97316', '#eab308', '#22c55e', '#14b8a6', '#06b6d4'];
 function applyPrefs() {
+  setRpGlobal(pref('rpAboutYou'));
   const root = document.documentElement;
   root.style.setProperty('--fs', { s: '14px', m: '16px', l: '18px', xl: '20px' }[pref('textSize')] || '16px');
   document.body.classList.toggle('hide-stats', !pref('showStats'));
@@ -218,14 +221,81 @@ setSaveErrorHandler((e) => {
 });
 
 // ---------- helpers ----------
+const TOAST_OK = /\b(saved|copied|added|imported|exported|updated|installed|restored|undone|deleted|removed|created|made|moved|renamed|sent|done|ready|forked)\b/i;
+const TOAST_ICONS = {
+  ok: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  bad: '<path d="M12 7v6.5M12 17v.2"/>',
+  info: '<path d="M12 11v6M12 7v.2"/>',
+};
 function toast(msg, ms = 2600) {
   // an error message vanishes after a few seconds: the error log keeps it (decision 177)
   if (isErrorText(msg)) logError('message', msg, { conv: state.current?.id, title: state.current?.title });
   const t = $('#toast');
-  t.textContent = msg;
+  // decision 567: a card in the app's own style – what kind of message it is, and how long it stays
+  const kind = isErrorText(msg) ? 'bad' : TOAST_OK.test(msg) ? 'ok' : 'info';
+  t.dataset.kind = kind;
+  const mark = el('span', 'toast-ico');
+  mark.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${TOAST_ICONS[kind]}</svg>`;
+  const time = el('i', 'toast-time');
+  time.style.animationDuration = ms + 'ms';
+  t.replaceChildren(mark, el('span', 'toast-text', String(msg ?? '')), time);
   t.classList.add('show');
   clearTimeout(toast._t);
+  t.style.transform = t.style.opacity = t.style.transition = ''; // one just swiped away left these
   toast._t = setTimeout(() => t.classList.remove('show'), ms);
+}
+
+// swiped away (decision 586): to either side or down, with a finger or the mouse
+{
+  let at = null;
+  let tapped = false; // the last touch did not move: a tap, not a swipe
+  const t = $('#toast');
+  const back = () => ((t.style.transform = ''), (t.style.opacity = ''), (t.style.transition = ''));
+  t?.addEventListener('pointerdown', (e) => {
+    at = { x: e.clientX, y: e.clientY, id: e.pointerId, dx: 0, dy: 0 };
+    clearTimeout(toast._t); // it waits while it is held
+    t.classList.add('held');
+    t.setPointerCapture?.(e.pointerId);
+  });
+  t?.addEventListener('pointermove', (e) => {
+    if (at?.id !== e.pointerId) return;
+    at.dx = e.clientX - at.x;
+    at.dy = Math.max(0, e.clientY - at.y);
+    t.style.transition = 'none';
+    t.style.transform = `translate(calc(-50% + ${at.dx}px), ${at.dy}px)`;
+    t.style.opacity = String(Math.max(0.2, 1 - Math.max(Math.abs(at.dx), at.dy) / 220));
+  });
+  const done = (e) => {
+    if (at?.id !== e.pointerId) return;
+    const { dx, dy } = at;
+    tapped = e.type === 'pointerup' && Math.hypot(e.clientX - at.x, e.clientY - at.y) < 8;
+    at = null;
+    t.classList.remove('held');
+    t.style.transition = '';
+    if (e.type === 'pointerup' && (Math.abs(dx) > 60 || dy > 36)) {
+      t.style.transform = Math.abs(dx) > dy ? `translate(calc(-50% + ${Math.sign(dx) * window.innerWidth}px), 0)` : 'translate(-50%, 160px)';
+      t.style.opacity = '0';
+      t.classList.remove('show');
+      toast._t = setTimeout(back, 260);
+      return;
+    }
+    back();
+    toast._t = setTimeout(() => t.classList.remove('show'), 1600);
+  };
+  t?.addEventListener('pointerup', done);
+  t?.addEventListener('pointercancel', done);
+  // never in the way of a tap (decision 567): it goes, and what is under it gets the tap
+  t?.addEventListener('click', (e) => {
+    if (!tapped) return;
+    tapped = false;
+    clearTimeout(toast._t);
+    t.classList.remove('show');
+    t.style.pointerEvents = 'none';
+    const under = document.elementFromPoint(e.clientX, e.clientY);
+    t.style.pointerEvents = '';
+    if (under?.matches('input, textarea, select, [contenteditable]')) under.focus();
+    under?.click?.();
+  });
 }
 
 const mdOpts = (streaming) => ({ highlight: pref('highlight'), streaming, collapseLines: Number(pref('codeCollapse')) || 0, wrap: pref('codeWrap'), rp: pref('rpColors') && convIsRp(state.current) });

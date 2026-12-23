@@ -11,15 +11,18 @@ export const SERVER = 'chronicle';
 /**
  * The phone and app tools Claude Code does not have itself. Not here: Chronicle's file, shell and Python tools
  * (Claude Code has Bash/Read/Edit/Write in the same Linux), fetch_url (it has WebFetch), delegate and ask_user (it has
- * its own subagents and questions), goals, scripts, plans, mods, manage_mcp (Claude Code's server list is part of its
+ * its own subagents and questions), goals, scripts, plans, manage_mcp (Claude Code's server list is part of its
  * session: changing it from inside would start a new one). The creator tools are here since decision 250: making
  * personas, characters and lorebooks, each save shown to the user for approval as for any model. schedule_task since
  * decision 390: a scheduled run of a Claude Code chat goes to Claude Code (decision 287), so it can set its own.
  */
 export const CC_TOOLS = new Set([
   'web_search',
+  'saved_keys', // the user's keys, used by name (decision 597)
+  'api_request',
   'view_images',
   'show_image',
+  'send_audio', // a sound file under its reply, with a player (decision 570)
   'make_image', // the phone's image model (decision 306): the picture shows under Claude Code's reply
   'phone_folder',
   'phone_list',
@@ -64,9 +67,17 @@ export const CC_TOOLS = new Set([
   'save_character',
   'edit_persona',
   'save_lorebook',
+  'read_stage', // decision 576
+  'save_stage',
   'edit_lorebook',
   'read_lorebook',
   'shortcuts',
+  'app_settings', // decision 577
+  'manage_chats',
+  'save_mod', // decision 581: the install screen always comes first
+  'list_mods',
+  'read_mod',
+  'manage_mod', // decision 582: removing asks the user
   // saving a skill into Chronicle (decision 339): Claude Code's own Skill tool only runs installed ones, and the
   // chat's skills already reach it as ~/.claude/skills (so no use_skill)
   'save_skill',
@@ -109,11 +120,9 @@ export function mcpToolList(defs) {
  * creator tools follow the chat's switch (decision 250); saving and editing skills follow the persona's Skills switch
  * (decision 339: skillsOn false when its toolset turns Skills off).
  */
-export const ccEnabled = (enabled, toolsOn, skillsOn = true) => (toolsOn ? { ...enabled, noLan: true, shell: false, python: false, delegate: false, modAuthor: false, advisor: false, planMode: false, claudecode: false, skills: skillsOn ? enabled.skills || [] : false, vision: true } : null);
+export const ccEnabled = (enabled, toolsOn, skillsOn = true) => (toolsOn ? { ...enabled, noLan: true, shell: false, python: false, delegate: false, advisor: false, planMode: false, claudecode: false, antigravity: false, skills: skillsOn ? enabled.skills || [] : false, vision: true } : null);
 
 // ---------- Claude Code calls Chronicle's models (decision 167) ----------
-/** Tools Chronicle adds for Claude Code beyond CC_TOOLS: a helper on one of the user's models, and the list of them. */
-export const CROSS_TOOLS = ['ask_model', 'ask_model_status', 'ask_model_cancel', 'list_models'];
 /**
  * ask_model and list_models, in MCP form – when the chat has helper agents on (Settings › Tools & agent, the
  * persona's toolset) and the session was not itself started by one of Chronicle's models (no loops: a Claude Code
@@ -243,9 +252,9 @@ export function userServers(servers, { on = true } = {}) {
 }
 
 /** The line in the persona text that says the tools are there. */
-export const toolsLine = (names, cwd = '') =>
+export const toolsLine = (names, cwd = '', claude = true) =>
   names.length
-    ? `Chronicle's phone and app tools are available to you as the "${SERVER}" MCP tools (mcp__${SERVER}__…: ${names.slice(0, 12).join(', ')}${names.length > 12 ? ', …' : ''}); each call goes through the user's permissions in the app. Claude Code may hold them back as deferred tools: load a tool's schema first (ToolSearch "select:mcp__${SERVER}__<name>") instead of guessing its parameters. ${names.includes('save_skill') ? `To make or change a skill when the user asks, use mcp__${SERVER}__save_skill${names.includes('edit_skill') ? ' / edit_skill' : ' (the same name again replaces it)'}: it is kept in Chronicle (Settings › Tools & agent › Skills, for every chat) and copied to ~/.claude/skills for you – a SKILL.md you write yourself stays in this Linux only. ` : ''}${cwd ? `Where they say /workspace they mean your working directory ${cwd} (the chat's files).` : "Where they say /workspace they mean the Chronicle chat's own files, not your working directory."}`
+    ? `Chronicle's phone and app tools are available to you as the "${SERVER}" MCP tools (mcp__${SERVER}__…: ${names.slice(0, 12).join(', ')}${names.length > 12 ? ', …' : ''}); each call goes through the user's permissions in the app. ${claude ? `Claude Code may hold them back as deferred tools: load a tool's schema first (ToolSearch "select:mcp__${SERVER}__<name>") instead of guessing its parameters. ` : ''}${claude && names.includes('save_skill') ? `To make or change a skill when the user asks, use mcp__${SERVER}__save_skill${names.includes('edit_skill') ? ' / edit_skill' : ' (the same name again replaces it)'}: it is kept in Chronicle (Settings › Tools & agent › Skills, for every chat) and copied to ~/.claude/skills for you – a SKILL.md you write yourself stays in this Linux only. ` : ''}${cwd ? `Where they say /workspace they mean your working directory ${cwd} (the chat's files).` : "Where they say /workspace they mean the Chronicle chat's own files, not your working directory."}`
     : '';
 
 // common near-misses for a parameter name: what was sent → what the tools call it

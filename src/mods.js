@@ -4,6 +4,7 @@
 // that blocks every network request). The only way out is postMessage to the host below, which checks the permissions the
 // user approved. See docs/MODS.md.
 import { Capacitor, CapacitorHttp, registerPlugin } from '@capacitor/core';
+import { shim } from './modshim.js';
 import { frameChannel } from './runscript.js';
 import { unsafe } from './websearch.js';
 
@@ -14,17 +15,65 @@ export const PERMISSIONS = {
   request: 'Read and change the whole prompt before it is sent to the model (system prompt, memories, history)',
   storage: 'Keep a little data of its own on this phone',
   search: 'Add its own search sources to the assistant’s web search',
-  panel: 'Show its own panel (a page of text) in the chat menu',
+  panel: 'Show its own panel (a page of text, or one you can tap) in the chat menu',
+  buttons: 'Add its own buttons beside the message box and, if it may also read the chat, under messages',
+  theme: 'Change the colours of the app',
+  edit: 'Rewrite replies: what it returns is what you see and what is kept',
+  model: 'Ask an AI model by itself (uses your allowance; at most 30 times an hour)',
+  blocks: 'Draw code blocks of its own kind in messages',
+  roleplay: 'In roleplays: read the characters’ names and the scene sheet, change the sheet, and give the character notes it follows',
+  send: 'Write into the message box and send messages by itself (uses your allowance; at most 30 times an hour)',
+  share: 'Work together with your other mods: offer them things and use what they offer (what one may see can reach the other)',
   toolhook: 'See every tool call the assistant makes (with its arguments and result) and block or change it',
 };
 // permissions that expose your conversations or reach the network are marked as sensitive in the install screen
-export const SENSITIVE = new Set(['chat', 'request', 'toolhook']);
+export const SENSITIVE = new Set(['chat', 'request', 'toolhook', 'edit', 'model', 'roleplay', 'send', 'share']);
 export const isNetPerm = (p) => /^net:[a-z0-9.-]+$/i.test(p) || p === 'net:*';
 export const permOk = (p) => p in PERMISSIONS || isNetPerm(p);
 export const describePerm = (p) => (p === 'net:*' ? 'Connect to ANY website (can send data anywhere)' : isNetPerm(p) ? `Connect to ${p.slice(4)} (and nothing else)` : PERMISSIONS[p] || p);
 
+/** Is version a newer than b? ("1.10.0" > "1.9", "2.0.0" > "2.0.0-beta") */
+export function isNewer(a, b) {
+  const cut = (v) => String(v || '0').trim().replace(/^v/i, '').split('+')[0].split('-');
+  const [x, y] = [cut(a), cut(b)];
+  const [p, q] = [x[0], y[0]].map((v) => v.split('.').map((n) => parseInt(n, 10) || 0));
+  for (let i = 0; i < Math.max(p.length, q.length); i++) if ((p[i] || 0) !== (q[i] || 0)) return (p[i] || 0) > (q[i] || 0);
+  return !x[1] && !!y[1];
+}
+
 export const slug = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
 const MAX_CODE = 400_000;
+
+/** The app colours a mod's theme may set (decision 578). */
+export const THEME_KEYS = ['bg', 'bg-2', 'bg-3', 'line', 'text', 'text-2', 'text-3', 'accent', 'accent-ink', 'user', 'danger', 'code', 'rp-action', 'rp-quote'];
+/** { dark: { bg: '#…' }, light: {…} } → a style sheet of colours and nothing else; '' when there is nothing in it. */
+export function themeCss(theme) {
+  const vars = (o) => THEME_KEYS.filter((k) => /^#[0-9a-f]{6}$/i.test(String(o?.[k] ?? ''))).map((k) => `--${k}${k.startsWith('rp-') ? '-def' : ''}:${o[k]}`).join(';');
+  const dark = vars(theme?.dark);
+  const light = vars(theme?.light);
+  const system = (kind, css) => `@media (prefers-color-scheme:${kind}){html:root:not([data-theme]){${css}}}`;
+  return [dark && `html:root[data-theme="dark"],html:root[data-theme="amoled"]{${dark}}`, dark && system('dark', dark), light && `html:root[data-theme="light"]{${light}}`, light && system('light', light)].filter(Boolean).join('\n');
+}
+/** The settings a mod declares → cleaned; its values are kept apart from mod.storage. */
+export function cleanModSettings(list) {
+  const out = [];
+  for (const s of Array.isArray(list) ? list.slice(0, 20) : []) {
+    if (!/^[a-zA-Z][\w-]{0,30}$/.test(s?.key || '') || out.some((x) => x.key === s.key)) continue;
+    const type = ['text', 'switch', 'number', 'choice'].includes(s.type) ? s.type : 'text';
+    const options = type === 'choice' ? (Array.isArray(s.options) ? s.options : []).slice(0, 40).map((o) => String(o).slice(0, 80)) : undefined;
+    if (type === 'choice' && !options.length) continue;
+    const base = { key: s.key, type, label: String(s.label || s.key).slice(0, 80), hint: String(s.hint || '').slice(0, 200), ...(options ? { options } : {}) };
+    out.push({ ...base, default: modSettingValue(base, s.default) });
+  }
+  return out;
+}
+/** A value as this setting may hold it (anything else: its default). */
+export function modSettingValue(s, v) {
+  if (s.type === 'switch') return v === undefined ? !!s.default : !!v;
+  if (s.type === 'number') return v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Number(v) : s.default || 0;
+  if (s.type === 'choice') return s.options.includes(String(v)) ? String(v) : s.default ?? s.options[0];
+  return v === undefined ? s.default || '' : String(v).slice(0, 2000);
+}
 
 /** A mod file: JavaScript starting with a comment `/*! @mod { …manifest json… } *​/`, or a zip with mod.json + main.js. */
 export function parseModSource(text) {
@@ -58,104 +107,43 @@ export function validateManifest(m) {
   const permissions = [...new Set(Array.isArray(m.permissions) ? m.permissions.map(String) : [])];
   const bad = permissions.filter((p) => !permOk(p));
   if (bad.length) throw new Error(`Unknown permission${bad.length > 1 ? 's' : ''}: ${bad.join(', ')}`);
-  return { id, name: String(m.name || id).slice(0, 60), version: String(m.version || '1.0.0').slice(0, 20), description: String(m.description || '').slice(0, 400), author: String(m.author || '').slice(0, 60), permissions };
+  // services (decision 583): requires – not started before they are there; provides – only said, so the app can name the mod
+  const services = (l) => [...new Set(Array.isArray(l) ? l.map(String) : [])].filter((x) => /^[a-z][a-z0-9-]{1,30}$/.test(x)).slice(0, 10);
+  const requires = services(m.requires);
+  const provides = services(m.provides);
+  if ((requires.length || provides.length) && !permissions.includes('share')) throw new Error('A mod with "requires" or "provides" needs the "share" permission');
+  return { ...(requires.length ? { requires } : {}), ...(provides.length ? { provides } : {}), id, name: String(m.name || id).slice(0, 60), version: String(m.version || '1.0.0').slice(0, 20), description: String(m.description || '').slice(0, 400), author: String(m.author || '').slice(0, 60), permissions };
 }
 export function checkCode(code) {
   if (!String(code || '').trim()) throw new Error('The mod has no code');
   if (code.length > MAX_CODE) throw new Error('The mod is too big (limit 400 KB)');
 }
 
-// ---------- the sandboxed runtime ----------
-const shim = (token, manifest) => `
-(() => {
-  const TOKEN = ${JSON.stringify(token)};
-  const PERMS = ${JSON.stringify(manifest.permissions)};
-  // only the MessagePort the app hands over before the mod's code starts reaches the app (decision 273): a page the
-  // frame is navigated to never gets it. Loading another page is cancelled where the Navigation API exists; a page
-  // that goes anyway says so on its way out ("left"), and the app stops the mod.
-  let send = null;
-  const out = (m) => send && send({ __mod: TOKEN, ...m });
-  try {
-    if (typeof navigation !== 'undefined') navigation.addEventListener('navigate', (e) => { if (e.cancelable) e.preventDefault(); out({ type: 'log', text: 'blocked: the mod tried to load another page (' + String(e.destination && e.destination.url).slice(0, 120) + ')' }); });
-  } catch (e) { /* no Navigation API: pagehide tells the app */ }
-  addEventListener('pagehide', () => out({ type: 'left' }));
-  const gotPort = new Promise((resolve) => {
-    const take = (e) => {
-      const m = e.data;
-      if (e.source !== parent || !m || m.__host !== TOKEN || m.type !== 'port' || !e.ports || !e.ports[0]) return;
-      removeEventListener('message', take);
-      resolve(e.ports[0]);
-    };
-    addEventListener('message', take);
-  });
-  parent.postMessage({ __mod: TOKEN, type: 'hello' }, '*');
-  const pending = new Map();
-  let seq = 0;
-  const call = (type, payload) => new Promise((resolve, reject) => { const id = ++seq; pending.set(id, { resolve, reject }); out({ type, id, ...payload }); });
-  const has = (p) => PERMS.includes(p);
-  const need = (p) => { if (!has(p)) throw new Error('This mod did not ask for the "' + p + '" permission'); };
-  const tools = {}, commands = {}, hooks = {}, sources = {}, panels = {};
-  const mod = {
-    id: ${JSON.stringify(manifest.id)}, name: ${JSON.stringify(manifest.name)}, version: ${JSON.stringify(manifest.version)},
-    tool(def) { need('tools'); if (!def || !/^[a-z][a-z0-9_]{1,40}$/.test(def.name || '')) throw new Error('tool names are lowercase_with_underscores'); tools[def.name] = def; },
-    command(def) { need('commands'); if (!def || !/^[a-z][a-z0-9-]{1,30}$/.test(def.name || '')) throw new Error('command names are lowercase-with-hyphens'); commands[def.name] = def; },
-    searchSource(def) { need('search'); if (!def || !/^[A-Za-z][A-Za-z0-9 ._-]{1,30}$/.test(def.name || '') || typeof def.run !== 'function') throw new Error('a search source needs a name and a run(query, opts) function'); sources[def.name] = def; },
-    panel(def) { need('panel'); if (!def || !/^[A-Za-z][A-Za-z0-9 ._-]{1,30}$/.test(def.name || '') || typeof def.render !== 'function') throw new Error('a panel needs a name and a render() function that returns text'); panels[def.name] = def; },
-    on(event, fn) { if (event === 'beforeRequest') need('request'); else if (event === 'afterReply' || event === 'userMessage') need('chat'); else if (event === 'beforeTool' || event === 'afterTool') need('toolhook'); else throw new Error('Unknown event ' + event); hooks[event] = fn; },
-    status(text) { out({ type: 'status', text: String(text ?? '').slice(0, 40) }); },
-    toast(text) { out({ type: 'toast', text: String(text ?? '').slice(0, 200) }); },
-    log(...a) { out({ type: 'log', text: a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ').slice(0, 500) }); },
-    storage: {
-      get: (k) => (need('storage'), call('storage.get', { k: String(k) })),
-      set: (k, v) => (need('storage'), call('storage.set', { k: String(k), v })),
-      remove: (k) => (need('storage'), call('storage.remove', { k: String(k) })),
-    },
-    fetch: (url, opts) => call('fetch', { url: String(url), opts: opts || {} }),
-  };
-  Object.freeze(mod.storage);
-  const onHost = async (e) => {
-    const m = e.data;
-    if (!m || m.__host !== TOKEN) return;
-    if (m.type === 'reply') {
-      const p = pending.get(m.id);
-      if (p) { pending.delete(m.id); m.ok ? p.resolve(m.value) : p.reject(new Error(m.error || 'failed')); }
-    } else if (m.type === 'invoke') {
-      try {
-        let value;
-        if (m.kind === 'tool') value = await tools[m.name].run(m.args || {}, m.ctx || {});
-        else if (m.kind === 'command') value = await commands[m.name].run(m.args || '', m.ctx || {});
-        else if (m.kind === 'panel') value = await panels[m.name].render(m.args || {});
-        else if (m.kind === 'source') value = await sources[m.name].run(String(m.args.query || ''), m.args.opts || {});
-        else value = await hooks[m.name](m.payload);
-        out({ type: 'result', id: m.id, ok: true, value: value === undefined ? null : value });
-      } catch (err) {
-        out({ type: 'result', id: m.id, ok: false, error: String((err && err.message) || err) });
-      }
-    }
-  };
-  // take away what could be used to reach outside (the CSP already blocks the network; this removes the obvious doors)
-  for (const k of ['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource', 'RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel', 'Worker', 'SharedWorker', 'indexedDB', 'caches', 'localStorage', 'sessionStorage', 'open', 'navigator']) {
-    try { Object.defineProperty(window, k, { value: undefined, configurable: false, writable: false }); } catch (e) { try { window[k] = undefined; } catch (e2) { /* ignore */ } }
-  }
-  Object.defineProperty(window, 'mod', { value: Object.freeze(mod), configurable: false, writable: false });
-  window.__ocmBoot = gotPort.then((port) => {
-    send = port.postMessage.bind(port);
-    port.onmessage = onHost;
-    return (async () => { /*MODCODE*/ })();
-  });
-  window.__ocmBoot.then(
-    () => out({ type: 'ready', tools: Object.entries(tools).map(([n, t]) => ({ name: n, description: String(t.description || ''), parameters: t.parameters || { type: 'object', properties: {} } })), commands: Object.entries(commands).map(([n, c]) => ({ name: n, description: String(c.description || '') })), hooks: Object.keys(hooks), sources: Object.entries(sources).map(([n, s]) => ({ name: n, description: String(s.description || '') })), panels: Object.entries(panels).map(([n, p]) => ({ name: n, description: String(p.description || ''), icon: String(p.icon || '').slice(0, 4) })) }),
-    (err) => out({ type: 'error', error: String((err && err.stack) || err).slice(0, 800) }),
-  );
-})();`;
-
+// ---------- the sandboxed runtime (modshim.js) ----------
 /** The page the iframe loads: a CSP that forbids everything but this one inline script. */
-export function modDocument(token, manifest, code) {
-  const body = shim(token, manifest).replace('/*MODCODE*/', () => code.replace(/<\/script/gi, '<\\/script'));
+export function modDocument(token, manifest, code, services = {}) {
+  const body = shim(token, manifest, services).replace('/*MODCODE*/', () => code.replace(/<\/script/gi, '<\\/script'));
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'"></head><body><script>${body.replace(/<\/script/gi, '<\\/script')}</script></body></html>`;
 }
 
-const TIMEOUT = { tool: 30000, command: 15000, hook: 2500 };
+/** The hooks a mod may have, by permission. The app checks too: inside the frame a mod could cheat its own check. */
+const HOOK_PERM = { beforeRequest: 'request', afterReply: 'chat', userMessage: 'chat', chatOpen: 'chat', settingsChanged: '', editReply: 'edit', beforeTool: 'toolhook', afterTool: 'toolhook', sceneChange: 'roleplay' };
+/** What a mod says it registered → only what its permissions cover (decision 583). */
+export function allowedParts(m, has) {
+  const l = (x, perm) => (has(perm) && Array.isArray(x) ? x.slice(0, 60) : []);
+  return {
+    tools: l(m.tools, 'tools'),
+    commands: l(m.commands, 'commands'),
+    sources: l(m.sources, 'search'),
+    panels: l(m.panels, 'panel'),
+    buttons: l(m.buttons, 'buttons').filter((b) => b.place !== 'message' || has('chat')),
+    blocks: l(m.blocks, 'blocks').filter((b) => /^[a-z][a-z0-9-]{1,30}$/.test(b?.name)),
+    services: l(m.services, 'share').filter((x) => /^[a-z][a-z0-9-]{1,30}$/.test(x?.name) && Array.isArray(x.fns)),
+    hooks: (Array.isArray(m.hooks) ? m.hooks : []).map(String).filter((h) => (h.startsWith('mod:') ? has('share') : Object.hasOwn(HOOK_PERM, h) && (!HOOK_PERM[h] || has(HOOK_PERM[h])))),
+  };
+}
+
+const TIMEOUT = { button: 90000, tool: 30000, command: 15000, hook: 2500 };
 
 const CREDENTIALS = /^(authorization|cookie|proxy-authorization)$/i;
 const hostOf = (url) => {
@@ -227,6 +215,17 @@ export async function modFetch(url, opts = {}, { allowed = () => true, send = se
   }
 }
 
+const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+/** A mistake in the mod's grammar, or ''. Only compiled here, never run: in the frame such a script says nothing at all. */
+export function syntaxError(code) {
+  try {
+    new AsyncFunction(code);
+    return '';
+  } catch (e) {
+    return e instanceof SyntaxError ? `The code has a syntax error: ${e.message}` : ''; // (not allowed to compile here: the frame decides)
+  }
+}
+
 export class ModInstance {
   constructor(manifest, code, host) {
     this.manifest = manifest;
@@ -242,12 +241,20 @@ export class ModInstance {
     this.hooks = [];
     this.sources = [];
     this.panels = [];
+    this.buttons = [];
+    this.blocks = [];
+    this.services = [];
     this.status = '';
     this.logs = [];
     this.channel = null;
   }
 
   start() {
+    const wrong = syntaxError(this.code);
+    if (wrong) {
+      this.fail(wrong);
+      return Promise.resolve({ ok: false, error: wrong });
+    }
     return new Promise((resolve) => {
       const f = document.createElement('iframe');
       f.setAttribute('sandbox', 'allow-scripts'); // no same-origin, no popups, no forms, no top navigation
@@ -258,7 +265,7 @@ export class ModInstance {
       // the frame's own page gets a MessagePort; window messages are not listened to (decision 273)
       this.channel = frameChannel(f, { tag: '__mod', token: this.token, onMessage: (m) => this.handle(m), onLeft: () => this.left() });
       this.startTimer = setTimeout(() => this.fail('The mod did not finish starting within 6 seconds'), 6000);
-      f.srcdoc = modDocument(this.token, this.manifest, this.code);
+      f.srcdoc = modDocument(this.token, this.manifest, this.code, this.has('share') ? this.host.services?.() || {} : {});
       document.body.append(f);
     });
   }
@@ -269,6 +276,7 @@ export class ModInstance {
     this.resolveStart?.({ ok: false, error: msg });
     this.resolveStart = null;
     this.host.changed();
+    this.host.relink?.();
   }
   /** The mod's frame loaded another page (decision 273): it is not the mod any more, so it is stopped. */
   left() {
@@ -286,6 +294,12 @@ export class ModInstance {
   post(m) {
     this.channel?.post({ __host: this.token, ...m });
   }
+  /** A line in the mod's log (Mods screen), with the time. */
+  note(text) {
+    this.logs.push(`${new Date().toTimeString().slice(0, 8)} ${String(text).slice(0, 500)}`);
+    if (this.logs.length > 200) this.logs.shift();
+    this.host.logged?.(this.manifest?.id);
+  }
   has(p) {
     return this.manifest.permissions.includes(p);
   }
@@ -295,14 +309,23 @@ export class ModInstance {
       case 'ready':
         clearTimeout(this.startTimer);
         this.ready = true;
-        this.tools = m.tools || [];
-        this.commands = m.commands || [];
-        this.hooks = m.hooks || [];
-        this.sources = m.sources || [];
-        this.panels = m.panels || [];
+        Object.assign(this, allowedParts(m, (p) => this.has(p)));
         this.resolveStart?.({ ok: true, tools: this.tools.length, commands: this.commands.length, hooks: this.hooks });
         this.resolveStart = null;
         this.host.changed();
+        this.host.relink?.();
+        break;
+      case 'parts': // added or taken away while it runs (decision 583)
+        if (!this.ready) break;
+        Object.assign(this, allowedParts(m, (p) => this.has(p)));
+        this.host.changed();
+        this.host.relink?.();
+        break;
+      case 'emit':
+        if (this.has('share')) this.host.emit(this, String(m.event || ''), m.data);
+        break;
+      case 'refresh':
+        this.host.refresh?.(this.manifest.id, String(m.name || ''));
         break;
       case 'error':
         this.fail(m.error || 'The mod failed to start');
@@ -315,8 +338,7 @@ export class ModInstance {
         this.host.toast(`${this.manifest.name}: ${m.text}`);
         break;
       case 'log':
-        this.logs.push(m.text);
-        if (this.logs.length > 50) this.logs.shift();
+        this.note(m.text);
         break;
       case 'result': {
         const p = this.pending.get(m.id);
@@ -326,6 +348,19 @@ export class ModInstance {
         }
         break;
       }
+      case 'settings': // sent at once, so a mod may read one while it starts
+        this.options = cleanModSettings(m.list);
+        if (this.ready) this.host.changed();
+        break;
+      case 'theme':
+        if (!this.has('theme')) break;
+        this.theme = themeCss(m.theme);
+        if (this.ready) this.host.changed();
+        break;
+      case 'setting':
+      case 'ask':
+      case 'app':
+      case 'service':
       case 'storage.get':
       case 'storage.set':
       case 'storage.remove':
@@ -339,6 +374,20 @@ export class ModInstance {
       let value;
       if (m.type === 'fetch') {
         value = await modFetch(m.url, m.opts || {}, { allowed: (host) => this.has('net:*') || this.has('net:' + host) });
+      } else if (m.type === 'setting') {
+        const s = this.options?.find((x) => x.key === m.k);
+        if (!s) throw new Error(`This mod has no setting "${m.k}"`);
+        value = this.host.setting(this.manifest.id, s);
+      } else if (m.type === 'ask') {
+        if (!this.has('model')) throw new Error('No model permission');
+        value = await this.host.askModel(this.manifest, String(m.prompt || ''), String(m.system || ''));
+      } else if (m.type === 'service') {
+        value = await this.host.callService(this, String(m.name || ''), String(m.fn || ''), Array.isArray(m.args) ? m.args : []);
+      } else if (m.type === 'app') {
+        const what = String(m.what || '');
+        const perm = { 'chat.info': 'chat', 'chat.messages': 'chat', 'chat.insert': 'send', 'chat.send': 'send', 'rp.get': 'roleplay', 'rp.scene': 'roleplay', 'rp.note': 'roleplay' }[what];
+        if (!perm || !this.has(perm)) throw new Error(`No ${perm || what} permission`);
+        value = await this.host.appCall(this.manifest, what, m.args);
       } else {
         if (!this.has('storage')) throw new Error('No storage permission');
         const data = this.host.data(this.manifest.id);
@@ -374,9 +423,47 @@ export class ModInstance {
   }
 }
 
+/**
+ * Where on screen each part of a running mod is, one line each (decision 582): for the assistant that installed it, and
+ * the Mods screen. An assistant that is not told guesses, and sends the user to a menu that is not there.
+ */
+export function whereParts(inst) {
+  const names = (l, f = (x) => x.label || x.name) => l.map(f).join(', ');
+  const btn = (b) => `${b.icon ? b.icon + ' ' : ''}${b.label || b.name}`;
+  const at = (place) => (inst.buttons || []).filter((b) => b.place === place);
+  const under = at('message');
+  const sides = new Set(under.map((b) => b.on || ''));
+  const out = [];
+  if (at('box').length) out.push(`Button beside the message box (the row of chips under it): ${names(at('box'), btn)}`);
+  if (under.length) out.push(`Button under ${sides.size === 1 && sides.has('assistant') ? "each of the assistant's messages" : sides.size === 1 && sides.has('user') ? "each of the user's messages" : 'each message'}: ${names(under, btn)}`);
+  if (inst.commands?.length) out.push(`Typed in the message box, also in its “/” menu: ${names(inst.commands, (c) => '/' + c.name)}`);
+  if (inst.panels?.length) out.push(`Page at the chat's ⋮ › More › Mod panels: ${names(inst.panels, btn)}`);
+  const pinned = (inst.panels || []).filter((p) => p.pin);
+  if (pinned.length) out.push(`Also always on screen, in a strip above the message box: ${names(pinned, btn)}`);
+  if (at('menu').length) out.push(`Item in the chat's ⋮ menu: ${names(at('menu'), btn)}`);
+  if (inst.blocks?.length) out.push(`Draws code blocks in messages: ${names(inst.blocks, (b) => '\`\`\`' + b.name)}`);
+  if (inst.services?.length) out.push(`Offered to other mods: ${names(inst.services, (x) => `${x.name} (${x.fns.join(', ')})`)}`);
+  if (inst.status) out.push(`Status chip under the message box: ${inst.status}`);
+  if (inst.tools?.length) out.push(`Tool for the assistant, in chats with 🛠 Tools on (nothing on screen): ${names(inst.tools)}`);
+  if (inst.sources?.length) out.push(`Asked with every web search: ${names(inst.sources)}`);
+  if (inst.theme) out.push('Colours of the whole app');
+  if (inst.options?.length) out.push(`Its own settings: Settings › Tools & agent › Mods, tap the mod's name: ${names(inst.options)}`);
+  const quiet = (inst.hooks || []).filter((h) => h !== 'settingsChanged');
+  if (quiet.length) out.push(`Works by itself, nothing to tap: ${quiet.join(', ')}`);
+  return out;
+}
+
 /** All running mods + what the app asks of them. */
 export class ModHost {
-  constructor({ getSettings, save, toast, onChange }) {
+  constructor({ getSettings, save, toast, onChange, ask = null, app = null, onRefresh = null, onLog = null }) {
+    this.app = app;
+    this.refresh = onRefresh;
+    this.logged = onLog;
+    this.sent = new Map(); // mod id → when it sent a message by itself in the last hour
+    this.waiting = new Map(); // mod id → the services it waits for (decision 583)
+    this.told = '';
+    this.ask = ask;
+    this.asked = new Map(); // mod id → when it asked a model in the last hour
     this.getSettings = getSettings;
     this.save = save;
     this.toast = toast;
@@ -397,41 +484,187 @@ export class ModHost {
     (s.modData ||= {})[id] = v;
     this.save();
   }
+  /** The value of one of a mod's own settings (state.settings.modPrefs: beside its storage, which it writes itself). */
+  setting(id, s) {
+    return modSettingValue(s, (this.getSettings().modPrefs || {})[id]?.[s.key]);
+  }
+  setSetting(id, s, v) {
+    const all = (this.getSettings().modPrefs ||= {});
+    all[id] = { ...all[id], [s.key]: modSettingValue(s, v) };
+    this.save();
+    const inst = this.running.get(id);
+    if (inst?.ready && inst.hooks.includes('settingsChanged')) inst.invoke('hook', 'settingsChanged', { payload: { key: s.key, value: all[id][s.key] } }, TIMEOUT.hook).catch((e) => inst.note?.('settingsChanged: ' + e.message));
+  }
+  /** mod.ask: one prompt to a model, for a mod with the "model" permission. */
+  async askModel(manifest, prompt, system) {
+    if (!this.ask) throw new Error('Not available here');
+    if (!prompt.trim()) throw new Error('mod.ask needs a prompt');
+    if (prompt.length + system.length > 40000) throw new Error('The prompt is too long (limit 40,000 characters)');
+    this.hourly(this.asked, manifest.id, 'This mod asked a model 30 times in the last hour – that is the limit');
+    return this.ask(prompt, system, manifest);
+  }
+  hourly(map, id, why) {
+    const now = Date.now();
+    const seen = (map.get(id) || []).filter((t) => now - t < 3600e3);
+    if (seen.length >= 30) throw new Error(why);
+    map.set(id, [...seen, now]);
+  }
+  /** mod.chat and mod.roleplay: the app's side is app/mods-ui.js. */
+  async appCall(manifest, what, args) {
+    if (!this.app) throw new Error('Not available here');
+    if (what === 'chat.send') this.hourly(this.sent, manifest.id, 'This mod sent 30 messages in the last hour – that is the limit');
+    return this.app(manifest, what, args);
+  }
+  // --- mods working together (decision 583; the idea is Cordis's: services, and plugins that wait for them) ---
+  /** The running mods in the order of the list (the user can move one up): the order hooks run in. */
+  insts() {
+    const at = new Map(this.list().map((r, i) => [r.id, i]));
+    return [...this.running.entries()].sort((a, b) => (at.get(a[0]) ?? 1e9) - (at.get(b[0]) ?? 1e9)).map(([, i]) => i);
+  }
+  /** Is the mod meant for this kind of chat? (rec.where, set by the user: '' everywhere, 'chat', 'rp') rp undefined: not about a chat. */
+  fits(inst, rp) {
+    if (rp === undefined) return true;
+    const w = this.list().find((r) => r.id === inst.manifest.id)?.where;
+    return !w || (w === 'rp') === !!rp;
+  }
+  live(rp) {
+    return this.insts().filter((i) => i.ready && this.fits(i, rp));
+  }
+  provider(name) {
+    return this.insts().find((i) => i.ready && (i.services || []).some((s) => s.name === name));
+  }
+  /** { name: { fns, by } } – by changes when another mod, or the same one started again, offers it. */
+  services() {
+    const out = {};
+    for (const i of this.insts()) if (i.ready) for (const s of i.services || []) out[s.name] ||= { fns: s.fns, by: i.token };
+    return out;
+  }
+  missing(rec) {
+    const have = this.services();
+    return (rec.requires || []).filter((n) => !have[n]);
+  }
+  /** After any change: mods that lost a service they require stop and wait, those whose services are there start, the rest are told. */
+  relink() {
+    if (this.linking) return;
+    this.linking = true;
+    try {
+      for (let again = true; again; ) {
+        again = false;
+        for (const rec of this.list()) {
+          if (!rec.requires?.length || rec.enabled === false || !this.running.has(rec.id)) continue;
+          const miss = this.missing(rec);
+          if (!miss.length) continue;
+          this.stopOne(rec.id);
+          this.waiting.set(rec.id, miss);
+          again = true;
+        }
+      }
+      for (const [id] of [...this.waiting]) {
+        const rec = this.list().find((r) => r.id === id);
+        if (!rec || rec.enabled === false) this.waiting.delete(id);
+        else if (!this.missing(rec).length) this.startOne(rec);
+        else this.waiting.set(id, this.missing(rec));
+      }
+    } finally {
+      this.linking = false;
+    }
+    const now = this.services();
+    const mark = JSON.stringify(now);
+    if (mark === this.told) return;
+    this.told = mark;
+    for (const i of this.running.values()) if (i.has('share')) i.post({ type: 'services', services: now });
+  }
+  async callService(from, name, fn, args) {
+    if (!from.has('share')) throw new Error('No share permission');
+    const inst = this.provider(name);
+    if (!inst || !inst.services.find((s) => s.name === name).fns.includes(fn)) throw new Error(`No mod offers ${name}.${fn} right now`);
+    inst.busy = (inst.busy || 0) + 1;
+    try {
+      if (inst.busy > 50) throw new Error(`${inst.manifest.name} is asked too much at once`); // two mods calling each other in a circle
+      return await inst.invoke('service', name, { args: { fn, args } }, TIMEOUT.tool);
+    } finally {
+      inst.busy--;
+    }
+  }
+  emit(from, event, data) {
+    for (const i of this.insts()) if (i !== from && i.ready && i.hooks.includes('mod:' + event)) i.invoke('hook', 'mod:' + event, { payload: { from: from.manifest.id, data } }, TIMEOUT.tool).catch((e) => i.note(`mod:${event}: ${e.message}`));
+  }
+  // --- code blocks of a mod's own kind ---
+  blockNames(rp) {
+    return new Set(this.live(rp).flatMap((i) => (i.blocks || []).map((b) => b.name)));
+  }
+  blockHints(rp) {
+    return this.live(rp).flatMap((i) => (i.blocks || []).filter((b) => b.hint).map((b) => `\`\`\`${b.name}: ${b.hint}`));
+  }
+  async renderBlock(name, text, rp) {
+    const inst = this.live(rp).find((i) => (i.blocks || []).some((b) => b.name === name));
+    if (!inst) return null;
+    return pageOf(await inst.invoke('block', name, { args: String(text).slice(0, 50000) }, TIMEOUT.command));
+  }
+  themeCss() {
+    return [...this.running.values()].filter((i) => i.ready && i.theme).map((i) => i.theme).join('\n');
+  }
+  buttonList(place, rp) {
+    const out = [];
+    for (const inst of this.live(rp)) for (const b of inst.buttons || []) if (b.place === place) out.push({ ...b, id: inst.manifest.id, mod: inst.manifest.name });
+    return out;
+  }
+  async pressButton(id, name, ctx) {
+    const inst = this.running.get(id);
+    if (!inst?.ready) throw new Error('That mod is not running');
+    return inst.invoke('button', name, { args: inst.has('chat') ? ctx : {} }, TIMEOUT.button);
+  }
+  async panelMessage(id, name, data) {
+    const inst = this.running.get(id);
+    if (!inst?.ready) throw new Error('That mod is not running');
+    return inst.invoke('panelMessage', name, { args: data }, TIMEOUT.button);
+  }
   async startAll() {
-    for (const m of this.list()) if (m.enabled !== false) await this.startOne(m);
+    await Promise.all(this.list().filter((m) => m.enabled !== false).map((m) => this.startOne(m)));
   }
   async startOne(rec) {
-    this.stopOne(rec.id);
+    this.stopOne(rec.id, true);
+    this.waiting.delete(rec.id);
+    const miss = this.missing(rec);
+    if (miss.length) {
+      this.waiting.set(rec.id, miss);
+      this.changed();
+      this.relink();
+      return { ok: true, waiting: miss };
+    }
     const inst = new ModInstance({ id: rec.id, name: rec.name, version: rec.version, permissions: rec.permissions || [] }, rec.code, this);
     this.running.set(rec.id, inst);
     return inst.start();
   }
-  stopOne(id) {
-    this.running.get(id)?.stop();
+  /** again: it is started right after, so the others hear of its services once it is back. */
+  stopOne(id, again = false) {
+    const had = this.running.get(id);
+    had?.stop();
     this.running.delete(id);
+    this.waiting.delete(id);
     this.changed();
+    if (!again && had) this.relink();
   }
   instance(id) {
     return this.running.get(id);
   }
   // --- what the app uses ---
-  toolDefs() {
+  toolDefs(rp) {
     const out = [];
-    for (const inst of this.running.values()) {
-      if (!inst.ready) continue;
+    for (const inst of this.live(rp)) {
       for (const t of inst.tools) out.push({ type: 'function', function: { name: toolName(inst.manifest.id, t.name), description: `[mod: ${inst.manifest.name}] ${t.description}`.slice(0, 900), parameters: t.parameters } });
     }
     return out;
   }
   /** Search sources that mods added: asked alongside the built-in engines whenever the assistant uses web_search. */
-  searchSources() {
+  searchSources(rp) {
     const out = [];
-    for (const inst of this.running.values()) if (inst.ready) for (const s of inst.sources || []) out.push({ mod: inst.manifest.name, name: s.name, inst });
+    for (const inst of this.live(rp)) for (const s of inst.sources || []) out.push({ mod: inst.manifest.name, name: s.name, inst });
     return out;
   }
   /** → [{ source: 'Mod · name', results: [{title, url, snippet}] , error? }] (a failing source never breaks the search) */
   async runSearchSources(query, opts = {}) {
-    const list = this.searchSources();
+    const list = this.searchSources(opts.rp);
     return Promise.all(
       list.map(async (s) => {
         const label = `${s.mod} · ${s.name}`;
@@ -455,69 +688,71 @@ export class ModHost {
     }
     throw new Error(`No mod tool called ${fullName}`);
   }
-  commands() {
+  commands(rp) {
     const out = [];
-    for (const inst of this.running.values()) if (inst.ready) for (const c of inst.commands) out.push({ cmd: c.name, title: `${c.description || c.name} · ${inst.manifest.name}`, mod: inst.manifest.id });
+    for (const inst of this.live(rp)) for (const c of inst.commands) out.push({ cmd: c.name, title: `${c.description || c.name} · ${inst.manifest.name}`, mod: inst.manifest.id });
     return out;
   }
   async runCommand(cmd, args, ctx = {}) {
-    for (const inst of this.running.values()) {
-      if (inst.ready && inst.commands.some((c) => c.name === cmd)) return inst.invoke('command', cmd, { args, ctx }, TIMEOUT.command);
+    for (const inst of this.live(ctx.rp)) {
+      if (inst.commands.some((c) => c.name === cmd)) return inst.invoke('command', cmd, { args, ctx }, TIMEOUT.command);
     }
     return undefined;
   }
-  chips() {
-    return [...this.running.values()].filter((i) => i.ready && i.status).map((i) => ({ id: i.manifest.id, name: i.manifest.name, text: i.status }));
+  chips(rp) {
+    return this.live(rp).filter((i) => i.status).map((i) => ({ id: i.manifest.id, name: i.manifest.name, text: i.status }));
   }
   /** Run a hook through every mod that registered it, one after another. A slow or failing mod is skipped. */
-  async runHook(event, payload) {
+  async runHook(event, payload, rp) {
     let cur = payload;
-    for (const inst of this.running.values()) {
-      if (!inst.ready || !inst.hooks.includes(event)) continue;
+    for (const inst of this.live(rp)) {
+      if (!inst.hooks.includes(event)) continue;
       try {
         const r = await inst.invoke('hook', event, { payload: cur }, TIMEOUT.hook);
         if (r != null && event === 'userMessage' && typeof r === 'string') cur = r;
+        else if (event === 'editReply' && typeof r === 'string' && r.trim()) cur = { ...cur, content: r.slice(0, 200000) };
       } catch (e) {
-        inst.logs.push('hook ' + event + ': ' + e.message);
+        inst.note?.('hook ' + event + ': ' + e.message);
         this.toast(`${inst.manifest.name}: ${e.message}`);
       }
     }
     return cur;
   }
   /** Let mods with the "request" permission adjust the prompt just before it is sent. */
-  async beforeRequest(messages, info) {
+  async beforeRequest(messages, info, rp) {
     let cur = messages;
-    for (const inst of this.running.values()) {
-      if (!inst.ready || !inst.hooks.includes('beforeRequest')) continue;
+    for (const inst of this.live(rp)) {
+      if (!inst.hooks.includes('beforeRequest')) continue;
       try {
         cur = applyRequestEdit(cur, await inst.invoke('hook', 'beforeRequest', { payload: requestView(cur, info) }, TIMEOUT.hook));
       } catch (e) {
-        inst.logs.push('beforeRequest: ' + e.message);
+        inst.note?.('beforeRequest: ' + e.message);
         this.toast(`${inst.manifest.name}: ${e.message}`);
       }
     }
     return cur;
   }
   /** Panels mods added: [{ mod, name, description, icon, id }] */
-  panelList() {
+  panelList(rp) {
     const out = [];
-    for (const inst of this.running.values()) if (inst.ready) for (const p of inst.panels || []) out.push({ id: inst.manifest.id, mod: inst.manifest.name, ...p });
+    for (const inst of this.live(rp)) for (const p of inst.panels || []) out.push({ id: inst.manifest.id, mod: inst.manifest.name, ...p });
     return out;
   }
   async renderPanel(id, name) {
     const inst = this.running.get(id);
     if (!inst?.ready) throw new Error('That mod is not running');
-    return stringify(await inst.invoke('panel', name, { args: {} }, TIMEOUT.tool));
+    const v = await inst.invoke('panel', name, { args: {} }, TIMEOUT.tool);
+    return pageOf(v);
   }
   /**
    * Mods with the "toolhook" permission see each tool call before it runs. A hook may return
    * { block: 'reason' } to stop it, or { args: {...} } to change what it is called with.
    * → { block?: string, args: object }
    */
-  async beforeTool(name, args) {
+  async beforeTool(name, args, rp) {
     let cur = args;
-    for (const inst of this.running.values()) {
-      if (!inst.ready || !inst.hooks.includes('beforeTool')) continue;
+    for (const inst of this.live(rp)) {
+      if (!inst.hooks.includes('beforeTool')) continue;
       try {
         const r = await inst.invoke('hook', 'beforeTool', { payload: { name, args: cur } }, TIMEOUT.hook);
         if (r && typeof r === 'object') {
@@ -525,31 +760,32 @@ export class ModHost {
           if (r.args && typeof r.args === 'object' && !Array.isArray(r.args)) cur = r.args;
         }
       } catch (e) {
-        inst.logs.push('beforeTool: ' + e.message);
+        inst.note?.('beforeTool: ' + e.message);
       }
     }
     return { args: cur };
   }
   /** After a tool ran: a hook may return { result: 'text' } to replace what the assistant sees. */
-  async afterTool(name, args, result) {
+  async afterTool(name, args, result, rp) {
     let cur = result;
-    for (const inst of this.running.values()) {
-      if (!inst.ready || !inst.hooks.includes('afterTool')) continue;
+    for (const inst of this.live(rp)) {
+      if (!inst.hooks.includes('afterTool')) continue;
       try {
         const r = await inst.invoke('hook', 'afterTool', { payload: { name, args, result: cur } }, TIMEOUT.hook);
         if (r && typeof r === 'object' && typeof r.result === 'string') cur = r.result.slice(0, 60000);
       } catch (e) {
-        inst.logs.push('afterTool: ' + e.message);
+        inst.note?.('afterTool: ' + e.message);
       }
     }
     return cur;
   }
-  hasHook(event) {
-    return [...this.running.values()].some((i) => i.ready && i.hooks.includes(event));
+  hasHook(event, rp) {
+    return this.live(rp).some((i) => i.hooks.includes(event));
   }
 }
 
 export const toolName = (modId, tool) => `mod_${modId.replace(/-/g, '_')}__${tool}`.slice(0, 64);
+const pageOf = (v) => (typeof v?.html === 'string' ? { html: v.html.slice(0, 400000) } : stringify(v));
 const stringify = (v) => (v == null ? '(no output)' : typeof v === 'string' ? v : JSON.stringify(v, null, 2));
 
 /** A plain-text view of the request for a beforeRequest hook (images and tool turns are summarized, never exposed raw). */

@@ -23,7 +23,7 @@ Paths are under `src/app/` unless shown otherwise. `idx` is `index.html`.
 | Chip row above the composer | composer | preset, tools, 🧠 thinking, files, mode, ask, goal, todo, schedules, grants, helpers, mod chips, context. It scrolls sideways |
 | 🧠 effort chip | chip row, right after tools | opens a `chooseOne` of the chat model's levels (`effortOptions`), with the current one marked. Saves `settings.effort[modelId]` for the model the chat really uses. Phone models: Off / On. When a roleplay preset sets the effort, it says so and offers to edit the preset |
 | context chip | chip row | the context sheet: use, compact, Inspect |
-| tools chip | chip row | the tools popover. `#tools-settings` → Settings › Tools & agent |
+| tools chip | chip row | the tools popover: the chat's switch, what is on, and Mods, Skills, Permissions; `#tools-settings` → Settings › Tools & agent |
 | compose menu ＋ | composer | attach, `#cmp-persona` (This chat), snippets, … |
 | message ⋮ | each message | message menu: retry, retry with model `#mm-model`, branch, delete, impersonate, … |
 | chat ⋮ in the list | side menu | `#chat-menu`: rename, folder, `#cm-settings` (This chat), `#cm-character`, `#cm-memory`, More › Inspect / Prompt test |
@@ -39,18 +39,18 @@ Paths are under `src/app/` unless shown otherwise. `idx` is `index.html`.
 
 ### Settings (`#settings-sheet`, settings.js)
 
-Settings has a menu with search (`#set-search`) and these pages:
+Settings has a menu with search (`#set-search`; it opens the fold a setting is in), shortcuts to sheets (Mods, Scheduled tasks, Image Studio, Transcribe) and these pages:
 
 | Page | Holds |
 |---|---|
 | Account & models | Go card, providers, Claude Code card, fallback model, learned limits, proxy |
 | Chats | default persona, thinking display, context, compaction, titles, Enter sends, stats, times |
 | Shortcuts | snippets, recipes, packs (buttons only) |
-| Roleplay | user personas, story memory, choices, marks, lore, tracker, colours, tools |
+| Roleplay | user personas, memory & lore, scene tracker, replies, pictures, colours, model & tools |
 | Roleplay presets | the preset bar, prompts, note, prefill, samplers (`rps`), regex rules |
 | Memory | use, learn, episodes, learn model, cross recall |
-| Tools & agent | every tool switch, search provider, steps, helper and advisor models, extensions |
-| Connections | MCP, terminal, GitHub, OpenCode on PC, PC agents, PC files, automation |
+| Tools & agent | add-ons & permissions first, then tool switches, phone, asking first, helper models; rare options in folds (`.pc-adv.set-fold`) under Fine-tuning. A new switch goes to its group; a rare one into a fold, not to the end of the page |
+| Connections | MCP, terminal, Keys for agents (`#keys-sheet`, form `#key-sheet`, keys-ui.js; also opened by an agent's request through `hooks.askAgentKey`), GitHub, OpenCode on PC, PC agents, PC files, automation |
 | Voice | read-aloud. The engine and voice are set through `setPref` |
 | Notifications | scheduled tasks, done notices, proactive messages, quiet hours |
 | Appearance | theme, icons, accent, tint, backgrounds, text size, code display |
@@ -127,7 +127,9 @@ for one feature.
 - **Samplers.** `buildSamplerBox(box, prefix, {withTemp})`, `fillSamplerBox(prefix, vals, fallback)` and
   `readSamplerBox(prefix)` (engine.js). The prefix names the place: `cs` chat, `pes` persona, `rps` preset.
 - **Context selects.** `fillCtxSelect(sel, value, inheritLabel)`. For personas, `fillPersonaSelect` (personas-ui.js).
-- **Toasts.** `toast(msg, ms)` (core.js).
+- **Toasts.** `toast(msg, ms)` (core.js). Swiped away, held while touched.
+- **Hold menus.** `makeSortable(box, { onHold })`: held, an item shows a menu; moved on, it is dragged (decision 586).
+- **Leaving a chat.** `leaving()` in chatlist.js: a temporary chat (`conv.temp`) is deleted there (decision 588).
 - **Message parts.** `messageNode`, `fileChip`, `changesCard`, `favStar`, `iconAct`, `pager`.
 
 ### Model logic: which model, which effort
@@ -206,6 +208,11 @@ Nothing in this section has been changed yet except where marked **fixed**. §5 
 | Icon + title + subtitle rows | `.set-item`, `.btn-2line` and `.conn-card > summary` |
 | GitHub tokens | Connections › GitHub and Data › Updates; the hints still say "Settings › Updates" |
 | Claude Code in Linux | the Account card, and again in Connections › PC agents |
+| A reply's timeline | ⋯ under the reply › Timeline (`#tl-sheet`) |
+| GitHub Actions of a push | the chat's `#ci-btn` chip and `#ci-sheet`; Files › Git › Check Actions; the switch in Connections › GitHub |
+| Antigravity's usage | side menu, under Claude Code's (`#agy-usage-line`) |
+| Antigravity in Linux | the Account card under Claude Code's (`#agy-box`), and the model picker once installed |
+| Persona in Antigravity's system prompt | in that card, above the background jobs switch (`#pref-agy-persona`) |
 | "Personas" | the AI personas and *your* personas, both labelled "Personas" |
 
 ### Forgotten, hidden or dead

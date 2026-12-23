@@ -229,3 +229,30 @@ test('fields have names for screen readers; reduced motion turns animations off'
   await app.emulateMedia({ reducedMotion: 'reduce' });
   expect(await app.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.sheet')).transitionDuration))).toBeLessThan(0.01);
 });
+
+// ---------- decision 584 ----------
+test('mods, skills and permissions are one tap from the chat and from the settings menu; rare options are folded', async ({ app }) => {
+  await app.click('#tools-btn');
+  await app.click('#tools-perms');
+  await expect(app.locator('#tools-menu')).not.toHaveClass(/open/);
+  await expect(app.locator('.sheet.open h2').last()).toContainText('Tool permissions');
+  await app.evaluate(() => document.querySelectorAll('.sheet.open [data-close]').forEach((x) => x.click()));
+  await app.click('#tools-btn');
+  await app.click('#tools-mods');
+  await expect(app.locator('#mods-sheet')).toHaveClass(/open/);
+  await app.evaluate(() => document.querySelectorAll('.sheet.open [data-close]').forEach((x) => x.click()));
+  await app.click('#menu-btn');
+  await app.click('#open-settings');
+  await app.click('.set-item[data-page="tools"]');
+  await expect(app.locator('#open-mods')).toBeInViewport();
+  await expect(app.locator('#exa-key')).toBeHidden();
+  await app.click('#set-back');
+  // the search opens the fold a setting is in, and a menu item without a page
+  await app.fill('#set-search', 'exa');
+  await app.locator('.set-result', { hasText: 'Exa' }).first().click();
+  await expect(app.locator('#exa-key')).toBeVisible();
+  await app.click('#set-back');
+  await app.fill('#set-search', 'mods');
+  await app.locator('.set-result.page', { hasText: 'Mods' }).first().click();
+  await expect(app.locator('#mods-sheet')).toHaveClass(/open/);
+});

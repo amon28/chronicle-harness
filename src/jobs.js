@@ -1,6 +1,7 @@
 // Job handles for the built-in Linux. A long command should not gamble on a timeout: the exec call
 // keeps running in the background, the tool returns { job_id, partial_output } after ~30 s, and polling
 // reads what has arrived so far. Nothing here knows what a shell is - shell.js wires in exec/kill/listen.
+import { scrubToken } from './github.js';
 const jobs = new Map();
 const KEEP_MS = 10 * 60 * 1000; // a finished job stays pollable for a while, then is forgotten
 let deps = null;
@@ -141,7 +142,8 @@ export const anyJobRunning = () => [...jobs.values()].some((j) => !j.finishedAt)
 /** A job as the model and the UI see it: status, exit code, elapsed time and the last N lines. */
 export function jobSnapshot(job, { lines = 80, full = false } = {}) {
   if (!job) return null;
-  const output = full ? job.output : tailLines(job.output, lines);
+  const all = scrubToken(job.output); // the "your job ended" message quoted it as it was (decision 597)
+  const output = full ? all : tailLines(all, lines);
   return {
     id: job.id,
     cmd: job.cmd,

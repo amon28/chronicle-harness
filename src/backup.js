@@ -8,7 +8,7 @@ import { encodeValue, decodeValue, localEntries, putLocalEntries } from './moved
 import { openZip, isGzip } from './zipread.js';
 import { deleteWorkspace } from './sandbox.js';
 
-const SECRET_KEYS = ['apiKey', 'exaKey', 'ghToken', 'microlinkKey', 'githubToken', 'githubRefresh', 'githubSshKey', 'civitaiKey'];
+const SECRET_KEYS = ['apiKey', 'exaKey', 'ghToken', 'microlinkKey', 'githubToken', 'githubRefresh', 'githubSshKey', 'civitaiKey', 'elevenKey'];
 /**
  * Settings without any key or token: the top-level ones, each provider's key, each MCP server's token, sign-in, extra
  * headers (where an API key goes) and the secret of its local bridge (decision 273: those two were exported as they
@@ -25,6 +25,7 @@ export function withoutSecrets(s) {
   // a PC agent's bridge secret; the phone's own Claude Code agent never stores one (claudecode.js)
   if (Array.isArray(s.acpAgents)) s.acpAgents = s.acpAgents.map(({ secret: _s, ...rest }) => rest);
   if (Array.isArray(s.pcFiles)) s.pcFiles = s.pcFiles.map(({ secret: _s, ...rest }) => rest); // Files on my PC (decision 223)
+  if (Array.isArray(s.agentKeys)) s.agentKeys = s.agentKeys.map((k) => ({ ...k, value: '' })); // Keys for agents (decision 597): the names stay, to be filled in again
   // another phone's pairing (decision 322): its code is for one lending session on one Wi-Fi
   if (s.ondevice?.lanUse) s.ondevice = { ...s.ondevice, lanUse: undefined };
   return s;
@@ -294,6 +295,10 @@ export async function applyBackup({ data, ws, art: artFiles = {}, pics: picFiles
     if (Array.isArray(settings.acpAgents)) settings.acpAgents = settings.acpAgents.map((a) => (a.secret || !acpOf.get(a.id) ? a : { ...a, secret: acpOf.get(a.id) }));
     const pcOf = new Map((current.pcFiles || []).map((a) => [a.id, a.secret]));
     if (Array.isArray(settings.pcFiles)) settings.pcFiles = settings.pcFiles.map((a) => (a.secret || !pcOf.get(a.id) ? a : { ...a, secret: pcOf.get(a.id) }));
+    // Keys for agents (decision 597): one on this phone stays as it is here – its hosts too, so that a backup cannot send
+    // a value to another address than the one it was saved for
+    const agentKeyOf = new Map((current.agentKeys || []).map((k) => [k.id, k]));
+    if (settings.agentKeys || agentKeyOf.size) settings.agentKeys = [...(settings.agentKeys || []).filter((k) => !agentKeyOf.has(k.id) && ![...agentKeyOf.values()].some((c) => c.name === k.name)), ...agentKeyOf.values()];
     settings.mcpServers = (settings.mcpServers || []).map((m) => (m.token || m.oauth || !mcpOf.get(m.id) ? m : { ...m, ...(mcpOf.get(m.id).token ? { token: mcpOf.get(m.id).token } : {}), ...(mcpOf.get(m.id).oauth ? { oauth: mcpOf.get(m.id).oauth } : {}) }));
     // the headers too (decision 273) – unless the backup has its own
     settings.mcpServers = settings.mcpServers.map((m) => (m.headers || !mcpOf.get(m.id)?.headers ? m : { ...m, headers: mcpOf.get(m.id).headers }));
@@ -311,7 +316,7 @@ export async function applyBackup({ data, ws, art: artFiles = {}, pics: picFiles
     settings.memories = mergeMemories(current.memories, b.memories);
     // decision 511: the Skills page's skills, recipes, regex scripts, hooks and mods too – Replace brought them back,
     // Merge left them behind without a word
-    for (const key of ['snippets', 'lorebooks', 'skills', 'mcpServers', 'userPersonas', 'rpPresets', 'folders', 'toolKits', 'agentSkills', 'recipes', 'regexScripts', 'hooks', 'mods']) {
+    for (const key of ['snippets', 'lorebooks', 'stages', 'skills', 'mcpServers', 'userPersonas', 'rpPresets', 'folders', 'toolKits', 'agentSkills', 'recipes', 'regexScripts', 'hooks', 'mods', 'workspaces', 'agentKeys']) {
       const map = byId(current[key]);
       for (const x of b[key] || []) if (!map.has(x.id)) map.set(x.id, x);
       settings[key] = [...map.values()];
@@ -346,6 +351,13 @@ export async function applyBackup({ data, ws, art: artFiles = {}, pics: picFiles
     }
     added++;
   }
+  // decision 559: the workspaces you made by name, also when no chat of the backup works in them (one here stays as it is)
+  const named = (b.workspaces || []).map((w) => w?.id).filter(Boolean);
+  for (const id of named) {
+    if (await workspaces.get(id).catch(() => null)) continue;
+    const files = typeof ws === 'function' ? await ws(id) : ws[id];
+    if (files) await workspaces.put({ id, files });
+  }
   for (const [id, url] of Object.entries(artFiles)) {
     if (mode === 'replace' || !(await art.get(id))) await art.put(id, url).catch(() => {});
   }
@@ -358,7 +370,7 @@ export async function applyBackup({ data, ws, art: artFiles = {}, pics: picFiles
   // the extras of "Export everything": a chat's git history and index come back with the chat (decision 218)
   let extras = 0;
   if (extra) {
-    const restored = new Set((data.conversations || []).map((c) => c.id));
+    const restored = new Set([...(data.conversations || []).flatMap((c) => [c.id, c.workspace]), ...named].filter(Boolean)); // a shared workspace has its own git history
     for (const [k, v] of Object.entries(extra.kv || {})) {
       const m = /^(git|vec):(.+)$/.exec(k);
       if (!m || !restored.has(m[2])) continue;

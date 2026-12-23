@@ -9,7 +9,7 @@ const CREATOR = ['test_roleplay_reply', 'edit_persona', 'edit_lorebook', 'pictur
 const ILA = { id: 'p_ila', name: 'Ila (light)', prompt: 'You are Ila.', tools: true, toolset: { image: false, autonomy: false }, toolPicks: { off: CREATOR, on: ['schedule_task'] } };
 test.use({ appSettings: { prefs: { tools: true }, personas: [...BUILTIN_PERSONAS.map((p) => ({ ...p, builtin: true })), ILA], defaultPersonaId: 'p_ila' } });
 
-test("a persona's single tools: Claude Code is given only those of a group, and the others are refused", async ({ app }) => {
+const onClaudeCode = async (app) => {
   await app.addInitScript((port) => {
     globalThis.__ocmShell = {
       status: async () => ({ available: true, installed: true }),
@@ -32,6 +32,10 @@ test("a persona's single tools: Claude Code is given only those of a group, and 
   await app.waitForSelector('body[data-ready="1"]');
   await app.click('#model-btn');
   await app.click('#model-list .cc-model >> nth=0', { timeout: 20000 });
+};
+
+test("a persona's single tools: Claude Code is given only those of a group, and the others are refused", async ({ app }) => {
+  await onClaudeCode(app);
   const reply = app.locator('.msg.assistant').last();
   await send(app, 'mcp roleplay_presets {"action":"list"}');
   await expect(reply).toContainText('roleplay_presets ->', { timeout: 30000 });
@@ -48,4 +52,36 @@ test("a persona's single tools: Claude Code is given only those of a group, and 
   await send(app, 'mcp save_persona {"name":"X","prompt":"Y"}');
   await expect(app.locator('.msg.assistant').last()).toContainText('save_persona ERROR', { timeout: 30000 });
   await expect(app.locator('.msg.assistant').last()).toContainText('not available in this chat');
+});
+
+test.describe('mods from a Claude Code chat (decision 581)', () => {
+  test.use({ appSettings: { prefs: { tools: true } } });
+  test('save_mod is listed, waits on the install screen, and says what the user did', async ({ app }) => {
+    await onClaudeCode(app);
+    const mod = 'mcp save_mod {"id":"hi-mod","name":"Hi mod","version":"1.0.0","description":"Adds a button","permissions":["buttons"],"code":"mod.button({ name: \'hi\', label: \'Hi\', run: async () => ({ toast: \'hi\' }) });"}';
+    await app.fill('#input', mod);
+    await app.click('#send-btn');
+    await expect(app.locator('#mod-install-sheet')).toHaveClass(/open/, { timeout: 30000 });
+    await expect(app.locator('#mi-meta')).toContainText('written by the assistant');
+    await app.click('#mi-cancel');
+    const reply = app.locator('.msg.assistant').last();
+    await expect(reply).toContainText('declined', { timeout: 30000 });
+    await app.fill('#input', mod);
+    await app.click('#send-btn');
+    await expect(app.locator('#mod-install-sheet')).toHaveClass(/open/, { timeout: 30000 });
+    await app.click('#mi-go');
+    await expect(app.locator('.msg.assistant').last()).toContainText('Installed and running: Hi mod', { timeout: 30000 });
+    // decision 582: it is told where the button is, may switch the mod off, and removing asks the user
+    await expect(app.locator('.msg.assistant').last()).toContainText('Button beside the message box');
+    await expect(app.locator('#mod-chips .mod-btn')).toHaveText('Hi');
+    await send(app, 'mcp manage_mod {"id":"hi-mod","action":"disable"}');
+    await expect(app.locator('.msg.assistant').last()).toContainText('switched off', { timeout: 30000 });
+    await expect(app.locator('#mod-chips .mod-btn')).toHaveCount(0);
+    await app.fill('#input', 'mcp manage_mod {"id":"hi-mod","action":"remove"}');
+    await app.click('#send-btn');
+    await expect(app.locator('#ask-sheet')).toHaveClass(/open/, { timeout: 30000 });
+    await expect(app.locator('#ask-sheet')).toContainText('Remove the mod “Hi mod”');
+    await app.locator('#ask-sheet').getByText('Remove it', { exact: true }).click();
+    await expect(app.locator('.msg.assistant').last()).toContainText('Hi mod: removed', { timeout: 30000 });
+  });
 });

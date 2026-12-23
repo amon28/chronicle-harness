@@ -1,0 +1,14 @@
+<!doctype html><meta charset=utf8><body>probe<script>
+(async () => {
+  const P = Capacitor.Plugins; window.__ocmAway = (v) => get('AWAY?' + v); // what src/away.js hears
+  let k = 0;
+  const waits = new Map();
+  for (const e of ['done', 'error']) await P.GoStream.addListener(e, (x) => { waits.get(x.id)?.(); waits.delete(x.id); });
+  const get = (what) => new Promise((res) => { const id = 'p' + ++k; waits.set(id, res); P.GoStream.start({ id, url: 'http://127.0.0.1:8799/' + what, headers: {} }); });
+  document.addEventListener('visibilitychange', () => get('CHANGE?real=' + document.visibilityState));
+  await get('ua?' + navigator.userAgent.match(/Chrome\/\S+/)[0]);
+  await P.KeepAlive.start({ title: 'probe', text: 'probe', uri: 'chronicle://open', stop: true });
+  // as a Claude Code chat works: a native call, then a short page timer, again and again
+  for (let n = 0; ; n++) { const t = performance.now(); await new Promise((r) => setTimeout(r, 250)); await get(`step?n=${n}&ms=${Math.round(performance.now() - t)}&vis=${document.visibilityState}`); }
+})().catch((e) => (document.body.textContent = String(e)));
+</script>

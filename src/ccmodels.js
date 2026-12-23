@@ -22,7 +22,7 @@ export const CC_SECTION = 'Claude Code (your subscription)';
 
 /** Select options can be flat or grouped ({ group, name, options: [...] }). */
 const flat = (opts) => (Array.isArray(opts) ? opts.flatMap((o) => (o && Array.isArray(o.options) ? o.options : [o])) : []).filter((o) => o && typeof o.value === 'string');
-const findOpt = (configOptions, id, category) => (Array.isArray(configOptions) ? configOptions : []).find((o) => o && (o.id === id || (category && o.category === category)) && o.type === 'select');
+const findOpt = (configOptions, id, category) => (Array.isArray(configOptions) ? configOptions : []).find((o) => o && (o.id === id || (category && (o.category === category || o.id === category))) && (o.type === 'select' || (o.type == null && Array.isArray(o.options))));
 
 /** configOptions → { models: [{ value, name, description }], model, effort: { current, levels, hasDefault } | null } */
 export function readConfig(configOptions) {
@@ -38,11 +38,16 @@ export function readConfig(configOptions) {
 }
 
 /** The model list kept between app runs: what the last session offered, and which effort levels each model had. */
-export function mergeModelCache(cache, configOptions) {
+export function mergeModelCache(cache, configOptions, { own = true } = {}) {
   const cfg = readConfig(configOptions);
   const out = { models: cache?.models || [], effort: { ...(cache?.effort || {}) }, at: cache?.at || 0 };
   if (cfg.models.length) out.models = cfg.models;
-  if (cfg.model) out.effort[cfg.model] = cfg.effort ? cfg.effort.levels : [];
+  if (cfg.model) {
+    out.effort[cfg.model] = cfg.effort ? cfg.effort.levels : [];
+  }
+  // the agent's own pick: only from a session where the chat named no model (own)
+  const current = (own && cfg.model) || cache?.current;
+  if (current) out.current = current;
   if (cfg.models.length || cfg.model) out.at = Date.now();
   return out;
 }
@@ -97,7 +102,8 @@ export function modelStep(configOptions, model) {
 export function effortStep(configOptions, want) {
   const cfg = readConfig(configOptions);
   const v = mapEffort(want, cfg.effort);
-  return v && v !== cfg.effort.current ? ['effort', v] : null;
+  // its own id: 'effort' (claude-agent-acp), 'thought_level' (Antigravity)
+  return v && v !== cfg.effort.current ? [findOpt(configOptions, 'effort', 'thought_level').id, v] : null;
 }
 
 /**

@@ -89,8 +89,8 @@ describe('tool hooks and panels from mods', () => {
   it('beforeTool can block or change a call, afterTool can rewrite a result, a broken hook is skipped', async () => {
     const h = host();
     const logs = [];
-    h.running.set('guard', { ready: true, manifest: { name: 'Guard' }, hooks: ['beforeTool', 'afterTool'], logs, invoke: async (kind, name, p) => (name === 'beforeTool' ? (p.payload.name === 'delete_file' ? { block: 'no deleting' } : p.payload.name === 'read_file' ? { args: { ...p.payload.args, max_chars: 100 } } : null) : { result: p.payload.result.replace('SECRET', '***') }) });
-    h.running.set('broken', { ready: true, manifest: { name: 'Broken' }, hooks: ['beforeTool'], logs, invoke: async () => Promise.reject(new Error('boom')) });
+    h.running.set('guard', { ready: true, manifest: { name: 'Guard' }, hooks: ['beforeTool', 'afterTool'], logs, note: (t) => logs.push(t), invoke: async (kind, name, p) => (name === 'beforeTool' ? (p.payload.name === 'delete_file' ? { block: 'no deleting' } : p.payload.name === 'read_file' ? { args: { ...p.payload.args, max_chars: 100 } } : null) : { result: p.payload.result.replace('SECRET', '***') }) });
+    h.running.set('broken', { ready: true, manifest: { name: 'Broken' }, hooks: ['beforeTool'], logs, note: (t) => logs.push(t), invoke: async () => Promise.reject(new Error('boom')) });
     expect((await h.beforeTool('delete_file', { path: 'a' })).block).toBe('Guard: no deleting');
     expect((await h.beforeTool('read_file', { path: 'a' })).args).toEqual({ path: 'a', max_chars: 100 });
     expect((await h.beforeTool('list_files', {})).args).toEqual({});

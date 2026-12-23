@@ -1,12 +1,13 @@
 // Voice mode: a hands-free conversation. Listen (live text on screen) → send → read the reply aloud sentence
 // by sentence while it is still being written → listen again. Tap the circle to interrupt the reply and talk,
-// or to send what you said; two silences in a row pause it.
+// or to send what you said; a few silences in a row pause it.
 import { $, chatPersona, hooks, personaById, pref, state, toast } from './core.js';
 import { canListen, canListenLive, closedUpto, listen, listenLive, micPermission, nextSpeakable, speak, speechText, stopSpeaking } from '../speech.js';
 import { stripChoices } from '../choices.js';
 import { autoGrow, input, isRpConv, send, stopStream } from './engine.js';
 
-const V = { active: false, phase: 'idle', live: null, silences: 0, inline: true };
+const MAX_SILENCES = 5; // decision 568: two (about ten seconds of thinking) paused it, and it had to be tapped
+const V = { active: false, phase: 'idle', live: null, silences: 0, busy: 0, inline: true };
 hooks.voiceActive = () => V.active;
 
 const ui = () => $('#voice-mode');
@@ -14,7 +15,7 @@ function show(phase, text = '') {
   V.phase = phase;
   const box = ui();
   box.dataset.phase = phase;
-  $('#vm-status').textContent = { listening: 'Listening…', thinking: 'Thinking…', speaking: 'Speaking – tap to interrupt', paused: 'Paused – tap to talk', idle: '' }[phase] || '';
+  $('#vm-status').textContent = { listening: 'Listening… – it sends when you pause', thinking: 'Thinking…', speaking: 'Speaking – tap to interrupt', paused: 'Paused – tap to talk', idle: '' }[phase] || '';
   if (text !== null) $('#vm-text').textContent = text;
 }
 const level = (x) => ui().style.setProperty('--vm-level', String(x));
@@ -25,11 +26,17 @@ async function turn() {
   let text = '';
   try {
     if (V.inline) {
-      V.live = listenLive({ onPartial: (t) => ($('#vm-text').textContent = t), onLevel: level });
+      V.live = listenLive({ pause: Number(pref('voicePause')) || 1800, onPartial: (t) => ($('#vm-text').textContent = t), onLevel: level });
       text = (await V.live.promise).trim();
     } else text = (await listen()).trim(); // no microphone permission: the system's own listening screen
   } catch (e) {
     if (!V.active) return;
+    // the phone's recogniser was busy or lost its connection for a moment (5, 8, 10, 11): it is asked again by itself
+    if (/error (5|8|10|11)\b/.test(e?.message || '') && ++V.busy <= 3) {
+      V.live = null;
+      await new Promise((r) => setTimeout(r, globalThis.__ocmVoiceRetry ?? 500));
+      return turn();
+    }
     toast(e.message || 'Voice input failed', 3500);
     return show('paused', '');
   } finally {
@@ -37,9 +44,10 @@ async function turn() {
     level(0);
   }
   if (!V.active) return;
+  V.busy = 0;
   if (!text) {
     V.silences++;
-    if (V.silences >= 2) return show('paused', '');
+    if (V.silences >= MAX_SILENCES) return show('paused', '');
     return turn();
   }
   V.silences = 0;
@@ -49,6 +57,7 @@ async function turn() {
 
 /** Send what was said and read the new replies aloud as they arrive, then listen again. */
 async function converse(text) {
+  const mine = (V.gen = (V.gen || 0) + 1); // interrupted or ended: this loop is over, though nothing was being said (decision 596)
   const conv = state.current;
   const from = conv.messages.length;
   input.value = text;
@@ -59,7 +68,7 @@ async function converse(text) {
   const saidOf = new Map(); // message → how much of its filtered text (dialogue only / no actions) has been said
   let idle = 0;
   for (;;) {
-    if (!V.active) return;
+    if (!V.active || V.gen !== mine) return;
     // decision 509: another chat opened – voice mode ends (it stayed on "Thinking" or "Speaking" with nothing to stop)
     if (state.current !== conv) {
       end();
@@ -89,7 +98,10 @@ async function converse(text) {
         saidOf.set(m, whole ? whole.length : all.length);
       } else {
         const chunk = m.streaming ? nextSpeakable(body, at) : { text: body.slice(at), upto: body.length };
-        if (!chunk.text.trim()) continue;
+        if (!chunk.text.trim()) {
+          if (!m.streaming) spoken.set(m, chunk.upto); // only blank lines were left: it is all said (it waited for them for ever)
+          continue;
+        }
         spoken.set(m, chunk.upto);
         words = speechText(chunk.text, {});
       }
@@ -97,7 +109,7 @@ async function converse(text) {
       said = true;
       show('speaking', null);
       const how = await say(words, personaById(m.personaId) || chatPersona(conv));
-      if (how === 'stopped' || !V.active) return; // interrupted: the tap handler takes over
+      if (how === 'stopped' || !V.active || V.gen !== mine) return; // interrupted: the tap handler takes over
       break; // look again: more may have arrived meanwhile
     }
     if (said) continue;
@@ -126,12 +138,14 @@ async function start() {
   if (!V.inline) toast('Without the microphone permission, each turn uses Android’s listening screen', 3500);
   V.active = true;
   V.silences = 0;
+  V.busy = 0;
   ui().hidden = false;
   document.body.classList.add('voice-on');
   $('#vm-who').textContent = chatPersona()?.name || 'Assistant';
   turn();
 }
 function end() {
+  V.gen = (V.gen || 0) + 1;
   V.active = false;
   V.live?.stop();
   stopSpeaking();
@@ -143,6 +157,7 @@ hooks.startVoice = start;
 
 $('#vm-orb').onclick = () => {
   if (V.phase === 'speaking') {
+    V.gen++;
     stopSpeaking();
     if (state.runs.has(state.current?.id)) stopStream();
     V.silences = 0;

@@ -1,6 +1,9 @@
 // Read replies aloud and dictate messages. On Android this uses the native Speech plugin (Android's
 // text-to-speech + the system speech recognizer); in a browser, the Web Speech API where it exists.
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import { voiceAsSpeech } from './voicetag.js';
+import { ELEVEN, ELEVEN_LABEL, elevenAudio, elevenSpeak, elevenVoiceOr, elevenVoices, isElevenVoice, speechPieces } from './elevenlabs.js';
+import { turnEnd } from './turnend.js';
 
 const native = globalThis.__ocmSpeech || (Capacitor.isNativePlatform() ? registerPlugin('Speech') : null); // tests put a stand-in in
 const WebRecognition = typeof window !== 'undefined' ? window.SpeechRecognition || window.webkitSpeechRecognition : null;
@@ -20,11 +23,33 @@ native?.addListener('speechDone', (e) => ended(e.id, e.how));
 
 export const isSpeaking = () => !!current;
 
+// a character with a phone voice of its own keeps it when ElevenLabs is the engine for everyone else
+const online = (engine, voice) => engine === ELEVEN && (!voice || isElevenVoice(voice));
+let onFallback = null;
+/** fn(message): an online voice failed and the phone's own voice reads instead. */
+export const setVoiceFallback = (fn) => (onFallback = fn);
+
 /** Speak `text` (stops anything already being read). onEnd(how) fires when it finishes or is stopped. */
 export async function speak(text, { rate = 1, pitch = 1, onEnd, voice = null, engine = null } = {}) {
   stopSpeaking();
   const id = 's' + ++seq;
   current = { id, onEnd };
+  if (online(engine, voice)) {
+    current.stop = elevenSpeak(text, {
+      voice,
+      rate,
+      onEnd: (how) => ended(id, how),
+      onFail: (e) => {
+        if (current?.id !== id) return;
+        onFallback?.(e.message);
+        current = null;
+        speak(text, { rate, pitch, onEnd }).catch(() => onEnd?.('error'));
+      },
+    });
+    return;
+  }
+  if (engine === ELEVEN) engine = null;
+  if (isElevenVoice(voice)) voice = null;
   if (native) {
     try {
       await native.speak({ text, rate, pitch, id, voice: voice || undefined, engine: engine || undefined });
@@ -47,9 +72,27 @@ export async function speak(text, { rate = 1, pitch = 1, onEnd, voice = null, en
 export function stopSpeaking() {
   if (!current) return;
   const id = current.id;
+  if (current.stop) return current.stop();
   if (native) native.stop().catch(() => {});
   else window.speechSynthesis?.cancel();
   ended(id, 'stopped');
+}
+
+/** Can the voice write what it says to a file (decision 568)? On the phone; a browser's voice cannot. */
+export const canMakeClip = (engine = null, voice = null) => online(engine, voice) || typeof native?.clip === 'function';
+/** The words as a sound file (WAV bytes, or MP3 from ElevenLabs), kept on the phone so the same words are not made twice. */
+export async function makeClip(text, { rate = 1, voice = null, engine = null } = {}) {
+  if (online(engine, voice)) {
+    const v = await elevenVoiceOr(voice);
+    const parts = [];
+    for (const piece of speechPieces(text)) parts.push(await elevenAudio(piece, v));
+    return new Uint8Array(await new Blob(parts).arrayBuffer()); // MP3 pieces play on as one
+  }
+  const r = await native.clip({ text, rate, voice: voice || undefined, engine: engine && engine !== ELEVEN ? engine : undefined });
+  const bin = atob(r.data);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
 }
 
 /** Dictate: resolves the recognised text ('' when cancelled). */
@@ -84,23 +127,47 @@ const unsub = () => {
 };
 /**
  * Listen once, without a dialog. onPartial(text) while you talk, onLevel(0..1) for the meter.
+ * The phone's recogniser waits for silence, which never comes beside a TV or a fan: what is said ends when the WORDS pause
+ * for `pause` ms, noise or not (turnend.js, decision 587).
  * → { promise: text ('' after silence), stop() }.
  */
-export function listenLive({ lang, onPartial, onLevel } = {}) {
+export function listenLive({ lang, onPartial, onLevel, pause = 1800 } = {}) {
   let stop = () => {};
+  let finish = () => stop(); // end it, but let the recogniser hand over its last words
+  const turn = turnEnd({ pause });
+  const heard = (t) => (turn.words(t), onPartial?.(t));
+  const watch = setInterval(() => turn.over() && (clearInterval(watch), finish()), 150);
   const promise = new Promise((resolve, reject) => {
     if (native?.startLive) {
       unsub();
       let last = '';
-      const done = (fn) => (unsub(), fn());
+      let late = 0;
+      let over = false;
+      // settled once: a late Stop must not close the next turn's listening, which shares the recogniser (decision 596)
+      const done = (fn) => {
+        if (over) return;
+        over = true;
+        clearTimeout(late);
+        unsub();
+        fn();
+      };
       liveSubs.push(
-        native.addListener('livePartial', (e) => ((last = e.text || last), onPartial?.(last))),
-        native.addListener('liveLevel', (e) => onLevel?.(Math.max(0, Math.min(1, (Number(e.rms) + 2) / 12)))),
+        native.addListener('livePartial', (e) => ((last = e.text || last), heard(last))),
+        native.addListener('liveLevel', (e) => {
+          const x = Math.max(0, Math.min(1, (Number(e.rms) + 2) / 12));
+          turn.level(x);
+          onLevel?.(x);
+        }),
         native.addListener('liveResult', (e) => done(() => resolve(String(e.text || last || '')))),
         native.addListener('liveEnd', (e) => done(() => (e.error === 'silence' ? resolve(last) : reject(new Error(`Voice input failed (${e.error})`))))),
       );
-      stop = () => (native.stopLive().catch(() => {}), done(() => resolve(last)));
-      native.startLive({ lang: lang || undefined }).catch((e) => done(() => reject(e)));
+      stop = () => over || (native.stopLive().catch(() => {}), done(() => resolve(last)));
+      if (native.finishLive)
+        finish = () => {
+          native.finishLive().catch(() => {});
+          late = setTimeout(() => stop(), 1500); // it had nothing more to say (a promise settles once)
+        };
+      native.startLive({ lang: lang || undefined, pause }).catch((e) => done(() => reject(e)));
       return;
     }
     if (!WebRecognition) return reject(new Error('Voice input is not available here'));
@@ -111,13 +178,14 @@ export function listenLive({ lang, onPartial, onLevel } = {}) {
     let text = '';
     r.onresult = (e) => {
       text = Array.from(e.results).map((x) => x[0].transcript).join(' ');
-      onPartial?.(text);
+      heard(text);
     };
     r.onerror = (e) => (e.error === 'no-speech' || e.error === 'aborted' ? resolve(text) : reject(new Error(e.error || 'Voice input failed')));
     r.onend = () => resolve(text);
     stop = () => r.stop();
     r.start();
   });
+  promise.catch(() => {}).then(() => clearInterval(watch));
   return { promise, stop: () => stop() };
 }
 
@@ -218,7 +286,7 @@ export function spokenMath(tex) {
  * dialogueOnly: in roleplay, read just the quoted speech (falls back to everything if there is none).
  */
 export function speechText(md, { dialogueOnly = false, skipActions = false, strict = false } = {}) {
-  let t = String(md || '');
+  let t = voiceAsSpeech(md); // a voice message's words are something said (decision 568)
   // *actions* (roleplay narration between single asterisks) left out; **bold** is kept
   if (skipActions) t = t.replace(/\*\*([^*\n]+)\*\*/g, '\u0001$1\u0001').replace(/(^|[^*])\*[^*\n]+\*(?!\*)/g, '$1 ').replace(/\u0001/g, '');
   t = t
@@ -255,6 +323,16 @@ export function speechText(md, { dialogueOnly = false, skipActions = false, stri
  * On Android, "engines" are TTS apps (Google, Samsung, a voice-cloning app like CloneTTS…).
  */
 export async function listVoices(engine = null) {
+  const r = await phoneVoices(engine === ELEVEN ? null : engine);
+  const engines = [...(r.engines || []), { name: ELEVEN, label: ELEVEN_LABEL }];
+  if (engine !== ELEVEN) return { ...r, engines };
+  try {
+    return { ...r, engines, engine, voices: await elevenVoices() };
+  } catch (e) {
+    return { ...r, engines, engine, voices: [], error: e.message };
+  }
+}
+async function phoneVoices(engine) {
   if (native) return native.voices({ engine: engine || undefined });
   const get = () => window.speechSynthesis?.getVoices?.() || [];
   let vs = get();

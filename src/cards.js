@@ -263,6 +263,7 @@ export function personaToCard(p, lorebook) {
                   sticky: Number(e.sticky) || 0,
                   cooldown: Number(e.cooldown) || 0,
                   delay: Number(e.delay) || 0,
+                  ...(e.group ? { group: e.group, group_weight: Number(e.groupWeight ?? 100) } : {}),
                   ...(e.recurse === false ? { prevent_recursion: true } : {}),
                   ...(e.excludeRecursion ? { exclude_recursion: true } : {}),
                 },

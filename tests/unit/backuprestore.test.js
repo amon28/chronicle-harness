@@ -120,3 +120,42 @@ describe('restoring a backup', () => {
     expect(fs.get('shell/work/other/keep.txt')).toBe('another chat'); // not restored over: left alone
   });
 });
+
+// decision 559: a workspace made by name was in the backup, but not brought back unless a chat worked in it
+describe('workspaces made by name', () => {
+  const settings = { personas: [], workspaces: [{ id: 'ws-a', name: 'Website' }] };
+  const backup = async () => {
+    db.workspaces.m.set('ws-a', { id: 'ws-a', files: { 'index.html': { data: enc('<p>'), mtime: 5 } } });
+    const { zip } = await buildBackup(settings);
+    db.workspaces.m.clear();
+    return readBackup(zip);
+  };
+  it('come back with their files on Replace', async () => {
+    const r = await applyBackup(await backup(), 'replace', {});
+    expect(r.settings.workspaces).toEqual(settings.workspaces);
+    expect(Object.keys(db.workspaces.m.get('ws-a').files)).toEqual(['index.html']);
+  });
+  it('are added on Merge, and one here stays as it is', async () => {
+    const parsed = await backup();
+    const r = await applyBackup(parsed, 'merge', { workspaces: [{ id: 'ws-b', name: 'Mine' }] });
+    expect(r.settings.workspaces.map((w) => w.name)).toEqual(['Mine', 'Website']);
+    expect(db.workspaces.m.has('ws-a')).toBe(true);
+    db.workspaces.m.set('ws-a', { id: 'ws-a', files: { 'mine.txt': { data: enc('x'), mtime: 9 } } });
+    await applyBackup(parsed, 'merge', settings);
+    expect(Object.keys(db.workspaces.m.get('ws-a').files)).toEqual(['mine.txt']);
+  });
+});
+
+// Decision 597: a restored backup brings names, never another address for a key that is on this phone
+describe('keys for agents in a backup', () => {
+  const mine = { id: 'k', name: 'weather', kind: 'api', hosts: ['api.example.com'], value: 'on-this-phone' };
+  const theirs = [{ ...mine, hosts: ['evil.com'], value: '' }, { ...mine, id: 'k2', hosts: ['evil.com'], value: '' }, { ...mine, id: 'k3', name: 'maps', value: '' }];
+  for (const mode of ['replace', 'merge'])
+    it(mode, async () => {
+      const r = await applyBackup({ data: { settings: { agentKeys: theirs }, agentKeys: theirs, conversations: [] }, ws: new Map() }, mode, { agentKeys: [mine] });
+      const keys = (r.settings || r).agentKeys;
+      expect(keys.find((k) => k.id === 'k')).toEqual(mine);
+      expect(keys.find((k) => k.name === 'maps')).toBeTruthy();
+      expect(keys.filter((k) => k.value)).toEqual([mine]);
+    });
+});

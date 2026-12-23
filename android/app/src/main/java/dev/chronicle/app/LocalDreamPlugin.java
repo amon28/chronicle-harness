@@ -334,6 +334,10 @@ public class LocalDreamPlugin extends Plugin {
      */
     private String startServer(String kind, String name, String npuName, int w, int h) throws Exception {
         turbo.stop(); // one NPU engine at a time (decision 324)
+        // the 4× upscaler (a process of its own) goes before SDXL or a DiT model is loaded beside it: "4× sharper" then
+        // UltraFix is the usual way, and both on the NPU at 4096² is the most memory this app asks for. Here, so loading
+        // a model ahead of the picture (439) does it too (decision 565)
+        if ("sdxl".equals(kind) || "anima".equals(kind) || isDit(kind)) stopUpscaler();
         if ("sdxl".equals(kind)) {
             startSdxl(name);
             return serverBackend; // an imported SDXL may be the MNN build, on the CPU (decision 318)
@@ -2044,9 +2048,6 @@ public class LocalDreamPlugin extends Plugin {
             // local-dream's own pipeline (all but the DiT models, and not UltraFix's tiles): its events followed (decision 355)
             StepTimes.Track track = isDit(kind) || body.optBoolean("ultrafix") ? null : new StepTimes.Track();
             try {
-                // the 4× upscaler (a process of its own) goes before SDXL or a DiT model is loaded beside it: "4× sharper"
-                // then UltraFix is the usual way, and both on the NPU at 4096² is the most memory this app asks for
-                if ("sdxl".equals(kind) || "anima".equals(kind) || isDit(kind)) stopUpscaler();
                 // decision 487: what the engine does, for the next start if the app ends meanwhile
                 DreamState.begin(getContext(), npuName.isEmpty() ? name : npuName, kind, body.optInt("width"), body.optInt("height"), 0, "starting", availRam(), totalRam());
                 backend = startServer(kind, name, npuName, body.getInt("width"), body.getInt("height"));

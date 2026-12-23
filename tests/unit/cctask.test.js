@@ -4,7 +4,7 @@ import { describe, it, expect } from 'vitest';
 import { toolDefs, toolsSystemPrompt } from '../../src/tools.js';
 import { applyToolset, TOOL_GROUPS } from '../../src/toolset.js';
 import { ccEnabled, crossTools, listModelsText, mcpToolList } from '../../src/cctools.js';
-import { ccTaskInfo, claudeCodeDefs, ORIGIN_MODEL, progressLine, runClaudeCodeTask, runClaudeCodeTool, taskSystemPrompt } from '../../src/cctask.js';
+import { ANTIGRAVITY, ccTaskInfo, claudeCodeDefs, ORIGIN_MODEL, progressLine, runClaudeCodeTask, runClaudeCodeTool, taskSystemPrompt } from '../../src/cctask.js';
 import { helperMayUse, helperToolDefs } from '../../src/subagent.js';
 import { SCRIPT_BLOCKED } from '../../src/runscript.js';
 import { isWriteCall, asksFirst } from '../../src/planmode.js';
@@ -151,6 +151,25 @@ const runner = (client, extra = {}) =>
   runClaudeCodeTask({ client, watch: (sid, fn) => (fn ? client.watchers.set(sid, fn) : client.watchers.delete(sid)), permit: (sid, fn) => (fn ? client.permits.set(sid, fn) : client.permits.delete(sid)), ask: async () => 'Allow', cwd: '/chats/c1', task: 'Build it', ...extra });
 
 describe('the hidden-session runner', () => {
+  it('Antigravity as a tool (decision 590): its own name, limits and switches; its instructions on top of the task', async () => {
+    const info = ccTaskInfo({ on: true, ready: READY });
+    const d = toolDefs({ ...ALL, antigravity: info }).find((x) => x.function.name === 'antigravity');
+    expect(JSON.stringify(d)).not.toMatch(/Claude/);
+    expect(names(toolDefs({ ...ALL, claudecode: info }))).not.toContain('antigravity');
+    expect(toolsSystemPrompt({ ...ALL, antigravity: info }, 0)).toMatch(/antigravity hands the task/);
+    expect(helperMayUse('antigravity', 'full')).toBe(false);
+    expect(ccEnabled({ ...ALL, antigravity: info }, true).antigravity).toBe(false);
+    expect(isWriteCall('antigravity', {})).toBe(true);
+    expect(SCRIPT_BLOCKED.has('antigravity')).toBe(true);
+    expect(PERMISSION_TOOLS.some(([k]) => k === 'antigravity')).toBe(true);
+    const client = fakeClient(({ end }) => end());
+    client.takesSystemPrompt = false;
+    await runner(client, { systemPrompt: 'SP', name: 'Antigravity' });
+    expect(client.calls.find((c) => c[0] === 'prompt')[1]).toBe('[How to work here]\nSP\n\n[Your task]\nBuild it');
+    const r = await runClaudeCodeTool({ task: 'x' }, { claudeCode: () => { throw new Error('not this one'); }, antigravity: async () => ({ text: 'ok', steps: [], stopReason: 'end_turn' }) }, ANTIGRAVITY);
+    expect(r.result).toBe("ok\n\n[Antigravity, on the user's Google account]");
+    expect((await runClaudeCodeTool({ task: 'x' }, { claudeCodeWhy: 'Claude Code does not run here.' }, ANTIGRAVITY)).result).toBe('Antigravity does not run here.');
+  });
   it('progress, a permission question forwarded, the final text, the session closed', async () => {
     const seen = [];
     const asked = [];
@@ -235,5 +254,21 @@ describe('the claude_code tool result', () => {
     expect((await runClaudeCodeTool({ task: 'x' }, {})).ok).toBe(false);
     await expect(runClaudeCodeTool({}, { claudeCode: async () => ({}) })).rejects.toThrow(/task is required/);
     expect(taskSystemPrompt({ cwd: '/chats/c1', toolsLine: 'TOOLS' })).toMatch(/working for another AI assistant[\s\S]*\/chats\/c1[\s\S]*TOOLS$/);
+  });
+});
+
+describe('background jobs on Antigravity (decision 594)', () => {
+  it('an agent model is told apart from the list’s own; learning still has its fallbacks', async () => {
+    const { isAgentModel, isAgyModel, isCcModel, setCcTextRunner, streamChat } = await import('../../src/api.js');
+    const { learnCandidates } = await import('../../src/memory.js');
+    expect([isAgyModel('agy:default'), isCcModel('agy:default'), isAgentModel('agy:x'), isAgentModel('claude-code:x'), isAgentModel('glm')]).toEqual([true, false, true, true, false]);
+    const list = learnCandidates([{ id: 'glm-5-flash', name: 'x' }], 'agy:default', 'chat-model');
+    expect(list[0]).toBe('agy:default');
+    expect(list.length).toBeGreaterThan(1);
+    const seen = [];
+    setCcTextRunner((job, h) => (seen.push([job.value, job.agy]), queueMicrotask(() => h.onDone?.()), { cancel() {} }));
+    for (const model of ['agy:gemini-x', 'claude-code:sonnet']) await new Promise((res) => streamChat({}, { model, messages: [{ role: 'user', content: 'a' }], sessionId: 's' }, { onDone: res, onError: res }));
+    expect(seen).toEqual([['gemini-x', true], ['sonnet', false]]);
+    setCcTextRunner(null);
   });
 });

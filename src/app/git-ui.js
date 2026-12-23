@@ -5,6 +5,7 @@ import { bytesRequest } from '../api.js';
 import { repo, httpClient } from '../git.js';
 import { sandbox, saveWorkspace, sessionChanges } from '../sandbox.js';
 import { freshGithub } from '../github.js';
+import { repoOf } from '../ciwatch.js';
 import { wsKey } from '../shellfs.js';
 import { changeList } from '../planmode.js';
 import { lineDiff, collapseDiff } from '../diff.js';
@@ -188,6 +189,8 @@ $('#git-push').onclick = async () => {
     const ref = await r.push({ http, token: await liveToken() });
     await saveStore(conv.id);
     status(`✓ Pushed ${ref} to ${url.replace(/^https:\/\//, '')}`);
+    const repoName = repoOf(url);
+    if (repoName) hooks.ciFollow?.(conv, [{ repo: repoName, branch: String(ref).replace(/^refs\/heads\//, ''), sha: (await r.log(1))[0]?.oid || '' }]); // decision 591
     render();
   } catch (e) {
     status('✗ ' + e.message);

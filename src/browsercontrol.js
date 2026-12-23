@@ -4,6 +4,7 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { unsafe } from './websearch.js';
 import { lanHostOf } from './lan.js';
+import { passwordFor } from './agentkeys.js';
 import { STATE_DUMP, STATE_LOAD } from './pagestate.js';
 import { bridgeBytes } from './bridgebytes.js';
 import { PIN_VH, UNPIN_VH, FREEZE_WINDOW, THAW_WINDOW } from './vhpin.js';
@@ -641,6 +642,7 @@ export const browserDefs = () => [
           height: { type: 'integer', description: 'For viewport: page height in px' },
           mobile: { type: 'boolean', description: 'For viewport: phone user agent' },
           clear: { type: 'boolean', description: 'For console: empty the log after reading' },
+          secret: { type: 'string', description: 'For type, instead of text: the name of a password the user saved (saved_keys). The app types it into the password field, only on its own site; you never see it. Type the user name with text first' },
           text: { type: 'string', description: 'For type: what to enter (or the option to pick in a dropdown). For storage / cookies: the value to set. For dialog: the answer typed into a prompt() box' },
           submit: { type: 'boolean', description: 'For type: press Enter afterwards' },
           paths: { type: 'array', items: { type: 'string' }, description: 'For upload: workspace files to put into the page\'s file field (like Playwright setInputFiles). The page gets a File made from the workspace bytes (right name, type, size and date) and can read or post it normally; no file picker opens and there is no real path (input.value is the browser\'s usual C:\\fakepath\\name). Give the file field\'s number or selector; without one the first file field is used. On a drop zone the files are dropped.' },
@@ -863,6 +865,9 @@ export async function closeBrowser(id) {
   S.tabNo = 0;
   S.prevSnaps = null;
   if (S.net) S.netGone = true;
+  S.routed = false;
+  S.scripted = '';
+  S.secretTyped = false;
   S.net = null; // the phone's browser forgets its routes and offline mode with the page
   S.seq = (S.seq | 0) + 1;
   if (!S.openUrl) return;
@@ -1137,6 +1142,8 @@ async function runAction(args, ctx, S, api, N) {
       await api.open({ ...o, ...v, ...hd, ...ab });
     }
     S.tabSeq = null; // counted from this page on
+    S.scripted = S.routed ? 'route' : '';
+    S.secretTyped = false;
     S.openUrl = url;
     ping();
     S.lastPage = { url, view: args.view === 'desktop' ? 'desktop' : 'mobile' };
@@ -1261,6 +1268,18 @@ async function runAction(args, ctx, S, api, N) {
       say('Attaching files…');
       actNote = await pg(api, `window.__ocmB.upload(${T(args)},${JSON.stringify(files)})`);
       await settle(api, 800);
+    } else if (action === 'type' && args.secret) {
+      // a saved password (decision 597): where the page is comes from the phone's browser, not from the page (which could
+      // lie to its own scripts); a page the agent has run scripts or made-up answers on could hand the value back to it
+      if (S.scripted) throw new Error(`A saved password is not typed on a page where ${S.scripted} was used. Open the sign-in page again (open or reload), then type it first.`);
+      const at = async () => (api.status ? (await api.status().catch(() => null))?.url : '') || '';
+      const p = await passwordFor(args.secret, await at(), ctx);
+      say('Typing the saved password…');
+      p.check(await at()); // the user may have taken a while to answer
+      S.secretTyped = true;
+      await pg(api, `window.__ocmB.typeSecret(${T(args)},${JSON.stringify(p.value)},${!!args.submit},${JSON.stringify(p.hosts)})`);
+      if (args.submit) actNote = await settleNav(api, 1200, S);
+      else await settle(api, 300);
     } else if (action === 'type' || action === 'select') {
       say('Typing…');
       await pg(api, `window.__ocmB.type(${T(args)},${JSON.stringify(String(args.text ?? ''))},${!!args.submit},${!!args.force})`);
@@ -1386,6 +1405,7 @@ async function runAction(args, ctx, S, api, N) {
       const v = await pg(api, `JSON.stringify(window.__ocmB.cookies(${JSON.stringify(String(args.op || 'get'))},${JSON.stringify(String(args.key ?? ''))},${JSON.stringify(String(args.text ?? ''))}))`);
       return data('cookies the page can see (HttpOnly sign-in cookies are hidden from scripts)', v);
     } else if (action === 'forward' || action === 'reload') {
+      if (action === 'reload') Object.assign(S, { scripted: S.routed ? 'route' : '', secretTyped: false });
       await run(api, `window.__ocmB.${action}()`);
       await settle(api, 1000);
     } else if (action === 'viewport') {
@@ -1445,6 +1465,8 @@ async function runAction(args, ctx, S, api, N) {
         actNote = [actNote, await settleNav(api, 500, S)].filter(Boolean).join('\n'); // Enter may submit a form
       }
     } else if (action === 'eval') {
+      if (S.secretTyped) throw new Error('A saved password was typed on this page, so no script runs on it: open or reload the page first (the sign-in stays).');
+      S.scripted = 'eval';
       say('Running a script in the page…');
       const code = String(args.script || '').trim();
       if (!code) throw new Error('eval needs a script');
@@ -1663,6 +1685,8 @@ async function runAction(args, ctx, S, api, N) {
           const json = r && typeof r.body === 'object' && r.body !== null;
           return { pattern: String(r?.pattern || r?.url || ''), status: Number(r?.status) || 200, body: json ? JSON.stringify(r.body) : String(r?.body ?? ''), type: String(r?.type || r?.content_type || (json ? 'application/json' : 'text/plain')), headers: r?.headers && typeof r.headers === 'object' ? r.headers : {} };
         }).filter((r) => r.pattern);
+        if (routes.length || S.routed) S.scripted = 'route';
+        S.routed = !!routes.length || (args.routes === undefined && !!S.routed);
         const r = await api.route({ ...(args.routes !== undefined ? { routes } : {}), ...(args.offline !== undefined ? { offline: !!args.offline } : {}) });
         const now = Array.isArray(r?.routes) ? r.routes : routes;
         lines.push(now.length ? `Requests answered by you (until the browser is closed):\n${now.map((x) => `- address with "${x.pattern}" → HTTP ${x.status}${x.hits ? ` (answered ${x.hits}×)` : ''}`).join('\n')}` : 'No requests are answered by you.');

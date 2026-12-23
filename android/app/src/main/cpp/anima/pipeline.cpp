@@ -555,14 +555,14 @@ bool Pipeline::fillSlots(const std::vector<LoraUse> &loras, const std::atomic<bo
     // 256; and, for a model grown from Anima's 28 blocks, where a 28-block LoRA's blocks go (decision 554)
     float s = 256.f;
     std::vector<int> map;
+    std::string text;
     if (FILE *f = fopen((dir_ + "/lora_slots.json").c_str(), "rb")) {
-        std::string text;
         char buf[4096];
         size_t n;
         while ((n = fread(buf, 1, sizeof buf, f)) > 0 && text.size() < (1u << 20)) text.append(buf, n);
         fclose(f);
-        if (!slotsConfig(text, modelBlocks, &s, &map, err)) return false;
     }
+    if (!slotsConfig(text, modelBlocks, &s, &map, err)) return false;
     LoraSet set;
     set.setModel(modelBlocks, map);
     if (!set.load(loras, err)) return false;

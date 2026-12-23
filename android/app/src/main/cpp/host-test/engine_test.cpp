@@ -106,6 +106,143 @@ int main(int argc, char **argv) {
         remove(gemma.c_str());
         remove(own.c_str());
     }
+    if (argc > 3 && std::string(argv[2]) == "keep") {
+        // decision 562: argv: model keep folder. Another chat, or the model let go: the first chat's memory comes back
+        LoadOpts b;
+        b.n_ctx = 4096;
+        b.n_threads = 4;
+        b.draft = 3;
+        std::string err;
+        const std::string dir = argv[3];
+        const char *w[] = {"river", "stone", "walked", "slowly", "under", "the", "old", "bridge", "and", "found", "seven", "lanterns", "near", "a", "quiet", "door"};
+        auto story = [&](unsigned r, int n) {
+            std::string t;
+            for (int i = 0; i < n; i++) r = r * 1103515245 + 12345, t += w[(r >> 16) & 15], t += i % 13 == 12 ? ". " : " ";
+            return t;
+        };
+        auto files = [&] {
+            int n = 0;
+            FILE *p = popen(("ls '" + dir + "' 2>/dev/null | wc -l").c_str(), "r");
+            if (p) { if (fscanf(p, "%d", &n) != 1) n = -1; pclose(p); }
+            return n;
+        };
+        std::vector<ChatMsg> A = {{"system", "You are a storyteller."}, {"user", story(1, 700) + "\nContinue the story in one sentence."}}, B = {{"user", story(99, 700) + "\nName one thing in it."}};
+        Engine *x = load(path, b, err);
+        if (!x) { printf("load failed: %s\n", err.c_str()); return 1; }
+        CHECK(!keep(x), "without a folder nothing is kept");
+        keep_in(x, dir);
+        Turn a = ask(x, A, 24);
+        std::vector<ChatMsg> A2 = A;
+        A2.push_back({"assistant", a.text});
+        A2.push_back({"user", "And then?"});
+        ask(x, B, 12);
+        CHECK(files() == 2, "another chat: the first one's memory is kept (%d files)", files());
+        Turn back = ask(x, A2, 24);
+        printf("  back: %s\n", back.figures.c_str());
+        CHECK(back.figures.find("broughtBack") != std::string::npos && num(back.figures, "reused") * 10 > num(a.figures, "prompt") * 9, "back in the first chat only the new message is read (%ld of %ld)", num(back.figures, "reused"), num(back.figures, "prompt"));
+        CHECK(files() == 4, "and the other chat's is kept (%d files)", files());
+        // a side request never touches the kept chats
+        GenOpts sg;
+        sg.temp = 0;
+        sg.max_out = 8;
+        sg.side = true;
+        std::string sf = generate(x, B, sg, [](const std::string &) {});
+        CHECK(sf.find("broughtBack") == std::string::npos && files() == 4, "a side request keeps and brings back nothing");
+        CHECK(keep(x) && !keep(x), "kept before the model is let go, once");
+        std::vector<ChatMsg> Z = {{"user", story(42, 700) + "\nName one thing."}};
+        Engine *del = load(path, b, err);
+        keep_in(del, dir + "-deleted");
+        ask(del, Z, 8);
+        keep_not(del);
+        CHECK(!keep(del), "a deleted chat still in memory is not kept");
+        free_engine(del);
+        CHECK(files() == 4, "the same chat, longer, takes its earlier one's place (%d files)", files());
+        std::vector<ChatMsg> A3 = A2;
+        A3.push_back({"assistant", back.text});
+        A3.push_back({"user", "How does it end?"});
+        free_engine(x);
+        x = load(path, b, err);
+        keep_in(x, dir);
+        Turn next = ask(x, A3, 24);
+        printf("  after a new start: %s\n", next.figures.c_str());
+        CHECK(num(next.figures, "reused") * 10 > num(back.figures, "prompt") * 9, "after the model was let go and loaded again too (%ld of %ld)", num(next.figures, "reused"), num(next.figures, "prompt"));
+        Engine *cold = load(path, b, err);
+        ask(cold, A, 24), ask(cold, A2, 24);
+        Turn c = ask(cold, A3, 24);
+        CHECK(c.text == next.text, "and it answers as an engine that never let go does [%s] [%s]", next.text.c_str(), c.text.c_str());
+        // a file cut short, or for another context length: read again, not trusted
+        free_engine(x);
+        CHECK(system(("for f in '" + dir + "'/*.mem; do truncate -s -100 \"$f\"; done").c_str()) == 0, "(files cut short)");
+        x = load(path, b, err);
+        keep_in(x, dir);
+        Turn cut = ask(x, A3, 24);
+        CHECK(cut.figures.find("broughtBack") == std::string::npos && cut.figures.find("error") == std::string::npos && files() == 0, "a file cut short is thrown away and the chat read again (%d files)", files());
+        keep(x);
+        free_engine(x);
+        CHECK(system(("for f in '" + dir + "'/*.chat; do truncate -s -100 \"$f\"; done").c_str()) == 0, "(the other file cut short)");
+        x = load(path, b, err);
+        keep_in(x, dir);
+        const std::string fresh = cut.text; // read in one go, as this one is
+        cut = ask(x, A3, 24);
+        CHECK(cut.figures.find("broughtBack") == std::string::npos && cut.text == fresh, "the other one as well");
+        keep(x);
+        free_engine(x);
+        LoadOpts d = b;
+        d.n_ctx = 3072;
+        x = load(path, d, err);
+        keep_in(x, dir);
+        CHECK(ask(x, A3, 8).figures.find("broughtBack") == std::string::npos, "one made with another context length is not taken");
+        free_engine(x);
+        {
+            // decision 565: a chat past its room, its oldest messages left out: still one chat, kept once
+            const std::string d2 = dir + "-long";
+            auto count = [&] {
+                int n = -1;
+                FILE *p = popen(("ls '" + d2 + "' 2>/dev/null | wc -l").c_str(), "r");
+                if (p) { if (fscanf(p, "%d", &n) != 1) n = -1; pclose(p); }
+                return n;
+            };
+            if (system(("rm -f '" + d2 + "'/*.chat '" + d2 + "'/*.mem").c_str()) != 0) printf("  (nothing to clear)\n");
+            x = load(path, b, err);
+            keep_in(x, d2);
+            std::vector<ChatMsg> L = {{"system", "You are a storyteller."}, {"user", story(11, 300)}, {"assistant", "Go on."}, {"user", story(12, 300)}, {"assistant", "And then?"}, {"user", story(13, 200)}};
+            std::vector<ChatMsg> M = {L[0], L[3], L[4], L[5], {"assistant", "I see."}, {"user", "Name one thing."}};
+            ask(x, L, 4);
+            CHECK(keep(x) && count() == 2, "a long chat is kept (%d files)", count());
+            ask(x, M, 4);
+            CHECK(count() == 2, "its oldest messages left out: its old memory is not kept again (%d files)", count());
+            CHECK(keep(x) && count() == 2, "and the new one takes its place (%d files)", count());
+            ask(x, B, 4);
+            CHECK(keep(x) && count() == 4, "another chat has its own (%d files)", count());
+            free_engine(x);
+        }
+        // a sliding-window model (Gemma): after a side request and a longer chat, going far back reads what is gone again
+        std::vector<ChatMsg> F = {{"user", story(5, 150) + "\nName one thing in this story."}};
+        cold = (free_engine(cold), load(path, b, err));
+        Turn f0 = ask(cold, F, 12);
+        std::vector<ChatMsg> G = F;
+        G.push_back({"assistant", f0.text});
+        G.push_back({"user", story(6, 700) + "\nContinue the story."});
+        Turn g0 = ask(cold, G, 24);
+        generate(cold, {{"user", "Give a three word title for a story about a bridge."}}, sg, [](const std::string &) {});
+        G.push_back({"assistant", g0.text});
+        G.push_back({"user", story(7, 60) + "\nWhat happens next?"});
+        ask(cold, G, 24);
+        Turn f1 = ask(cold, F, 12);
+        printf("  far back: %s\n", f1.figures.c_str());
+        const bool swa = info(cold).find("\"swa\":true") != std::string::npos;
+        CHECK(f1.text == f0.text && (!swa || num(f1.figures, "reused") == 0), "after a side request, going back to the first message answers as before [%s] [%s]", f1.text.c_str(), f0.text.c_str());
+        // near the end nothing is lost
+        std::vector<ChatMsg> H = G;
+        H.back().content = "What happens next, then?";
+        ask(cold, G, 24);
+        generate(cold, {{"user", "Give a three word title for a story about a bridge."}}, sg, [](const std::string &) {});
+        Turn h = ask(cold, H, 24);
+        CHECK(num(h.figures, "reused") * 10 > num(h.figures, "prompt") * 8 || info(cold).find("checkpoints") != std::string::npos, "an edit of the last message still reads only that (%ld of %ld)", num(h.figures, "reused"), num(h.figures, "prompt"));
+        free_engine(cold);
+        printf(failures ? "KEEP FAILED (%d)\n" : "keep ok\n", failures);
+        return failures ? 1 : 0;
+    }
     if (argc > 4 && std::string(argv[2]) == "vision") {
         // decision 544: pictures through the model's vision file. argv: model vision mmproj red.png blue.png [helper]
         auto file = [](const char *p) {
@@ -171,6 +308,15 @@ int main(int argc, char **argv) {
             CHECK(num(c.figures, "drafted") > 0, "the helper guessed in a chat with a picture (%ld drafted, %ld kept)", num(c.figures, "drafted"), num(c.figures, "accepted"));
         }
         free_engine(cold);
+        // decision 562: a picture this engine has seen, in a chat read again: not worked out twice, the same answer
+        ask(x, {{"user", "Say hi."}}, 8);
+        Turn again = ask(x, {u}, 24);
+        printf("  read again: %s\n", again.figures.c_str());
+        CHECK(num(again.figures, "picturesRemembered") > 0 && again.text == t1.text, "a picture seen before is not worked out again, and answered the same [%s]", again.text.c_str());
+        set_vision(x, "");
+        set_vision(x, argv[3]);
+        Turn anew = ask(x, {u}, 24);
+        CHECK(num(anew.figures, "picturesRemembered") < 0 && anew.text == t1.text, "after the vision file changed it is worked out again");
         // bytes that are no picture: left out with a note, no failure
         ChatMsg bad{"user", "Say hello."};
         bad.images = {std::string("not a picture")};

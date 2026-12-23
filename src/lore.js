@@ -6,6 +6,31 @@
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// decision 561: a big lorebook made thousands of regular expressions per message, each run over the whole text. They are
+// kept, and a plain one-word key is looked up in the set of the text's words instead.
+const compiled = new Map();
+function rxOf(source, flags) {
+  const id = flags + '/' + source;
+  let r = compiled.get(id);
+  if (!r) {
+    if (compiled.size > 4000) compiled.clear();
+    compiled.set(id, (r = new RegExp(source, flags)));
+  }
+  return r;
+}
+// lower case as the regular expressions' "i" sees it for a–z (ſ is their only other letter that lower case leaves)
+const lower = (s) => s.toLowerCase().replace(/ſ/g, 's');
+let seen = { text: null };
+/** The text in lower case, and its words (split before lowering: İ becomes two characters, one of them no letter). */
+function scanned(text) {
+  if (seen.text !== text) seen = { text, low: lower(text), words: null };
+  return seen;
+}
+const wordsOf = (text) => {
+  const s = scanned(text);
+  return (s.words ||= new Set(text.split(/[^\p{L}\p{N}_]+/u).map(lower)));
+};
+
 function keyMatches(key, text, { caseSensitive = false, wholeWords = true } = {}) {
   const k = String(key).trim();
   if (!k) return false;
@@ -17,9 +42,13 @@ function keyMatches(key, text, { caseSensitive = false, wholeWords = true } = {}
       return false;
     }
   }
+  // keys in a–z only: other letters have pairs that lower case alone does not bring together (Σ/ς)
+  const plain = /^[\x20-\x7e]+$/.test(k);
+  if (plain && !caseSensitive && wholeWords && /^\w+$/.test(k)) return wordsOf(text).has(k.toLowerCase());
+  if (plain && !scanned(text).low.includes(k.toLowerCase())) return false;
   const flags = caseSensitive ? 'u' : 'iu';
-  if (!wholeWords || /\s/.test(k)) return new RegExp(esc(k), flags).test(text);
-  return new RegExp(`(^|[^\\p{L}\\p{N}_])${esc(k)}(?=$|[^\\p{L}\\p{N}_])`, flags).test(text);
+  if (!wholeWords || /\s/.test(k)) return rxOf(esc(k), flags).test(text);
+  return rxOf(`(^|[^\\p{L}\\p{N}_])${esc(k)}(?=$|[^\\p{L}\\p{N}_])`, flags).test(text);
 }
 
 function entryActive(e, text) {
@@ -41,11 +70,39 @@ function entryActive(e, text) {
   }
 }
 
+const groupsOf = (e) => String(e.group || '').split(',').map((g) => g.trim().toLowerCase()).filter(Boolean);
+/**
+ * Of the entries that start now, one per group (decision 571, SillyTavern's inclusion groups): one that is still on
+ * from before, else one drawn by weight. A group that already has its entry takes no other.
+ */
+function onePerGroup(starting, picked, stuck) {
+  let left = starting;
+  const taken = new Set([...picked].flatMap((h) => groupsOf(h.entry)));
+  const names = new Set(starting.flatMap((h) => groupsOf(h.entry)));
+  for (const g of names) {
+    const inIt = left.filter((h) => groupsOf(h.entry).includes(g));
+    if (!inIt.length) continue;
+    let win = null;
+    if (!taken.has(g)) {
+      win = inIt.find((h) => stuck(h.entry));
+      if (!win) {
+        const weight = (h) => Math.max(0, Number(h.entry.groupWeight ?? 100) || 0);
+        let r = Math.random() * inIt.reduce((n, h) => n + weight(h), 0);
+        win = inIt.find((h) => (r -= weight(h)) < 0) || inIt[0];
+      }
+    }
+    left = left.filter((h) => h === win || !inIt.includes(h));
+  }
+  return left;
+}
+
 /**
  * books: lorebooks; scanText: recent messages (+ draft); opts.budgetTokens.
+ * near: ids of entries whose meaning fits the last messages (decision 571) – they start as if a key was there.
+ * An entry's `group` (names, comma separated): of the entries of one group that start, one is picked, by weight.
  * Returns { before, after, depth: [{depth, role, content}], hits, text } — `text` = before+after (legacy).
  */
-export function activeLore(books, scanText, { budgetTokens = 2048, turn = null, timers = {} } = {}) {
+export function activeLore(books, scanText, { budgetTokens = 2048, turn = null, timers = {}, near = null } = {}) {
   // timed effects (SillyTavern): delay = not before message N; sticky = stays on N messages after it fires;
   // cooldown = can't fire again for N messages after it ends. `timers` is the chat's memory: { [entryId]: { sticky, cooldown } }
   const timed = turn != null;
@@ -63,15 +120,21 @@ export function activeLore(books, scanText, { budgetTokens = 2048, turn = null, 
     // each pass scans what was known before it, so results don't depend on entry order
     const scan = text;
     let added = false;
+    const starting = [];
     for (const h of all) {
       if (picked.has(h)) continue;
       if (step > 0 && h.entry.excludeRecursion) continue; // only the messages can start it, not another entry's text
       if (delayed(h.entry)) continue;
       if (!stuck(h.entry)) {
         if (cooling(h.entry)) continue;
-        if (!entryActive(h.entry, scan)) continue;
+        if (!(step === 0 && near?.has(h.entry.id)) && !entryActive(h.entry, scan)) continue;
         const p = h.entry.probability;
         if (p != null && p < 100 && Math.random() * 100 >= p) continue;
+      }
+      starting.push(h);
+    }
+    for (const h of onePerGroup(starting, picked, stuck)) {
+      if (!stuck(h.entry)) {
         if (timed && (Number(h.entry.sticky) > 0 || Number(h.entry.cooldown) > 0)) {
           const st = Number(h.entry.sticky) || 0;
           const end = turn + st;
@@ -167,6 +230,7 @@ export function importEntry(e, i, prefix) {
     sticky: Number(ext.sticky ?? e.sticky) || 0,
     cooldown: Number(ext.cooldown ?? e.cooldown) || 0,
     delay: Number(ext.delay ?? e.delay) || 0,
+    ...(String(ext.group ?? e.group ?? '').trim() ? { group: String(ext.group ?? e.group).trim(), groupWeight: Number(ext.group_weight ?? e.groupWeight ?? 100) } : {}),
     // SillyTavern's recursion switches (decision 506): its text starts no other entry / only the messages start it
     ...(ext.prevent_recursion || e.preventRecursion ? { recurse: false } : {}),
     ...(ext.exclude_recursion || e.excludeRecursion ? { excludeRecursion: true } : {}),
@@ -203,9 +267,11 @@ export function worldInfoJson(book) {
       sticky: Number(e.sticky) || 0,
       cooldown: Number(e.cooldown) || 0,
       delay: Number(e.delay) || 0,
+      group: e.group || '',
+      groupWeight: Number(e.groupWeight ?? 100),
     };
   });
-  return { name: book.name || 'Lorebook', entries };
+  return { name: book.name || 'Lorebook', entries, ...(book.byMeaning ? { by_meaning: true } : {}) };
 }
 
 /** A lorebook from a card's character_book, an ST World Info JSON ({entries:{…}}), or a V2 book JSON. */
@@ -221,5 +287,6 @@ export function importLorebook(json, fallbackName, id) {
     scanDepth: book.scan_depth || book.scanDepth || 4,
     budgetTokens: book.token_budget || 2048,
     recursive: book.recursive_scanning !== false,
+    ...(book.by_meaning || raw.some((e) => e.vectorized || e.extensions?.vectorized) ? { byMeaning: true } : {}), // SillyTavern marks single entries
   };
 }

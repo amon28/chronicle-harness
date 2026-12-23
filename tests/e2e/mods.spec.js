@@ -144,6 +144,7 @@ test('a mod can be switched off and removed', async ({ app }) => {
 
 test('the guide opens', async ({ app }) => {
   await openMods(app);
+  await app.click('#mods-sheet summary:has-text("From a file or a link")');
   await app.click('#mod-guide-btn');
   await expect(app.locator('#mod-guide-body')).toContainText('mod.tool');
   await expect(app.locator('#mod-guide-body')).toContainText('Permissions');
@@ -187,5 +188,199 @@ test.describe('the assistant writes a mod', () => {
     await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 20000 });
     const tool = (await requests(request)).at(-1).messages.find((m) => m.role === 'tool');
     expect(tool.content).toContain('declined');
+  });
+});
+
+// ---------- decision 581: not only the Mod Builder ----------
+test.describe('any assistant can install a mod', () => {
+  test.use({ appSettings: { prefs: { tools: true, bypassDefault: true } } });
+  const call = `DOCALLS [["load_tools",{"names":["save_mod"]}],["save_mod",{"id":"hi-mod","name":"Hi mod","version":"1.0.0","description":"Adds /hi","permissions":["commands"],"code":"mod.command({ name: 'hi', description: 'Say hi', run: async (t) => ({ toast: 'hi ' + t }) });"}]]`;
+  test('the default assistant: held in load_tools, the install screen in Bypass too, then it runs', async ({ app, request }) => {
+    await app.fill('#input', call);
+    await app.click('#send-btn');
+    await expect(app.locator('#mod-install-sheet')).toHaveClass(/open/, { timeout: 20000 });
+    await expect(app.locator('#mi-meta')).toContainText('written by the assistant');
+    const first = (await requests(request)).find((r) => r.tools?.length);
+    expect(first.tools.map((x) => x.function.name)).not.toContain('save_mod');
+    expect(first.tools.find((x) => x.function.name === 'load_tools').function.description).toContain('save_mod');
+    await app.click('#mi-go');
+    await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 20000 });
+    const out = (await requests(request)).at(-1).messages.filter((m) => m.role === 'tool').map((m) => m.content).join('\n');
+    expect(out).toContain('Installed and running: Hi mod');
+  });
+  test('a scheduled run is refused: nobody is at the install screen', async ({ app, request }) => {
+    await app.evaluate(async (text) => {
+      const t = Date.now();
+      const conv = { id: 'sch-mod', title: 'Nightly', createdAt: t, updatedAt: t, personaId: 'general', messages: [{ role: 'user', content: 'x', at: t }, { role: 'assistant', content: 'ok', personaId: 'general', model: 'glm-5.3', at: t }], schedules: [{ id: 's1', prompt: text, every: 60, next: t + 3600000, createdAt: t }] };
+      await new Promise((res) => { const r = indexedDB.open('chronicle'); r.onsuccess = () => { const tx = r.result.transaction('conversations', 'readwrite'); tx.objectStore('conversations').put(conv); tx.oncomplete = res; }; });
+    }, call);
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    await app.click('#menu-btn');
+    await app.click('.conv-title:has-text("Nightly")');
+    await app.click('#sched-btn');
+    await app.click('#sched-list button:has-text("Run now")');
+    const results = async () => ((await requests(request)).at(-1)?.messages || []).filter((m) => m.role === 'tool').map((m) => m.content).join('\n');
+    await expect.poll(results, { timeout: 20000 }).toContain('Not installed: a mod needs the user');
+    await expect(app.locator('#mod-install-sheet')).not.toHaveClass(/open/);
+  });
+});
+
+// ---------- decision 578 ----------
+const example = async (app, name) => {
+  await app.click(`#mod-examples .menu-item:has-text("${name}")`);
+  await app.click('#mi-go');
+  await expect(app.locator('#mod-list .skill-item', { hasText: name })).toContainText('✓ running');
+};
+const toPanels = async (app) => {
+  await app.click('#chat-more-btn');
+  await app.click('#cm-more');
+  await app.click('#cm-panels');
+};
+test('a theme changes the colours, and removing the mod gives them back', async ({ app }) => {
+  const bg = () => app.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--bg').trim());
+  const before = await bg();
+  await openMods(app);
+  await example(app, 'Sepia theme');
+  expect(['#f6efe0', '#1a150e']).toContain(await bg());
+  await app.click('#mod-list .skill-item input[type=checkbox]');
+  expect(await bg()).toBe(before);
+});
+test('a page the user can tap keeps its list in the mod', async ({ app }) => {
+  await openMods(app);
+  await example(app, 'Checklist');
+  await close(app);
+  await toPanels(app);
+  await app.click('#panel-list .menu-item:has-text("Checklist")');
+  const inner = app.frameLocator('.mod-page').frameLocator('iframe');
+  await inner.locator('#t').fill('Milk');
+  await inner.locator('#add').click();
+  await inner.locator('li').click();
+  await expect(inner.locator('li')).toHaveText('☑ Milk');
+  await app.click('#panel-refresh');
+  await expect(inner.locator('li')).toHaveText('☑ Milk');
+});
+test('a button under a reply asks a model with the mod\'s own setting', async ({ app, request }) => {
+  await openMods(app);
+  await example(app, 'Explain button');
+  await app.locator('#mod-list .skill-item summary .slash-cmd').click();
+  await app.selectOption('#mod-list .mod-settings select', 'a child');
+  await close(app);
+  await send(app, 'hello');
+  await app.locator('.msg.assistant').last().locator('.mod-act').click();
+  await expect(app.locator('#toast')).toContainText('Ready');
+  const r = (await requests(request)).find((x) => JSON.stringify(x.messages[0]).includes('Explain this text to a child'));
+  expect(r).toBeTruthy();
+  await expect(app.locator('.msg.user .mod-act')).toHaveCount(0); // on: 'assistant'
+});
+test('editReply rewrites the reply that is kept; a button beside the box fills it; a setting is read while starting', async ({ app }) => {
+  await openMods(app);
+  await install(app, 'e.js', 'text/javascript', header({ id: 'ed', name: 'Ed', permissions: ['edit', 'buttons', 'chat'] }) + `
+    mod.settings([{ key: 'end', label: 'End with', default: 'THE END' }]);
+    const end = await mod.setting('end');
+    mod.on('editReply', (r) => r.content + ' ' + end);
+    mod.button({ name: 'loud', label: 'Loud', run: ({ draft }) => ({ insert: draft.toUpperCase() }) });`);
+  await expect(app.locator('#mod-list')).toContainText('1 button');
+  await close(app);
+  await send(app, 'hello');
+  await expect(app.locator('.msg.assistant').last()).toContainText('THE END');
+  await app.fill('#input', 'quiet');
+  await app.click('.mod-btn:has-text("Loud")');
+  await expect(app.locator('#input')).toHaveValue('QUIET');
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await app.click('#menu-btn');
+  await app.locator('.conv-item').first().click();
+  await expect(app.locator('.msg.assistant').last()).toContainText('THE END');
+});
+
+// ---------- decision 583 ----------
+const RP = { personas: [{ id: 'assistant', name: 'Assistant', avatar: { emoji: '💬', bg: '#334455' }, prompt: 'You help.' }, { id: 'mira', name: 'Mira', avatar: { emoji: '🧝', bg: '#334455' }, prompt: 'You are Mira.', card: { name: 'Mira', first_mes: 'Hello traveller.' }, rp: true }], prefs: { tools: false, tracker: true } };
+const readyMade = async (app, name) => {
+  await app.click(`#mod-examples .menu-item:has-text("${name}")`);
+  await app.click('#mi-go');
+};
+test('a strip above the message box counts down and folds; a mod\'s own code block is drawn; the ⋮ menu gets its item', async ({ app }) => {
+  await openMods(app);
+  await readyMade(app, 'Focus timer');
+  await install(app, 'b.js', 'text/javascript', header({ id: 'js-count', name: 'Js count', permissions: ['blocks', 'buttons'] }) + `
+    mod.block({ name: 'js', render: (t) => '**' + t.trim().length + ' characters**' });
+    mod.button({ name: 'm', label: 'Say hi', icon: '👋', place: 'menu', run: () => ({ insert: 'hi there' }) });`);
+  await close(app);
+  const strip = app.locator('.mod-strip');
+  const inner = app.frameLocator('.mod-strip .mod-page').frameLocator('iframe');
+  await expect(inner.locator('#t')).toHaveText('Not running');
+  await inner.locator('#b').click();
+  await expect(inner.locator('#t')).toHaveText(/2[45]:\d\d/);
+  await send(app, 'hello');
+  await expect(inner.locator('#t')).toHaveText(/24:\d\d/); // the strip was not started again by the new messages
+  await strip.locator('.mod-strip-bar').click();
+  await expect(strip.locator('.mod-strip-body')).toBeHidden();
+  const reply = app.locator('.msg.assistant').last();
+  await expect(reply.locator('.mod-block')).toHaveText(/\d+ characters/);
+  await expect(reply.locator('.code-wrap pre')).toBeHidden();
+  await reply.locator('[data-diagram-toggle]').click();
+  await expect(reply.locator('.code-wrap pre')).toBeVisible();
+  await app.click('#chat-more-btn');
+  await app.click('#cm-mods .menu-item:has-text("Say hi")');
+  await expect(app.locator('#input')).toHaveValue('hi there');
+});
+test('a mod waits for the one it needs, starts with it and stops without it', async ({ app }) => {
+  await openMods(app);
+  await readyMade(app, 'Fate die');
+  const fate = app.locator('#mod-list .skill-item[data-id="fate-die"]');
+  await expect(fate).toContainText('waiting for “dice” (Dice roller offers it: install it below)');
+  await readyMade(app, 'Dice roller');
+  await expect(fate).toContainText('✓ running');
+  await app.click('#mod-list .skill-item[data-id="dice"] input[type=checkbox]');
+  await expect(fate).toContainText('waiting for “dice” (Dice roller offers it: switch it on)');
+});
+test('the source can be changed in the app, through the install screen; the log is live', async ({ app }) => {
+  await openMods(app);
+  await install(app, 'l.js', 'text/javascript', header({ id: 'logger', name: 'Logger', permissions: [] }) + "console.log('one');");
+  await app.click('#mod-list .skill-item summary .slash-cmd');
+  await app.click('#mod-list button:has-text("Source & logs")');
+  await expect(app.locator('#mod-detail-logs')).toContainText('one');
+  await expect(app.locator('#mod-detail-save')).toBeDisabled();
+  const code = await app.inputValue('#mod-detail-code');
+  await app.fill('#mod-detail-code', code.replace("'one'", "'two'") + "\nsetTimeout(() => mod.log('later'), 800);");
+  await app.click('#mod-detail-save');
+  await app.click('#mi-go');
+  await expect(app.locator('#mod-detail-logs')).toContainText('two');
+  await expect(app.locator('#mod-detail-logs')).toContainText('later');
+});
+test.describe('mods in a roleplay', () => {
+  test.use({ appSettings: RP });
+  test('only there when set so; the die gives the character a note for one reply; the scene is shown and can be changed', async ({ app, request }) => {
+    await openMods(app);
+    await readyMade(app, 'Dice roller');
+    await readyMade(app, 'Fate die');
+    await readyMade(app, 'Scene strip');
+    await install(app, 's.js', 'text/javascript', header({ id: 'mover', name: 'Mover', permissions: ['roleplay', 'commands'] }) + "mod.command({ name: 'move', run: async (to) => { await mod.roleplay.setScene({ location: to }); return { toast: 'moved' }; } });");
+    for (const id of ['fate-die', 'scene-strip']) {
+      await app.click(`#mod-list .skill-item[data-id="${id}"] summary .slash-cmd`);
+      await app.selectOption(`#mod-list .skill-item[data-id="${id}"] .mod-scope`, 'rp');
+    }
+    await close(app);
+    await expect(app.locator('.mod-btn')).toHaveCount(0); // a chat with an assistant
+    await expect(app.locator('.mod-strip')).toHaveCount(0);
+    await app.click('#menu-btn');
+    await app.click('.mode-tab[data-mode="rp"]');
+    await app.click('#drawer-new');
+    await app.evaluate(() => document.body.classList.remove('drawer-open'));
+    await expect(app.locator('.mod-btn')).toHaveText(/Fate/);
+    await expect(app.locator('.mod-strip')).toBeVisible();
+    await app.click('.mod-btn');
+    await expect(app.locator('#toast')).toContainText('🎲');
+    await send(app, 'I jump over the wall');
+    const main = async () => (await requests(request)).filter((r) => JSON.stringify(r.messages).includes('I jump over the wall') && JSON.stringify(r.messages).includes('You are Mira'));
+    expect(JSON.stringify((await main())[0].messages)).toContain('The user rolled');
+    await app.fill('#input', '/move the harbour');
+    await app.click('#send-btn');
+    await expect(app.locator('.mod-strip')).toContainText('the harbour');
+    await send(app, 'and I look around');
+    const last = (await main()).filter((r) => JSON.stringify(r.messages).includes('look around'))[0];
+    expect(JSON.stringify(last.messages)).toContain('the harbour');
+    expect(JSON.stringify(last.messages)).not.toContain('The user rolled'); // told once
   });
 });

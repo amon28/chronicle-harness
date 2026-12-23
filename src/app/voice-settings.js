@@ -1,13 +1,26 @@
 // Settings › 🔊 Voice › Better voices: the default engine and voice (used by every persona without its own).
-import { $, hooks, pref, toast } from './core.js';
-import { canSpeak, installVoices, listVoices, speak } from '../speech.js';
+import { $, hooks, pref, state, toast } from './core.js';
+import { canSpeak, installVoices, listVoices, setVoiceFallback, speak } from '../speech.js';
+import { ELEVEN, ELEVEN_MODEL, ELEVEN_MODELS, elevenModels, elevenReady, elevenUsage, setElevenConfig } from '../elevenlabs.js';
+import { saveSettings } from '../store.js';
 import { setPref } from './extras.js';
 
-const label = (v) => `${v.name}${v.lang ? ` · ${v.lang}` : ''}${v.network ? ' · online' : ''}`;
+setElevenConfig(() => ({ key: String(state.settings.elevenKey || '').trim(), model: pref('elevenModel') || ELEVEN_MODEL }));
+let toldAt = 0;
+setVoiceFallback((why) => {
+  if (Date.now() - toldAt < 60000) return; // once a minute: a conversation speaks many times
+  toldAt = Date.now();
+  toast(`${why} – the phone's voice reads for now`, 4500);
+});
+
+const label = (v) => `${v.label || v.name}${v.lang ? ` · ${v.lang}` : ''}${v.network ? ' · online' : ''}`;
 async function fill(engine, selected) {
   const sel = $('#vs-voice');
   const status = $('#vs-status');
   sel.innerHTML = '';
+  $('#vs-eleven').hidden = engine !== ELEVEN;
+  $('#vs-install').hidden = engine === ELEVEN;
+  if (engine === ELEVEN) fillEleven();
   sel.append(new Option('The engine’s default voice', ''));
   status.textContent = 'Loading voices…';
   try {
@@ -21,14 +34,41 @@ async function fill(engine, selected) {
     const vs = [...r.voices].sort((a, b) => a.network - b.network || String(a.lang).localeCompare(b.lang) || a.name.localeCompare(b.name));
     for (const v of vs) sel.append(new Option(label(v), v.name));
     sel.value = vs.some((v) => v.name === selected) ? selected : '';
-    const others = r.engines.filter((e) => e.name !== 'browser').length;
+    if (engine === ELEVEN) {
+      status.textContent = r.error || `${vs.length} voices`;
+      if (!r.error) elevenUsage().then((u) => u && pref('ttsEngine') === ELEVEN && (status.textContent = `${vs.length} voices · ${u}`));
+      return;
+    }
+    const others = r.engines.filter((e) => e.name !== 'browser' && e.name !== ELEVEN).length;
     status.textContent = `${vs.length ? `${vs.length} voices` : 'This engine reports no separate voices – it uses its own'}${others <= 1 ? ' · only one engine is installed – “Get voices / engines” opens the store' : ` · ${others} engines installed`}`;
   } catch (e) {
     status.textContent = e.message || 'Could not load voices';
   }
 }
+function modelOptions(list) {
+  const sel = $('#vs-eleven-model');
+  const now = pref('elevenModel') || ELEVEN_MODEL;
+  sel.innerHTML = '';
+  const said = new Map(ELEVEN_MODELS);
+  for (const [id, name] of list) sel.append(new Option(said.get(id) || name || id, id));
+  if (![...sel.options].some((o) => o.value === now)) sel.append(new Option(now, now));
+  sel.value = now;
+}
+function fillEleven() {
+  $('#vs-eleven-key').value = state.settings.elevenKey || '';
+  modelOptions(ELEVEN_MODELS);
+  if (elevenReady()) elevenModels().then((l) => l.length && modelOptions(l)).catch(() => {});
+}
+$('#vs-eleven-key').addEventListener('change', () => {
+  state.settings.elevenKey = $('#vs-eleven-key').value.trim();
+  saveSettings(state.settings);
+  fill(ELEVEN, pref('ttsVoice'));
+});
+$('#vs-eleven-model').addEventListener('change', () => setPref('elevenModel', $('#vs-eleven-model').value));
+$('#pref-voice-pause').addEventListener('change', () => setPref('voicePause', $('#pref-voice-pause').value));
 /** Called when the Voice page opens. */
 hooks.openVoiceSettings = () => {
+  $('#pref-voice-pause').value = String(pref('voicePause'));
   if (!canSpeak()) return ($('#vs-status').textContent = 'Reading aloud is not available on this device.');
   $('#vs-engine').innerHTML = '';
   fill(pref('ttsEngine'), pref('ttsVoice'));

@@ -64,8 +64,6 @@ export const phoneCtlDefs = () => [
 export const phoneCtlPrompt = () =>
   "- This runs on the user's phone. phone_status tells you battery, heat, free storage, network and sound mode – check it before long or heavy work (a big download, a build in the shell) and when the user asks about their phone; what wifi / wifi_scan shows the Wi-Fi networks. phone_control does small things at once (flashlight, volume, media play/pause, vibration, clipboard). take_photo asks the user for a picture when seeing something would help. Apps cannot switch Wi-Fi, Bluetooth, mobile data or airplane mode: open the settings page with android_intent and tell the user what to tap. usb_storage reads a USB card reader or drive as raw storage, read only (the card's cluster size, serial, partitions, raw sectors) – for its files use the shell at /storage/<serial>.";
 
-/** phone_control changes something – except reading the clipboard. (plan mode) */
-export const phoneControlWrites = (args) => String(args?.action || '') !== 'clipboard_get';
 
 // ---------- phone_status: the native answer → sentences ----------
 

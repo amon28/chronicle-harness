@@ -21,6 +21,21 @@ export function spillText(full, path) {
   return { text: `${full.slice(0, cutHead)}\n\n… [${full.length - cutHead - (full.length - cutTail)} chars not shown. ${where}] …\n\n${full.slice(cutTail)}`, spilled: !!path };
 }
 
+/**
+ * A long skill's sections with their lines in the saved copy (decision 580): the model gets the start and end of it, and
+ * without this it never learned that the part it needed was in the middle.
+ */
+export function sectionList(full, path) {
+  let code = false;
+  const heads = [];
+  full.split('\n').forEach((l, i) => {
+    if (/^\s*```/.test(l)) code = !code;
+    else if (!code && /^##? \S/.test(l)) heads.push(`${i + 1}: ${l.replace(/^#+ /, '').slice(0, 80)}`);
+  });
+  if (heads.length < 2) return '';
+  return `\n\n[This skill is long and its middle is not shown above. Its sections, by line in ${path}: ${heads.slice(0, 60).join(' · ')}. Read the ones that matter for this task with read_file (start_line, end_line) before you go on.]`;
+}
+
 export const spillName = (tool, now = Date.now()) => {
   const d = new Date(now);
   const p = (n) => String(n).padStart(2, '0');
@@ -40,7 +55,6 @@ export const oldSpills = (paths, mtimeOf = () => 0) =>
 
 // ---------- pruning ----------
 export const PRUNE_OVER = 1500; // results shorter than this are kept as they are
-export const PRUNE_KEEP = 500;
 export const KEEP_ROUNDS = 8; // the newest rounds of the reply being written are always sent in full
 export const PRUNE_STEP = 10; // rounds are trimmed ten at a time, so the start of the prompt (and the provider's cache) stays the same between steps
 

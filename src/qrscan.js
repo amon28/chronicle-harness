@@ -1,5 +1,4 @@
 // Reading a QR code from a photo (decision 230): the phone's own detector when the WebView has one, else jsQR.
-import jsQR from 'jsqr';
 
 /** A photo (File / Blob) → the QR code's text, or '' when none is found. */
 export async function decodeQr(blob) {
@@ -13,6 +12,7 @@ export async function decodeQr(blob) {
         /* not supported here: jsQR below */
       }
     }
+    const jsQR = (await import('jsqr')).default; // loaded with the first photo, not at every start
     // jsQR on a copy at most 1200 px wide (bigger is slow and no more readable for a photo); a screenshot of a whole
     // screen with a small QR code in it is tried again at up to 2400 px (decision 409)
     const read = (most) => {

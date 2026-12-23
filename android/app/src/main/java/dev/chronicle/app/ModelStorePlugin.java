@@ -46,7 +46,17 @@ import java.util.zip.ZipInputStream;
 public class ModelStorePlugin extends Plugin {
     private final ExecutorService pool = Executors.newFixedThreadPool(2);
     private final Map<String, AtomicBoolean> running = new ConcurrentHashMap<>();
+    // decision 565: asked for and waiting for one of the two places; a Pause ends one there and then
+    private final Map<String, Waiting> waiting = new ConcurrentHashMap<>();
     private final Map<String, HttpURLConnection> conns = new ConcurrentHashMap<>(); // so Pause does not wait for the next read
+
+    private static final class Waiting {
+        final String path;
+
+        Waiting(String path) {
+            this.path = path;
+        }
+    }
 
     static File dir(Context ctx) {
         File d = ctx.getExternalFilesDir("models");
@@ -157,10 +167,12 @@ public class ModelStorePlugin extends Plugin {
         if (fs != null) for (File f : fs) {
             if (f.isFile() && f.getName().endsWith(".part")) {
                 String base = f.getName().substring(0, f.getName().length() - 5);
-                if (!new File(f.getParentFile(), base).exists() && f.length() > 0) {
+                // decision 565: what came in, not the file's length – four ranges are written at their own places at once
+                final long came = SplitDownload.partBytes(f);
+                if (!new File(f.getParentFile(), base).exists() && came > 0) {
                     JSObject p = new JSObject();
                     p.put("name", base);
-                    p.put("bytes", f.length());
+                    p.put("bytes", came);
                     partial.put(p);
                 }
             }
@@ -378,7 +390,7 @@ public class ModelStorePlugin extends Plugin {
                     File f = new File(base, n);
                     if (!base.equals(f.getParentFile())) continue;
                     String p = f.getAbsolutePath();
-                    boolean busy = busyPaths.contains(p) || busyPaths.contains(p.replaceAll("\\.part$", ""));
+                    boolean busy = busyUnder(f) || busyPaths.contains(p.replaceAll("\\.part$", ""));
                     if (busy) {
                         kept.put(n);
                         continue;
@@ -427,8 +439,9 @@ public class ModelStorePlugin extends Plugin {
     /**
      * Copy things Settings › Storage lists out to a folder the user picked (decision 516): { area, names, uri, into: the
      * folder in it ("Chronicle/Models") } → { copied: [names], failed: [{ name, error }] }. Each copy is checked against
-     * the original's size; the original stays (the page deletes it after). A file already there with the same size is
-     * taken as copied (a move that stopped half-way goes on). Progress: "copyOutProgress" { done, total, name }.
+     * the original's size; the original stays (the page deletes it after). A file already there with the same bytes is
+     * taken as copied (a move that stopped half-way goes on). Something with links in it that cannot be copied as files
+     * is refused whole, before anything is written (decision 559). Progress: "copyOutProgress" { done, total, name }.
      */
     @PluginMethod
     public void copyOut(PluginCall call) {
@@ -464,7 +477,7 @@ public class ModelStorePlugin extends Plugin {
                         failed.put(new JSObject().put("name", n).put("error", "not there"));
                         continue;
                     }
-                    if (busyPaths.contains(f.getAbsolutePath())) {
+                    if (busyUnder(f)) {
                         failed.put(new JSObject().put("name", n).put("error", "still downloading"));
                         continue;
                     }
@@ -474,7 +487,8 @@ public class ModelStorePlugin extends Plugin {
                 long[] done = { 0, 0 };
                 for (File f : srcs) {
                     try {
-                        copyTree(f, dest, done, total);
+                        checkLinks(f, f, ShellPlugin.rootfsOf(getContext()));
+                        copyTree(f, f, dest, done, total);
                         copied.put(f.getName());
                     } catch (Exception e) {
                         failed.put(new JSObject().put("name", f.getName()).put("error", e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
@@ -490,23 +504,108 @@ public class ModelStorePlugin extends Plugin {
         }, "storage-copy-out").start();
     }
 
-    /** One file or folder (and what is in it) into a picked folder; links are not followed. done: { bytes, last event's time }. */
-    private void copyTree(File src, androidx.documentfile.provider.DocumentFile into, long[] done, long total) throws IOException {
-        if (java.nio.file.Files.isSymbolicLink(src.toPath())) return;
+    /** A download is still writing this file, or something in this folder. */
+    private static boolean busyUnder(File f) {
+        String p = f.getAbsolutePath();
+        for (String b : busyPaths) if (b.equals(p) || b.startsWith(p + "/")) return true;
+        return false;
+    }
+
+    /**
+     * The file a link in `root` stands for (decision 559). Under proot every hard link is a link to a hidden .l2s. file
+     * (git's objects, npm's files), so a folder copied without its links came out broken – and the original was deleted.
+     * A link's address can be the phone's, or the one Linux sees: /workspace/…, /chats/<name>/… or a path in its root.
+     * Only a file inside `root` itself is taken; anything else (a folder, a file elsewhere, nothing) throws.
+     */
+    static File linkedFile(File link, File root, File rootfs) throws IOException {
+        File cur = link;
+        for (int hop = 0; hop < 10; hop++) {
+            String t = java.nio.file.Files.readSymbolicLink(cur.toPath()).toString();
+            java.util.List<File> at = new java.util.ArrayList<>();
+            if (!t.startsWith("/")) at.add(new File(cur.getParentFile(), t));
+            else {
+                at.add(new File(t));
+                for (String guest : new String[] { "/workspace/", "/chats/" + root.getName() + "/" }) if (t.startsWith(guest)) at.add(new File(root, t.substring(guest.length())));
+                String base = t.substring(t.lastIndexOf('/') + 1);
+                if (base.startsWith(".l2s.")) at.add(new File(cur.getParentFile(), base));
+                if (rootfs != null) at.add(new File(rootfs, t));
+            }
+            File next = null;
+            for (File f : at) if (java.nio.file.Files.exists(f.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                next = f;
+                break;
+            }
+            if (next == null) break;
+            if (java.nio.file.Files.isSymbolicLink(next.toPath())) {
+                cur = next;
+                continue;
+            }
+            if (next.isFile() && next.getCanonicalPath().startsWith(root.getCanonicalPath() + "/")) return next;
+            break;
+        }
+        throw new IOException("“" + link.getName() + "” in it is a link that can’t be copied as a file");
+    }
+
+    /** Whether everything in it can be copied out; throws at a link that cannot (proot's own .l2s. links are skipped). */
+    static void checkLinks(File f, File root, File rootfs) throws IOException {
+        if (java.nio.file.Files.isSymbolicLink(f.toPath())) {
+            if (!f.getName().startsWith(".l2s.")) linkedFile(f, root, rootfs);
+            return;
+        }
+        if (!f.isDirectory()) return;
+        File[] kids = f.listFiles();
+        if (kids == null) throw new IOException("“" + f.getName() + "” can’t be read");
+        for (File k : kids) checkLinks(k, root, rootfs);
+    }
+
+    /** Whether two streams hold the same bytes. */
+    static boolean sameBytes(InputStream a, InputStream b) throws IOException {
+        InputStream x = new BufferedInputStream(a, 1 << 18);
+        InputStream y = new BufferedInputStream(b, 1 << 18);
+        byte[] p = new byte[1 << 16];
+        byte[] q = new byte[1 << 16];
+        while (true) {
+            int n = fill(x, p);
+            if (n != fill(y, q)) return false;
+            for (int i = 0; i < n; i++) if (p[i] != q[i]) return false;
+            if (n < p.length) return true;
+        }
+    }
+
+    private static int fill(InputStream in, byte[] buf) throws IOException {
+        int n = 0;
+        int k;
+        while (n < buf.length && (k = in.read(buf, n, buf.length - n)) > 0) n += k;
+        return n;
+    }
+
+    /** One file or folder (and what is in it) of `root` into a picked folder; a link goes as the file it stands for. done: { bytes, last event's time }. */
+    private void copyTree(File src, File root, androidx.documentfile.provider.DocumentFile into, long[] done, long total) throws IOException {
         String name = src.getName();
+        if (java.nio.file.Files.isSymbolicLink(src.toPath())) {
+            if (name.startsWith(".l2s.")) return; // proot's own, between a link and its file
+            src = linkedFile(src, root, ShellPlugin.rootfsOf(getContext()));
+        }
         androidx.documentfile.provider.DocumentFile there = into.findFile(name);
         if (src.isDirectory()) {
             if (there != null && !there.isDirectory()) throw new IOException(name + " is a file in the picked folder");
             if (there == null) there = into.createDirectory(name);
             if (there == null) throw new IOException("can't make the folder " + name);
             File[] kids = src.listFiles();
-            if (kids != null) for (File k : kids) copyTree(k, there, done, total);
+            if (kids == null) throw new IOException("“" + name + "” can’t be read");
+            for (File k : kids) copyTree(k, root, there, done, total);
             return;
         }
         long len = src.length();
-        if (there != null && there.isFile() && there.length() == len) { // copied before (a move that stopped)
-            done[0] += len;
-            return;
+        if (there != null && there.isFile() && there.length() == len) { // copied before (a move that stopped)? Its bytes say
+            boolean same;
+            try (InputStream a = new FileInputStream(src); InputStream b = getContext().getContentResolver().openInputStream(there.getUri())) {
+                same = b != null && sameBytes(a, b);
+            }
+            if (same) {
+                done[0] += len;
+                return;
+            }
         }
         if (there != null && there.isDirectory()) throw new IOException(name + " is a folder in the picked folder");
         if (there != null) there.delete(); // a part copied before
@@ -691,6 +790,17 @@ public class ModelStorePlugin extends Plugin {
         String id = call.getString("id", "");
         AtomicBoolean stop = running.get(id);
         if (stop != null) stop.set(true);
+        Waiting w = waiting.get(id);
+        if (w != null && waiting.remove(id, w)) { // it never began: its turn in the queue does nothing
+            busyPaths.remove(w.path);
+            running.remove(id);
+            JSObject end = new JSObject();
+            end.put("id", id);
+            end.put("ok", false);
+            end.put("cancelled", true);
+            end.put("error", "cancelled – what was downloaded is kept, and it resumes from there");
+            notifyListeners("finished", end);
+        }
         // not on the plugin thread; a split download (decision 330) has one connection per range, "id#n"
         new Thread(() -> {
             for (Map.Entry<String, HttpURLConnection> c : conns.entrySet()) {
@@ -726,12 +836,19 @@ public class ModelStorePlugin extends Plugin {
             return;
         }
         final AtomicBoolean stop = new AtomicBoolean(false);
-        running.put(id, stop);
         synchronized (tempLock) {
-            busyPaths.add(target.getAbsolutePath()); // its .part and .unzip are not temporary while it runs (decision 321)
+            // its .part and .unzip are not temporary while it runs (decision 321); two into one file would mix (565)
+            if (!busyPaths.add(target.getAbsolutePath())) {
+                call.reject("a file of that name is already downloading");
+                return;
+            }
         }
+        running.put(id, stop);
+        final Waiting turn = new Waiting(target.getAbsolutePath());
+        waiting.put(id, turn);
         call.resolve();
         pool.execute(() -> {
+            if (!waiting.remove(id, turn)) return; // paused while it waited
             JSObject end = new JSObject();
             end.put("id", id);
             final PowerManager.WakeLock wake = awake("download");

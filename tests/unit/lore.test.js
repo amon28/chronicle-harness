@@ -82,3 +82,28 @@ describe('lorebook timed effects', () => {
     expect(activeLore(book({ delay: 50 }), 'a dragon').hits).toHaveLength(1);
   });
 });
+
+// decision 561: keys are looked up in the text's words, and regular expressions are kept – the hits are the same as before
+describe('matching finds what the regular expressions found', () => {
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const plain = (k, text, cs, whole) => {
+    const flags = cs ? 'u' : 'iu';
+    if (!whole || /\s/.test(k)) return new RegExp(esc(k), flags).test(text);
+    return new RegExp(`(^|[^\\p{L}\\p{N}_])${esc(k)}(?=$|[^\\p{L}\\p{N}_])`, flags).test(text);
+  };
+  it('for letters with odd pairs, signs, spaces and every setting', () => {
+    const al = [...'aBksSéÉßẞſ_- .1İıi漢КкΣσς\u212a\u0301\n\''];
+    let seed = 11;
+    const rnd = (n) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+    const word = (n) => Array.from({ length: n }, () => al[(rnd(99991) >> 3) % al.length]).join('');
+    let hits = 0;
+    for (let i = 0; i < 3000; i++) {
+      const [k, text, cs, whole] = [word(1 + (i % 3)).trim(), word(12), i % 5 === 0, i % 4 !== 0];
+      if (!k) continue;
+      const got = activeLore([book([entry({ keys: [k], caseSensitive: cs, wholeWords: whole })])], text).hits.length === 1;
+      if (got !== plain(k, text, cs, whole)) throw new Error(JSON.stringify({ k, text, cs, whole, got }));
+      hits += got;
+    }
+    expect(hits).toBeGreaterThan(80);
+  });
+});

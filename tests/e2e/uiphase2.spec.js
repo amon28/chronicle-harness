@@ -148,6 +148,7 @@ test('Settings › Roleplay links to Lorebooks; persona notes and the Python tim
   await app.selectOption('#pref-episode-every', '32');
   await app.click('#set-back');
   await app.click('.set-item[data-page="tools"]');
+  await app.click('.set-fold summary:has-text("Limits")'); // decision 584
   await app.selectOption('#pref-py-timeout', '300');
   await app.click('#settings-sheet [data-close]');
   await expect.poll(async () => (await settingsNow(app)).prefs).toMatchObject({ episodeEvery: 32, pyTimeout: 300 });

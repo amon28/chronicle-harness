@@ -153,6 +153,10 @@ const DEVICE_OK = { calendar: '🗓 Read the calendar', contacts: '👥 Look up 
 function grantsOf(c) {
   const out = [];
   if (c?.lanGrant?.ips?.length) out.push({ key: 'lan', text: `🏠 Local network: ${c.lanGrant.ips.join(', ')} – on ${netName(c.lanGrant.net)}` });
+  for (const id of c?.keyOks || []) {
+    const k = (state.settings.agentKeys || []).find((x) => x.id === id);
+    if (k) out.push({ key: 'akey:' + id, text: `🔑 Use your key ${k.name}` });
+  }
   for (const w of c?.deviceOks || []) out.push({ key: 'dev:' + w, text: DEVICE_OK[w] || w });
   for (const t of c?.allowedTools || []) out.push({ key: 'tool:' + t, text: `✅ ${toolLabel(t)} without asking` });
   return out;
@@ -168,6 +172,7 @@ function updateGrantsChip() {
 }
 function takeBack(c, key) {
   if (key === 'lan') delete c.lanGrant;
+  else if (key.startsWith('akey:')) c.keyOks = (c.keyOks || []).filter((id) => id !== key.slice(5));
   else if (key.startsWith('dev:')) {
     c.deviceOks = (c.deviceOks || []).filter((w) => w !== key.slice(4));
     forgetChatOks(c.id, key.slice(4));

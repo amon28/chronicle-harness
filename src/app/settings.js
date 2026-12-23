@@ -23,6 +23,7 @@ import { COMPACT_CHOICES, compactLabel } from '../compactat.js';
 import { COMPACT_STYLES, compactStyleOf } from '../foldcontext.js';
 import { canUseShell, runShell, shellStatus } from '../shell.js';
 import { HOME_TAR, MOVE_DIR, cleanHomeCmd, homeStatusCmd, packHomeCmd, parseHomeStatus, unpackHomeCmd } from '../movedata.js';
+import { forgetKeptChats } from '../localllm.js';
 import { markDeleted, newChat, openDrawer, openSheet, refreshUsage, selectConv } from './chatlist.js';
 import { refreshModels } from './composer.js';
 import { askText } from './choose.js';
@@ -52,6 +53,7 @@ function showSettingsPage(page) {
   $('#settings-sheet .sheet-card').scrollTop = 0;
 }
 document.querySelectorAll('.set-item[data-page]').forEach((b) => (b.onclick = () => showSettingsPage(b.dataset.page))); // Image Studio opens its own sheet
+for (const [here, there] of [['#go-mods', '#open-mods'], ['#go-sched', '#open-sched']]) $(here).onclick = () => $(there).click(); // straight from the menu (decision 584)
 $('#set-back').onclick = () => showSettingsPage(null);
 
 // ---------- Settings › Prompts: every built-in instruction, editable ----------
@@ -243,6 +245,8 @@ function fillSettingsForm({ refresh = false } = {}) {
   $('#pref-rp-recall').checked = pref('rpRecall');
   $('#pref-tracker').checked = pref('tracker');
   $('#pref-living-lore').checked = pref('livingLore');
+  $('#pref-rp-about-you').checked = pref('rpAboutYou');
+  $('#pref-living-every').value = String(pref('livingEvery') || 4);
   $('#pref-tracker-fields').value = pref('trackerFields') || '';
   fillSamplerBox('rps', state.settings.rpSamplers || {});
   $('#pref-rp-main').value = pref('rpMain') || '';
@@ -277,6 +281,8 @@ function fillSettingsForm({ refresh = false } = {}) {
   $('#pref-stats').checked = pref('showStats');
   $('#pref-go-usage').checked = pref('showGoUsage');
   $('#pref-claude-usage').checked = pref('showClaudeUsage');
+  $('#pref-agy-usage').checked = pref('showAgyUsage');
+  $('#pref-agy-persona').checked = pref('agySysPersona');
   $('#pref-notify').checked = pref('notifyDone');
   $('#pref-auto-resume').checked = pref('autoResume');
   $('#pref-proactive').checked = pref('proactive');
@@ -291,6 +297,7 @@ function fillSettingsForm({ refresh = false } = {}) {
   $('#pref-tts-auto').checked = pref('ttsAuto');
   $('#pref-tts-dialogue').checked = pref('ttsDialogue');
   $('#pref-tts-actions').checked = pref('ttsSkipActions');
+  $('#pref-voice-clips').checked = pref('voiceClips');
   $('#pref-tts-rate').value = String(pref('ttsRate'));
   $('#key-secure-note').textContent = secureStorageActive() ? ' – encrypted with the Android Keystore 🔒' : '';
   $('#pref-update-check').checked = pref('updateCheck');
@@ -327,8 +334,9 @@ function fillSettingsForm({ refresh = false } = {}) {
   globalThis.__ocmAutoBackup?.render();
   $('#pref-tool-phone-row').hidden = !canUsePhoneFolder();
   $('#pref-tool-intents-row').hidden = !(globalThis.__ocmIntents || globalThis.Capacitor?.isNativePlatform?.());
-  $('#pref-max-steps').value = String(pref('maxSteps'));
+  setSelectKeep($('#pref-max-steps'), whole(pref('maxSteps'), 1, 1000, 20), (v) => `${v} steps`);
   $('#pref-check-work').checked = pref('checkWork') !== false;
+  $('#pref-code-check').checked = pref('codeCheck') !== false;
   $('#pref-shell-guard').checked = pref('shellGuard') !== false;
   $('#pref-bypass-default').checked = pref('bypassDefault') === true;
   $('#exa-key').value = state.settings.exaKey || '';
@@ -408,6 +416,8 @@ function readSettingsForm() {
     rpRecall: $('#pref-rp-recall').checked,
     tracker: $('#pref-tracker').checked,
     livingLore: $('#pref-living-lore').checked,
+    rpAboutYou: $('#pref-rp-about-you').checked,
+    livingEvery: $('#pref-living-every').value,
     trackerFields: $('#pref-tracker-fields').value.trim(),
     rpMain: $('#pref-rp-main').value,
     ctxLimitRp: Number($('#pref-ctx-rp').value) || 0,
@@ -421,6 +431,8 @@ function readSettingsForm() {
     showStats: $('#pref-stats').checked,
     showGoUsage: $('#pref-go-usage').checked,
     showClaudeUsage: $('#pref-claude-usage').checked,
+    showAgyUsage: $('#pref-agy-usage').checked,
+    agySysPersona: $('#pref-agy-persona').checked,
     notifyDone: $('#pref-notify').checked,
     autoResume: $('#pref-auto-resume').checked,
     proactive: $('#pref-proactive').checked,
@@ -432,6 +444,7 @@ function readSettingsForm() {
     ttsAuto: $('#pref-tts-auto').checked,
     ttsDialogue: $('#pref-tts-dialogue').checked,
     ttsSkipActions: $('#pref-tts-actions').checked,
+    voiceClips: $('#pref-voice-clips').checked,
     ttsRate: Number($('#pref-tts-rate').value) || 1,
     updateCheck: $('#pref-update-check').checked,
     highlight: $('#pref-highlight').checked,
@@ -459,6 +472,7 @@ function readSettingsForm() {
     fallbackModel: $('#pref-fallback').value,
     toolDelegate: $('#pref-delegate').checked,
     toolClaudeCode: $('#pref-claudecode').checked,
+    toolAntigravity: $('#pref-antigravity').checked,
     lazyTools: $('#pref-lazy-tools').checked,
     wrapUp: $('#pref-wrapup').checked,
     leanTools: $('#pref-lean-tools').value,
@@ -479,6 +493,7 @@ function readSettingsForm() {
     rpNameLinks: $('#pref-rp-name-links').checked,
     maxSteps: Number($('#pref-max-steps').value) || 20,
     checkWork: $('#pref-check-work').checked,
+    codeCheck: $('#pref-code-check').checked,
     shellGuard: $('#pref-shell-guard').checked,
     bypassDefault: $('#pref-bypass-default').checked,
     advisorModel: $('#pref-advisor').value || '',
@@ -506,6 +521,7 @@ function readSettingsForm() {
   trackSites(pref('perfTrace')); // 🩺 follows the setting at once (decision 247)
   hooks.updateModelUI?.();
   hooks.ccUsagePref?.();
+  hooks.agyUsagePref?.();
   hooks.adblockSync?.(); // the browsers follow the ad blocker's settings at once
 }
 
@@ -1275,7 +1291,8 @@ $('#restore-merge').onclick = () => doRestore('merge');
 $('#restore-replace').onclick = () => doRestore('replace');
 
 $('#clear-all').onclick = async () => {
-  if (!confirm('Delete all chats? This cannot be undone.')) return;
+  const kept = (state.settings.workspaces || []).map((w) => w.id); // decision 559: workspaces you made and named are not a chat's
+  if (!confirm(`Delete all chats and their files? This cannot be undone.${kept.length ? ` The ${kept.length === 1 ? 'workspace' : `${kept.length} workspaces`} you made by name stay${kept.length === 1 ? 's' : ''}, with ${kept.length === 1 ? 'its' : 'their'} files.` : ''}`)) return;
   // a reply still running (in any chat, on screen or not) would save its chat back when it ends
   for (const id of new Set([...state.convs.map((c) => c.id), ...state.runs.keys(), state.current?.id].filter(Boolean))) markDeleted(id);
   // their Claude Code sessions are closed as one deleted chat's is (not left open in Claude Code until it restarts)
@@ -1289,11 +1306,11 @@ $('#clear-all').onclick = async () => {
     gitData.remove(id).catch(() => {});
   }
   await conversations.clear();
+  forgetKeptChats(); // what an on-device model kept of them (decision 562)
   state.settings.memories = state.settings.memories.filter((m) => !m.conv); // roleplay memories go with their chats
   state.settings.lorebooks = (state.settings.lorebooks || []).filter((b) => !b.chatId);
   saveSettings(state.settings);
-  for (const id of await workspaces.ids().catch(() => [])) await deleteWorkspace(id); // with the shell's copy of each
-  await workspaces.clear().catch(() => {});
+  for (const id of await workspaces.ids().catch(() => [])) if (!kept.includes(id)) await deleteWorkspace(id); // with the shell's copy of each
   sandbox.kill();
   state.convs = [];
   newChat();
@@ -1332,7 +1349,7 @@ function renderFlatTools() {
   }
 }
 
-export { openSettings, openUsageHistory, setPage, showSettingsPage };
+export { fillSettingsForm, readSettingsForm, openSettings, openUsageHistory, setPage, showSettingsPage };
 
 // ---------- storage: what's using space, and cleanup ----------
 /**

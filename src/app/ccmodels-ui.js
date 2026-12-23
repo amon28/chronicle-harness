@@ -2,17 +2,18 @@
 // the models the user's own Claude Code offers, a chat that picks one talks to it over ACP (acp-ui.js), and the
 // subscription usage that Claude Code's own "/usage" reports. Chronicle offers no sign-in and reads no credentials:
 // the picker only shows what the user's Claude Code CLI, signed in by the user in the 🐧 terminal, says.
-import { $, convIsRp, el, hooks, isGroup, pref, state, toast } from './core.js';
+import { $, chatPersona, convIsRp, el, hooks, isGroup, pref, state, toast } from './core.js';
 import { cache, saveSettings } from '../store.js';
 import { openSheet, persist } from './chatlist.js';
 import { AGENT_ID, readStatus } from '../claudecode.js';
 import { canUseShell, shellStatus } from '../shell.js';
+import { AGY_ID } from '../antigravity.js';
 import { readUpdate } from '../acp.js';
 import { logError } from '../errorlog.js';
 import { CC_MODEL, isCcModel } from '../api.js';
 import { activePreset } from '../rppresets.js';
 import { ccTaskInfo } from '../cctask.js';
-import { CC_SECTION, ccModelEntries, ccModelFor, mergeModelCache, nextReset, parseUsageAnswer, resetSinceAsked, routeToClaudeCode, usageNow, usageSummary } from '../ccmodels.js';
+import { CC_SECTION, ccModelEntries, ccModelFor, mergeModelCache, nextReset, parseUsageAnswer, readConfig, resetSinceAsked, routeToClaudeCode, usageNow, usageSummary } from '../ccmodels.js';
 
 const USAGE_FRESH = 4 * 60 * 1000; // a background refresh at most this often
 const MODELS_FRESH = 12 * 60 * 60 * 1000; // the plan's model list is asked again after this
@@ -33,7 +34,9 @@ const groupHere = (conv = state.current) => !!conv && isGroup(conv);
 // a roleplay does not follow the last Claude Code pick of other chats: it is on Claude Code when picked in it, or when
 // its preset names a Claude Code model (decision 388)
 const presetCc = (conv) => {
-  const id = conv && !isGroup(conv) && convIsRp(conv) ? activePreset(state.settings, conv)?.model : '';
+  if (!conv || isGroup(conv)) return '';
+  // decision 567: else the persona's own model, when that is a Claude Code one
+  const id = (convIsRp(conv) && activePreset(state.settings, conv)?.model) || chatPersona(conv)?.model || '';
   return isCcModel(id) ? id.slice(CC_MODEL.length) || 'default' : '';
 };
 const opts = (conv) => ({ ready: isReady(), agentId: AGENT_ID, rp: groupHere(conv), follow: !rpHere(conv), preset: presetCc(conv) });
@@ -42,6 +45,10 @@ hooks.ccPresetModel = (conv = state.current) => (isReady() ? presetCc(conv) : ''
 
 hooks.ccStatusSeen = (st) => {
   if (!st || st.unavailable) return;
+  // another Claude Code than the list came from (updated here or in the terminal): its models are asked for again at the
+  // next look, not after half a day (decision 560)
+  const before = ready()?.claude;
+  if (before && st.claude && before !== st.claude && modelCache) cache('ccModels', (modelCache = { ...modelCache, at: 0 }));
   cache('ccReady', { installed: !!st.installed, auth: st.auth || 'unknown', claude: st.claude || '', at: Date.now() });
   if (st.installed) hooks.ccCheckUpdate?.(st.claude); // is a newer Claude Code out? (decision 248)
 };
@@ -87,7 +94,7 @@ const entryFor = (value) => entries().find((m) => m.ccValue === value) || named(
 /** The Claude Code model's window in tokens, by its name – until Claude Code reports its own (usage_update). */
 hooks.ccWindow = () => {
   const m = hooks.ccShown?.();
-  const c = m ? ccContext(m) : '';
+  const c = m?.source === 'claudecode' ? ccContext(m) : '';
   return c === '1M' ? 1e6 : c === '200K' ? 2e5 : 0;
 };
 /** Claude Code's models for Settings' background-job lists (decision 169): [id, label], none when it is not set up. */
@@ -105,6 +112,7 @@ hooks.ccModelName = (value) => entryFor(value || 'default').name;
 
 /** The Claude Code model the open chat uses (a model object for the header and the 🧠 chip), or null. */
 hooks.ccShown = () => {
+  if (state.current?.acp?.agentId === AGY_ID) return hooks.agyShown?.(state.current) || null; // decision 589
   const v = ccModelFor(state.current, state.settings, opts(state.current));
   return v ? entryFor(v) : null;
 };
@@ -116,7 +124,7 @@ hooks.ccLeave = () => {
   const conv = state.current;
   // decision 473: not while it writes – its end needs the session it ran in
   if (conv?.acp?.cc && state.runs.has(conv.id)) {
-    toast('Wait for Claude Code to finish (or stop it), then pick another model');
+    toast(`Wait for ${hooks.phoneAgentName?.(conv) || 'Claude Code'} to finish (or stop it), then pick another model`);
     return false; // the pick does not happen – and nothing else changes (decision 508: "start new chats on Claude Code" was cleared first)
   }
   if (state.settings.ccPick && !rpHere(conv)) {
@@ -127,7 +135,7 @@ hooks.ccLeave = () => {
   if (!conv?.acp?.cc) return;
   // the ACP session is let go: closed in Claude Code (its transcript stays in Claude Code's own history); picking
   // Claude Code again starts a new session that gets this chat so far as context
-  hooks.acpCloseSession?.(AGENT_ID, conv.acp.sessionId, conv);
+  hooks.acpCloseSession?.(conv.acp.agentId, conv.acp.sessionId, conv);
   delete conv.acp;
   if (conv.messages.some((m) => !m.greeting)) persist(conv);
 };
@@ -137,6 +145,12 @@ hooks.ccIsReady = () => isReady();
 
 function pick(m) {
   const conv = state.current;
+  if (conv?.acp?.agentId === AGY_ID) {
+    // from Antigravity to Claude Code (decision 589): its session is let go, as for a normal model
+    if (state.runs.has(conv.id)) return toast('Wait for Antigravity to finish (or stop it), then pick another model');
+    hooks.acpCloseSession?.(AGY_ID, conv.acp.sessionId, conv);
+    delete conv.acp;
+  }
   const rp = rpHere(conv); // a roleplay picks for itself, not for the next new chats (decision 238)
   if (!rp) {
     state.settings.ccPick = m.ccValue;
@@ -200,8 +214,50 @@ hooks.renderCcModels = (list, q, current) => {
   if (!rows.length) return list.append(...notes);
   const head = el('div', 'cc-models-head');
   head.append(el('span', 'cc-models-title', CC_SECTION));
+  if (isReady() && ready()?.auth !== 'no') {
+    const again = el('button', 'icon-btn small cc-models-refresh', '↻');
+    again.type = 'button';
+    again.disabled = !!asking;
+    again.title = asking ? 'Asking Claude Code…' : `Ask Claude Code for its models again${modelCache?.at ? ` (last asked ${fmtTime(modelCache.at)})` : ''}`;
+    again.setAttribute('aria-label', 'Ask Claude Code for its models again');
+    again.onclick = refreshModels;
+    head.append(again);
+  }
   list.append(head, ...notes, ...rows.map((r) => r.node));
 };
+
+/** ↻ (decision 560): Claude Code is asked now, in a session of the app's own (no message, nothing of the plan used). */
+let asking = null;
+function refreshModels() {
+  if (asking) return asking;
+  const before = new Set((modelCache?.models || []).map((m) => m.value));
+  asking = askModels()
+    .then(() => {
+      const fresh = entries().filter((m) => !before.has(m.ccValue));
+      toast(fresh.length ? `New: ${fresh.map((m) => m.name).join(', ')}` : 'No new models from your Claude Code. A newer one may be behind an update: Settings › Account & models › Claude Code in Linux › Update', fresh.length ? 3500 : 5000);
+    })
+    .catch((e) => toast(`Could not ask Claude Code: ${String(e?.message || e).slice(0, 200)}`, 5000))
+    .finally(() => {
+      asking = null;
+      hooks.renderModelList?.();
+    });
+  hooks.renderModelList?.();
+  return asking;
+}
+async function askModels() {
+  if (fetching) await fetching; // the usage check's own session, in the same folder
+  const { client } = await hooks.ccClient();
+  const scratch = (await hooks.ccScratchFolder?.('cc-usage')) || { cwd: '', clear: async () => {} };
+  try {
+    const sid = await client.newSession(scratch.cwd || '/root');
+    const config = client.configs.get(sid);
+    await client.closeSession(sid).catch(() => {});
+    if (!readConfig(config).models.length) throw new Error('it sent no model list');
+    hooks.ccConfigSeen(config);
+  } finally {
+    await scratch.clear();
+  }
+}
 
 /** The picker opened: the status once if none is known, the model list and usage when Claude Code is running. */
 hooks.ccPickerOpened = () => {

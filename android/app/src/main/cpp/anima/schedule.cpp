@@ -104,7 +104,8 @@ std::vector<float> scheduleSigmas(const std::string &type, int steps) {
         int last = 1000;
         for (int i = 0; i < steps; i++) {
             int t = (int)std::lround(betaPpf(1.0 - (double)i / steps, 0.6, 0.6) * 999.0);
-            t = std::max(0, std::min(t, last - 1));
+            // … and never so low that the steps after it have no level left (decision 565: they were all level 0)
+            t = std::max(std::max(0, steps - 1 - i), std::min(t, last - 1));
             s.push_back(tab[(size_t)t]);
             last = t;
         }
@@ -119,7 +120,8 @@ std::vector<float> scheduleSigmas(const std::string &type, int steps) {
 std::vector<float> scheduleFrom(const std::string &type, int steps, float change) {
     steps = std::max(1, steps);
     if (!(change < 1.f)) return scheduleSigmas(type, steps);
-    const int total = std::max(steps, (int)(steps / std::max(change, 0.01f)));
+    // (at most one step for each of the model's 1000 levels – decision 565)
+    const int total = std::max(steps, std::min(1000, (int)(steps / std::max(change, 0.01f))));
     const std::vector<float> all = scheduleSigmas(type, total);
     return std::vector<float>(all.end() - (steps + 1), all.end());
 }

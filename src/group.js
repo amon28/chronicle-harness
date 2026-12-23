@@ -2,10 +2,6 @@
 import { streamChat } from './api.js';
 import { P } from './prompts.js';
 
-export const GROUP_MODES = {
-  auto: 'Natural – the conversation decides who replies',
-  all: 'Everyone replies, in turn',
-};
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 

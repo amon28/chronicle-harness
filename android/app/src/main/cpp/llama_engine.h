@@ -94,6 +94,15 @@ std::string generate(Engine *e, const std::vector<ChatMsg> &chat, const GenOpts 
  * time a chat brings a picture, so a model whose chats have none never spends its memory.
  */
 void set_vision(Engine *e, const std::string &mmproj_path);
+/**
+ * Decision 562: the chat's memory kept in this folder ("" none) – when another chat takes its place, and by keep() before
+ * the model is let go – and brought back when that chat goes on, so it is not read from its first word again.
+ */
+void keep_in(Engine *e, const std::string &dir);
+/** Keeps the chat in memory now; false: nothing worth keeping, no room, or it is kept already. */
+bool keep(Engine *e);
+/** The chat in memory is not to be kept (it may be one just deleted). */
+void keep_not(Engine *e);
 /** {"desc","ctxTrain","params","template","mtp","memory","backend"} */
 std::string info(Engine *e);
 /**

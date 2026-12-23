@@ -6,28 +6,138 @@ import { bytesToText, looksText } from '../sandbox.js';
 import { saveSettings } from '../store.js';
 import { builtinFor } from '../personas.js';
 import { EXAMPLES, headerFor } from '../modexamples.js';
-import { SENSITIVE, checkCode, describePerm, parseModFiles, parseModSource, validateManifest } from '../mods.js';
+import { SENSITIVE, checkCode, describePerm, isNewer, parseModFiles, parseModSource, validateManifest, whereParts } from '../mods.js';
 import { newChat, openSheet, setMode } from './chatlist.js';
-import { $, appMode, el, hooks, iconOnly, renderMarkdown, state, toast } from './core.js';
+import { $, appMode, applyPrefs, convIsRp, el, hooks, iconOnly, renderMarkdown, state, toast } from './core.js';
+import { shareBytes } from './extras.js';
 import { modHost } from './modhost.js';
-import { setChatPersona } from './render.js';
+import { renderMessages, setChatPersona } from './render.js';
 
 const records = () => (state.settings.mods ||= []);
 const save = () => saveSettings(state.settings);
+hooks.modsSave = save;
+const isRp = () => convIsRp(state.current);
 
 // ---------- status chips ----------
 function renderChips() {
   const box = $('#mod-chips');
   box.innerHTML = '';
-  for (const c of modHost.chips()) {
+  for (const b of modHost.buttonList('box', isRp())) {
+    const x = el('button', 'meta-chip mod-btn', `${b.icon ? b.icon + ' ' : ''}${b.label}`);
+    x.title = `${b.label} · ${b.mod}`;
+    x.onclick = () => press(b, x, { draft: $('#input').value, conversation: { id: state.current?.id, title: state.current?.title || '' } });
+    box.append(x);
+  }
+  for (const c of modHost.chips(isRp())) {
     const b = el('button', 'meta-chip', c.text);
     b.title = c.name;
-    b.onclick = () => openMods();
+    b.onclick = () => openMods(c.id);
     box.append(b);
   }
 }
+hooks.modChips = renderChips;
+/** The items mods add to the open chat's ⋮ menu (place: 'menu'). compact: the chat list's own menu has none. */
+hooks.modMenu = (c, compact) => {
+  const box = $('#cm-mods');
+  box.replaceChildren();
+  if (compact || c !== state.current) return;
+  for (const b of modHost.buttonList('menu', isRp())) {
+    const x = el('button', 'menu-item cm-item');
+    x.append(el('span', 'cm-ico cm-emoji', b.icon || '🧩'), el('span', 'cm-label', b.label));
+    x.title = `${b.label} · ${b.mod}`;
+    x.onclick = () => {
+      openSheet('#chat-menu', false);
+      press(b, x, { draft: $('#input').value, conversation: { id: c.id, title: c.title || '' } });
+    };
+    box.append(x);
+  }
+};
+// ---------- buttons, colours and settings of mods (decision 578) ----------
+/** What a mod's button (or a panel) gives back, done as for a slash command. */
+function applyResult(r) {
+  if (typeof r === 'string') r = { insert: r };
+  if (!r || typeof r !== 'object') return;
+  if (r.toast) toast(String(r.toast).slice(0, 300), 4000);
+  if ('insert' in r) {
+    const i = $('#input');
+    i.value = String(r.insert ?? '').slice(0, 20000);
+    i.dispatchEvent(new Event('input', { bubbles: true }));
+    if (r.send && i.value.trim()) $('#send-btn').click();
+  }
+}
+async function press(b, node, ctx) {
+  if (node.disabled) return;
+  const here = state.current;
+  node.disabled = true;
+  try {
+    const r = await modHost.pressButton(b.id, b.name, ctx);
+    if (state.current === here) applyResult(r); // you went to another chat meanwhile: its box is left alone
+    else if (r?.toast) toast(String(r.toast).slice(0, 300), 4000);
+  } catch (e) {
+    toast(`${b.mod}: ${String(e.message).slice(0, 200)}`, 4000);
+  } finally {
+    node.disabled = false;
+  }
+}
+/** The buttons mods add under a message. */
+hooks.modButtons = (actions, msg) => {
+  for (const b of modHost.buttonList('message', isRp())) {
+    if (b.on && b.on !== msg.role) continue;
+    const x = el('button', 'act mod-act', b.icon || b.label);
+    x.title = `${b.label} · ${b.mod}`;
+    x.setAttribute('aria-label', b.label);
+    x.onclick = () => press(b, x, { text: msg.content || '', role: msg.role, conversation: { id: state.current?.id, title: state.current?.title || '' } });
+    actions.append(x);
+  }
+};
+hooks.modChatOpen = (c) => {
+  const rp = convIsRp(c);
+  if (modHost.hasHook('chatOpen', rp)) modHost.runHook('chatOpen', { conversation: { id: c.id, title: c.title || '' }, roleplay: rp }, rp);
+};
+let drawnButtons = '';
+function applyModLooks() {
+  const css = modHost.themeCss();
+  let s = $('#mod-theme');
+  if (!s && css) document.head.append((s = Object.assign(el('style'), { id: 'mod-theme' })));
+  if (s && s.textContent !== css) {
+    s.textContent = css;
+    applyPrefs(); // the status bar takes the background's colour
+  }
+  const now = JSON.stringify([modHost.buttonList('message'), [...modHost.blockNames()], records().map((r) => r.where || '')]);
+  if (now !== drawnButtons) {
+    drawnButtons = now;
+    if (!state.stream) renderMessages();
+  }
+}
+function settingsBox(rec) {
+  const inst = modHost.instance(rec.id);
+  if (!inst?.ready || !inst.options?.length) return null;
+  const box = el('div', 'mod-settings');
+  for (const s of inst.options) {
+    const v = modHost.setting(rec.id, s);
+    const l = el('label', s.type === 'switch' ? 'toggle' : 'label');
+    const f = el(s.type === 'choice' ? 'select' : 'input', s.type === 'switch' ? '' : 'field');
+    if (s.type === 'choice') f.append(...s.options.map((o) => Object.assign(el('option', null, o), { value: o })));
+    else if (s.type !== 'text') f.type = s.type === 'switch' ? 'checkbox' : 'number';
+    if (s.type === 'switch') f.checked = v;
+    else f.value = v;
+    f.dataset.key = s.key;
+    f.onchange = () => {
+      modHost.setSetting(rec.id, s, s.type === 'switch' ? f.checked : f.value);
+      if (s.type !== 'switch') f.value = modHost.setting(rec.id, s);
+    };
+    if (s.type === 'switch') l.append(f, el('span', null, s.label));
+    else l.append(document.createTextNode(s.label), f);
+    box.append(l);
+    if (s.hint) box.append(el('p', 'hint', s.hint));
+  }
+  return box;
+}
+
 hooks.modsChanged = () => {
   renderChips();
+  applyModLooks();
+  hooks.modParts?.();
   if ($('#mods-sheet').classList.contains('open')) renderList();
 };
 
@@ -42,26 +152,53 @@ function permChips(perms) {
   }
   return w;
 }
+/** A service a mod waits for, with the ready-made or installed mod that offers it. */
+function offeredBy(name) {
+  const m = [...records(), ...EXAMPLES.map((e) => e.manifest)].find((x) => x.provides?.includes(name));
+  return `“${name}”${m ? ` (${m.name} offers it${records().some((r) => r.id === m.id) ? ': switch it on' : ': install it below'})` : ''}`;
+}
 function stateText(rec) {
   if (rec.enabled === false) return 'off';
+  const miss = modHost.waiting.get(rec.id);
+  if (miss) return `waiting for ${miss.map(offeredBy).join(', ')}`;
   const inst = modHost.instance(rec.id);
   if (!inst) return 'starting…';
   if (inst.error) return '✗ ' + inst.error.split('\n')[0].slice(0, 120);
   if (!inst.ready) return 'starting…';
-  const bits = [inst.tools.length && `${inst.tools.length} tool${inst.tools.length === 1 ? '' : 's'}`, inst.commands.length && `${inst.commands.length} command${inst.commands.length === 1 ? '' : 's'}`, ...inst.hooks.map((h) => 'hook ' + h)].filter(Boolean);
+  const bits = [inst.tools.length && `${inst.tools.length} tool${inst.tools.length === 1 ? '' : 's'}`, inst.buttons?.length && `${inst.buttons.length} button${inst.buttons.length === 1 ? '' : 's'}`, inst.commands.length && `${inst.commands.length} command${inst.commands.length === 1 ? '' : 's'}`, ...inst.hooks.map((h) => 'hook ' + h)].filter(Boolean);
   return '✓ running' + (bits.length ? ' · ' + bits.join(', ') : '');
 }
+/** For the assistant: where the user finds what this mod added. */
+function whereText(id) {
+  const l = whereParts(modHost.instance(id) || {});
+  return l.length ? `Where the user finds it (tell them, in these words):\n${l.map((x) => '- ' + x).join('\n')}` : 'It added nothing to the app yet: no tool, command, button, page or hook. If that is not meant, read its code (read_mod) and fix it.';
+}
+hooks.modWhere = whereText;
+function whereList(rec) {
+  const inst = modHost.instance(rec.id);
+  const l = inst?.ready ? whereParts(inst) : [];
+  if (!l.length) return null;
+  const ul = el('ul', 'mod-where');
+  ul.append(...l.map((x) => el('li', null, x)));
+  return ul;
+}
+const kept = new Set(); // the mods whose row is open: a redraw leaves them open
 function renderList() {
   const box = $('#mod-list');
   box.innerHTML = '';
   const list = records();
-  $('#mod-count').textContent = list.length ? `${list.length} mod${list.length === 1 ? '' : 's'} installed` : 'No mods installed yet. Try an example below, install one from a file or link, or make one with the Mod Builder.';
+  $('#mod-check').hidden = !list.some(checkable);
+  $('#mod-count').textContent = list.length ? `${list.length} mod${list.length === 1 ? '' : 's'} installed – tap one for its settings` : 'Nothing installed yet. Pick a ready-made one below, or say what you want and an assistant writes it.';
   for (const rec of list) {
     const d = el('details', 'skill-item');
+    d.dataset.id = rec.id;
+    d.open = kept.has(rec.id);
+    d.ontoggle = () => (d.open ? kept.add(rec.id) : kept.delete(rec.id));
     const sum = el('summary');
     const on = el('input');
     on.type = 'checkbox';
     on.checked = rec.enabled !== false;
+    on.setAttribute('aria-label', `${rec.name} on or off`);
     on.onclick = (e) => e.stopPropagation();
     on.onchange = async () => {
       rec.enabled = on.checked;
@@ -73,45 +210,168 @@ function renderList() {
     sum.append(on, el('span', 'slash-cmd', rec.name), el('span', 'persona-desc', `v${rec.version} · ${stateText(rec)}`));
     d.append(sum);
     d.append(el('p', 'hint', rec.description || ''));
-    d.append(permChips(rec.permissions || []));
+    const own = settingsBox(rec);
+    if (own) d.append(own);
+    const where = whereList(rec);
+    if (where) d.append(el('div', 'label', 'Where it is'), where);
+    // where it works (decision 583): a dice mod need not be in your work chats
+    const w = el('label', 'label', 'Works in');
+    const pick = el('select', 'field mod-scope');
+    pick.append(...[['', 'Every chat'], ['chat', 'Chats with assistants only'], ['rp', 'Roleplays only']].map(([v, t]) => Object.assign(el('option', null, t), { value: v })));
+    pick.value = rec.where || '';
+    pick.onchange = () => {
+      if (pick.value) rec.where = pick.value;
+      else delete rec.where;
+      save();
+      hooks.modsChanged();
+    };
+    w.append(pick);
+    d.append(w, permChips(rec.permissions || []));
     const row = el('div', 'row gap-sm wrap');
-    const src = el('button', 'ghost-btn small', '</> Source & logs');
-    src.onclick = () => showDetail(rec);
+    const btn = (label, fn) => Object.assign(el('button', 'ghost-btn small', label), { onclick: fn });
+    const next = found.get(rec.id);
+    if (next) {
+      sum.append(el('span', 'mod-new', `v${next.manifest.version} is out`));
+      if (rec.edited) d.append(el('p', 'mod-warn', 'You changed this mod’s code: updating replaces your changes.'));
+      row.append(Object.assign(btn(`⬆ Update to v${next.manifest.version}…`, () => confirmInstall(next)), { className: 'primary-btn small' }));
+    }
     const del = iconOnly('🗑', 'Remove', 'danger-btn small');
     del.onclick = () => {
       if (!confirm(`Remove the mod “${rec.name}” and its saved data?`)) return;
       modHost.stopOne(rec.id);
       state.settings.mods = records().filter((x) => x !== rec);
       delete (state.settings.modData || {})[rec.id];
+      delete (state.settings.modPrefs || {})[rec.id];
       save();
       renderChips();
       renderList();
     };
-    row.append(src, del);
+    row.append(btn('</> Source & logs', () => showDetail(rec)));
+    if (rec.enabled !== false) row.append(btn('↻ Restart', () => modHost.startOne(rec).then(() => renderList())));
+    const i = list.indexOf(rec);
+    if (i > 0) {
+      const up = btn('↑ Before the others', () => {
+        list.unshift(list.splice(list.indexOf(rec), 1)[0]);
+        save();
+        hooks.modsChanged();
+      });
+      up.title = 'Mods that change the same thing work one after the other, from the top';
+      row.append(up);
+    }
+    row.append(del);
     d.append(row);
     box.append(d);
   }
+  renderGallery();
+}
+let galleryTab = 'all';
+function renderGallery() {
+  const tabs = $('#mod-gallery-tabs');
+  tabs.replaceChildren(
+    ...[['all', 'All'], ['everyday', '🙂 Everyday'], ['roleplay', '🎭 Roleplay'], ['developer', '🛠 Developer'], ['looks', '🎨 Looks']].map(([k, t]) => {
+      const b = el('button', 'chip' + (galleryTab === k ? ' active' : ''), t);
+      b.setAttribute('aria-pressed', String(galleryTab === k));
+      b.onclick = () => {
+        galleryTab = k;
+        renderGallery();
+      };
+      return b;
+    }),
+  );
   const ex = $('#mod-examples');
   ex.innerHTML = '';
   for (const e of EXAMPLES) {
+    if (galleryTab !== 'all' && e.group !== galleryTab) continue;
     const have = records().find((r) => r.id === e.manifest.id);
-    const b = el('button', 'menu-item', `${have ? '✓ ' : '＋ '}${e.manifest.name} – ${e.manifest.description}`);
+    const b = el('button', 'menu-item mod-ex');
+    b.append(el('span', null, `${have ? '✓ ' : '＋ '}${e.manifest.name}`), el('span', 'dim choose-sub', e.manifest.description));
     b.onclick = () => confirmInstall({ manifest: e.manifest, code: headerFor(e.manifest) + e.code, source: 'example' });
     ex.append(b);
   }
 }
-function showDetail(rec) {
-  const inst = modHost.instance(rec.id);
-  $('#mod-detail-title').textContent = rec.name;
+let detail = null;
+function showLogs() {
+  const inst = modHost.instance(detail.id);
   $('#mod-detail-logs').textContent = inst?.logs.length ? inst.logs.join('\n') : '(nothing logged)';
-  $('#mod-detail-code').textContent = rec.code;
+}
+function showDetail(rec) {
+  detail = rec;
+  $('#mod-detail-title').textContent = rec.name;
+  showLogs();
+  $('#mod-detail-code').value = rec.code;
+  $('#mod-detail-save').disabled = true;
   openSheet('#mod-detail-sheet', true);
 }
-export function openMods() {
+hooks.modLogged = (id) => detail?.id === id && $('#mod-detail-sheet').classList.contains('open') && showLogs();
+$('#mod-detail-code').addEventListener('input', () => ($('#mod-detail-save').disabled = $('#mod-detail-code').value === detail?.code));
+$('#mod-detail-save').onclick = async () => {
+  try {
+    const next = parseModSource($('#mod-detail-code').value);
+    if (next.manifest.id !== detail.id && !confirm(`The id is now “${next.manifest.id}”: this installs a second mod and leaves “${detail.name}” as it is.`)) return;
+    const r = await confirmInstall({ ...next, source: 'edited' });
+    if (r.ok) showDetail(records().find((x) => x.id === next.manifest.id));
+  } catch (e) {
+    toast(e.message, 5000);
+  }
+};
+$('#mod-detail-restart').onclick = async () => {
+  await modHost.startOne(detail);
+  showLogs();
+};
+$('#mod-detail-share').onclick = () => shareBytes(`${detail.id}.js`, new TextEncoder().encode(/^\s*\/\*[!*]?\s*@mod/.test(detail.code) ? detail.code : headerFor(manifestOf(detail)) + detail.code)).catch((e) => toast(e.message, 4000));
+const manifestOf = (r) => ({ id: r.id, name: r.name, version: r.version, description: r.description, author: r.author, permissions: r.permissions, ...(r.requires ? { requires: r.requires } : {}), ...(r.provides ? { provides: r.provides } : {}) });
+/** id: that mod's row is opened. */
+export function openMods(id) {
+  if (typeof id === 'string') kept.add(id);
   renderList();
   openSheet('#mods-sheet', true);
 }
-$('#open-mods').onclick = openMods;
+$('#open-mods').onclick = () => openMods();
+
+// ---------- newer versions (decision 588) ----------
+// A mod installed from a link remembers it; the button reads each link again. Nothing is installed by looking: an update
+// goes through the install screen like any other, with what it newly asks for marked.
+const found = new Map(); // mod id → { manifest, code, source }
+const linkOf = (r) => r.link || (/^https:\/\//i.test(r.source || '') ? r.source : '');
+const checkable = (r) => !!linkOf(r) || r.source === 'example';
+export async function checkModUpdates() {
+  const failed = [];
+  found.clear();
+  await Promise.all(
+    records().filter(checkable).map(async (rec) => {
+      const url = linkOf(rec);
+      try {
+        let next;
+        if (url) {
+          const r = await httpGet(url, {}, 20000);
+          if (r.status >= 400) throw new Error(`HTTP ${r.status}`);
+          next = { ...parseModSource(r.body), source: url };
+        } else {
+          const e = EXAMPLES.find((x) => x.manifest.id === rec.id);
+          if (!e) return;
+          next = { manifest: e.manifest, code: headerFor(e.manifest) + e.code, source: 'example' };
+        }
+        if (next.manifest.id !== rec.id) throw new Error('its link now holds another mod');
+        if (isNewer(next.manifest.version, rec.version)) found.set(rec.id, next);
+      } catch (e) {
+        failed.push(`${rec.name} (${e.message})`);
+      }
+    }),
+  );
+  renderList();
+  return { newer: [...found.keys()], failed };
+}
+$('#mod-check').onclick = async () => {
+  const b = $('#mod-check');
+  b.disabled = true;
+  try {
+    const { newer, failed } = await checkModUpdates();
+    const said = newer.length ? `${newer.length} mod${newer.length === 1 ? ' has' : 's have'} a newer version` : 'No newer versions';
+    toast(failed.length ? `${said}. Could not check: ${failed.join(', ')}` : said, failed.length ? 5000 : 2500);
+  } finally {
+    b.disabled = false;
+  }
+};
 
 // ---------- installing ----------
 let pendingInstall = null;
@@ -139,6 +399,7 @@ export function confirmInstall({ manifest, code, source = 'file' }) {
       const added = old && !(old.permissions || []).includes(p);
       ul.append(el('li', (SENSITIVE.has(p) || p === 'net:*' ? 'hot' : '') + (added ? ' new' : ''), `${p === 'net:*' || SENSITIVE.has(p) ? '⚠ ' : ''}${describePerm(p)}${added ? '  (new)' : ''}`));
     }
+      for (const n of m.requires || []) if (!modHost.services()[n]) ul.append(el('li', 'new', `Needs another mod: ${offeredBy(n)}`));
     $('#mi-code').textContent = code;
     $('#mi-warn').hidden = !m.permissions.some((p) => SENSITIVE.has(p) || p === 'net:*');
     $('#mi-go').textContent = old ? 'Update' : 'Install';
@@ -151,7 +412,13 @@ $('#mi-go').onclick = async () => {
   pendingInstall = null;
   openSheet('#mod-install-sheet', false);
   // decision 512: an update keeps a mod you switched off switched off (it was turned on again, and started)
-  const rec = { ...(p.old || {}), id: p.m.id, name: p.m.name, version: p.m.version, description: p.m.description, author: p.m.author, permissions: p.m.permissions, code: p.code, enabled: p.old ? p.old.enabled !== false : true, installedAt: p.old?.installedAt || Date.now(), updatedAt: Date.now(), source: p.source };
+  const rec = { ...(p.old || {}), id: p.m.id, name: p.m.name, version: p.m.version, description: p.m.description, author: p.m.author, permissions: p.m.permissions, requires: p.m.requires, provides: p.m.provides, code: p.code, enabled: p.old ? p.old.enabled !== false : true, installedAt: p.old?.installedAt || Date.now(), updatedAt: Date.now(), source: p.source };
+  // where newer versions come from: its link, also after you edited it here; not when it now came from somewhere else
+  const link = /^https:\/\//i.test(p.source) ? p.source : p.source === 'edited' && p.old ? linkOf(p.old) : '';
+  delete rec.link;
+  if (link) rec.link = link;
+  rec.edited = p.source === 'edited' || undefined;
+  found.delete(rec.id);
   const list = records();
   const i = list.findIndex((r) => r.id === rec.id);
   if (i >= 0) list[i] = rec;
@@ -160,8 +427,8 @@ $('#mi-go').onclick = async () => {
   const r = rec.enabled ? await modHost.startOne(rec) : { ok: true, off: true };
   renderList();
   renderChips();
-  const text = r.off ? `Updated: ${rec.name} v${rec.version}. It stays switched off, as you had it – switch it on in Settings › Mods.` : r.ok ? `Installed and running: ${rec.name} v${rec.version}. Registered ${r.tools} tool(s), ${r.commands} command(s), hooks: ${r.hooks.join(', ') || 'none'}.` : `Installed, but it failed to start: ${r.error}`;
-  toast(r.off ? `🧩 ${rec.name} updated – still off` : r.ok ? `🧩 ${rec.name} is running` : `🧩 ${rec.name} failed to start`, 4000);
+  const text = r.waiting ? `Installed: ${rec.name} v${rec.version}. It is not running yet: it waits for ${r.waiting.map(offeredBy).join(', ')}. It starts by itself once that is there.` : r.off ? `Updated: ${rec.name} v${rec.version}. It stays switched off, as you had it – switch it on in Settings › Mods.` : r.ok ? `Installed and running: ${rec.name} v${rec.version}.\n${whereText(rec.id)}` : `Installed, but it failed to start: ${r.error}`;
+  toast(r.waiting ? `🧩 ${rec.name} waits for another mod` : r.off ? `🧩 ${rec.name} updated – still off` : r.ok ? `🧩 ${rec.name} is running` : `🧩 ${rec.name} failed to start`, 4000);
   p.resolve({ ok: r.ok, text });
 };
 const cancelInstall = () => {
@@ -239,7 +506,7 @@ $('#mod-guide-btn').onclick = () => {
 
 // the assistant installs a mod (always through the approval screen)
 hooks.saveMod = async (m, code) => {
-  const header = { id: m.id, name: m.name, version: m.version || '1.0.0', description: m.description || '', author: 'written by the assistant', permissions: Array.isArray(m.permissions) ? m.permissions : [] };
+  const header = { id: m.id, name: m.name, version: m.version || '1.0.0', description: m.description || '', author: 'written by the assistant', permissions: Array.isArray(m.permissions) ? m.permissions : [], requires: m.requires, provides: m.provides };
   let manifest;
   try {
     manifest = validateManifest(header);
@@ -251,48 +518,3 @@ hooks.saveMod = async (m, code) => {
 
 setTimeout(() => modHost.startAll().then(() => hooks.modsChanged()), 300);
 globalThis.__ocmMods = { modHost, confirmInstall };
-
-// ---------- panels added by mods (mod.panel) ----------
-let openPanel = null;
-function showPanelList() {
-  openPanel = null;
-  $('#panel-title').textContent = '🧩 Panels';
-  $('#panel-body').hidden = true;
-  $('#panel-refresh').hidden = $('#panel-back').hidden = true;
-  const list = $('#panel-list');
-  list.hidden = false;
-  list.innerHTML = '';
-  for (const p of modHost.panelList()) {
-    const b = el('button', 'menu-item');
-    b.append(document.createTextNode(`${p.icon || '🧩'} ${p.name} `), el('span', 'dim', `· ${p.mod}${p.description ? ' – ' + p.description : ''}`));
-    b.onclick = () => showPanel(p);
-    list.append(b);
-  }
-  if (!list.children.length) list.append(el('p', 'hint', 'No mod has added a panel.'));
-}
-async function showPanel(p) {
-  openPanel = p;
-  $('#panel-title').textContent = `${p.icon || '🧩'} ${p.name}`;
-  $('#panel-list').hidden = true;
-  const body = $('#panel-body');
-  body.hidden = false;
-  $('#panel-refresh').hidden = $('#panel-back').hidden = false;
-  body.textContent = 'Loading…';
-  try {
-    body.innerHTML = renderMarkdown(await modHost.renderPanel(p.id, p.name), { highlight: false });
-  } catch (e) {
-    body.textContent = 'Could not load this panel: ' + e.message;
-  }
-}
-$('#cm-panels').onclick = () => {
-  openSheet('#chat-menu', false);
-  showPanelList();
-  openSheet('#panel-sheet', true);
-};
-$('#panel-refresh').onclick = () => openPanel && showPanel(openPanel);
-$('#panel-back').onclick = showPanelList;
-const prevModsChanged = hooks.modsChanged;
-hooks.modsChanged = () => {
-  prevModsChanged?.();
-  $('#cm-panels').hidden = !modHost.panelList().length;
-};

@@ -7,11 +7,14 @@ import { shellReadOnly } from './shellguard.js';
 const fn = (name, description, properties, required = []) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
 
 // tools that change something: blocked while a plan waits for approval
-export const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'apply_patch', 'delete_file', 'move_file', 'run_python', 'shell', 'shell_job', 'phone_write', 'phone_delete', 'phone_import', 'pc_write', 'pc_edit', 'pc_import', 'pc_shell', 'pc_screen', 'save_tool', 'save_mod', 'save_skill', 'edit_skill', 'save_persona', 'save_character', 'save_lorebook', 'edit_persona', 'edit_lorebook', 'manage_mod', 'ralph_loop', 'schedule_task', 'start_chat', 'browser', 'claude_code']);
+export const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'apply_patch', 'delete_file', 'move_file', 'run_python', 'shell', 'shell_job', 'phone_write', 'phone_delete', 'phone_import', 'pc_write', 'pc_edit', 'pc_import', 'pc_shell', 'pc_screen', 'save_tool', 'save_mod', 'save_skill', 'edit_skill', 'save_persona', 'save_character', 'save_lorebook', 'save_stage', 'edit_persona', 'edit_lorebook', 'manage_mod', 'ralph_loop', 'schedule_task', 'start_chat', 'browser', 'claude_code', 'antigravity']);
 const writesFor = (name, args) => {
   if (name === 'delegate') return String(args?.tools || 'none') === 'full';
+  if (name === 'api_request') return !['GET', 'HEAD'].includes(String(args?.method || 'GET').toUpperCase());
   if (name === 'shortcuts') return !['list', 'read'].includes(String(args?.action || 'list'));
   if (name === 'roleplay_presets') return !['list', 'read'].includes(String(args?.action || 'list')); // decision 261
+  if (name === 'app_settings') return args?.action === 'set'; // decision 577
+  if (name === 'manage_chats') return String(args?.action || 'list') !== 'list';
   if (name === 'manage_mcp') return !['list', 'search', 'test'].includes(String(args?.action || 'list'));
   if (name === 'memory' || name === 'saved_tools') return !['list', 'read'].includes(String(args?.action || 'list'));
   if (name === 'manage_mod') return true;
@@ -20,7 +23,7 @@ const writesFor = (name, args) => {
   if (name === 'shell') return !!args?.restart || !shellReadOnly(args?.command);
   if (name === 'shell_job') return String(args?.action || 'poll') === 'kill';
   if (name === 'pc_job') return String(args?.action || '') === 'kill'; // decision 505: stops a command on your computer
-  if (name === 'pc_screen') return !['screenshot', 'wait'].includes(String(args?.action || 'screenshot')); // decision 539: a look changes nothing
+  if (name === 'pc_screen') return !!args?.steps?.length || !['screenshot', 'read', 'wait'].includes(String(args?.action || 'screenshot')); // decision 539: a look changes nothing
   if (name === 'calendar') return args?.action === 'add';
   if (name === 'notifications') return ['dismiss', 'open'].includes(String(args?.action || '')); // dismissing or opening one changes something; listing reads
   if (name === 'phone_control') return String(args?.action || '') !== 'clipboard_get'; // the flashlight, volume, media keys, clipboard: all change something

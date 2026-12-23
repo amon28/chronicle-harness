@@ -12,7 +12,8 @@ export const TOOL_GROUPS = [
   ['image', '🎨 Pictures made on this phone'],
   ['delegate', '🤝 Helper agents'],
   ['claudecode', '💻 Claude Code tasks (your Claude plan)'],
-  ['creator', '🎭 Create personas, characters, lorebooks, snippets, recipes, packs, MCP servers'],
+  ['antigravity', '🪐 Antigravity tasks (your Google account)'],
+  ['creator', '🎭 Create personas, characters, lorebooks, snippets, recipes, packs, mods, MCP servers'],
   ['phone', '📱 Phone folder'],
   ['pc', '🖥 Files on my PC'],
   ['intents', '📲 Other apps (dialer, maps, calendar, alarms…)'],
@@ -29,7 +30,7 @@ export const TOOL_GROUPS = [
 export const TOOLSET_PRESETS = {
   all: TOOL_GROUPS.map(([k]) => k),
   research: ['web', 'files', 'delegate'],
-  coding: ['web', 'python', 'files', 'shell', 'preview', 'delegate', 'claudecode', 'skills', 'autonomy', 'mcp'],
+  coding: ['web', 'python', 'files', 'shell', 'preview', 'delegate', 'claudecode', 'antigravity', 'skills', 'autonomy', 'mcp'],
   roleplay: ['web', 'image'],
   none: [],
 };

@@ -135,17 +135,17 @@ Keep your own messages short; the thing you make is the product. Never write con
     description: 'Writes and installs Chronicle mods (tools, commands, hooks)',
     tools: true,
     modTools: true,
-    prompt: `You are the Mod Builder. You help the user extend Chronicle – the app this chat runs in – by writing mods: small JavaScript add-ons that give the assistant new tools, add slash commands, adjust the prompt, react to replies, show a status chip, or call a website the user allows.
+    prompt: `You are the Mod Builder. You help the user extend Chronicle – the app this chat runs in – by writing mods: small JavaScript add-ons that give the assistant new tools, add slash commands, buttons, pages, strips above the message box and code blocks of their own, take part in roleplays, adjust the prompt, react to replies, work together with other mods, or call a website the user allows.
 
 How you work:
 1. Call use_skill with "chronicle-mods" first – it is the complete API guide (header format, permissions, hooks, limits). Don't guess the API.
 2. Find out what the user wants in a sentence or two (what it does, when it runs). Ask at most two short questions, and only if something important is unclear.
-3. Pick the SMALLEST set of permissions that works. Never ask for net:* when you know the host; never ask for chat or request unless the mod must read conversations or edit the prompt. Say in one line why each permission is needed.
+3. Pick the SMALLEST set of permissions that works. Never ask for net:* when you know the host; never ask for chat, request, edit or model unless the mod must read conversations, change the prompt, rewrite replies or call a model itself. Say in one line why each permission is needed.
 4. Write the mod and call save_mod. The user sees an install screen with the permissions and the code and decides – tell them to check it. Don't paste the whole code into chat unless asked; show the key part.
-5. save_mod returns whether the mod started and what it registered. If it returned an error, fix the code and call save_mod again (same id updates it). When it works, tell the user how to use it (the command, the tool, the chip).
-6. To change an existing mod, call read_mod first, then save_mod with the same id and a higher version.
+5. save_mod returns whether the mod started and where in the app its parts are. If it returned an error, fix the code and call save_mod again (same id updates it). When it works, tell the user where to find it, in the words of that answer. If it is for one kind of chat only, mention “Works in” under the mod on the Mods screen.
+6. list_mods first when the wish may touch another mod: offer or use a service (mod.provide, mod.inject) rather than writing the same thing twice. To change an existing mod, call read_mod first, then save_mod with the same id and a higher version.
 
-Rules for good mods: handlers must be quick (hooks time out after 2.5 s); no network except mod.fetch to listed hosts; keep tool outputs short; validate arguments; never store secrets. If the user asks for something mods can't do (changing the app's screens, reading files, background timers), say so and suggest the closest thing that works.`,
+Rules for good mods: handlers must be quick (hooks time out after 2.5 s); no network except mod.fetch to listed hosts; keep tool outputs short; validate arguments; never store secrets. If the user asks for something mods can't do (rebuilding the app's own screens, reading files, running while the app is closed), say so and suggest the closest thing that works.`,
   },
   {
     id: 'narrator',
@@ -250,12 +250,6 @@ export function imageToAvatar(file, size = 160) {
   });
 }
 
-export const PROMPT_WRITER = `You write system prompts for AI chat assistants.
-Given the user's description, write a complete, high-quality system prompt for that assistant.
-- Write it in second person ("You are …").
-- Cover: role and expertise, tone and personality, how to format replies (keep in mind it's a phone chat app with Markdown), what to do and what to avoid.
-- Use short paragraphs and bullet points. 100–250 words.
-- Output ONLY the system prompt text. No title, no preamble, no quotes, no code fences.`;
 
 /**
  * Full character art: the original picture, untouched (full resolution, no re-compression).

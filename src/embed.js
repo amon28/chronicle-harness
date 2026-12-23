@@ -22,7 +22,6 @@ function call(type, payload = {}, onProgress) {
       waiting.clear();
       worker = null;
       loading = null;
-      ready = false;
     };
     return w;
   })();
@@ -34,16 +33,13 @@ function call(type, payload = {}, onProgress) {
 }
 
 let loading = null;
-let ready = false;
 /** Tests can install globalThis.__ocmEmbedder = async (texts, kind) => number[][] */
 export const hasTestEmbedder = () => !!globalThis.__ocmEmbedder;
-export const embedderReady = () => ready || hasTestEmbedder();
 
 export function loadEmbedder(onProgress) {
   if (globalThis.__ocmEmbedder) return Promise.resolve(globalThis.__ocmEmbedder);
   loading ||= call('load', {}, onProgress)
     .then(() => {
-      ready = true;
       return (texts, kind = 'document') => call('embed', { texts, kind });
     })
     .catch((e) => {

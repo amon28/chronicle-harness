@@ -55,7 +55,7 @@ export function traceLine(trace) {
 export function llamaDoing(l, e) {
   if (!l?.model) return null;
   const where = /^gpu/.test(l.where) ? 'GPU' : /^npu/.test(l.where) ? 'NPU' : 'CPU';
-  const what = { loading: `loading onto the ${where}`, reading: `reading the chat on the ${where}`, writing: `writing its reply on the ${where}`, 'in memory': `in memory on the ${where}, not working` }[l.phase];
+  const what = { loading: `loading onto the ${where}`, reading: `reading the chat on the ${where}`, writing: `writing its reply on the ${where}`, hearing: `turning speech into text on the ${where}`, 'in memory': `in memory on the ${where}, not working` }[l.phase];
   if (!what) return null;
   const secs = l.phase !== 'in memory' && l.since > 0 && e.at > l.since ? Math.round((e.at - l.since) / 1000) : 0;
   const long = secs ? ` (for ${secs < 120 ? `${secs} s` : `${Math.round(secs / 60)} min`})` : '';
@@ -64,6 +64,15 @@ export function llamaDoing(l, e) {
   const words = said && (l.aborted || e.reason === 5) ? ` llama.cpp said: ${said.slice(0, 300)}` : '';
   const model = String(l.model).slice(0, 120);
   return { model, what: what + long, text: ` The on-device model ${model} was ${what}${long}.${words}` };
+}
+
+/** Android's record of a native crash (Tombstone.java's lines) in one line: what ended it, and the calls, the app's first. */
+export function nativeWhere(s) {
+  const lines = String(s || '').split('\n');
+  if (!lines[0].trim()) return '';
+  const frames = lines.filter((l) => /^ {2}#\d+ /.test(l)).map((l) => l.trim().replace(/^#\d+ /, ''));
+  const told = frames.filter((f) => !/^libc\.so /.test(f)).slice(0, 5);
+  return `${lines[0].trim()}${told.length ? ` – ${told.join(' ← ')}` : ''}`.slice(0, 900);
 }
 
 const gb = (m) => (m >= 1024 ? `${(m / 1024).toFixed(1)} GB` : `${Math.round(m)} MB`);
@@ -112,6 +121,10 @@ export function exitNotes(r, seen = 0, fmt = (t) => new Date(t).toLocaleString()
   };
   for (const e of r?.exits || []) {
     if (!(e.at > seen) || QUIET.has(e.reason)) continue;
+    // decision 562: speech on the GPU has a process of its own; Android closing it when idle is nothing to report, and
+    // when it does fail the app stayed open
+    const hear = /:hear$/.test(String(e.process || ''));
+    if (hear && !(e.reason === 4 || e.reason === 5 || e.reason === 6 || (e.reason === 2 && e.status !== 9))) continue;
     const mem = mb(e.rssKb || e.pssKb);
     const desc = String(e.desc || '').trim();
     const proc = e.process && String(e.process).includes(':') ? ` (its ${e.process} process)` : '';
@@ -124,13 +137,16 @@ export function exitNotes(r, seen = 0, fmt = (t) => new Date(t).toLocaleString()
     // decision 487: what the image engine was doing in that process
     const d = e.pid > 0 ? dream.find((x) => x?.pid === e.pid) : null;
     const drawing = d ? dreamDoing(d) : null;
-    const text = `Chronicle stopped at ${fmt(e.at)}${proc}: ${why(e)}${e.importance ? `. It was ${LEVEL(e.importance)}` : ''}${mem ? ` and held ${mem}` : ''}.${desc ? ` Android: ${desc.slice(0, 200)}` : ''}${j ? `${desc ? '.' : ''} Cause: ${cause(j)}` : ''}`;
+    const text = `${hear ? "Chronicle's speech helper on the GPU stopped (the app stayed open)" : 'Chronicle stopped'} at ${fmt(e.at)}${proc}: ${why(e)}${e.importance ? `. It was ${LEVEL(e.importance)}` : ''}${mem ? ` and held ${mem}` : ''}.${desc ? ` Android: ${desc.slice(0, 200)}` : ''}${j ? `${desc ? '.' : ''} Cause: ${cause(j)}` : ''}`;
+    // decision 562: where a native crash was – its signal or abort, and the calls that were running
+    const at = e.reason === 5 ? nativeWhere(e.native) : '';
     let full = doing ? text.replace(/\.?$/, '.') + doing.text : text;
     if (drawing) full = full.replace(/\.?$/, '.') + drawing.text;
+    if (at) full = `${full.replace(/\.?$/, '.')} Where: ${at}.`;
     items.push({ at: e.at, text: full });
     if (drawing && d.phase !== 'loaded') told.push(`Chronicle closed while the image engine was ${drawing.what}: ${why(e)}.${drawing.text.replace(/^ The image engine was [^.]*\./, '')} More in the error log.`);
     // said at once too: a reply that ended with the app is otherwise only in the error log
-    if (doing && l.phase !== 'in memory') told.push(`Chronicle closed while ${doing.model} was ${doing.what}: ${why(e)}${mem ? ` (the app held ${mem})` : ''}. More in the error log.`);
+    if (doing && !hear && l.phase !== 'in memory') told.push(`Chronicle closed while ${doing.model} was ${doing.what}: ${why(e)}${mem ? ` (the app held ${mem})` : ''}. More in the error log.`);
   }
   for (const j of java) {
     if (used.has(j)) continue;

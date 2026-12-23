@@ -359,6 +359,7 @@ export function renderMarkdown(text, opts = {}) {
     bar.append(btns);
     pre.replaceWith(wrap);
     wrap.append(bar, pre);
+    if (lang && !opts.streaming) wrap.dataset.lang = lang; // a mod may draw it (decision 583)
     if (lang === 'mermaid') wrap.dataset.mermaid = '1';
     if (lang === 'map') wrap.dataset.map = '1';
     if (opts.wrap) wrap.classList.add('wrapped');
@@ -490,6 +491,7 @@ export async function hydrateRich(root) {
         .catch((e) => console.warn('map block failed', e));
     }
   }
+  richBlocks.mods?.(root); // decision 583: app/modparts-ui.js
   const maths = root.querySelectorAll('.math:not([data-done])');
   if (maths.length) {
     katexP ||= Promise.all([import('katex'), import('katex/dist/katex.min.css')]).then(([k]) => k.default);

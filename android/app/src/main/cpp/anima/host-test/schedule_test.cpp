@@ -78,6 +78,15 @@ int main() {
         CHECK(anima::scheduleFrom("beta", 8, 1.f) == anima::scheduleSigmas("beta", 8), "change 1 is the whole schedule");
         CHECK(anima::scheduleFrom("normal", 6, 0.85f).size() == 7, "change 0.85: 7 levels");
     }
+    // decision 565: a small change of a picture takes the low end of a long schedule: every step still has a size (two alike
+    // made DPM++ 2M and ER-SDE divide by nothing – a black picture)
+    for (const char *ty : types)
+        for (int n : {1, 8, 20, 28, 32})
+            for (float ch : {0.01f, 0.05f, 0.1f, 0.15f, 0.3f, 0.6f, 0.95f}) {
+                auto s = anima::scheduleFrom(ty, n, ch);
+                CHECK((int)s.size() == n + 1, "%s %d at %.2f: %zu levels", ty, n, ch, s.size());
+                for (int i = 1; i <= n; i++) CHECK(s[(size_t)i] < s[(size_t)i - 1], "%s %d at %.2f falls at %d", ty, n, ch, i);
+            }
     if (fails) {
         fprintf(stderr, "%d failed\n", fails);
         return 1;

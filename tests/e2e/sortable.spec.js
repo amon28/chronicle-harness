@@ -2,7 +2,8 @@ import { test, expect } from './helpers.js';
 
 test('long-press a character on the start screen and drag it to another place; the order is kept', async ({ app }) => {
   await app.setViewportSize({ width: 390, height: 800 });
-  await app.evaluate(() => { const d = document.createElement('div'); d.style.height = '2400px'; document.getElementById('messages').append(d); }); // the start page scrolls, so it must be locked while dragging
+  await app.addStyleTag({ content: '#messages::after { content: ""; display: block; height: 2400px; }' }); // the start page scrolls, so it must be locked while dragging
+  await app.waitForTimeout(500); // the start screen is drawn once more just after the start
   const names = () => app.locator('.empty .persona-pick[data-pid] span').allInnerTexts();
   const before = await names();
   expect(before.length).toBeGreaterThan(2);

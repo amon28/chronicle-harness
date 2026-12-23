@@ -39,6 +39,7 @@ public class SpeechPlugin extends Plugin {
     /** Run r once a TTS engine is ready; switching engine (e.g. a voice-cloning app) restarts it. */
     private void withTts(String wantEngine, Runnable r) {
         if (tts != null && !Objects.equals(wantEngine, engine)) {
+            dropClips("The voice was changed");
             tts.shutdown();
             tts = null;
             ttsReady = false;
@@ -55,9 +56,9 @@ public class SpeechPlugin extends Plugin {
             if (ttsReady) {
                 tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                     @Override public void onStart(String id) {}
-                    @Override public void onDone(String id) { if (id.endsWith(":last")) notifyDone(id, "done"); }
-                    @Override public void onError(String id) { notifyDone(id, "error"); }
-                    @Override public void onStop(String id, boolean interrupted) { if (id.endsWith(":last")) notifyDone(id, "stopped"); }
+                    @Override public void onDone(String id) { if (clipDone(id, null)) return; if (id.endsWith(":last")) notifyDone(id, "done"); }
+                    @Override public void onError(String id) { if (clipDone(id, "The voice could not say it")) return; notifyDone(id, "error"); }
+                    @Override public void onStop(String id, boolean interrupted) { if (clipDone(id, "Stopped")) return; if (id.endsWith(":last")) notifyDone(id, "stopped"); }
                 });
             }
             List<Runnable> run = new ArrayList<>(waiting);
@@ -120,6 +121,95 @@ public class SpeechPlugin extends Plugin {
             JSObject r = new JSObject();
             r.put("id", id);
             call.resolve(r);
+        });
+    }
+
+    // ---------- a voice message (decision 568): what the voice says, as a sound file ----------
+    private static final class Clip {
+        final PluginCall call;
+        final java.io.File part, file;
+        Clip(PluginCall call, java.io.File part, java.io.File file) { this.call = call; this.part = part; this.file = file; }
+    }
+    private final java.util.Map<String, Clip> clips = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final int KEEP_CLIPS = 40;
+
+    /** An utterance of a clip ended. → was it a clip's? */
+    private boolean clipDone(String id, String error) {
+        final Clip c = id == null ? null : clips.remove(id);
+        if (c == null) return id != null && id.startsWith("clip-");
+        if (error != null) {
+            c.part.delete();
+            c.call.reject(error);
+        } else if (!c.part.renameTo(c.file)) c.call.reject("Could not keep the voice message");
+        else new Thread(() -> giveClip(c.call, c.file)).start();
+        return true;
+    }
+
+    private void dropClips(String why) {
+        for (String id : new ArrayList<>(clips.keySet())) clipDone(id, why);
+    }
+
+    private void giveClip(PluginCall call, java.io.File f) {
+        try {
+            byte[] b = new byte[(int) f.length()];
+            try (java.io.DataInputStream in = new java.io.DataInputStream(new java.io.FileInputStream(f))) { in.readFully(b); }
+            f.setLastModified(System.currentTimeMillis());
+            java.io.File[] all = f.getParentFile().listFiles((d, n) -> n.endsWith(".wav"));
+            if (all != null && all.length > KEEP_CLIPS) {
+                java.util.Arrays.sort(all, (x, y) -> Long.compare(x.lastModified(), y.lastModified()));
+                for (int i = 0; i < all.length - KEEP_CLIPS; i++) all[i].delete();
+            }
+            JSObject r = new JSObject();
+            r.put("data", android.util.Base64.encodeToString(b, android.util.Base64.NO_WRAP));
+            call.resolve(r);
+        } catch (Exception e) {
+            call.reject("Could not read the voice message: " + e.getMessage());
+        }
+    }
+
+    /** { text, rate, voice, engine } → { data: base64 WAV }. The same words in the same voice come from the cache. */
+    @PluginMethod
+    public void clip(PluginCall call) {
+        final String text = call.getString("text", "");
+        final float rate = call.getFloat("rate", 1f);
+        final String voiceName = call.getString("voice");
+        final String want = call.getString("engine");
+        if (text.trim().isEmpty() || text.length() > 3000) {
+            call.reject(text.trim().isEmpty() ? "Nothing to say" : "Too long for a voice message");
+            return;
+        }
+        final java.io.File dir = new java.io.File(getContext().getCacheDir(), "voice");
+        final java.io.File file;
+        try {
+            byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest((want + "\n" + voiceName + "\n" + rate + "\n" + text).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder s = new StringBuilder();
+            for (int i = 0; i < 12; i++) s.append(String.format("%02x", h[i]));
+            file = new java.io.File(dir, s + ".wav");
+        } catch (Exception e) {
+            call.reject(String.valueOf(e.getMessage()));
+            return;
+        }
+        if (file.length() > 44) {
+            new Thread(() -> giveClip(call, file)).start();
+            return;
+        }
+        withTts(want, () -> {
+            if (!ttsReady) {
+                call.reject("Text-to-speech isn't available on this phone");
+                return;
+            }
+            dir.mkdirs();
+            String id = "clip-" + (++session);
+            java.io.File part = new java.io.File(dir, id + ".part");
+            tts.setSpeechRate(rate);
+            tts.setPitch(1f);
+            Voice chosen = null;
+            Set<Voice> all = tts.getVoices();
+            if (voiceName != null && all != null) for (Voice v : all) if (v.getName().equals(voiceName)) chosen = v;
+            if (chosen == null) chosen = tts.getDefaultVoice();
+            if (chosen != null) tts.setVoice(chosen);
+            clips.put(id, new Clip(call, part, file));
+            if (tts.synthesizeToFile(text, new Bundle(), part, id) != TextToSpeech.SUCCESS) clipDone(id, "This voice cannot make a voice message");
         });
     }
 
@@ -244,6 +334,7 @@ public class SpeechPlugin extends Plugin {
             return;
         }
         final String lang = call.getString("lang");
+        final long pause = Math.max(1000, Math.min(5000, call.getInt("pause", 1500)));
         main.post(() -> {
             try {
                 if (!android.speech.SpeechRecognizer.isRecognitionAvailable(getContext())) {
@@ -285,7 +376,8 @@ public class SpeechPlugin extends Plugin {
                 Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
                 i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
                 i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-                i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
+                i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, pause);
+                i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, pause);
                 if (lang != null && !lang.isEmpty()) i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang);
                 live.startListening(i);
                 call.resolve();
@@ -293,6 +385,15 @@ public class SpeechPlugin extends Plugin {
                 call.reject(String.valueOf(e.getMessage()));
             }
         });
+    }
+
+    /** Stop hearing, but let the recogniser hand over what it has: liveResult or liveEnd follows. */
+    @PluginMethod
+    public void finishLive(PluginCall call) {
+        main.post(() -> {
+            if (live != null) live.stopListening();
+        });
+        call.resolve();
     }
 
     @PluginMethod
@@ -308,6 +409,7 @@ public class SpeechPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        dropClips("The app was closed");
         if (tts != null) tts.shutdown();
         if (live != null) live.destroy();
     }

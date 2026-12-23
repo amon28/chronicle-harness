@@ -156,8 +156,9 @@ export const conversations = {
   /** One chat's messages (saved apart), or null. */
   messagesOf: (id) => tx('readonly', (s) => s.get(id), MSG_STORE).then((m) => m || null),
   // a failed chat save is said like a failed settings save (decision 256), and still rejects for the caller
+  // a temporary chat is never written, whoever saves it (decision 588)
   put: (c) =>
-    putPlain(
+    c?.temp ? Promise.resolve() : putPlain(
       (v) =>
         convTx('readwrite', (cs, ms) => {
           cs.put(convMeta(v));
@@ -291,7 +292,7 @@ const kvPut = (key, value) => db().then((d) => new Promise((res, rej) => {
 // API keys and tokens are kept out of IndexedDB on Android: they're encrypted with a key in the
 // Android Keystore by the native SecureStore plugin. The web build keeps them with the settings.
 const SecureStore = Capacitor.isNativePlatform() ? registerPlugin('SecureStore') : null;
-const TOP_SECRETS = ['apiKey', 'exaKey', 'ghToken', 'microlinkKey', 'githubToken', 'githubRefresh', 'githubSshKey', 'civitaiKey'];
+const TOP_SECRETS = ['apiKey', 'exaKey', 'ghToken', 'microlinkKey', 'githubToken', 'githubRefresh', 'githubSshKey', 'civitaiKey', 'elevenKey'];
 let secretsJson = null; // last written blob, to skip needless writes
 let secureOk = !!SecureStore;
 let onSecretsLost = null;
@@ -303,7 +304,7 @@ export const secureStorageActive = () => secureOk;
  * its API key goes, so they are kept with the keys too (decision 273: they stayed in IndexedDB in plain text).
  */
 export function splitSecrets(s) {
-  const secrets = { providers: {}, providerAdmin: {}, mcp: {}, mcpHeaders: {}, pc: {}, mcpOauth: {}, mcpBridge: {}, acp: {} };
+  const secrets = { providers: {}, providerAdmin: {}, mcp: {}, mcpHeaders: {}, pc: {}, mcpOauth: {}, mcpBridge: {}, acp: {}, agentKeys: {} };
   const clean = { ...s };
   for (const k of TOP_SECRETS) {
     if (s[k]) secrets[k] = s[k];
@@ -343,6 +344,12 @@ export function splitSecrets(s) {
     if (p.secret) secrets.pc[p.id] = p.secret;
     return { ...p, secret: '' };
   });
+  // Keys for agents (decision 597): the password or API key itself
+  clean.agentKeys = (s.agentKeys || []).map((k) => {
+    if (k.value) secrets.agentKeys[k.id] = k.value;
+    return { ...k, value: '' };
+  });
+  if (!s.agentKeys) delete clean.agentKeys;
   return { secrets, clean };
 }
 /** Any key still in the plain settings (from before secure storage, or a kind of key added to it later). */
@@ -366,6 +373,7 @@ export function mergeSecrets(s, sec) {
   }
   for (const a of s.acpAgents || []) if (!a.secret && sec.acp?.[a.id]) a.secret = sec.acp[a.id];
   for (const p of s.pcFiles || []) if (!p.secret && sec.pc?.[p.id]) p.secret = sec.pc[p.id];
+  for (const k of s.agentKeys || []) if (!k.value && sec.agentKeys?.[k.id]) k.value = sec.agentKeys[k.id];
   return s;
 }
 async function readSecrets() {

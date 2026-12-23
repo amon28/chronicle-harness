@@ -31,12 +31,13 @@ void cancel(Asr *a);
 struct Opts {
     std::string language; // "" = the model tells it from the audio; else its English name ("Japanese")
     int piece_s = 30; // about this long a piece (seconds)
-    bool context = true; // the end of the piece before as context for the next
     std::string kind = "talk"; // what the recording is (decision 423): talk, soft, song – see tuning()
     std::string words; // names and terms to expect, given to the model as context (it spells them so)
     // decision 472: pieces written at once, each its own sequence, one token of each per step – the CPU reads the
     // weights once for all of them (writing is bound by reading them). Up to the lanes the model was loaded with
     int lanes = 1;
+    double from_s = 0; // decision 565: begin here (the CPU going on after the GPU's run); the volume is still the whole recording's
+    float gain = 0; // the volume to use, 0 = measured
     // a pause longer than a second inside a piece is cut to 0.6 s before the audio encoder reads it (decision 474): the
     // encoder's time goes with the audio's length, and a pause has nothing to write
     bool squeeze = true;
@@ -47,6 +48,7 @@ struct Tuning {
     float max_gain = 30.f; // how much a quiet recording may be raised (linear)
     float silence = 0.005f; // a 20 ms frame above this RMS is sound (after the gain)
     bool repeats = false; // real repeats are expected (a chorus, "shh shh shh"): only a runaway loop is cut
+    int piece_s = 30; // the longest piece (decision 563): whispers between long wordless sounds are lost in long ones
 };
 Tuning tuning(const std::string &kind);
 
@@ -67,6 +69,13 @@ std::vector<size_t> cut_points(const float *pcm, size_t n, int piece_s);
  * the level of its louder moments (the 90th percentile of 20 ms frames). 1 for a normal recording, at most max_gain.
  */
 float level_gain(const float *pcm, size_t n, float max_gain = 30.f);
+
+/**
+ * Decision 563: a piece the model wrote next to nothing for ("あ" for half a minute with sentences in it) is heard again
+ * in shorter pieces. Those (their ends, the last one `to`), or none when the text will do or the piece is short already.
+ * `level`: how often this sound has been cut again. A piece with no text at all (music) is cut again once only.
+ */
+std::vector<size_t> hear_again(const float *pcm, size_t from, size_t to, const std::string &text, int level);
 
 /** Too quiet to hold speech (a piece of silence is not given to the model: it would make words up). */
 bool is_silent(const float *pcm, size_t n, float silence = 0.005f);

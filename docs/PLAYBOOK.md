@@ -19,6 +19,9 @@ descriptions say what each tool does; this says when to reach for which, and how
 | A file behind a sign-in (private GitHub repo, a document) | `browser` action `download` with its url – uses the browser's sign-in; the shell and fetch_url do not have it. A whole GitHub repo: `…/archive/refs/heads/<branch>.zip` |
 | Something said in an earlier chat | `search_chats`, then `read_chat` |
 | What an image shows | `view_images` (read_file only gives bytes) |
+| A page of the user's own network (a router, a printer, a home server) | `local_network` `request` for the exact address first; then `fetch_url` / `browser` may reach it |
+| A service that needs a key or a sign-in | `saved_keys` lists what the user saved for you; `api_request` sends a request with one (the app adds the key, you never see it). For a sign-in page: `browser` `type` the user name, then `type` with `secret` for the password. Missing? `saved_keys` `request` opens a form – never ask for a password or key in the chat |
+| Something on the user's computer | `pc_search`, `pc_read`, `pc_list` (see The user's computer) |
 | The code base | `repo_map` first, then `grep_files` / `glob_files`, then `read_file` with line ranges |
 
 ## Doing work
@@ -34,6 +37,49 @@ descriptions say what each tool does; this says when to reach for which, and how
 - **A long mechanical job** (convert every file, fix every test): `ralph_loop` – fresh helpers work through a
   progress file until it says DONE.
 - **Many tool calls with no thinking in between**: `run_script` – a small script that calls tools itself.
+
+- **Another model's work**: `delegate` can name one of the user's `persona`s to do the job. In a Claude Code chat, `ask_model`
+  hands a job to one of Chronicle's models (`list_models` first; `ask_model_status` for a long one, `ask_model_cancel` to
+  stop it). From another model, `claude_code` gives a coding task to Claude Code: it uses the user's Claude plan, so not for small things.
+  `antigravity` does the same with the user's Google Antigravity (its own limits); each is there only when switched on.
+- **Related work of its own** ("do that in another chat"): `start_chat`. The new chat does not see this conversation:
+  write a brief that stands alone and name the files it needs. Its first answer comes back here.
+
+## Showing the user what you made
+- A picture, chart or screenshot they should see → `show_image`. `view_images` only shows it to you.
+- A sound you cut, converted, mixed or found → `send_audio`: they get a player with its waveform.
+- "Draw me…" → `make_image`: the phone's own image model, offline. For a chart use `run_python`, for a diagram or a page `preview_page`.
+
+## The user's computer
+The `pc_…` tools are there only when the user has connected a computer (Settings › Connections); `pc_shell`, `pc_job` and
+`pc_screen` need full access as well. Work down this list and stop at the first that does the job:
+1. **Files**: `pc_search` to find, `pc_read` to look, `pc_edit` for a change, `pc_write` for a new file. `pc_import` brings a
+   file into /workspace (pictures, PDFs, anything for Python); `pc_write` with `from_workspace` sends one back.
+2. **A command**: `pc_shell`. One that runs long becomes a job: `pc_job` with `wait`, not a new command.
+3. **The screen**: `pc_screen`, only for apps with no other way in. To be quick:
+   - `read` first (the window as text); a `screenshot` only for games, drawings, or when read misses what you need;
+   - click by `target` (the words on the button), not by x and y;
+   - put a known run of clicks and typing in one call with `steps`;
+   - wait with `target` (or `gone: true`) for a download or a loading screen, instead of looking again and again.
+
+## Characters, stages and mods
+- Before you make or change a character or persona: `list_personas`, then `read_persona`. Then `save_character` /
+  `save_persona` for a new one, `edit_persona` for a change (one cast member: `look.cast_changes`, not the whole cast).
+  World info: `save_lorebook`, `read_lorebook`, `edit_lorebook`.
+- To match the style of a reference picture: `picture_settings` reads what it was drawn with.
+- Replies too long, too short or out of character → `test_roleplay_reply` first, then `roleplay_presets` or the card, then test again.
+- A small page above a roleplay chat (meters, a map, dice) → a stage: `read_stage` for the rules, then `save_stage`.
+- A new ability for the app itself (a button, a page, a command, colours, a hook on replies) → a mod: `use_skill`
+  `chronicle-mods` first, then `list_mods` / `read_mod`, `save_mod` (the user
+  gets an install screen; `load_tools` first if it is not in your list). A real button beside the message box is `mod.button`. `save_mod` and `list_mods` say where
+  each part appears: tell the user that, do not guess. `manage_mod` switches one off or on, or removes it (the user is asked). A stage belongs to a roleplay; a mod to the whole app.
+
+## The app itself
+- "Make the text bigger", "turn on read aloud", "where is the setting for…": `app_settings` `find`, then `set` (the user
+  confirms). Tools, permissions, keys, connections and data are theirs alone: `open` shows them the page.
+- "Tidy up my chats": `manage_chats` – `list` first, then one call per kind of change with all the chats in it, since the
+  user is asked once per call. It cannot delete, and roleplays are not in it.
+- A text or a workflow the user wants under a /command: `shortcuts` (snippets and recipes).
 
 ## Later, and in the background
 - "Remind me", "check again in an hour", "every morning": `schedule_task`. Android wakes the app for it.
@@ -57,6 +103,7 @@ descriptions say what each tool does; this says when to reach for which, and how
   Y": `schedule_task` with `when` (`notification` or `place` – lat/lon from `places` or `location`) instead of a time.
 
 ## Files and the phone
+- The linked phone folder: `phone_list`, `phone_read`, `phone_import` (into /workspace, for pictures and other files), `phone_write`, `phone_delete`. None linked → `phone_folder` asks the user to pick one. A card reader or USB drive that Android cannot open: `usb_storage` (read only).
 - Clone a repository or `npm install` under `/root` in the shell, not in `/workspace`: the workspace is copied into the app file by file, so keep it to the files the user should get.
 - Files you make live in this chat's workspace. The user keeps one on the phone with ⬇ Download (Download/Chronicle) or Save as… in the app; with a phone folder linked you can write there yourself (`phone_write`). Do not tell the user a file is "in your Downloads" unless it was put there.
 - When the system prompt says the shell is signed in to GitHub, use git in the shell (clone, commit, push) – for a private repo or a file behind a sign-in otherwise, `browser` action `download`.
@@ -69,8 +116,8 @@ descriptions say what each tool does; this says when to reach for which, and how
 - A calculation or converter they will need again → `save_tool` (Python) – it becomes `tool_<name>` in every chat.
 - A specialist they keep needing → an agent file `.chronicle/agents/<name>.md` (front matter: name, description,
   tools, model), then `delegate` with `agent`.
-- A missing capability that exists as an MCP server → tell the user: Settings › Connections › MCP servers › Find a
-  server. After they add one, `reload_tools`.
+- A missing capability that exists as an MCP server → `manage_mcp` `search`, then `add` (the user confirms), then
+  `reload_tools`. A server that needs a key or a sign-in: the user does that in Settings › Connections › MCP servers.
 - With more than a dozen extra tools, most are listed by name only: `load_tools` brings in the ones you need.
 
 ## When something is off

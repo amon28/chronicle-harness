@@ -277,8 +277,9 @@ final class AdBlock {
         java.io.File f = new java.io.File(ctx.getFilesDir(), "adblock.json");
         java.io.File tmp = new java.io.File(ctx.getFilesDir(), "adblock.json.tmp");
         java.nio.file.Files.write(tmp.toPath(), json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        java.nio.file.Files.write(new java.io.File(ctx.getFilesDir(), "adblock.ver").toPath(), ver.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         if (!tmp.renameTo(f)) throw new java.io.IOException("could not keep the lists");
+        // the version last: written first, a stop in between left old lists that said they were the new ones
+        java.nio.file.Files.write(new java.io.File(ctx.getFilesDir(), "adblock.ver").toPath(), ver.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     /** The lists kept from before: read once, off the screen's thread. */

@@ -7,6 +7,7 @@
 //   - a command that outlives 30 s comes back with a job handle instead of dying on a timeout (jobs.js),
 //   - the helper scripts in /usr/local/bin are installed and hash-checked from src/toolkit/ (toolkit.js).
 import { scrubToken, syncShellGithub, resetShellGithub, githubHint, syncShellSsh, resetShellSsh } from './github.js';
+import { maskKeys, syncShellKeys } from './agentkeys.js';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { httpRequest } from './api.js';
 import { reapCmd, startMark } from './procs.js';
@@ -46,7 +47,6 @@ export async function shellStatus() {
 // user switches (Settings › Connections › Linux terminal) – what the assistant is told to install packages with follows it
 let distro = 'debian';
 export const setDistro = (d) => (distro = String(d || '').toLowerCase() === 'alpine' ? 'alpine' : 'debian');
-export const linuxDistro = () => distro;
 const pkgHint = () => (distro === 'alpine' ? 'Alpine: apk add <pkg>' : 'Debian 13: apt-get install -y <pkg>');
 
 // Debian 13 (trixie), the slim image Debian publishes on Docker Hub (built by Debian's own image tooling): ~30 MB
@@ -239,8 +239,6 @@ function inLane(id, run, signal = null) {
   tail.then(() => lanes.get(id) === tail && lanes.delete(id));
   return p;
 }
-/** A command is running in this shell (or waiting for it) right now. */
-export const shellBusy = (id) => lanes.has(id);
 
 /** Run one command in a shell (kept per id, so cd and variables stay). -> { output, exit, timedOut?, ended?, waitedMs } */
 export async function runShell(cmd, { id = 'main', timeoutMs = 60000, mounts = '', signal = null, onStart = null } = {}) {
@@ -492,6 +490,8 @@ async function prepare({ shellId, mount, ctx, refresh = false }) {
   // GitHub: the shell gets the sign-in (or loses it) once after it changes – the root filesystem is shared
   const gh = await syncShellGithub(exec).catch(() => '');
   if (gh) notes.push(gh);
+  // the user's variables for Linux (decision 597): in this shell as they are now, in no file
+  await syncShellKeys(exec, shellId).catch(() => notes.push('the saved keys could not be given to the shell'));
   // the user's SSH key: in only while it is switched on, out as soon as it is off or its time is up
   const sshNote = await syncShellSsh(exec).catch(() => '');
   if (sshNote) notes.push(sshNote);
@@ -590,7 +590,7 @@ export async function runShellTool(args, ctx) {
     onProgress: (out) => {
       // only the end matters for the status line: a 2 MB output is not split into lines on every chunk
       const last = plain(out.slice(-600)).trimEnd().split('\n').pop();
-      if (last) ctx.onStatus?.('… ' + last.slice(-70));
+      if (last) ctx.onStatus?.('… ' + maskKeys(last).slice(-70));
     },
     onFinish: async () => {
       if (ctx.workspace) job.collected = await collectShell({ w: ctx.workspace, ctx, convId, mode: prep.mode, mounted: !!mount.workHost });

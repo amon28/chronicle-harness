@@ -114,6 +114,22 @@ describe('Responses API models (decision 550)', () => {
     expect([r.text, r.reason]).toEqual(['Part', 'length']);
   });
 
+  it('a refusal is the reply; words only in the finished item or the end count, once (decision 599)', async () => {
+    setModelRoutes([ember], []);
+    const text = async (events) => {
+      vi.stubGlobal('fetch', async () => new Response(sse(events), { status: 200 }));
+      return run('muse-ember-1.1', [{ role: 'user', content: 'x' }]);
+    };
+    const item = (content) => ({ type: 'message', role: 'assistant', content });
+    const no = item([{ type: 'refusal', refusal: 'I cannot.' }]);
+    const end = { type: 'response.completed', response: { status: 'completed', output: [no] } };
+    expect((await text([{ type: 'response.refusal.delta', output_index: 0, delta: 'I cannot.' }, { type: 'response.output_item.done', output_index: 0, item: no }, end])).text).toBe('I cannot.');
+    expect((await text([{ type: 'response.output_item.done', output_index: 1, item: item([{ type: 'output_text', text: 'Late.' }]) }, end])).text).toBe('Late.');
+    expect((await text([end])).text).toBe('I cannot.');
+    const r = await text([{ type: 'response.completed', response: { status: 'completed' } }]);
+    expect([r.text, r.info.came]).toEqual(['', { 'response.completed': 1 }]);
+  });
+
   it('another model never gets the sealed items; a refused echo drops them', async () => {
     setModelRoutes([ember, glm], []);
     const bodies = [];

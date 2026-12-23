@@ -147,8 +147,6 @@ export const privatePrompt = (on) =>
     .filter(Boolean)
     .join('\n');
 
-/** dismiss and open change something (plan mode); list and the messages tool only read. */
-export const notificationsWrites = (args) => ['dismiss', 'open'].includes(String(args?.action || ''));
 
 const refs = new Map(); // chat → Map(ref → { key, app, label, title }) from its last list
 export const forgetNotificationRefs = () => refs.clear();

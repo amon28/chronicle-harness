@@ -204,3 +204,90 @@ test('moving picked things to a folder, and a deleted chat takes its Claude Code
   await expect(linux).not.toContainText('a deleted chat');
   await expect(linux).toContainText('/root/keep');
 });
+
+// decision 559: a chat that works in another workspace keeps its own files; Move copied the other workspace's and deleted
+// the chat's own, and a workspace in use was offered as "left from deleted chats"
+test.describe('chats that work in a workspace of your own', () => {
+  test.use({ appSettings: { prefs: { tools: true } } });
+  test('Move copies the files it deletes, a workspace in use is not left over, and Delete all chats keeps it', async ({ app }) => {
+    await app.addInitScript(() => {
+      const st = (globalThis.__stg = { removed: [], written: [] });
+      globalThis.__ocmModelStore = {
+        list: async () => ({ models: [] }),
+        temp: async () => ({ bytes: 0, items: [] }),
+        device: async () => ({}),
+        addListener: async () => ({ remove() {} }),
+        usage: async () => {
+          const ws = globalThis.__wsId;
+          return { total: 1e6, free: 1e6, linux: { installed: true, system: 1e5, home: 0, claude: 1e5, other: 0 }, areas: { models: [], cache: [], other: [], claude: [{ name: `-chats-${ws}`, bytes: 5e4 }, { name: '-chats-gone1', bytes: 4e4 }], chatFolders: [{ side: 'work', name: ws, bytes: 3e4 }, { side: 'work', name: 'gone1', bytes: 2e4 }] } };
+        },
+        removeUsage: async ({ area, names }) => (names.forEach((n) => st.removed.push([area, n])), { freed: 1, kept: [] }),
+      };
+      globalThis.__ocmPhoneFolder = {
+        pick: async () => ({ uri: 'content://sdcard/tree/Backup', name: 'Backup' }),
+        write: async ({ path, base64 }) => (st.written.push({ path, text: atob(base64) }), { name: path.split('/').pop() }),
+        remove: async () => ({}),
+      };
+    });
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    await send(app, 'SLOWTOOL write me a file');
+    await expect(app.locator('#files-btn')).toContainText('📁 1');
+    await app.click('#files-btn');
+    await app.click('#ws-where-change');
+    await app.locator('#choose-list .menu-item', { hasText: 'New workspace…' }).click();
+    await app.fill('#text-input', 'Website');
+    await app.click('#text-ok');
+    await expect(app.locator('#ws-where-name')).toHaveText('“Website”');
+    await app.click('#files-sheet [data-close]');
+    const settings = () => app.evaluate(() => new Promise((r) => {
+      const q = indexedDB.open('chronicle');
+      q.onsuccess = () => (q.result.transaction('kv').objectStore('kv').get('settings').onsuccess = (e) => r(e.target.result));
+    }));
+    const id = (await settings()).workspaces[0].id;
+    await app.evaluate((x) => (globalThis.__wsId = x), id);
+
+    await openStorage(app);
+    const page = app.locator('.set-page[data-page="storage"]');
+    const linux = page.locator('.storage-group', { hasText: 'Linux and Claude Code' });
+    await linux.locator('summary').click();
+    await expect(linux).toContainText('Claude Code · workspace “Website”');
+    await expect(linux.locator('button', { hasText: 'Tick the 1 left from deleted chats' })).toBeVisible();
+    const left = page.locator('.storage-group', { hasText: 'Chat folders left from deleted chats' });
+    await expect(left.locator('.storage-row')).toHaveCount(1);
+    await expect(left).toContainText('gone1');
+
+    // Move the chat's own files: they are what is copied (the workspace it works in now is empty)
+    const files = page.locator('.storage-group', { hasText: 'Chat files (1 chat)' });
+    await files.locator('summary').click();
+    await files.locator('.storage-row input').check();
+    app.once('dialog', (d) => d.accept());
+    await app.click('#stg-move');
+    await expect(page.locator('summary', { hasText: 'Chat files (0 chats)' })).toBeVisible();
+    const written = await app.evaluate(() => globalThis.__stg.written);
+    expect(written.map((x) => x.path)).toEqual([expect.stringMatching(/^Chronicle\/Chat files\/.*\/slow\.txt$/)]);
+    expect(written[0].text).toContain('line 59 of a slowly written file');
+
+    // Delete all chats: the workspace you made stays, with its files, and the question says so
+    await app.evaluate(() => document.querySelectorAll('.sheet.open [data-close]').forEach((x) => x.click()));
+    await app.click('#menu-btn');
+    await app.locator('#conv-list .conv-item').first().locator('.conv-more').click();
+    await app.click('#cm-new-here');
+    await send(app, 'SLOWTOOL in the workspace');
+    await expect(app.locator('#files-btn')).toContainText('📁 1');
+    await app.waitForTimeout(600); // the workspace's save
+    await app.click('#menu-btn');
+    await app.click('#open-settings');
+    await app.click('.set-item[data-page="data"]');
+    let asked = '';
+    app.once('dialog', (d) => ((asked = d.message()), d.accept()));
+    await app.click('#clear-all');
+    await expect(app.locator('#settings-sheet')).not.toHaveClass(/open/);
+    expect(asked).toContain('The workspace you made by name stays, with its files.');
+    const ids = await app.evaluate(() => new Promise((r) => {
+      const q = indexedDB.open('chronicle');
+      q.onsuccess = () => (q.result.transaction('workspaces').objectStore('workspaces').getAllKeys().onsuccess = (e) => r(e.target.result));
+    }));
+    expect(ids).toContain(id);
+  });
+});

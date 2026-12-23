@@ -1,5 +1,5 @@
 // The message box: slash commands, snippets, attachments, and the model picker.
-import { listModels, setModelRoutes } from '../api.js';
+import { isCcModel, listModels, setModelRoutes } from '../api.js';
 import { withOwnContext } from '../modelcaps.js';
 import { saveSettings, cache } from '../store.js';
 import { readAttachment, fmtBytes, approxTokens, MAX_FILE_BYTES } from '../files.js';
@@ -24,6 +24,7 @@ import { setupFence } from './fence.js';
 import { loadWs, openFiles, openWsFile, setPreviewButton, setViewing, wsMem } from './extras.js';
 import { renderMessages, updateContextChip } from './render.js';
 import './ccmodels-ui.js';
+import './antigravity-ui.js';
 
 // ---------- slash menu ----------
 let slashSel = 0;
@@ -35,7 +36,7 @@ function slashMatches() {
   const builtins = [{ id: 'b_imp', cmd: 'impersonate', title: `Write my next message (as ${userName()})`, text: '', builtin: 'impersonate' }, { id: 'b_compact', cmd: 'compact', title: 'Summarize older messages now (add what the summary must keep)', text: '', modCmd: true }, { id: 'b_voice', cmd: 'voice', title: 'Voice mode: talk and listen, hands-free (or hold the mic)', text: '', modCmd: true }, { id: 'b_polish', cmd: 'polish', title: 'Tidy my message (spelling, grammar, flow) before I send it', text: '', modCmd: true }, { id: 'b_guide', cmd: 'guide', title: 'Steer the next reply without saying anything (e.g. /guide she finally tells the truth)', text: '', modCmd: true }, { id: 'b_imagine', cmd: 'imagine', title: 'Make an image on this phone (on-device model, offline)', text: '', modCmd: true }, { id: 'b_btw', cmd: 'btw', title: 'Ask a side question – answered beside the chat, not added to it (works while a reply runs)', text: '', modCmd: true }];
   if (toolsOn(state.current)) builtins.push({ id: 'b_plan', cmd: 'plan', title: state.current?.planMode ? 'Turn plan mode off' : 'Plan first: nothing changes until you approve', text: '', builtin: 'plan' });
   if (toolsOn(state.current)) builtins.push({ id: 'b_goal', cmd: 'goal', title: 'Keep working until this is done (/goal off to drop)', text: '', modCmd: true });
-  const modCmds = modHost.commands().map((c) => ({ id: 'mod_' + c.mod + '_' + c.cmd, cmd: c.cmd, title: c.title, text: '', modCmd: true }));
+  const modCmds = modHost.commands(convIsRp(state.current)).map((c) => ({ id: 'mod_' + c.mod + '_' + c.cmd, cmd: c.cmd, title: c.title, text: '', modCmd: true }));
   // project commands from the chat's workspace (.chronicle/commands/*.md, .claude/commands/*.md)
   const ws = state.current && wsMem.get(state.current.id);
   if (state.current && !ws) loadWs(state.current.id).catch(() => {});
@@ -44,7 +45,7 @@ function slashMatches() {
   const ours = [...builtins, ...proj, ...recs, ...state.settings.snippets.filter((x) => !proj.some((p) => p.cmd === x.cmd)), ...modCmds];
   // a Claude Code chat: Claude Code's own commands too, each marked; where Chronicle has one of the same name, both are
   // listed and Chronicle's is marked as well (decision 173)
-  const cc = hooks.ccShown?.() ? hooks.ccCommands?.() || [] : [];
+  const cc = hooks.ccShown?.()?.source === 'claudecode' ? hooks.ccCommands?.() || [] : [];
   const ccItems = cc.map((c) => ({ id: 'cc_' + c.name, cmd: c.name, title: c.description + (c.hint ? ` (${c.hint})` : ''), text: '', cc: true }));
   const names = new Set(cc.map((c) => c.name.toLowerCase()));
   for (const o of ours) if (names.has(o.cmd.toLowerCase())) o.chronicle = true;
@@ -312,14 +313,18 @@ async function linuxReach(conv) {
 // one item for any file (decision 262): on the phone its own picker – a file up to the attachment limit is attached as
 // before (a picture stays a picture), a bigger one (a video, a big archive) is copied by Android into the chat's folder
 // in Linux, never through the app's memory, and the message carries where it is. Elsewhere the browser's picker.
-$('#cmp-attach').onclick = async () => {
+$('#cmp-attach').onclick = () => attachFrom(false);
+// decision 567: Android's file picker lists Drive and the folders but not the gallery; its photo picker has the phone's
+// pictures and albums, and Google Photos where that is set up
+$('#cmp-gallery').onclick = () => attachFrom(true);
+async function attachFrom(photos) {
   closeCompose();
-  if (!canPickForChat()) return $('#file-input').click();
+  if (!canPickForChat()) return $(photos ? '#photo-input' : '#file-input').click();
   if (!state.current) newChat();
   const conv = state.current;
   const mb = (n) => (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + ' MB';
   try {
-    const got = await pickForChat(`${workDir(conv.id)}/uploads`, { inline: MAX_FILE_BYTES, onProgress: (done, total, name) => toast(`Copying ${name || 'it'} into the chat's folder… ${mb(done)}${total > 0 ? ` of ${mb(total)}` : ''}`, 4000) });
+    const got = await pickForChat(`${workDir(conv.id)}/uploads`, { photos, inline: MAX_FILE_BYTES, onProgress: (done, total, name) => toast(`Copying ${name || 'it'} into the chat's folder… ${mb(done)}${total > 0 ? ` of ${mb(total)}` : ''}`, 4000) });
     if (!got.length || state.current !== conv) return;
     const small = got.filter((f) => !f.copied).map((f) => new File([f.data], f.name, { type: f.mime || '' }));
     const big = got.filter((f) => f.copied);
@@ -333,7 +338,7 @@ $('#cmp-attach').onclick = async () => {
   } catch (e) {
     toast(e?.message || String(e), 5000);
   }
-};
+}
 // the camera (decision 229): a photo is attached like a picked picture; a video is recorded into the chat's folder
 $('#cmp-photo').onclick = async () => {
   closeCompose();
@@ -359,7 +364,7 @@ $('#cmp-video').onclick = async () => {
   }
 };
 $('#cmp-impersonate').onclick = () => (closeCompose(), impersonate());
-$('#file-input').onchange = async (e) => {
+$('#file-input').onchange = $('#photo-input').onchange = async (e) => {
   const picked = [...e.target.files];
   e.target.value = '';
   attachFiles(picked);
@@ -693,6 +698,7 @@ const MODEL_FILTERS = {
   // every Claude: the user's own Claude Code in Linux (ccmodels-ui.js – its models are not in state.models) and Claude
   // models from a provider (an Anthropic key, OpenRouter…), so the chip is there in a roleplay too (decision 237)
   claude: ['Claude', (m) => isClaudeModel(m)],
+  agy: ['Antigravity', () => false], // the user's own Antigravity in Linux (decision 595): its models are not in state.models
   free: ['Free', isFree],
   new: ['New', isNew],
   vision: ['Vision', (m) => supportsImages(m)],
@@ -721,7 +727,7 @@ function renderModelFilters() {
   bar.innerHTML = '';
   for (const [key, [label, fn]] of Object.entries(modelFilters())) {
     // Claude Code's models count under Claude, and under Reasoning and Vision (they all think and see pictures)
-    const n = key === 'claude' ? (hooks.ccModelCount?.() || 0) + state.models.filter(fn).length : key === 'fav' ? state.models.filter(fn).length + (hooks.ccFavCount?.() || 0) : state.models.filter(fn).length + (CC_TOO.has(key) ? hooks.ccModelCount?.() || 0 : 0);
+    const n = key === 'claude' ? (hooks.ccModelCount?.() || 0) + state.models.filter(fn).length : key === 'agy' ? hooks.agyModelCount?.() || 0 : key === 'fav' ? state.models.filter(fn).length + (hooks.ccFavCount?.() || 0) + (hooks.agyModelCount?.(true) || 0) : state.models.filter(fn).length + (CC_TOO.has(key) ? (hooks.ccModelCount?.() || 0) + (hooks.agyModelCount?.() || 0) : 0);
     // Favorites is always there: it says how to add one; Local too where models can run on the phone (it says how to get one)
     if (key !== 'all' && key !== 'fav' && !n && !(key === 'local' && hooks.onDevicePossible?.())) continue;
     const b = el('button', 'filter-chip' + (modelFilter === key ? ' active' : '') + (key === 'fav' ? ' fav' : '') + (key === 'local' ? ' local' : ''), key === 'all' || (!n && (key === 'fav' || key === 'local')) ? label : `${label} ${n}`);
@@ -738,7 +744,7 @@ function renderModelList() {
   const list = $('#model-list');
   list.innerHTML = '';
   const filters = modelFilters();
-  if (!filters[modelFilter] || (modelFilter === 'claude' ? !hooks.ccModelCount?.() && !state.models.some(isClaudeModel) : modelFilter !== 'all' && modelFilter !== 'fav' && !(modelFilter === 'local' && hooks.onDevicePossible?.()) && !state.models.some(filters[modelFilter][1]) && !(CC_TOO.has(modelFilter) && hooks.ccModelCount?.()))) modelFilter = 'all';
+  if (!filters[modelFilter] || (modelFilter === 'claude' ? !hooks.ccModelCount?.() && !state.models.some(isClaudeModel) : modelFilter === 'agy' ? !hooks.agyModelCount?.() : modelFilter !== 'all' && modelFilter !== 'fav' && !(modelFilter === 'local' && hooks.onDevicePossible?.()) && !state.models.some(filters[modelFilter][1]) && !(CC_TOO.has(modelFilter) && hooks.ccModelCount?.()))) modelFilter = 'all';
   renderModelFilters();
   // Local: the phone's models, and the way to download more or change their settings
   if (modelFilter === 'local') {
@@ -771,6 +777,11 @@ function renderModelList() {
     }
     if (!state.models.some((m) => m.source === 'local')) return;
   }
+  if (modelFilter === 'agy') {
+    hooks.renderAgyModels?.(list, q, shownModel());
+    if (!list.childElementCount) list.append(el('p', 'hint pad', 'No matches.'));
+    return;
+  }
   // the Claude chip: the user's own Claude Code in Linux alone, under its heading (ccmodels-ui.js)
   if (modelFilter === 'claude') {
     hooks.renderCcModels?.(list, q, shownModel());
@@ -789,6 +800,7 @@ function renderModelList() {
   // elsewhere its models are in the same A–Z as the others (their "claude" badge tells them apart); under Favorites
   // only the starred ones
   const cc = CC_TOO.has(modelFilter) || modelFilter === 'fav' ? hooks.ccModelRows?.(q, shownModel(), { onlyFav: modelFilter === 'fav' }) || { notes: [], rows: [] } : { notes: [], rows: [] };
+  if (CC_TOO.has(modelFilter) || modelFilter === 'fav') cc.rows.push(...(hooks.agyModelRows?.(q, shownModel(), { onlyFav: modelFilter === 'fav' }) || [])); // Antigravity's (decision 589)
   if (modelFilter === 'fav' && !cc.rows.length && !state.models.some((m) => isFav(m.id))) {
     list.append(el('p', 'hint pad', 'No favorites yet – tap ☆ on a model to keep it here.'));
     return;
@@ -844,7 +856,7 @@ function renderModelList() {
         if (m.id === here.base && !ccPreset) delete state.current.modelPin;
         else state.current.modelPin = m.id;
         if (state.current.messages.some((x) => !x.greeting)) persist();
-        const who = ccPreset || here.baseBy === 'preset' ? `its preset “${here.preset?.name}”` : here.persona?.name || 'its character';
+        const who = (ccPreset ? isCcModel(here?.preset?.model) : here.baseBy === 'preset') ? `its preset “${here.preset?.name}”` : here.persona?.name || 'its character';
         if (ccPreset) toast(`${m.name} for this chat – ${who} picks Claude Code elsewhere`);
         else if (m.id !== here.base) toast(`${m.name} for this chat – ${who} picks ${modelNameOf(here.base)} elsewhere`);
         updateModelUI();
@@ -867,6 +879,7 @@ function openModels() {
   openSheet('#model-sheet', true);
   refreshModels(true);
   hooks.ccPickerOpened?.();
+  hooks.agyPickerOpened?.();
 }
 hooks.renderModelList = () => renderModelList();
 $('#model-btn').onclick = openModels;

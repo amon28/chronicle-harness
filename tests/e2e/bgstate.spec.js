@@ -152,3 +152,23 @@ test.describe('saving a reply while it is written', () => {
     await expect(app.locator('.msg.user')).toHaveCount(1);
   });
 });
+
+test.describe('standing still in the background (579)', () => {
+  test.use({ appSettings: { prefs: { tools: true } } });
+  test('coming back after the phone froze the app: it says so, and the log keeps it', async ({ app }) => {
+    await setUp(app, 'ok');
+    await app.evaluate(() => (globalThis.__ocmStallWait = 0));
+    const go = (away) => app.evaluate((v) => ((globalThis.__away = v), document.dispatchEvent(new Event('visibilitychange'))), away);
+    await go(true); // nothing running: nothing is watched
+    await app.evaluate(() => (globalThis.__bg.frozenMs = 90000));
+    await go(false);
+    await app.fill('#input', 'STEPSTHENSLOW');
+    await app.click('#send-btn');
+    await expect(app.locator('body')).toHaveClass(/streaming/);
+    await go(true);
+    await app.evaluate(() => (globalThis.__bg.frozenMs = 90000 + 45000));
+    await go(false);
+    await expect.poll(() => toasts(app)).toContain('Your phone froze Chronicle for 45 s');
+    expect(await toasts(app)).not.toContain('90 s');
+  });
+});

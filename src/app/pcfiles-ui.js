@@ -19,7 +19,7 @@ async function check(p, status) {
   status.textContent = `Checking ${p.name}…`;
   try {
     const h = await pcHealth(p);
-    Object.assign(p, { folders: h.folders, write: h.write, full: h.full, os: h.os, screen: h.screen || '', checkedAt: Date.now() });
+    Object.assign(p, { folders: h.folders, write: h.write, full: h.full, os: h.os, screen: h.screen || '', ui: h.ui || '', checkedAt: Date.now() });
     saveSettings(state.settings);
     status.textContent = h.full
       ? `✓ ${p.name}${h.host ? ` (${h.host})` : ''} gives FULL CONTROL: the assistant can reach every file and run commands there (you are asked before each command unless a chat is in Auto or Bypass)${h.screen ? `, and see and use its screen (${h.screen}; asked once per chat in Review)` : h.version >= 7 ? ' – its screen cannot be seen there (install Pillow, or pyautogui)' : ' – update pc-files.py to version 7 to let it see and use the screen'}.`

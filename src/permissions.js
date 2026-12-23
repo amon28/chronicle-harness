@@ -19,9 +19,11 @@ export const PERMISSION_TOOLS = [
   ['pc_screen', '🖥 See and use my PC’s screen'],
   ['fetch_url', '🌐 Read web pages'],
   ['local_network', '🏠 Ask to reach the local network'],
+  ['api_request', '🔑 Requests with your saved keys'],
   ['web_search', '🔍 Web search'],
   ['delegate', '🤝 Helper agents'],
   ['claude_code', '💻 Claude Code tasks'],
+  ['antigravity', '🪐 Antigravity tasks'],
   ['schedule_task', '⏰ Schedule tasks'],
   ['start_chat', '↗ Start new chats (asked first unless set to Allow, or in ⚡ Bypass)'],
   ['save_mod', '🧩 Install mods'],
@@ -47,7 +49,7 @@ export const effectivePhoneMode = (mode, bypass) => (bypass && (mode || 'ask') =
 
 // where the app keeps the GitHub token and the SSH key (github.js, linuxfiles.js HIDDEN), SSH keys in general, and
 // Claude Code's own sign-in in the app's Linux (claudesecrets.js: ~/.claude/.credentials.json, ~/.claude.json, its token)
-export const SECRET_PATH = /\.config\/chronicle(\/|\b|$)|(^|[\s'"=:/~])\.ssh(\/|\b|$)|\bid_(rsa|ed25519|ecdsa|dsa)\b|\.claude\/(\.cred|backups)|\.claude\.json|CLAUDE_CODE_OAUTH_TOKEN|sk-ant-o[ar]t|\bclaude\s+setup-token\b/;
+export const SECRET_PATH = /\.config\/(chronicle|antigravity)(\/|\b|$)|\.gemini\/oauth_creds|(^|[\s'"=:/~])\.ssh(\/|\b|$)|\bid_(rsa|ed25519|ecdsa|dsa)\b|\.claude\/(\.cred|backups)|\.claude\.json|CLAUDE_CODE_OAUTH_TOKEN|sk-ant-o[ar]t|\bclaude\s+setup-token\b/;
 
 /**
  * A shell-guard finding Bypass never waves through: the SSH push question (it belongs to the key's own setting, and
@@ -87,6 +89,7 @@ export const BYPASS_SKIPS = [
   'the phone-folder review: changes are saved at once, like ⚡ Auto (Read-only stays read-only)',
   'saving big files from the shell into the phone folder',
   'saved Python tools, MCP and mod tools',
+  'what Antigravity asks for in an Antigravity chat, or in a task this chat hands it (Claude Code keeps its own permission mode)',
 ];
 export const BYPASS_KEEPS = [
   'tools you set to Never',

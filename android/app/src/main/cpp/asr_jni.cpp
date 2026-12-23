@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -21,7 +22,8 @@ static const int ASR_LANES = 4;
 namespace {
 
 std::mutex cur_lock;
-chronicle::asr::Asr *cur = nullptr; // the engine at work, for Stop
+chronicle::asr::Asr *cur = nullptr;
+bool stop_asked = false; // a Stop since nativeBegin, under cur_lock (decision 565)
 
 std::string jstr(JNIEnv *env, jstring s) {
     if (!s) return "";
@@ -75,7 +77,7 @@ JNIEXPORT jfloatArray JNICALL Java_dev_chronicle_app_AsrPlugin_nativeResample(JN
 /** Loads the model, transcribes the file piece by piece (callback.onPiece(start, end, language, text)), frees it. */
 JNIEXPORT jstring JNICALL Java_dev_chronicle_app_AsrPlugin_nativeTranscribe(JNIEnv *env, jclass, jstring model, jstring mmproj, jstring pcmPath,
                                                                         jstring language, jstring kind, jstring words, jint threads,
-                                                                        jint where, jobject callback) {
+                                                                        jint where, jdouble fromS, jobject callback) {
     chronicle::asr::Asr *a = nullptr;
     int fd = -1;
     void *map = MAP_FAILED;
@@ -100,6 +102,7 @@ JNIEXPORT jstring JNICALL Java_dev_chronicle_app_AsrPlugin_nativeTranscribe(JNIE
             {
                 std::lock_guard<std::mutex> g(cur_lock);
                 cur = a;
+                if (stop_asked) chronicle::asr::cancel(a);
             }
             std::string path = jstr(env, pcmPath);
             fd = open(path.c_str(), O_RDONLY);
@@ -117,6 +120,7 @@ JNIEXPORT jstring JNICALL Java_dev_chronicle_app_AsrPlugin_nativeTranscribe(JNIE
                     o.kind = jstr(env, kind); // decision 423
                     o.words = jstr(env, words);
                     o.lanes = ASR_LANES;
+                    o.from_s = fromS;
                     jclass cbClass = env->GetObjectClass(callback);
                     jmethodID onPiece = env->GetMethodID(cbClass, "onPiece", "(DD[B[B)V");
                     out = chronicle::asr::transcribe(a, static_cast<const float *>(map), len / sizeof(float), o, [&](const chronicle::asr::Piece &p) {
@@ -162,8 +166,9 @@ JNIEXPORT jdoubleArray JNICALL Java_dev_chronicle_app_AsrPlugin_nativePlan(JNIEn
         if (map != MAP_FAILED) {
             const float *pcm = static_cast<const float *>(map);
             size_t n = len / sizeof(float);
-            std::vector<size_t> cuts = chronicle::asr::cut_points(pcm, n, pieceS);
-            std::vector<double> out{(double) chronicle::asr::level_gain(pcm, n, chronicle::asr::tuning(jstr(env, kind)).max_gain)};
+            const chronicle::asr::Tuning tu = chronicle::asr::tuning(jstr(env, kind));
+            std::vector<size_t> cuts = chronicle::asr::cut_points(pcm, n, std::min((int) pieceS, tu.piece_s));
+            std::vector<double> out{(double) chronicle::asr::level_gain(pcm, n, tu.max_gain)};
             for (size_t c : cuts) out.push_back((double) c);
             munmap(map, len);
             r = env->NewDoubleArray((jsize) out.size());
@@ -197,8 +202,14 @@ JNIEXPORT jobjectArray JNICALL Java_dev_chronicle_app_AsrPlugin_nativeAnswer(JNI
     return r;
 }
 
+JNIEXPORT void JNICALL Java_dev_chronicle_app_AsrPlugin_nativeBegin(JNIEnv *, jclass) {
+    std::lock_guard<std::mutex> g(cur_lock);
+    stop_asked = false;
+}
+
 JNIEXPORT void JNICALL Java_dev_chronicle_app_AsrPlugin_nativeCancel(JNIEnv *, jclass) {
     std::lock_guard<std::mutex> g(cur_lock);
+    stop_asked = true; // the model may still be loading (decision 565)
     if (cur) chronicle::asr::cancel(cur);
 }
 

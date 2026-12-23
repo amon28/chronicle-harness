@@ -21,13 +21,14 @@
         <button class="mode-tab active" data-mode="chat" role="tab">💬 Chats <span class="mode-count"></span></button>
         <button class="mode-tab" data-mode="rp" role="tab">🎭 Roleplay <span class="mode-count"></span></button>
       </div>
-      <button id="drawer-new" class="drawer-new">+ New chat</button>
+      <div class="new-row"><button id="drawer-new" class="drawer-new">+ New chat</button><button id="drawer-temp" class="drawer-new" aria-label="New temporary chat" title="Temporary chat: not saved">👻</button></div>
       <div class="conv-search-row"><input id="conv-search" class="field conv-search search-field" type="search" placeholder="Search all chats" autocomplete="off" enterkeyhint="search" /><button id="new-folder" class="icon-btn small" aria-label="New folder" title="New folder">📁+</button></div>
       <div id="conv-list" class="conv-list"></div>
       <div class="drawer-foot">
         <div id="go-usage" class="go-usage" hidden></div>
         <div id="cc-usage-line" class="go-usage cc-usage" hidden></div>
-        <button id="open-wsm" class="ghost-btn block wsm-btn">📁 Workspace files</button>
+        <div id="agy-usage-line" class="go-usage cc-usage" hidden></div>
+        <div class="row foot-btns wsm-btn"><button id="open-wsm" class="ghost-btn">📁 Workspace files</button><button id="open-marks" class="ghost-btn">⭐ Bookmarks</button></div>
         <div class="row foot-btns">
           <button id="open-personas" class="ghost-btn">🎭 Personas</button>
           <button id="open-memory" class="ghost-btn">🧠 Memory</button>
@@ -61,6 +62,7 @@
           <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.4" fill="currentColor" stroke="none"/></svg>
         </button>
       </header>
+      <div id="temp-bar" class="temp-bar" hidden><span>👻 Temporary chat – not saved, gone when you leave it</span><button id="temp-keep" class="ghost-btn small">Keep it</button></div>
       <div id="find-bar" class="find-bar" hidden>
         <input id="find-input" class="field" type="search" placeholder="Search this chat" enterkeyhint="search" autocomplete="off" />
         <span id="find-count" class="find-count"></span>
@@ -70,6 +72,10 @@
       </div>
 
       <div id="chat-bg" class="chat-bg" hidden></div>
+      <section id="stage-box" class="stage-box" hidden>
+        <div class="stage-bar"><button id="stage-open" class="stage-open"><span id="stage-name"></span></button><button id="stage-fold" class="icon-btn small" aria-label="Hide the stage">▴</button></div>
+        <div id="stage-view" class="stage-view"></div>
+      </section>
       <section id="messages" class="messages"></section>
       <button id="jump-btn" class="jump-btn" aria-label="Scroll to the latest message" hidden>
         <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12l7 7 7-7"/></svg>
@@ -85,6 +91,7 @@
           <button id="clip-paste" class="ghost-btn small">📋 Paste the picture you copied</button>
           <button id="clip-x" class="icon-btn small" aria-label="Dismiss">×</button>
         </div>
+        <div id="mod-strips" class="mod-strips" hidden></div>
         <div id="quick-bar" class="quick-bar" hidden></div>
         <div id="attachments" class="attachments"></div>
         <div id="slash-menu" class="slash-menu" hidden></div>
@@ -93,12 +100,16 @@
             <svg viewBox="0 0 24 24"><path d="M21 12.5l-8.5 8.5a5 5 0 01-7-7L14 5.5a3.3 3.3 0 014.7 4.7L10.2 18.7a1.7 1.7 0 01-2.4-2.4L15.5 8.6"/></svg>
           </button>
           <input id="file-input" type="file" accept="*/*" multiple hidden />
+          <input id="photo-input" type="file" accept="image/*,video/*" multiple hidden />
           <div class="input-col">
             <div id="compose-preview" class="compose-preview md" hidden></div>
             <textarea id="input" rows="1" placeholder="Message…" enterkeyhint="send"></textarea>
           </div>
           <button id="mic-btn" class="icon-btn small mic-btn" aria-label="Speak your message" hidden>
             <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg>
+          </button>
+          <button id="talk-btn" class="icon-btn small mic-btn" aria-label="Talk hands-free" title="Talk hands-free: it listens, sends when you pause, answers aloud, and listens again" hidden>
+            <svg viewBox="0 0 24 24"><path d="M4 10v4M8 6v12M12 9v6M16 4v16M20 10v4"/></svg>
           </button>
           <button id="steer-btn" class="steer-btn" aria-label="Steer: use this now" title="Steer – the assistant takes this into account now" hidden>↪</button>
           <button id="send-btn" class="send-btn" aria-label="Send">
@@ -117,6 +128,7 @@
           <button id="goal-btn" class="meta-chip goal-chip" hidden></button>
           <button id="todo-btn" class="meta-chip" hidden></button>
           <button id="sched-btn" class="meta-chip" hidden></button>
+          <button id="ci-btn" class="meta-chip" hidden></button>
           <button id="grants-btn" class="meta-chip grants-chip" hidden></button>
           <button id="helpers-btn" class="meta-chip helpers-chip" hidden></button>
           <span id="mod-chips" class="mod-chips"></span>
@@ -162,6 +174,8 @@
           <div class="set-group">Agent</div>
           <button class="set-item" data-page="tools"><span class="set-ico">🛠</span><span class="set-txt"><b>Tools &amp; agent</b><small>Web, Python, Linux, browser, permissions, skills, mods</small></span><span class="chev">›</span></button>
           <button class="set-item" data-page="connect"><span class="set-ico">🔌</span><span class="set-txt"><b>Connections</b><small>MCP servers, PC agents, files on your PC, automation, terminal</small></span><span class="chev">›</span></button>
+          <button class="set-item" id="go-mods"><span class="set-ico">🧩</span><span class="set-txt"><b>Mods</b><small>Add-ons: buttons, pages, tools, roleplay extras</small></span><span class="chev">›</span></button>
+          <button class="set-item" id="go-sched"><span class="set-ico">⏰</span><span class="set-txt"><b>Scheduled tasks</b><small>What the assistant will do later</small></span><span class="chev">›</span></button>
           <div class="set-group">On-device studio</div>
           <button class="set-item" id="open-studio"><span class="set-ico">🖼</span><span class="set-txt"><b>Image Studio</b><small>Make pictures on this phone – prompt, size, from a picture</small></span><span class="chev">›</span></button>
           <button class="set-item" id="open-transcribe"><span class="set-ico">🎙</span><span class="set-txt"><b>Transcribe audio</b><small>A recording or video → text on this phone, then translate it</small></span><span class="chev">›</span></button>
@@ -214,6 +228,21 @@
             <p class="hint cc-idle-row" id="cc-automem-row" hidden><label class="cc-idle-label"><input type="checkbox" id="cc-automem" /> Let Claude keep its own memory notes</label> <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Claude Code's own "auto memory" (<code>autoMemoryEnabled</code> in ~/.claude/settings.json), not Chronicle's memories. On (Claude Code's default): Claude writes notes for itself as it works – your preferences, corrections, facts about the project – in ~/.claude/projects/&lt;folder&gt;/memory/, and reads them at the start of every session there. Each Claude Code chat works in its own folder, so each has its own notes. Off: no notes are written or read; the ones already there are kept (delete them in the 🐧 terminal if you like). Chronicle changes only this one setting in that file.</span> <span id="cc-automem-note" class="dim"></span></p>
             <pre id="cc-mem-out" class="term-out cc-log" tabindex="0" hidden></pre>
             <pre id="cc-log" class="term-out cc-log" tabindex="0" hidden></pre>
+          </details>
+          <h3 class="section">Google Antigravity (your Google account)</h3>
+          <details id="agy-box" class="git-box conn-card">
+            <summary><span class="b-ico">🪐</span><span class="b-txt"><b>Antigravity in Linux</b><small>Google's own coding agent on this phone: install, sign in, start, chat</small></span><span class="chev">›</span></summary>
+            <p class="hint">Runs Google's Antigravity CLI in this app's 🐧 Linux. Pick “Antigravity” in the model picker, or New chat below. It uses your own Google account and its limits. <b>You sign in inside Antigravity itself</b>, in the terminal – Chronicle never reads, stores or backs up that sign-in. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Installs the official program with Google's own script (antigravity.google/cli/install.sh, about 400 MB). It needs the Debian Linux, not Alpine. Start runs <code>agy acp</code> behind acp-bridge on 127.0.0.1 only, with a new secret each time that stays in the app's memory. Google's terms allow using the unmodified program through another interface like this one; they do not allow using its sign-in for anything else, so Chronicle always runs the program itself: in agent chats, in one-on-one roleplays, and for tasks your other models hand it (Settings › Tools &amp; agent). Not for small background jobs such as chat titles, which would use it as a bare model. Google says its staff may review what you send unless you turn that off in Antigravity's settings. Chats you delete here stay in Antigravity's own history (~/.gemini/antigravity-cli).</span></p>
+            <p id="agy-status" class="hint" role="status">…</p>
+            <ol class="hint cc-steps">
+              <li><b>Install</b> Antigravity in Linux. <button id="agy-install" class="ghost-btn" type="button">Install</button></li>
+              <li><b>Sign in – yourself, in Antigravity:</b> open the 🐧 terminal and press Enter on <code>agy login --no-browser</code>: it shows a link to open in your browser and asks for the code. <button id="agy-terminal" class="ghost-btn" type="button">Open 🐧 terminal</button> <button id="agy-recheck" class="ghost-btn" type="button">Check again</button></li>
+              <li><b>Start</b> it, then chat. Each chat works in its own files. <button id="agy-start" class="ghost-btn" type="button">Start</button> <button id="agy-stop" class="ghost-btn" type="button" hidden>Stop</button> <button id="agy-chat" class="ghost-btn" type="button" hidden>New chat</button></li>
+            </ol>
+            <p class="hint dim">If it asks you to sign in again after every restart, this Linux has no system keyring for it to keep the sign-in in.</p>
+            <label class="toggle"><input id="pref-agy-persona" type="checkbox" /> <span>Persona in Antigravity's system prompt<small class="t-hint">For new chats, and a chat whose persona you change. It may stay in character better over a long chat. Only the persona goes there (with your name and how to use the app’s tools), never the chat. Off: it is at the top of the first message. Google's terms allow “supported prompt extensions” but do not mention personas.</small></span></label>
+            <label class="toggle"><input id="pref-agy-jobs" type="checkbox" /> <span>Allow background jobs on Antigravity<small class="t-hint"><b>May be against Google's terms:</b> they forbid using Antigravity as “a raw model proxy”, and these jobs (memory notes, helper, advisor, and in an Antigravity chat its titles and summaries) only send a text and take one back. The risk is to your Google account. On: Antigravity can be picked for those jobs. It uses your limits, and each job stays in Antigravity's own history.</small></span></label>
+            <pre id="agy-log" class="term-out cc-log" tabindex="0" hidden></pre>
           </details>
           <h3 class="section">All models</h3>
           <label class="label">If a model stays busy, switch to <span class="dim">(after 2 automatic retries)</span></label>
@@ -277,27 +306,58 @@
             <div id="me-summary" class="field me-summary"></div>
             <button id="open-me" class="ghost-btn">👤 Personas</button>
           </div>
-          <label class="label">Context limit for roleplays <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>E.g. 30K even if the model allows 1M; “Model maximum” = automatic, just under the limit.</span></label>
-          <select id="pref-ctx-rp" class="field"></select>
-          <h3 class="section">📜 Story memory</h3>
+          <h3 class="section">📜 Memory &amp; lore</h3>
           <label class="toggle"><input id="pref-story" type="checkbox" /> <span>Record important events of each roleplay</span></label>
           <div class="row gap-sm lb-settings">
             <label class="hint inline">Update every <select id="pref-story-every" class="field"><option value="8">8</option><option value="12">12</option><option value="16">16</option><option value="24">24</option><option value="40">40</option></select> messages</label>
             <label class="hint inline">using <select id="pref-story-model" class="field"><option value="auto">a fast model</option><option value="chat">the chat's model</option></select> <button type="button" class="info-btn" data-info="fast-model" aria-label="Which model is this?" aria-expanded="false">i</button></label>
           </div>
-          <h3 class="section">Behaviour</h3>
+          <label class="toggle"><input id="pref-rp-recall" type="checkbox" /> <span>Recall earlier moments <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Long stories: older messages that fit the scene come back into the prompt – by the names and things mentioned, and by meaning with 🧠 Smart memory.</span></span></label>
+          <label class="toggle"><input id="pref-rp-lore" type="checkbox" /> <span>Use lorebooks <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Scan depth, token budget, recursion &amp; whole words are set per lorebook in 📚 Lorebooks.</span></span></label>
+          <label class="toggle"><input id="pref-living-lore" type="checkbox" /> <span>📖 Living lorebook in new roleplays <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Every few replies a helper model adds short entries for the people, places and things that will matter again, and updates the ones whose facts changed – in a lorebook of the chat's own, so your other chats with the character are not touched. What changed shows under the reply, with Undo. One small request each time.</span></span></label>
+          <label class="label">How often it looks <span class="dim">(more often keeps more details)</span></label>
+          <select id="pref-living-every" class="field"><option value="2">Every 2 replies</option><option value="4">Every 4 replies</option><option value="8">Every 8 replies</option></select>
+          <button id="settings-lorebooks" class="ghost-btn block">📚 Lorebooks <span class="dim">– world info, import and edit</span></button>
+          <label class="toggle"><input id="pref-rp-about-you" type="checkbox" /> <span>Use facts about you in roleplays <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>The “About you (all personas)” memories your assistants keep. Off, a roleplay only knows your roleplay persona and what happened in it.</span></span></label>
+          <h3 class="section">📊 Scene tracker</h3>
+          <label class="toggle"><input id="pref-tracker" type="checkbox" /> <span>Keep a scene sheet in new roleplays <span class="dim">(time, place, clothes, mood…)</span> <button type="button" class="info-btn" data-info="tracker" aria-label="About the scene sheet" aria-expanded="false">i</button></span></label>
+          <label class="label">Fields <span class="dim">(comma-separated; also usable as {{getvar::Location}})</span></label>
+          <input id="pref-tracker-fields" class="field" placeholder="Time &amp; date, Location, Weather, What each character wears, Mood of each character, Notable items, Current goal" />
+          <h3 class="section">💬 Replies</h3>
           <label class="toggle"><input id="pref-rp-choices" type="checkbox" /> <span>Offer choices after each reply <span class="dim">(2–4 buttons for what you do next; tap one to send it)</span></span></label>
+          <label class="toggle"><input id="pref-rp-noemoji" type="checkbox" /> <span>Ban emojis <span class="dim">(asked not to use them, and stripped from replies)</span></span></label>
+          <label class="toggle"><input id="pref-rp-fixmarks" type="checkbox" /> <span>Close forgotten *asterisks* and "quotes" <span class="dim">(when a reply leaves one open)</span></span></label>
+          <label class="toggle"><input id="pref-rp-trim" type="checkbox" /> <span>Trim incomplete sentences at the end of replies</span></label>
+          <h3 class="section">🖼 Pictures</h3>
           <label class="label" for="pref-rp-pics">🖼 Pictures in replies <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>With an image model on this phone, a reply may ask for a picture of the moment; the phone draws it in place. A character's 🎨 Look in pictures (in its editor) keeps them recognizable in every picture that names them.</span></label>
           <select id="pref-rp-pics" class="field">
             <option value="tap">Shown with a Draw button</option>
             <option value="auto">Drawn by themselves after each reply</option>
             <option value="off">Off (the model is not asked for them)</option>
           </select>
+          <label class="label" for="pref-rp-portraits">😊 Expression portraits <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Draw a portrait for each mood in a character's 🎨 Look in pictures. A reply then shows the one that fits what the character does and says (read from the reply itself, no extra model call).</span></label>
+          <select id="pref-rp-portraits" class="field">
+            <option value="avatar">As the reply's picture</option>
+            <option value="big">Big, beside the reply</option>
+            <option value="off">Off</option>
+          </select>
           <label class="label" for="pref-web-pics">Pictures from the web in replies <span class="dim">(as Chub cards use)</span></label>
           <select id="pref-web-pics" class="field">
             <option value="show">Shown</option>
             <option value="tap">Loaded when tapped (the site does not see you until then)</option>
           </select>
+          <h3 class="section">Text colours</h3>
+          <label class="toggle"><input id="pref-rp-colors" type="checkbox" /> <span>Colour roleplay text</span></label>
+          <div class="row gap-sm rp-color-row">
+            <label class="rp-color"><input id="pref-rp-action" type="color" /> <span><em>*actions*</em></span></label>
+            <label class="rp-color"><input id="pref-rp-quote" type="color" /> <span>"dialogue"</span></label>
+            <button id="rp-colors-reset" class="ghost-btn small">Reset</button>
+          </div>
+          <p id="rp-color-preview" class="rp-preview md"></p>
+          <h3 class="section">Model &amp; tools</h3>
+          <label class="toggle"><input id="pref-tools-rp" type="checkbox" /> <span>🛠 Tools on in new roleplays</span></label>
+          <label class="label">Context limit for roleplays <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>E.g. 30K even if the model allows 1M; “Model maximum” = automatic, just under the limit.</span></label>
+          <select id="pref-ctx-rp" class="field"></select>
           <label class="label" for="pref-cc-rp-repeat">🤖 Roleplays on Claude Code: send the context again <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Each message to Claude Code carries what the reply needs: world info, the author's note, the preset's note, how to write. Claude Code keeps every message, so each copy stays in its context. A part that has not changed is left out and sent in full again only this often (world info a little more often), so it stays near the end. More often: followed more closely, the context fills faster. A new session or a compaction always gets all of it.</span></label>
           <select id="pref-cc-rp-repeat" class="field">
             <option value="always">With every message (fills the context fastest)</option>
@@ -307,33 +367,6 @@
             <option value="40">Every 40 messages</option>
             <option value="never">Only when it changes</option>
           </select>
-          <label class="label" for="pref-rp-portraits">😊 Expression portraits <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Draw a portrait for each mood in a character's 🎨 Look in pictures. A reply then shows the one that fits what the character does and says (read from the reply itself, no extra model call).</span></label>
-          <select id="pref-rp-portraits" class="field">
-            <option value="avatar">As the reply's picture</option>
-            <option value="big">Big, beside the reply</option>
-            <option value="off">Off</option>
-          </select>
-          <label class="toggle"><input id="pref-rp-noemoji" type="checkbox" /> <span>Ban emojis <span class="dim">(asked not to use them, and stripped from replies)</span></span></label>
-          <label class="toggle"><input id="pref-rp-fixmarks" type="checkbox" /> <span>Close forgotten *asterisks* and "quotes" <span class="dim">(when a reply leaves one open)</span></span></label>
-          <label class="toggle"><input id="pref-rp-trim" type="checkbox" /> <span>Trim incomplete sentences at the end of replies</span></label>
-          <label class="toggle"><input id="pref-rp-recall" type="checkbox" /> <span>Recall earlier moments <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Long stories: older messages that fit the scene come back into the prompt – by the names and things mentioned, and by meaning with 🧠 Smart memory.</span></span></label>
-          <label class="toggle"><input id="pref-rp-lore" type="checkbox" /> <span>Use lorebooks <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Scan depth, token budget, recursion &amp; whole words are set per lorebook in 📚 Lorebooks.</span></span></label>
-          <label class="toggle"><input id="pref-living-lore" type="checkbox" /> <span>📖 Living lorebook in new roleplays <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Every second reply a helper model adds entries for the people, places and things the story introduces, and updates the ones whose facts changed – in a lorebook of the chat's own, so your other chats with the character are not touched. What changed shows under the reply, with Undo. One small request each time.</span></span></label>
-          <button id="settings-lorebooks" class="ghost-btn block">📚 Lorebooks <span class="dim">– world info, import and edit</span></button>
-          <h3 class="section">📊 Scene tracker</h3>
-          <label class="toggle"><input id="pref-tracker" type="checkbox" /> <span>Keep a scene sheet in new roleplays <span class="dim">(time, place, clothes, mood…)</span> <button type="button" class="info-btn" data-info="tracker" aria-label="About the scene sheet" aria-expanded="false">i</button></span></label>
-          <label class="label">Fields <span class="dim">(comma-separated; also usable as {{getvar::Location}})</span></label>
-          <input id="pref-tracker-fields" class="field" placeholder="Time &amp; date, Location, Weather, What each character wears, Mood of each character, Notable items, Current goal" />
-          <h3 class="section">Text colours</h3>
-          <label class="toggle"><input id="pref-rp-colors" type="checkbox" /> <span>Colour roleplay text</span></label>
-          <div class="row gap-sm rp-color-row">
-            <label class="rp-color"><input id="pref-rp-action" type="color" /> <span><em>*actions*</em></span></label>
-            <label class="rp-color"><input id="pref-rp-quote" type="color" /> <span>"dialogue"</span></label>
-            <button id="rp-colors-reset" class="ghost-btn small">Reset</button>
-          </div>
-          <p id="rp-color-preview" class="rp-preview md"></p>
-          <h3 class="section">Other</h3>
-          <label class="toggle"><input id="pref-tools-rp" type="checkbox" /> <span>🛠 Tools on in new roleplays</span></label>
         </section>
 
         <!-- 🎛 Roleplay prompts & preset -->
@@ -400,45 +433,27 @@
 
         <!-- 🛠 Tools & agent -->
         <section class="set-page" data-page="tools" hidden>
-          <h3 class="section">Tools</h3>
+          <h3 class="section">Add-ons &amp; permissions</h3>
+          <div class="btn-grid">
+            <button id="open-mods" class="ghost-btn">🧩 Mods</button>
+            <button id="open-askills" class="ghost-btn">📚 Skills</button>
+            <button id="open-perms" class="ghost-btn">🔐 Permissions</button>
+            <button id="open-hooks" class="ghost-btn">🪝 Hooks</button>
+            <button id="open-skills" class="ghost-btn">🧰 Saved tools</button>
+          </div>
+          <h3 class="section">What the assistant can use</h3>
           <label class="toggle"><input id="pref-tools" type="checkbox" /> <span>Tools on by default in new chats</span></label>
           <label class="toggle"><input id="pref-tool-web" type="checkbox" /> <span>🔍 Web search &amp; reading pages</span></label>
           <label class="toggle"><input id="pref-tool-python" type="checkbox" /> <span>🐍 Python sandbox<small class="t-hint">Runs on the phone</small></span></label>
-          <label class="hint inline">Python may run for <select id="pref-py-timeout" class="field"><option value="60">1 minute</option><option value="120">2 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option></select></label>
-          <label class="label" for="pref-search">Web search</label>
-          <select id="pref-search" class="field">
-            <option value="auto">Auto – Bing, Brave, Google &amp; DuckDuckGo from your phone, Exa as fallback</option>
-            <option value="engines">Search engines only (from your phone)</option>
-            <option value="exa">Exa only</option>
-            <option value="both">Both, merged (most thorough, slower)</option>
-          </select>
-          <label class="label" for="exa-key">Exa API key <span class="dim">(optional, for heavier web search)</span></label>
-          <input id="exa-key" class="field" type="password" placeholder="works without a key" autocomplete="off" spellcheck="false" />
-          <label class="label" for="microlink-key">Screenshot service key <span class="dim">(optional – Microlink; without it ~50 screenshots a day)</span></label>
-          <input id="microlink-key" class="field" type="password" placeholder="works without a key" autocomplete="off" spellcheck="false" />
-          <label class="label" for="pref-max-steps">Max tool steps per reply</label>
-          <select id="pref-max-steps" class="field">
-            <option value="10">10</option>
-            <option value="20">20</option>
-            <option value="40">40</option>
-            <option value="80">80</option>
-          </select>
-          <h3 class="section">Phone</h3>
+          <label class="toggle"><input id="pref-shell" type="checkbox" /> <span>Run commands in the built-in Linux<small class="t-hint">Android app – install it under Linux terminal first</small></span></label>
+          <label class="toggle"><input id="pref-browser" type="checkbox" /> <span>Open pages, click and type<small class="t-hint">Shares cookies with the in-app Chub/BotBooru browsers</small></span></label>
+          <label class="toggle"><input id="pref-preview" type="checkbox" /> <span>Look at the web pages it writes<small class="t-hint">Android app – screenshots, then improve</small></span></label>
+          <label class="toggle"><input id="pref-create" type="checkbox" /> <span>Create characters, lorebooks and personas – and snippets, recipes and packs<small class="t-hint">Always asks first</small></span></label>
+          <label class="toggle"><input id="pref-image-tool" type="checkbox" /> <span>Make pictures with the phone's image model<small class="t-hint">make_image – once an image model is downloaded (On-device models › Image)</small></span></label>
+          <h3 class="section">On this phone</h3>
           <label class="toggle" id="pref-tool-intents-row"><input id="pref-tool-intents" type="checkbox" /> <span>📲 Other apps<small class="t-hint">Open a page, the dialer, a text or email draft, the map, a calendar event, an alarm or timer – it asks first, and you finish it there</small></span></label>
           <label class="toggle" id="pref-tool-device-row"><input id="pref-tool-device" type="checkbox" /> <span>🗓 Phone data<small class="t-hint">Read your calendar and add events, look up contacts, see roughly where you are, find places nearby with a small map (OpenStreetMap) – it asks in each chat first, and Android asks once</small></span></label>
           <label class="toggle" id="pref-tool-phonectl-row"><input id="pref-tool-phonectl" type="checkbox" /> <span>📶 Phone status &amp; controls<small class="t-hint">Battery, storage and network; after asking in the chat: Wi-Fi names, flashlight, volume, media buttons, clipboard, a photo from you, or a USB card reader read as raw storage (read only)</small></span></label>
-          <button id="open-private" class="ghost-btn block btn-2line" hidden><span class="b-ico">🔒</span><span class="b-txt"><b>Sensitive phone access</b><small id="open-private-sum">Notifications, texts &amp; calls, place triggers – all off</small></span></button>
-          <details class="pc-adv" id="osm-box">
-            <summary>Maps &amp; places <span class="dim">(advanced: the OpenStreetMap services used)</span></summary>
-            <div class="hint">These public OpenStreetMap services are free and shared. Chronicle only calls them when the assistant looks a place up for you or you look at a map, keeps map tiles for a week, and stops at a limit per hour. Leave a field empty for the default.</div>
-            <label class="label" for="osm-tiles">Map tiles address <span class="dim">(with {z}, {x}, {y})</span></label>
-            <input id="osm-tiles" class="field" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://tile.openstreetmap.org/{z}/{x}/{y}.png" />
-            <label class="label" for="osm-overpass">Place search (Overpass) address</label>
-            <input id="osm-overpass" class="field" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://overpass-api.de/api/interpreter" />
-            <label class="label" for="osm-photon">Address search (Photon) address</label>
-            <input id="osm-photon" class="field" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://photon.komoot.io/api" />
-            <div class="row gap-sm wrap"><button class="ghost-btn small" id="osm-reset" type="button">Use the defaults</button><button class="ghost-btn small" id="osm-clear-tiles" type="button">Clear saved map tiles</button></div>
-          </details>
           <label class="toggle" id="pref-tool-phone-row"><input id="pref-tool-phone" type="checkbox" /> <span>📱 Phone folders<small class="t-hint">Read and save files in a folder you pick</small></span></label>
           <label class="label" id="pref-agent-mode-row" for="pref-agent-mode">What may the assistant do in a phone folder? <span class="dim">(default for new chats – each chat can change it)</span></label>
           <select id="pref-agent-mode" class="field">
@@ -446,9 +461,56 @@
             <option value="auto">⚡ Auto – apply changes at once (you can undo)</option>
             <option value="readonly">👁 Read-only – look but never change</option>
           </select>
-          <h3 class="section">Agent behaviour</h3>
-          <label class="toggle"><input id="pref-shell" type="checkbox" /> <span>Run commands in the built-in Linux<small class="t-hint">Android app – install it under Linux terminal first</small></span></label>
-          <label class="toggle"><input id="pref-browser" type="checkbox" /> <span>Open pages, click and type<small class="t-hint">Shares cookies with the in-app Chub/BotBooru browsers</small></span></label>
+          <button id="open-private" class="ghost-btn block btn-2line" hidden><span class="b-ico">🔒</span><span class="b-txt"><b>Sensitive phone access</b><small id="open-private-sum">Notifications, texts &amp; calls, place triggers – all off</small></span></button>
+          <h3 class="section">Asking first</h3>
+          <label class="toggle"><input id="pref-bypass-default" type="checkbox" /> <span>⚡ Bypass permissions in new chats<small class="t-hint">Tools run without asking you first. Off by default; asks once and says what still asks. Each chat can turn it off.</small></span></label>
+          <label class="toggle"><input id="pref-shell-guard" type="checkbox" /> <span>Ask before a dangerous shell command (rm -rf outside the workspace, deleting phone files, git reset --hard, force-push…), even in ⚡ Auto</span></label>
+          <h3 class="section">Help from other models</h3>
+          <label class="toggle"><input id="pref-delegate" type="checkbox" /> <span>Use a helper model</span></label>
+          <label class="label" for="pref-helper">Helper model</label>
+          <select id="pref-helper" class="field"></select>
+          <label class="label" for="pref-advisor">Advisor model <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>A stronger model the agent may ask when stuck – up to 3 times per message.</span></label>
+          <select id="pref-advisor" class="field"></select>
+          <label class="toggle"><input id="pref-claudecode" type="checkbox" /> <span>💻 Let models hand tasks to Claude Code<small class="t-hint">Your Claude Code in Linux, once installed and signed in. Uses your Claude plan's limits – for big coding jobs. Off by default.</small></span></label>
+          <label class="toggle"><input id="pref-antigravity" type="checkbox" /> <span>🪐 Let models hand tasks to Antigravity<small class="t-hint">Your Antigravity in Linux, once installed and signed in. Uses your Google account's limits. Off by default.</small></span></label>
+          <h3 class="section">Fine-tuning</h3>
+          <div id="flat-tools" class="flat-tools" hidden></div>
+          <details class="pc-adv set-fold">
+            <summary>🔍 Web search &amp; keys <span class="dim">(which engines, Exa, screenshots)</span></summary>
+            <label class="label" for="pref-search">Web search</label>
+            <select id="pref-search" class="field">
+            <option value="auto">Auto – Bing, Brave, Google &amp; DuckDuckGo from your phone, Exa as fallback</option>
+            <option value="engines">Search engines only (from your phone)</option>
+            <option value="exa">Exa only</option>
+            <option value="both">Both, merged (most thorough, slower)</option>
+          </select>
+            <label class="label" for="exa-key">Exa API key <span class="dim">(optional, for heavier web search)</span></label>
+            <input id="exa-key" class="field" type="password" placeholder="works without a key" autocomplete="off" spellcheck="false" />
+            <label class="label" for="microlink-key">Screenshot service key <span class="dim">(optional – Microlink; without it ~50 screenshots a day)</span></label>
+            <input id="microlink-key" class="field" type="password" placeholder="works without a key" autocomplete="off" spellcheck="false" />
+            <p class="hint">Web search works like the opencode CLI's (no key needed). <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Python runs in a WebAssembly sandbox that only sees the chat's files; the first run downloads ~12 MB once.</span></p>
+          </details>
+          <details class="pc-adv set-fold">
+            <summary>⏱ Limits &amp; checks <span class="dim">(steps per reply, Python time, sum up, check work)</span></summary>
+            <label class="label" for="pref-max-steps">Max tool steps per reply</label>
+            <select id="pref-max-steps" class="field">
+            <option value="10">10</option>
+            <option value="20">20</option>
+            <option value="40">40</option>
+            <option value="80">80</option>
+          </select>
+            <label class="hint inline">Python may run for <select id="pref-py-timeout" class="field"><option value="60">1 minute</option><option value="120">2 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option></select></label>
+            <label class="toggle"><input id="pref-wrapup" type="checkbox" /> <span>Sum up at the step limit<small class="t-hint">When an assistant uses all its tool steps, one last request (no tools) says what is done, what is left and the next step</small></span></label>
+            <label class="toggle"><input id="pref-code-check" type="checkbox" /> <span>Check types and lint after edits<small class="t-hint">With the project's own tools in the chat's Linux (tsc, ESLint, Ruff, Pyright, mypy, go vet, ShellCheck), when they are installed and the shell is on. Errors go back to the agent with the edit.</small></span></label>
+            <label class="toggle"><input id="pref-check-work" type="checkbox" /> <span>Check work before finishing (an agent that changed files and ran nothing after is sent back once to check them)</span></label>
+          </details>
+          <details class="pc-adv set-fold">
+            <summary>🪶 Smaller requests <span class="dim">(which tools are sent, prompt cache)</span></summary>
+            <label class="toggle"><input id="pref-lazy-tools" type="checkbox" /> <span>Load seldom-used tools only when needed<small class="t-hint">Calendar, contacts, places, phone controls, the character makers, scheduling, deep research and the like are sent as names until the assistant loads one – about 9K tokens off every request. Turn off to send them all every time.</small></span></label>
+            <label class="label">Lighter tool set <span class="dim">(browser, page previews, scripts and helpers wait until needed)</span></label>
+            <select id="pref-lean-tools" class="field"><option value="auto">Auto – for small models (on-device, 14B or less, mini/nano/lite)</option><option value="on">Always</option><option value="off">Never</option></select>
+            <label class="toggle"><input id="pref-cache-hour" type="checkbox" /> <span>Keep Claude’s prompt cache for an hour<small class="t-hint">Claude with your own API key: the cache normally lasts 5 minutes. An hour costs more to write, saves more when you come back later (schedules, long goals)</small></span></label>
+          </details>
           <details id="adblock-box" class="pc-adv">
             <summary>🛡 Ad blocker <span class="dim" id="adblock-sum"></span></summary>
             <label class="toggle"><input id="pref-adblock" type="checkbox" /> <span>Block ads and trackers<small class="t-hint">In the assistant's browser and the Chub/BotBooru browsers, like Brave's shields: their requests are never sent, and what is left of them on the page is hidden</small></span></label>
@@ -463,33 +525,17 @@
             </details>
             <p class="hint">The lists come from their makers – EasyList and EasyPrivacy (easylist.to) and Fanboy's lists (fanboy.co.nz) – downloaded by this phone and again every 4 days. A short list of the big ad networks, built in, works until then.</p>
           </details>
-          <label class="toggle"><input id="pref-preview" type="checkbox" /> <span>Look at the web pages it writes<small class="t-hint">Android app – screenshots, then improve</small></span></label>
-          <label class="toggle"><input id="pref-create" type="checkbox" /> <span>Create characters, lorebooks and personas – and snippets, recipes and packs<small class="t-hint">Always asks first</small></span></label>
-          <label class="toggle"><input id="pref-image-tool" type="checkbox" /> <span>Make pictures with the phone's image model<small class="t-hint">make_image – once an image model is downloaded (On-device models › Image)</small></span></label>
-          <label class="toggle"><input id="pref-delegate" type="checkbox" /> <span>Use a helper model</span></label>
-          <label class="label" for="pref-helper">Helper model</label>
-          <select id="pref-helper" class="field"></select>
-          <label class="toggle"><input id="pref-lazy-tools" type="checkbox" /> <span>Load seldom-used tools only when needed<small class="t-hint">Calendar, contacts, places, phone controls, the character makers, scheduling, deep research and the like are sent as names until the assistant loads one – about 9K tokens off every request. Turn off to send them all every time.</small></span></label>
-          <label class="label">Lighter tool set <span class="dim">(browser, page previews, scripts and helpers wait until needed)</span></label>
-          <select id="pref-lean-tools" class="field"><option value="auto">Auto – for small models (on-device, 14B or less, mini/nano/lite)</option><option value="on">Always</option><option value="off">Never</option></select>
-          <div id="flat-tools" class="flat-tools" hidden></div>
-          <label class="toggle"><input id="pref-wrapup" type="checkbox" /> <span>Sum up at the step limit<small class="t-hint">When an assistant uses all its tool steps, one last request (no tools) says what is done, what is left and the next step</small></span></label>
-          <label class="toggle"><input id="pref-cache-hour" type="checkbox" /> <span>Keep Claude’s prompt cache for an hour<small class="t-hint">Claude with your own API key: the cache normally lasts 5 minutes. An hour costs more to write, saves more when you come back later (schedules, long goals)</small></span></label>
-          <label class="toggle"><input id="pref-claudecode" type="checkbox" /> <span>💻 Let models hand tasks to Claude Code<small class="t-hint">Your Claude Code in Linux, once installed and signed in. Uses your Claude plan's limits – for big coding jobs. Off by default.</small></span></label>
-          <label class="toggle"><input id="pref-check-work" type="checkbox" /> <span>Check work before finishing (an agent that changed files and ran nothing after is sent back once to check them)</span></label>
-          <label class="toggle"><input id="pref-shell-guard" type="checkbox" /> <span>Ask before a dangerous shell command (rm -rf outside the workspace, deleting phone files, git reset --hard, force-push…), even in ⚡ Auto</span></label>
-          <label class="toggle"><input id="pref-bypass-default" type="checkbox" /> <span>⚡ Bypass permissions in new chats<small class="t-hint">Tools run without asking you first. Off by default; asks once and says what still asks. Each chat can turn it off.</small></span></label>
-          <label class="label" for="pref-advisor">Advisor model <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>A stronger model the agent may ask when stuck – up to 3 times per message.</span></label>
-          <select id="pref-advisor" class="field"></select>
-          <h3 class="section">Extensions</h3>
-          <div class="btn-grid">
-            <button id="open-skills" class="ghost-btn">🧰 Saved tools</button>
-            <button id="open-askills" class="ghost-btn">📚 Skills</button>
-            <button id="open-mods" class="ghost-btn">🧩 Mods</button>
-            <button id="open-hooks" class="ghost-btn">🪝 Hooks</button>
-            <button id="open-perms" class="ghost-btn">🔐 Permissions</button>
-          </div>
-          <p class="hint">Web search works like the opencode CLI's (no key needed). <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Python runs in a WebAssembly sandbox that only sees the chat's files; the first run downloads ~12 MB once.</span></p>
+          <details class="pc-adv" id="osm-box">
+            <summary>Maps &amp; places <span class="dim">(advanced: the OpenStreetMap services used)</span></summary>
+            <div class="hint">These public OpenStreetMap services are free and shared. Chronicle only calls them when the assistant looks a place up for you or you look at a map, keeps map tiles for a week, and stops at a limit per hour. Leave a field empty for the default.</div>
+            <label class="label" for="osm-tiles">Map tiles address <span class="dim">(with {z}, {x}, {y})</span></label>
+            <input id="osm-tiles" class="field" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://tile.openstreetmap.org/{z}/{x}/{y}.png" />
+            <label class="label" for="osm-overpass">Place search (Overpass) address</label>
+            <input id="osm-overpass" class="field" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://overpass-api.de/api/interpreter" />
+            <label class="label" for="osm-photon">Address search (Photon) address</label>
+            <input id="osm-photon" class="field" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://photon.komoot.io/api" />
+            <div class="row gap-sm wrap"><button class="ghost-btn small" id="osm-reset" type="button">Use the defaults</button><button class="ghost-btn small" id="osm-clear-tiles" type="button">Clear saved map tiles</button></div>
+          </details>
         </section>
 
         <!-- 🔌 Connections -->
@@ -497,6 +543,7 @@
           <p class="hint">Where the assistant reaches beyond this chat: tool servers, agents on your computer, other apps, and the built-in Linux.</p>
           <button id="open-mcp" class="ghost-btn block btn-2line"><span class="b-ico">🔌</span><span class="b-txt"><b>MCP servers</b><small>Add tool servers by address or command, sign in, browse the registry</small></span></button>
           <button id="open-terminal" class="ghost-btn block btn-2line"><span class="b-ico">💻</span><span class="b-txt"><b>Linux terminal</b><small>The built-in Linux: install, run commands, full terminal</small></span></button>
+          <button id="open-keys" class="ghost-btn block btn-2line"><span class="b-ico">🔑</span><span class="b-txt"><b>Keys for agents</b><small id="open-keys-sum">Passwords and API keys agents can use without seeing them</small></span></button>
           <details id="gh-box" class="git-box conn-card">
             <summary><span class="b-ico"><svg class="gh-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .3a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2c-3.3.7-4-1.6-4-1.6-.6-1.4-1.4-1.8-1.4-1.8-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.7-1.6-2.7-.3-5.5-1.3-5.5-6 0-1.2.5-2.3 1.3-3.1-.2-.4-.6-1.6 0-3.2 0 0 1-.3 3.4 1.2a11.5 11.5 0 0 1 6 0C17.3 4.6 18.3 5 18.3 5c.7 1.6.2 2.9.1 3.2.8.8 1.3 1.9 1.3 3.2 0 4.6-2.8 5.6-5.5 5.9.5.4.9 1.1.9 2.2v3.3c0 .3.1.7.8.6A12 12 0 0 0 12 .3"/></svg></span><span class="b-txt"><b>GitHub</b><small id="gh-sum">Not connected – git and gh in the Linux shell</small></span><span class="chev">›</span></summary>
             <p class="hint">Lets the Linux shell (<code>git clone / pull / push</code>, <code>gh</code>) and the chat's Git history reach your repos. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Being signed in on github.com in the assistant's browser is not enough: git needs a token, and this gets one.</span></p>
@@ -521,6 +568,7 @@
             </details>
             <label class="label">Commit as <span class="dim">(filled in from your GitHub account)</span></label>
             <div class="row gap-sm"><input id="gh-name" class="field" placeholder="Name" autocomplete="off" /><input id="gh-email" class="field" placeholder="Email" autocomplete="off" /></div>
+            <label class="toggle"><input id="pref-cifollow" type="checkbox" /> <span>Follow GitHub Actions after a push<small class="t-hint">From this app or an agent's shell. You are told when a run fails, with a button that gives the log to the chat's model to fix. Nothing is sent to a model before you tap it.</small></span></label>
             <details class="sub-details" id="gh-ssh-box">
               <summary>SSH key (last resort)</summary>
               <p class="hint warn-text">An SSH key on your GitHub account reaches <b>every repo you can push to</b> and never expires – GitHub cannot narrow it. Use it only when a GitHub App or a fine-grained token is not possible (an organisation that will not approve them), and delete it on GitHub when you are done.</p>
@@ -601,6 +649,7 @@
 
         <!-- 🔊 Voice -->
         <section class="set-page" data-page="voice" hidden>
+          <label class="toggle"><input id="pref-voice-clips" type="checkbox" /> <span>Spoken voice messages <span class="dim">(characters and agents may send words said by their voice, as a playable message)</span></span></label>
           <label class="toggle"><input id="pref-tts-auto" type="checkbox" /> <span>Read new replies aloud automatically</span></label>
           <label class="toggle"><input id="pref-tts-actions" type="checkbox" /> <span>Skip *actions* <span class="dim">(the text between single asterisks)</span></span></label>
           <label class="toggle"><input id="pref-tts-dialogue" type="checkbox" /> <span>In roleplay, read only the dialogue <span class="dim">(the “quoted” parts)</span></span></label>
@@ -610,6 +659,13 @@
           <p class="hint">The voice comes from a text-to-speech app (an "engine") on your phone. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Install a better one – or a voice-cloning one such as CloneTTS – and pick it here. This is the voice for every assistant and character that has no voice of its own (set those in 🎭 Personas › a persona › 🔊 Voice).</span></p>
           <label class="label">Engine</label>
           <select id="vs-engine" class="field"></select>
+          <div id="vs-eleven" hidden>
+            <label class="label" for="vs-eleven-key">ElevenLabs API key <span class="dim">(elevenlabs.io › Developers › API keys)</span></label>
+            <input id="vs-eleven-key" class="field" type="password" placeholder="sk_…" autocomplete="off" spellcheck="false" />
+            <label class="label" for="vs-eleven-model">Model</label>
+            <select id="vs-eleven-model" class="field"></select>
+            <p class="hint">The words that are read aloud go to ElevenLabs and use your credits there. Without a connection or credits, the phone's own voice reads instead.</p>
+          </div>
           <label class="label">Voice</label>
           <select id="vs-voice" class="field"></select>
           <div class="row gap-sm wrap">
@@ -617,6 +673,9 @@
             <button id="vs-install" class="ghost-btn small">⬇ Get voices / engines</button>
           </div>
           <p id="vs-status" class="hint"></p>
+          <h3 class="section">💬 Conversation</h3>
+          <label class="label" for="pref-voice-pause">It sends what you said after <span class="dim">(a pause in your words – noise around you does not count)</span></label>
+          <select id="pref-voice-pause" class="field"><option value="1200">a short pause (1.2 seconds)</option><option value="1800">a normal pause (1.8 seconds)</option><option value="3000">a long pause (3 seconds)</option></select>
           <p class="hint">Hold 🎤 (or type <code>/voice</code>) for voice mode: a hands-free conversation. Each character can have its own voice in 🎭 Personas.</p>
         </section>
 
@@ -774,6 +833,7 @@
           <h3 class="section">Usage</h3>
           <label class="toggle"><input id="pref-go-usage" type="checkbox" /> <span>Show Go usage meter in the side menu</span></label>
           <label class="toggle"><input id="pref-claude-usage" type="checkbox" /> <span>Show Claude subscription usage <span class="dim">(side menu and Settings › Account &amp; models – as your Claude Code reports it)</span></span></label>
+          <label class="toggle"><input id="pref-agy-usage" type="checkbox" /> <span>Show Antigravity usage <span class="dim">(side menu – as your Antigravity reports it)</span></span></label>
           <button id="open-usage" class="ghost-btn block">📊 Usage history</button>
           <h3 class="section">App updates</h3>
           <label class="toggle"><input id="pref-update-check" type="checkbox" /> <span>Check for new versions <span class="dim">(GitHub releases, at most every few hours)</span></span></label>
@@ -969,21 +1029,25 @@
           <h2>🧩 Mods</h2>
           <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
         </div>
-        <p class="hint">Mods are small add-ons that give the assistant new tools, add slash commands, adjust prompts or react to replies. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Each runs in a sandbox and only gets the permissions you approve – install only mods you trust.</span></p>
-        <div class="row gap-sm wrap">
-          <button id="mod-make" class="primary-btn small">✨ Make one with the Mod Builder</button>
-          <button id="mod-file-btn" class="ghost-btn small">＋ From file</button>
-          <button id="mod-guide-btn" class="ghost-btn small">📖 Guide</button>
-          <input id="mod-file" type="file" accept=".js,.zip,.txt,text/javascript,application/zip" hidden />
-        </div>
-        <div class="row gap-sm">
-          <input id="mod-link" class="field" placeholder="…or paste an https:// link to a .js mod" autocomplete="off" spellcheck="false" />
-          <button id="mod-link-go" class="ghost-btn small">Install</button>
-        </div>
+        <p class="hint">Small add-ons for the app: buttons, pages, commands, colours, new tools, roleplay extras. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Each runs in a sandbox and only gets the permissions you approve – install only mods you trust.</span></p>
         <p id="mod-count" class="hint"></p>
+        <button id="mod-check" class="ghost-btn small" hidden>⟳ Check for newer versions</button>
         <div id="mod-list" class="persona-list"></div>
-        <h3 class="section">Examples</h3>
+        <h3 class="section">Get more</h3>
+        <button id="mod-make" class="primary-btn">✨ Describe one, an assistant writes it</button>
+        <div id="mod-gallery-tabs" class="chip-row" role="group" aria-label="Kind of mod"></div>
         <div id="mod-examples" class="menu-list"></div>
+        <details class="pc-adv"><summary>From a file or a link · guide for writing one</summary>
+          <div class="row gap-sm">
+            <input id="mod-link" class="field" placeholder="https:// link to a .js mod" autocomplete="off" spellcheck="false" />
+            <button id="mod-link-go" class="ghost-btn small">Install</button>
+          </div>
+          <div class="row gap-sm wrap">
+            <button id="mod-file-btn" class="ghost-btn small">＋ From file</button>
+            <button id="mod-guide-btn" class="ghost-btn small">📖 Guide</button>
+            <input id="mod-file" type="file" accept=".js,.zip,.txt,text/javascript,application/zip" hidden />
+          </div>
+        </details>
       </div>
     </div>
     <div id="mod-install-sheet" class="sheet" aria-hidden="true">
@@ -1013,7 +1077,12 @@
         <div class="label">Logs</div>
         <pre id="mod-detail-logs" class="mod-code"></pre>
         <div class="label">Source</div>
-        <pre id="mod-detail-code" class="mod-code"></pre>
+        <textarea id="mod-detail-code" class="field mono mod-code" rows="16" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Source"></textarea>
+        <div class="row gap-sm wrap">
+          <button id="mod-detail-save" class="primary-btn small" disabled>Install my changes</button>
+          <button id="mod-detail-restart" class="ghost-btn small">↻ Restart</button>
+          <button id="mod-detail-share" class="ghost-btn small">Share as a file</button>
+        </div>
       </div>
     </div>
     <div id="mod-guide-sheet" class="sheet" aria-hidden="true">
@@ -1178,6 +1247,8 @@
             <label class="hint inline">Budget <input id="lb-budget" class="field num" type="number" min="100" step="100" /> tokens</label>
           </div>
           <label class="toggle small"><input id="lb-recursive" type="checkbox" /> <span>Recursive: activated entries can trigger other entries</span></label>
+          <label class="toggle small"><input id="lb-meaning" type="checkbox" /> <span>Also find entries by meaning <span class="dim">(up to 3 that fit the last messages without one of their keywords)</span></span></label>
+          <p id="lb-meaning-off" class="hint" hidden>This needs smart memory: turn it on in Settings › Memory.</p>
           <div id="lb-entries" class="lore-entries"></div>
           <button id="lb-add-entry" class="ghost-btn block">+ Add entry</button>
           <div class="row gap">
@@ -1325,6 +1396,34 @@
       </div>
     </div>
 
+    <!-- Stages: a small page above a chat -->
+    <div id="stage-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2>🎭 Stage</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div id="stage-main">
+          <p class="hint">A small page above the chat that follows the story: it reads each reply, keeps its own numbers with it, and can tell the character what to mind. It has no internet and sees only this chat.</p>
+          <div id="stage-list" class="menu-list"></div>
+          <button id="stage-new" class="ghost-btn">＋ New stage</button>
+        </div>
+        <div id="stage-edit" hidden>
+          <label class="label" for="stage-e-name">Name</label>
+          <input id="stage-e-name" class="field" maxlength="40" />
+          <label class="label" for="stage-e-wish">What should it show or do?</label>
+          <textarea id="stage-e-wish" class="field" rows="3" placeholder="e.g. a map of five places with a marker on where we are, and a day counter"></textarea>
+          <button id="stage-e-write" class="ghost-btn small">✨ Write it with AI</button>
+          <details class="lore-adv"><summary>The page (HTML)</summary>
+            <textarea id="stage-e-html" class="field mono" rows="10" spellcheck="false"></textarea>
+            <button id="stage-e-load" class="ghost-btn small">Open an .html file</button>
+            <input id="stage-e-file" type="file" accept=".html,.htm,text/html" hidden />
+          </details>
+          <div class="row gap-sm"><button id="stage-e-save" class="primary-btn">Save and use here</button><button id="stage-e-back" class="ghost-btn">Back</button><button id="stage-e-del" class="ghost-btn danger">Delete</button></div>
+        </div>
+      </div>
+    </div>
+
     <!-- Panels added by mods -->
     <div id="panel-sheet" class="sheet" aria-hidden="true">
       <div class="sheet-card">
@@ -1343,6 +1442,7 @@
       <div class="sheet-card">
         <div class="menu-list">
           <button id="cmp-attach" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.5l-8.5 8.5a5 5 0 01-7-7L14 5.5a3.3 3.3 0 014.7 4.7L10.2 18.7a1.7 1.7 0 01-2.4-2.4L15.5 8.6"/></svg><span class="cm-label">Attach a file or image</span></button>
+          <button id="cmp-gallery" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.8"/><path d="M4 18l5.5-5 4 3.5L17 13l4 4"/></svg><span class="cm-label">Photos and videos</span></button>
           <button id="cmp-photo" class="menu-item cm-item" hidden><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg><span class="cm-label">Take a photo</span></button>
           <button id="cmp-video" class="menu-item cm-item" hidden><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10l5-3v10l-5-3"/></svg><span class="cm-label">Record a video</span></button>
           <button id="cmp-transcribe" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg><span class="cm-label">Transcribe an audio file</span></button>
@@ -1359,7 +1459,26 @@
         <div id="tools-on-head" class="tools-on-head"></div>
         <ul id="tools-on-list" class="tools-on-list"></ul>
         <div class="menu-list">
+          <div class="cm-quick"><button id="tools-mods" class="menu-item cm-item cm-tile"><span class="tile-ico">🧩</span><span class="cm-label">Mods</span></button><button id="tools-askills" class="menu-item cm-item cm-tile"><span class="tile-ico">📚</span><span class="cm-label">Skills</span></button><button id="tools-perms" class="menu-item cm-item cm-tile"><span class="tile-ico">🔐</span><span class="cm-label">Permissions</span></button></div>
           <button id="tools-settings" class="menu-item cm-item"><span class="cm-label">Tool settings…</span><span class="cm-chev">›</span></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- A character or assistant held on the start screen (decision 586) -->
+    <div id="hold-menu" class="sheet popover" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="cm-head"><span id="hm-title" class="cm-title"></span><button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+        <div class="cm-quick">
+          <button id="hm-edit" class="menu-item cm-item cm-tile"><span class="tile-ico">✏️</span><span class="cm-label">Edit</span></button>
+          <button id="hm-copy" class="menu-item cm-item cm-tile"><span class="tile-ico">📋</span><span class="cm-label">Duplicate</span></button>
+          <button id="hm-share" class="menu-item cm-item cm-tile"><span class="tile-ico">📤</span><span class="cm-label">Export</span></button>
+          <button id="hm-delete" class="menu-item cm-item cm-tile danger"><span class="tile-ico">🗑</span><span class="cm-label">Delete</span></button>
+        </div>
+        <div class="menu-list">
+          <button id="hm-default" class="menu-item cm-item"><span class="cm-label">⭐ Use for new chats</span></button>
+          <button id="hm-memory" class="menu-item cm-item"><span class="cm-label">🧠 Memories</span></button>
+          <button id="hm-pin" class="menu-item cm-item"><span class="cm-label">📌 Add to the phone's home screen</span></button>
         </div>
       </div>
     </div>
@@ -1379,6 +1498,7 @@
           <button id="cm-settings" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span class="cm-label">Chat settings</span></button>
           <button id="cm-character" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg><span class="cm-label">Character settings</span></button>
           <button id="cm-memory" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 5 1V5a2 2 0 0 0-2-1z"/><path d="M15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-5 1V5a2 2 0 0 1 2-1z"/></svg><span class="cm-label">Chat memory</span></button>
+          <div id="cm-mods" class="cm-mods"></div>
           <button id="cm-more" class="menu-item cm-item" aria-expanded="false"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/></svg><span class="cm-label">More</span><span class="cm-chev">▾</span></button>
           <div id="cm-more-list" class="cm-more-list" hidden>
             <button id="cm-folder" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="cm-label">Move to a folder…</span></button>
@@ -1386,6 +1506,7 @@
             <button id="cm-new-here" class="menu-item cm-item" title="Start another chat that works in this chat's files"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 10v6M9 13h6"/></svg><span class="cm-label">New chat in this workspace</span></button>
             <button id="cm-compact" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h14M5 15h14"/><path d="M12 4v3M12 17v3"/></svg><span class="cm-label">Compact older messages</span></button>
             <button id="cm-to-persona" class="menu-item cm-item" hidden><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H11l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/></svg><span class="cm-label">Make a chat persona</span></button>
+            <button id="cm-stage" class="menu-item cm-item" title="A small page above the chat that follows the story"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="7" rx="2"/><path d="M4 15h16M4 19h10"/></svg><span class="cm-label">Stage (meters, dice, maps…)</span></button>
             <button id="cm-panels" class="menu-item cm-item" hidden><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M4 10h16M10 10v10"/></svg><span class="cm-label">Mod panels</span></button>
             <div class="cm-sep" role="separator"></div>
             <button id="cm-ptest" class="menu-item cm-item"><svg class="cm-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3"/></svg><span class="cm-label">Prompt test</span></button>
@@ -1431,6 +1552,79 @@
     </div>
 
     <!-- Message menu (⋯ on a message) -->
+    <!-- Bookmarked messages of every chat (decision 588) -->
+    <!-- Keys for agents (decision 597) -->
+    <div id="keys-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2>🔑 Keys for agents</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <p class="hint">Agents use these by name and are not shown the value – except that a variable for Linux can be read there. Kept encrypted on this phone, and in no backup unless you tick “Include API keys”.</p>
+        <div id="keys-list"></div>
+        <button id="key-add" class="primary-btn">Add a key</button>
+      </div>
+    </div>
+    <div id="key-sheet" class="sheet modal" data-guard aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2 id="key-title">New key</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <label class="label" for="key-kind">What it is</label>
+        <select id="key-kind" class="field"></select>
+        <p id="key-about" class="hint"></p>
+        <label class="label" for="key-name">Name</label>
+        <input id="key-name" class="field mono" autocomplete="off" autocapitalize="off" spellcheck="false" />
+        <div id="key-host-box">
+          <label id="key-host-label" class="label" for="key-host">Only for this address</label>
+          <input id="key-host" class="field mono" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" />
+          <p class="hint">The exact name. More than one: separate them with commas.</p>
+        </div>
+        <div id="key-how-box">
+          <label class="label" for="key-how">How it is sent</label>
+          <select id="key-how" class="field">
+            <option value="bearer">Authorization: Bearer (most services)</option>
+            <option value="header">In a header of its own</option>
+            <option value="basic">User name and password</option>
+            <option value="query">In the address, as a parameter</option>
+          </select>
+        </div>
+        <div id="key-header-box">
+          <label id="key-header-label" class="label" for="key-header">Header</label>
+          <input id="key-header" class="field mono" autocomplete="off" autocapitalize="off" spellcheck="false" />
+        </div>
+        <div id="key-user-box">
+          <label class="label" for="key-user">User name <span class="dim">(agents can see this)</span></label>
+          <input id="key-user" class="field" autocomplete="off" autocapitalize="off" spellcheck="false" />
+        </div>
+        <label class="label" for="key-value">Password or key</label>
+        <div class="row">
+          <input id="key-value" class="field mono" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" />
+          <button id="key-show" class="ghost-btn" type="button">Show</button>
+        </div>
+        <label class="label" for="key-note">Note for agents <span class="dim">(optional)</span></label>
+        <input id="key-note" class="field" autocomplete="off" placeholder="What it is for" />
+        <label id="key-ask-box" class="toggle"><input id="key-ask" type="checkbox" checked /> <span>Ask me the first time a chat uses it<small class="t-hint">Off: any chat and scheduled task may use it.</small></span></label>
+        <label id="key-agents-box" class="toggle"><input id="key-agents" type="checkbox" /> <span>Also for Claude Code and Antigravity<small class="t-hint">What their own commands print goes to their company as it is. A change is there from their next command, without a restart.</small></span></label>
+        <p id="key-error" class="hint warn-text" role="alert"></p>
+        <div class="row gap">
+          <button id="key-save" class="primary-btn">Save</button>
+          <button id="key-delete" class="ghost-btn danger" hidden>Delete</button>
+        </div>
+      </div>
+    </div>
+    <div id="marks-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2>⭐ Bookmarks</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div id="marks-tabs" class="chip-row" role="group" aria-label="Which chats"></div>
+        <input id="marks-search" class="field search-field" type="search" placeholder="Search bookmarks" autocomplete="off" />
+        <div id="marks-list"></div>
+      </div>
+    </div>
     <div id="msg-menu" class="sheet" aria-hidden="true">
       <div class="sheet-card">
         <div class="sheet-head">
@@ -1438,6 +1632,7 @@
           <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
         </div>
         <div id="mm-actions" class="menu-list">
+          <button id="mm-star" class="menu-item">⭐ Bookmark</button>
           <button id="mm-speak" class="menu-item">🔊 Read aloud</button>
           <button id="mm-picture" class="menu-item">🎨 Picture this</button>
           <button id="mm-retry" class="menu-item">🔁 Retry this reply <span class="dim">The later messages are kept</span></button>
@@ -1445,6 +1640,7 @@
           <button id="mm-retry-model" class="menu-item">🔁 Retry with another model…</button>
           <button id="mm-correct" class="menu-item">✏️ Correct it with an instruction… <span class="dim">Changes only what you say</span></button>
           <div class="menu-sep"></div>
+          <button id="mm-timeline" class="menu-item">🕒 Timeline <span class="dim">Each step's time, tokens and cost – replay from any</span></button>
           <button id="mm-branch" class="menu-item">🌿 Fork from here <span class="dim">A new chat with the conversation up to here</span></button>
           <div class="menu-sep"></div>
           <button id="mm-delete" class="menu-item danger">🗑 Delete this message</button>
@@ -1536,10 +1732,18 @@
         </details>
         <details id="living-box" class="pc-adv">
           <summary>📖 Living lorebook <span id="living-sum" class="dim"></span></summary>
-          <p class="hint">New people, places and things the story introduces get lorebook entries, and entries whose facts change are updated – in this chat's own lorebook, every second reply. What changed shows under the reply, with Undo.</p>
+          <p class="hint">New people, places and things that will matter again get short lorebook entries, and entries whose facts change are updated – in this chat's own lorebook, every few replies (how often: Settings › Roleplay). What happens in the story is the story memory's. What changed shows under the reply, with Undo.</p>
           <label class="toggle small"><input id="living-on" type="checkbox" /> <span>Keep this chat's lorebook up to date</span></label>
           <div id="living-list" class="living-list"></div>
           <button id="living-update" class="ghost-btn small">↻ Update now</button>
+        </details>
+        <details id="goal-box" class="pc-adv">
+          <summary>🎯 Story goal <span id="goal-sum" class="dim"></span></summary>
+          <p class="hint">Where the story should go. The characters steer towards the next step little by little; after every few replies it is checked whether it happened.</p>
+          <textarea id="goal-text" class="field" rows="2" placeholder="e.g. They find out who burned the village, and forgive each other"></textarea>
+          <div id="goal-steps" class="goal-steps"></div>
+          <details class="lore-adv"><summary>Edit the steps</summary><textarea id="goal-steps-text" class="field" rows="4" placeholder="One step per line"></textarea></details>
+          <button id="goal-plan" class="ghost-btn small">✨ Break it into steps</button>
         </details>
         <details id="tracker-box" class="pc-adv">
           <summary>📊 Scene tracker</summary>
@@ -1822,6 +2026,10 @@
         <label class="label" for="pe-lorebook">Lorebook <span class="dim">(world info)</span></label>
         <select id="pe-lorebook" class="field"></select>
         <button id="pe-lore-edit" type="button" class="link-btn pe-lore-edit">📚 Lorebooks…</button>
+        <div id="pe-stage-row">
+          <label class="label" for="pe-stage">Stage <span class="dim">(the panel above the chat; new chats start with it)</span></label>
+          <select id="pe-stage" class="field"></select>
+        </div>
         <label class="label">Context limit <span class="dim">(sliding window for chats with this persona)</span></label>
         <select id="pe-ctx" class="field"></select>
         <label class="label">Model <span class="dim">(optional – e.g. different models in a group chat)</span></label>
@@ -1919,6 +2127,7 @@
             <button id="git-pull" class="ghost-btn">⇣ Pull</button>
             <button id="git-push" class="ghost-btn">⇡ Push</button>
             <button id="git-commit" class="ghost-btn">✓ Commit now</button>
+            <button id="git-ci" class="ghost-btn">Check Actions</button>
           </div>
           <p id="git-status" class="hint"></p>
           <div id="git-log" class="git-log"></div>
@@ -2142,6 +2351,25 @@
     </div>
 
     <!-- To-do list -->
+    <div id="tl-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2>Timeline</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <p id="tl-sum" class="hint"></p>
+        <div id="tl-list"></div>
+      </div>
+    </div>
+    <div id="ci-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2>GitHub Actions</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div id="ci-list"></div>
+      </div>
+    </div>
     <div id="todo-sheet" class="sheet" aria-hidden="true">
       <div class="sheet-card">
         <div class="sheet-head">
@@ -2749,7 +2977,7 @@
         </div>
       </div>
     </div>
-    <div id="toast" class="toast"></div>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
   </div>
   <script type="module" src="/src/boot.js"></script>
     <div id="pick-sheet" class="sheet pick-sheet" aria-hidden="true">

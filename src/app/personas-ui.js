@@ -1,7 +1,8 @@
 // Personas and characters: chat/persona sheets, your personas, group setup, the persona editor,
 // character card import and lorebooks.
+import { stepsFromLines } from '../quest.js';
 import { Capacitor } from '@capacitor/core';
-import { streamChat, downloadCardFromLink } from '../api.js';
+import { CC_MODEL, streamChat, downloadCardFromLink } from '../api.js';
 import { canCallModel } from '../models.js';
 import { drawPortrait, drawnInOrder, lookEditor, removePortraits } from './rppics-ui.js';
 import { applyCastChanges, cleanLook, MAX_CAST_PICS } from '../rppics.js';
@@ -15,7 +16,7 @@ import { askText, chooseOne, confirmSheet } from './choose.js';
 import { sha256Hex, shortHash } from '../hash.js';
 import { newLorebook, newEntry, importLorebook, worldInfoJson } from '../lore.js';
 import { ensurePersonas, restoreBuiltins, builtinFor, avatarEl, imageToAvatar, imageToArt, newPersonaId, AVATAR_COLORS } from '../personas.js';
-import { openDrawer, openSheet, persist, renderConvList, selectConv, setMode } from './chatlist.js';
+import { anchorPopover, openDrawer, openSheet, persist, placeBeside, renderConvList, selectConv, setMode } from './chatlist.js';
 import { $, appMode, cardFor, chatPersona, chatPrompt, convIsRp, currentModel, defaultChatPersona, defaultRpPersona, el, enabledToolsAll, fmtTokens, groupMembers, hooks, iconOnly, isGroup, lorebookById, memoryOn, personaById, personas, pref, rpPersonaFlag, state, toast, uid, userPersona, userPersonaById } from './core.js';
 import { BUILTIN_STYLES } from '../outputstyles.js';
 import { KITS_MAX, TOOL_GROUPS, TOOLSET_PRESETS, cleanKit, personaToolset, picksFrom, toolsetFrom } from '../toolset.js';
@@ -23,7 +24,7 @@ import { TOOL_LABELS, toolDefs } from '../tools.js';
 import { projectStyles } from '../projectfiles.js';
 import { looksText, bytesToText } from '../sandbox.js';
 import { autoLoreIds, suggestLore, fillSamplerBox, isRpConv, readSamplerBox, storyOn, updateStory, trackerOn, updateTracker } from './engine.js';
-import { openImageViewer, openMemory, shareBytes, updateShortcuts, wsMem } from './extras.js';
+import { setPref, openImageViewer, openMemory, shareBytes, updateShortcuts, wsMem } from './extras.js';
 import { addGreeting, applyChatArt, openArt, renderMessages, setChatPersona, updateContextChip, updateHeader } from './render.js';
 import { P } from '../prompts.js';
 import { presetSamplers } from '../rppresets.js';
@@ -128,11 +129,13 @@ function openChatSheet({ settings = false } = {}) {
   fillStyleSelect();
   renderStoryBox();
   renderTrackerBox();
+  renderGoalBox();
   renderLivingBox();
   // story memory and the scene tracker are roleplay tools: in an ordinary chat they only show when switched on
   const rpish = isRpConv(state.current);
   $('#story-box').hidden = !rpish && !storyOn(state.current) && !state.current.story;
   $('#tracker-box').hidden = !rpish && !trackerOn(state.current) && !state.current.tracker;
+  $('#goal-box').hidden = !rpish && !state.current.quest;
   $('#living-box').hidden = !rpish && !hooks.livingOn?.(state.current);
   renderChatMemories();
   renderForkBox();
@@ -363,6 +366,7 @@ function renderChatMemories() {
     list.append(el('div', 'cm-head', title));
     for (const m of items) list.append(row(m, isNote));
   };
+  // decision 567: in a roleplay only when they are used there (Settings › Memory)
   section('About you (all personas)', facts.filter((m) => (m.scope || GLOBAL) === GLOBAL));
   section(rp ? `Learned in this roleplay` : `${persona.name} learned`, facts.filter((m) => m.scope === persona.id));
   section(rp ? 'Notes on this roleplay' : 'Notes from other chats', notes, true);
@@ -372,7 +376,7 @@ function renderChatMemories() {
   input.placeholder = 'Add a memory…';
   input.maxLength = 300;
   const where = el('select', 'field');
-  for (const [v, l] of [[GLOBAL, 'About you (everyone)'], [persona.id, rp ? 'Only this roleplay' : `Only ${persona.name}`]]) {
+  for (const [v, l] of [...(rp && !pref('rpAboutYou') ? [] : [[GLOBAL, 'About you (everyone)']]), [persona.id, rp ? 'Only this roleplay' : `Only ${persona.name}`]]) {
     const o = el('option', null, l);
     o.value = v;
     where.append(o);
@@ -446,6 +450,56 @@ $('#living-update').onclick = async () => {
   } finally {
     $('#living-update').disabled = false;
     renderLivingBox();
+  }
+};
+
+// ---------- 🎯 story goal (decision 571) ----------
+function renderGoalBox() {
+  const q = state.current.quest;
+  $('#goal-text').value = q?.goal || '';
+  $('#goal-sum').textContent = q?.steps?.length ? `${q.steps.filter((s) => s.done).length} of ${q.steps.length}` : q?.goal ? 'on' : '';
+  $('#goal-steps-text').value = (q?.steps || []).map((s) => s.text).join('\n');
+  const list = $('#goal-steps');
+  list.innerHTML = '';
+  for (const s of q?.steps || []) {
+    const l = el('label', 'toggle small');
+    const c = el('input');
+    c.type = 'checkbox';
+    c.checked = !!s.done;
+    c.onchange = () => {
+      if (c.checked) s.done = true;
+      else delete s.done;
+      persist();
+      renderGoalBox();
+    };
+    l.append(c, el('span', null, s.text));
+    list.append(l);
+  }
+}
+hooks.goalChanged = () => $('#chat-sheet').classList.contains('open') && renderGoalBox();
+function saveGoal() {
+  const goal = $('#goal-text').value.trim();
+  const steps = stepsFromLines($('#goal-steps-text').value, state.current.quest?.steps);
+  state.current.quest = goal ? { goal, steps } : undefined;
+  persist();
+  renderGoalBox();
+}
+for (const id of ['#goal-text', '#goal-steps-text']) $(id).addEventListener('change', saveGoal);
+$('#goal-plan').onclick = async () => {
+  if (!$('#goal-text').value.trim()) return toast('Write the goal first');
+  saveGoal();
+  const conv = state.current;
+  $('#goal-plan').disabled = true;
+  try {
+    const steps = await hooks.planGoal(conv);
+    if (!steps.length) return toast('No steps came back – try again, or write them yourself');
+    conv.quest = { goal: conv.quest.goal, steps };
+    persist(conv);
+    if (state.current === conv) renderGoalBox();
+  } catch (e) {
+    toast('Could not plan the steps: ' + e.message, 4000);
+  } finally {
+    $('#goal-plan').disabled = false;
   }
 };
 
@@ -829,7 +883,7 @@ let pendingArt; // undefined = unchanged, null = remove, string = new art
 
 // ---------- per-persona voice (read aloud) ----------
 function voiceLabel(v) {
-  return `${v.name.replace(/[-_#]+/g, ' ').trim()}${v.lang ? ` · ${v.lang}` : ''}${v.network ? ' · online' : ''}`;
+  return `${v.label || v.name.replace(/[-_#]+/g, ' ').trim()}${v.lang ? ` · ${v.lang}` : ''}${v.network ? ' · online' : ''}`;
 }
 async function fillVoices(engine, selected) {
   const sel = $('#pe-voice');
@@ -848,7 +902,7 @@ async function fillVoices(engine, selected) {
     const vs = [...r.voices].sort((a, b) => (a.network - b.network) || a.lang.localeCompare(b.lang) || a.name.localeCompare(b.name));
     for (const v of vs) sel.append(new Option(voiceLabel(v), v.name));
     sel.value = vs.some((v) => v.name === selected) ? selected : '';
-    status.textContent = vs.length ? `${vs.length} voices` : 'This engine reports no separate voices – it uses its default.';
+    status.textContent = r.error || (vs.length ? `${vs.length} voices` : 'This engine reports no separate voices – it uses its default.');
   } catch (e) {
     status.textContent = e.message || 'Could not load voices';
   }
@@ -866,7 +920,7 @@ function initVoicePicker() {
   $('#pe-voice').innerHTML = '';
   const v = draft.voice || {};
   box.open = false;
-  $('#pe-voice-sum').textContent = v.name ? `– ${v.name}` : '';
+  $('#pe-voice-sum').textContent = v.name ? `– ${v.label || v.name}` : '';
   // voices load when the section is opened (asking the engines takes a moment)
   box.ontoggle = () => box.open && !$('#pe-voice').options.length && fillVoices(v.engine, v.name);
 }
@@ -874,7 +928,7 @@ function readVoicePicker() {
   if (!$('#pe-voice').options.length) return draft.voice; // never opened: unchanged
   const name = $('#pe-voice').value;
   const engine = $('#pe-voice-engine').value;
-  return name || engine ? { name: name || undefined, engine: engine || undefined } : undefined;
+  return name || engine ? { name: name || undefined, engine: engine || undefined, ...(name && engine === 'elevenlabs' ? { label: $('#pe-voice').selectedOptions[0]?.textContent } : {}) } : undefined;
 }
 $('#pe-voice-engine').addEventListener('change', () => fillVoices($('#pe-voice-engine').value, ''));
 $('#pe-voice').addEventListener('change', updateVoiceSummary);
@@ -884,6 +938,7 @@ $('#pe-voice-test').onclick = () => {
 };
 /** A chat assistant waits for you to write first – the greeting field only matters for roleplay characters. */
 function updateGreetingBox() {
+  $('#pe-stage-row').hidden = !($('#pe-rp').checked || draft?.cardMode); // decision 576
   $('#pe-greeting-box').hidden = !($('#pe-rp').checked || draft?.cardMode || $('#pe-greeting').value.trim());
 }
 $('#pe-rp').addEventListener('change', updateGreetingBox);
@@ -894,7 +949,7 @@ let pickOn = new Set(); // single tools given although their group is off
 let pickOff = new Set(); // single tools taken away although their group is on
 let toolMap = null; // { groups: [[key, label, names]], groupOf: { name: [keys] } } – read from the tool list once per editor
 const openGroups = new Set();
-const TOOL_BASE = { web: false, python: false, files: false, shell: false, browser: false, preview: false, delegate: false, claudecode: false, creator: false, phone: false, pc: false, intents: false, device: false, phonectl: false, private: false, skills: false, autonomy: false, advisor: false, modAuthor: false, planMode: false, agents: [], models: [] };
+const TOOL_BASE = { web: false, python: false, files: false, shell: false, browser: false, preview: false, delegate: false, claudecode: false, antigravity: false, creator: false, phone: false, pc: false, intents: false, device: false, phonectl: false, private: false, skills: false, autonomy: false, advisor: false, modAuthor: false, planMode: false, agents: [], models: [] };
 /** Which tools each group brings (the ones every chat has are "base"): from the app's own tool list. */
 function readToolMap() {
   const names = (en) => {
@@ -1174,6 +1229,9 @@ function openPersonaEditor(id, opts = {}) {
   $('#pc-creator').hidden = !$('#pc-creator').textContent;
   $('#pe-alt-count').textContent = draft.card?.alternate_greetings?.length ? `+ ${draft.card.alternate_greetings.length} alternate greetings (swipe in chat)` : '';
   fillLoreSelect($('#pe-lorebook'), draft.lorebookId);
+  $('#pe-stage').replaceChildren(...(hooks.stageOptions?.() || []).map(([v, l]) => Object.assign(el('option', null, l), { value: v })));
+  $('#pe-stage').value = draft.stageId || '';
+  if ($('#pe-stage').selectedIndex < 0) $('#pe-stage').value = ''; // deleted since
   loreEditLabel();
   $('#pe-export').hidden = !p;
   $('#pe-to-chat').hidden = !p || !rpPersonaFlag(p);
@@ -1182,12 +1240,20 @@ function openPersonaEditor(id, opts = {}) {
   ms.innerHTML = '';
   // a model that is not in the list right now (its provider did not answer, a phone model removed) stays picked, so
   // saving the persona does not drop it – as the preset's and advisor's selects keep theirs (decision 303)
-  const gone = draft.model && !state.models.some((m) => m.id === draft.model) ? [[draft.model, `${draft.model} (not available now)`]] : [];
+  // Claude Code's models too (decision 567): only the providers' were offered, so a new Claude model never showed here
+  const cc = hooks.ccJobModels?.() || [];
+  const gone = draft.model && !state.models.some((m) => m.id === draft.model) && !cc.some(([id]) => id === draft.model) ? [[draft.model, `${draft.model.replace(CC_MODEL, 'Claude Code · ')} (not available now)`]] : [];
   [['', 'Chat’s selected model (default)'], ...state.models.map((m) => [m.id, m.name]), ...gone].forEach(([v, l]) => {
     const o = el('option', null, l);
     o.value = v;
     ms.append(o);
   });
+  if (cc.length) {
+    const g = document.createElement('optgroup');
+    g.label = 'Claude Code (your subscription) – not in group chats';
+    for (const [id, name] of cc) g.append(new Option(name, id));
+    ms.append(g);
+  }
   ms.value = draft.model || '';
   $('#pe-default').checked = !!p && (p.id === state.settings.defaultPersonaId || p.id === state.settings.defaultRpPersonaId);
   $('#pe-delete').hidden = !p || personas().length <= 1;
@@ -1484,7 +1550,7 @@ $('#pe-save').onclick = () => {
   const card = greeting.trim() || draft.card ? { ...(draft.card || {}), first_mes: greeting } : undefined;
   draft.ctxLimit = $('#pe-ctx').value === '' ? undefined : Number($('#pe-ctx').value);
   draft.rp = $('#pe-rp').checked || undefined;
-  const p = { ...draft, name, prompt, description: $('#pe-desc').value.trim(), temperature: temp === '' ? undefined : Number(temp), model: $('#pe-model').value || undefined, card, lorebookId: $('#pe-lorebook').value || undefined, samplers: readSamplerBox('pes'), voice: readVoicePicker(), look: peLook?.read(), scenarioCard: (draft.cardMode && $('#pe-scenario-card').checked) || undefined, tools: $('#pe-tools-on').value === 'on' ? true : $('#pe-tools-on').value === 'off' ? false : undefined, toolset: toolsetFrom([...toolsetOn]), toolPicks: toolPicksNow(), toolKits: kitsOn.size ? [...kitsOn] : undefined, noMemory: !$('#pe-memory').checked || undefined };
+  const p = { ...draft, name, prompt, description: $('#pe-desc').value.trim(), temperature: temp === '' ? undefined : Number(temp), model: $('#pe-model').value || undefined, card, lorebookId: $('#pe-lorebook').value || undefined, stageId: hooks.stageTake?.($('#pe-stage').value), samplers: readSamplerBox('pes'), voice: readVoicePicker(), look: peLook?.read(), scenarioCard: (draft.cardMode && $('#pe-scenario-card').checked) || undefined, tools: $('#pe-tools-on').value === 'on' ? true : $('#pe-tools-on').value === 'off' ? false : undefined, toolset: toolsetFrom([...toolsetOn]), toolPicks: toolPicksNow(), toolKits: kitsOn.size ? [...kitsOn] : undefined, noMemory: !$('#pe-memory').checked || undefined };
   if (!p.id) {
     p.id = newPersonaId();
     state.settings.personas.push(p);
@@ -1735,6 +1801,7 @@ const lookForModel = (l) => {
   return { ...(words ? { appearance: words } : {}), ...rest, ...(cast?.length ? { cast: cast.map(({ words: w, pics, ...r }) => ({ ...r, ...(w ? { appearance: w } : {}), ...(pics?.length ? { pictures: pics.length } : {}) })) } : {}), ...(portraits?.length ? { portraits_drawn: portraits } : {}) };
 };
 hooks.creator = {
+  stages: () => hooks.stages, // decision 576
   list: () => personas().map((p) => ({ id: p.id, name: p.name, kind: p.cardMode ? 'character' : 'persona', builtin: !!p.builtin, description: p.description || '', lorebook: p.lorebookId ? lorebookById(p.lorebookId)?.name || '' : '' })),
   // kind: 'character' (roleplay cards) or 'persona' (chat personas) – two things can share a name, e.g. a chat persona and the roleplay character made from it
   find: (q, kind) => {
@@ -1747,7 +1814,7 @@ hooks.creator = {
     if (!p) return null;
     return { id: p.id, name: p.name, builtin: !!p.builtin, character: !!p.cardMode, description: p.description || '', prompt: p.cardMode ? '' : p.prompt, card: p.cardMode ? { ...p.card, character_book: undefined } : null,
       // a persona that is not a card keeps its greeting in a small card of its own (decision 265)
-      ...(p.cardMode ? {} : { roleplay: !!p.rp, greeting: p.card?.first_mes || '', alternate_greetings: p.card?.alternate_greetings || [] }), lorebook: p.lorebookId ? lorebookById(p.lorebookId) : null, tools: p.tools ?? null, toolset: p.toolset ? TOOL_GROUPS.map(([k]) => k).filter((k) => p.toolset[k] !== false) : 'all', add_tools: p.toolPicks?.on || [], remove_tools: p.toolPicks?.off || [], tool_kits: kitList().filter((k) => p.toolKits?.includes(k.id)).map((k) => ({ name: k.name, groups: k.groups, add_tools: k.on, remove_tools: k.off })), tool_kits_there_are: kitList().map((k) => k.name), ...(kitList().some((k) => p.toolKits?.includes(k.id)) ? { tools_note: 'Its tool kits decide its tools; toolset, add_tools and remove_tools are what it gets when the kits are taken off.' } : {}), look: lookForModel(p.look), look_fields: LOOK_FIELDS };
+      ...(p.cardMode ? {} : { roleplay: !!p.rp, greeting: p.card?.first_mes || '', alternate_greetings: p.card?.alternate_greetings || [] }), lorebook: p.lorebookId ? lorebookById(p.lorebookId) : null, ...(p.stageId ? { stage: hooks.stages?.nameOf(p.stageId) || undefined } : {}), tools: p.tools ?? null, toolset: p.toolset ? TOOL_GROUPS.map(([k]) => k).filter((k) => p.toolset[k] !== false) : 'all', add_tools: p.toolPicks?.on || [], remove_tools: p.toolPicks?.off || [], tool_kits: kitList().filter((k) => p.toolKits?.includes(k.id)).map((k) => ({ name: k.name, groups: k.groups, add_tools: k.on, remove_tools: k.off })), tool_kits_there_are: kitList().map((k) => k.name), ...(kitList().some((k) => p.toolKits?.includes(k.id)) ? { tools_note: 'Its tool kits decide its tools; toolset, add_tools and remove_tools are what it gets when the kits are taken off.' } : {}), look: lookForModel(p.look), look_fields: LOOK_FIELDS };
   },
   /** Its picture: { url (a data URL), kind: 'card art' | 'avatar' } – the full card art, else the avatar picture; null for an
    * emoji avatar (decision 266). */
@@ -2096,6 +2163,8 @@ function renderLoreEntries() {
   $('#lb-scan').value = loreBook.scanDepth ?? 4;
   $('#lb-budget').value = loreBook.budgetTokens ?? 2048;
   $('#lb-recursive').checked = loreBook.recursive !== false;
+  $('#lb-meaning').checked = !!loreBook.byMeaning;
+  $('#lb-meaning-off').hidden = !loreBook.byMeaning || !!pref('smartMemory');
   loreBook.entries.forEach((e, i) => {
     const box = el('div', 'lore-entry' + (e.enabled !== false ? '' : ' off'));
     const field = (tag, cls, attrs, get, set) => {
@@ -2161,6 +2230,7 @@ function renderLoreEntries() {
       line('Order', field('input', 'field num', { type: 'number' }, () => e.order ?? 100, (v) => (e.order = Number(v) || 0)), el('span', 'hint inline', 'lower = earlier')),
       line('Chance %', field('input', 'field num', { type: 'number', min: 0, max: 100 }, () => e.probability ?? 100, (v) => (e.probability = Math.max(0, Math.min(100, Number(v) || 0))))),
       line('Timing', el('span', 'hint inline', 'sticky'), field('input', 'field num', { type: 'number', min: 0, max: 200, title: 'Stays on for this many messages after it fires' }, () => e.sticky || 0, (v) => (e.sticky = Math.max(0, Number(v) || 0))), el('span', 'hint inline', 'cooldown'), field('input', 'field num', { type: 'number', min: 0, max: 200, title: 'Cannot fire again for this many messages after it ends' }, () => e.cooldown || 0, (v) => (e.cooldown = Math.max(0, Number(v) || 0))), el('span', 'hint inline', 'delay'), field('input', 'field num', { type: 'number', min: 0, max: 1000, title: 'Not before the chat has this many messages' }, () => e.delay || 0, (v) => (e.delay = Math.max(0, Number(v) || 0)))),
+      line('One of', field('input', 'field', { placeholder: 'Group name, e.g. road events', title: 'Of the entries with the same group name that start together, one is drawn' }, () => e.group || '', (v) => (e.group = v.trim() || undefined)), el('span', 'hint inline', 'weight'), field('input', 'field num', { type: 'number', min: 0, max: 10000 }, () => e.groupWeight ?? 100, (v) => (e.groupWeight = Math.max(0, Number(v) || 0)))),
       line('Match', chk('Case-sensitive', () => e.caseSensitive, (v) => (e.caseSensitive = v)), chk('Whole words', () => e.wholeWords !== false, (v) => (e.wholeWords = v))),
       line('Title', field('input', 'field', { placeholder: 'For you only – not sent' }, () => e.name, (v) => (e.name = v))),
       lorePicLine(e, line, field),
@@ -2207,6 +2277,10 @@ function lorePicLine(e, line, field) {
 $('#lb-scan').oninput = (e) => (loreBook.scanDepth = Math.max(1, Number(e.target.value) || 4));
 $('#lb-budget').oninput = (e) => (loreBook.budgetTokens = Math.max(100, Number(e.target.value) || 2048));
 $('#lb-recursive').onchange = (e) => (loreBook.recursive = e.target.checked);
+$('#lb-meaning').onchange = (e) => {
+  loreBook.byMeaning = e.target.checked || undefined;
+  $('#lb-meaning-off').hidden = !loreBook.byMeaning || !!pref('smartMemory');
+};
 $('#lb-import').onclick = () => $('#lb-file').click();
 $('#lb-file').onchange = async (e) => {
   const files = [...e.target.files];
@@ -2319,20 +2393,71 @@ function renderChatLore() {
   box.append(det);
 }
 
-$('#pe-delete').onclick = () => {
-  if (!confirm(`Delete persona “${draft.name}”? Chats that used it will switch to the default persona, and its learned memories are deleted.`)) return;
-  state.settings.personas = personas().filter((p) => p.id !== draft.id);
-  art.remove(draft.id).catch(() => {});
-  removePortraits(draft);
-  state.settings.memories = (state.settings.memories || []).filter((m) => m.scope !== draft.id);
+/** Delete a persona with its picture, portraits and memories, after asking. → deleted? */
+function deletePersona(p) {
+  if (personas().length <= 1) return toast('The last one cannot be deleted'), false;
+  if (!confirm(`Delete persona “${p.name}”? Chats that used it will switch to the default persona, and its learned memories are deleted.`)) return false;
+  state.settings.personas = personas().filter((x) => x.id !== p.id);
+  art.remove(p.id).catch(() => {});
+  removePortraits(p);
+  state.settings.memories = (state.settings.memories || []).filter((m) => m.scope !== p.id);
   ensurePersonas(state.settings);
   saveSettings(state.settings);
-  openSheet('#persona-editor', false);
   updateHeader();
   renderMessages();
   renderConvList();
+  return true;
+}
+$('#pe-delete').onclick = () => {
+  if (!deletePersona(draft)) return;
+  openSheet('#persona-editor', false);
   openPersonaManager();
 };
+
+// ---------- held on the start screen: a small menu beside it (decision 586) ----------
+let held = null;
+hooks.holdPersona = (id, node) => {
+  held = personaById(id);
+  if (!held) return null;
+  $('#hm-title').textContent = held.name;
+  $('#hm-delete').disabled = personas().length <= 1;
+  const def = rpPersonaFlag(held) ? 'defaultRpPersona' : 'defaultPersona';
+  $('#hm-default .cm-label').textContent = pref(def) === held.id ? '⭐ Used for new chats' : `⭐ Use for new ${rpPersonaFlag(held) ? 'roleplays' : 'chats'}`;
+  openSheet('#hold-menu', true);
+  anchorPopover('#hold-menu', () => placeBeside($('#hold-menu .sheet-card'), node, 264));
+  return () => openSheet('#hold-menu', false);
+};
+const onHeld = (sel, fn) =>
+  ($(sel).onclick = () => {
+    openSheet('#hold-menu', false);
+    if (personaById(held?.id)) fn(personaById(held.id));
+  });
+onHeld('#hm-edit', (p) => openPersonaEditor(p.id));
+onHeld('#hm-share', (p) => exportCharacter(p));
+onHeld('#hm-delete', (p) => deletePersona(p) && toast(`${p.name} deleted`));
+onHeld('#hm-memory', (p) => hooks.openMemory?.(p.id));
+onHeld('#hm-pin', (p) => hooks.pinPersona?.(p));
+onHeld('#hm-default', (p) => {
+  setPref(rpPersonaFlag(p) ? 'defaultRpPersona' : 'defaultPersona', p.id);
+  toast(`New ${rpPersonaFlag(p) ? 'roleplays' : 'chats'} start with ${p.name}`);
+});
+onHeld('#hm-copy', async (p) => {
+  const copy = JSON.parse(JSON.stringify(p));
+  copy.id = uid();
+  copy.name = `${p.name} (copy)`;
+  for (const k of ['builtin', 'createdAt', 'lastUsed', 'hasArt']) delete copy[k];
+  if (copy.look) delete copy.look.portraits; // their files belong to the first one
+  const picture = p.hasArt ? await art.get(p.id).catch(() => null) : null;
+  if (picture) {
+    await art.put(copy.id, picture);
+    copy.hasArt = true;
+  }
+  const list = state.settings.personas;
+  list.splice(list.findIndex((x) => x.id === p.id) + 1, 0, copy);
+  saveSettings(state.settings);
+  renderMessages();
+  toast(`${copy.name} added`);
+});
 
 hooks.openChatSheet = () => openChatSheet({ settings: true }); // the chat menu's Settings: a group's settings too
 hooks.openGroupEditor = () => openGroupEditor();

@@ -123,7 +123,7 @@ export async function pcCall(pc, path, body, { timeoutMs = 30000, running = fals
 export async function pcHealth(pc) {
   const j = await pcCall(pc, '/health', undefined, { timeoutMs: 10000 });
   if (j.app !== 'pc-files') throw new Error('That address answers, but it is not pc-files.py.');
-  return { folders: (j.folders || []).map((f) => String(f.name)), write: !!j.write, full: !!j.full, os: String(j.os || ''), host: String(j.host || ''), version: Number(j.version) || 0, screen: j.full ? String(j.screen || '') : '', ...(j.dotfiles != null ? { dotfiles: !!j.dotfiles } : {}) };
+  return { folders: (j.folders || []).map((f) => String(f.name)), write: !!j.write, full: !!j.full, os: String(j.os || ''), host: String(j.host || ''), version: Number(j.version) || 0, screen: j.full ? String(j.screen || '') : '', ui: j.full ? String(j.ui || '') : '', ...(j.dotfiles != null ? { dotfiles: !!j.dotfiles } : {}) };
 }
 
 /**
@@ -158,14 +158,29 @@ export function pcDefs(list) {
   const fullOnes = Array.isArray(list) ? list.filter((p) => p.full) : [];
   // decision 539: the screen, like computer use – for a full-control PC whose pc-files.py can see it
   const screenOnes = fullOnes.filter((p) => p.screen);
+  const reads = screenOnes.some((p) => p.ui); // version 8 on Windows (decision 569)
   const screen = screenOnes.length
     ? [
         fn(
           'pc_screen',
-          `See and use the screen of the user's computer${many ? ` (${screenOnes.map((p) => p.name).join(', ')})` : ''}, like a person sitting at it. action screenshot shows the screen; click (x, y; button left, right or middle; double: true), move, drag (from x, y to x2, y2), scroll (amount: clicks, + down / − up; at x, y), type (text, into whatever has the focus), key (keys: enter, esc, tab, ctrl+c, alt+tab, win+r, ctrl+shift+esc…), wait (seconds). x and y are pixels in the LAST screenshot you were shown – not the screen's own size. Every action returns a new screenshot (screenshot: false for none). Start with a screenshot; aim at the middle of what you click; check the next screenshot that it worked before going on. When a command (pc_shell) or a file (pc_read / pc_edit) does the job, use that – the screen is for apps with no other way in. In review mode the user is asked once per chat before the first use; in read-only mode only screenshots are allowed.`,
+          `See and use the screen of the user's computer${many ? ` (${screenOnes.map((p) => p.name).join(', ')})` : ''}, like a person sitting at it. ${
+            reads
+              ? 'Two ways to look: action read gives the window in front as TEXT (its buttons, fields, menus, texts and the taskbar, numbered; what has no names is read by text recognition) – fast, try it first; screenshot gives a picture – for games, drawings, or when read does not show what you need. Aim with target (the words on a button or field: found when it appears, up to 5 s) or element (a number from the last read); x and y only after a screenshot. Put a whole known run in one call with steps, e.g. [{"action":"click","target":"File"},{"action":"click","target":"Save as"},{"action":"type","text":"notes.txt"},{"action":"key","keys":"enter"}] – much faster than one call each; it stops at the first that fails. '
+              : ''
+          }Actions: click (button left, right or middle; double: true), move, drag (from x, y to x2, y2), scroll (amount: clicks, + down / − up), type (text, into what has the focus${reads ? ', or into target / element, clicked first' : ''}), key (keys: enter, esc, tab, ctrl+c, alt+tab, win+r, ctrl+shift+esc…), wait (seconds${reads ? ', or with target: until those words are in the window in front, with gone: true until they are not – for a download, an install, a loading screen; one call instead of looking again and again' : ''}). x and y are pixels in the LAST screenshot you were shown – not the screen's own size. After it you get a new look${reads ? ', the way you looked last (look: text, picture or none)' : ' (screenshot: false for none)'}. Look first, and check that it worked before going on. When a command (pc_shell) or a file (pc_read / pc_edit) does the job, use that – the screen is for apps with no other way in. In review mode the user is asked once per chat before the first use; in read-only mode only looking is allowed.`,
           {
             ...which,
-            action: { type: 'string', enum: ['screenshot', 'click', 'double_click', 'right_click', 'middle_click', 'move', 'drag', 'scroll', 'type', 'key', 'wait'] },
+            action: { type: 'string', enum: reads ? SCREEN_ACTIONS : SCREEN_ACTIONS.filter((x) => x !== 'read') },
+            ...(reads
+              ? {
+                  target: { type: 'string', description: 'What to click, type into, scroll in or wait for, by its words on the screen' },
+                  gone: { type: 'boolean', description: 'wait: until target is no longer there' },
+                  element: { type: 'integer', description: 'Its number in the last read' },
+                  steps: { type: 'array', maxItems: 20, items: { type: 'object' }, description: 'Several actions in order, each an object like one call (action, target, text, keys…); instead of action' },
+                  look: { type: 'string', enum: ['text', 'picture', 'none'], description: 'The look after it' },
+                  ocr: { type: 'boolean', description: 'read: text recognition as well (words inside pictures, games)' },
+                }
+              : {}),
             x: { type: 'integer', description: 'Pixels from the left of the last screenshot' },
             y: { type: 'integer', description: 'Pixels from the top of the last screenshot' },
             x2: { type: 'integer', description: 'drag: where to let go' },
@@ -173,11 +188,11 @@ export function pcDefs(list) {
             amount: { type: 'integer', description: 'scroll: clicks of the wheel, + down, − up (default 3)' },
             text: { type: 'string', description: 'type: the text' },
             keys: { type: 'string', description: 'key: one key or a combination joined by +' },
-            seconds: { type: 'number', description: 'wait: up to 30' },
+            seconds: { type: 'number', description: reads ? 'wait: up to 30; with target up to 120 (default 60)' : 'wait: up to 30' },
             all_screens: { type: 'boolean', description: 'screenshot: every monitor in one picture (default the main one)' },
-            screenshot: { type: 'boolean', description: 'A new screenshot after the action (default true)' },
+            ...(reads ? {} : { screenshot: { type: 'boolean', description: 'A new screenshot after the action (default true)' } }),
           },
-          ['action'],
+          reads ? [] : ['action'],
         ),
       ]
     : [];
@@ -777,8 +792,10 @@ export async function runPcTool(name, args, ctx) {
 }
 
 // ---------- the screen (decision 539) ----------
-const SCREEN_ACTIONS = ['screenshot', 'click', 'double_click', 'right_click', 'middle_click', 'move', 'drag', 'scroll', 'type', 'key', 'wait'];
+const SCREEN_ACTIONS = ['screenshot', 'read', 'click', 'double_click', 'right_click', 'middle_click', 'move', 'drag', 'scroll', 'type', 'key', 'wait'];
 const shotSizes = new Map(); // PC address → the last screenshot's size and the screen's: x, y are given in the picture
+const reads = new Map(); // PC address → the last read's things, by number (decision 569)
+const lookedBy = new Map(); // "chat|PC" → text or picture, the way it looked last
 const screenOk = new Set(); // "chat|PC" the user let see and use the screen (Review mode asks once per chat)
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -786,10 +803,15 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 async function pcScreen(pc, args, ctx) {
   const meta = { surface: 'pc' };
   if (!pc.full || !pc.screen) return { ok: false, result: `${pc.name}'s screen cannot be used: ${!pc.full ? 'pc-files.py was not started with --full' : 'its pc-files.py cannot see the screen (version 7 or newer, and Pillow on Mac/Linux) – Settings › Connections › Files on my PC › 🩺 Test after updating it'}.`, display: { error: 'no screen' }, meta };
-  const action = String(args.action || 'screenshot');
-  if (!SCREEN_ACTIONS.includes(action)) throw new Error(`action is one of ${SCREEN_ACTIONS.join(', ')}`);
+  const steps = Array.isArray(args.steps) && args.steps.length ? args.steps.slice(0, 20) : [args];
+  const many = steps[0] !== args;
+  const acts = steps.map((s) => String(s?.action || (many ? '' : 'screenshot')));
+  for (const a of acts) if (!SCREEN_ACTIONS.includes(a)) throw new Error(`action is one of ${SCREEN_ACTIONS.join(', ')}`);
+  const action = many ? 'steps' : acts[0];
+  const looksOnly = acts.every((a) => ['screenshot', 'read', 'wait'].includes(a));
+  if (!pc.ui && (acts.includes('read') || steps.some((s) => s.target || s.element != null))) return { ok: false, result: `${pc.name}'s screen cannot be read as text: that needs Windows and pc-files.py version 8 (Settings › Connections › Files on my PC › 🩺 Test after updating it). Use screenshots with x and y.`, display: { error: 'pictures only' }, meta };
   const m = mode(ctx);
-  if (m === 'readonly' && !['screenshot', 'wait'].includes(action)) return { ok: false, result: 'This chat is read-only: only screenshots of the computer are allowed, nothing was clicked or typed.', display: { error: 'read-only' }, meta };
+  if (m === 'readonly' && !looksOnly) return { ok: false, result: 'This chat is read-only: only looking at the computer is allowed, nothing was clicked or typed.', display: { error: 'read-only' }, meta };
   // Review: asked once per chat – every click asked about would make it unusable; Auto and Bypass ask nothing
   const key = `${ctx.convId || ''}|${pc.url}`;
   if (m === 'ask' && !screenOk.has(key)) {
@@ -803,58 +825,46 @@ It can click and type anything you could. You can watch it on the computer; movi
     screenOk.add(key);
   }
   const last = shotSizes.get(pc.url);
-  const at = (x, y, what = 'x and y') => {
-    if (!Number.isFinite(Number(x)) || !Number.isFinite(Number(y))) throw new Error(`${action} needs ${what}: pixels in the last screenshot`);
-    if (!last) throw new Error('Take a screenshot first (action screenshot): x and y are pixels in it.');
-    if (x < 0 || y < 0 || x >= last.w || y >= last.h) throw new Error(`${x}, ${y} is outside the last screenshot (${last.w}×${last.h}).`);
-    return [Math.round((Number(x) + 0.5) * last.sw / last.w - 0.5), Math.round((Number(y) + 0.5) * last.sh / last.h - 0.5)];
-  };
-  let did = '';
   const send = async (body) => {
     try {
-      return await pcCall(pc, '/input', body, { timeoutMs: 30000 });
+      return await pcCall(pc, '/input', body, { timeoutMs: 40000 });
     } catch (e) {
       if (/\b404\b|not found/i.test(String(e?.message || e))) throw new Error(`pc-files.py on ${pc.name} is older than version 7 – update it to use the screen.`);
       throw e;
     }
   };
-  if (['click', 'double_click', 'right_click', 'middle_click'].includes(action)) {
-    const [x, y] = at(args.x, args.y);
-    await send({ type: 'click', x, y, button: action === 'right_click' ? 'right' : action === 'middle_click' ? 'middle' : 'left', double: action === 'double_click' || !!args.double });
-    did = `${action.replace('_', ' ')} at ${args.x}, ${args.y}. `;
-  } else if (action === 'move') {
-    const [x, y] = at(args.x, args.y);
-    await send({ type: 'move', x, y });
-    did = `Moved the mouse to ${args.x}, ${args.y}. `;
-  } else if (action === 'drag') {
-    const [x, y] = at(args.x, args.y);
-    const [x2, y2] = at(args.x2, args.y2, 'x2 and y2');
-    await send({ type: 'drag', x, y, x2, y2 });
-    did = `Dragged from ${args.x}, ${args.y} to ${args.x2}, ${args.y2}. `;
-  } else if (action === 'scroll') {
-    const amount = Math.max(-50, Math.min(50, Math.round(Number(args.amount ?? 3)) || 3));
-    const pos = args.x != null && args.y != null ? at(args.x, args.y) : null;
-    await send({ type: 'scroll', dy: amount, ...(pos ? { x: pos[0], y: pos[1] } : {}) });
-    did = `Scrolled ${Math.abs(amount)} click${Math.abs(amount) === 1 ? '' : 's'} ${amount > 0 ? 'down' : 'up'}${pos ? ` at ${args.x}, ${args.y}` : ''}. `;
-  } else if (action === 'type') {
-    const text = String(args.text ?? '');
-    if (!text) throw new Error('type needs text');
-    if (text.length > 5000) throw new Error('type at most 5000 characters at a time');
-    await send({ type: 'type', text });
-    did = `Typed ${text.length} character${text.length === 1 ? '' : 's'}. `;
-  } else if (action === 'key') {
-    const keys = String(args.keys || '').trim();
-    if (!keys) throw new Error('key needs keys, e.g. enter, ctrl+c, alt+tab');
-    await send({ type: 'key', keys });
-    did = `Pressed ${keys}. `;
-  } else if (action === 'wait') {
-    const s = Math.max(0, Math.min(30, Number(args.seconds) || 1));
-    await pause(s * 1000);
-    did = `Waited ${s} s. `;
+  const readUi = async (ocr = false) => {
+    const u = await pcCall(pc, '/ui', { ocr }, { timeoutMs: 45000 });
+    const items = Array.isArray(u?.items) ? u.items : [];
+    reads.set(pc.url, items);
+    return { ...u, items };
+  };
+  const did = [];
+  let looked = '';
+  for (const [i, s] of steps.entries()) {
+    if (ctx.signal?.aborted) break;
+    try {
+      did.push(await screenStep(acts[i], s, { last, send, readUi, items: () => reads.get(pc.url) || [], signal: ctx.signal }));
+    } catch (e) {
+      if (!many) throw e;
+      did.push(`Step ${i + 1} (${acts[i]}) failed, the rest was not done: ${e.message}`);
+      looked = 'failed';
+      break;
+    }
   }
-  if (action !== 'screenshot' && args.screenshot === false) return { ok: true, result: did.trim(), display: { path: action }, meta };
-  if (!['screenshot', 'wait'].includes(action)) await pause(globalThis.__ocmPcSettle ?? 600); // what the click opens has a moment to draw
+  const said = did.filter(Boolean).join(' ');
+  const way = `${ctx.convId || ''}|${pc.url}`;
+  const lastAct = acts.at(-1);
+  let look = lastAct === 'read' ? 'text' : lastAct === 'screenshot' ? 'picture' : args.look || (args.screenshot === false ? 'none' : lookedBy.get(way) || (pc.ui && !ctx.vision ? 'text' : 'picture'));
+  if (look === 'text' && !pc.ui) look = 'picture';
+  if (look === 'none') return { ok: !looked, result: said || 'Done.', display: { path: action, ...(looked ? { error: 'a step failed' } : {}) }, meta };
+  lookedBy.set(way, look);
+  if (!looksOnly) await pause(globalThis.__ocmPcSettle ?? (look === 'text' ? 250 : 450)); // what the click opens has a moment to draw
   ctx.onStatus?.(`looking at ${pc.name}'s screen…`);
+  if (look === 'text') {
+    const u = await readUi(!!args.ocr);
+    return { ok: !looked, result: `${said ? said + '\n' : ''}${uiText(u, pc.name)}`, display: { path: action, ...(looked ? { error: 'a step failed' } : {}) }, meta };
+  }
   let j;
   try {
     j = await pcCall(pc, '/screen', { max_width: 1280, all: !!args.all_screens }, { timeoutMs: 40000 });
@@ -864,7 +874,7 @@ It can click and type anything you could. You can watch it on the computer; movi
   }
   shotSizes.set(pc.url, { w: j.width, h: j.height, sw: j.screen_width || j.width, sh: j.screen_height || j.height });
   const images = [{ path: `${pc.name} screen`, url: `data:${j.mime || 'image/jpeg'};base64,${j.image}` }];
-  const head = `${did}Screenshot of ${pc.name}'s screen${args.all_screens ? ' (every monitor)' : ''}: ${j.width}×${j.height}${j.screen_width && j.screen_width !== j.width ? ` (the screen is ${j.screen_width}×${j.screen_height}; give x and y in this picture's pixels, they are scaled for you)` : ''}`;
+  const head = `${said ? said + ' ' : ''}Screenshot of ${pc.name}'s screen${args.all_screens ? ' (every monitor)' : ''}: ${j.width}×${j.height}${j.screen_width && j.screen_width !== j.width ? ` (the screen is ${j.screen_width}×${j.screen_height}; give x and y in this picture's pixels, they are scaled for you)` : ''}`;
   if (!ctx.vision) {
     if (!ctx.describeImages) return { ok: false, result: `${head}. This model cannot see pictures and no vision model is set, so the screen cannot be used from this chat.`, display: { error: 'no vision' }, meta };
     try {
@@ -874,5 +884,106 @@ It can click and type anything you could. You can watch it on the computer; movi
       return { ok: false, result: `${head}, but it could not be described (${e.message}).`, display: { error: 'not described' }, meta };
     }
   }
-  return { ok: true, result: `${head} – shown in the next message.`, images, display: { path: action }, meta };
+  return { ok: !looked, result: `${head} – shown in the next message.`, images, display: { path: action, ...(looked ? { error: 'a step failed' } : {}) }, meta };
+}
+
+/** One action on the screen (decision 569: also at something named). → what was done, in words */
+async function screenStep(action, args, { last, send, readUi, items, signal }) {
+  if (action === 'screenshot' || action === 'read') return '';
+  if (action === 'wait') {
+    if (args.target) {
+      // decision 573: until words come up or go away – a download, a build, a loading screen
+      const max = Math.max(1, Math.min(120, Number(args.seconds) || 60));
+      const from = Date.now();
+      for (;;) {
+        const seen = findItem((await readUi(!!args.ocr)).items, args.target);
+        const there = !!(seen.item || seen.many);
+        const after = Math.round((Date.now() - from) / 1000);
+        if (there !== !!args.gone) return `"${args.target}" ${args.gone ? 'is gone' : 'is there'} (after ${after} s).`;
+        if (signal?.aborted) throw new Error('stopped');
+        if (Date.now() - from >= max * 1000) throw new Error(`"${args.target}" ${args.gone ? 'is still there' : 'did not come up'} after ${after} s.`);
+        await pause(globalThis.__ocmPcPoll ?? 700);
+      }
+    }
+    const s = Math.max(0, Math.min(30, Number(args.seconds) || 1));
+    await pause(s * 1000);
+    return `Waited ${s} s.`;
+  }
+  const at = (x, y, what = 'x and y') => {
+    if (x == null || y == null || !Number.isFinite(Number(x)) || !Number.isFinite(Number(y))) throw new Error(`${action} needs ${what}: pixels in the last screenshot`);
+    if (!last) throw new Error('Take a screenshot first (action screenshot): x and y are pixels in it.');
+    if (x < 0 || y < 0 || x >= last.w || y >= last.h) throw new Error(`${x}, ${y} is outside the last screenshot (${last.w}×${last.h}).`);
+    return { x: Math.round((Number(x) + 0.5) * last.sw / last.w - 0.5), y: Math.round((Number(y) + 0.5) * last.sh / last.h - 0.5) };
+  };
+  let where = null; // { x, y, abs?, say }
+  if (args.element != null) {
+    const it = items()[Number(args.element) - 1];
+    if (!it) throw new Error(`There is no element ${args.element} in the last read (${items().length} in it). Use action read again.`);
+    where = { x: it.x, y: it.y, abs: true, say: itemName(it) };
+  } else if (args.target) {
+    const until = Date.now() + (globalThis.__ocmPcFind ?? 5000);
+    let seen;
+    for (;;) {
+      seen = findItem((await readUi()).items, args.target);
+      if (seen.item || seen.many || Date.now() >= until || signal?.aborted) break;
+      await pause(250); // a menu or a window that is still opening
+    }
+    if (seen.many) throw new Error(`"${args.target}" fits several: ${seen.many.map((x) => `[${x.i + 1}] ${itemName(x.it)}`).join('; ')}. Use element with the number.`);
+    if (!seen.item) throw new Error(`"${args.target}" is not in the window in front. Use action read to see what is.`);
+    where = { x: seen.item.x, y: seen.item.y, abs: true, say: itemName(seen.item) };
+  } else if (['click', 'double_click', 'right_click', 'middle_click', 'move', 'drag'].includes(action) || (args.x != null && args.y != null)) where = { ...at(args.x, args.y), say: `${args.x}, ${args.y}` };
+  const pos = where ? { x: where.x, y: where.y, ...(where.abs ? { abs: true } : {}) } : {};
+  if (['click', 'double_click', 'right_click', 'middle_click'].includes(action)) {
+    const button = action === 'right_click' ? 'right' : action === 'middle_click' ? 'middle' : ['right', 'middle'].includes(args.button) ? args.button : 'left';
+    await send({ type: 'click', ...pos, button, double: action === 'double_click' || !!args.double });
+    return `${action.replace('_', ' ')} at ${where.say}.`;
+  }
+  if (action === 'move') {
+    await send({ type: 'move', ...pos });
+    return `Moved the mouse to ${where.say}.`;
+  }
+  if (action === 'drag') {
+    if (where.abs) throw new Error('drag needs x, y, x2 and y2: pixels in the last screenshot');
+    const to = at(args.x2, args.y2, 'x2 and y2');
+    await send({ type: 'drag', ...pos, x2: to.x, y2: to.y });
+    return `Dragged from ${where.say} to ${args.x2}, ${args.y2}.`;
+  }
+  if (action === 'scroll') {
+    const amount = Math.max(-50, Math.min(50, Math.round(Number(args.amount ?? 3)) || 3));
+    await send({ type: 'scroll', dy: amount, ...pos });
+    return `Scrolled ${Math.abs(amount)} click${Math.abs(amount) === 1 ? '' : 's'} ${amount > 0 ? 'down' : 'up'}${where ? ` at ${where.say}` : ''}.`;
+  }
+  if (action === 'type') {
+    const text = String(args.text ?? '');
+    if (!text) throw new Error('type needs text');
+    if (text.length > 5000) throw new Error('type at most 5000 characters at a time');
+    if (where) await send({ type: 'click', ...pos, button: 'left', double: false });
+    await send({ type: 'type', text });
+    return `Typed ${text.length} character${text.length === 1 ? '' : 's'}${where ? ` into ${where.say}` : ''}.`;
+  }
+  const keys = String(args.keys || '').trim();
+  if (!keys) throw new Error('key needs keys, e.g. enter, ctrl+c, alt+tab');
+  await send({ type: 'key', keys });
+  return `Pressed ${keys}.`;
+}
+const itemName = (it) => `${it.t} "${it.n || it.v || ''}"`;
+/** The one thing the words mean: the same words, then beginning with them, then holding them. → { item } | { many } | {} */
+export function findItem(items, target) {
+  const norm = (s) => String(s || '').toLowerCase().replace(/[…&]|\.\.\./g, '').replace(/\s+/g, ' ').trim();
+  const want = norm(target);
+  if (!want) return {};
+  const all = items.map((it, i) => ({ it, i, n: norm(it.n) || norm(it.v) })).filter((x) => x.n && !/disabled/.test(x.it.s || ''));
+  for (const fits of [(n) => n === want, (n) => n.startsWith(want), (n) => n.includes(want)]) {
+    let hits = all.filter((x) => fits(x.n));
+    // a button before a plain text of the same words; what is in the window before the taskbar
+    for (const better of [(x) => x.it.t !== 'Taskbar', (x) => !['Text', 'Read', 'Image', 'Document'].includes(x.it.t)]) if (hits.some(better)) hits = hits.filter(better);
+    if (hits.length === 1) return { item: hits[0].it };
+    if (hits.length) return { many: hits.slice(0, 8) };
+  }
+  return {};
+}
+/** A read as the model gets it: one numbered line each. */
+export function uiText(u, pcName) {
+  const lines = u.items.map((it, i) => `[${i + 1}] ${it.t} "${it.n || ''}"${it.v ? ` = "${it.v}"` : ''}${it.s ? ` (${it.s})` : ''}`);
+  return `The window in front on ${pcName}: ${u.window ? `"${u.window}"` : 'none has a title'}. ${lines.length ? `What is in it${u.ocr ? ' (Read = found by text recognition, may have mistakes)' : ''}:\n${lines.join('\n')}` : 'Nothing in it has a name: use a screenshot.'}${u.cut ? `\n…and ${u.cut} more, not listed.` : ''}${u.why && !lines.length ? `\n(${u.why})` : ''}`;
 }

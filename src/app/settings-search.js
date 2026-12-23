@@ -28,7 +28,7 @@ function buildIndex() {
     const page = b.dataset.page;
     const label = textOf(b.querySelector('.set-txt b') || b);
     titles[page] = label;
-    out.push({ kind: 'page', page, label, hint: b.querySelector('.set-txt small')?.textContent || '', where: '', order: order++ });
+    out.push({ kind: 'page', page, open: page ? null : b, label, hint: b.querySelector('.set-txt small')?.textContent || '', where: '', order: order++ });
   }
   for (const page of document.querySelectorAll('#settings-sheet .set-page')) {
     const pid = page.dataset.page;
@@ -97,6 +97,7 @@ function render() {
 
 /** Open the setting's page, scroll to it and light it up for a moment. */
 function go(e) {
+  if (e.open) return e.open.click(); // a menu item with a sheet of its own (Image Studio, Mods…), not a page
   showSettingsPage(e.page);
   let node = e.node;
   if (e.opener) {
@@ -129,4 +130,4 @@ new MutationObserver(() => {
 }).observe($('#settings-sheet'), { attributes: true, attributeFilter: ['class'] });
 // …and after one of the sheets it opens closes: what it shows may have changed
 for (const [sheetSel] of SUB_SHEETS) $(sheetSel)?.addEventListener('sheet-close', () => (index = null));
-export { buildIndex as buildSettingsIndex };
+export { buildIndex as buildSettingsIndex, go as goToSetting };

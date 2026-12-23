@@ -1,3 +1,4 @@
+import './away.js'; // first: what the rest of the app sees as document.hidden
 import { watchIcons, setIconPack } from './icons.js';
 import { saveSettings } from './store.js';
 import { GLOBAL } from './memory.js';
@@ -23,6 +24,7 @@ import './app/recipes-ui.js';
 import './app/errlog-ui.js';
 import './app/perf-ui.js';
 import './app/git-ui.js';
+import './app/marks-ui.js';
 import './app/packs-ui.js';
 import './app/automation.js';
 import './app/pty-ui.js';
@@ -32,6 +34,9 @@ import './app/claudecode-ui.js';
 import './app/voice-settings.js';
 import './app/jobs-ui.js';
 import './app/github-ui.js';
+import './app/keys-ui.js';
+import './app/ci-ui.js';
+import './app/timeline-ui.js';
 import './app/rppresets-ui.js';
 import './app/composer.js';
 import './app/settings.js';
@@ -51,6 +56,9 @@ import './app/transcribe-ui.js';
 import './app/plan-ui.js';
 import './app/autobackup.js';
 import './app/mods-ui.js';
+import './app/modparts-ui.js';
+import './app/stages-ui.js'; // decision 572
+import './app/appctl-ui.js'; // decision 577
 import './app/review-ui.js';
 import './app/storymap-ui.js';
 import './app/prompttest-ui.js';

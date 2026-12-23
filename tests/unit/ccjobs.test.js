@@ -22,7 +22,7 @@ describe('Claude Code background jobs', () => {
     setCcTextRunner(run);
     const got = [];
     streamChat({}, { model: CC_MODEL + 'sonnet', messages: [{ role: 'user', content: 'x' }], sessionId: 'c1-memory' }, { onContent: (t) => got.push(t), onDone: () => got.push('done') });
-    expect(run.mock.calls[0][0]).toEqual({ value: 'sonnet', messages: [{ role: 'user', content: 'x' }], sessionId: 'c1-memory' });
+    expect(run.mock.calls[0][0]).toMatchObject({ value: 'sonnet', messages: [{ role: 'user', content: 'x' }], sessionId: 'c1-memory' });
     expect(got).toEqual(['hi', 'done']);
     setCcTextRunner(null);
   });

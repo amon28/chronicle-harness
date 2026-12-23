@@ -295,7 +295,6 @@ export function seenState(w, path) {
   if (!s) return 'unseen';
   return s === quickHash(f.data) ? 'same' : 'changed';
 }
-export const forgetSeen = (w, path) => seenMap(w).delete(path);
 
 // ---------- a syntax check after every write ----------
 let acornP = null;

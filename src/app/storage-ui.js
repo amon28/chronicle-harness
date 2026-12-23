@@ -5,9 +5,9 @@
 // character art and pictures from its database. What can go has a box; "Delete selected" takes the ticked ones.
 import { registerPlugin, Capacitor } from '@capacitor/core';
 import { $, el, hooks, state, toast } from './core.js';
-import { art, pictures, saveSettings } from '../store.js';
+import { art, pictures, saveSettings, workspaces } from '../store.js';
 import { fmtBytes as small } from '../files.js';
-import { deleteWorkspace, getWorkspace, workspaceSummaries } from '../sandbox.js';
+import { deleteWorkspace, getWorkspaceById, workspaceSummaries } from '../sandbox.js';
 import { canUseShell, uninstallLinux } from '../shell.js';
 import { canUsePhoneFolder, openPhoneWriter, pickFolder } from '../phonefolder.js';
 import { chatFile, chatsIn, deleteChat, loadConvs, namedWs, wsLabel } from './chatlist.js';
@@ -126,12 +126,18 @@ const chatTitle = (id) => {
   return c ? c.title || 'Untitled chat' : null;
 };
 
+/** Decision 559: whose a chat folder is – a chat's, a workspace you made, or one chats still work in; null = left over. */
+const folderOwner = (id) => chatTitle(id) || (namedWs(id) || chatsIn(id).length ? wsLabel(id) : null);
+
 /** Claude Code's folder for a folder it ran in: the path with everything but letters and digits as "-" (as Claude Code names it). */
 const projectOf = (path) => path.replace(/[^a-zA-Z0-9]/g, '-');
 /** A Claude Code project folder ("-chats-<chat id>", "-root-proj") → the chat it is, or the folder it ran in. */
 function claudeProject(name) {
   const c = (state.convs || []).find((x) => projectOf(`/chats/${x.id}`) === name);
   if (c) return { label: `Claude Code · “${c.title || 'Untitled chat'}”`, live: true };
+  // a workspace you made, or a deleted chat's that others still work in (decision 559: listed as left over, and ticked)
+  const shared = [...(state.settings.workspaces || []).map((w) => w.id), ...(state.convs || []).map((x) => x.workspace)].find((id) => id && projectOf(`/chats/${id}`) === name);
+  if (shared) return { label: `Claude Code · workspace “${wsLabel(shared)}”`, live: true };
   // decision 553: one-off sessions' folders, emptied after each – what is here was left by a job that was cut off
   if (name === '-chats-cc-jobs' || name === '-chats-cc-usage') return { label: `Claude Code · ${name === '-chats-cc-jobs' ? 'background jobs' : 'usage checks'}`, live: false, note: 'left from a job that was cut off – never reopened' };
   if (name.startsWith('-chats-')) return { label: 'Claude Code · a deleted chat', live: false };
@@ -165,8 +171,13 @@ async function writeOut(folder, path, bytes) {
 }
 const bytesOf = async (x) => new Uint8Array(await (x instanceof Blob ? x : await fetch(x).then((r) => r.blob())).arrayBuffer());
 async function writeChatFiles(folder, id, dirName) {
-  const files = (await getWorkspace(id).catch(() => null))?.files || {};
-  for (const [p, f] of Object.entries(files)) if (f?.data) await writeOut(folder, `${OUT}/Chat files/${dirName}/${p.split('/').map(safeName).join('/')}`, f.data instanceof Uint8Array ? f.data : new Uint8Array(f.data));
+  // by its own id: the files that are deleted after this. A read that fails, or a file without its bytes, stops the move
+  // (decision 559: both counted as copied)
+  await workspaces.get(id);
+  for (const [p, f] of Object.entries((await getWorkspaceById(id)).files)) {
+    if (!f?.data) throw new Error(`${p} could not be read`);
+    await writeOut(folder, `${OUT}/Chat files/${dirName}/${p.split('/').map(safeName).join('/')}`, f.data instanceof Uint8Array ? f.data : new Uint8Array(f.data));
+  }
 }
 async function copyOut(m, folder) {
   if (m.kind === 'native') {
@@ -315,7 +326,7 @@ export async function openStoragePage() {
     }
 
     // ---- the chats' folders as Linux sees them, left from deleted chats
-    const left = (a.chatFolders || []).filter((x) => x.bytes > 0 && !chatTitle(x.name));
+    const left = (a.chatFolders || []).filter((x) => x.bytes > 0 && !folderOwner(x.name));
     if (left.length)
       group(
         '📂 Chat folders left from deleted chats',
@@ -482,7 +493,7 @@ $('#stg-move').onclick = async () => {
   let moved = 0;
   let at = '';
   const h = await Store?.addListener?.('copyOutProgress', (e) => {
-    if (e?.total) $('#stg-sel').textContent = `${at} ${Math.floor((100 * e.done) / e.total)}%`;
+    if (e?.total) $('#stg-sel').textContent = `${at} ${Math.min(100, Math.floor((100 * e.done) / e.total))}%`;
   }).catch?.(() => null);
   try {
     for (const [i, x] of can.entries()) {

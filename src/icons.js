@@ -21,6 +21,8 @@ import {
   ClipboardList, Users, VenetianMask, Volume2, Webhook, WifiOff, Wrench, WrapText, X, Zap, AudioLines, Smile,
   AlarmClock, Scissors, Rewind, Play, Share, Import,
   Wifi, MapPin, BatteryMedium, Mail, Phone,
+  Ghost, Orbit, Timer, Feather, ReceiptText, Radio, Music, SlidersVertical, Dices, Brush, Tag, ArrowUp, LockOpen, CreditCard, Pause,
+  BellOff, Vibrate, House, Mountain, PartyPopper,
 } from 'lucide';
 
 const svg = (node) =>
@@ -47,6 +49,10 @@ const MAP = {
   '↻': RefreshCw, '🔄': RefreshCw, '↶': Undo2, '↪': Redo2,
   // these have no text glyph in Android's font: left alone they show as colour emoji among the line icons
   '⏰': AlarmClock, '✂': Scissors, '⏪': Rewind, '▶': Play, '⬇': Download, '⤴': Share, '⤵': Import,
+  // decision 595: labels added since, which stayed colour emoji in every pack (👻 temporary chat, 🪐 Antigravity…)
+  '👻': Ghost, '🪐': Orbit, '⏱': Timer, '🪶': Feather, '🧾': ReceiptText, '🕒': Clock, '📡': Radio, '🎵': Music, '🎚': SlidersVertical,
+  '🎲': Dices, '🖌': Brush, '🏷': Tag, '⬆': ArrowUp, '🔓': LockOpen, '💳': CreditCard, '⏸': Pause, '🔕': BellOff, '📳': Vibrate,
+  '🏠': House, '🏞': Mountain, '🎉': PartyPopper,
   // a fork and git history were both 🌿: the words decide. [test, line icon, colourful stand-in]
   // [test, line icon, colourful stand-in, key in src/icon-names.js]
   '🌿': { rules: [[/\bgit\b|commit|history/i, GitBranch, '🕰', '🌿git']], else: GitFork, color: '🔀' },
@@ -139,14 +145,14 @@ export async function setIconPack(name) {
 }
 export const iconPack = () => pack;
 
-/** Swap the interface emoji under root (an element or the document) for line icons. */
-export function iconize(root = document.body) {
+/** Swap the interface emoji under root (an element or the document) for line icons. (later: elements to leave for now) */
+export function iconize(root = document.body, later = null) {
   if (!root) return;
   if (root.nodeType === 3) return swapText(root);
   if (root.nodeType !== 1 || root.closest?.(SKIP)) return;
   // whole subtrees of content are passed over without looking inside (a long reply streams in many times a second)
   const w = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-    acceptNode: (n) => (n.nodeType === 1 ? (n.matches(SKIP) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP) : RX.test(n.nodeValue || '') ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP),
+    acceptNode: (n) => (n.nodeType === 1 ? (later?.has(n) || n.matches(SKIP) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP) : RX.test(n.nodeValue || '') ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP),
   });
   const todo = [];
   for (let n = w.nextNode(); n; n = w.nextNode()) todo.push(n);
@@ -160,7 +166,23 @@ export function iconize(root = document.body) {
  * cards are: the icons flickered and the text beside them jumped.)
  */
 export function watchIcons(root = document.body) {
-  iconize(root);
+  // decision 561: a closed sheet's icons (Settings alone has hundreds) are drawn when it opens, or one sheet at a time
+  // when the phone has nothing else to do – not all of them before the app can be used
+  const later = new Set(root.querySelectorAll('.sheet:not(.open)'));
+  iconize(root, later);
+  const now = (sh) => {
+    if (later.delete(sh)) iconize(sh);
+  };
+  const opened = new MutationObserver((list) => list.forEach((m) => m.target.classList.contains('open') && now(m.target)));
+  for (const sh of later) opened.observe(sh, { attributes: true, attributeFilter: ['class'] });
+  const idle = globalThis.requestIdleCallback || ((f) => setTimeout(f, 60));
+  const next = () => {
+    const sh = later.values().next().value;
+    if (!sh) return opened.disconnect();
+    now(sh);
+    idle(next, { timeout: 2000 });
+  };
+  setTimeout(() => idle(next, { timeout: 2000 }), 1000);
   new MutationObserver((list) => {
     const pending = new Set();
     for (const m of list) {

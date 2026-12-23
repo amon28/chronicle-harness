@@ -151,7 +151,7 @@ bool CacheReader::bytes(size_t n, std::vector<uint8_t> *out) {
 
 namespace {
 const char PROMPT_MAGIC[8] = {'A', 'C', 'T', 'X', '0', '0', '0', '1'};
-const char SLOTS_MAGIC[8] = {'A', 'S', 'L', 'T', '0', '0', '0', '1'};
+const char SLOTS_MAGIC[8] = {'A', 'S', 'L', 'T', '0', '0', '0', '2'}; // 2: a 40-block build's LoRAs placed otherwise (decision 566)
 } // namespace
 
 bool writePromptFile(const std::string &path, const std::string &stamp, const std::string &text, const std::vector<float> &ctx, bool cut) {

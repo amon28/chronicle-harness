@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -48,16 +49,6 @@ size_t incomplete_utf8(const std::string &s) {
     return 0;
 }
 
-// the last `max` bytes of a text, from a whole character (and a word start when there is one near)
-std::string tail_of(const std::string &s, size_t max) {
-    if (s.size() <= max) return s;
-    size_t i = s.size() - max;
-    while (i < s.size() && ((unsigned char) s[i] & 0xC0) == 0x80) i++;
-    size_t sp = s.find(' ', i);
-    if (sp != std::string::npos && sp - i < 24) i = sp + 1;
-    return s.substr(i);
-}
-
 double rms(const float *p, size_t n) {
     if (!n) return 0;
     double s = 0;
@@ -79,6 +70,7 @@ struct Asr {
     // decision 484: the audio encoder ("hearing") on a device of its own – the GPU, or the NPU – while the text is written
     // on the CPU. What it needs to be put back on the CPU when that device fails mid-run
     ggml_backend_dev_t hear = nullptr;
+    ggml_backend_t started = nullptr; // decision 564: that device's backend, started before the audio part is put on it
     std::string mmproj_path;
     int n_threads = 4;
     std::atomic<bool> stop{false};
@@ -86,6 +78,7 @@ struct Asr {
     ~Asr() {
         if (smpl) llama_sampler_free(smpl);
         if (mtmd) mtmd_free(mtmd);
+        if (started) ggml_backend_free(started);
         if (ctx) llama_free(ctx);
         if (model) llama_model_free(model);
     }
@@ -176,9 +169,16 @@ static Asr *load_on(const std::string &model, const std::string &mmproj, int n_t
     mcp.print_timings = false;
     mcp.n_threads = cp.n_threads;
     mcp.warmup = false;
-    a->mtmd = mtmd_init_from_file(mmproj.c_str(), a->model, mcp);
+    const bool npu = hear && std::string(ggml_backend_dev_name(hear)).rfind("HTP", 0) == 0;
+    // decision 562: on the GPU without flash attention – its attention programs are what Adreno drivers refused before
+    // (437: CL_INVALID_WORK_GROUP_SIZE; the backend itself lists compilers they crash). The same text either way
+    if (hear && !npu) mcp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+    // decision 564: mtmd puts the weights on the device before it starts the device's backend, and the OpenCL backend reads
+    // its memory alignment from what only that start makes: a null pointer, and the process ended (SIGSEGV in
+    // buffer_type_get_alignment). A chat model on the GPU starts it itself; here the text is the CPU's, so it is started first
+    if (hear && !npu) a->started = ggml_backend_dev_init(hear, nullptr);
+    if (!hear || npu || a->started) a->mtmd = mtmd_init_from_file(mmproj.c_str(), a->model, mcp);
     if (hear) {
-        const bool npu = std::string(ggml_backend_dev_name(hear)).rfind("HTP", 0) == 0;
         if (a->mtmd) {
             a->hear = hear;
             const bool cpu = ggml_backend_dev_type(hear) == GGML_BACKEND_DEVICE_TYPE_CPU; // the host test's stand-in
@@ -187,6 +187,7 @@ static Asr *load_on(const std::string &model, const std::string &mmproj, int n_t
             // that device would not take the audio part: the CPU does, and says why
             mcp.use_gpu = false;
             mcp.device = nullptr;
+            mcp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
             a->mtmd = mtmd_init_from_file(mmproj.c_str(), a->model, mcp);
             a->backend = std::string("cpu (the ") + (npu ? "NPU" : "GPU") + " could not take the audio part)";
         }
@@ -232,6 +233,21 @@ std::vector<size_t> cut_points(const float *pcm, size_t n, int piece_s) {
     }
     cuts.push_back(n);
     return cuts;
+}
+
+std::vector<size_t> hear_again(const float *pcm, size_t from, size_t to, const std::string &text, int level) {
+    std::vector<size_t> ends;
+    const double s = (double) (to - from) / RATE;
+    if (level >= 2 || s < 6 || (text.empty() && level > 0)) return ends;
+    size_t letters = 0; // the punctuation of a line like "あ。" is not what was said
+    for (size_t i = 0; i < text.size(); i++) {
+        const unsigned char ch = (unsigned char) text[i];
+        if (ch < 0x80 ? std::isalnum(ch) != 0 : (ch & 0xC0) == 0x80 ? false : text.compare(i, 3, "。") != 0 && text.compare(i, 3, "、") != 0) letters++;
+    }
+    if ((double) letters >= s * 3 / 4) return ends; // slow speech is 2 letters a second and more
+    for (size_t e : cut_points(pcm + from, to - from, s > 10 ? 8 : 4)) ends.push_back(from + e);
+    if (ends.size() < 2) ends.clear();
+    return ends;
 }
 
 float level_gain(const float *pcm, size_t n, float max_gain) {
@@ -324,6 +340,7 @@ Tuning tuning(const std::string &kind) {
         t.max_gain = 100.f; // +40 dB
         t.silence = 0.002f;
         t.repeats = true;
+        t.piece_s = 8;
     } else if (kind == "song") { // lyrics, a chant: a chorus repeats
         t.repeats = true;
     }
@@ -422,31 +439,27 @@ static llama_token best_token(const float *logits, int n_vocab) {
  * Decision 472: up to `lanes` pieces written at once. Each lane is a sequence of its own: it reads its piece (the
  * audio and the prompt, alone), then every step decodes one token of each lane in one batch, so the weights are read
  * once for all of them. Pieces go to lanes in order (a lane takes the next piece when its own is done), and are handed
- * on in order. A piece's context is the end of the text before it that is done – with lanes, the piece just before may
- * still be being written, so it can be one or two pieces back.
+ * on in order. A piece that came out next to empty is replaced by shorter ones (decision 563: hear_again).
  */
 static std::string transcribe_lanes(Asr *a, const float *pcm, size_t n, const Opts &o, const std::function<void(const Piece &)> &on_piece) {
     auto t0 = std::chrono::steady_clock::now();
-    std::vector<size_t> cuts = cut_points(pcm, n, o.piece_s);
+    std::vector<size_t> cuts = cut_points(pcm, n, std::min(o.piece_s, tuning(o.kind).piece_s));
     const Tuning tu = tuning(o.kind);
-    const float gain = level_gain(pcm, n, tu.max_gain);
+    const float gain = o.gain > 0 ? o.gain : level_gain(pcm, n, tu.max_gain);
     const int L = std::max(1, std::min(o.lanes, a->lanes));
     const int n_vocab = llama_vocab_n_tokens(a->vocab);
     llama_memory_t mem = llama_get_memory(a->ctx);
-    const size_t P = cuts.size();
-    std::vector<size_t> from(P);
-    for (size_t i = 0; i < P; i++) from[i] = i ? cuts[i - 1] : 0;
-    std::vector<Piece> res(P);
-    std::vector<char> done(P, 0);
+    struct Work {
+        size_t from = 0, to = 0;
+        int level = 0; // how often it was cut again
+        char state = 0; // 0 waiting, 1 in a lane, 2 done
+        Piece res;
+    };
+    std::vector<Work> work(cuts.size());
+    for (size_t i = 0; i < cuts.size(); i++) work[i].from = i ? cuts[i - 1] : 0, work[i].to = cuts[i];
     size_t emitted = 0;
-    std::string context; // the text handed on so far, in order
     auto emit = [&]() {
-        while (emitted < P && done[emitted]) {
-            const Piece &p = res[emitted];
-            on_piece(p);
-            if (!p.text.empty()) context += (context.empty() ? "" : " ") + p.text;
-            emitted++;
-        }
+        while (emitted < work.size() && work[emitted].state == 2) on_piece(work[emitted++].res);
     };
     struct Lane {
         bool active = false;
@@ -458,35 +471,47 @@ static std::string transcribe_lanes(Asr *a, const float *pcm, size_t n, const Op
     };
     std::vector<Lane> lanes((size_t) L);
     std::vector<float> loud, squeezed;
-    size_t next_piece = 0;
     bool cancelled = false;
     auto finish = [&](Lane &ln) {
-        Piece &p = res[ln.piece];
+        Work &w = work[ln.piece];
+        Piece &p = w.res;
         std::string out = tidy(ln.out, tu.repeats);
         if (!o.language.empty()) out = "language " + o.language + "<asr_text>" + out;
         parse_output(out, p.language, p.text);
-        done[ln.piece] = 1;
+        w.state = 2;
         ln.active = false;
+        const std::vector<size_t> ends = hear_again(pcm, w.from, w.to, p.text, w.level);
+        if (!ends.empty()) {
+            std::vector<Work> parts(ends.size());
+            for (size_t k = 0; k < ends.size(); k++) parts[k].from = k ? ends[k - 1] : w.from, parts[k].to = ends[k], parts[k].level = w.level + 1;
+            const size_t at = ln.piece;
+            work.erase(work.begin() + (long) at);
+            work.insert(work.begin() + (long) at, parts.begin(), parts.end());
+            for (Lane &other : lanes)
+                if (other.active && other.piece > at) other.piece += parts.size() - 1;
+        }
         emit();
     };
     // a lane takes the next piece that is not silence, and reads it; "" or the error
     auto start = [&](int l) -> std::string {
         Lane &ln = lanes[(size_t) l];
-        while (next_piece < P) {
-            const size_t i = next_piece++;
-            Piece &p = res[i];
-            p.start = (double) from[i] / RATE;
-            p.end = (double) cuts[i] / RATE;
+        for (size_t i = emitted; i < work.size(); i++) {
+            Work &w = work[i];
+            if (w.state) continue;
+            w.state = 1;
+            Piece &p = w.res;
+            p.start = (double) w.from / RATE;
+            p.end = (double) w.to / RATE;
             p.language = o.language;
-            const size_t len = cuts[i] - from[i];
-            const float *src = pcm + from[i];
+            const size_t len = w.to - w.from;
+            const float *src = pcm + w.from;
             if (gain != 1.f) {
                 loud.resize(len);
                 for (size_t k = 0; k < len; k++) loud[k] = std::clamp(src[k] * gain, -1.f, 1.f);
                 src = loud.data();
             }
             if (is_silent(src, len, tu.silence)) {
-                done[i] = 1;
+                w.state = 2;
                 emit();
                 continue;
             }
@@ -496,8 +521,7 @@ static std::string transcribe_lanes(Asr *a, const float *pcm, size_t n, const Op
             }
             std::string ctx;
             if (!o.words.empty()) ctx = "Words that may come up: " + o.words;
-            if (o.context && !context.empty()) ctx += (ctx.empty() ? "" : "\n") + tail_of(context, 200);
-            std::string prompt = "<|im_start|>system\n" + ctx + "<|im_end|>\n<|im_start|>user\n" + mtmd_get_marker(a->mtmd) + "<|im_end|>\n<|im_start|>assistant\n";
+                        std::string prompt = "<|im_start|>system\n" + ctx + "<|im_end|>\n<|im_start|>user\n" + mtmd_get_marker(a->mtmd) + "<|im_end|>\n<|im_start|>assistant\n";
             if (!o.language.empty()) prompt += "language " + o.language + "<asr_text>";
             llama_memory_seq_rm(mem, l, -1, -1);
             std::unique_ptr<mtmd_bitmap, void (*)(mtmd_bitmap *)> bmp(mtmd_bitmap_init_from_audio(len_in, src), mtmd_bitmap_free);
@@ -575,7 +599,7 @@ static std::string transcribe_lanes(Asr *a, const float *pcm, size_t n, const Op
         if (batch.n_tokens == 0) {
             bool any = false;
             for (const Lane &ln : lanes) any = any || ln.active;
-            if (!any && next_piece >= P) break;
+            if (!any && emitted >= work.size()) break;
             continue; // lanes finished this step: they take their next pieces first
         }
         const auto w0 = std::chrono::steady_clock::now();
@@ -596,23 +620,38 @@ static std::string transcribe_lanes(Asr *a, const float *pcm, size_t n, const Op
 
 std::string transcribe(Asr *a, const float *pcm, size_t n, const Opts &o, const std::function<void(const Piece &)> &on_piece) {
     if (!a) return "{\"error\":\"no speech model\"}";
-    a->read_ms = a->write_ms = 0;
+    if (o.from_s > 0) {
+        Opts rest = o;
+        rest.from_s = 0;
+        rest.gain = level_gain(pcm, n, tuning(o.kind).max_gain);
+        const size_t skip = std::min(n, (size_t) std::llround(o.from_s * RATE));
+        const double from = (double) skip / RATE;
+        return transcribe(a, pcm + skip, n - skip, rest, [&](const Piece &p) {
+            Piece q = p;
+            q.start += from;
+            q.end += from;
+            if (q.end > q.start) on_piece(q); // (nothing was left)
+        });
+    }
+    a->read_ms = a->write_ms = 0; // (a->stop is not cleared: a Stop while the model loaded counts – decision 565)
     // several pieces at once on the CPU (decision 472)
     if (std::min(o.lanes, a->lanes) > 1) {
-        a->stop = false;
         return transcribe_lanes(a, pcm, n, o, on_piece);
     }
-    a->stop = false;
     auto t0 = std::chrono::steady_clock::now();
-    std::vector<size_t> cuts = cut_points(pcm, n, o.piece_s);
+    std::vector<size_t> cuts = cut_points(pcm, n, std::min(o.piece_s, tuning(o.kind).piece_s));
     const Tuning tu = tuning(o.kind);
-    const float gain = level_gain(pcm, n, tu.max_gain); // a quiet recording is raised, or its pieces read as silence
+    const float gain = o.gain > 0 ? o.gain : level_gain(pcm, n, tu.max_gain); // a quiet recording is raised, or its pieces read as silence
     std::vector<float> loud, squeezed;
-    std::string context;
     size_t from = 0;
     int pieces = 0;
     bool cancelled = false;
-    for (size_t c : cuts) {
+    std::vector<std::pair<size_t, int>> left; // the pieces' ends and how often each was cut again, the next one last
+    for (size_t i = cuts.size(); i-- > 0;) left.emplace_back(cuts[i], 0);
+    while (!left.empty()) {
+        const size_t c = left.back().first;
+        const int level = left.back().second;
+        left.pop_back();
         Piece p;
         p.start = (double) from / RATE;
         p.end = (double) c / RATE;
@@ -626,8 +665,7 @@ std::string transcribe(Asr *a, const float *pcm, size_t n, const Opts &o, const 
         if (!is_silent(src, c - from, tu.silence)) {
             std::string out, err, ctx;
             if (!o.words.empty()) ctx = "Words that may come up: " + o.words;
-            if (o.context && !context.empty()) ctx += (ctx.empty() ? "" : "\n") + tail_of(context, 200);
-            size_t len = c - from;
+                        size_t len = c - from;
             if (o.squeeze) {
                 if (size_t m = squeeze_pauses(src, len, tu.silence, squeezed)) src = squeezed.data(), len = m;
             }
@@ -637,7 +675,11 @@ std::string transcribe(Asr *a, const float *pcm, size_t n, const Opts &o, const 
                 break;
             }
             parse_output(out, p.language, p.text);
-            if (!p.text.empty()) context += (context.empty() ? "" : " ") + p.text;
+            const std::vector<size_t> ends = hear_again(pcm, from, c, p.text, level);
+            if (!ends.empty()) {
+                for (size_t i = ends.size(); i-- > 0;) left.emplace_back(ends[i], level + 1);
+                continue;
+            }
         }
         on_piece(p);
         pieces++;

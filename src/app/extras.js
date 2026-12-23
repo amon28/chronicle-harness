@@ -18,7 +18,7 @@ import { sandbox, getWorkspace, saveWorkspace, wsPut, wsDelete, wsList, deleteWo
 import { wsKey } from '../shellfs.js';
 import { anchorPopover, anySheetOpen, chatsIn, closeSheetAsked, namedWorkspaces, namedWs, newChat, newWorkspace, openDrawer, openSheet, persist, placeAbove, removeWorkspace, renameWorkspace, selectConv, useWorkspace, wsLabel } from './chatlist.js';
 import { askText, chooseOne } from './choose.js';
-import { CC_MODEL, isCcModel } from '../api.js';
+import { AGY_MODEL, CC_MODEL, isAgentModel, isAgyModel, isCcModel } from '../api.js';
 import { $, copyText, hooks, renderMarkdown, currentModel, defaultPersona, el, enabledTools, isGroup, personaById, personas, pref, state, toast, toolsOn } from './core.js';
 import { KeepAlive, stopStream } from './engine.js';
 import { draft } from './personas-ui.js';
@@ -108,6 +108,13 @@ $('#tools-switch').onchange = () => {
   renderToolsMenu();
   toast(state.current.tools ? 'Tools on for this chat' : 'Tools off for this chat');
 };
+// the sheets an agent chat needs most, one tap from the chat (decision 584)
+for (const [here, there] of [['#tools-mods', '#open-mods'], ['#tools-askills', '#open-askills'], ['#tools-perms', '#open-perms']]) {
+  $(here).onclick = () => {
+    openSheet('#tools-menu', false);
+    $(there).click();
+  };
+}
 $('#tools-settings').onclick = () => {
   openSheet('#tools-menu', false);
   openSettings('tools');
@@ -654,16 +661,21 @@ $('#ws-clear').onclick = async () => {
 function addCcOptions(sel, value) {
   const list = hooks.ccJobModels?.() || [];
   const keep = isCcModel(value) && !list.some(([v]) => v === value) ? [[value, `Claude Code · ${value.slice(CC_MODEL.length)} (not available now)`]] : [];
-  if (!list.length && !keep.length) return;
-  const g = document.createElement('optgroup');
-  g.label = 'Claude Code (your subscription) – slower, uses your plan';
-  for (const [v, label] of [...list, ...keep]) {
-    const o = el('option', null, label);
-    o.value = v;
-    g.append(o);
+  const agy = hooks.agyJobModels?.() || []; // only with its switch on (decision 594)
+  const keepAgy = isAgyModel(value) && !agy.some(([v]) => v === value) ? [[value, `Antigravity · ${value.slice(AGY_MODEL.length)} (not available now)`]] : [];
+  for (const [title, rows] of [['Claude Code (your subscription) – slower, uses your plan', [...list, ...keep]], ['Antigravity (your Google account) – slower, uses its limits', [...agy, ...keepAgy]]]) {
+    if (!rows.length) continue;
+    const g = document.createElement('optgroup');
+    g.label = title;
+    for (const [v, label] of rows) {
+      const o = el('option', null, label);
+      o.value = v;
+      g.append(o);
+    }
+    sel.append(g);
   }
-  sel.append(g);
 }
+hooks.fillJobModels = () => fillLearnModelSelect();
 function fillFallbackSelect() {
   const sel = $('#pref-fallback');
   sel.innerHTML = '';
@@ -687,7 +699,7 @@ function fillFallbackSelect() {
   av.innerHTML = '';
   const adv = pref('advisorModel') || '';
   // a chosen model that is not in the list right now is kept (shown as unavailable), not quietly dropped on save
-  for (const [v, label] of [['', 'None – no advisor tool'], ...state.models.map((m) => [m.id, m.name]), ...(adv && !isCcModel(adv) && !state.models.some((m) => m.id === adv) ? [[adv, `${adv} (not available now)`]] : [])]) {
+  for (const [v, label] of [['', 'None – no advisor tool'], ...state.models.map((m) => [m.id, m.name]), ...(adv && !isAgentModel(adv) && !state.models.some((m) => m.id === adv) ? [[adv, `${adv} (not available now)`]] : [])]) {
     const o = el('option', null, label);
     o.value = v;
     av.append(o);
@@ -696,6 +708,7 @@ function fillFallbackSelect() {
   av.value = adv;
   $('#pref-delegate').checked = pref('toolDelegate');
   $('#pref-claudecode').checked = !!pref('toolClaudeCode');
+  $('#pref-antigravity').checked = !!pref('toolAntigravity');
   $('#pref-lazy-tools').checked = pref('lazyTools') !== false;
   $('#pref-wrapup').checked = pref('wrapUp') !== false;
   $('#pref-lean-tools').value = ['on', 'off'].includes(pref('leanTools')) ? pref('leanTools') : 'auto';
@@ -762,6 +775,7 @@ function setPref(k, v) {
   saveSettings(state.settings);
 }
 
+hooks.memoryChanged = () => $('#memory-sheet').classList.contains('open') && renderMemoryList(); // an assistant saved or forgot one while the list is open
 function renderMemoryList() {
   const list = $('#mem-list');
   list.innerHTML = '';
@@ -1051,8 +1065,7 @@ function updateShortcuts() {
   }, 1500);
 }
 
-$('#pe-pin').onclick = async () => {
-  const p = personaById(draft.id);
+hooks.pinPersona = async (p) => {
   if (!p) return toast('Save the persona first');
   if (!Shortcuts) return toast('Home-screen shortcuts work in the Android app');
   try {
@@ -1062,6 +1075,8 @@ $('#pe-pin').onclick = async () => {
     toast(e.message || 'Could not add the shortcut');
   }
 };
+
+$('#pe-pin').onclick = () => hooks.pinPersona(personaById(draft.id));
 
 globalThis.__ocmDeepLink = (url) => handleDeepLink(url); // tests (and the self-test) open links this way
 function handleDeepLink(url) {

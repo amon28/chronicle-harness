@@ -505,6 +505,11 @@ export const SAMPLER_KEYS = ['max_tokens', 'top_p', 'min_p', 'top_k', 'frequency
  */
 export const CC_MODEL = 'claude-code:';
 export const isCcModel = (id) => typeof id === 'string' && id.startsWith(CC_MODEL);
+/** The same on the user's Antigravity (decision 594): "agy:<model value>", only while their switch for it is on. */
+export const AGY_MODEL = 'agy:';
+export const isAgyModel = (id) => typeof id === 'string' && id.startsWith(AGY_MODEL);
+/** A background job's model that is an agent in the phone's Linux, not one of the app's own list. */
+export const isAgentModel = (id) => isCcModel(id) || isAgyModel(id);
 let ccTextRunner = null;
 export const setCcTextRunner = (fn) => (ccTextRunner = fn);
 
@@ -628,11 +633,12 @@ function chatBodyExtras(body, { provider, skipParams, reasoningEffort, temperatu
 
 function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort, temperature, samplers, tools, kind, source, skipParams }, handlers) {
   // a model offered only through the Responses API (decision 550); every other way gets no sealed reasoning items
-  const viaResponses = !isCcModel(model) && !isLocalModel(model) && usesResponses(model) && !routeOf(model);
+  const viaResponses = !isAgentModel(model) && !isLocalModel(model) && usesResponses(model) && !routeOf(model);
   if (!viaResponses && messages?.some((m) => m && m.oaiReasoning)) messages = messages.map(({ oaiReasoning: _o, ...m }) => m);
-  if (isCcModel(model)) {
-    if (ccTextRunner) return ccTextRunner({ value: model.slice(CC_MODEL.length), messages, sessionId }, handlers);
-    queueMicrotask(() => handlers.onError?.(new Error('Claude Code is not set up on this phone')));
+  if (isAgentModel(model)) {
+    const agy = isAgyModel(model);
+    if (ccTextRunner) return ccTextRunner({ value: model.slice((agy ? AGY_MODEL : CC_MODEL).length), messages, sessionId, agy }, handlers);
+    queueMicrotask(() => handlers.onError?.(new Error(`${agy ? 'Antigravity' : 'Claude Code'} is not set up on this phone`)));
     return { cancel() {} };
   }
   if (isLocalModel(model)) {
@@ -675,7 +681,7 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
       if (calls.length) handlers.onToolCalls?.(calls);
       // why it ended: the provider's finish_reason ('stop', 'length' = hit the max-tokens limit …), or
       // 'incomplete' when the connection ended without a finish reason or [DONE] marker
-      handlers.onDone?.(finishReason || (sawDone ? 'stop' : 'incomplete'), { maxTokens: body.max_tokens ?? body.max_output_tokens, ...(resp.reasoning?.length ? { oaiReasoning: resp.reasoning } : {}) });
+      handlers.onDone?.(finishReason || (sawDone ? 'stop' : 'incomplete'), { maxTokens: body.max_tokens ?? body.max_output_tokens, ...(resp.reasoning?.length ? { oaiReasoning: resp.reasoning } : {}), ...(resp.came ? { came: resp.came } : {}) });
     }
   };
 

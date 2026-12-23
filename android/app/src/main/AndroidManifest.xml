@@ -129,6 +129,12 @@
             android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|uiMode"
             android:theme="@style/AppTheme.NoActionBar" />
 
+        <!-- speech heard on the GPU, in its own process: a GPU driver that ends it does not close the app (decision 562) -->
+        <service
+            android:name=".HearService"
+            android:exported="false"
+            android:process=":hear" />
+
         <service
             android:name=".GenerationService"
             android:exported="false"

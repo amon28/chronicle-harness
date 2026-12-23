@@ -98,6 +98,7 @@ public class GenerationService extends Service {
             return START_NOT_STICKY;
         }
         running = true;
+        watch();
         MainActivity.keepJsAwake();
         return START_NOT_STICKY;
     }
@@ -108,6 +109,28 @@ public class GenerationService extends Service {
     static volatile long startedAt = 0;
     static volatile String lastStop = "";
     static volatile long lastStopAt = 0;
+
+    /** Whether the app stood still while this service ran (KeepAlive.status tells the page). */
+    static final Stalls stalls = new Stalls();
+    private static Thread watcher;
+
+    private static synchronized void watch() {
+        if (watcher != null && watcher.isAlive()) return;
+        stalls.rest();
+        watcher = new Thread(() -> {
+            while (running) {
+                stalls.tick(android.os.SystemClock.elapsedRealtime(), android.os.SystemClock.uptimeMillis(), System.currentTimeMillis());
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+            stalls.rest();
+        }, "stall-watch");
+        watcher.setDaemon(true);
+        watcher.start();
+    }
 
     static void ended(String reason) {
         lastStop = reason;
@@ -123,6 +146,7 @@ public class GenerationService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        MainActivity.keepJsAwake(); // in the background: the page may sleep again
         if (lastStopAt < startedAt) ended("finished"); // stopped by the app (the reply ended), not by Android
         super.onDestroy();
     }

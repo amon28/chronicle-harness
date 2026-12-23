@@ -117,7 +117,7 @@ export function parseChatExport(text) {
 }
 
 // what makes two characters "the same": everything that shapes how it plays, not ids, pictures or bookkeeping
-const IGNORE = new Set(['id', 'builtin', 'hasArt', 'art', 'avatar', 'lorebookId', 'createdAt', 'updatedAt', 'lastUsed', 'order', 'usedByChat', 'reimportedAt', 'reimportUndo', 'sourcePicHash', 'lastModels', 'noMemory']);
+const IGNORE = new Set(['id', 'builtin', 'hasArt', 'art', 'avatar', 'lorebookId', 'stageId', 'createdAt', 'updatedAt', 'lastUsed', 'order', 'usedByChat', 'reimportedAt', 'reimportUndo', 'sourcePicHash', 'lastModels', 'noMemory']);
 const stable = (v) => {
   if (Array.isArray(v)) return '[' + v.map(stable).join(',') + ']';
   if (v && typeof v === 'object')

@@ -312,3 +312,53 @@ test('Claude Code installed after the picker first looked: it shows up without a
   await app.click('#model-btn');
   await expect(section.first()).toContainText('claude', { timeout: 10000 });
 });
+
+// decision 560: "will the claude model list auto update? sonnet 5.6 and opus 5.6 are new models" – a kept list was only
+// asked again after half a day
+test('↻ asks Claude Code for its models again, and so does a new Claude Code version', async ({ app }) => {
+  await app.addInitScript(() => {
+    globalThis.__ocmShell = {
+      status: async () => ({ available: true, installed: true }),
+      addListener: async () => ({ remove() {} }),
+      kill: async () => {},
+      exec: async ({ cmd }) => {
+        const head = cmd.split('\n')[0];
+        if (head === '# ocm-claude status') return { output: `@@NODE v22.11.0\n@@CLAUDE ${localStorage.getItem('t.version') || '2.1.325'} (Claude Code)\n@@ACP yes\n@@AUTH yes claude.ai -\n@@END\n`, exit: 0 };
+        if (head === '# ocm-claude start') {
+          const secret = /printf '%s\\n' '([A-Za-z0-9_-]+)' \|/.exec(cmd)[1];
+          await fetch(`${globalThis.__MOCK}/__spawn-acp?port=21787&secret=${encodeURIComponent(secret)}`);
+          return { output: '@@PORT 21787\n', exit: 0 };
+        }
+        return { output: '', exit: 0 };
+      },
+    };
+  });
+  // as kept an hour ago, before the plan had Sonnet
+  const kept = (version) =>
+    app.evaluate((v) => {
+      localStorage.setItem('ocm.cache.ccReady', JSON.stringify({ installed: true, auth: 'yes', claude: '2.1.325', at: Date.now() }));
+      localStorage.setItem('ocm.cache.ccModels', JSON.stringify({ models: [{ value: 'default', name: 'Default (recommended)', description: 'Opus 4.8' }], effort: {}, at: Date.now() - 3600e3 }));
+      localStorage.setItem('ocm.cache.ccUsage', JSON.stringify({ limits: [], at: Date.now() })); // recent too: its check brings the list along
+      if (v) localStorage.setItem('t.version', v);
+    }, version);
+  const items = app.locator('#model-list .cc-model');
+  await kept('');
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await app.click('#model-btn');
+  await app.locator('#model-filters .filter-chip', { hasText: 'Claude' }).click();
+  await expect(items).toHaveCount(1);
+  await app.waitForTimeout(1500);
+  await expect(items).toHaveCount(1); // the kept list is recent: not asked by itself
+  await app.click('.cc-models-refresh');
+  await expect(items).toHaveCount(2, { timeout: 20000 });
+  await expect(app.locator('#toast')).toContainText('New: Sonnet');
+  await expect(app.locator('.cc-models-refresh')).toBeEnabled();
+  // Claude Code updated meanwhile: asked by itself
+  await kept('2.1.354');
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await app.click('#model-btn');
+  await app.locator('#model-filters .filter-chip', { hasText: 'Claude' }).click();
+  await expect(items).toHaveCount(2, { timeout: 20000 });
+});

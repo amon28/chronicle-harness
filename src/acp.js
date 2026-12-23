@@ -138,7 +138,7 @@ export class AcpClient {
     }
     if (m.method === 'session/update') {
       const u = m.params?.update || {};
-      if (u.sessionUpdate === 'config_option_update' && Array.isArray(u.configOptions)) this.configs.set(m.params?.sessionId, u.configOptions);
+      if (u.sessionUpdate === 'config_option_update') this.keepConfig(m.params?.sessionId, { configOptions: u.configOptions });
       // a session being loaded replays its history as updates: said, so they are not taken for new work (decision 284)
       return this.onUpdate(u, m.params?.sessionId, this.replaying.has(m.params?.sessionId));
     }
@@ -209,6 +209,25 @@ export class AcpClient {
   get takesSystemPrompt() {
     return !!this.info?.agentCapabilities?.sessionCapabilities?.systemPrompt;
   }
+  /** Antigravity's own way (decision 598): text added after its instructions, in _meta of session/new, load, resume. */
+  get takesAppend() {
+    return !!this.info?.agentCapabilities?._meta?.antigravity?.systemPrompt?.append;
+  }
+  /**
+   * The options an agent answered a session with (decision 595). ACP has two forms for the models: a "model" entry in
+   * configOptions (set with session/set_config_option), and `models` beside them (set with session/set_model). The
+   * second is read as the first; setConfigOption sends what the agent knows.
+   */
+  keepConfig(sid, r) {
+    const o = Array.isArray(r?.configOptions) ? r.configOptions : [];
+    const list = Array.isArray(r?.models?.availableModels) ? r.models.availableModels.filter((m) => m && typeof m.modelId === 'string') : [];
+    if (list.length && !o.some((x) => x?.id === 'model' || x?.category === 'model'))
+      return void this.configs.set(sid, [...o, { id: 'model', category: 'model', type: 'select', viaSetModel: true, currentValue: r.models.currentModelId, options: list.map((m) => ({ value: m.modelId, name: m.name || m.modelId, ...(m.description ? { description: m.description } : {}) })) }]);
+    if (!Array.isArray(r?.configOptions)) return;
+    // a later answer (a thinking level set) does not repeat the models: they stay (decision 596)
+    const apart = this.configs.get(sid)?.find((x) => x.viaSetModel);
+    this.configs.set(sid, apart && !o.some((x) => x?.id === 'model' || x?.category === 'model') ? [...o, apart] : o);
+  }
   /**
    * A new session. systemPrompt: text added after the agent's own instructions ("append" – Claude Code keeps its
    * tools and rules), sent only to an agent that advertises it.
@@ -216,7 +235,7 @@ export class AcpClient {
   async newSession(cwd = '.', { systemPrompt = '', mcpServers = [], meta = null } = {}) {
     const extra = systemPrompt && this.takesSystemPrompt ? { systemPrompt: { mode: 'append', content: [{ type: 'text', text: systemPrompt }] } } : {};
     const r = await this.request('session/new', { cwd, mcpServers, ...extra, ...(meta ? { _meta: meta } : {}) });
-    if (Array.isArray(r?.configOptions)) this.configs.set(r.sessionId, r.configOptions);
+    this.keepConfig(r?.sessionId, r);
     return r.sessionId;
   }
   /** The agent's session from before, if it can load sessions. */
@@ -225,7 +244,7 @@ export class AcpClient {
     this.replaying.add(sessionId);
     try {
       const r = await this.request('session/load', { sessionId, cwd, mcpServers, ...(meta ? { _meta: meta } : {}) });
-      if (Array.isArray(r?.configOptions)) this.configs.set(sessionId, r.configOptions);
+      this.keepConfig(sessionId, r);
     } finally {
       this.replaying.delete(sessionId);
     }
@@ -238,7 +257,7 @@ export class AcpClient {
   async resumeSession(sessionId, cwd = '.', { mcpServers = [], meta = null } = {}) {
     if (!this.info?.agentCapabilities?.sessionCapabilities?.resume) return false;
     const r = await this.request('session/resume', { sessionId, cwd, mcpServers, ...(meta ? { _meta: meta } : {}) });
-    if (Array.isArray(r?.configOptions)) this.configs.set(sessionId, r.configOptions);
+    this.keepConfig(sessionId, r);
     return true;
   }
   /** Can the agent copy a session up to a point (ACP session/fork with a cursor, decision 253)? */
@@ -254,13 +273,22 @@ export class AcpClient {
     const extra = systemPrompt && this.takesSystemPrompt ? { systemPrompt: { mode: 'append', content: [{ type: 'text', text: systemPrompt }] } } : {};
     const r = await this.request('session/fork', { sessionId, ...(cursorId != null ? { cursorId } : {}), cwd, mcpServers, ...extra, ...(meta ? { _meta: meta } : {}) });
     if (!r?.sessionId) throw new Error('the agent did not make the copy');
-    if (Array.isArray(r?.configOptions)) this.configs.set(r.sessionId, r.configOptions);
+    this.keepConfig(r?.sessionId, r);
     return r.sessionId;
   }
   /** session/set_config_option (the model, its effort…): the agent answers with all the options as they are now. */
   async setConfigOption(sessionId, configId, value) {
+    const was = this.configs.get(sessionId);
+    const own = was?.find((o) => o.id === configId && o.viaSetModel);
+    if (own) {
+      const r = await this.request('session/set_model', { sessionId, modelId: value });
+      // it answers with nothing, or with its options (the thinking levels follow the model)
+      const next = Array.isArray(r?.configOptions) ? r.configOptions.filter((o) => o?.id !== 'model') : was.filter((o) => o !== own);
+      this.configs.set(sessionId, [...next, { ...own, currentValue: value }]);
+      return this.configs.get(sessionId);
+    }
     const r = await this.request('session/set_config_option', { sessionId, configId, value });
-    if (Array.isArray(r?.configOptions)) this.configs.set(sessionId, r.configOptions);
+    this.keepConfig(sessionId, r);
     return r?.configOptions || null;
   }
   /** Close a session the agent advertises it can close (its process goes away); errors are not ours to show. */
@@ -301,7 +329,9 @@ export function toolOutput(u) {
   }
   // nothing as content (a failed MCP call is often reported only as rawOutput): its text or error, so the card says why
   if (!parts.length && u?.rawOutput != null) parts.push(rawText(u.rawOutput));
-  return parts.filter(Boolean).join('\n').slice(0, 4000);
+  const all = parts.filter(Boolean).join('\n');
+  // both ends: what a long command came to is in its last lines (a push after the tests, decision 596)
+  return all.length > 4000 ? `${all.slice(0, 2400)}\n…\n${all.slice(-1590)}` : all;
 }
 /** rawOutput as text: a string, an MCP result's text parts, an error's message, else the JSON. */
 function rawText(r) {
@@ -375,6 +405,8 @@ export function acpCall(p) {
     ...(STATUS[p.status] === 'running' ? { statusText: p.status === 'pending' ? 'waiting…' : 'running…' } : {}),
     result: [title.length > 80 ? title : '', p.output || ''].filter(Boolean).join('\n\n'),
     display: p.output ? { output: p.output } : {},
+    ...(p.at ? { at: p.at } : {}),
+    ...(p.ms != null ? { ms: p.ms } : {}),
   };
 }
 /**

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { exitNotes, llamaDoing, traceLine } from '../../src/exits.js';
+import { exitNotes, llamaDoing, nativeWhere, traceLine } from '../../src/exits.js';
 
 // decision 406: why the app stopped, from Android's record, into the error log once
 describe('exitNotes', () => {
@@ -147,5 +147,33 @@ describe('what the image engine was doing when the app ended', async () => {
       "Chronicle's screen (its WebView) crashed at then, and was started again.",
       "Chronicle's screen (its WebView) was ended by Android to free memory at then, and was started again. The image engine was drawing with Nova Anime Turbo at 1024 × 1024 (step 5 of 8), with 2 LoRAs. The phone had 3.3 GB free of 11.2 GB when it began, and 310 MB at the least while it worked.",
     ]);
+  });
+});
+
+// decision 562: speech on the GPU in a process of its own, and where a native crash was
+describe("the speech helper's process and native crashes", () => {
+  const fmt = (t) => `T${t}`;
+  const native = 'SIGABRT; abort: GGML_ASSERT(0) failed, thread hear\n  #0 libc.so +0x1 abort\n  #1 libggml-base.so +0x2 ggml_abort\n  #2 libchronicle_gpu_opencl.so +0x3 ggml_cl_im2col\nits last lines:\n  llama.cpp: error -54';
+
+  it('says the app stayed open, what it was doing and where it was, and shows no "Chronicle closed"', () => {
+    const r = { exits: [{ at: 9, reason: 5, pid: 7, process: 'dev.chronicle.app:hear', native }], llama: [{ pid: 7, model: 'asr-qwen3', where: 'gpu', phase: 'hearing', since: 0, said: 'error -54', aborted: true }] };
+    const { notes, told } = exitNotes(r, 0, fmt);
+    expect(notes[0]).toContain("Chronicle's speech helper on the GPU stopped (the app stayed open) at T9");
+    expect(notes[0]).toContain('asr-qwen3 was turning speech into text on the GPU');
+    expect(notes[0]).toContain('Where: SIGABRT; abort: GGML_ASSERT(0) failed, thread hear – libggml-base.so +0x2 ggml_abort ← libchronicle_gpu_opencl.so +0x3 ggml_cl_im2col.');
+    expect(told).toEqual([]);
+  });
+
+  it('Android closing the idle helper is not reported', () => {
+    for (const e of [{ reason: 3 }, { reason: 2, status: 9 }, { reason: 13 }, { reason: 14 }]) expect(exitNotes({ exits: [{ at: 9, process: 'dev.chronicle.app:hear', ...e }] }, 0, fmt).notes).toEqual([]);
+  });
+
+  it('speech in the app itself is said too, and no record adds nothing', () => {
+    const r = { exits: [{ at: 9, reason: 5, pid: 7 }], llama: [{ pid: 7, model: 'asr-qwen3', where: 'npu', phase: 'hearing', since: 0 }] };
+    const { notes, told } = exitNotes(r, 0, fmt);
+    expect(notes[0]).toContain('turning speech into text on the NPU');
+    expect(notes[0]).not.toContain('Where:');
+    expect(told).toHaveLength(1);
+    expect(nativeWhere('')).toBe('');
   });
 });

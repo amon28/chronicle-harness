@@ -7,12 +7,7 @@
 
 export const DEFAULT_MAIN = "Write {{char}}'s next reply in a fictional chat between {{char}} and {{user}}.";
 export const RP_GUIDE = `Stay in character as {{char}} at all times. Write only {{char}}'s actions, dialogue and thoughts – never speak, act or decide for {{user}}. Be descriptive and immersive, keep the story moving, and stay consistent with the character, the scenario and earlier events.`;
-export const DEFAULT_PHI = '';
-export const GROUP_NUDGE = '[Write the next reply only as {{char}}.]';
-export const CONTINUE_NUDGE = "[Continue {{char}}'s last message from exactly where it stopped, without repeating any of it.]";
 export const IMPERSONATE_PROMPT = "[Write the next message from {{user}}'s point of view, in first person, matching {{user}}'s voice and the chat's style so far. Write only {{user}}'s words and actions – nothing for {{char}} – and no commentary.]";
-export const EXAMPLE_START = '[Example chat – shows how {{char}} talks; it is not part of the story]';
-export const CHAT_START = '[Start of the roleplay]';
 
 // ---------- macros ----------
 const pad = (n) => String(n).padStart(2, '0');

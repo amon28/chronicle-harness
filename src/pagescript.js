@@ -274,6 +274,7 @@ window.__ocmB={
   ['dragenter','dragover','drop'].forEach(function(n){e.dispatchEvent(new DragEvent(n,{bubbles:true,cancelable:true,dataTransfer:dt}))});return 'dropped '+files.length+' file(s) on the element';},
  focus:function(t){var e=pick(t);e.scrollIntoView({block:'center'});e.focus();return 'focused';},
  check:function(t,val){var e=pick(t);e.scrollIntoView({block:'center'});var on=e.type==='checkbox'||e.type==='radio'?e.checked:e.getAttribute('aria-checked')==='true';if(on!==val)e.click();return val?'checked':'unchecked';},
+ typeSecret:function(t,text,submit,hosts){if(location.protocol!=='https:'||hosts.indexOf(location.hostname.toLowerCase())<0)throw new Error('The page changed – nothing was typed');var e=pick(t);if(e.tagName!=='INPUT'||e.type!=='password')throw new Error('A saved password is only typed into a password field, and this is not one. Nothing was typed.');return this.type(t,text,submit,false);},
  type:function(t,text,submit,force){var e=pick(t);if(e.isContentEditable&&!force)throw new Error('That is an editable block of the page itself, not a form field – typing would change the document. Pass force:true only if the user asked you to edit it.');e.scrollIntoView({block:'center'});e.focus();
   if(e.tagName==='SELECT'){var ok=false;for(var i=0;i<e.options.length;i++){if(clean(e.options[i].text).toLowerCase()===clean(text).toLowerCase()||e.options[i].value===text){e.selectedIndex=i;ok=true;}}
    if(!ok)throw new Error('No option "'+text+'"');e.dispatchEvent(new Event('change',{bubbles:true}));return 'selected';}

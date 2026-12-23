@@ -42,3 +42,30 @@ test('forking copies the chat’s workspace files', async ({ app }) => {
     return all.length;
   })).toBe(2);
 });
+
+// decision 560: the copy worked in the original's workspace, so deleting a file in the fork deleted it there
+test.describe('tools on', () => {
+  test.use({ appSettings: { prefs: { tools: true } } });
+  test('a fork of a chat in a shared workspace has its own copy of the files', async ({ app }) => {
+    await send(app, 'SLOWTOOL write me a file');
+    await app.click('#files-btn');
+    await app.click('#ws-where-change');
+    await app.locator('#choose-list .menu-item', { hasText: 'New workspace…' }).click();
+    await app.fill('#text-input', 'Website');
+    await app.click('#text-ok');
+    await expect(app.locator('#ws-where-name')).toHaveText('“Website”');
+    await app.click('#files-sheet [data-close]');
+    // a second chat in it, which writes a file there
+    await app.click('#menu-btn');
+    await app.locator('#conv-list .conv-item').first().locator('.conv-more').click();
+    await app.click('#cm-new-here');
+    await send(app, 'SLOWTOOL write me a file');
+    await expect(app.locator('#files-btn')).toContainText('📁 1');
+    await app.click('#chat-more-btn');
+    await app.click('#cm-fork');
+    await expect(app.locator('#toast')).toContainText('Forked');
+    await expect(app.locator('#files-btn')).toContainText('📁 1');
+    await app.click('#files-btn');
+    await expect(app.locator('#ws-where-name')).not.toHaveText('“Website”');
+  });
+});

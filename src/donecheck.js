@@ -12,7 +12,7 @@ const NOT_CODE = /(^|\/)\.out\/|^output\/screenshots\/|^downloads\/|\.(md|markdo
 // tools whose files are what they make or fetch (a picture, a capture, a page), not code someone runs
 // (fetch_url, web_search and view_images never get here: they run as reads, with no file snapshot). The browser since
 // decision 395: what it saves (a page's download, a capture, `state save`) is fetched data, not code the agent wrote
-const MAKER_TOOLS = new Set(['make_image', 'screenshot_page', 'take_photo', 'deep_research', 'show_image', 'browser']);
+const MAKER_TOOLS = new Set(['make_image', 'screenshot_page', 'take_photo', 'deep_research', 'show_image', 'send_audio', 'browser']);
 const SERVED = /^(https?:\/\/)?(127\.0\.0\.1|localhost|0\.0\.0\.0|[\w-]+\.workspace\.localhost)([:/]|$)|^\/?workspace\//i;
 
 const argsOf = (raw) => {

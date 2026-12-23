@@ -71,10 +71,21 @@ export function responsesEvents(out, handlers) {
   out.reasoning ||= [];
   const byIndex = new Map(); // output_index -> tool call
   const summarized = new Set(); // reasoning items whose words came as deltas
+  const spoken = new Set(); // output_index of the messages whose words came as deltas
+  out.came ||= {}; // how many of each event: what an empty reply was made of, for the error log (decision 599)
+  const say = (index, text) => {
+    if (!text) return;
+    spoken.add(index);
+    handlers.onContent?.(text);
+  };
+  // a message whose words came only with the finished item, a refusal's too
+  const whole = (it, index) => it?.type === 'message' && !spoken.has(index) && say(index, (it.content || []).map((p) => p?.text || p?.refusal || '').join(''));
   return (j) => {
+    if (j?.type) out.came[j.type] = (out.came[j.type] || 0) + 1;
     switch (j.type) {
       case 'response.output_text.delta':
-        if (j.delta) handlers.onContent?.(j.delta);
+      case 'response.refusal.delta': // the model says no: its words are the reply
+        say(j.output_index, j.delta);
         break;
       case 'response.reasoning_summary_text.delta':
       case 'response.reasoning_text.delta':
@@ -118,12 +129,13 @@ export function responsesEvents(out, handlers) {
             const words = (it.summary || []).map((s) => s.text || '').filter(Boolean).join('\n\n');
             if (words) handlers.onReasoning?.(words, '');
           }
-        }
+        } else whole(it, j.output_index);
         break;
       }
       case 'response.completed':
       case 'response.incomplete': {
         const r = j.response || {};
+        if (!spoken.size && !out.toolCalls.length) (r.output || []).forEach(whole);
         if (r.usage) out.usage = chatUsage(r.usage);
         out.finishReason = r.status === 'incomplete' ? (r.incomplete_details?.reason === 'max_output_tokens' ? 'length' : r.incomplete_details?.reason || 'incomplete') : out.toolCalls.length ? 'tool_calls' : 'stop';
         break;

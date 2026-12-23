@@ -234,3 +234,19 @@ describe('memory changes and the cap (decision 511)', () => {
     expect(ms[0].vec).toBeUndefined();
   });
 });
+
+describe('facts about you stay out of roleplays (decision 567)', () => {
+  it('sent in a chat, not in a roleplay, unless the setting lets them in', async () => {
+    const { memoryBlock, setRpGlobal, visibleMemories } = await import('../../src/memory.js');
+    const ms = [
+      { id: 'g', text: 'has Minecraft packs to fix', scope: 'global', updatedAt: Date.now() },
+      { id: 'r', text: 'promised her a dance', scope: 'p1', conv: 'c1', updatedAt: Date.now() },
+    ];
+    expect(visibleMemories(ms, 'p1', 'c9').map((m) => m.id)).toEqual(['g']);
+    expect(visibleMemories(ms, 'p1', 'c1', true).map((m) => m.id)).toEqual(['r']);
+    expect(memoryBlock(ms, 'p1', 'c1', { rp: true })).not.toContain('Minecraft');
+    setRpGlobal(true);
+    expect(visibleMemories(ms, 'p1', 'c1', true).map((m) => m.id)).toEqual(['g', 'r']);
+    setRpGlobal(false);
+  });
+});

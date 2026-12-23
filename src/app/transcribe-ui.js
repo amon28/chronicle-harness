@@ -6,6 +6,7 @@ import { canCallModel } from '../models.js';
 import { localBusy, unloadLocal } from '../localllm.js';
 import { transcripts } from '../store.js';
 import { logError } from '../errorlog.js';
+import { nativeWhere } from '../exits.js';
 import { newChat, openSheet } from './chatlist.js';
 import { $, copyText, el, hooks, pref, state, toast, uid } from './core.js';
 import { attachFiles } from './composer.js';
@@ -88,6 +89,13 @@ function fillSelects() {
     const g = document.createElement('optgroup');
     g.label = 'Claude Code (your subscription)';
     for (const [id, name] of cc) g.append(new Option(name, id));
+    tr.append(g);
+  }
+  const agy = hooks.agyJobModels?.() || []; // decision 594
+  if (agy.length) {
+    const g = document.createElement('optgroup');
+    g.label = 'Antigravity (your Google account)';
+    for (const [id, name] of agy) g.append(new Option(name, id));
     tr.append(g);
   }
   if ([...tr.options].some((o) => o.value === keep)) tr.value = keep;
@@ -325,8 +333,12 @@ $('#asr-start').onclick = async () => {
     rec.done = !r?.cancelled;
     if (r?.seconds) rec.seconds = r.seconds;
     if (r?.engine) rec.engine = `${r.engine}${r.backend ? ` · ${BACKEND_LABEL[r.backend] || String(r.backend).toUpperCase()}` : ''}`;
+    // decision 563: where the GPU's process crashed, from Android's record under the reason
+    const at = nativeWhere(String(r?.gpuFailed || '').split('\n').slice(1).join('\n'));
     // asked for the GPU or the NPU and the CPU ran it: said, with why, so the time is not read as theirs
-    const fellBack = backend !== 'cpu' && r?.backend === 'cpu' ? r.fallback || `the ${(BACKEND_LABEL[backend] || backend).replace(/^CPU, heard on the /, '')} could not run it` : '';
+    const fellBack = backend !== 'cpu' && r?.backend === 'cpu' ? (r.fallback ? r.fallback + (at ? ` (${at})` : '') : '') || `the ${(BACKEND_LABEL[backend] || backend).replace(/^CPU, heard on the /, '')} could not run it` : '';
+    // decision 562: the GPU's process ended and the CPU went on – kept in the error log too, with llama.cpp's words
+    if (r?.gpuFailed) logError('android', new Error(`Speech on the GPU: ${r.gpuFailed}`), { where: 'Transcribe audio' });
     const lang = mainLanguage(rec.pieces);
     status.textContent = r?.cancelled
       ? `Stopped at ${fmtTime(rec.pieces.at(-1)?.end || 0)} – what was transcribed is kept.`

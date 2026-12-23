@@ -22,6 +22,9 @@
 #include <cstring>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <dirent.h>
+#include <utime.h>
 #include <unistd.h>
 #include <cstdio>
 
@@ -48,6 +51,7 @@ namespace chronicle {
 namespace {
 
 constexpr int MAX_CKPTS = 4;
+constexpr size_t SEEN_MAX = 12; // the pictures (or their parts) remembered: about 1–2 MB each
 constexpr size_t STASH_MAX = (size_t) 192 << 20; // the most memory a side request sets aside (bytes)
 constexpr size_t SYSTEM_CKPT_MIN = 256; // a system prompt (a character card…) at least this long gets its own checkpoint
 
@@ -125,6 +129,15 @@ struct Engine {
     std::string mmproj;
     mtmd_context *mctx = nullptr;
     std::string vision_why;
+    // pictures already read by the vision file (decision 562): what it made of each, for a chat read again
+    struct Seen {
+        std::string id;
+        std::vector<float> embd;
+    };
+    std::vector<Seen> seen; // the newest last
+    // the chat's memory kept on the phone (decision 562): the folder, what it was made with, and the chat last kept
+    std::string keep_dir, keep_key;
+    std::vector<llama_token> kept;
 
     ~Engine() {
         if (mctx) mtmd_free(mctx);
@@ -144,9 +157,20 @@ struct Engine {
         ckpts.clear();
     }
 
+    // decision 562: is what the word after n tokens looks back at still there? A sliding-window model (Gemma) keeps its
+    // whole chat, but once its memory was put back after a side request llama.cpp writes over the oldest places first –
+    // going far back then read a chat with its start missing, and said nothing. It keeps no gaps: what it holds runs from
+    // seq_pos_min to the end, so that one number tells
+    bool holds(size_t n) const {
+        const int32_t w = llama_model_n_swa(model);
+        if (w <= 0 || n == 0) return true;
+        return llama_memory_seq_pos_min(mem(), 0) <= std::max<llama_pos>(0, (llama_pos) n - w);
+    }
+
     // keep the first n tokens' memory, drop the rest (in the MTP context too); false when the model refuses
     bool cut(size_t n) {
         if (n >= cached.size()) return true;
+        if (!holds(n)) return false;
         if (!llama_memory_seq_rm(mem(), 0, (llama_pos) n, -1)) return false;
         if (ctx_dft) llama_memory_seq_rm(llama_get_memory(ctx_dft), 0, (llama_pos) n, -1);
         cached.resize(n);
@@ -904,6 +928,306 @@ static Engine *load_on(const std::string &path, const LoadOpts &o, ggml_backend_
     return e.release();
 }
 
+// ---------- the chat's memory kept on the phone (decision 562) ----------
+// Letting the model go (Android wants the memory, it was idle, another model) or answering another chat threw away what
+// the model had read, and the chat was read from its first word again – minutes for a long roleplay on the CPU. It is kept
+// in the app's cache folder instead: "<n>.chat" (what it was made with, the tokens, the checkpoints, the head's memory)
+// and "<n>.mem" (llama.cpp's own file of the memory). The chat file is written last, under another name first, so a pair
+// that was cut short is never read.
+
+static const char KEEP_MAGIC[8] = {'C', 'H', 'K', 'E', 'E', 'P', '0', '1'};
+static const int KEEP_FILES = 4;
+static const uint64_t KEEP_BYTES = (uint64_t) 1 << 30;       // all of them together
+static const uint64_t KEEP_FREE = (uint64_t) 2 << 30;        // what the phone's storage keeps free beside them
+static const size_t KEEP_MIN = 512;                          // a chat shorter than this is read again soon enough
+
+static const std::string KEEP_BUILD = "|" __DATE__ " " __TIME__;
+
+struct File {
+    FILE *f;
+    uint64_t left = 0; // what is still unread: no length in the file is believed beyond it
+    bool ok = true;
+    File(const std::string &p, const char *mode) : f(fopen(p.c_str(), mode)) {
+        struct stat st;
+        if (f && fstat(fileno(f), &st) == 0) left = (uint64_t) st.st_size;
+        ok = f != nullptr;
+    }
+    ~File() {
+        if (f) fclose(f);
+    }
+    void put(const void *p, size_t n) { ok = ok && (n == 0 || fwrite(p, 1, n, f) == n); }
+    void get(void *p, size_t n) {
+        ok = ok && n <= left && (n == 0 || fread(p, 1, n, f) == n);
+        if (ok) left -= n;
+    }
+    template <class T> void put(const T &v) { put(&v, sizeof(T)); }
+    template <class T> T get() {
+        T v{};
+        get(&v, sizeof(T));
+        return v;
+    }
+    template <class T> void put_list(const T &v) {
+        put((uint64_t) v.size());
+        put(v.data(), v.size() * sizeof(v[0]));
+    }
+    template <class T> void get_list(T &v) {
+        const uint64_t n = get<uint64_t>();
+        ok = ok && n <= left / sizeof(v[0]);
+        if (!ok) return;
+        v.resize((size_t) n);
+        get(v.data(), (size_t) n * sizeof(v[0]));
+    }
+};
+
+struct Kept {
+    std::string base; // its path without the ending
+    std::string key, vision;
+    std::vector<llama_token> toks;
+    std::vector<int64_t> ckpts; // where its checkpoints are
+    int32_t pos_min = 0;
+    uint64_t mem_bytes = 0, bytes = 0;
+    time_t at = 0;
+};
+
+static void drop_kept(const std::string &base) {
+    unlink((base + ".chat").c_str());
+    unlink((base + ".mem").c_str());
+}
+
+/** What comes first in a chat file: enough to tell whether it helps. */
+static bool read_head(File &f, Kept &k) {
+    char magic[8] = {0};
+    f.get(magic, 8);
+    if (!f.ok || memcmp(magic, KEEP_MAGIC, 8) != 0) return false;
+    f.get_list(k.key);
+    f.get_list(k.vision);
+    f.get_list(k.toks);
+    f.get_list(k.ckpts);
+    k.pos_min = f.get<int32_t>();
+    k.mem_bytes = f.get<uint64_t>();
+    return f.ok;
+}
+
+/** The chats kept, the newest first; what is broken or half written goes. */
+static std::vector<Kept> kept_chats(const std::string &dir) {
+    std::vector<Kept> out;
+    DIR *d = opendir(dir.c_str());
+    if (!d) return out;
+    std::vector<std::string> names;
+    while (dirent *x = readdir(d)) names.push_back(x->d_name);
+    closedir(d);
+    for (auto &n : names) {
+        const size_t dot = n.find('.');
+        if (dot == std::string::npos || dot == 0) continue;
+        const std::string base = dir + "/" + n.substr(0, dot), end = n.substr(dot);
+        if (end == ".part" || (end == ".mem" && access((base + ".chat").c_str(), F_OK) != 0)) unlink((dir + "/" + n).c_str());
+        if (end != ".chat") continue;
+        Kept k;
+        k.base = base;
+        struct stat a, b;
+        bool ok = stat((base + ".chat").c_str(), &a) == 0 && stat((base + ".mem").c_str(), &b) == 0;
+        if (ok) {
+            File f(base + ".chat", "rb");
+            ok = read_head(f, k) && k.mem_bytes == (uint64_t) b.st_size;
+            k.bytes = (uint64_t) a.st_size + (uint64_t) b.st_size;
+            k.at = a.st_mtime;
+        }
+        if (ok) out.push_back(std::move(k));
+        else drop_kept(base);
+    }
+    std::sort(out.begin(), out.end(), [](const Kept &a, const Kept &b) { return a.at != b.at ? a.at > b.at : a.base > b.base; });
+    return out;
+}
+
+static size_t same_start(const std::vector<llama_token> &a, const std::vector<llama_token> &b) {
+    size_t n = 0;
+    while (n < a.size() && n < b.size() && a[n] == b[n]) n++;
+    return n;
+}
+
+/**
+ * A chat longer than its room whose oldest messages were left out (decision 565): past the instructions nothing is at the
+ * same place any more, but what was read last is still in it. Its older memory is of no use to any chat.
+ */
+static bool moved_on(const std::vector<llama_token> &old, const std::vector<llama_token> &now) {
+    const size_t run = 32, from = same_start(old, now);
+    if (old.size() < from + 4 * run) return false;
+    for (double part : {0.6, 0.75, 0.9}) {
+        const size_t at = from + (size_t) ((double) (old.size() - from) * part);
+        if (at + run > old.size()) continue;
+        if (std::search(now.begin() + (long) from, now.end(), old.begin() + (long) at, old.begin() + (long) (at + run)) != now.end()) return true;
+    }
+    return false;
+}
+
+static bool has_pictures(const std::vector<llama_token> &t) {
+    return std::any_of(t.begin(), t.end(), [](llama_token x) { return x < 0; });
+}
+
+/** A file by its name, size and time: another file under the same name is another model. */
+static std::string file_mark(const std::string &path) {
+    struct stat st;
+    if (path.empty() || stat(path.c_str(), &st) != 0) return "";
+    return path + ":" + std::to_string((long long) st.st_size) + ":" + std::to_string((long long) st.st_mtime);
+}
+
+void keep_in(Engine *e, const std::string &dir) {
+    if (!e || !e->ctx) return;
+    e->keep_dir = dir;
+    if (dir.empty()) return;
+    // everything the memory's bytes depend on; the build's own time stands for the version of llama.cpp in it
+    e->keep_key = file_mark(e->params.model.path) + "|" + (e->helper ? file_mark(e->params.speculative.draft.mparams.path) : "") + "|" + std::to_string(e->n_ctx) + "|" + e->kv + "|" + e->fa + "|" +
+                  e->backend.substr(0, 3) + "|" + (e->ctx_dft ? "head" : "") + "|" + std::to_string(e->ngram) + "|" + llama_print_system_info() + KEEP_BUILD;
+}
+
+bool keep(Engine *e) {
+    if (!e || !e->ctx || e->keep_dir.empty() || e->cached.size() < KEEP_MIN || e->cached == e->kept) return false;
+    try {
+        mkdir(e->keep_dir.c_str(), 0700);
+        const size_t n = llama_state_seq_get_size_ext(e->ctx, e->stash_seq(e->ctx), 0);
+        const size_t m = e->ctx_dft ? llama_state_seq_get_size_ext(e->ctx_dft, e->stash_seq(e->ctx_dft), 0) : 0;
+        size_t c = 0;
+        for (auto &k : e->ckpts) c += k->size();
+        const uint64_t need = (uint64_t) n + m + c + e->cached.size() * sizeof(llama_token) * 2;
+        struct statvfs v;
+        if (n == 0 || need > KEEP_BYTES || statvfs(e->keep_dir.c_str(), &v) != 0 || (uint64_t) v.f_bavail * v.f_frsize < need + KEEP_FREE) return false;
+        // the same chat kept earlier goes (this one went on from it), then the oldest until this one fits
+        uint64_t sum = need;
+        int count = 1;
+        for (auto &k : kept_chats(e->keep_dir)) {
+            const bool same = k.key == e->keep_key && (same_start(k.toks, e->cached) * 10 >= k.toks.size() * 9 || moved_on(k.toks, e->cached));
+            const bool gone = access(k.key.substr(0, k.key.find(':')).c_str(), F_OK) != 0 // its model was deleted
+                || k.key.size() < KEEP_BUILD.size() || k.key.compare(k.key.size() - KEEP_BUILD.size(), std::string::npos, KEEP_BUILD) != 0; // an app before this one
+            if (same || gone || count >= KEEP_FILES || sum + k.bytes > KEEP_BYTES) {
+                drop_kept(k.base);
+                continue;
+            }
+            sum += k.bytes;
+            count++;
+        }
+        const auto now = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        const std::string base = e->keep_dir + "/" + std::to_string((long long) now), part = base + ".part";
+        const size_t wrote = llama_state_seq_save_file(e->ctx, (base + ".mem").c_str(), e->stash_seq(e->ctx), e->cached.data(), e->cached.size());
+        bool ok = wrote > 0;
+        if (ok) {
+            File f(part, "wb");
+            if (f.ok) {
+                f.put(KEEP_MAGIC, 8);
+                f.put_list(e->keep_key);
+                f.put_list(file_mark(e->mmproj));
+                f.put_list(e->cached);
+                std::vector<int64_t> at;
+                for (auto &k : e->ckpts) at.push_back(k->n_tokens);
+                f.put_list(at);
+                f.put((int32_t) llama_memory_seq_pos_min(e->mem(), 0));
+                f.put((uint64_t) wrote);
+                std::vector<uint8_t> dft(m), spec;
+                if (m && llama_state_seq_get_data_ext(e->ctx_dft, dft.data(), m, e->stash_seq(e->ctx_dft), 0) != m) f.ok = false;
+                if (e->spec) common_speculative_get_state(e->spec, 0, spec);
+                f.put_list(dft);
+                f.put_list(spec);
+                for (auto &k : e->ckpts) {
+                    f.put((int32_t) k->pos_min);
+                    f.put((int32_t) k->pos_max);
+                    f.put_list(k->data_tgt);
+                    f.put_list(k->data_dft);
+                    f.put_list(k->data_spec);
+                }
+                f.ok = f.ok && fflush(f.f) == 0;
+            }
+            ok = f.ok;
+        }
+        ok = ok && rename(part.c_str(), (base + ".chat").c_str()) == 0;
+        if (!ok) {
+            unlink(part.c_str());
+            drop_kept(base);
+            return false;
+        }
+        e->kept = e->cached;
+        return true;
+    } catch (const std::exception &x) {
+        ELOG("the chat's memory was not kept: %s", x.what());
+        return false;
+    }
+}
+
+void keep_not(Engine *e) {
+    if (e) e->kept = e->cached;
+}
+
+/** The kept chat into the model's memory, in place of what is there. */
+static bool bring_back(Engine *e, const Kept &k) {
+    File f(k.base + ".chat", "rb");
+    Kept h;
+    if (!f.ok || !read_head(f, h)) return false;
+    std::vector<uint8_t> dft, spec;
+    f.get_list(dft);
+    f.get_list(spec);
+    std::vector<std::unique_ptr<common_prompt_checkpoint>> ck;
+    for (size_t i = 0; i < h.ckpts.size() && f.ok; i++) {
+        auto c = std::make_unique<common_prompt_checkpoint>();
+        const auto lo = f.get<int32_t>(), hi = f.get<int32_t>();
+        c->update_pos(h.ckpts[i], lo, hi);
+        f.get_list(c->data_tgt);
+        f.get_list(c->data_dft);
+        f.get_list(c->data_spec);
+        ck.push_back(std::move(c));
+    }
+    if (!f.ok || (int) h.toks.size() > e->n_ctx) return false;
+    e->forget();
+    std::vector<llama_token> t(h.toks.size());
+    size_t nt = 0;
+    bool ok = llama_state_seq_load_file(e->ctx, (k.base + ".mem").c_str(), e->stash_seq(e->ctx), t.data(), t.size(), &nt) > 0 && nt == h.toks.size() && t == h.toks;
+    if (ok && e->ctx_dft && !dft.empty()) ok = llama_state_seq_set_data_ext(e->ctx_dft, dft.data(), dft.size(), e->stash_seq(e->ctx_dft), 0) == dft.size();
+    ok = ok && llama_memory_seq_pos_max(e->mem(), 0) + 1 == (llama_pos) h.toks.size();
+    if (!ok) {
+        e->forget();
+        return false;
+    }
+    e->cached = std::move(h.toks);
+    e->ckpts = std::move(ck);
+    e->kept = e->cached;
+    if (e->spec) common_speculative_set_state(e->spec, 0, spec);
+    utime((k.base + ".chat").c_str(), nullptr); // used now: the last to go
+    return true;
+}
+
+/** How many of these tokens a kept chat would save reading, as the engine can cut it. */
+static size_t worth(const Engine *e, const Kept &k, const std::vector<llama_token> &toks) {
+    const size_t n = same_start(k.toks, toks);
+    if (n == k.toks.size()) return n;
+    if (e->rm == COMMON_CONTEXT_SEQ_RM_TYPE_PART) {
+        const int32_t w = llama_model_n_swa(e->model);
+        return w > 0 && k.pos_min > std::max<int32_t>(0, (int32_t) n - w) ? 0 : n;
+    }
+    size_t best = 0;
+    for (int64_t c : k.ckpts)
+        if (c >= 0 && (size_t) c <= n) best = std::max(best, (size_t) c);
+    return best;
+}
+
+/** Before a chat is read: another chat's memory is kept, and this one's brought back when it was. true: brought back. */
+static bool swap_chats(Engine *e, const std::vector<llama_token> &toks) {
+    if (e->keep_dir.empty()) return false;
+    const size_t have = same_start(e->cached, toks);
+    // mostly another chat (an edit or a new version of a reply keeps most of it)
+    if (have * 2 < e->cached.size() && !moved_on(e->cached, toks)) keep(e);
+    if (have + KEEP_MIN / 2 >= toks.size()) return false;
+    const std::string vision = file_mark(e->mmproj);
+    const Kept *best = nullptr;
+    size_t most = have + KEEP_MIN / 2;
+    auto all = kept_chats(e->keep_dir);
+    for (auto &k : all) {
+        if (k.key != e->keep_key || (has_pictures(k.toks) && k.vision != vision)) continue;
+        const size_t w = worth(e, k, toks);
+        if (w > most) most = w, best = &k;
+    }
+    if (!best) return false;
+    if (bring_back(e, *best)) return true;
+    drop_kept(best->base);
+    return false;
+}
+
 void free_engine(Engine *e) { delete e; }
 
 void cancel(Engine *e) {
@@ -994,9 +1318,17 @@ static bool vision_ready(Engine *e) {
     mtmd_context_params mp = mtmd_context_params_default();
     // the GPU when the model runs there; the CPU beside the NPU or the CPU
     mp.use_gpu = e->backend.rfind("gpu", 0) == 0;
+    // only when it fits beside the model: OpenCL out of memory closes the app instead of failing (as for the model itself)
+    if (mp.use_gpu) {
+        ggml_backend_dev_t gpu = gpu_device();
+        if (gpu && !gpu_wont_fit(e->mmproj, gpu).empty()) mp.use_gpu = false;
+        mp.device = gpu; // decision 565: else the first that calls itself a GPU, which is the NPU once that was used
+    }
     mp.n_threads = std::max(1, (int) e->params.cpuparams_batch.n_threads);
     mp.print_timings = false;
     mp.warmup = false;
+    // a chat model kept from flash attention after it closed the app (434): its pictures are read without it too (562)
+    if (e->params.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_DISABLED) mp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
     e->mctx = mtmd_init_from_file(e->mmproj.c_str(), e->model, mp);
     if (!e->mctx && mp.use_gpu) {
         mp.use_gpu = false;
@@ -1020,6 +1352,8 @@ void set_vision(Engine *e, const std::string &mmproj_path) {
     if (!e || e->mmproj == mmproj_path) return;
     if (e->mctx) mtmd_free(e->mctx);
     e->mctx = nullptr;
+    e->seen.clear();
+    if (has_pictures(e->cached)) e->forget(); // read by another vision file (decision 562)
     e->mmproj = mmproj_path;
     e->vision_why.clear();
 }
@@ -1185,6 +1519,8 @@ static std::string generate_inner(Engine *e, const std::vector<ChatMsg> &chat_in
                " – too long for this model's " + std::to_string(e->n_ctx) + "\",\"tooLong\":true}";
     }
 
+    const bool brought = !g.side && swap_chats(e, toks); // decision 562
+
     // the model reads everything but the last token now; that one starts the reply loop
     const size_t n_pre = toks.size() - 1;
     size_t lcp = 0;
@@ -1207,6 +1543,7 @@ static std::string generate_inner(Engine *e, const std::vector<ChatMsg> &chat_in
         e->sync(); // what was read before the failure stays usable
         return std::string("{\"error\":\"") + why + "\"}";
     };
+    int remembered = 0; // pictures not worked out again
     size_t next_media = 0; // the first picture not yet passed
     for (size_t i = e->cached.size(); i < n_pre;) {
         if (e->stop) break;
@@ -1217,7 +1554,32 @@ static std::string generate_inner(Engine *e, const std::vector<ChatMsg> &chat_in
             const Media &md = tk.media[next_media];
             if (mtmd_decode_use_non_causal(e->mctx, md.chunk) && md.n > (size_t) e->n_batch)
                 return fail("this picture takes more tokens than the model reads at once");
-            if (mtmd_encode_chunk(e->mctx, md.chunk) != 0) return fail("the vision file could not read a picture");
+            // decision 562: a picture this vision file has read (the chat read again, another version of the message) is
+            // not worked out twice – that is most of a picture's time. A picture cut into parts: each part its own
+            size_t part = 0;
+            const char *pid = mtmd_input_chunk_get_id(md.chunk);
+            for (size_t k = 0; k < next_media; k++) {
+                const char *o = mtmd_input_chunk_get_id(tk.media[k].chunk);
+                part += pid && o && strcmp(pid, o) == 0 ? 1 : 0;
+            }
+            const std::string sid = pid && *pid ? std::string(pid) + "#" + std::to_string(part) : "";
+            const size_t floats = md.n * (size_t) llama_model_n_embd_inp(e->model);
+            float *embd = nullptr;
+            for (size_t k = 0; k < e->seen.size() && !sid.empty(); k++)
+                if (e->seen[k].id == sid && e->seen[k].embd.size() == floats) {
+                    std::rotate(e->seen.begin() + (long) k, e->seen.begin() + (long) k + 1, e->seen.end());
+                    embd = e->seen.back().embd.data();
+                    remembered++;
+                    break;
+                }
+            if (!embd) {
+                if (mtmd_encode_chunk(e->mctx, md.chunk) != 0) return fail("the vision file could not read a picture");
+                embd = mtmd_get_output_embd(e->mctx);
+                if (!sid.empty() && embd) {
+                    if (e->seen.size() >= SEEN_MAX) e->seen.erase(e->seen.begin());
+                    e->seen.push_back({sid, std::vector<float>(embd, embd + floats)});
+                }
+            }
             struct Cb {
                 common_speculative *spec;
                 llama_context *ctx;
@@ -1233,7 +1595,7 @@ static std::string generate_inner(Engine *e, const std::vector<ChatMsg> &chat_in
                 return common_speculative_process(d->spec, sb) ? 0 : 1;
             };
             llama_pos np = 0;
-            int32_t rc = mtmd_helper_decode_image_chunk(e->mctx, e->ctx, md.chunk, mtmd_get_output_embd(e->mctx), (llama_pos) i, 0, e->n_batch, &np, e->spec ? +feed : nullptr, &cb);
+            int32_t rc = mtmd_helper_decode_image_chunk(e->mctx, e->ctx, md.chunk, embd, (llama_pos) i, 0, e->n_batch, &np, e->spec ? +feed : nullptr, &cb);
             if (rc == 2) break; // stopped
             if (rc != 0) return fail("the model could not read a picture (out of memory?)");
             e->cached.insert(e->cached.end(), toks.begin() + (long) i, toks.begin() + (long) (i + md.n));
@@ -1462,7 +1824,7 @@ static std::string generate_inner(Engine *e, const std::vector<ChatMsg> &chat_in
     std::string out = "{\"prompt\":" + std::to_string(toks.size()) + ",\"reused\":" + std::to_string(reused) + ",\"generated\":" + std::to_string(generated) +
                       ",\"prefillTps\":" + std::to_string(prefill_s > 0 ? read / prefill_s : 0) + ",\"decodeTps\":" + std::to_string(decode_s > 0 ? generated / decode_s : 0) +
                       ",\"ttft\":" + std::to_string(ttft < 0 ? prefill_s : ttft) + ",\"drafted\":" + std::to_string(drafted) + ",\"accepted\":" + std::to_string(accepted) +
-                      (thought_cut ? ",\"thoughtCut\":true" : "") + (tk.media.empty() ? "" : ",\"pictures\":" + std::to_string(pics.bmps.size())) +
+                      (thought_cut ? ",\"thoughtCut\":true" : "") + (tk.media.empty() ? "" : ",\"pictures\":" + std::to_string(pics.bmps.size())) + (remembered ? ",\"picturesRemembered\":" + std::to_string(remembered) : "") + (brought ? ",\"broughtBack\":true" : "") +
                       (vision_note.empty() ? "" : ",\"visionWhy\":\"" + json_escape(vision_note) + "\"") +
                       (stopped.empty() ? "" : ",\"stopped\":\"" + json_escape(stopped) + "\"") + "}";
     return out;

@@ -11,6 +11,7 @@
 import bridgeBody from '../scripts/acp-bridge.py?raw';
 import { runShell } from './shell.js';
 import { httpRequest } from './api.js';
+import { agentEnvLines, keysFile, keysFileCmd } from './agentkeys.js';
 
 /** The program's packages (npm). The adapter was @zed-industries/claude-agent-acp, before that …/claude-code-acp. */
 export const CLI_PKG = '@anthropic-ai/claude-code';
@@ -302,7 +303,7 @@ export function parseInstall(out) {
 }
 
 /** Stop the bridge started before (by its pid file) and everything in its session: the adapter and Claude Code. */
-export function stopCmd({ dir = DIR } = {}) {
+export function stopCmd({ dir = DIR, id = SHELL_ID } = {}) {
   return [
     '# ocm-claude stop',
     `D='${dir}'`,
@@ -313,7 +314,7 @@ export function stopCmd({ dir = DIR } = {}) {
     '  for d in /proc/[0-9]*; do st=$(cat "$d/stat" 2>/dev/null) || continue; r=${st##*) }; set -- $r; [ "$4" = "$P" ] && all="$all ${d#/proc/}"; done',
     '  kill -TERM $all $P 2>/dev/null; sleep 1; kill -KILL $all $P 2>/dev/null',
     'fi',
-    'rm -f "$D/bridge.pid" "$D/port"',
+    `rm -f "$D/bridge.pid" "$D/port" '${keysFile(id)}'`,
     'echo "@@STOPPED"',
   ].join('\n');
 }
@@ -332,28 +333,36 @@ export const phoneTz = () => {
     return '';
   }
 };
-export function startCmd({ cwd = '/root', secret, script = bridgeBody, dir = DIR, tz = phoneTz() } = {}) {
+const CLAUDE_RUN = {
+  need: [`command -v ${ACP_BIN} >/dev/null 2>&1 || { echo "@@FAIL not-installed"; exit 0; }`, 'CLI=$(command -v claude) || { echo "@@FAIL not-installed"; exit 0; }'],
+  env: 'CLAUDE_CODE_EXECUTABLE="$CLI" USE_BUILTIN_RIPGREP=0 DISABLE_AUTOUPDATER=1',
+  cmd: ACP_BIN,
+};
+/** run: which agent the bridge runs – { need: shell lines that check it is there, env, cmd } (Antigravity: antigravity.js). */
+export function startCmd({ cwd = '/root', secret, script = bridgeBody, dir = DIR, tz = phoneTz(), run = CLAUDE_RUN, env = agentEnvLines(), id = SHELL_ID } = {}) {
   if (!/^[A-Za-z0-9_-]{16,}$/.test(String(secret || ''))) throw new Error('a bridge secret is needed');
   if (String(script).includes('OCM_EOF_ACP')) throw new Error('heredoc marker in the bridge');
   return [
     '# ocm-claude start',
-    stopCmd({ dir }).split('\n').slice(1, -1).join('\n'), // the earlier run, if any (no @@STOPPED line)
+    stopCmd({ dir, id }).split('\n').slice(1, -1).join('\n'), // the earlier run, if any (no @@STOPPED line)
     `D='${dir}'; mkdir -p "$D"`,
     `cat > "$D/acp-bridge.py" <<'OCM_EOF_ACP'`,
     String(script).replace(/\n$/, ''),
     'OCM_EOF_ACP',
     decodeTo('W', cleanCwd(cwd)),
     'cd "$W" 2>/dev/null || { echo "@@FAIL cwd"; exit 0; }',
-    `command -v ${ACP_BIN} >/dev/null 2>&1 || { echo "@@FAIL not-installed"; exit 0; }`,
-    'CLI=$(command -v claude) || { echo "@@FAIL not-installed"; exit 0; }',
+    ...run.need,
     'rm -f "$D/port"',
     // the phone's time zone, when Linux knows it: Claude Code's "today" and \`date\` are the user's, not UTC (decision 289)
     ...(tz && /^[A-Za-z_]+(\/[A-Za-z0-9_+-]+){0,2}$/.test(tz) ? [`[ -f '/usr/share/zoneinfo/${tz}' ] && export TZ='${tz}'`] : []),
+    ...env, // the user's variables they ticked for Claude Code and Antigravity (decision 597)
+    keysFileCmd(id), // and as a file, for changes while it runs (decision 600)
+    `export BASH_ENV='${keysFile(id)}'`,
     // printf is the shell's own: the secret is in no process's command line; the bridge reads it from stdin
     // a lower CPU priority (decision 404): when Claude Code and the screen both want the CPU, your typing goes first.
     // Only when this Linux has nice; it is inherited by the adapter and every Claude Code it starts
     `N=''; command -v nice >/dev/null 2>&1 && N='nice -n 10'`,
-    `printf '%s\\n' '${secret}' | CLAUDE_CODE_EXECUTABLE="$CLI" USE_BUILTIN_RIPGREP=0 DISABLE_AUTOUPDATER=1 setsid nohup $N python3 "$D/acp-bridge.py" --host 127.0.0.1 --port 0 --port-file "$D/port" --secret-stdin -- ${ACP_BIN} > "$D/bridge.log" 2>&1 &`,
+    `printf '%s\\n' '${secret}' | ${run.env} setsid nohup $N python3 "$D/acp-bridge.py" --host 127.0.0.1 --port 0 --port-file "$D/port" --secret-stdin -- ${run.cmd} > "$D/bridge.log" 2>&1 &`,
     'echo $! > "$D/bridge.pid"',
     'i=0; while [ $i -lt 100 ] && [ ! -s "$D/port" ] && kill -0 "$(cat "$D/bridge.pid")" 2>/dev/null; do sleep 0.2; i=$((i+1)); done',
     'if [ -s "$D/port" ]; then echo "@@PORT $(cat "$D/port")"; else echo "@@FAIL start"; tail -n 20 "$D/bridge.log" 2>/dev/null; fi',
@@ -370,14 +379,14 @@ export function diagnoseCmd({ dir = DIR } = {}) {
     `D='${dir}'`,
     'P=$(cat "$D/bridge.pid" 2>/dev/null)',
     'if [ -n "$P" ] && [ -d "/proc/$P" ]; then echo "@@BRIDGE alive"; else echo "@@BRIDGE gone"; fi',
-    'n=0; for d in /proc/[0-9]*; do c=$(tr "\\0" " " < "$d/cmdline" 2>/dev/null) || continue; case "$c" in *claude-agent-acp*|*/bin/claude*|*claude-code/cli*) n=$((n+1));; esac; done; echo "@@AGENTS $n"',
+    'n=0; for d in /proc/[0-9]*; do c=$(tr "\\0" " " < "$d/cmdline" 2>/dev/null) || continue; case "$c" in *claude-agent-acp*|*/bin/claude*|*claude-code/cli*|*/agy\\ acp*) n=$((n+1));; esac; done; echo "@@AGENTS $n"',
     'awk \'/^MemAvailable/{print "@@MEM " int($2/1024)}\' /proc/meminfo 2>/dev/null',
     'echo "@@LOG"; tail -n 12 "$D/bridge.log" 2>/dev/null | cut -c1-240',
   ].join('\n');
 }
 
 /** diagnoseCmd's output → { alive, why } for the error the user sees. */
-export function parseDiagnose(out) {
+export function parseDiagnose(out, name = 'Claude Code') {
   const t = String(out || '');
   const state = /@@BRIDGE (alive|gone)/.exec(t)?.[1];
   if (!state) return { alive: false, why: "Linux itself did not answer either – Android may have stopped the app's Linux (it does that when memory runs short); it starts again with your next message" };
@@ -389,7 +398,7 @@ export function parseDiagnose(out) {
   if (state === 'alive') return { alive: true, why: `the bridge is still running but did not answer – Linux was too busy (a heavy command?).${memNote}${log ? ` Its log: ${log}` : ''}` };
   return {
     alive: false,
-    why: `the bridge process is gone${agents ? '' : ', and Claude Code with it'} – it was stopped from outside, not by an error Chronicle saw: Android ends an app's Linux processes when the phone runs short of memory or too many are running (a big build, git or test run can do it).${memNote}${log ? ` The last lines of its log: ${log}` : ' Its log says nothing about it (a process killed this way leaves no message).'}`,
+    why: `the bridge process is gone${agents ? '' : `, and ${name} with it`} – it was stopped from outside, not by an error Chronicle saw: Android ends an app's Linux processes when the phone runs short of memory or too many are running (a big build, git or test run can do it).${memNote}${log ? ` The last lines of its log: ${log}` : ' Its log says nothing about it (a process killed this way leaves no message).'}`,
   };
 }
 
@@ -407,11 +416,86 @@ export const bridgeUrl = (port) => `http://127.0.0.1:${Number(port)}`;
 /** Only the loopback address this module itself starts: what the ACP connection of the phone agent may use. */
 export const isOwnBridgeUrl = (url) => /^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(String(url || ''));
 
-// ---------- state: one bridge per app ----------
-const live = { secret: '', port: 0, cwd: '', mcpToken: '' }; // the secret never leaves this object (and the bridge's stdin)
-export const bridgeSecret = () => live.secret;
-/** The token of the bridge's own MCP endpoint (/mcp/<chat>): handed to Claude Code in session/new, nowhere else. */
-export const bridgeMcpToken = () => live.mcpToken;
+// ---------- state: one bridge per agent ----------
+/**
+ * A bridge and what only this module may know of it: its secret never leaves the object (and the bridge's stdin).
+ * name: for messages; id: the Linux shell it runs in; dir: where its script, log, port and pid live; run: startCmd's.
+ */
+export function makeBridge({ name, id, dir: home, run }) {
+  const live = { secret: '', port: 0, cwd: '', mcpToken: '' };
+  const exe = async (exec, cmd, timeoutMs) => {
+    const mounts = await chatsMount();
+    return exec(cmd, { id, timeoutMs, ...(mounts ? { mounts } : {}) });
+  };
+  const off = () => Object.assign(live, { secret: '', port: 0, mcpToken: '' });
+  const me = {
+    exec: exe,
+    secret: () => live.secret,
+    /** The token of the bridge's own MCP endpoint (/mcp/<chat>): handed to the agent in session/new, nowhere else. */
+    mcpToken: () => live.mcpToken,
+    state: () => ({ running: !!live.secret && live.port > 0, port: live.port, cwd: live.cwd }),
+    /** Is the bridge we started answering (with our secret)? */
+    async healthy({ http = httpRequest } = {}) {
+      if (!live.secret || !live.port) return false;
+      try {
+        const r = await http(bridgeUrl(live.port) + '/health', { method: 'GET', headers: { Authorization: `Bearer ${live.secret}` }, timeoutMs: 4000 });
+        if (r.status !== 200 || !/"running":\s*true/.test(r.body || '')) return false;
+        const t = /"mcpToken":\s*"([A-Za-z0-9_-]{16,})"/.exec(r.body || '')?.[1];
+        if (t) live.mcpToken = t;
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    /** Start (or restart) the bridge in `cwd`. → { port, url } — throws with the end of the bridge log when it fails. */
+    async start({ cwd = '/root', exec = runShell, http = httpRequest, wait = 60000, dir = home } = {}) {
+      const secret = newSecret();
+      off();
+      const r = await exe(exec, startCmd({ cwd, secret, dir, id, ...(run ? { run } : {}) }), 60000);
+      const s = parseStart(r?.output);
+      if (s.error) {
+        const why = s.error === 'cwd' ? `the folder ${cleanCwd(cwd)} does not exist in Linux` : s.error === 'not-installed' ? `${name} is not installed in Linux yet` : 'the bridge did not start';
+        throw new Error(why + (s.log ? ':\n' + s.log : ''));
+      }
+      Object.assign(live, { secret, port: s.port, cwd: cleanCwd(cwd) });
+      const until = Date.now() + wait;
+      while (!(await me.healthy({ http }))) {
+        if (Date.now() > until) {
+          live.secret = '';
+          throw new Error(`the bridge did not answer on 127.0.0.1:${s.port} within ${Math.round(wait / 1000)} s (Linux may still be busy – try Restart)`);
+        }
+        await new Promise((res) => setTimeout(res, 500));
+      }
+      return { port: s.port, url: bridgeUrl(s.port) };
+    },
+    async stop({ exec = runShell, dir = home } = {}) {
+      off();
+      await exe(exec, stopCmd({ dir, id }), 20000);
+    },
+    /** The saved variables changed while it runs: its next command has them as they are now (decision 600). */
+    async syncKeys({ exec = runShell } = {}) {
+      if (live.secret && live.port) await exe(exec, `# ocm-claude keys\n${keysFileCmd(id)}`, 15000);
+    },
+    /** Ask Linux what became of the bridge (diagnoseCmd). → { alive, why } */
+    async diagnose({ exec = runShell, dir = home } = {}) {
+      try {
+        return parseDiagnose((await exe(exec, diagnoseCmd({ dir }), 15000))?.output, name);
+      } catch {
+        return parseDiagnose('', name);
+      }
+    },
+  };
+  return me;
+}
+const claude = makeBridge({ name: 'Claude Code', id: SHELL_ID, dir: DIR });
+export const bridgeSecret = () => claude.secret();
+export const bridgeMcpToken = () => claude.mcpToken();
+export const bridgeState = () => claude.state();
+export const bridgeHealthy = (o) => claude.healthy(o);
+export const startBridge = (o) => claude.start(o);
+export const syncBridgeKeys = (o) => claude.syncKeys(o);
+export const stopBridge = (o) => claude.stop(o);
+export const diagnoseBridge = (o) => claude.diagnose(o);
 
 /**
  * Where the chats' workspaces are in Claude Code's Linux (decision 166): the app's folder that holds every chat's
@@ -432,37 +516,9 @@ export function chatsMount() {
 export async function chatCwd(chatDir) {
   return (await chatsMount()) && /^[\w.-]{1,64}$/.test(String(chatDir || '')) ? `${CHATS}/${chatDir}` : '';
 }
-export const bridgeState = () => ({ running: !!live.secret && live.port > 0, port: live.port, cwd: live.cwd });
-
-/** Is the bridge we started answering (with our secret)? */
-export async function bridgeHealthy({ http = httpRequest } = {}) {
-  if (!live.secret || !live.port) return false;
-  try {
-    const r = await http(bridgeUrl(live.port) + '/health', { method: 'GET', headers: { Authorization: `Bearer ${live.secret}` }, timeoutMs: 4000 });
-    if (r.status !== 200 || !/"running":\s*true/.test(r.body || '')) return false;
-    const t = /"mcpToken":\s*"([A-Za-z0-9_-]{16,})"/.exec(r.body || '')?.[1];
-    if (t) live.mcpToken = t;
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const sh = async (exec, cmd, timeoutMs) => {
-  const mounts = await chatsMount();
-  return exec(cmd, { id: SHELL_ID, timeoutMs, ...(mounts ? { mounts } : {}) });
-};
 /** A command in the Claude Code shell (with its bind): for the skills sync. */
+const sh = claude.exec;
 export const ccExec = (cmd, { exec = runShell, timeoutMs = 120000 } = {}) => sh(exec, cmd, timeoutMs);
-/** Ask Linux what became of the bridge (diagnoseCmd). → { alive, why } */
-export async function diagnoseBridge({ exec = runShell, dir = DIR } = {}) {
-  try {
-    return parseDiagnose((await sh(exec, diagnoseCmd({ dir }), 15000))?.output);
-  } catch {
-    return parseDiagnose('');
-  }
-}
-
 export async function readStatus({ exec = runShell } = {}) {
   const r = await sh(exec, statusCmd(), 30000);
   return parseStatus(r?.output);
@@ -474,37 +530,6 @@ export async function startInstall({ exec = runShell } = {}) {
 export async function pollInstall({ exec = runShell } = {}) {
   const r = await sh(exec, installPollCmd(), 20000);
   return parseInstall(r?.output);
-}
-
-/** Start (or restart) the bridge in `cwd`. → { port, url } — throws with the end of the bridge log when it fails. */
-export async function startBridge({ cwd = '/root', exec = runShell, http = httpRequest, wait = 60000, dir = DIR } = {}) {
-  const secret = newSecret();
-  live.secret = '';
-  live.port = 0;
-  live.mcpToken = '';
-  const r = await sh(exec, startCmd({ cwd, secret, dir }), 60000);
-  const s = parseStart(r?.output);
-  if (s.error) {
-    const why = s.error === 'cwd' ? `the folder ${cleanCwd(cwd)} does not exist in Linux` : s.error === 'not-installed' ? 'Claude Code is not installed in Linux yet' : 'the bridge did not start';
-    throw new Error(why + (s.log ? ':\n' + s.log : ''));
-  }
-  Object.assign(live, { secret, port: s.port, cwd: cleanCwd(cwd) });
-  const until = Date.now() + wait;
-  while (!(await bridgeHealthy({ http }))) {
-    if (Date.now() > until) {
-      live.secret = '';
-      throw new Error(`the bridge did not answer on 127.0.0.1:${s.port} within ${Math.round(wait / 1000)} s (Linux may still be busy – try Restart)`);
-    }
-    await new Promise((res) => setTimeout(res, 500));
-  }
-  return { port: s.port, url: bridgeUrl(s.port) };
-}
-
-export async function stopBridge({ exec = runShell, dir = DIR } = {}) {
-  live.secret = '';
-  live.port = 0;
-  live.mcpToken = '';
-  await sh(exec, stopCmd({ dir }), 20000);
 }
 
 /** The settings entry of the phone agent: address and folder, never a secret (acp-ui.js asks bridgeSecret()). */

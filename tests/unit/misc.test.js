@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { mergeSameRole, mentionedMembers } from '../../src/group.js';
 import { matchCommand, applySnippet } from '../../src/snippets.js';
-import { applyMemoryChanges, worthLearning, visibleMemories, GLOBAL } from '../../src/memory.js';
+import { setRpGlobal, applyMemoryChanges, worthLearning, visibleMemories, GLOBAL } from '../../src/memory.js';
 
 describe('group chats', () => {
   it('merges consecutive plain messages of the same role', () => {
@@ -85,9 +85,13 @@ describe('roleplay memory belongs to one chat; assistant memory persists', () =>
     { id: 'r1', text: 'I learned his name is Alex', scope: 'ash', conv: 'chat1' }, // roleplay chat 1
     { id: 'r2', text: 'Alex is a knight here', scope: 'ash', conv: 'chat2' },
   ];
-  it('roleplay: only global + this chat', () => {
+  it('roleplay: only this chat, and what is about you when that is turned on (decision 567)', () => {
+    expect(visibleMemories(mem(), 'ash', 'chat1', true).map((m) => m.id)).toEqual(['r1']);
+    expect(visibleMemories(mem(), 'ash', 'chat3', true)).toEqual([]); // a new roleplay starts fresh
+    setRpGlobal(true);
     expect(visibleMemories(mem(), 'ash', 'chat1', true).map((m) => m.id)).toEqual(['g', 'r1']);
-    expect(visibleMemories(mem(), 'ash', 'chat3', true).map((m) => m.id)).toEqual(['g']); // a new roleplay starts fresh
+    expect(visibleMemories(mem(), 'ash', 'chat3', true).map((m) => m.id)).toEqual(['g']);
+    setRpGlobal(false);
   });
   it('assistant chats: global + persona-wide, never another roleplay\'s memory', () => {
     expect(visibleMemories(mem(), 'ash', 'chatX', false).map((m) => m.id)).toEqual(['g', 'a']);

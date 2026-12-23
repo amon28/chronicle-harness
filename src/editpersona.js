@@ -100,6 +100,8 @@ export function planLoreEdit(entries, args, newEntry) {
     if (Array.isArray(u.edits) && u.edits.length) set('content', 'content (edits)', applyEdits(String(e.content || ''), u.edits, `entry “${keyOf(e)}”`).text);
     for (const k of ['constant', 'enabled']) if (typeof u[k] === 'boolean') set(k, k, u[k]);
     for (const k of ['sticky', 'cooldown', 'delay', 'probability', 'order', 'depth']) if (u[k] != null) set(k, k, Number(u[k]) || 0);
+    if (u.group != null) set('group', 'group', String(u.group));
+    if (u.group_weight != null) set('groupWeight', 'group weight', Number(u.group_weight) || 0);
     if (u.position) set('position', 'position', String(u.position));
     changed.push(JSON.stringify(e) === was ? `“${keyOf(e)}” unchanged (what was given is what it already had)` : `updated “${keyOf(e)}” (${[...new Set(did)].join(', ')})`);
   }
@@ -111,6 +113,7 @@ export function planLoreEdit(entries, args, newEntry) {
     if (sec.length) e.secondaryKeys = sec;
     if (a.enabled === false) e.enabled = false;
     for (const k of ['sticky', 'cooldown', 'delay', 'probability', 'order', 'depth']) if (a[k] != null) e[k] = Number(a[k]) || 0;
+    if (a.group) Object.assign(e, { group: String(a.group), groupWeight: Number(a.group_weight ?? 100) });
     if (a.position) e.position = String(a.position);
     out.push(e);
     changed.push(`added “${keyOf(e)}”${e.enabled === false ? ' (off)' : ''}`);

@@ -100,6 +100,22 @@ JNIEXPORT void JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeFree(JNIEnv *, j
     chronicle::free_engine(reinterpret_cast<chronicle::Engine *>(h));
 }
 
+// decision 562: the chat's memory kept in this folder, and kept now (before the model is let go)
+JNIEXPORT void JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeKeepIn(JNIEnv *env, jclass, jlong h, jstring dir) {
+    try {
+        chronicle::keep_in(reinterpret_cast<chronicle::Engine *>(h), jstr(env, dir));
+    } catch (const std::exception &) {
+    }
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeKeep(JNIEnv *, jclass, jlong h) {
+    return chronicle::keep(reinterpret_cast<chronicle::Engine *>(h)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeKeepNot(JNIEnv *, jclass, jlong h) {
+    chronicle::keep_not(reinterpret_cast<chronicle::Engine *>(h));
+}
+
 JNIEXPORT void JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeCancel(JNIEnv *, jclass, jlong h) {
     chronicle::cancel(reinterpret_cast<chronicle::Engine *>(h));
 }

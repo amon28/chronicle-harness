@@ -45,6 +45,7 @@ const fakeAsr = () => {
       const fails = o.runtime !== 'litert-npu' && (o.backend === 'gpu' || o.backend === 'gpu-hear' ? me.gpuFails : o.backend === 'npu' ? me.npuFails : false);
       const r = { pieces: 3, seconds: 75, ms: 900, cancelled: false, engine, backend: fails ? 'cpu' : o.backend || 'cpu' };
       if (fails) r.fallback = o.backend === 'gpu-hear' ? 'the GPU could not take the audio part' : o.backend === 'gpu' ? 'the GPU could not start it' : 'the NPU did not answer';
+      if (fails && me.gpuDied) Object.assign(r, { fallback: me.gpuDied, gpuFailed: me.gpuDied + (me.trace || '') });
       if (o.runtime === 'litert-npu' && me.freed) r.freedNpu = true;
       if (me.readMs) r.readMs = me.readMs;
       if (me.split) Object.assign(r, me.split);
@@ -332,6 +333,16 @@ test.describe('hearing on the GPU', () => {
     await app.evaluate(() => (globalThis.__ocmAsr.gpuFails = true));
     await app.click('#asr-start');
     await expect(app.locator('#asr-status')).toContainText('The CPU ran it: the GPU could not take the audio part.', { timeout: 5000 });
+    expect(await app.evaluate(() => localStorage.getItem('ocm.errlog') || '')).not.toContain('Speech on the GPU');
+    // decision 562: the GPU's own process ended: said, and in the error log
+    await app.evaluate(() => Object.assign(globalThis.__ocmAsr, { gpuFails: true, gpuDied: 'the GPU part failed – its process closed; llama.cpp said: error -54' }));
+    await app.click('#asr-start');
+    await expect(app.locator('#asr-status')).toContainText('The CPU ran it: the GPU part failed – its process closed; llama.cpp said: error -54.', { timeout: 5000 });
+    await expect.poll(() => app.evaluate(() => localStorage.getItem('ocm.errlog') || '')).toContain('Speech on the GPU: the GPU part failed');
+    // decision 563: with where it crashed, when Android kept a record of it
+    await app.evaluate(() => Object.assign(globalThis.__ocmAsr, { gpuDied: 'the GPU part failed – its process closed', trace: '\nSIGSEGV at 0x0\n  #00 libc.so (memcpy+8)\n  #01 libCB.so (cl_enqueue+16)' }));
+    await app.click('#asr-start');
+    await expect(app.locator('#asr-status')).toContainText('its process closed (SIGSEGV at 0x0 – libCB.so (cl_enqueue+16)).', { timeout: 5000 });
   });
 });
 

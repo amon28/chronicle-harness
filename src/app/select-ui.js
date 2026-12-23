@@ -103,8 +103,10 @@ $('#pick-search').addEventListener('input', () => target && renderList());
 // Screen readers: most fields have their label as the element before them (<label class="label"> without `for`), so
 // they had no accessible name. Give each such field the label's words – the same lookup the picker uses for its title.
 function nameFields(root = document) {
+  // the labels read once: f.labels looks through the whole page again for every field (decision 561)
+  const labelled = new Set([...root.querySelectorAll('label')].map((l) => l.control));
   for (const f of root.querySelectorAll('select, textarea, input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=file])')) {
-    if (f.getAttribute('aria-label') || f.getAttribute('aria-labelledby') || f.labels?.length) continue;
+    if (f.getAttribute('aria-label') || f.getAttribute('aria-labelledby') || labelled.has(f)) continue;
     const name = labelBefore(f);
     if (name) f.setAttribute('aria-label', name.slice(0, 120));
   }

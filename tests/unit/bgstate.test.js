@@ -1,6 +1,6 @@
 // Background protection said honestly (decision 172): what the user and doctor are told.
 import { describe, it, expect } from 'vitest';
-import { backgroundNotice, backgroundRow, pausedSince } from '../../src/bgstate.js';
+import { backgroundNotice, backgroundRow, pausedSince, stallNote } from '../../src/bgstate.js';
 
 describe('background state', () => {
   it('a refused start is said, with the reason; a started one says nothing', () => {
@@ -26,5 +26,17 @@ describe('background state', () => {
     expect(r.detail).toBe('protects a reply while one runs; last stop: time limit (5 min ago); notifications are off (no "reply finished" or "paused" notice); battery optimisation is on (Android may pause it sooner)');
     expect(backgroundRow({ running: false, lastStop: 'refused: x', lastStopAt: now }, now).state).toBe('refused');
     expect(backgroundRow({ running: false, lastStop: 'finished', lastStopAt: now }, now).state).toBe('idle');
+  });
+});
+
+describe('work that stood still in the background (579)', () => {
+  const st = (frozenMs, asleepMs = 0, more = {}) => ({ frozenMs, asleepMs, ...more });
+  it('says what kept it, only from this absence, and nothing for a short pause', () => {
+    expect(stallNote(st(50000), st(50000))).toBe('');
+    expect(stallNote(st(50000), st(125000))).toMatch(/froze Chronicle for 75 s/);
+    expect(stallNote(st(0), st(300000, 0, { batteryFree: false }))).toMatch(/5 min.*Run without battery limits/);
+    expect(stallNote(st(0), st(0, 60000))).toMatch(/slept for 60 s/);
+    expect(stallNote(st(0), st(0), 40000)).toMatch(/page stood still for 40 s/);
+    expect(stallNote(null, null, 3000)).toBe('');
   });
 });

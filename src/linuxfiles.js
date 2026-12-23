@@ -12,7 +12,7 @@ import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { killShell, runShell, canUseShell, shellStatus } from './shell.js';
 import { scrubToken } from './github.js';
-import { isClaudePrivate, hasClaudeToken } from './claudesecrets.js';
+import { isAgentPrivate, hasClaudeToken } from './claudesecrets.js';
 
 /** The GitHub token and the SSH key live here (github.js): never listed, never opened, never copied. */
 export const HIDDEN = '/root/.config/chronicle';
@@ -51,7 +51,7 @@ export function normPath(input, cwd = '/root') {
 /** Is this (normalised) path the hidden folder or inside it – or one of Claude Code's sign-in files? */
 export const isHidden = (p, hidden = HIDDEN) => {
   const n = normPath(p, '/');
-  return n === hidden || n.startsWith(hidden + '/') || isClaudePrivate(n, homeOf(hidden));
+  return n === hidden || n.startsWith(hidden + '/') || isAgentPrivate(n, homeOf(hidden));
 };
 export const parentOf = (p) => normPath(p + '/..', '/');
 export const joinPath = (dir, name) => (dir === '/' ? '/' + name : dir + '/' + name);
@@ -82,7 +82,7 @@ const resolve = (hidden) =>
     'r=$(realpath "$p" 2>/dev/null) || { echo "@@ERR missing"; exit 0; }',
     '[ -e "$r" ] || { echo "@@ERR missing"; exit 0; }',
     'case "$r/" in "$H"/*) echo "@@ERR hidden"; exit 0;; esac',
-    'case "$r" in "$C/.claude/.credentials.json"|"$C/.claude/backups"|"$C/.claude/backups/"*|"$C/.claude.json"|"$C/.claude.json."*) echo "@@ERR hidden"; exit 0;; esac',
+    'case "$r" in "$C/.claude/.credentials.json"|"$C/.claude/backups"|"$C/.claude/backups/"*|"$C/.claude.json"|"$C/.claude.json."*|"$C/.config/antigravity"|"$C/.config/antigravity/"*|"$C/.gemini/oauth_creds.json") echo "@@ERR hidden"; exit 0;; esac',
     'echo "@@REAL"',
     "printf '%s\\n' \"$r\"",
   ].join('\n');
@@ -141,7 +141,7 @@ export function treeCmd(path, { hidden = HIDDEN, cap = COPY_MAX_FILES * 4 } = {}
     resolve(hidden),
     '[ -d "$r" ] || { echo "@@ERR notdir"; exit 0; }',
     'echo "@@FILES"',
-    `find "$r" \\( -path "$H" -o -path "$C/.claude/.credentials.json" -o -path "$C/.claude/backups" -o -path "$C/.claude.json" -o -path "$C/.claude.json.*" -o -type d \\( -name .git -o -name node_modules \\) \\) -prune -o -type f -print0 2>/dev/null | xargs -0 -r stat -c '%s|%n' 2>/dev/null | head -n ${cap + 1}`,
+    `find "$r" \\( -path "$H" -o -path "$C/.claude/.credentials.json" -o -path "$C/.claude/backups" -o -path "$C/.claude.json" -o -path "$C/.claude.json.*" -o -path "$C/.config/antigravity" -o -path "$C/.gemini/oauth_creds.json" -o -type d \\( -name .git -o -name node_modules \\) \\) -prune -o -type f -print0 2>/dev/null | xargs -0 -r stat -c '%s|%n' 2>/dev/null | head -n ${cap + 1}`,
     'echo "@@SKIPPED"',
     'find "$r" -path "$H" -prune -o -type d \\( -name .git -o -name node_modules \\) -prune -print 2>/dev/null | head -n 50',
     'echo "@@END"',
@@ -269,7 +269,7 @@ function run(cmd, timeoutMs = 30000) {
   });
 }
 
-const MESSAGES = { hidden: "That is private to the app (your GitHub sign-in and SSH key) or to Claude Code (its own sign-in) – it is not shown here.", missing: 'That path does not exist.', notdir: 'That is not a folder.', notfile: 'That is not a regular file.', denied: 'That cannot be read.' };
+const MESSAGES = { hidden: "That is private to the app (your GitHub sign-in and SSH key) or to Claude Code or Antigravity (their own sign-in) – it is not shown here.", missing: 'That path does not exist.', notdir: 'That is not a folder.', notfile: 'That is not a regular file.', denied: 'That cannot be read.' };
 export const errorText = (code) => MESSAGES[code] || 'Could not read it (' + code + ')';
 
 /** List one folder. -> parseList(...) */

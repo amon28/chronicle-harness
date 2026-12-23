@@ -29,6 +29,11 @@ export default {
   '⚠': ['warning', 'warning'], '✓': ['check', 'check'], '✗': ['close', 'x'], '✕': ['close', 'x'], '☑': ['check-box', 'check-square'],
   '☐': ['check-box-outline-blank', 'square'], '↗': ['open-in-new', 'arrow-square-out'], '↻': ['refresh', 'arrows-clockwise'],
   '🔄': ['sync', 'arrows-clockwise'], '↶': ['undo', 'arrow-counter-clockwise'], '↪': ['redo', 'arrow-bend-up-right'],
+  '👻': ['history-toggle-off', 'ghost'], '🪐': ['planet', 'planet'], '⏱': ['timer', 'timer'], '🪶': ['ink-pen', 'feather'],
+  '🧾': ['receipt-long', 'receipt'], '🕒': ['schedule', 'clock'], '📡': ['cell-tower', 'broadcast'], '🎵': ['music-note', 'music-note'],
+  '🎚': ['tune', 'faders'], '🎲': ['casino', 'dice-five'], '🖌': ['brush', 'paint-brush'], '🏷': ['sell', 'tag'], '⬆': ['arrow-upward', 'arrow-up'],
+  '🔓': ['lock-open', 'lock-open'], '💳': ['credit-card', 'credit-card'], '⏸': ['pause', 'pause'], '🔕': ['notifications-off', 'bell-slash'],
+  '📳': ['mobile-vibrate', 'vibrate'], '🏠': ['home', 'house'], '🏞': ['landscape', 'mountains'], '🎉': ['celebration', 'confetti'],
   // the variants (see the rules in icons.js)
   '🌿': ['call-split', 'git-fork'], '🌿git': ['commit', 'git-branch'],
   '🔁': ['repeat', 'repeat'], '🔁regex': ['find-replace', 'swap'], '🔁retry': ['refresh', 'arrows-clockwise'],

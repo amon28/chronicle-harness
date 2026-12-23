@@ -217,7 +217,7 @@ describe('the NPU', () => {
 });
 
 // decision 296: GGUF models on llama.cpp
-import { GGUF_MODELS, allTextModels, customFromHf, ggufFiles, llamaMessages, moeShare, quantOf, ramFor, searchGguf, setCustomModels, streamsHere, suggestedFile, whyNot } from '../../src/ondevice.js';
+import { GGUF_MODELS, allTextModels, customFromHf, ggufFiles, llamaMessages, moeShare, quantOf, ramFor, searchGguf, setCustomModels, streamsHere, suggestedFile } from '../../src/ondevice.js';
 describe('GGUF models', () => {
   it('each catalogue entry is pinned: a commit, a size and a SHA-256, a .gguf file of its own name', () => {
     for (const m of GGUF_MODELS) {

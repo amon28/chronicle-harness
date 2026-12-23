@@ -1,4 +1,5 @@
 // Tools the model can call in agent mode, and how they run.
+import { AUDIO_EXT } from './voicetag.js';
 import { cleanMaskAreas, SAMPLERS, SCHEDULES } from './ondevice.js';
 const IMAGE_SAMPLERS = SAMPLERS.map(([k]) => k); // decision 435: Anima Turbo's newer ones too
 import { imageChoicesText, parseLoraArgs } from './imagechoices.js';
@@ -10,6 +11,7 @@ import { SHOT_DIR, ttlWords } from './shotttl.js';
 import { takeScreenshot, VIEWS } from './screenshot.js';
 import { canFetchAnySite } from './api.js';
 import { callTool as mcpCall } from './mcp.js';
+import { keyDefs, keysPrompt, maskResult, runApiRequest, runKeysTool } from './agentkeys.js';
 import { lanDefs, lanHostOf, runLanTool } from './lan.js';
 import { PERMISSION_TOOLS } from './permissions.js';
 import { sandbox, wsPut, wsList, wsDelete, cleanPath, shotName, conflictText } from './sandbox.js';
@@ -29,15 +31,16 @@ import { finishSurface } from './surface.js';
 import { sha256Hex, shortHash } from './hash.js';
 import { delegateDefs, delegatePrompt, runDelegate } from './delegate.js';
 import { runStartChat, startChatDefs, startChatPrompt } from './startchat.js';
-import { claudeCodeDefs, claudeCodePrompt, runClaudeCodeTool } from './cctask.js';
+import { ANTIGRAVITY, claudeCodeDefs, claudeCodePrompt, runClaudeCodeTool } from './cctask.js';
 import { modAuthorDefs, modAuthorPrompt, runModAuthorTool } from './modtools.js';
 import { skillDefs as agentSkillDefs, skillsPrompt, runSkillTool } from './skills.js';
 import { goalDefs, goalPrompt, runGoalTool, ralphDefs, runRalph, scheduleDefs, schedulePrompt, runScheduleTool } from './autonomy.js';
-import { spillText, spillName, oldSpills, searchChats, chatTranscript } from './context.js';
+import { spillText, spillName, sectionList, oldSpills, searchChats, chatTranscript } from './context.js';
 import { mergeHits } from './chatindex.js';
 import { scriptDefs, scriptPrompt, runScript } from './runscript.js';
 import { proposePlanDefs, planModePrompt, isWriteCall, blockedInPlan, runProposePlan } from './planmode.js';
 import { shortcutDefs, runShortcutTool } from './shortcuttools.js';
+import { appControlDefs, runAppControlTool } from './appctl.js';
 import { mcpManageDefs, runMcpManageTool } from './mcpmanage.js';
 import { manageDefs, runManageTool } from './managetools.js';
 import { intentDefs, runIntentTool } from './intents.js';
@@ -179,6 +182,15 @@ export function toolDefs(enabled, extra = []) {
         ['paths'],
       ),
     );
+  if (enabled.files)
+    t.push(
+      fn(
+        'send_audio',
+        `Send the USER a sound file, shown under your reply as a player with its waveform. Use it whenever you made, cut, converted, mixed or found a sound for them, or they ask to hear one: path is a file in /workspace (e.g. output/cut.mp3), an absolute path in the Linux shell, or /phone/<path> (wav, mp3, m4a, ogg, flac; at most 20 MB, 8 MB from the shell outside /workspace).${enabled.voice ? " Or text instead of path: words said by your voice on the user's phone – only when they ask you to say something." : ''}`,
+        { path: { type: 'string', description: 'The sound file' }, ...(enabled.voice ? { text: { type: 'string', description: 'Words to say, instead of a file' } } : {}) },
+        enabled.voice ? [] : ['path'],
+      ),
+    );
   // the phone's own image model (decision 298): a chat model asks it for a picture, which the user sees under the reply
   if (enabled.image)
     t.push(
@@ -225,8 +237,10 @@ export function toolDefs(enabled, extra = []) {
   if (enabled.web && enabled.delegate) t.push(...deepResearchDefs());
   // asking for addresses on the user's own network (decision 271): for the chat's own model only
   if ((enabled.web || enabled.browser) && !enabled.helper && !enabled.noLan) t.push(...lanDefs());
+  if ((enabled.web || enabled.browser || enabled.shell) && !enabled.helper) t.push(...keyDefs()); // the user's saved keys (decision 597)
   if (enabled.delegate) t.push(...delegateDefs(enabled.agents || [], enabled.models || [], enabled.helperName || '', enabled.helperPersonas || []));
   if (enabled.claudecode) t.push(...claudeCodeDefs(enabled.claudecode)); // the user's Claude Code in Linux (decision 167)
+  if (enabled.antigravity) t.push(...claudeCodeDefs(enabled.antigravity, ANTIGRAVITY)); // and their Antigravity (decision 590)
   if (enabled.autonomy)
     t.push(
       fn('search_chats', "Search the user's earlier chats (titles and messages) for something discussed before – a decision, a file, code, a fact. Words match where a word starts. Returns chat ids with a snippet and the date of the best match. Roleplay chats are not searched.", { query: { type: 'string', description: 'Words to look for' }, since: { type: 'string', description: 'Only messages from this date on (2026-11-01, or 7d / 3w / 2m for days, weeks, months back)' }, before: { type: 'string', description: 'Only messages before this date' }, max_results: { type: 'integer' } }, ['query']),
@@ -240,9 +254,9 @@ export function toolDefs(enabled, extra = []) {
   if (enabled.shell) t.push(...shellDefs(), ...shellJobDefs());
   if (enabled.preview) t.push(previewDef());
   if (enabled.advisor) t.push(...advisorDefs(enabled.advisorName || ''));
-  if (enabled.creator) t.push(...creatorDefs(), ...shortcutDefs(), ...mcpManageDefs());
+  if (enabled.creator) t.push(...creatorDefs(), ...shortcutDefs(), ...mcpManageDefs(), ...appControlDefs());
   t.push(...manageDefs(enabled));
-  if (enabled.modAuthor) t.push(...modAuthorDefs());
+  if (enabled.creator || enabled.modAuthor) t.push(...modAuthorDefs()); // every agent that may make things (decision 581), and the Mod Builder
   if (enabled.phone) t.push(...phoneDefs());
   if (enabled.pc) t.push(...pcDefs(enabled.pc));
   if (enabled.intents) t.push(...intentDefs());
@@ -292,10 +306,12 @@ const INTENTS_LINE = '- android_intent hands things to other apps on the phone (
 export function deferredSections(enabled) {
   const out = [];
   if (enabled.claudecode) out.push({ key: 'claudecode', names: ['claude_code'], text: claudeCodePrompt() });
+  if (enabled.antigravity) out.push({ key: 'antigravity', names: ['antigravity'], text: claudeCodePrompt(ANTIGRAVITY) });
   if (enabled.autonomy) out.push({ key: 'schedule', names: ['schedule_task'], text: schedulePrompt() });
   if (enabled.autonomy && !enabled.helper) out.push({ key: 'startchat', names: ['start_chat'], text: startChatPrompt() });
   if (enabled.autonomy && enabled.delegate) out.push({ key: 'ralph', names: ['ralph_loop'], text: RALPH_LINE });
-  if (enabled.creator) out.push({ key: 'creator', names: ['roleplay_presets', 'test_roleplay_reply', 'edit_persona', 'edit_lorebook', 'list_personas', 'read_persona', 'picture_settings', 'save_character', 'save_lorebook', 'save_persona', 'shortcuts', 'manage_mcp', 'read_lorebook'], text: creatorPrompt() });
+  if (enabled.creator) out.push({ key: 'creator', names: ['roleplay_presets', 'test_roleplay_reply', 'edit_persona', 'edit_lorebook', 'list_personas', 'read_persona', 'picture_settings', 'save_character', 'save_lorebook', 'read_stage', 'save_stage', 'save_persona', 'shortcuts', 'manage_mcp', 'read_lorebook', 'app_settings', 'manage_chats'], text: creatorPrompt() });
+  if (enabled.creator && !enabled.modAuthor) out.push({ key: 'mods', names: ['save_mod', 'list_mods', 'read_mod'], text: modAuthorPrompt() });
   if (enabled.web && enabled.delegate) out.push({ key: 'research', names: ['deep_research'], text: deepResearchPrompt() });
   if (enabled.intents) out.push({ key: 'intents', names: ['android_intent'], text: INTENTS_LINE });
   if (enabled.device) out.push({ key: 'device', names: ['calendar', 'contacts', 'location', 'places'], text: [devicePrompt(), placesPrompt().replace(mapBlockLine(), '').trim()].filter(Boolean).join('\n') });
@@ -374,6 +390,7 @@ export function toolsSystemPrompt(enabled, fileCount, phoneFolder, phoneMode, la
   lines.push(planPrompt());
   if (enabled.delegate && now('delegate')) lines.push(delegatePrompt());
   if (enabled.claudecode && now('claudecode')) lines.push(claudeCodePrompt());
+  if (enabled.antigravity && now('antigravity')) lines.push(claudeCodePrompt(ANTIGRAVITY));
   if (enabled.autonomy) {
     const g = goalPrompt(enabled.goal);
     if (g) lines.push(g);
@@ -386,12 +403,14 @@ export function toolsSystemPrompt(enabled, fileCount, phoneFolder, phoneMode, la
   if (enabled.browser && now('browser')) lines.push(browserPrompt());
   if (enabled.shell) lines.push(shellPrompt());
   if (enabled.shell && githubPrompt()) lines.push(githubPrompt());
+  if ((enabled.web || enabled.browser || enabled.shell) && !enabled.helper && keysPrompt()) lines.push(keysPrompt());
   if (enabled.preview && now('preview')) lines.push(PREVIEW_LINE);
   if (enabled.creator && now('creator')) lines.push(creatorPrompt());
-  if (enabled.modAuthor) lines.push(modAuthorPrompt());
+  if (enabled.modAuthor || (enabled.creator && now('mods'))) lines.push(modAuthorPrompt());
   if (enabled.phone) lines.push(phonePrompt(phoneFolder, phoneMode, lastReview));
   if (enabled.image) lines.push("- make_image draws a picture on the user's phone and shows it under your reply: use it when they ask for a drawing, a picture or an illustration (not show_image, which shows files that exist). Describe the picture in English, comma-separated; it cannot write text in images. One picture per call; it takes up to a minute. To change only part of a picture (a face, the background), give start_from with mask_areas or a mask file: the rest stays exactly as it was. When the user names an image model or a LoRA on the phone (or a style one of them is for), pass model and loras.");
   if (enabled.files) lines.push('- When the user wants to SEE a picture ("send me / show me the image", a chart you made, a frame you cut), call show_image with its path – /workspace, /phone/<path> or an absolute shell path. It appears under your reply. Never say you cannot send images, and do not paste base64 or a file path instead.');
+  if (enabled.files) lines.push('- When you made or changed a sound file for the user (cut, converted, mixed, recorded), or they want to hear one, call send_audio with its path: they get a player with its waveform under your reply.');
   if (enabled.pc && pcPrompt(enabled.pc, phoneMode)) lines.push(pcPrompt(enabled.pc, phoneMode));
   if (enabled.web && enabled.delegate && now('research')) lines.push(deepResearchPrompt());
   if (enabled.intents && now('intents')) lines.push(INTENTS_LINE);
@@ -647,6 +666,17 @@ async function readImageFile(p, ctx, w) {
   return bytes ? { bytes } : { why: w ? 'not found' : 'this chat has no workspace' };
 }
 
+/** Pictures of a workspace as show_image shows them (decision 595): [{ path, name, url }], without the ones that cannot be opened. */
+export async function shownFromWorkspace(paths, w) {
+  const out = [];
+  for (const p of paths) {
+    const bytes = w?.files?.[cleanPath(p)]?.data;
+    const url = bytes && (await displayImage(bytes, p).catch(() => null));
+    if (url) out.push({ path: p, name: p.split('/').pop(), url });
+  }
+  return out;
+}
+
 /** A picture file as a persona's picture: a data URL, at most 1600 px on the long side (PNG kept). Throws a reason. */
 async function personaPicture(p, ctx, w) {
   const { bytes, why } = await readImageFile(p, ctx, w);
@@ -815,7 +845,7 @@ async function previewPageInner(args, ctx, w, mark, seen = {}) {
 /** Execute one tool call with the evidence line attached (surface, bytes, time, proof). */
 export async function runTool(call, ctx) {
   const startedAt = Date.now();
-  let res = await runToolInner(call, ctx);
+  let res = maskResult(await runToolInner(call, ctx)); // a saved key's value is in no result (decision 597), nor in a spilled file
   res = spillResult(res, call.name, ctx.workspace);
   res = shotNote(res, ctx.settings?.prefs?.shotHours ?? 24);
   try {
@@ -848,7 +878,9 @@ function spillResult(res, tool, w) {
       path = null;
     }
   }
-  return { ...res, result: spillText(res.result, path).text, display: { ...(res.display || {}), spilled: path || undefined } };
+  const cut = spillText(res.result, path);
+  const sections = tool === 'use_skill' && cut.spilled ? sectionList(res.result, path) : '';
+  return { ...res, result: cut.text + sections, display: { ...(res.display || {}), spilled: path || undefined } };
 }
 
 async function runToolInner(call, ctx) {
@@ -917,6 +949,10 @@ async function runToolInner(call, ctx) {
       }
       case 'local_network':
         return await runLanTool(args, ctx);
+      case 'saved_keys':
+        return await runKeysTool(args, ctx);
+      case 'api_request':
+        return await runApiRequest(args, ctx, { save: w && ((p, bytes) => wsPut(w, p, bytes)) });
       case 'fetch_url': {
         const asked = (Array.isArray(args.urls) ? args.urls : [args.urls || args.url]).filter(Boolean).map(String);
         const urls = asked.slice(0, 5);
@@ -1126,6 +1162,25 @@ async function runToolInner(call, ctx) {
           display: { path: shown.map((x) => x.name).join(', '), shown, ...(caption ? { caption } : {}) },
         };
       }
+      case 'send_voice':
+      case 'send_audio': {
+        const say = String(args.text || '').trim();
+        const p = String(args.path || '').trim();
+        if (!say && !p) throw new Error('Give path: the sound file to send.');
+        if (!p) {
+          if (say.length > 1500) throw new Error(`A voice message is at most 1500 characters (this is ${say.length}): shorten it.`);
+          return { ok: true, result: 'Sent: the voice message is under your reply. Do not repeat its words in your text.', display: { path: say.slice(0, 60), clip: { text: say } } };
+        }
+        if (!AUDIO_EXT.test(p)) throw new Error('path must be a sound file: wav, mp3, m4a, aac, ogg, opus, flac or webm.');
+        const { bytes, why } = await readImageFile(p, ctx, w);
+        if (!bytes) return { ok: false, result: `Not sent: ${p} (${why}).`, display: { error: why } };
+        if (bytes.length > 20e6) return { ok: false, result: `Not sent: ${p} is bigger than 20 MB. Make it shorter or an mp3.`, display: { error: 'too big' } };
+        // played from the chat's files: one from elsewhere is copied there
+        let file = cleanPath(p);
+        if (w && w.files[file]?.data !== bytes) file = wsPut(w, `audio/${p.split('/').pop()}`, bytes);
+        if (!w) return { ok: false, result: 'Not sent: this chat has no files to keep the sound in.', display: { error: 'no workspace' } };
+        return { ok: true, result: `Sent: ${p.split('/').pop()} is under your reply, with a player. Do not paste its path as well.`, display: { path: p, clip: { path: file, name: p.split('/').pop() } } };
+      }
       case 'view_images': {
         const raw = Array.isArray(args.paths) ? args.paths : args.paths ? [args.paths] : [];
         // an absolute path outside /workspace is a file in the Linux shell (a clone under /root…): read it from there
@@ -1232,12 +1287,14 @@ async function runToolInner(call, ctx) {
           if (sr) return sr;
           const mm = await runMcpManageTool(call.name, args, ctx);
           if (mm) return mm;
+          const ac = await runAppControlTool(call.name, args, ctx);
+          if (ac) return ac;
         }
         if (call.name === 'save_mod' || call.name === 'list_mods' || call.name === 'read_mod') {
           const r = await runModAuthorTool(call.name, args, ctx);
           if (r) return r;
         }
-        if (call.name === 'roleplay_presets' || call.name === 'test_roleplay_reply' || call.name === 'list_personas' || call.name === 'read_persona' || call.name === 'picture_settings' || call.name === 'edit_persona' || call.name === 'edit_lorebook' || call.name === 'save_character' || call.name === 'save_lorebook' || call.name === 'save_persona') return await runCreatorTool(call.name, args, ctx, { shrinkImage, imageFile: (p) => personaPicture(p, ctx, w), imageBytes: (p) => pictureBytes(p, ctx, w) });
+        if (call.name === 'roleplay_presets' || call.name === 'test_roleplay_reply' || call.name === 'list_personas' || call.name === 'read_persona' || call.name === 'picture_settings' || call.name === 'edit_persona' || call.name === 'edit_lorebook' || call.name === 'save_character' || call.name === 'save_lorebook' || call.name === 'read_stage' || call.name === 'save_stage' || call.name === 'save_persona') return await runCreatorTool(call.name, args, ctx, { shrinkImage, imageFile: (p) => personaPicture(p, ctx, w), imageBytes: (p) => pictureBytes(p, ctx, w) });
         if (call.name === 'deep_research')
           return await runDeepResearch({ ...args }, { ...ctx, saveReport: w ? (path, text) => wsPut(w, path, text, { by: 'deep_research' }) : null }, async (name, a) => {
             // its searches and page reads follow your permissions like any other call
@@ -1252,6 +1309,7 @@ async function runToolInner(call, ctx) {
         if (call.name === 'preview_page') return await runPreviewPage(args, ctx, w);
         if (call.name === 'delegate') return await runDelegate(args, ctx);
         if (call.name === 'claude_code') return await runClaudeCodeTool(args, ctx);
+        if (call.name === 'antigravity') return await runClaudeCodeTool(args, ctx, ANTIGRAVITY);
         if (call.name === 'goal') return runGoalTool(args, ctx);
         if (call.name === 'advisor') return await runAdvisorTool(args, ctx);
         if (call.name === 'propose_plan') return await runProposePlan(args, ctx);
@@ -1419,6 +1477,8 @@ export const TOOL_LABELS = {
   web_search: ['🔍', 'Searched'],
   fetch_url: ['🌐', 'Read'],
   local_network: ['🏠', 'Local network'],
+  saved_keys: ['🔑', 'Saved keys'],
+  api_request: ['🔑', 'Request with a saved key'],
   run_python: ['🐍', 'Ran Python'],
   list_files: ['📁', 'Listed files'],
   read_file: ['📄', 'Read file'],
@@ -1465,6 +1525,7 @@ export const TOOL_LABELS = {
   ask_user: ['❓', 'Asked you'],
   delegate: ['🤝', 'Asked a helper'],
   claude_code: ['💻', 'Claude Code'],
+  antigravity: ['🪐', 'Antigravity'],
   browser: ['🧭', 'Browser'],
   preview_page: ['🖼', 'Previewed the page'],
   list_personas: ['🎭', 'Looked at personas'],
@@ -1476,13 +1537,19 @@ export const TOOL_LABELS = {
   edit_lorebook: ['📚', 'Changed a lorebook'],
   save_character: ['🎭', 'Made a character'],
   save_lorebook: ['📖', 'Made a lorebook'],
+  read_stage: ['🎭', 'Read a stage'],
+  save_stage: ['🎭', 'Made a stage'],
   save_persona: ['🧑‍🎨', 'Made a persona'],
   shortcuts: ['⚡', 'Shortcuts'],
   manage_mcp: ['🔌', 'MCP servers'],
+  app_settings: ['⚙️', 'App settings'],
+  manage_chats: ['🗂', 'Chat list'],
   use_skill: ['📚', 'Used skill'],
   save_skill: ['📚', 'Saved a skill'],
   phone_folder: ['📱', 'Phone folder'],
   show_image: ['🖼', 'Showed you'],
+  send_voice: ['🎤', 'Sent a voice message'],
+  send_audio: ['🎵', 'Sent a sound'],
   make_image: ['🎨', 'Made a picture'],
   phone_list: ['📱', 'Looked in phone folder'],
   phone_read: ['📱', 'Read from phone'],

@@ -105,6 +105,10 @@ public class KeepAlivePlugin extends Plugin {
         r.put("startedAt", GenerationService.startedAt);
         r.put("lastStop", GenerationService.lastStop);
         r.put("lastStopAt", GenerationService.lastStopAt);
+        long[] stood = GenerationService.stalls.read();
+        r.put("frozenMs", stood[0]);
+        r.put("asleepMs", stood[1]);
+        r.put("stallAt", stood[2]);
         r.put("notifications", enabled());
         android.os.PowerManager pm = (android.os.PowerManager) getContext().getSystemService(android.content.Context.POWER_SERVICE);
         r.put("batteryFree", pm != null && pm.isIgnoringBatteryOptimizations(getContext().getPackageName()));

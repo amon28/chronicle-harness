@@ -8,7 +8,6 @@ import * as fs from './shellfs.js';
 import { cleanPath } from './sandbox.js';
 
 export const SITE_HOST = 'workspace.localhost';
-export const SITE_ORIGIN = 'https://' + SITE_HOST;
 
 /** Each chat's site is its own origin – https://c1k2j3.workspace.localhost/ – so localStorage, sessionStorage,
  *  cookies and IndexedDB are per chat: a login in one chat's site never shows up in another's, even when both

@@ -512,6 +512,8 @@ export const unloadLocal = () => {
   changed();
   return Promise.all([LocalLlm?.unload().catch(() => {}), Llama?.unload().catch(() => {})]).then(() => {});
 };
+/** A chat was deleted (decision 562): the memory the engine kept of chats goes with it. */
+export const forgetKeptChats = () => Llama?.forgetKept?.()?.catch?.(() => {});
 let beforeNative = null;
 /** Called before a phone model runs (decision 293): the image engine lets go of its memory first. */
 export const setBeforeNative = (fn) => (beforeNative = fn);

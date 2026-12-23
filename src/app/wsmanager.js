@@ -7,7 +7,7 @@
 // A path bar (tap a part to go there, ‹ goes up), a slim storage line, grid or list view (remembered), search and
 // sort, and a long press (or Select) to pick several.
 import { fmtBytes } from '../files.js';
-import { cleanPath, getWorkspace, looksText, bytesToText, saveWorkspace, wsDelete, wsListing, wsPut, workspaceListing, workspaceSummaries } from '../sandbox.js';
+import { cleanPath, getWorkspace, getWorkspaceById, looksText, bytesToText, saveWorkspace, wsDelete, wsListing, wsPut, workspaceListing, workspaceSummaries } from '../sandbox.js';
 import { canExportLinux, canUsePhoneFolder, exportLinuxFile, listFolder, readPhoneFile, writePhoneFile } from '../phonefolder.js';
 import { KEY_NAME, LIST_CAP, VIEW_MAX, COPY_MAX_BYTES, COPY_MAX_FILES, errorText, folderSizes, isHidden, linuxReady, listDir, normPath, parentOf, planFolderCopy, planPickedCopy, readLinuxFile, statPath } from '../linuxfiles.js';
 import { openDrawer, openSheet, selectConv } from './chatlist.js';
@@ -239,7 +239,7 @@ async function renderWs(mine) {
   const q = query.trim().toLowerCase();
   if (scope && !sums.some((s) => s.id === scope.id)) scope = null;
   // the chat being browsed: its own files, with bytes (thumbnails, share, delete)
-  const cur = scope ? { id: scope.id, w: await getWorkspace(scope.id) } : null;
+  const cur = scope ? { id: scope.id, w: await getWorkspaceById(scope.id) } : null;
   if (cur) cur.files = wsListing(cur.w);
   // a search reads file lists only, never the bytes of chats that are not open
   let hits = null;
@@ -402,8 +402,8 @@ function remember(path, sizes) {
 let placesCache = null; // read once per visit to Files
 async function places() {
   const set = ['/root'];
-  for (const id of [state.current?.id, scope?.id].filter(Boolean)) {
-    const w = await getWorkspace(id).catch(() => null);
+  for (const get of [state.current && (() => getWorkspace(state.current.id)), scope && (() => getWorkspaceById(scope.id))].filter(Boolean)) {
+    const w = await get().catch(() => null);
     for (const p of (w?.shellPlaces || []).slice().reverse()) if (!set.includes(p) && !isHidden(p)) set.push(p);
   }
   if (!set.includes('/tmp')) set.push('/tmp');
@@ -816,7 +816,7 @@ function go(s) {
 /** [name, bytes] of the selected files in the current place (folders: the files in them, workspaces and phone only). */
 async function selectedFiles() {
   if (loc === 'ws') {
-    const w = await getWorkspace(scope.id);
+    const w = await getWorkspaceById(scope.id);
     return Object.keys(w.files).filter(underPicked).map((p) => [p, w.files[p].data]);
   }
   if (loc === 'phone') {
@@ -976,7 +976,7 @@ $('#wsm-tochat').onclick = async () => {
   }
 };
 $('#wsm-del').onclick = async () => {
-  const w = await getWorkspace(scope.id);
+  const w = await getWorkspaceById(scope.id);
   const paths = Object.keys(w.files).filter(underPicked);
   if (!paths.length || !confirm(`Delete ${plural(paths.length, 'file')}? This can't be undone.`)) return;
   for (const p of paths) wsDelete(w, p);

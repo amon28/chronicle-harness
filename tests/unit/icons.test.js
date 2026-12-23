@@ -59,3 +59,18 @@ describe('symbols Android draws as colour emoji', () => {
     await setIconPack('line');
   });
 });
+
+// decision 595: 👻 and 🪐 stayed colour emoji in every pack: new labels had been written without an icon
+describe('every emoji the interface labels something with has an icon', () => {
+  it('in index.html, and in the names of tools and permissions', async () => {
+    const { readFileSync } = await import('node:fs');
+    await setIconPack('line');
+    const missing = new Set();
+    // faces and coloured dots say something by their look, they are not labels
+    const MEANT = new Set(['😊', '◻']);
+    const html = readFileSync('index.html', 'utf8').replace(/<!--[\s\S]*?-->/g, '');
+    const src = ['src/permissions.js', 'src/toolset.js'].map((f) => readFileSync(f, 'utf8').replace(/^\s*\/\/.*$/gm, '')).join('\n');
+    for (const m of (html + src).matchAll(/\p{Extended_Pictographic}/gu)) if (!iconFor(m[0]) && !MEANT.has(m[0])) missing.add(m[0]);
+    expect([...missing]).toEqual([]);
+  });
+});

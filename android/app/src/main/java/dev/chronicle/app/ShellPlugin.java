@@ -44,7 +44,9 @@ public class ShellPlugin extends Plugin {
         String mounts = ""; // the bind spec this shell was started with; a different one needs a new shell
         PluginCall pending;
         Runnable timeout;
+        final Object writing = new Object(); // one command's script at a time into `in`
     }
+    private volatile boolean removing; // Linux is being deleted: nothing starts in it
 
     static File linuxDirOf(Context c) {
         return new File(c.getFilesDir(), "linux");
@@ -112,6 +114,7 @@ public class ShellPlugin extends Plugin {
     }
 
     private boolean hasRootfs() {
+        if (removing) return false;
         return new File(rootfs(), "bin/busybox").exists() || new File(rootfs(), "bin/sh").exists();
     }
 
@@ -348,10 +351,28 @@ public class ShellPlugin extends Plugin {
 
     @PluginMethod
     public void uninstall(PluginCall call) {
-        for (Sh s : shells.values()) if (s.p != null) s.p.destroyForcibly();
-        shells.clear();
-        deleteTree(linuxDir());
-        call.resolve();
+        if (removing) {
+            call.reject("Linux is already being removed");
+            return;
+        }
+        removing = true;
+        // on a thread of its own: a system with many files takes a while, and every other call of the app waited for it
+        new Thread(() -> {
+            try {
+                synchronized (shells) {
+                    for (Sh s : shells.values()) if (s.p != null) s.p.destroyForcibly();
+                    shells.clear();
+                }
+                for (Process p : ptys.values()) p.destroyForcibly();
+                ptys.clear();
+                deleteTree(linuxDir());
+                removing = false;
+                call.resolve();
+            } catch (Throwable t) {
+                removing = false;
+                call.reject("Could not remove Linux: " + t.getMessage());
+            }
+        }, "linux-remove").start();
     }
 
     /** "host:guest;host:guest" -> the binds that exist and are readable. Anything else is ignored, never guessed. */
@@ -565,6 +586,7 @@ public class ShellPlugin extends Plugin {
                     }
                 }
                 final Sh sh = s;
+                final String script;
                 synchronized (sh) {
                     if (sh.pending != null) {
                         call.reject("The previous command in this shell is still running");
@@ -597,9 +619,25 @@ public class ShellPlugin extends Plugin {
                         }
                     };
                     ui.postDelayed(sh.timeout, timeoutMs);
-                    String script = cmd + "\necho " + sh.marker + "$?__\n";
-                    sh.in.write(script.getBytes(StandardCharsets.UTF_8));
-                    sh.in.flush();
+                    script = cmd + "\necho " + sh.marker + "$?__\n";
+                }
+                // outside the lock its output is read under: a script longer than the pipe waits for the shell to take it,
+                // and the shell waits for its output to be read – with the lock held neither went on, and the timeout
+                // stopped the screen's thread too
+                try {
+                    synchronized (sh.writing) {
+                        sh.in.write(script.getBytes(StandardCharsets.UTF_8));
+                        sh.in.flush();
+                    }
+                } catch (java.io.IOException e) {
+                    // the shell ended meanwhile: not left "busy". Its end may have answered this call already
+                    synchronized (sh) {
+                        if (sh.pending != call) return;
+                        sh.pending = null;
+                        sh.marker = null;
+                        if (sh.timeout != null) ui.removeCallbacks(sh.timeout);
+                    }
+                    throw e;
                 }
             } catch (Throwable t) {
                 call.reject("Could not run the command: " + t.getMessage());

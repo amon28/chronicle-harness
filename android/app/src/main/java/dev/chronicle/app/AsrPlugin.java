@@ -72,7 +72,10 @@ public class AsrPlugin extends Plugin {
     static native float[] nativeResample(long h, float[] in, int n);
 
     // where (decision 484): 0 CPU · 1 all on the NPU · 2 hearing on the GPU, text on the CPU · 3 hearing on the NPU, text on the CPU
-    static native String nativeTranscribe(String model, String mmproj, String pcmPath, String language, String kind, String words, int threads, int where, Object callback);
+    static native String nativeTranscribe(String model, String mmproj, String pcmPath, String language, String kind, String words, int threads, int where, double fromS, Object callback);
+
+    /** A new run: a Stop from here on counts, also while the model loads (decision 565). Then look whether it was stopped before. */
+    static native void nativeBegin();
 
     static native void nativeCancel();
 
@@ -99,15 +102,26 @@ public class AsrPlugin extends Plugin {
 
     private synchronized boolean ensureLib() {
         if (libLoaded) return true;
+        libError = loadLib(getContext(), getContext().getFilesDir());
+        libLoaded = libError.isEmpty();
+        return libLoaded;
+    }
+
+    /** The engine's library and the CPU backends for this chip (once per process, whoever asks first): "" or why not. */
+    static synchronized String loadLib(android.content.Context c, File state) {
         try {
             System.loadLibrary("chronicle_llama");
-            // the CPU backends for this chip, as for the chat models (once per process, whoever asks first)
-            LlamaPlugin.nativeInit(getContext().getApplicationInfo().nativeLibraryDir, getContext().getFilesDir().getAbsolutePath());
-            libLoaded = true;
+            // the GPU's compiled kernels kept between loads, as for the chat models (decision 562: speech did not say where,
+            // and llama.cpp's own place is one an app cannot write)
+            try {
+                android.system.Os.setenv("GGML_OPENCL_KERNEL_CACHE_DIR", new File(c.getCacheDir(), "cl-kernels").getAbsolutePath(), true);
+            } catch (Exception ignored) {
+            }
+            LlamaPlugin.nativeInit(c.getApplicationInfo().nativeLibraryDir, state.getAbsolutePath());
+            return "";
         } catch (Throwable e) {
-            libError = String.valueOf(e.getMessage());
+            return String.valueOf(e.getMessage());
         }
-        return libLoaded;
     }
 
     @PluginMethod
@@ -271,6 +285,8 @@ public class AsrPlugin extends Plugin {
 
     private void stopNow() {
         if (libLoaded) nativeCancel();
+        HearRun h = hearRun;
+        if (h != null) h.cancel();
         Process p = npuProc;
         if (p != null) p.destroyForcibly();
         synchronized (convLock) {
@@ -285,6 +301,9 @@ public class AsrPlugin extends Plugin {
 
     private void run(PluginCall call, String id, String source, String folder, String language, String kind, String words, String runtime, String backend) {
         activeId = id;
+        // a recording decoded for a run the app did not live to end (230 MB an hour of sound; one run at a time) – decision 565
+        File[] left = getContext().getCacheDir().listFiles((dir, n) -> n.startsWith("asr-") && (n.endsWith(".f32") || n.endsWith(".wav")));
+        if (left != null) for (File f : left) f.delete();
         File pcm = new File(getContext().getCacheDir(), "asr-" + Math.abs(id.hashCode()) + ".f32");
         try {
             if (cancelled.remove(id)) {
@@ -304,6 +323,11 @@ public class AsrPlugin extends Plugin {
                 call.resolve(new JSObject().put("cancelled", true).put("seconds", seconds));
                 return;
             }
+            nativeBegin();
+            if (cancelled.contains(id)) { // between the look above and now
+                call.resolve(new JSObject().put("cancelled", true).put("seconds", seconds));
+                return;
+            }
             progress(id, "loading", 0, seconds);
             int threads = Math.max(2, LlamaPlugin.fastCores());
             if (litert) {
@@ -314,9 +338,29 @@ public class AsrPlugin extends Plugin {
                 call.resolve(runNpu(id, model, mmproj, pcm, seconds, language, kind).put("readMs", readMs));
                 return;
             }
+            if ("gpu-hear".equals(backend)) {
+                call.resolve(runHear(id, folder, model, mmproj, pcm, language, kind, words, threads).put("readMs", readMs));
+                return;
+            }
+            LlamaPlugin.noteSpeech(getContext(), folder, backend.startsWith("npu") ? "npu" : "cpu"); // decision 562
             if ("npu".equals(backend) || "npu-hear".equals(backend)) LlamaPlugin.applyNpuMath(getContext(), ""); // the chat's choice (decision 429)
-            int whereCode = "npu".equals(backend) ? 1 : "gpu-hear".equals(backend) ? 2 : "npu-hear".equals(backend) ? 3 : 0;
-            String out = nativeTranscribe(model.getAbsolutePath(), mmproj.getAbsolutePath(), pcm.getAbsolutePath(), language, kind, words, threads, whereCode, new Pieces(id));
+            int whereCode = "npu".equals(backend) ? 1 : "npu-hear".equals(backend) ? 3 : 0;
+            String out = nativeTranscribe(model.getAbsolutePath(), mmproj.getAbsolutePath(), pcm.getAbsolutePath(), language, kind, words, threads, whereCode, 0, new Pieces(id));
+            call.resolve(answer(out).put("readMs", readMs));
+        } catch (Throwable e) {
+            // decision 471: an Error too (LiteRT-LM's LinkageError, OutOfMemoryError) – the call was left unanswered, and the
+            // page kept waiting with Start hidden until the app restarted
+            call.reject(String.valueOf(e.getMessage()));
+        } finally {
+            LlamaPlugin.speechDone(getContext());
+            pcm.delete();
+            cancelled.remove(id);
+            activeId = "";
+        }
+    }
+
+    /** The engine's answer as the page gets it; its error thrown. */
+    private static JSObject answer(String out) throws Exception {
             JSONObject j = new JSONObject(out);
             if (j.has("error")) throw new Exception(j.getString("error"));
             // where it ran, as the engine says: "cpu", "npu (HTP0)", or "cpu (why the NPU was not used)"
@@ -327,16 +371,146 @@ public class AsrPlugin extends Plugin {
             r.put("backend", where.startsWith("npu") ? "npu" : where.startsWith("cpu+gpu") ? "gpu-hear" : where.startsWith("cpu+npu") ? "npu-hear" : "cpu");
             if (where.startsWith("cpu+")) r.put("device", where.substring(where.indexOf('(') + 1, where.length() - 1));
             if (where.startsWith("cpu (")) r.put("fallback", where.substring(5, where.length() - 1));
-            r.put("readMs", readMs);
-            call.resolve(r);
-        } catch (Throwable e) {
-            // decision 471: an Error too (LiteRT-LM's LinkageError, OutOfMemoryError) – the call was left unanswered, and the
-            // page kept waiting with Start hidden until the app restarted
-            call.reject(String.valueOf(e.getMessage()));
+            return r;
+    }
+
+    // ---------- heard on the GPU, in a process of its own (decision 562) ----------
+
+    /** No piece and no answer for this long: the GPU hangs. The first run compiles its programs, which takes a while. */
+    static final long HEAR_STALL_MS = 180000;
+    private volatile HearRun hearRun = null;
+
+    /** One recording in HearService's process: its messages, and whether that process ended. */
+    private class HearRun implements android.content.ServiceConnection {
+        final java.util.concurrent.LinkedBlockingQueue<android.os.Message> got = new java.util.concurrent.LinkedBlockingQueue<>();
+        final android.os.HandlerThread thread = new android.os.HandlerThread("hear-replies");
+        final android.os.Messenger back;
+        final android.os.Bundle start;
+        volatile android.os.Messenger to = null;
+        volatile long cancelledAt = 0;
+
+        HearRun(android.os.Bundle start) {
+            this.start = start;
+            thread.start();
+            back = new android.os.Messenger(new android.os.Handler(thread.getLooper()) {
+                @Override
+                public void handleMessage(android.os.Message m) {
+                    got.add(android.os.Message.obtain(m));
+                }
+            });
+        }
+
+        @Override
+        public void onServiceConnected(android.content.ComponentName n, android.os.IBinder b) {
+            if (to != null) return; // Android started the process again after it ended: this run is over
+            to = new android.os.Messenger(b);
+            android.os.Message m = android.os.Message.obtain(null, HearService.START);
+            m.setData(start);
+            m.replyTo = back;
+            try {
+                to.send(m);
+                if (cancelledAt > 0) HearService.send(to, HearService.CANCEL, new android.os.Bundle()); // stopped before it was there
+            } catch (android.os.RemoteException e) {
+                ended();
+            }
+        }
+
+        @Override
+        public void onServiceDisconnected(android.content.ComponentName n) {
+            ended();
+        }
+
+        /** After the messages it sent before it ended, which come through the same thread. */
+        void ended() {
+            new android.os.Handler(thread.getLooper()).post(() -> got.add(android.os.Message.obtain(null, 0)));
+        }
+
+        void cancel() {
+            cancelledAt = System.currentTimeMillis();
+            android.os.Messenger t = to;
+            if (t != null) HearService.send(t, HearService.CANCEL, new android.os.Bundle());
+        }
+    }
+
+    /** The audio heard on the GPU; when that process ends or hangs, the CPU goes on from the pieces already written. */
+    private JSObject runHear(String id, String folder, File model, File mmproj, File pcm, String language, String kind, String words, int threads) throws Exception {
+        final long t0 = System.currentTimeMillis();
+        File state = HearService.stateDir(getContext());
+        new File(state, "llama-abort").delete();
+        new File(state, "llama-last-error").delete();
+        android.os.Bundle b = new android.os.Bundle();
+        b.putString("model", model.getAbsolutePath());
+        b.putString("mmproj", mmproj.getAbsolutePath());
+        b.putString("pcm", pcm.getAbsolutePath());
+        b.putString("language", language);
+        b.putString("kind", kind);
+        b.putString("words", words);
+        b.putInt("threads", threads);
+        final double[] written = {0}; // up to where the GPU's run wrote: the CPU starts there (decision 565)
+        final Pieces pieces = new Pieces(id);
+        final HearRun run = new HearRun(b);
+        String out = null, why = "";
+        int pid = 0;
+        hearRun = run;
+        boolean bound = false;
+        try {
+            // (its own thread for the answers: this one waits here)
+            bound = getContext().bindService(new Intent(getContext(), HearService.class), run, android.content.Context.BIND_AUTO_CREATE | android.content.Context.BIND_IMPORTANT);
+            if (!bound) why = "its process could not be started";
+            long last = System.currentTimeMillis();
+            while (bound && out == null && why.isEmpty()) {
+                if (cancelled.contains(id) && run.cancelledAt == 0) run.cancel(); // stopped before this run was there to be told
+                android.os.Message m = got(run);
+                long now = System.currentTimeMillis();
+                if (m == null) {
+                    if (run.cancelledAt > 0 && now - run.cancelledAt > 10000) out = "{\"cancelled\":true}"; // hung: it is ended below
+                    else if (now - last > HEAR_STALL_MS) why = "it did not answer for " + HEAR_STALL_MS / 60000 + " minutes";
+                    if ((out != null || !why.isEmpty()) && pid > 0) android.os.Process.killProcess(pid);
+                    continue;
+                }
+                last = now;
+                android.os.Bundle d = m.peekData();
+                if (m.what == HearService.READY) pid = d.getInt("pid");
+                else if (m.what == HearService.PIECE) {
+                    written[0] = d.getDouble("end");
+                    pieces.onPiece(d.getDouble("start"), d.getDouble("end"), d.getByteArray("language"), d.getByteArray("text"));
+                } else if (m.what == HearService.DONE) out = d.getString("out", "{}");
+                else why = "its process closed"; // 0: the connection dropped
+            }
         } finally {
-            pcm.delete();
-            cancelled.remove(id);
-            activeId = "";
+            hearRun = null;
+            if (bound) getContext().unbindService(run);
+            run.thread.quitSafely();
+        }
+        if (out != null) return answer(out);
+        if (run.cancelledAt > 0) return answer("{\"cancelled\":true}");
+        String abort = small(new File(state, "llama-abort"));
+        String said = GpuExit.lastWords(abort, small(new File(state, "llama-last-error")));
+        LlamaPlugin.addEnded(getContext(), new JSONObject().put("pid", pid).put("model", folder).put("where", "gpu").put("phase", "hearing").put("since", t0).put("said", said).put("aborted", !abort.trim().isEmpty()));
+        nativeBegin();
+        if (cancelled.contains(id)) return answer("{\"cancelled\":true}");
+        LlamaPlugin.noteSpeech(getContext(), folder, "cpu");
+        String cpu = nativeTranscribe(model.getAbsolutePath(), mmproj.getAbsolutePath(), pcm.getAbsolutePath(), language, kind, words, threads, 0, written[0], pieces);
+        JSObject r = answer(cpu);
+        r.put("seconds", written[0] + r.optDouble("seconds", 0));
+        r.put("ms", System.currentTimeMillis() - t0);
+        String note = "the GPU part failed – " + why + (said.isEmpty() ? "" : "; llama.cpp said: " + said);
+        r.put("fallback", note);
+        // decision 563: where it was, from Android's record of the crash (kept by now: the CPU ran in between)
+        String trace = PhonePlugin.nativeCrash(getContext(), pid);
+        r.put("gpuFailed", trace.isEmpty() ? note : note + "\n" + trace);
+        return r;
+    }
+
+    private static android.os.Message got(HearRun run) throws InterruptedException {
+        return run.got.poll(1, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    private static String small(File f) {
+        try {
+            return f.exists() && f.length() < 8192 ? new String(java.nio.file.Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8) : "";
+        } catch (Exception e) {
+            return "";
         }
     }
 

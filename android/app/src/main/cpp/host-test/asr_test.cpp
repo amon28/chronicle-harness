@@ -108,6 +108,24 @@ static void pure_checks() {
         CHECK(squeeze_pauses(sp.data(), 2 * RATE, 0.005f, none) == 0 && none.empty()); // no pause: untouched
     }
 
+    {
+        // decision 563: next to no text for a long piece – heard again in pieces of about 8 s, then 4; never for good text
+        CHECK(tuning("soft").piece_s == 8 && tuning("talk").piece_s == 30);
+        const size_t a = 10 * RATE, b = 40 * RATE;
+        auto e = hear_again(pcm.data(), a, b, "あ。", 0);
+        CHECK(e.size() >= 3 && e.back() == b && e[0] > a);
+        size_t prev = a;
+        for (size_t x : e) {
+            CHECK(x > prev && x - prev <= (size_t) 10 * RATE);
+            prev = x;
+        }
+        CHECK(hear_again(pcm.data(), a, a + 8 * RATE, "あ", 1).size() == 2);
+        CHECK(hear_again(pcm.data(), a, a + 8 * RATE, "あ", 2).empty()); // cut twice already
+        CHECK(hear_again(pcm.data(), a, a + 5 * RATE, "あ", 0).empty()); // short
+        CHECK(hear_again(pcm.data(), a, b, "Good evening everyone and welcome.", 0).empty());
+        CHECK(!hear_again(pcm.data(), a, b, "", 0).empty() && hear_again(pcm.data(), a, a + 8 * RATE, "", 1).empty());
+    }
+
     std::vector<float> quiet(RATE * 3, 0.001f);
     CHECK(is_silent(quiet.data(), quiet.size()));
     CHECK(!is_silent(pcm.data(), RATE * 3));
@@ -156,6 +174,8 @@ int main(int argc, char **argv) {
     if (argc > 5) o.kind = argv[5];
     if (argc > 6) o.words = argv[6];
     o.lanes = lanes;
+    if (const char *f = getenv("ASR_FROM")) o.from_s = atof(f); // decision 565: begin there
+    if (getenv("ASR_STOPPED")) cancel(a); // … or be stopped before it began
     if (argc > 8) o.piece_s = std::max(2, atoi(argv[8]));
     if (argc > 9) o.squeeze = atoi(argv[9]) != 0; // decision 474: 0 reads the long pauses too
 

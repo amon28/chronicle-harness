@@ -56,8 +56,13 @@ function trimCache() {
   }
 }
 
-export async function getWorkspace(chatId) {
-  const convId = wsKey(chatId); // decision 546: the workspace it uses – its own, or another chat's
+/** The workspace a chat works in: its own, or another one it was switched to (decision 546). */
+export const getWorkspace = (chatId) => getWorkspaceById(wsKey(chatId));
+/**
+ * A workspace by its own id, whatever the chat of that id works in now (decision 559: a chat's own files, kept after it
+ * switched, were taken for the ones it works in – Storage copied those out and deleted the others).
+ */
+export async function getWorkspaceById(convId) {
   if (cache.has(convId)) {
     const w = cache.get(convId);
     cache.delete(convId); // the newest used goes last
@@ -302,7 +307,7 @@ export async function sweepShots(ttl, now = Date.now()) {
   let n = 0;
   for (const id of await workspaces.ids().catch(() => [])) {
     if (!cache.has(id) && !expiredShots(await workspaceListing(id), ttl, now).length) continue;
-    const w = await getWorkspace(id).catch(() => null);
+    const w = await getWorkspaceById(id).catch(() => null);
     if (!w) continue;
     const old = expiredShots(w.files, ttl, now);
     for (const p of old) wsDelete(w, p, { exact: true });
@@ -328,6 +333,9 @@ export const snapshotFiles = (w) => ({ ...w.files });
 const MAX_CHECKPOINTS = 12;
 const MAX_CHECKPOINT_BYTES = 60 * 1024 * 1024;
 
+const MAX_STEP_BYTES = 10 * 1024 * 1024;
+const stepBytes = (steps) => [...new Set((steps || []).flatMap((s) => s.changes.map((c) => c.before)))].reduce((n, b) => n + (b?.data?.byteLength || 0), 0);
+
 /** Compare the workspace with the snapshot taken before a turn; keep what changed so it can be undone. */
 export function recordCheckpoint(w, before, extra = {}) {
   const changes = [];
@@ -338,11 +346,13 @@ export function recordCheckpoint(w, before, extra = {}) {
   }
   const phone = (extra.phone || []).filter(Boolean);
   if (!changes.length && !phone.length) return null;
-  const ck = { id: 'ck_' + Math.random().toString(36).slice(2, 10), at: Date.now(), changes, ...(phone.length ? { phone, folder: extra.folder || null } : {}) };
+  // the versions between the steps (decision 593), while they are small enough to keep
+  const steps = extra.steps?.length && stepBytes(extra.steps) <= MAX_STEP_BYTES ? extra.steps : null;
+  const ck = { id: 'ck_' + Math.random().toString(36).slice(2, 10), at: Date.now(), changes, ...(steps ? { steps } : {}), ...(phone.length ? { phone, folder: extra.folder || null } : {}) };
   w.checkpoints = [ck, ...(w.checkpoints || [])];
   let bytes = 0;
   w.checkpoints = w.checkpoints.filter((c, i) => {
-    bytes += c.changes.reduce((n, x) => n + (x.before?.data?.byteLength || 0), 0) + (c.phone || []).reduce((n, x) => n + (x.before?.byteLength || 0), 0);
+    bytes += stepBytes(c.steps) + c.changes.reduce((n, x) => n + (x.before?.data?.byteLength || 0), 0) + (c.phone || []).reduce((n, x) => n + (x.before?.byteLength || 0), 0);
     return i < MAX_CHECKPOINTS && (i === 0 || bytes <= MAX_CHECKPOINT_BYTES);
   });
   saveWorkspace(w);

@@ -2,7 +2,7 @@
 
 Chronicle is an Android app for chatting with AI models, roleplaying with characters, and running an AI agent on your phone: it can search the web, read and write files, run Python and Linux commands, use MCP servers and drive a browser.
 
-It is a personal, unofficial project. It is not affiliated with Anthropic, OpenCode or any model provider.
+It is a personal, unofficial project. It is not affiliated with Anthropic, Google, OpenCode or any model provider.
 
 ## Why I made it
 
@@ -17,6 +17,8 @@ The app can also *use* Claude:
 
 - **With an Anthropic API key**, Claude models run inside Chronicle's own agent, billed to that key.
 - **With Claude Code**, installed in the app's built-in Linux and signed in with your own Claude account, Chronicle can hand coding work to it. Chronicle never reads or copies Claude Code's sign-in.
+
+**Google Antigravity** works the same way: the official, unmodified Antigravity CLI in the built-in Linux, signed in by you, driven over the Agent Client Protocol.
 
 You don't need Claude at all: any OpenAI-compatible provider works, and the app started out around [OpenCode Go](https://opencode.ai).
 
@@ -36,7 +38,13 @@ You don't need Claude at all: any OpenAI-compatible provider works, and the app 
 - files on your computer: folders you share with a small script (`scripts/pc-files.py`), read-only unless you allow saving
 - the phone's calendar, contacts, places and notifications, each asking first
 - helper agents on cheaper models
+- API keys and passwords it can use without seeing them, each only for the addresses you name
+- type and lint errors after its edits, your GitHub Actions runs followed, and a timeline of every step with replay from any of them
 - plan mode, hooks, `AGENTS.md`/`CLAUDE.md` project instructions, undo and rewind
+
+**Mods and stages.** Small sandboxed scripts add buttons, panels, commands and services to the app, and a stage gives a roleplay its own live screen. Agents can write them; you see the code and its permissions before anything is installed.
+
+**Voice.** Speech to text on the phone, hands-free conversations, voices from the phone or ElevenLabs, and sound files with a playable waveform.
 
 **Models on the phone.** Chat models that run offline: any GGUF from Hugging Face on llama.cpp (on the CPU or the Adreno GPU) and LiteRT-LM models, with tools, thinking and a speed line under each reply.
 

@@ -9,6 +9,7 @@ import { openSheet } from './chatlist.js';
 import { canPty, canUseShell, LOGIN_SHELL, plain, runShell, shellStatus } from '../shell.js';
 import { MEM_SCRIPT, memText, parseMem } from '../memreport.js';
 import { AGENT_ID, DIR, NODE_MIN, agentEntry, autoMemoryCmd, parseCcSetting, authLabel, bridgeHealthy, bridgeState, ccExec, diagnoseBridge, cleanCwd, pollInstall, readStatus, setChatsMount, startBridge, startInstall, stopBridge } from '../claudecode.js';
+import { AGY_ID } from '../antigravity.js';
 import { ccSkills, syncCcSkills } from '../ccskills.js';
 import { hostPath } from '../shellfs.js';
 import { cache } from '../store.js';
@@ -262,6 +263,7 @@ hooks.ccSyncSkills = async () => {
  */
 let warming = null;
 hooks.ccWarm = (conv) => {
+  if (conv?.acp?.agentId === AGY_ID) return hooks.agyWarm?.(conv); // decision 589
   const cc = conv?.acp ? conv.acp.agentId === AGENT_ID : !!hooks.ccShown?.();
   // the background protection is held while a Claude Code chat is the open one: Android stopping the app's Linux
   // in the background kills every open session with it, and the next message pays the whole ladder again

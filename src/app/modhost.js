@@ -9,4 +9,8 @@ export const modHost = new ModHost({
   save: () => saveSettings(state.settings),
   toast: (t) => toast(t, 4000),
   onChange: () => hooks.modsChanged?.(),
+  app: (manifest, what, args) => hooks.modApp(manifest, what, args),
+  onRefresh: (id, name) => hooks.modRefresh?.(id, name),
+  onLog: (id) => hooks.modLogged?.(id),
+  ask: (prompt, system, manifest) => hooks.modAsk(prompt, system, manifest),
 });

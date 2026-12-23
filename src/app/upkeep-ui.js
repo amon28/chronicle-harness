@@ -1,6 +1,7 @@
 // On-device models' upkeep (decision 321, image phase E2): where downloads come from (Hugging Face or its mirror), a
 // cleaner for temporary files, the image engine's caches per model, and the logs – all in the Models sheet's
 // "Downloads and upkeep".
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { $, el, state, toast } from './core.js';
 import { saveSettings } from '../store.js';
 import { fmtBytes, SOURCES, tempLines } from '../ondevice.js';
@@ -75,10 +76,14 @@ async function clearCache(name, label, btn) {
   paintCaches();
 }
 
+const Phone = globalThis.__ocmPhone || (Capacitor.isNativePlatform() ? registerPlugin('Phone') : null);
 async function showLogs() {
   try {
     const r = await ctx.Dream.logs();
-    const text = `Chronicle – logs from ${new Date().toLocaleString()}\nThey stay on this phone unless you share them. Read them before you do: they may name models, files and errors, and the engine's lines may hold your prompts.\n\n== The image engine (since the app started) ==\n${(r?.engine || '').trim() || '(nothing yet – it has not run since the app started)'}\n\n== This app (Android's log, this app's lines only) ==\n${(r?.app || '').trim() || '(empty)'}\n`;
+    // decision 562: Android's records of the last native crashes – this process's own lines begin after them
+    const exits = await Phone?.lastExits?.().catch(() => null);
+    const crashes = (exits?.exits || []).filter((e) => e.native).map((e) => `-- ${new Date(e.at).toLocaleString()}${e.process ? ` (${e.process})` : ''}\n${e.native}`);
+    const text = `Chronicle – logs from ${new Date().toLocaleString()}\nThey stay on this phone unless you share them. Read them before you do: they may name models, files and errors, and the engine's lines may hold your prompts.\n\n== The image engine (since the app started) ==\n${(r?.engine || '').trim() || '(nothing yet – it has not run since the app started)'}\n\n== This app (Android's log, this app's lines only) ==\n${(r?.app || '').trim() || '(empty)'}\n\n== Native crashes Android recorded ==\n${crashes.join('\n\n') || '(none)'}\n`;
     openTextViewer(`chronicle-logs-${new Date().toISOString().slice(0, 10)}.txt`, text, '🧾 Logs');
   } catch (e) {
     toast(`Could not read the logs: ${e?.message || e}`);

@@ -22,6 +22,22 @@ export function backgroundNotice(start, status, since = 0) {
 /** Whether Android stopped the protection at its time limit since `seen` (shown once when the app is opened again). */
 export const pausedSince = (status, seen = 0) => !!status && status.lastStop === 'time limit' && (status.lastStopAt || 0) > seen;
 
+/**
+ * Work stood still while the app was in the background (decision 579): what kept it, from the phone's own count
+ * (KeepAlive.status before and after) and the page's longest pause. '' = nothing worth saying.
+ */
+export function stallNote(before, after, pageMs = 0) {
+  const grew = (k) => Math.max(0, (after?.[k] || 0) - (before?.[k] || 0));
+  const say = (ms) => (ms < 90000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60000)} min`);
+  const frozen = grew('frozenMs');
+  const asleep = grew('asleepMs');
+  if (frozen >= 10000)
+    return `Your phone froze Chronicle for ${say(frozen)} while it was working in the background. In the phone's battery settings, let Chronicle run in the background${after?.batteryFree === false ? ' (or Settings › Notifications & background › Run without battery limits)' : ''}.`;
+  if (asleep >= 10000) return `The phone slept for ${say(asleep)} while Chronicle was working, so the work waited.`;
+  if (pageMs >= 15000) return `Chronicle's page stood still for ${say(pageMs)} in the background, though the app itself was running.`;
+  return '';
+}
+
 /** doctor's Background row: { state, detail }. */
 export function backgroundRow(status, now = Date.now()) {
   if (!status) return { state: 'n/a', detail: 'only in the Android app' };
@@ -30,7 +46,8 @@ export function backgroundRow(status, now = Date.now()) {
     return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`;
   };
   const last = status.lastStop ? `last stop: ${status.lastStop}${status.lastStopAt ? ` (${ago(status.lastStopAt)})` : ''}` : 'not used yet in this app run';
-  const extras = [status.notifications === false ? 'notifications are off (no "reply finished" or "paused" notice)' : '', status.batteryFree === false ? 'battery optimisation is on (Android may pause it sooner)' : ''].filter(Boolean);
+  const stood = [status.frozenMs ? `the phone froze the app for ${Math.round(status.frozenMs / 1000)} s in all while it worked` : '', status.asleepMs ? `the phone slept ${Math.round(status.asleepMs / 1000)} s meanwhile` : ''];
+  const extras = [...stood, status.notifications === false ? 'notifications are off (no "reply finished" or "paused" notice)' : '', status.batteryFree === false ? 'battery optimisation is on (Android may pause it sooner)' : ''].filter(Boolean);
   const state = status.running ? 'running' : /^refused/.test(status.lastStop || '') ? 'refused' : status.lastStop === 'time limit' ? 'paused' : 'idle';
   return { state, detail: [status.running ? 'a reply is protected now' : 'protects a reply while one runs', last, ...extras].join('; ') };
 }

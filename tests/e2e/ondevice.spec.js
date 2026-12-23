@@ -1925,6 +1925,8 @@ test('downloads and upkeep: the mirror, temporary files cleaned, the engine\'s c
   await expect(app.locator('#preview-body')).toContainText('model loaded in 2.1 s');
   await expect(app.locator('#preview-body')).toContainText('LocalDream generate');
   await expect(app.locator('#preview-body')).toContainText('Read them before you do');
+  // decision 562: with Android's records of native crashes, when it has any
+  await expect(app.locator('#preview-body')).toContainText('== Native crashes Android recorded ==');
 });
 
 test('another phone\'s engine: lending is asked first and shows a code; a request is checked and answered; using it makes the picture there', async ({ app }) => {

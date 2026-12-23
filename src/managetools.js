@@ -37,7 +37,7 @@ export const manageDefs = (enabled) => [
         ),
       ]
     : []),
-  fn('manage_mod', 'Switch an installed mod on or off, or remove it (the user is asked first). See list_mods for ids.', { id: { type: 'string' }, action: { type: 'string', enum: ['enable', 'disable', 'remove'] } }, ['id', 'action']),
+  fn('manage_mod', 'Switch an installed mod on or off, or remove it (the user is asked first). See list_mods for ids. Switching off keeps the mod and its data.', { id: { type: 'string' }, action: { type: 'string', enum: ['enable', 'disable', 'remove'] } }, ['id', 'action']),
   fn('read_lorebook', 'Without a name: list every lorebook (name, entries, which character uses it). With a name (or the character it belongs to): its entries in full. Change one with edit_lorebook.', { name: { type: 'string' } }),
 ];
 
@@ -148,7 +148,8 @@ export async function runManageTool(name, args, ctx) {
     const a = String(args.action || '');
     if (a === 'remove' || a === 'disable' || a === 'enable') {
       // decision 505: with no one to ask (a scheduled or background reply) a mod and its data are not removed
-      if (a === 'remove' && !ctx.ask) return { ok: false, result: 'Removing a mod needs the user’s approval, which is not available here – switch it off instead (action disable), or ask them to remove it.', display: { error: 'needs approval' } };
+      if (ctx.mods.helper) return { ok: false, result: 'Only the main assistant changes the user’s mods, not a helper task.', display: { error: 'not here' } };
+      if (a === 'remove' && (!ctx.ask || ctx.mods.why)) return { ok: false, result: 'Removing a mod needs the user’s approval, which is not available here – switch it off instead (action disable), or ask them to remove it.', display: { error: 'needs approval' } };
       if (a === 'remove') {
         const ans = await ctx.ask(`Remove the mod “${rec.name}” and its saved data?`, ['Remove it', 'Keep it']);
         if (!/^remove/i.test(String(ans))) return { ok: false, result: `The user kept the mod (${ans}).`, display: { error: 'kept' } };

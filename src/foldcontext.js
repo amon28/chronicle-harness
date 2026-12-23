@@ -231,7 +231,7 @@ const FAILED_TURNS = 3;
 const NEVER_STUB = new Set(['ask_user', 'propose_plan', 'view_images', 'take_photo', 'delegate', 'todo_write', 'goal']);
 // a call that changes or reads changing state (a shell, a job poll, a page) can answer differently the next time: an
 // older result of it says what was true then, so it is never left out for a newer one (decision 269)
-const STATEFUL = new Set(['shell', 'shell_job', 'pc_shell', 'pc_job', 'pc_screen', 'run_python', 'run_script', 'browser', 'preview_page', 'phone_status', 'claude_code', 'ask_model', 'ask_model_status', 'fetch_url', 'web_search']);
+const STATEFUL = new Set(['shell', 'shell_job', 'pc_shell', 'pc_job', 'pc_screen', 'run_python', 'run_script', 'browser', 'preview_page', 'phone_status', 'claude_code', 'antigravity', 'ask_model', 'ask_model_status', 'fetch_url', 'web_search']);
 export const STUB_REPEAT = '[Result left out: the same call (same tool, same arguments) was made again later – its newer result, further down, is the current one.]';
 export const stubRead = (path) => `[Result left out: ${path} was changed later in this chat, so this read is out of date – read it again if you need the current text.]`;
 

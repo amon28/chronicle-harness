@@ -1,5 +1,5 @@
 // The drawer: usage meters, chat list, search across chats, pins, chat menu and automatic chat names.
-import { withoutThoughts } from '../localllm.js';
+import { forgetKeptChats, withoutThoughts } from '../localllm.js';
 import { browserOpen, onBrowserChange, viewBrowser } from '../browsercontrol.js';
 import { streamChat, getUsage } from '../api.js';
 import { canCallModel } from '../models.js';
@@ -149,6 +149,7 @@ function consoleUsageUrl() {
 // ---------- drawer / sheets ----------
 function openDrawer(open) {
   if (open) refreshUsage();
+  if (open) hooks.agyDrawer?.(); // Antigravity's limits (decision 595)
   if (open) hooks.ccDrawer?.(); // Claude Code's subscription usage, a line under the Go one (decision 165)
   if (open && (listStale || listDay !== new Date().toDateString())) renderConvList(); // stale, or "Today" became "Yesterday" while the app was open
   document.body.classList.toggle('drawer-open', open);
@@ -210,8 +211,22 @@ function placeAbove(card, btn, width) {
   const r = btn.getBoundingClientRect();
   const w = Math.min(width, window.innerWidth - 16);
   card.style.width = w + 'px';
+  card.style.maxHeight = Math.max(160, r.top - 16) + 'px'; // a short screen (keyboard open): the menu scrolls, it never covers its button
   card.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left)) + 'px';
   card.style.top = Math.max(8, r.top - card.getBoundingClientRect().height - 8) + 'px';
+}
+/** place(): the card above the item (or below it, where there is more room), inside the screen. */
+function placeBeside(card, node, width) {
+  const r = node.getBoundingClientRect();
+  const w = Math.min(width, window.innerWidth - 16);
+  card.style.width = w + 'px';
+  card.style.maxHeight = '';
+  const h = card.getBoundingClientRect().height;
+  const above = r.top - 16 >= h || r.top > window.innerHeight - r.bottom;
+  const room = Math.max(160, (above ? r.top : window.innerHeight - r.bottom) - 16);
+  card.style.maxHeight = room + 'px';
+  card.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + 'px';
+  card.style.top = (above ? Math.max(8, r.top - Math.min(h, room) - 8) : r.bottom + 8) + 'px';
 }
 // the top one: the highest layer (a sheet opened over another is above it – decision 304), then the later in the page
 const anySheetOpen = () => [...document.querySelectorAll('.sheet.open')].reduce((top, x) => (!top || layer(x) >= layer(top) ? x : top), null);
@@ -250,6 +265,7 @@ $('#scrim').onclick = () => openDrawer(false);
 let loadedOnce = false;
 const liveSaved = new Set(); // chats with a reply saved on its own (removed once the chat is saved after its run)
 hooks.saveLiveReply = (c, at) => {
+  if (c.temp) return;
   liveSaved.add(c.id);
   liveReplies.put(c.id, { index: at, at: Date.now(), msg: c.messages[at] }).catch(() => {});
 };
@@ -898,9 +914,11 @@ function openChatMenu(c, anchor = null, opts = {}) {
   $('#cm-new-here').hidden = convIsRp(c) || !saved;
   $('#cm-workspace').hidden = convIsRp(c) || c.id !== state.current?.id; // the sheet is the open chat's
   $('#cm-character').hidden = isGroup(c);
+  $('#cm-stage').hidden = !convIsRp(c) && !c.stageId; // decision 575: for roleplays (one set before can still be taken off)
   $('#cm-more-list').hidden = true;
   $('#cm-more').setAttribute('aria-expanded', 'false');
   $('#cm-export').disabled = !c.messages?.some((m) => !m.greeting);
+  hooks.modMenu?.(c, compact); // decision 583
   $('#cm-actions').hidden = false;
   openSheet('#chat-menu', true);
   placeMenu(anchor);
@@ -1248,7 +1266,7 @@ export function wsLabel(key) {
 }
 /** Work in a workspace: another chat's (its key), or '' for the chat's own. The files stay where they are. */
 export async function useWorkspace(conv, key) {
-  const to = key && key !== conv.id ? wsKey(key) : '';
+  const to = key && key !== conv.id ? key : ''; // the workspace picked, not where the chat of that id works now (559)
   if ((conv.workspace || '') === to) return;
   if (to) conv.workspace = to;
   else delete conv.workspace;
@@ -1283,6 +1301,7 @@ $('#cm-delete').onclick = async () => {
 /** A chat and everything that is its own (also from Settings › Storage, decision 514). The caller asks first. */
 export async function deleteChat(c, { reload = true } = {}) {
   markDeleted(c.id);
+  hooks.clearAskNotification?.(c.id); // a notification with its text goes too (decision 596)
   // a Claude Code / PC agent chat: its session goes too (in Claude Code each one is a running process)
   if (c.acp?.sessionId) hooks.acpCloseSession?.(c.acp.agentId, c.acp.sessionId, c);
   // decision 516: and the phone's Claude Code's folder for it (~/.claude/projects/-chats-<id>), its sessions' history
@@ -1291,6 +1310,7 @@ export async function deleteChat(c, { reload = true } = {}) {
   if (!shared) hooks.forgetClaudeChats?.([c.id]);
   await conversations.remove(c.id);
   vectors.remove(c.id).catch(() => {}); // its search index goes with it
+  forgetKeptChats(); // and what an on-device model kept of it
   if (!shared) {
     gitData.remove(c.id).catch(() => {}); // and its files' git history (decision 511: kept for good, and in exports)
     deleteWorkspace(c.id);
@@ -1338,6 +1358,7 @@ $('#ctx-compact').onclick = () => {
 };
 /** Compact the open chat: a Claude Code or PC-agent chat compacts its own context (its /compact, sent as a message). */
 function compactNow() {
+  if (hooks.phoneAgentName?.(state.current) === 'Antigravity') return toast('Antigravity keeps its own context and compacts it by itself');
   if (hooks.agentContext?.()) return hooks.sendClaudeCommand?.('compact');
   return compactChat(state.current, { keep: 4 });
 }
@@ -1402,12 +1423,61 @@ export function dropChatPlaceholder() {
   input.placeholder = 'Message…';
   delete input.dataset.placeholderFor;
 }
-function newChat({ focus = false } = {}) {
-  hooks.leaveChat?.(state.current);
+// ---------- 👻 temporary chats (decision 588) ----------
+// Never saved (store.js refuses them) nor listed, nothing learned from them. Leaving one deletes what it made on the side:
+// its files, its Claude Code session, its lorebook. If Android closes the app meanwhile, that happens at the next start.
+const TEMP_KEY = 'tempChats';
+const tempIds = () => {
+  try {
+    return JSON.parse(localStorage.getItem(TEMP_KEY)) || [];
+  } catch {
+    return [];
+  }
+};
+const setTempIds = (l) => (l.length ? localStorage.setItem(TEMP_KEY, JSON.stringify(l)) : localStorage.removeItem(TEMP_KEY));
+/** Leaving a chat: an ordinary one keeps its draft and its place, a temporary one ends here. */
+function leaving(c, next) {
+  if (!c?.temp) return hooks.leaveChat?.(c), next();
+  hooks.dropDraft?.();
+  next();
+  endTemp(c);
+}
+function endTemp(c) {
+  setTempIds(tempIds().filter((x) => x !== c.id));
+  if (deleted.has(c.id)) return; // it was deleted: that brought us here
+  deleteChat(c, { reload: false }).catch(() => {});
+}
+setTimeout(() => {
+  const left = tempIds().filter((id) => id !== state.current?.id);
+  setTempIds(tempIds().filter((id) => !left.includes(id)));
+  for (const id of left) deleteChat({ id }, { reload: false }).catch(() => {});
+}, 4000);
+/** Keep a temporary chat after all: from now on an ordinary one. Its memory stays off, as it was written. */
+export async function keepTemp(c = state.current) {
+  if (!c?.temp) return;
+  delete c.temp;
+  setTempIds(tempIds().filter((x) => x !== c.id));
+  updateHeader();
+  await persist(c);
+  if (c === state.current) renderMessages();
+  toast(c.messages.some((m) => !m.greeting) ? 'Kept – it is in your chats now. Its memory stays off (This chat)' : 'An ordinary chat now');
+}
+$('#temp-keep').onclick = () => keepTemp();
+$('#drawer-temp').onclick = () => {
+  newChat({ focus: true, temp: true });
+  openDrawer(false);
+};
+hooks.syncTemp = () => ($('#temp-bar').hidden = !state.current?.temp);
+
+function newChat(opts = {}) {
+  leaving(state.current, () => startChat(opts));
+}
+function startChat({ focus = false, temp = false }) {
   hooks.stopForeground?.(state.current); // a reply that is still writing carries on in the background
   if (typeof setEditing === 'function') setEditing(null);
   $('#usage').textContent = '';
-  state.current = { id: uid(), title: '', createdAt: Date.now(), updatedAt: Date.now(), messages: [], personaId: defaultPersona().id };
+  state.current = { id: uid(), title: '', createdAt: Date.now(), updatedAt: Date.now(), messages: [], personaId: defaultPersona().id, ...(temp ? { temp: true, noMemory: true } : {}) };
+  if (temp) setTempIds([...tempIds(), state.current.id]);
   dropChatPlaceholder();
   // ⚡ Bypass for new chats (Settings › Tools & agent) – agent chats only: a roleplay has no tools to run unasked
   if (pref('bypassDefault') === true && appMode !== 'rp') state.current.permMode = 'bypass';
@@ -1432,7 +1502,12 @@ function selectConv(id) {
   // 🩺 switching chats is measured as its own trace (decision 246): it was reported under "While typing" before
   if (c0 && state.current?.id !== id && pref('perfTrace')) perfStart(`Opening “${(c0.title || 'a chat').replace(/\s+/g, ' ').slice(0, 40)}”`, { ms: 4000, extra: hooks.linuxTop });
   if (state.current && state.current.id !== id) {
-    hooks.leaveChat?.(state.current);
+    const left = state.current;
+    if (left.temp) {
+      hooks.dropDraft?.(); // before the other chat puts its own draft into the box
+      queueMicrotask(() => endTemp(left)); // once the other chat is open
+    }
+    else hooks.leaveChat?.(left);
     hooks.stopForeground?.(state.current); // a reply that is still writing carries on in the background
   }
   setEditing(null);
@@ -1456,8 +1531,11 @@ function selectConv(id) {
   // the chat's last model becomes the selected one – unless the chat picks its own (its preset, its character, a
   // model picked for it), which is that chat's and not the app's (decision 303)
   if (c.model && state.models.some((m) => m.id === c.model) && !hooks.modelHere?.(c)?.decides) {
-    state.settings.model = c.model;
-    saveSettings(state.settings);
+    // written only when it changes: opening a chat saved every character and lorebook again (decision 561)
+    if (state.settings.model !== c.model) {
+      state.settings.model = c.model;
+      saveSettings(state.settings);
+    }
   }
   updateModelUI(); // also when nothing was selected: the button shows this chat's preset (or no longer the last chat's)
   perfMark('header and buttons');
@@ -1466,6 +1544,7 @@ function selectConv(id) {
   renderConvList(); // once, after the steps above (they no longer draw it themselves, 258)
   perfMark('chat list drawn');
   hooks.enterChat?.(c);
+  hooks.modChatOpen?.(c);
   perfMark('chat opened');
   requestAnimationFrame(() => perfMark('…and on screen'));
 }
@@ -1491,6 +1570,7 @@ async function persist(conv = state.current) {
     const who = isGroup(c) ? c.group.name || groupMembers(c).map((p) => p.name).join(', ') : chatPersona(c)?.name;
     c.title = (first ? first.content || first.files?.[0]?.name || 'Image' : who || 'Chat').replace(/\s+/g, ' ').slice(0, 60);
   }
+  if (c.temp) return; // titled, and no more
   // decision 486: a picture just made in a reply goes to the picture store before the chat is saved (not into the chat)
   if (messagesLoaded(c) && hasInlinePics(c.messages)) await externalizePics(c.messages).catch(() => {});
   try {
@@ -1513,4 +1593,4 @@ async function persist(conv = state.current) {
   if (c === state.current) updateShortcuts();
 }
 
-export { anchorPopover, placeAbove, anySheetOpen, closeSheetAsked, autoTitle, chatDeleted, convListChanged, loadConvs, markDeleted, newChat, openDrawer, openSheet, persist, refreshUsage, renderConvList, resetUsageAt, selectConv, setMode, usageAt };
+export { messagesLoaded, loadMessages, newFolder, anchorPopover, placeAbove, placeBeside, anySheetOpen, closeSheetAsked, autoTitle, chatDeleted, convListChanged, loadConvs, markDeleted, newChat, openDrawer, openSheet, persist, refreshUsage, renderConvList, resetUsageAt, selectConv, setMode, usageAt };

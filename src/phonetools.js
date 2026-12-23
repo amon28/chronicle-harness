@@ -4,7 +4,7 @@ import { listFolder, readPhoneFile, writePhoneFile, removePhoneFile, phoneExists
 import { bringIntoShell, LIMITS } from './bridge.js';
 import { statPath, errorText } from './linuxfiles.js';
 import { statEntry, workDir, phoneDir } from './shellfs.js';
-import { wsPut, wsList, looksText, bytesToText, cleanPath } from './sandbox.js';
+import { wsPut, looksText, bytesToText, cleanPath } from './sandbox.js';
 import { sha256Hex, shortHash } from './hash.js';
 
 const MAX_IMPORT_FILES = 300;
@@ -319,5 +319,3 @@ export async function runPhoneTool(name, args, ctx) {
   }
 }
 
-/** Workspace files not yet in the phone folder / newer than what's there – for the "Save to folder" button. */
-export const workspaceFiles = (w) => wsList(w);

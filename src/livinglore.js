@@ -6,28 +6,38 @@
 import { newEntry, newLorebook } from './lore.js';
 
 export const LIVING_LORE_SYSTEM = `You keep a roleplay's lorebook (world info) up to date as the story goes on.
-A lorebook entry is a short fact sheet about ONE specific thing – a named person, a place, a group, an item, an ability, a rule of the world, or an event that will matter again. It is added to the prompt when its keywords come up.
-You get the story's own entries (which you may change), the names of the entries it already has elsewhere (never repeat those), and the newest messages.
+A lorebook entry is a short fact sheet about ONE specific thing – a named person, a place, a group, an item, an ability, or a rule of the world. It is added to the prompt when its keywords come up.
+You get the story's own entries (which you may change), the names of the entries it already has elsewhere (never repeat those), what the story memory keeps, and the newest messages.
 Do:
-- "add" an entry for someone or something the newest messages introduced that will matter again (a new character who got a name, a new place, an item, a rule).
-- "update" one of the story's own entries when the newest messages changed its facts (moved, got hurt, changed job or relationship, a secret came out). Give the whole new content – what still holds plus what changed.
+- "add" an entry for someone or something the newest messages introduced that will clearly matter again (a new character who got a name and a part in the story, a place they will return to, an important item, a rule).
+- "update" one of the story's own entries when a lasting fact about it changed (moved, changed job or relationship, a secret came out). Rewrite the whole content as what is true NOW: replace what no longer holds, never add a history of what happened.
 Never:
 - invent anything the messages do not establish;
-- add the main characters themselves (their cards describe them), or passing details;
+- add the main characters themselves (their cards describe them), someone or something only mentioned in passing, or passing details (clothes, food, moods, gestures);
+- record events, scenes or what was said: the story memory keeps those;
 - change an entry that only came up again without new facts.
-Entry format: "name" (short title), "keys" (2–6 words people would write when it comes up, with nicknames), "content" (2–6 plain sentences, present tense, third person, concrete facts).
-At most 4 changes. If nothing needs to change – most of the time – return an empty list.
+Entry format: "name" (short title), "keys" (2–6 words people would write when it comes up, with nicknames), "content" (1–3 plain sentences, present tense, third person, concrete facts).
+At most 2 changes. If nothing needs to change – most of the time – return an empty list.
 Reply with ONLY JSON: {"changes": [{"op": "add" | "update", "name": "...", "keys": ["..."], "content": "..."}]}`;
+const MAX_CHANGES = 2; // at a time, and a content's length (decision 567: they were 4 and 1200)
+const MAX_CONTENT = 700;
+/** At most n characters, ending with a whole sentence where there is one. */
+const short = (s, n) => {
+  if (s.length <= n) return s;
+  const cut = s.slice(0, n);
+  const end = Math.max(...['. ', '! ', '? ', '。'].map((x) => cut.lastIndexOf(x)));
+  return end > n / 2 ? cut.slice(0, end + 1) : cut;
+};
 
 const norm = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
-export function buildLivingRequest({ recent, own = [], elsewhere = [], charName, userName }) {
+export function buildLivingRequest({ recent, own = [], elsewhere = [], story = '', charName, userName }) {
   const mine = own.length ? own.map((e) => `- ${e.name} [keys: ${(e.keys || []).join(', ')}]: ${String(e.content || '').replace(/\s+/g, ' ').slice(0, 700)}`).join('\n') : '(none yet)';
   const other = elsewhere.length ? elsewhere.map((n) => `- ${n}`).join('\n') : '(none)';
-  return `Roleplay between ${charName} and ${userName}.\n\nTHE STORY'S OWN ENTRIES (you may update these):\n${mine}\n\nENTRIES IT HAS ELSEWHERE (never add these again):\n${other}\n\nNEWEST MESSAGES:\n${recent}`;
+  return `Roleplay between ${charName} and ${userName}.\n\nTHE STORY'S OWN ENTRIES (you may update these):\n${mine}\n\nENTRIES IT HAS ELSEWHERE (never add these again):\n${other}\n\n${story ? `THE STORY MEMORY KEEPS (events – not for the lorebook):\n${story.slice(0, 3000)}\n\n` : ''}NEWEST MESSAGES:\n${recent}`;
 }
 
-/** Model text → at most 4 clean changes. An "update" of an entry the story does not own becomes nothing. */
+/** Model text → at most MAX_CHANGES clean changes. An "update" of an entry the story does not own becomes nothing. */
 export function parseLivingChanges(text, { own = [], elsewhere = [], main = [] } = {}) {
   let json;
   try {
@@ -42,7 +52,7 @@ export function parseLivingChanges(text, { own = [], elsewhere = [], main = [] }
   const taken = new Set([...elsewhere, ...main].map(norm));
   const out = [];
   for (const raw of list) {
-    const content = String(raw?.content || '').trim().slice(0, 1200);
+    const content = short(String(raw?.content || '').trim(), MAX_CONTENT);
     const keys = [...new Set((Array.isArray(raw?.keys) ? raw.keys : String(raw?.keys || '').split(',')).map((k) => String(k).trim()).filter(Boolean))].slice(0, 6);
     const name = String(raw?.name || keys[0] || '').trim().slice(0, 60);
     if (!content || !name) continue;
@@ -57,7 +67,7 @@ export function parseLivingChanges(text, { own = [], elsewhere = [], main = [] }
       taken.add(norm(name));
       ownBy.set(norm(name), { name, keys, content });
     }
-    if (out.length >= 4) break;
+    if (out.length >= MAX_CHANGES) break;
   }
   return out;
 }
@@ -110,10 +120,13 @@ export function livingSummary(done) {
   return [add.length ? `added ${add.join(', ')}` : '', upd.length ? `updated ${upd.join(', ')}` : ''].filter(Boolean).join(' · ');
 }
 
+/** What an entry says, without when it was written. */
+const facts = (e) => JSON.stringify(Object.keys(e).filter((k) => !['updatedAt', 'addedAt'].includes(k) && e[k] !== undefined).sort().map((k) => [k, e[k]]));
+
 /**
  * Decision 558: the lorebook follows the reply you see. A reply retried, cut off by an edit or deleted takes its
  * changes out (marked `off`, kept with that version of the reply); swiped back, they come back. An entry changed since
- * (by hand or by a later reply) is left as it is. → whether the book changed.
+ * (by hand or by a later reply) is left as it is, and one you deleted stays deleted (decision 560). → whether the book changed.
  */
 export function hideLivingChanges(book, done) {
   let changed = false;
@@ -121,9 +134,13 @@ export function hideLivingChanges(book, done) {
     if (c.off) continue;
     c.off = true;
     const i = book.entries.findIndex((x) => x.id === c.id);
-    if (i < 0) continue;
+    if (i < 0) {
+      if (c.op === 'add') c.gone = true; // deleted by hand: not brought back when this reply is shown again
+      continue;
+    }
     const e = book.entries[i];
     if (c.op === 'add') {
+      if (c.entry && facts(e) !== facts(c.entry)) continue; // yours now, or a later reply's
       book.entries.splice(i, 1);
       changed = true;
     } else if (c.before && (!c.after || norm(e.content) === norm(c.after.content))) {
@@ -139,7 +156,8 @@ export function showLivingChanges(book, done) {
     if (!c.off) continue;
     delete c.off;
     const e = book.entries.find((x) => x.id === c.id);
-    if (c.op === 'add') {
+    if (c.gone) delete c.gone;
+    else if (c.op === 'add') {
       if (!e && c.entry) {
         book.entries.push(JSON.parse(JSON.stringify(c.entry)));
         changed = true;

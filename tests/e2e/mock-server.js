@@ -89,6 +89,18 @@ http
       if (req.url.startsWith('/ghapi/user/installations')) return json(200, { total_count: 1, installations: [{ id: 77, account: { login: 'acme' } }] });
       if (req.url === '/ghapi/user/emails') return json(200, [{ email: 'tester@example.com', primary: true, verified: true }]);
       if (req.url.startsWith('/ghapi/user/repos')) return json(200, [{ full_name: 'tester/demo' }]);
+      // GitHub Actions (decision 591): /__ci sets what the runs are; the log has a time stamp on each line, as GitHub's
+      if (req.url === '/__ci') return (globalThis.__ci = JSON.parse(body)), json(200, {});
+      if (req.url.startsWith('/ghapi/repos/tester/demo/actions/')) {
+        const u = req.url.slice('/ghapi/repos/tester/demo/actions/'.length);
+        const ci = globalThis.__ci || {};
+        if (/^runs\?/.test(u)) return json(200, { workflow_runs: ci.runs || [] });
+        if (/^runs\/\d+\/jobs/.test(u)) return json(200, { jobs: ci.jobs || [] });
+        if (/^jobs\/\d+\/logs/.test(u)) {
+          res.writeHead(200, { ...cors, 'content-type': 'text/plain' });
+          return res.end(ci.log || '');
+        }
+      }
       if (req.url === '/gh/login/device') {
         res.writeHead(200, { ...cors, 'content-type': 'text/html' });
         return res.end('<p>Enter the code</p>');
@@ -143,8 +155,9 @@ http
         }
         await stopBridge('acp' + q.get('port')); // the old one must let go of the port first, or the new one cannot listen
         // store: the fake agent keeps its sessions in this file, as Claude Code keeps them on disk (decision 234)
-        const env = { ...process.env, ...(q.get('store') ? { FAKE_ACP_STORE: q.get('store') } : {}), ...(q.get('usage') ? { FAKE_ACP_USAGE: q.get('usage') } : {}) };
-        const p = spawn('python3', [fileURLToPath(new URL('../../scripts/acp-bridge.py', import.meta.url)), '--host', '127.0.0.1', '--port', q.get('port'), '--secret', q.get('secret'), '--', 'python3', fileURLToPath(new URL('./fixtures/fake_acp_agent.py', import.meta.url))], { stdio: 'ignore', env });
+        const env = { ...process.env, ...(q.get('store') ? { FAKE_ACP_STORE: q.get('store') } : {}), ...(q.get('usage') ? { FAKE_ACP_USAGE: q.get('usage') } : {}), ...(q.get('home') ? { FAKE_AGY_HOME: q.get('home') } : {}) };
+        const agent = q.get('home') ? './fixtures/fake_agy_agent.py' : './fixtures/fake_acp_agent.py'; // home: Antigravity's stand-in (decision 595)
+        const p = spawn('python3', [fileURLToPath(new URL('../../scripts/acp-bridge.py', import.meta.url)), '--host', '127.0.0.1', '--port', q.get('port'), '--secret', q.get('secret'), '--', 'python3', fileURLToPath(new URL(agent, import.meta.url))], { stdio: 'ignore', env });
         bridges.set('acp' + q.get('port'), p);
         await listening(Number(q.get('port')));
         return json(200, { ok: true });
@@ -485,6 +498,8 @@ http
         const has = /THE STORY'S OWN ENTRIES[^]*?- Daniel \[/.test(lastText);
         return say(JSON.stringify({ changes: has ? [{ op: 'update', name: 'Daniel', keys: ['Daniel'], content: 'Daniel is the miller. He hurt his arm at the mill.' }] : [{ op: 'add', name: 'Daniel', keys: ['Daniel', 'the miller'], content: 'Daniel is the miller who lives by the river.' }] }));
       }
+      if (sys.startsWith('You check whether something has happened')) return say('YES');
+      if (sys.startsWith('You plan roleplay stories')) return say('1. They hear a bell\n2. They open the well');
       if (sys.startsWith('You keep the scene state')) return say('Time & date: dusk, day 1\nLocation: the old mill\nWeather: light rain\nWhat each character wears: Seraphina – green cloak\nMood of each character: Seraphina – calm\nNotable items: a lantern\nCurrent goal: find shelter');
       if (sys.startsWith('You keep the "story memory"')) return say(`## Key events\n- Alex woke up in the glade and asked where he was. (update ${nth('story')})\n## Current situation\n- Night in the glade.`);
       // group moderator: whoever is named in the latest line, else the main character, else the first member

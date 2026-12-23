@@ -30,8 +30,6 @@ export function presetModel(s, conv, models = []) {
   return id && models.some((m) => m.id === id) ? id : '';
 }
 export const presetEffort = (s, conv) => activePreset(s, conv)?.effort || '';
-/** One line for a chat: which preset, and the model it picks. */
-export const presetLabel = (s, conv) => activePreset(s, conv)?.name || 'Standard';
 
 const uidp = () => 'rpp_' + Math.random().toString(36).slice(2, 10);
 /** A new preset: a copy of `from` (another preset, or Standard's values) with a name. */

@@ -7,6 +7,7 @@
 // `gh` login, plus the commit name and email. Anything a command prints is scrubbed of it.
 import { pkgInstall } from './pkg.js';
 import { httpRequest } from './api.js';
+import { maskKeys } from './agentkeys.js';
 import { sha256Hex } from './hash.js';
 
 // The OAuth App the device flow signs in to (Settings › Connections › GitHub can override it). Not a secret: the
@@ -353,13 +354,24 @@ export async function freshGithub(now = Date.now()) {
   return refreshing;
 }
 export const githubAuth = () => auth;
+/** A GET of GitHub's REST API with the sign-in (renewed first when it runs out). Throws what is wrong in plain words. */
+export async function apiGet(path, { timeoutMs = 30000 } = {}) {
+  const why = await freshGithub();
+  if (why) throw new Error(why.replace(/: ask the user to sign in again/, ' – sign in again'));
+  if (!auth?.token) throw new Error('Sign in to GitHub first (Settings › Connections › GitHub)');
+  const r = await httpRequest(base().api + path, { headers: { Authorization: `Bearer ${auth.token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'Chronicle' }, timeoutMs });
+  if (r.status === 401) throw Object.assign(new Error('GitHub does not accept the sign-in any more – sign in again'), { status: 401 });
+  if (r.status === 404 || r.status === 403) throw Object.assign(new Error(/rate limit/i.test(r.body || '') ? 'GitHub’s hourly limit is reached' : 'GitHub does not show this to your sign-in (is the repo right, and does the token have "Actions: read"?)'), { status: r.status });
+  if (r.status >= 400) throw Object.assign(new Error(`GitHub answered ${r.status}`), { status: r.status });
+  return r;
+}
 /** Output the user or the model sees never carries the token. */
 export function scrubToken(text) {
   const t = auth?.token;
   let s = t && t.length >= 12 && String(text).includes(t) ? String(text).split(t).join('[GitHub token]') : text;
   // a private key never reaches the model or the screen, whoever printed it
   if (/PRIVATE KEY-----/.test(String(s))) s = String(s).replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g, '[private key hidden]');
-  return s;
+  return maskKeys(s); // and the user's keys for agents (decision 597)
 }
 /** Give the shell the sign-in once per change (the root filesystem is shared by every chat's shell). */
 export async function syncShellGithub(exec, a = auth) {

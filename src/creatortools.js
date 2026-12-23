@@ -165,8 +165,8 @@ export const creatorDefs = () => [
     'Change entries of an existing lorebook (by its name, or the name of the character it belongs to) without rewriting it: add new entries, update some (by their name or one of their keys – new keys, new content, exact text edits inside the content, timing), or remove some. The user approves first.',
     {
       lorebook: { type: 'string', description: 'Lorebook name, or the character/persona it is attached to' },
-      add: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, keys: { type: 'array', items: { type: 'string' } }, secondary_keys: { type: 'array', items: { type: 'string' } }, content: { type: 'string' }, constant: { type: 'boolean' }, enabled: { type: 'boolean' }, sticky: { type: 'integer' }, cooldown: { type: 'integer' }, delay: { type: 'integer' } }, required: ['content'] } },
-      update: { type: 'array', items: { type: 'object', properties: { entry: { type: 'string', description: 'Its name or one of its keys' }, keys: { type: 'array', items: { type: 'string' } }, content: { type: 'string' }, edits: EDIT_LIST, constant: { type: 'boolean' }, enabled: { type: 'boolean' }, sticky: { type: 'integer' }, cooldown: { type: 'integer' }, delay: { type: 'integer' } }, required: ['entry'] } },
+      add: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, keys: { type: 'array', items: { type: 'string' } }, secondary_keys: { type: 'array', items: { type: 'string' } }, content: { type: 'string' }, constant: { type: 'boolean' }, enabled: { type: 'boolean' }, sticky: { type: 'integer' }, cooldown: { type: 'integer' }, delay: { type: 'integer' }, group: { type: 'string', description: 'Entries with the same group name: only one of those that start is used, drawn at random (random events, encounters)' }, group_weight: { type: 'integer', description: 'Its share of the draw, default 100' } }, required: ['content'] } },
+      update: { type: 'array', items: { type: 'object', properties: { entry: { type: 'string', description: 'Its name or one of its keys' }, keys: { type: 'array', items: { type: 'string' } }, content: { type: 'string' }, edits: EDIT_LIST, constant: { type: 'boolean' }, enabled: { type: 'boolean' }, sticky: { type: 'integer' }, cooldown: { type: 'integer' }, delay: { type: 'integer' }, group: { type: 'string', description: 'Entries with the same group name: only one of those that start is used, drawn at random (random events, encounters)' }, group_weight: { type: 'integer', description: 'Its share of the draw, default 100' } }, required: ['entry'] } },
       remove: { type: 'array', items: { type: 'string' }, description: 'Entries to delete (name or key)' },
       delete: { type: 'boolean', description: 'Delete the whole lorebook (asks first)' },
     },
@@ -199,6 +199,21 @@ export const creatorDefs = () => [
       attach_to: { type: 'string', description: 'Optional: name of a character/persona to attach this lorebook to' },
     },
     ['name', 'lorebook'],
+  ),
+  fn('read_stage', 'Stages: small pages in a panel above a roleplay chat that follow the story (meters, a map, dice, a mini-game). Without a name: the rules a page must keep to and the stages there are – call it before writing one. With a name: its page.', { name: { type: 'string', description: 'Name or id' } }),
+  fn(
+    'save_stage',
+    'Make a stage for roleplay chats, or change one (replace). Give html (the whole page) or, to change one, edits. The page is tried out first – start, one reply, reopened – and you get what it showed, saved and told; with mistakes it is not saved. Then the user is asked. With attach_to every new chat with that character starts with it.',
+    {
+      name: { type: 'string' },
+      html: { type: 'string', description: 'The page, as read_stage says' },
+      replace: { type: 'string', description: 'Name or id of the stage to change' },
+      edits: { type: 'array', items: { type: 'object', properties: { old_text: { type: 'string' }, new_text: { type: 'string' } }, required: ['old_text', 'new_text'] }, description: 'With replace, instead of html: exact, unique pieces to swap' },
+      attach_to: { type: 'string', description: 'Name or id of the roleplay character' },
+      test_reply: { type: 'string', description: 'A reply to try it with' },
+      test_data: { type: 'object', description: "What that reply's <stage> block holds, e.g. {\"trust\": 2}" },
+    },
+    ['name'],
   ),
   fn(
     'save_persona',
@@ -492,6 +507,59 @@ async function approve(ctx, summary, yes = 'Add it') {
 }
 const declined = (answer) => ({ ok: false, result: `The user said no (${answer}). Ask what to change, then try again.`, display: { error: 'declined' } });
 
+/** read_stage and save_stage (decision 576): ctx.creator.stages() = { rules, list, read, try, save, max }. */
+async function runStageTool(name, args, ctx) {
+  const host = ctx.creator?.stages?.();
+  if (!host) return { ok: false, result: 'Stages are not available here.', display: { error: 'unavailable' } };
+  const list = host.list();
+  const find = (q) => {
+    const w = String(q).trim().toLowerCase();
+    const hits = list.filter((s) => s.id.toLowerCase() === w).concat(list.filter((s) => s.name.toLowerCase() === w));
+    if (hits.length === 1 || hits[0]?.id.toLowerCase() === w) return hits[0];
+    throw new Error(hits.length ? `Several stages are called "${q}": ${hits.map((s) => s.id).join(', ')}. Use the id.` : `No stage "${q}". There are: ${list.map((s) => `${s.name} (${s.id})`).join('; ')}.`);
+  };
+  if (name === 'read_stage') {
+    if (!String(args.name || '').trim()) return { ok: true, result: `${host.rules}\n\nThe stages there are:\n${list.map((s) => `- ${s.name} (${s.id})${s.ready ? ' – ready-made, a good example to read' : ''}${s.users.length ? ` – new chats with ${s.users.join(', ')} start with it` : ''}`).join('\n')}`, display: { path: 'stages' } };
+    const s = find(args.name);
+    return { ok: true, result: `Stage “${s.name}” (${s.id}):\n${host.read(s.id)}`, display: { path: s.name } };
+  }
+  const title = String(args.name || '').trim().slice(0, 40);
+  if (!title) throw new Error('name is required');
+  const old = args.replace ? find(args.replace) : null;
+  if (!old && list.some((s) => s.name.toLowerCase() === title.toLowerCase())) throw new Error(`There is a stage called "${title}" already. To change it pass replace: "${title}"; else choose another name.`);
+  let html = String(args.html || '').trim();
+  if (args.edits?.length) {
+    if (!old || html) throw new Error('edits go with replace, and without html');
+    html = host.read(old.id);
+    for (const [i, e] of args.edits.entries()) {
+      const n = e?.old_text ? html.split(e.old_text).length - 1 : 0;
+      if (n !== 1) throw new Error(`Edit ${i + 1}: old_text is ${n ? `in the page ${n} times – give more of it` : 'not in the page – read it with read_stage'}. Nothing was changed.`);
+      html = html.replace(e.old_text, () => String(e.new_text ?? ''));
+    }
+  }
+  if (!html && old) html = host.read(old.id); // only a new name, or a character
+  if (!html) throw new Error('html is required: the page (read_stage without a name has the rules)');
+  if (html.length > host.max) throw new Error(`The page is too long: ${html.length} characters, at most ${host.max}`);
+  let who = null;
+  if (args.attach_to) {
+    who = ctx.creator.find(String(args.attach_to), 'character');
+    if (!who || who.ambiguous) throw new Error(lookupError(args.attach_to, who, ctx, true));
+  }
+  ctx.onStatus?.('trying it out…');
+  const t = await host.try(html, { text: args.test_reply ? String(args.test_reply) : undefined, data: args.test_data ?? null });
+  if (t.errors.length) return { ok: false, result: `Not saved: the page has mistakes when it runs:\n${t.errors.map((e) => `- ${e}`).join('\n')}\nFix them and save again.`, display: { error: 'mistakes in the page' } };
+  if (!/stage\s*\.\s*on\s*\(/.test(html)) return { ok: false, result: 'Not saved: the page never calls stage.on, so it would not follow the chat. read_stage without a name has the rules.', display: { error: 'does not follow the chat' } };
+  const no = await approve(ctx, `${old ? `Change the stage “${old.name}”${old.name !== title ? ` (new name: “${title}”)` : ''}` : `Add the stage “${title}”`}${who ? ` and start new chats with ${who.name} with it` : ''}?${old?.users.length ? `\n\nUsed by ${old.users.join(', ')}.` : ''}`, old ? 'Change it' : 'Add it');
+  if (no) return declined(no);
+  const r = host.save({ id: old?.id, name: title, html, personaId: who?.id });
+  const seen = (s) => `showed ${JSON.stringify(s.shown.slice(0, 400))}${s.tell !== undefined ? `, told the character ${JSON.stringify(s.tell.slice(0, 300))}` : ''}`;
+  return {
+    ok: true,
+    result: `${old ? 'Changed' : 'Added'} the stage “${title}” (${r.id})${who ? `; new chats with ${who.name} start with it` : ''}. In a chat already begun the user picks it in ⋮ › More › Stage.\nTried out: at the start it ${seen(t.start)}. After a reply it ${seen(t.reply)}, saved ${JSON.stringify(t.reply.state).slice(0, 400)}. Reopened it ${seen(t.restore)}.${t.reply.state == null ? ' It saved nothing: fine only if it keeps nothing.' : ''}`,
+    display: { path: title },
+  };
+}
+
 /** roleplay_presets (decision 261): ctx.presets = { settings(), standard(), save(list, defaultId), models() }. */
 async function runPresetTool(args, ctx) {
   const host = ctx.presets;
@@ -716,6 +784,7 @@ export async function runCreatorTool(name, args, ctx, deps = {}) {
     const r = await ctx.creator.lorebook(title, lb, String(args.attach_to || '').trim());
     return { ok: true, result: `Added the lorebook “${title}” with ${r.entries} entries${r.attached ? ` and attached it to ${r.attached}` : args.attach_to ? ` (no character called "${args.attach_to}" was found, so it is not attached yet)` : ''}.`, display: { path: title } };
   }
+  if (name === 'read_stage' || name === 'save_stage') return await runStageTool(name, args, ctx);
   if (name === 'save_persona') {
     const image = await pickImage(args, ctx, deps);
     const title = String(args.name || '').trim();

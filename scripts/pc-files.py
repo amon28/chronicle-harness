@@ -42,13 +42,16 @@ each command unless that chat is in Auto or Bypass mode. Only use it with a phon
                screen_width, screen_height, how}
   POST /input  {type, x, y, x2, y2, button, double, dy, text, keys}   (only with --full) one mouse or keyboard action,
                in screen pixels: click | move | drag | scroll | type | key   → {ok, how}
-               Both use pc-screen (C:\\ProgramData\\pc-screen, a helper that also reaches the UAC prompt and the lock
+  POST /ui     {ocr}   (only with --full, on Windows) the window in front as text: {window, items: [{t: type,
+               n: name, x, y (its middle, screen pixels), w, h, v: value, s: state}], cut, ocr} – its buttons, fields and
+               texts from Windows itself, or what Windows' own text recognition reads when the window names none
+               /screen and /input use pc-screen (C:\\ProgramData\\pc-screen, a helper that also reaches the UAC prompt and the lock
                screen) when it is installed, else PowerShell on Windows, pyautogui, or the system's own tools.
 """
 import base64, fnmatch, json, os, platform, re, secrets, shutil, socket, stat, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = 7
+VERSION = 10
 MAX_READ = 8 * 1024 * 1024
 MAX_WRITE = 32 * 1024 * 1024
 MAX_LIST = 2000
@@ -783,6 +786,20 @@ def do_read(b):
     return {"data": base64.b64encode(data).decode("ascii"), "size": size, "eof": offset + len(data) >= size}
 
 
+def _holds(f, needle, deadline):
+    """Whether an open file has these bytes anywhere, ignoring case: read in blocks, far faster than line by line.
+    True as well when the time is up: the search line by line then says so (version 10)."""
+    tail = b""
+    while True:
+        block = f.read(1 << 20)
+        if not block:
+            return False
+        block = tail + block.lower()
+        if needle in block or time.time() > deadline:
+            return True
+        tail = block[-len(needle) :]
+
+
 def do_search(b):
     path = b.get("path") or ""
     name = str(b.get("name") or "")
@@ -803,11 +820,13 @@ def do_search(b):
             raise Refused(400, f"text is not a valid regular expression ({e}) – or leave regex out to find it as it is")
         hit = lambda raw: rx.search(raw.decode("utf-8", "replace")) is not None
     elif text.isascii():
-        needle = text.lower().encode()
+        needle = quick = text.lower().encode()
         hit = lambda raw: needle in raw.lower()  # bytes: no decoding of lines that cannot match
     else:
         needle_s = text.lower()
         hit = lambda raw: needle_s in raw.decode("utf-8", "replace").lower()
+    if not text or b.get("regex") or not text.isascii():
+        quick = None
     skip = () if b.get("all") else SKIP_DIRS
     st = {"entries": 0, "stopped": None, "left_out": [], "skipped": [], "skipped_count": 0}
     deadline = time.time() + SEARCH_SECONDS
@@ -846,6 +865,10 @@ def do_search(b):
                         continue
                     f.seek(0)
                     searched += 1
+                    if quick:  # most files do not have the words: skip them without splitting lines
+                        if not _holds(f, quick, deadline):
+                            continue
+                        f.seek(0)
                     line_no, n = 1, 0
                     while True:
                         raw = f.readline(1 << 20)
@@ -1291,13 +1314,104 @@ def _shrink(data, max_width):
         return data, ("image/png" if data[:4] == b"\x89PNG" else "image/jpeg")
     im = Image.open(io.BytesIO(data)).convert("RGB")
     if max_width and im.width > max_width:
-        im = im.resize((max_width, max(1, round(im.height * max_width / im.width))), Image.LANCZOS)
+        im = im.resize((max_width, max(1, round(im.height * max_width / im.width))), Image.BILINEAR, reducing_gap=2.0)
     out = io.BytesIO()
     im.save(out, "JPEG", quality=80)
     return out.getvalue(), "image/jpeg"
 
 
+# One PowerShell kept running for the screen (version 8): starting one and compiling the types below took a second or
+# more for every click and every picture. It connects back over 127.0.0.1 with a one-time word, runs one script at a
+# time and ends when this program does.
+_PS_HOST = r"""
+$ErrorActionPreference = 'Stop'
+$pcfC = New-Object Net.Sockets.TcpClient; $pcfC.NoDelay = $true; $pcfC.Connect('127.0.0.1', [int]$env:PCF_PORT)
+$pcfS = $pcfC.GetStream(); $pcfR = New-Object IO.StreamReader($pcfS); $pcfW = New-Object IO.StreamWriter($pcfS); $pcfW.AutoFlush = $true
+$pcfW.WriteLine($env:PCF_WORD); $env:PCF_WORD = ''
+while ($null -ne ($pcfL = $pcfR.ReadLine())) {
+  try {
+    $pcfO = (& ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($pcfL)))) | ForEach-Object { [string]$_ }) -join "`n"
+    $pcfK = 'O'
+  } catch { $pcfO = [string]$_; $pcfK = 'E' }
+  $pcfW.WriteLine($pcfK + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$pcfO)))
+}
+"""
+_ps_lock = threading.Lock()
+_ps_kept = {"proc": None, "sock": None, "file": None, "not_before": 0}
+
+
+def _ps_drop():
+    for k in ("file", "sock"):
+        try:
+            _ps_kept[k] and _ps_kept[k].close()
+        except OSError:
+            pass
+        _ps_kept[k] = None
+    p, _ps_kept["proc"] = _ps_kept["proc"], None
+    if p and p.poll() is None:
+        p.kill()
+
+
+def _ps_open(exe="powershell"):
+    """The kept PowerShell, started when it is not there. → True, or False when it cannot be had now."""
+    p = _ps_kept["proc"]
+    if p and p.poll() is None and _ps_kept["sock"]:
+        return True
+    _ps_drop()
+    if time.time() < _ps_kept["not_before"]:
+        return False
+    word = secrets.token_hex(16)
+    srv = socket.socket()
+    try:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(4)
+        enc = base64.b64encode(_PS_HOST.encode("utf-16-le")).decode("ascii")
+        _ps_kept["proc"] = subprocess.Popen([exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={**os.environ, "PCF_PORT": str(srv.getsockname()[1]), "PCF_WORD": word}, creationflags=0x08000000 if IS_WIN else 0)
+        end = time.time() + 15
+        while time.time() < end:
+            srv.settimeout(max(0.1, end - time.time()))
+            s, _ = srv.accept()
+            s.settimeout(3)
+            f = s.makefile("rb")
+            try:
+                if secrets.compare_digest(f.readline(100).strip(), word.encode()):
+                    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    _ps_kept["sock"], _ps_kept["file"] = s, f
+                    return True
+            except OSError:
+                pass
+            f.close()
+            s.close()
+    except OSError:
+        pass
+    finally:
+        srv.close()
+    _ps_drop()
+    _ps_kept["not_before"] = time.time() + 60  # each call starts its own meanwhile, as before
+    return False
+
+
 def _ps(script, timeout=30):
+    """Runs a script in the kept PowerShell, or in one of its own when that cannot be started. → what it wrote"""
+    with _ps_lock:
+        if not _ps_open():
+            return _ps_once(script, timeout)
+        try:
+            _ps_kept["sock"].settimeout(timeout)
+            _ps_kept["sock"].sendall(base64.b64encode(script.encode("utf-8")) + b"\n")
+            line = _ps_kept["file"].readline()
+        except OSError:
+            line = b""
+        if not line.endswith(b"\n"):  # never sent twice: the click may have happened
+            _ps_drop()
+            raise Refused(500, "PowerShell stopped answering; it is started again for the next action")
+        out = base64.b64decode(line[1:]).decode("utf-8", "replace")
+        if line[:1] == b"E":
+            raise Refused(500, "PowerShell: " + out.strip()[:400])
+        return out
+
+
+def _ps_once(script, timeout=30):
     # -EncodedCommand (UTF-16LE base64): the whole script at once – "-Command -" reads stdin line by line, which breaks
     # the multi-line blocks and here-strings below
     enc = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
@@ -1313,6 +1427,7 @@ if (-not ('PcU' -as [type])) { Add-Type @'
 using System; using System.Runtime.InteropServices;
 public class PcU {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, int d, UIntPtr e);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint f, UIntPtr e);
@@ -1337,20 +1452,145 @@ $p.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawin
 $ms = New-Object System.IO.MemoryStream; $out.Save($ms, $enc, $p)
 "$($b.Left) $($b.Top) $($b.Width) $($b.Height)"
 [Convert]::ToBase64String($ms.ToArray())
+$bmp.Dispose(); $out.Dispose(); $ms.Dispose()
 """ % ("$true" if every else "$false", max_width, max_width, max_width, max_width)
     lines = _ps(script).strip().splitlines()
     left, top, sw, sh = (int(x) for x in lines[0].split())
     return base64.b64decode(lines[-1]), "image/jpeg", sw, sh, (left, top)
 
 
+# The window in front as text: what Windows' UI Automation (screen readers use it) knows of it, else its own OCR.
+_WIN_UI = r"""
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+$AE = [System.Windows.Automation.AutomationElement]; $TS = [System.Windows.Automation.TreeScope]
+$valP = [System.Windows.Automation.ValuePattern]::ValueProperty; $togP = [System.Windows.Automation.TogglePattern]::ToggleStateProperty
+$selP = [System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty; $expP = [System.Windows.Automation.ExpandCollapsePattern]::ExpandCollapseStateProperty
+$req = New-Object System.Windows.Automation.CacheRequest
+foreach ($p in $AE::NameProperty, $AE::ControlTypeProperty, $AE::BoundingRectangleProperty, $AE::IsEnabledProperty, $AE::HasKeyboardFocusProperty, $AE::IsPasswordProperty, $valP, $togP, $selP, $expP) { $req.Add($p) }
+$req.AutomationElementMode = [System.Windows.Automation.AutomationElementMode]::None
+$seen = New-Object System.Windows.Automation.PropertyCondition ($AE::IsOffscreenProperty, $false)
+$vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
+$items = New-Object System.Collections.ArrayList; $st = @{ cut = 0; last = '' }
+$plain = 'Pane', 'Group', 'Custom', 'Window', 'TitleBar', 'ScrollBar', 'Thumb', 'Separator', 'ToolBar', 'MenuBar', 'StatusBar', 'Header', 'List', 'Tree', 'Table', 'DataGrid', 'Tab', 'Menu', 'ToolTip'
+function Short($t, $n) { $t = ([string]$t -replace '\s+', ' ').Trim(); if ($t.Length -gt $n) { $t.Substring(0, $n) + '...' } else { $t } }
+function Take($from, $kind) {
+  $on = $req.Activate()
+  try { $all = $from.FindAll($TS::Descendants, $seen) } finally { $on.Dispose() }
+  foreach ($e in $all) {
+    $t = ([string]$e.GetCachedPropertyValue($AE::ControlTypeProperty).ProgrammaticName) -replace '^ControlType\.', ''
+    if ($plain -contains $t) { continue }
+    $r = $e.GetCachedPropertyValue($AE::BoundingRectangleProperty)
+    if ($r.IsEmpty -or $r.Width -lt 2 -or $r.Height -lt 2) { continue }
+    $x = [int]($r.X + $r.Width / 2); $y = [int]($r.Y + $r.Height / 2)
+    if ($x -lt $vs.Left -or $y -lt $vs.Top -or $x -ge $vs.Right -or $y -ge $vs.Bottom) { continue }
+    $n = Short $e.GetCachedPropertyValue($AE::NameProperty) 160
+    $v = $e.GetCachedPropertyValue($valP, $true); $v = if ($v -is [string] -and -not $e.GetCachedPropertyValue($AE::IsPasswordProperty)) { Short $v 200 } else { '' }
+    if (-not $n -and -not $v -and $t -notin 'Edit', 'ComboBox', 'CheckBox') { continue }
+    if ($t -in 'Text', 'Image' -and (-not $n -or $n -eq $st.last)) { continue }
+    $st.last = $n
+    if ($items.Count -ge 300) { $st.cut++; continue }
+    $s = @()
+    if (-not $e.GetCachedPropertyValue($AE::IsEnabledProperty)) { $s += 'disabled' }
+    if ($e.GetCachedPropertyValue($AE::HasKeyboardFocusProperty)) { $s += 'has the focus' }
+    if ([string]$e.GetCachedPropertyValue($togP, $true) -eq 'On') { $s += 'on' }
+    $sel = $e.GetCachedPropertyValue($selP, $true); if ($sel -is [bool] -and $sel) { $s += 'selected' }
+    if ([string]$e.GetCachedPropertyValue($expP, $true) -eq 'Expanded') { $s += 'open' }
+    [void]$items.Add(@{ t = $(if ($kind) { $kind } else { $t }); n = $n; x = $x; y = $y; w = [int]$r.Width; h = [int]$r.Height; v = $(if ($v -ne $n) { $v } else { '' }); s = ($s -join ', ') })
+  }
+}
+$root = $AE::RootElement; $front = [PcU]::GetForegroundWindow(); $title = ''; $area = $vs; $others = @(); $why = ''
+try {
+  $isMenu = New-Object System.Windows.Automation.PropertyCondition ($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::Menu)
+  foreach ($m in $root.FindAll($TS::Children, $isMenu)) { Take $m '' }
+  if ($front -ne [IntPtr]::Zero) {
+    $w = $AE::FromHandle($front); $title = Short $w.Current.Name 200; $b = $w.Current.BoundingRectangle
+    if (-not $b.IsEmpty) { $area = [System.Drawing.Rectangle]::Intersect($vs, (New-Object System.Drawing.Rectangle ([int]$b.X), ([int]$b.Y), ([int]$b.Width), ([int]$b.Height))) }
+    Take $w ''
+  }
+} catch { $why = [string]$_ }
+$named = $items.Count
+try {
+  $isBar = New-Object System.Windows.Automation.PropertyCondition ($AE::ClassNameProperty, 'Shell_TrayWnd')
+  $bar = $root.FindFirst($TS::Children, $isBar); if ($bar) { Take $bar 'Taskbar' }
+} catch { }
+$read = $false
+if ((ASK_OCR -or $named -lt 8) -and $area.Width -gt 20 -and $area.Height -gt 20) {
+  try {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+    $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType = WindowsRuntime]
+    $null = [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Foundation, ContentType = WindowsRuntime]
+    $asTask = @([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+    function Wait-For($op, $type) { $k = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); if (-not $k.Wait(10000)) { throw 'text recognition took too long' }; $k.Result }
+    $bmp = New-Object System.Drawing.Bitmap $area.Width, $area.Height
+    $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($area.Left, $area.Top, 0, 0, $bmp.Size); $g.Dispose()
+    $ms = New-Object System.IO.MemoryStream; $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Bmp); $bmp.Dispose(); $ms.Position = 0
+    $dec = Wait-For ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync([System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($ms))) ([Windows.Graphics.Imaging.BitmapDecoder])
+    $soft = Wait-For ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    $ocr = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+    if (-not $ocr) { throw 'Windows has no text recognition for your languages' }
+    foreach ($l in (Wait-For ($ocr.RecognizeAsync($soft)) ([Windows.Media.Ocr.OcrResult])).Lines) {
+      $x1 = 1e9; $y1 = 1e9; $x2 = 0; $y2 = 0
+      foreach ($q in $l.Words) { $r = $q.BoundingRect; $x1 = [Math]::Min($x1, $r.X); $y1 = [Math]::Min($y1, $r.Y); $x2 = [Math]::Max($x2, $r.X + $r.Width); $y2 = [Math]::Max($y2, $r.Y + $r.Height) }
+      if ($items.Count -ge 400) { $st.cut++; continue }
+      [void]$items.Add(@{ t = 'Read'; n = (Short $l.Text 200); x = [int]($area.Left + ($x1 + $x2) / 2); y = [int]($area.Top + ($y1 + $y2) / 2); w = [int]($x2 - $x1); h = [int]($y2 - $y1); v = ''; s = '' })
+    }
+    $soft.Dispose(); $ms.Dispose(); $read = $true
+  } catch { $why = ($why + ' ' + [string]$_).Trim() }
+}
+ConvertTo-Json -Compress -Depth 4 @{ window = $title; items = @($items); cut = $st.cut; ocr = $read; why = $why }
+"""
+
+
+def do_ui(b):
+    """The window in front as text, each thing in it with where it is."""
+    if not full:
+        raise Refused(403, "seeing the screen needs full control (start pc-files.py with --full)")
+    if SCREEN_FAKE:
+        with open(os.path.join(SCREEN_FAKE, "ui.json"), encoding="utf-8") as f:
+            return json.load(f)
+    if not IS_WIN:
+        raise Refused(501, "reading the screen as text works on Windows only")
+    out = _ps(_WIN_TYPES + _WIN_UI.replace("ASK_OCR", "$true" if b.get("ocr") else "$false"))
+    try:
+        return json.loads(out)
+    except ValueError:
+        raise Refused(500, "the window could not be read: " + out.strip()[:300])
+
+
+def ui_ways():
+    """What /health says about reading the screen as text: "" when it cannot."""
+    return "" if not full else "fake" if SCREEN_FAKE else "Windows" if IS_WIN else ""
+
+
 _ORIGIN = [0, 0]  # the top-left of the last screenshot on the virtual screen (all monitors): input is relative to it
+
+
+_shot_size = {}  # all monitors or not → the real size of the last full picture from pc-screen (version 9)
+
+
+def _helper_shot(max_width, every):
+    """A picture from pc-screen → (data, headers, real width, real height). Once the real size is known pc-screen is
+    asked for the small picture itself: a full-size PNG made only to be shrunk here took twice as long (version 9)."""
+    known = _shot_size.get(every)
+    if known and max_width and known[0] > max_width:
+        sw, sh = known
+        k = max_width / sw
+        data, h = _helper("/shot", {"scale": k, "all": every})
+        w, ht = _png_size(data)
+        if abs(w - sw * k) <= 1 and abs(ht - sh * k) <= 1:  # otherwise the screen changed: take it in full again
+            return data, h, sw, sh
+    data, h = _helper("/shot", {"scale": 1, "all": every})
+    sw, sh = _shot_size[every] = _png_size(data)
+    return data, h, sw, sh
 
 
 def do_screen(b):
     """A picture of the screen: {image (base64), mime, width, height, screen_width, screen_height, how}."""
     if not full:
         raise Refused(403, "seeing the screen needs full control (start pc-files.py with --full)")
-    max_width = max(0, min(4096, int(b.get("max_width") or 1280)))
+    mw = b.get("max_width")  # 0 = full size
+    max_width = max(0, min(4096, int(1280 if mw is None or mw == "" else mw)))
     every = bool(b.get("all"))
     origin = (0, 0)
     if SCREEN_FAKE:
@@ -1365,14 +1605,11 @@ def do_screen(b):
         except (OSError, ValueError, KeyError):
             pass
     elif _helper_token():
-        data, h = _helper("/shot", {"scale": 1, "all": every})
-        sw, sh = _png_size(data)
+        data, h, sw, sh = _helper_shot(max_width, every)
         if max_width and sw > max_width:
-            small, mime = _shrink(data, max_width)
-            if small is data:  # no Pillow: the helper scales it itself
+            data, _ = _shrink(data, max_width)  # already small: this only makes it a JPEG
+            if _png_size(data)[0] > max_width + 1:  # the first picture, and no Pillow: pc-screen makes it small (version 10)
                 data, h = _helper("/shot", {"scale": max_width / sw, "all": every})
-            else:
-                data = small
         mime = "image/jpeg" if data[:2] == b"\xff\xd8" else "image/png"
         how = "pc-screen" + (f" ({h.get('X-Desktop')} desktop)" if h.get("X-Desktop") else "")
     elif IS_WIN:
@@ -1420,17 +1657,20 @@ _EXT = {0x2E, 0x2D, 0x24, 0x23, 0x21, 0x22, 0x26, 0x28, 0x25, 0x27, 0x5B, 0x5D}
 
 
 def _keys(spec):
-    """'ctrl+shift+t' → ['ctrl', 'shift', 't'] (lower case; a single + is the key itself)."""
+    """'ctrl+shift+t' → ['ctrl', 'shift', 't'] (lower case; a + at the end is the key itself: '+', 'ctrl++')."""
     s = str(spec or "").strip().lower()
     if not s:
         raise Refused(400, "keys is required, e.g. enter, ctrl+c, alt+tab")
-    parts = [p.strip() for p in s.replace(" ", "").split("+")]
-    return [p or "+" for p in parts if p or s == "+"]
+    s = s.replace(" ", "")
+    plus = s == "+" or s.endswith("++")
+    return [p for p in s.split("+") if p] + (["+"] if plus else [])
 
 
 def _vk(k):
     if k in _VK:
         return _VK[k]
+    if k in ("+", "=", "-"):  # the + = key and the - key (zoom in and out with ctrl)
+        return 0xBD if k == "-" else 0xBB
     if len(k) == 1 and (k.isalnum()):
         return ord(k.upper())
     raise Refused(400, f"unknown key {k!r} (use names like enter, tab, esc, ctrl, alt, shift, win, f5, up, a, 1)")
@@ -1444,7 +1684,7 @@ def _sendkeys_text(t):
 def _win_input(b, t, x, y):
     btn = str(b.get("button") or "left")
     down, up = {"left": (2, 4), "right": (8, 0x10), "middle": (0x20, 0x40)}.get(btn, (2, 4))
-    ox, oy = _ORIGIN
+    ox, oy = (0, 0) if b.get("abs") else _ORIGIN  # abs: from /ui, already on the whole desktop
     lines = []
     if t in ("click", "move", "drag", "scroll") and x is not None:
         lines.append(f"[void][PcU]::SetCursorPos({x + ox}, {y + oy}); Start-Sleep -Milliseconds 40")
@@ -1461,8 +1701,9 @@ def _win_input(b, t, x, y):
         lines.append(f"[PcU]::mouse_event(0x800,0,0,{-120 * int(b.get('dy') or 0)},[UIntPtr]::Zero)")
     elif t == "type":
         text = str(b.get("text") or "")
-        # a single-quoted PowerShell string: nothing in it is special but the quote itself, written twice
-        lines.append("[System.Windows.Forms.SendKeys]::SendWait('" + _sendkeys_text(text).replace("'", "''") + "')")
+        # as data, never as PowerShell source: it takes the curly quotes ’ ‘ ‚ ‛ for ' too, so "It’s" ended the string
+        data = base64.b64encode(_sendkeys_text(text).encode("utf-8")).decode("ascii")
+        lines.append(f"[System.Windows.Forms.SendKeys]::SendWait([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{data}')))")
     elif t == "key":
         vks = [_vk(k) for k in _keys(b.get("keys"))]
         for v in vks:
@@ -1513,7 +1754,7 @@ def _tool_input(b, t, x, y):
         elif t == "type":
             c += ["type", "--", str(b.get("text") or "")]
         elif t == "key":
-            c += ["key", "+".join({"ctrl": "ctrl", "control": "ctrl", "win": "super", "cmd": "super", "meta": "super", "esc": "Escape", "escape": "Escape", "enter": "Return", "return": "Return", "backspace": "BackSpace", "del": "Delete", "delete": "Delete", "pageup": "Prior", "pagedown": "Next", "space": "space", "tab": "Tab", "up": "Up", "down": "Down", "left": "Left", "right": "Right", "home": "Home", "end": "End"}.get(k, k) for k in _keys(b.get("keys")))]
+            c += ["key", "+".join({"ctrl": "ctrl", "control": "ctrl", "win": "super", "cmd": "super", "meta": "super", "esc": "Escape", "escape": "Escape", "enter": "Return", "return": "Return", "backspace": "BackSpace", "del": "Delete", "delete": "Delete", "pageup": "Prior", "pagedown": "Next", "space": "space", "tab": "Tab", "up": "Up", "down": "Down", "left": "Left", "right": "Right", "home": "Home", "end": "End", "+": "plus", "-": "minus", "=": "equal"}.get(k, k) for k in _keys(b.get("keys")))]
         r = subprocess.run(c, capture_output=True, text=True, timeout=20)
         if r.returncode != 0:
             raise Refused(500, "xdotool: " + (r.stderr or "failed").strip()[:300])
@@ -1566,7 +1807,8 @@ def do_input(b):
             f.write(json.dumps({k: b[k] for k in ("type", "x", "y", "x2", "y2", "button", "double", "dy", "text", "keys") if b.get(k) is not None}) + "\n")
         return {"ok": True, "how": "fake"}
     if _helper_token():
-        out, _ = _helper("/input", b)
+        # pc-screen's wheel counts + as up; here + is down (as with the other ways)
+        out, _ = _helper("/input", {**b, "dy": -int(b.get("dy") or 0)} if t == "scroll" else b)
         try:
             j = json.loads(out)
         except ValueError:
@@ -1598,7 +1840,7 @@ def screen_ways():
     return ""
 
 
-ROUTES = {"/list": do_list, "/stat": do_stat, "/read": do_read, "/search": do_search, "/write": do_write, "/exec": do_exec, "/job": do_job, "/jobs": do_jobs, "/preview": do_preview, "/screen": do_screen, "/input": do_input}
+ROUTES = {"/list": do_list, "/stat": do_stat, "/read": do_read, "/search": do_search, "/write": do_write, "/exec": do_exec, "/job": do_job, "/jobs": do_jobs, "/preview": do_preview, "/screen": do_screen, "/ui": do_ui, "/input": do_input}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1627,7 +1869,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authed():
             return
         if self.path.split("?")[0] == "/health":
-            return self.send(200, {"app": "pc-files", "version": VERSION, "write": allow_write, "full": full, "dotfiles": dotfiles, "os": f"{platform.system()} {platform.release()}", "shell": "cmd" if IS_WIN else "sh", "host": socket.gethostname(), "folders": [{"name": n} for n in roots], "screen": screen_ways()})
+            return self.send(200, {"app": "pc-files", "version": VERSION, "write": allow_write, "full": full, "dotfiles": dotfiles, "os": f"{platform.system()} {platform.release()}", "shell": "cmd" if IS_WIN else "sh", "host": socket.gethostname(), "folders": [{"name": n} for n in roots], "screen": screen_ways(), "ui": ui_ways()})
         self.send(404, {"error": "not found"})
 
     def do_POST(self):

@@ -51,6 +51,13 @@ public class LlamaPlugin extends Plugin {
 
     static native void nativeFree(long h);
 
+    /** Decision 562: the chat's memory kept in this folder, and kept now. */
+    static native void nativeKeepIn(long h, String dir);
+
+    static native boolean nativeKeep(long h);
+
+    static native void nativeKeepNot(long h);
+
     static native void nativeCancel(long h);
 
     static native void nativeArm(long h);
@@ -165,7 +172,26 @@ public class LlamaPlugin extends Plugin {
         super.handleOnDestroy();
     }
 
+    /** Where chats' memory is kept (decision 562): the app's cache, which Android and "Clear cache" may empty. */
+    private File keptDir() {
+        return new File(getContext().getCacheDir(), "llama-chats");
+    }
+
+    /** A chat was deleted: what a model remembers of any chat goes (which is whose is not known; they are only read again). */
+    @PluginMethod
+    public void forgetKept(PluginCall call) {
+        worker.execute(() -> {
+            File[] all = keptDir().listFiles();
+            if (all != null) for (File f : all) f.delete();
+            if (handle != 0) nativeKeepNot(handle); // it may hold the deleted one
+            call.resolve();
+        });
+    }
+
     private void release() {
+        // the chat it holds, so that the next load goes on from it (decision 562): this runs on the worker, as everything
+        // that uses the engine does, and a Stop may still come while it writes
+        if (handle != 0) nativeKeep(handle);
         synchronized (hLock) {
             long h = handle;
             handle = 0;
@@ -331,6 +357,37 @@ public class LlamaPlugin extends Plugin {
         } catch (Exception ignored) {
         }
     }
+    /** Speech to text at work in this process (decision 562): an end of the app then says so, and with what words. */
+    static void noteSpeech(android.content.Context c, String model, String where) {
+        try {
+            File d = c.getFilesDir();
+            new File(d, "llama-abort").delete();
+            new File(d, "llama-last-error").delete();
+            JSONObject o = new JSONObject().put("pid", android.os.Process.myPid()).put("model", model).put("where", where).put("phase", "hearing").put("since", System.currentTimeMillis());
+            java.nio.file.Files.write(new File(d, "llama-state").toPath(), o.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ignored) {
+        }
+    }
+    static void speechDone(android.content.Context c) {
+        try {
+            File f = new File(c.getFilesDir(), "llama-state");
+            // a chat model's own record is left alone
+            if (f.exists() && f.length() < 8192 && new String(java.nio.file.Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).contains("\"phase\":\"hearing\"")) f.delete();
+        } catch (Exception ignored) {
+        }
+    }
+    /** One more process's end for the error log (the last 6 kept). */
+    static synchronized void addEnded(android.content.Context c, JSONObject o) {
+        try {
+            File f = new File(c.getFilesDir(), ENDED);
+            java.util.List<String> lines = new java.util.ArrayList<>();
+            if (f.exists() && f.length() < 16384) for (String l : new String(java.nio.file.Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).split("\n")) if (!l.trim().isEmpty()) lines.add(l);
+            lines.add(o.toString().replace('\n', ' '));
+            while (lines.size() > 6) lines.remove(0);
+            java.nio.file.Files.write(f.toPath(), String.join("\n", lines).getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ignored) {
+        }
+    }
     /** At start, before the last words are forgotten: the last process's state, if it ended with one (the last 6 kept). */
     private JSONObject noteLastRun() {
         File f = stateFile();
@@ -341,11 +398,7 @@ public class LlamaPlugin extends Plugin {
             String abort = readSmall("llama-abort");
             o.put("said", GpuExit.lastWords(abort, readSmall("llama-last-error")));
             o.put("aborted", !abort.trim().isEmpty());
-            java.util.List<String> lines = new java.util.ArrayList<>();
-            for (String l : readSmall(ENDED).split("\n")) if (!l.trim().isEmpty()) lines.add(l);
-            lines.add(o.toString().replace('\n', ' '));
-            while (lines.size() > 6) lines.remove(0);
-            java.nio.file.Files.write(new File(getContext().getFilesDir(), ENDED).toPath(), String.join("\n", lines).getBytes(StandardCharsets.UTF_8));
+            addEnded(getContext(), o);
         } catch (Exception ignored) {
         }
         f.delete();
@@ -553,6 +606,7 @@ public class LlamaPlugin extends Plugin {
             clearGpuMarker(); // an error, not a crash
             throw new IllegalStateException(nativeLastError());
         }
+        nativeKeepIn(h, keptDir().getAbsolutePath());
         synchronized (hLock) {
             handle = h;
             loadedName = name;
