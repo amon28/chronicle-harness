@@ -35,12 +35,14 @@ export function modelPrice(models, id) {
  * provider's cache), w5 / w1 (stored in it for five minutes / an hour – Anthropic asks more for those than for plain
  * input), and hi: the same again when the prompt is so long that a model may ask more for the whole request.
  */
+const num = (v) => Number(v) || 0;
 export function tokensOf(usage) {
   const u = usage || {};
-  const x = { in: u.prompt_tokens ?? u.input_tokens ?? 0, out: u.completion_tokens ?? u.output_tokens ?? 0, cached: u.prompt_tokens_details?.cached_tokens ?? u.cache_read_input_tokens ?? 0 };
+  // as numbers: a server that sends "1000" had them put one after the other (decision 650)
+  const x = { in: num(u.prompt_tokens ?? u.input_tokens), out: num(u.completion_tokens ?? u.output_tokens), cached: num(u.prompt_tokens_details?.cached_tokens ?? u.cache_read_input_tokens) };
   const write = u.cache_creation_input_tokens ?? u.prompt_tokens_details?.cache_write_tokens; // OpenRouter's name for it (decision 627)
   if (write == null) return x; // not Anthropic's API: none of this is billed apart
-  const w1 = u.cache_creation_1h_tokens || 0;
+  const w1 = num(u.cache_creation_1h_tokens);
   if (write - w1 > 0) x.w5 = write - w1;
   if (w1) x.w1 = w1;
   if (x.in > LONG_PROMPT) x.hi = { ...x };

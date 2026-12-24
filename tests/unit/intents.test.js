@@ -60,6 +60,18 @@ describe('an alarm says which day it rings (decision 270)', () => {
   });
 });
 
+describe('the question says all that is handed over (decision 650)', () => {
+  it('a long text is shown much further than its start, and what is left out is counted', () => {
+    const t = `${'a'.repeat(1400)} SECRET ${'b'.repeat(600)}`;
+    for (const a of [{ kind: 'share', text: t }, { kind: 'sms', number: '123', text: t }, { kind: 'email', to: 'a@example.com', text: t }]) {
+      const { summary } = buildIntent(a);
+      expect(summary).toContain('SECRET');
+      expect(summary).toMatch(/and \d+ more characters, not shown here/);
+    }
+    expect(buildIntent({ kind: 'share', text: 'short' }).summary).toBe('Share this?\n\n“short”');
+  });
+});
+
 describe('deep links (decision 276)', () => {
   it("opens an app's own scheme after asking, never a file, content or raw intent link", () => {
     const b = buildIntent({ kind: 'deep_link', url: 'homeassistant://navigate/lovelace', package: 'io.homeassistant.companion.android' });

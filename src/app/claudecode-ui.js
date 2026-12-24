@@ -2,7 +2,7 @@
 // user sign in to it themselves in the 🐧 terminal, start it behind acp-bridge on 127.0.0.1, chat with it.
 // Chronicle offers no sign-in of its own and never touches Claude Code's credentials (claudecode.js, decision 163).
 import { logError } from '../errorlog.js';
-import { $, hooks, pref, state, toast } from './core.js';
+import { $, hooks, pref, state, toast, chatById } from './core.js';
 import { setPref } from './extras.js';
 import { saveSettings } from '../store.js';
 import { openSheet } from './chatlist.js';
@@ -305,7 +305,7 @@ hooks.claudeCodeEnsure = async () => {
         if (await bridgeHealthy()) return;
       }
       // alive but too busy to answer: with other Claude Code replies running, only this send fails – they go on
-      const others = [...(state.runs?.keys?.() || [])].some((id) => state.convs.find((c) => c.id === id)?.acp?.agentId === AGENT_ID);
+      const others = [...(state.runs?.keys?.() || [])].some((id) => chatById(id)?.acp?.agentId === AGENT_ID);
       if (others) throw new Error(`Claude Code is running but too busy to answer right now (${d.why || 'Linux is busy'}) – try again when the other chat's reply is done`);
     }
     logError('claudecode', `Claude Code did not answer${d.alive ? ' for about 15 s' : ''} – starting it again (open sessions are reopened from disk when it can)${d.why ? `: ${d.why}` : ''}`);

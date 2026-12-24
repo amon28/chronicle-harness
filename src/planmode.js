@@ -11,7 +11,7 @@ const fn = (name, description, properties, required = []) => ({ type: 'function'
 export const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'apply_patch', 'delete_file', 'move_file', 'run_python', 'shell', 'shell_job', 'phone_write', 'phone_delete', 'phone_import', 'pc_write', 'pc_edit', 'pc_import', 'pc_shell', 'pc_screen', 'save_tool', 'save_mod', 'save_skill', 'edit_skill', 'save_persona', 'save_character', 'save_lorebook', 'save_stage', 'edit_persona', 'edit_lorebook', 'manage_mod', 'ralph_loop', 'schedule_task', 'start_chat', 'browser', 'claude_code', 'antigravity', 'codex']);
 const writesFor = (name, args) => {
   if (name === 'delegate') return String(args?.tools || 'none') === 'full';
-  if (name === 'api_request') return !['GET', 'HEAD'].includes(String(args?.method || 'GET').toUpperCase());
+  if (name === 'api_request') return !!args?.save_to || !['GET', 'HEAD'].includes(String(args?.method || 'GET').toUpperCase()); // save_to writes a file (decision 650)
   if (name === 'shortcuts') return !['list', 'read'].includes(String(args?.action || 'list'));
   if (name === 'roleplay_presets') return !['list', 'read'].includes(String(args?.action || 'list')); // decision 261
   if (name === 'app_settings') return args?.action === 'set'; // decision 577
@@ -74,7 +74,9 @@ export function planAnswer(answer, plan) {
   const a = String(answer ?? '').trim();
   // decision 512: "approve" or "reject" only as the whole answer – "Approve, but use TypeScript" is a change asked for
   if (!a || a === REJECT || /^reject(ed)?\b[.! ]*$/i.test(a)) return { plan: { ...plan, status: 'rejected' }, result: 'The user rejected the plan. Do not carry it out. Ask what they want instead, or stop.' };
-  if (a === APPROVE || /^approved?\b[.! ]*$/i.test(a) || /^\(no preference/i.test(a) || /^(yes|ok|okay|go|go ahead|do it|sure|lgtm)\b[.! ]*$/i.test(a)) return { plan: { ...plan, status: 'approved' }, result: 'The user approved the plan. Plan mode is lifted for it: carry it out now, step by step, checking each step.' };
+  // Skip says no here as in every other permission question (decision 650): it was taken as an approval
+  if (/^\(no preference/i.test(a)) return { plan: { ...plan, status: 'rejected' }, result: 'The user skipped the question: the plan is not approved. Do not carry it out. Ask what they want, or stop.' };
+  if (a === APPROVE || /^approved?\b[.! ]*$/i.test(a) || /^(yes|ok|okay|go|go ahead|do it|sure|lgtm)\b[.! ]*$/i.test(a)) return { plan: { ...plan, status: 'approved' }, result: 'The user approved the plan. Plan mode is lifted for it: carry it out now, step by step, checking each step.' };
   return { plan: { ...plan, status: 'revise', feedback: a.slice(0, 2000) }, result: `The user wants changes to the plan: ${a}\nRevise it (look further if needed) and call propose_plan again.` };
 }
 

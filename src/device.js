@@ -19,7 +19,7 @@ export const deviceDefs = () => [
       limit: { type: 'number', description: 'list: at most this many (default 50)' },
       title: { type: 'string', description: 'add: what it is' },
       start: { type: 'string', description: 'add: when it starts' },
-      end: { type: 'string', description: 'add: when it ends (default an hour later, or the same day for all_day)' },
+      end: { type: 'string', description: 'add: when it ends (default an hour later; with all_day its last day, default the same day)' },
       all_day: { type: 'boolean' },
       location: { type: 'string' },
       notes: { type: 'string' },
@@ -106,13 +106,15 @@ export async function runDeviceTool(name, args = {}, ctx = {}) {
       const start = parseWhen(args.start);
       if (!String(args.title || '').trim() || !Number.isFinite(start)) return { ok: false, result: 'add needs title and start (an ISO date or date-time).', display: { error: 'title and start' } };
       let end = args.end ? parseWhen(args.end) : NaN;
-      if (!Number.isFinite(end) || end < start) end = start + (args.all_day ? 86400000 : 3600000);
+      if (!Number.isFinite(end) || end < start) end = args.all_day ? start : start + 3600000;
+      const last = new Date(end); // the last day, as it is said; Android wants the day after it (decision 650)
+      if (args.all_day) end = new Date(last.getFullYear(), last.getMonth(), last.getDate() + 1).getTime();
       const ev = { title: String(args.title).trim().slice(0, 300), start: Math.round(start), end: Math.round(end), allDay: !!args.all_day, location: String(args.location || '').slice(0, 300), notes: String(args.notes || '').slice(0, 4000) };
-      const when = args.all_day ? `${day(new Date(start))} (all day)` : `${day(new Date(start))} ${hm(new Date(start))}–${hm(new Date(end))}`;
+      const when = args.all_day ? `${day(new Date(start))}${last.toDateString() === new Date(start).toDateString() ? '' : ` – ${day(last)}`} (all day)` : `${day(new Date(start))} ${hm(new Date(start))}–${last.toDateString() === new Date(start).toDateString() ? '' : `${day(last)} `}${hm(last)}`;
       if (!ctx.ask) return { ok: false, result: "Adding an event needs the user's OK, which is not available here.", display: { error: 'unavailable' } };
       ctx.onStatus?.('waiting for your OK…');
       const yes = 'Add it';
-      const ans = await ctx.ask(`Add to your calendar?\n\n${ev.title}\n${when}${ev.location ? `\n@ ${ev.location}` : ''}${args.reminder_minutes != null ? `\nreminder ${Math.round(args.reminder_minutes)} min before` : ''}`, [yes, 'Not now'], ctx.signal);
+      const ans = await ctx.ask(`Add to your calendar?\n\n${ev.title}\n${when}${ev.location ? `\n@ ${ev.location}` : ''}${args.reminder_minutes != null ? `\nreminder ${Math.round(args.reminder_minutes)} min before` : ''}${args.calendar_id != null ? `\nin calendar number ${Math.round(args.calendar_id)} (not the main one by itself)` : ''}${ev.notes ? `\n\nNotes: ${ev.notes.length > 600 ? `${ev.notes.slice(0, 600)}… (${ev.notes.length} characters)` : ev.notes}` : ''}`, [yes, 'Not now'], ctx.signal);
       if (ans !== yes) return { ok: false, result: `The user said no (${ans}).`, display: { error: 'declined', path: 'calendar add' } };
       try {
         ctx.onStatus?.('Waiting for Android…');

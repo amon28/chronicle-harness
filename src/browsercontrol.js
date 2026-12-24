@@ -1116,6 +1116,39 @@ async function runBrowserNow(args, ctx, gen) {
   return r;
 }
 
+/** The address the page has now (a link or a sign-in may have gone on to another site since it was opened). */
+async function addressNow(S, api) {
+  const at = String((await api.status?.().catch(() => null))?.url || '');
+  return /^https?:/i.test(at) ? at : S.lastPage?.url || S.openUrl || '';
+}
+/**
+ * Where this action may not be (decision 650): the steps of preview_page stay on the workspace's own page – they opened
+ * any site with your sign-ins, past what you set for the browser – and a page of your local network is left as soon as its
+ * address is no longer allowed.
+ */
+async function stayInside(action, args, ctx, S, api) {
+  if (action === 'close') return;
+  if (ctx?.pageOnly) {
+    const url = String(args.url || '').trim();
+    if (action === 'open' && !workspaceTarget(url, ctx.convId) && !isLoopbackUrl(url)) throw new Error(`Bad input: the steps of preview_page stay on the pages of /workspace – ${url || 'that address'} is another site. Use the browser tool for it.`);
+    if (['http_auth', 'state'].includes(action)) throw new Error(`Bad input: ${action} is not a step of preview_page. Use the browser tool for it.`);
+    if (action !== 'open' && S.openUrl) {
+      const at = await addressNow(S, api);
+      if (/^https?:/i.test(at) && !isSiteUrl(at) && !isLoopbackUrl(at)) throw new Error(`The page went to another site (${at.slice(0, 200)}): the steps of preview_page end there. Use the browser tool for it.`);
+    }
+    return;
+  }
+  if (action === 'open' || !S.lan?.length) return;
+  const ips = (await ctx?.lanIps?.().catch(() => [])) || [];
+  S.lan = S.lan.filter((x) => ips.includes(x));
+  const at = S.openUrl ? await addressNow(S, api) : S.lastPage?.url;
+  const host = isLoopbackUrl(at) || isSiteUrl(at) ? '' : lanHostOf(at);
+  if (!host || S.lan.includes(host)) return;
+  await closeBrowser(S.id);
+  S.lastPage = null;
+  throw new Error(`The page of ${host} was closed: it is on the user's own network, and this chat may not use that address now (the permission was taken back, or the phone is on another Wi-Fi). Only with their OK: local_network action request, with this address.`);
+}
+
 async function runAction(args, ctx, S, api, N) {
   const action = String(args.action || '');
   // what the user did on the page they watched is about THAT page: an open replaces it, so the note is dropped (it
@@ -1124,6 +1157,7 @@ async function runAction(args, ctx, S, api, N) {
   S.userNote = '';
   let actNote = '';
   touch(S);
+  await stayInside(action, args, ctx, S, api);
   S.prevActT = S.actT || Date.now();
   S.actT = Date.now();
   const say = (s) => ctx.onStatus?.(s);
@@ -1198,7 +1232,7 @@ async function runAction(args, ctx, S, api, N) {
       N.note += `[${crash ? `${crash} – if it does so again, the page is too heavy for this phone` : evicted ? 'The phone had closed this page (it keeps only a few pages open at once, or the page crashed)' : 'The browser had been closed after the last reply'}, so ${S.lastPage.url} was opened again. Sign-ins are kept, but the page itself started over${S.lastPage.y > 0 ? ` (scrolled back to about ${S.lastPage.y}px)` : ''} and the element numbers are new.]\n\n`;
       if (args.id != null && !args.selector && !['read', 'screenshot', 'scroll', 'key', 'handoff', 'eval'].includes(action)) {
         const s0 = await run(api, 'window.__ocmB.snapshot()');
-        return { ok: true, result: N.note + `Your ${action} was not done (the old element numbers no longer apply). Here is the page now:\n\n${fmt(s0)}`, display: { path: 'N.note' } };
+        return { ok: true, result: N.note + `Your ${action} was not done (the old element numbers no longer apply). Here is the page now:\n\n${fmt(s0)}`, display: { path: 'the page was opened again' } };
       }
     }
     // how dialogs are answered was set in the page: a page loaded since (a click, a reload, opened again) has forgotten
@@ -1718,7 +1752,7 @@ async function runAction(args, ctx, S, api, N) {
       if (!api.httpCredentials) throw new Error('http_auth is only available in the Android app.');
       let host = '';
       try {
-        host = new URL(args.url || S.openUrl).hostname;
+        host = new URL(args.url || (await addressNow(S, api))).hostname;
       } catch {
         throw new Error('http_auth needs an open page or a url (the site the sign-in is for)');
       }
@@ -1729,7 +1763,7 @@ async function runAction(args, ctx, S, api, N) {
       const op = String(args.op || 'save');
       const nm = String(args.name || 'session').replace(/[^\w.-]+/g, '-').slice(0, 60) || 'session';
       const file = `browser-state/${nm}.json`;
-      const url = S.openUrl || S.lastPage?.url;
+      const url = await addressNow(S, api); // not the one it was opened with (decision 650: the question named the first site)
       if (!/^https?:/i.test(String(url || ''))) throw new Error('state needs an open page (its site is what is saved or loaded)');
       if (op === 'save') {
         // the file is the user's sign-in (HttpOnly session cookies included): whoever gets it is signed in as them, so

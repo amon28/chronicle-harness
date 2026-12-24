@@ -5,14 +5,17 @@
 //  - prompt:  only what the model gets changes (e.g. shorten old messages); you still see the original
 // `find` is a regex written /like this/gi, or plain text (matched literally, every occurrence).
 
+import { runsAway } from './saferegex.js';
+
 export const newRegexScript = () => ({ id: 'rx_' + Math.random().toString(36).slice(2, 10), name: '', find: '', replace: '', on: ['ai'], stage: 'save', enabled: true });
 
-/** → a RegExp, or null when the pattern is empty or broken */
+/** → a RegExp, or null when the pattern is empty, broken, or would freeze the app */
 export function compileFind(find) {
   const f = String(find || '');
   if (!f) return null;
   const m = /^\/([\s\S]+)\/([dgimsuvy]*)$/.exec(f);
   try {
+    if (m && runsAway(m[1], m[2])) return null; // it would freeze the app (decision 650)
     if (m) return new RegExp(m[1], m[2].includes('g') ? m[2] : m[2] + 'g');
     return new RegExp(f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g');
   } catch {

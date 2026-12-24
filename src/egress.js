@@ -52,15 +52,15 @@ const hostOf = (u) => {
   }
 };
 /** This phone and the home network: not a place on the internet. */
-export const isHome = (h) => /^(localhost|::1|0\.0\.0\.0|127\.[\d.]+|10\.[\d.]+|192\.168\.[\d.]+|172\.(1[6-9]|2\d|3[01])\.[\d.]+|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.[\d.]+)$|\.(local|lan|home|internal|localhost|ts\.net)$/i.test(h) || (!!h && !h.includes('.') && !h.includes(':') && !/^\d+$/.test(h));
+export const isHome = (h) => /^(localhost|::1|0\.0\.0\.0|127\.[\d.]+|10\.[\d.]+|192\.168\.[\d.]+|172\.(1[6-9]|2\d|3[01])\.[\d.]+|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.[\d.]+)$|\.(local|lan|home|internal|localhost)$/i.test(h) || (!!h && !h.includes('.') && !h.includes(':') && !/^\d+$/.test(h));
 // places where everybody can have a name of their own under the same address
-const SHARED = /(^|\.)(github\.io|gitlab\.io|pages\.dev|workers\.dev|vercel\.app|netlify\.app|herokuapp\.com|web\.app|firebaseapp\.com|blogspot\.com|wordpress\.com|onrender\.com|fly\.dev|replit\.app|repl\.co|glitch\.me|surge\.sh|ngrok\.io|ngrok\.app|ngrok-free\.app|ngrok-free\.dev|trycloudflare\.com|loca\.lt|requestcatcher\.com|pipedream\.net|amazonaws\.com|cloudfront\.net|azurewebsites\.net|hf\.space)$/;
+const SHARED = /(^|\.)(github\.io|gitlab\.io|pages\.dev|workers\.dev|vercel\.app|netlify\.app|herokuapp\.com|web\.app|firebaseapp\.com|blogspot\.com|wordpress\.com|onrender\.com|fly\.dev|replit\.app|repl\.co|glitch\.me|surge\.sh|ngrok\.io|ngrok\.app|ngrok-free\.app|ngrok-free\.dev|trycloudflare\.com|loca\.lt|requestcatcher\.com|pipedream\.net|amazonaws\.com|cloudfront\.net|azurewebsites\.net|hf\.space|ts\.net)$/;
 /** The site a host belongs to, roughly: its last two labels (three for co.uk and the like; all of it on a shared place). */
 export const siteOf = (h) => {
   const host = String(h || '');
   if (SHARED.test(host) || host.includes(':') || /^[\d.]+$/.test(host)) return host;
   const p = host.split('.');
-  return p.slice(p.length > 2 && /^(co|com|org|net|gov|edu|ac)$/.test(p.at(-2)) && p.at(-1).length === 2 ? -3 : -2).join('.');
+  return p.slice(p.length > 2 && /^(co|com|org|net|gov|edu|ac|ne|or|go|gob|gouv|gub|nom|ltd|plc|sch|ad|gr|ed|mil|lg|firm|gen|ind|res)$/.test(p.at(-2)) && p.at(-1).length === 2 ? -3 : -2).join('.');
 };
 /** Whether you named this host (or a site it belongs to) yourself. */
 export const namedIn = (text, host) => !!host && new RegExp(`(^|[^a-z0-9.-])([a-z0-9-]+\\.)*${siteOf(host).replace(/[.]/g, '\\.')}(?![a-z0-9-])`, 'i').test(String(text || ''));
@@ -232,6 +232,30 @@ function asksNet(cmd) {
     return false;
   }
 }
+const SENDING_JS = /fetch\s*\(|XMLHttpRequest|sendBeacon|WebSocket|EventSource|WebTransport|\.submit\s*\(|location\s*(\.href)?\s*=|location\s*\.\s*(assign|replace)|\bopen\s*\(|\bimport\s*\(|new\s+Image|\.(src|href|action)\s*=/;
+/** What one browser action, or each of its steps, sends (decision 650: only the first level was looked at). */
+function browserSends(a, pageHost, own = false) {
+  if (Array.isArray(a.steps)) {
+    const out = [];
+    let at = pageHost;
+    for (const s of a.steps) {
+      if (!s || typeof s !== 'object') continue;
+      out.push(...browserSends({ ...s, steps: undefined }, at, own));
+      if (s.action === 'open' && s.url) at = hostOf(s.url);
+    }
+    return out;
+  }
+  if (a.url && carries(a.url)) return [{ host: hostOf(a.url), how: 'address', url: a.url }];
+  if (a.action === 'upload' && pageHost) return [{ host: pageHost, how: 'data' }];
+  if (a.action === 'eval') {
+    const js = JSON.stringify(a);
+    const hosts = hostsIn(js);
+    if (SENDING_JS.test(js)) return (hosts.length ? hosts : own ? [] : [pageHost]).map((host) => ({ host, how: 'data' }));
+    return hosts.map((host) => ({ host, how: 'address' })); // an address in it: written into the page, it is asked for
+  }
+  if (['type', 'keyboard_type'].includes(a.action) && pageHost) return [{ host: pageHost, how: 'typed' }];
+  return [];
+}
 const PC_SENDS = /-Method\s+(Post|Put|Patch)|-(Body|InFile)\b|UploadFile|UploadString|PostAsync/i;
 
 /**
@@ -247,13 +271,8 @@ export function sendsOf(name, rawArgs, { pageHost = '' } = {}) {
     if (a.headers && Object.keys(a.headers).length) return urls.map((url) => ({ host: hostOf(url), how: 'address' }));
     return urls.filter(carries).map((url) => ({ host: hostOf(url), how: 'address', url }));
   }
-  if (n === 'browser') {
-    if (a.url && carries(a.url)) return [{ host: hostOf(a.url), how: 'address', url: a.url }];
-    if (a.action === 'upload' && pageHost) return [{ host: pageHost, how: 'data' }];
-    if (a.action === 'eval' && /fetch\s*\(|XMLHttpRequest|sendBeacon|WebSocket|\.submit\s*\(|location\s*(\.href)?\s*=|\.src\s*=/.test(JSON.stringify(a))) return (hostsIn(JSON.stringify(a)).length ? hostsIn(JSON.stringify(a)) : [pageHost]).map((host) => ({ host, how: 'data' }));
-    if (['type', 'keyboard_type'].includes(a.action) && pageHost) return [{ host: pageHost, how: 'typed' }];
-    return [];
-  }
+  if (n === 'browser') return browserSends(a, pageHost);
+  if (n === 'preview_page' && Array.isArray(a.steps)) return browserSends(a, '', true); // its own page: not a place
   if (n === 'shell' || n === 'shell_job') {
     const cmd = String(a.command || a.cmd || (a.action === 'send' ? a.text || a.input || '' : '') || '');
     try {

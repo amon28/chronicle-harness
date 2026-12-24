@@ -3,6 +3,7 @@
 // refusing background work. Kept on the phone only (localStorage), the newest 500, and only the error text: never the
 // message you wrote or a tool's arguments.
 import { maskKeys } from './agentkeys.js';
+import { hideOwnKeys } from './ownkeys.js';
 import { isTempId } from './tempchats.js';
 
 const KEY = 'ocm.errlog';
@@ -50,7 +51,7 @@ const clip = (s, n) => {
   return t.length > n ? t.slice(0, n - 1) + '…' : t;
 };
 // what can identify the user is kept out of the text: API keys and tokens look alike enough to be caught by shape
-const scrub = (s) => maskKeys(String(s)).replace(/\b(sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+)/g, '[secret]').replace(/\b(Bearer)\s+[A-Za-z0-9._~+/-]{12,}/gi, '$1 [secret]');
+const scrub = (s) => hideOwnKeys(maskKeys(String(s))).replace(/\b(sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+)/g, '[secret]').replace(/\b(Bearer)\s+[A-Za-z0-9._~+/-]{12,}/gi, '$1 [secret]');
 
 /**
  * Log one error. kind: app | reply | tool | message | claudecode | android. extra: { where, conv, title, tool, model }.
@@ -63,6 +64,8 @@ export function logError(kind, msg, extra = {}) {
     for (const q of ['""', '“”']) raw = raw.replaceAll(q[0] + extra.title + q[1], 'a temporary chat');
     extra = { ...extra, title: '' };
   }
+  // what a tool printed there, or in a locked chat, is not kept at all (decision 650)
+  if (kind === 'tool' && (isTempId(extra.conv) || extra.secret)) raw = 'failed (what it said is not kept: a temporary or locked chat)';
   const text = clip(scrub(raw), 600);
   if (!text) return null;
   const list = load();

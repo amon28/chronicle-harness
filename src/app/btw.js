@@ -116,12 +116,13 @@ async function asChat(s) {
  * warm for it, and its window fits the chat), where the helper model might be smaller or slower to read it all.
  * `quote`: words selected in the chat that the question is about (decision 609).
  */
+/** → false: not asked (the words stay in the box) */
 export function sideQuestion(conv, question, { quote = '' } = {}) {
   const q = String(question || '').trim();
-  if (!conv?.messages?.length) return toast('Nothing to ask about yet – /btw asks about this chat');
+  if (!conv?.messages?.length) return toast('Nothing to ask about yet – /btw asks about this chat'), false;
   const s = open.get(conv.id) || build(conv);
   if (!q) return s.input.focus(); // /btw alone: the panel, ready to type in
-  if (s.busy) return toast('Wait for the side answer, or stop it');
+  if (s.busy) return toast('Wait for the side answer, or stop it'), false;
   ask(s, q, quote);
 }
 hooks.sideQuestion = sideQuestion;

@@ -4,7 +4,7 @@
 // "read-only" labels, and removes one. Every change is shown to the user and waits for their OK. Secrets never pass
 // through the assistant: it cannot set a token, a header or a secret value – a server that needs one is added by the
 // user in Settings (or signed in there); what it lists hides values in commands and addresses.
-import { slug } from './mcp.js';
+import { serverNamed, slug } from './mcp.js';
 import { stopBridge } from './mcpstdio.js';
 
 const fn = (name, description, properties, required = []) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
@@ -89,7 +89,7 @@ export async function runMcpManageTool(name, args, ctx) {
   const find = () => {
     const k = String(args.name || '').trim().toLowerCase();
     if (!k) throw new Error('name is required (a server name from action list)');
-    const sv = list.find((x) => x.name.toLowerCase() === k || x.id === k || slug(x.name) === slug(k));
+    const sv = serverNamed(list, args.name);
     if (!sv) throw new Error(`No MCP server "${args.name}" – see action list (${list.map((x) => x.name).join(', ') || 'there are none'})`);
     return sv;
   };

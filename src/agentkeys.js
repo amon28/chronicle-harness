@@ -101,7 +101,7 @@ function maskList() {
     const v = String(k.value || '');
     if (!v) continue;
     // a switched-off key is hidden too: a program may still hold it
-    for (const f of [v, json(v), encodeURIComponent(v), encodeURIComponent(v).replace(/%20/g, '+'), b64(v), b64(v).replace(/=+$/, ''), b64(v).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')]) add(f, k.name);
+    for (const f of [v, json(v), encodeURIComponent(v), encodeURIComponent(v).replace(/%20/g, '+'), new URLSearchParams([['', v]]).toString().slice(1), json(v).replace(/\//g, '\\/'), b64(v), b64(v).replace(/=+$/, ''), b64(v).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')]) add(f, k.name);
     if (k.user) add(b64(`${k.user}:${v}`), k.name);
     if (/\n/.test(v)) for (const line of v.split(/\r?\n/)) if (line.trim().length >= 16) add(line.trim(), k.name);
   }

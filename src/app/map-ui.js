@@ -30,9 +30,11 @@ function keepBitmap(k, bmp) {
 }
 
 const live = new Set(); // maps on screen: redrawn when the theme changes
-new MutationObserver(() => {
+const redrawMaps = () => {
   for (const m of [...live]) (m.root.isConnected ? m.draw() : live.delete(m));
-}).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+};
+hooks.redrawMaps = redrawMaps;
+new MutationObserver(redrawMaps).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
 const intents = () => hooks.intents || null;
 const canHandOver = () => !!intents()?.start;

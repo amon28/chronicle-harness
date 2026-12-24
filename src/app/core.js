@@ -109,6 +109,15 @@ if (!Array.isArray(state.settings.userPersonas) || !state.settings.userPersonas.
 }
 const userPersonaById = (id) => state.settings.userPersonas.find((u) => u.id === id);
 const userPersona = (conv = state.current) => userPersonaById(conv?.userPersonaId) || userPersonaById(state.settings.defaultUserPersonaId) || state.settings.userPersonas[0];
+/** The chats, with the one on screen that is not in the list: a temporary one, or one not saved yet (decision 649). */
+function openChats() {
+  const list = state.convs || [];
+  return state.current && !list.some((x) => x.id === state.current.id) ? [...list, state.current] : list;
+}
+/** A chat by its id, also the one on screen that is not in the list (decision 596). */
+function chatById(id) {
+  return openChats().find((c) => c.id === id) || null;
+}
 /** How you see it in your lists: its ID name (decision 646), else its name. Never sent: the agent gets `name`. */
 const userPersonaLabel = (u) => u?.label || u?.name || 'User';
 const userName = (conv) => (userPersona(conv)?.name || '').trim() || 'User';
@@ -142,6 +151,11 @@ const rpColor = (k) => {
   return v && v !== OLD_RP_DEFAULTS[k] ? v : '';
 };
 const ACCENTS = ['', '#3b82f6', '#8b5cf6', '#ec4899', '#ef4444', '#f97316', '#eab308', '#22c55e', '#14b8a6', '#06b6d4'];
+/** White words on an accent, or dark ones where white can hardly be read (orange, yellow, green, teal, cyan). */
+const inkOn = (hex) => {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((x) => (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4));
+  return 1.05 / (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05) < 3 ? '#0b0b0c' : '#fff';
+};
 function applyPrefs() {
   setRpGlobal(pref('rpAboutYou'));
   const root = document.documentElement;
@@ -157,6 +171,7 @@ function applyPrefs() {
   if (accent) {
     root.dataset.accent = '1';
     root.style.setProperty('--accent-c', accent);
+    root.style.setProperty('--accent-c-ink', inkOn(accent));
   } else {
     delete root.dataset.accent;
     root.style.removeProperty('--accent-c');
@@ -184,7 +199,10 @@ function applyPrefs() {
     import('@capacitor/core').then(({ SystemBars }) => SystemBars?.setStyle?.({ style: dark ? 'DARK' : 'LIGHT' }).catch(() => {}));
   }
 }
-matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => applyPrefs());
+matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => {
+  applyPrefs();
+  if (pref('theme') === 'system') hooks.themeChanged?.(); // diagrams and maps, too (decision 650)
+});
 applyPrefs();
 
 // ---------- personas ----------
@@ -398,4 +416,4 @@ function fmtUsage(u) {
   return parts.join(' · ');
 }
 
-export { cardFor, iconOnly, personaTools, $, ACCENTS, rpColor, PREF_DEFAULTS, appMode, applyPrefs, chatPersona, chatPrompt, convIsRp, copyText, currentModel, defaultChatPersona, defaultPersona, defaultRpPersona, effortOptions, el, enabledTools, enabledToolsAll, fmtTokens, fmtUsage, groupMembers, hooks, isGroup, lorebookById, mdOpts, memoryOn, personaById, personas, pref, renderMarkdown, rpPersonaFlag, setAppMode, state, supportsImages, toast, toolsOn, uid, userName, userPersona, userPersonaById, userPersonaLabel };
+export { chatById, openChats, cardFor, iconOnly, personaTools, $, ACCENTS, rpColor, PREF_DEFAULTS, appMode, applyPrefs, chatPersona, chatPrompt, convIsRp, copyText, currentModel, defaultChatPersona, defaultPersona, defaultRpPersona, effortOptions, el, enabledTools, enabledToolsAll, fmtTokens, fmtUsage, groupMembers, hooks, isGroup, lorebookById, mdOpts, memoryOn, personaById, personas, pref, renderMarkdown, rpPersonaFlag, setAppMode, state, supportsImages, toast, toolsOn, uid, userName, userPersona, userPersonaById, userPersonaLabel };

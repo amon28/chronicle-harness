@@ -2,7 +2,7 @@
 
 // decision 473: a version keeps its own pictures (pics: minutes each on the phone, lost on Retry) and its own Claude Code
 // parts (acpParts: a swiped-back reply sent the newest one's text to a new session, and Continue showed it again)
-export const ALT_FIELDS = ['content', 'reasoning', 'rounds', 'usage', 'model', 'personaId', 'ctx', 'memoryNotes', 'error', 'at', 'cut', 'memoryLog', 'learnRange', 'storyNote', 'storyLog', 'checkpoint', 'acpEnd', 'outside', 'pics', 'acpParts', 'anthropic', 'oaiReasoning', 'reasoningKey', 'fallbackFrom', 'paused', 'backFrom', 'loreChanges', 'loreRange', 'stage', 'modState', 'mid', 't', 'star', 'tr', 'mood', 'council'];
+export const ALT_FIELDS = ['content', 'reasoning', 'rounds', 'usage', 'model', 'personaId', 'ctx', 'memoryNotes', 'error', 'at', 'cut', 'memoryLog', 'learnRange', 'storyNote', 'storyLog', 'trackerLog', 'checkpoint', 'acpEnd', 'acpUnsent', 'outside', 'pics', 'acpParts', 'anthropic', 'oaiReasoning', 'reasoningKey', 'fallbackFrom', 'paused', 'backFrom', 'loreChanges', 'loreRange', 'stage', 'modState', 'mid', 't', 'star', 'tr', 'mood', 'council'];
 export const altSnapshot = (m) => Object.fromEntries(ALT_FIELDS.map((k) => [k, m[k]]));
 
 /**

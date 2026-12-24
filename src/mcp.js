@@ -47,6 +47,17 @@ const isStateless = (server) => stateless.has(server.id) && stateless.get(server
 const sessions = new Map(); // serverId -> { sessionId, version, tools, at }
 let rpcId = 1;
 
+/**
+ * The server a model named: by its exact name or id, else by its short form when only one has it (decision 650: two names in
+ * another script both cut to "server", and the first one was taken).
+ */
+export function serverNamed(list, name) {
+  const k = String(name || '').trim().toLowerCase();
+  const exact = list.find((s) => s.name.toLowerCase() === k || s.id === name);
+  if (exact || !k) return exact;
+  const near = list.filter((s) => slug(s.name) === slug(k));
+  return near.length === 1 ? near[0] : undefined;
+}
 export const slug = (s) => String(s || 'server').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 20) || 'server';
 
 /** "Name: value" lines (or a JSON object) → { name: value }. Anything that is not a valid header name is ignored. */
@@ -699,7 +710,7 @@ const RES_MAX = 60000;
 /** The mcp_resource tool: without an address the list, with one what it holds. → { ok, text } */
 export async function runResourceTool(servers, args, opts = {}) {
   const has = (servers || []).filter((s) => s.enabled !== false && serverOffers(s, 'resources'));
-  const named = args.server ? has.find((s) => s.name.toLowerCase() === String(args.server).toLowerCase() || slug(s.name) === slug(args.server)) : has.length === 1 ? has[0] : null;
+  const named = args.server ? serverNamed(has, args.server) : has.length === 1 ? has[0] : null;
   if (args.server && !named) return { ok: false, text: `No server "${args.server}" with resources. There are: ${has.map((s) => s.name).join(', ') || 'none'}` };
   if (!args.uri) {
     const out = [];
@@ -767,7 +778,7 @@ export async function mcpToolDefs(servers, { force = false } = {}) {
       delete schema.$schema;
       if (schema.type !== 'object') schema.type = 'object';
       schema.properties ||= {};
-      defs.push({ type: 'function', function: { name, description: `[${s.name}] ${(t.description || t.title || t.name).slice(0, 900)}`, parameters: schema } });
+      defs.push({ type: 'function', function: { name, description: `[${s.name}] ${[t.description, t.title, t.name].find((x) => x && typeof x === 'string').slice(0, 900)}`, parameters: schema } });
     }
   });
   const has = on.filter((s) => serverOffers(s, 'resources'));

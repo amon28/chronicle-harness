@@ -111,7 +111,7 @@ export function writePngText(png, entries) {
 // ---------- parsing ----------
 function normalize(json) {
   const d = json?.data && (json.spec || json.data.name) ? json.data : json; // V2/V3 have .data, V1 is flat
-  if (!d || typeof d !== 'object' || !d.name) throw new Error('This file has no character in it');
+  if (!d || typeof d !== 'object' || !String(d.name || '').trim()) throw new Error('This file has no character in it');
   const book = d.character_book;
   return {
     name: String(d.name).trim(),

@@ -64,7 +64,7 @@ describe('restoring a backup', () => {
     expect((await workspaceSummaries()).find((s) => s.id === 'c1').n).toBe(1);
     db.conversations.m.get('c1').updatedAt = 1; // the phone's copy is older: merge takes the backup's
     await applyBackup(parsed, 'merge', {});
-    expect((await workspaceSummaries()).find((s) => s.id === 'c1').n).toBe(2);
+    expect((await workspaceSummaries()).find((s) => s.id === 'c1').n).toBe(3); // old.txt is only on this phone: a merge keeps it (decision 650)
   });
 
   it('the pictures kept apart from the chats go into the backup a file each, and come back (decision 486)', async () => {

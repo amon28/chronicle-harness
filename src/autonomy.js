@@ -270,7 +270,7 @@ export const schedulePrompt = () => '- To do something later (check a long job i
 
 /** The answer of a quiet scheduled check that found nothing to report. */
 export const QUIET_TOKEN = 'NOTHING_NEW';
-export const isNothingNew = (text) => /^\s*\**\s*NOTHING[_ ]NEW\b[\s.*]*$/i.test(String(text || ''));
+export const isNothingNew = (text) => /^[\s*_`'"“”]*NOTHING[_ ]NEW[\s.*_`'"“”]*$/i.test(String(text || ''));
 /**
  * A quiet check the app was closed during (the check takes its message back out only when its run ends): the index
  * of its message when nothing came after it but a reply that never finished, or one that found nothing new; else -1.
@@ -303,6 +303,7 @@ export function firstRun(args, now = Date.now()) {
     throw new Error('give in_minutes, at or every_minutes');
   }
   const hm = /^(\d{1,2}):(\d{2})$/.exec(at);
+  if (Number(/(\d{1,2}):\d{2}/.exec(at)?.[1]) > 23 || Number(/:(\d{2})/.exec(at)?.[1]) > 59) throw new Error(`There is no such time: "${at}"`);
   if (hm) {
     const d = new Date(now);
     d.setHours(Number(hm[1]), Number(hm[2]), 0, 0);
@@ -310,9 +311,23 @@ export function firstRun(args, now = Date.now()) {
     return d.getTime();
   }
   const t = new Date(at.replace(' ', 'T')).getTime();
+  const day = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(at);
+  // 30 February was taken as 2 March; a day alone as midnight in London (decision 650)
+  if (day && new Date(Number(day[1]), day[2] - 1, Number(day[3])).getDate() !== Number(day[3])) throw new Error(`There is no such day: "${at}"`);
+  if (day && !at.includes(':')) throw new Error(`Give a time with the day, e.g. "${at} 09:00"`);
   if (!Number.isFinite(t)) throw new Error(`Could not read the time "${at}" – use "YYYY-MM-DD HH:MM" or "HH:MM"`);
   if (t <= now) throw new Error(`${at} is in the past`);
   return t;
+}
+
+/** When a repeating task runs next, after `now`. Whole days go by the calendar: a daily 08:00 stays at 08:00 when the clocks change (decision 650). */
+export function nextRun(next, every, now = Date.now()) {
+  const p = every * 60000;
+  const n = Math.max(1, Math.ceil((now + 1 - next) / p));
+  if (every % 1440) return next + n * p;
+  const d = new Date(next);
+  const at = (k) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + k * (every / 1440), d.getHours(), d.getMinutes(), d.getSeconds()).getTime();
+  return at(n) > now ? (n > 1 && at(n - 1) > now ? at(n - 1) : at(n)) : at(n + 1);
 }
 
 /** The phone's time and zone: the model only knows the date, and "at 08:00" or "in an hour" need the clock. */
@@ -336,8 +351,7 @@ export function pauseTask(t) {
 export function resumeTask(t, now = Date.now()) {
   if (!t.when && t.next <= now) {
     if (!t.every) return { ok: false, why: 'Its time passed while it was paused – give it a new time.' };
-    const p = t.every * 60000;
-    t.next += Math.max(1, Math.ceil((now + 1 - t.next) / p)) * p;
+    t.next = nextRun(t.next, t.every, now);
   }
   delete t.paused;
   return { ok: true };
@@ -473,7 +487,7 @@ export function runScheduleTool(args, ctx) {
   const prompt = String(args.prompt || '').trim();
   if (!prompt) throw new Error('prompt is required');
   if (args.when != null && args.when !== '') return addTrigger(args, prompt, ctx);
-  const every = args.every_minutes != null && args.every_minutes !== '' ? Math.max(5, Number(args.every_minutes) || 0) : 0;
+  const every = Number(args.every_minutes) > 0 ? Math.max(5, Number(args.every_minutes)) : 0; // 0: once, as in edit (decision 650)
   if (s.list().length >= 20) throw new Error('This chat already has 20 scheduled tasks – cancel some first.');
   const t = { id: 'st_' + Math.random().toString(36).slice(2, 8), prompt: prompt.slice(0, 4000), next: firstRun(args), every: every || undefined, left: every && Number(args.times) > 0 ? Math.floor(Number(args.times)) : undefined, quiet: args.quiet === true || undefined, ...(args.vibrate === false ? { buzz: false } : {}), created: Date.now() };
   Object.assign(t, args.model ? changeTask({}, taskModel(args.model, s)) : {}); // decision 611: a model of its own
@@ -551,8 +565,7 @@ export function takeDue(tasks, now = Date.now()) {
     if (t.every && (looks || t.left == null || t.left > 1)) {
       // missed several while closed: run once, then on at its own times (decision 603: from now on, a daily 08:00 task
       // moved for good to the hour the app was opened again)
-      const p = t.every * 60000;
-      const next = t.next + Math.max(1, Math.ceil((now + 1 - t.next) / p)) * p;
+      const next = nextRun(t.next, t.every, now);
       keep.push({ ...t, next, left: t.left == null ? undefined : looks ? t.left : t.left - 1 });
     }
   }

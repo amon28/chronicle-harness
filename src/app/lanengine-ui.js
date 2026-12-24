@@ -158,6 +158,7 @@ function openUse() {
   openSheet('#od-lan-sheet', true);
 }
 
+let asked = 0; // which try to connect is the last one
 async function connect() {
   const raw = $('#odl-host').value.trim();
   const [h, p] = raw.split(':');
@@ -172,8 +173,10 @@ async function connect() {
   if (!now) return msg('This phone is not on a Wi-Fi.');
   msg('Asking the other phone…');
   $('#odl-go').disabled = true;
+  const mine = ++asked;
   try {
     const r = await Lan.info({ host, port, code });
+    if (mine !== asked) return; // "Forget it" was tapped meanwhile (decision 650)
     const models = (Array.isArray(r?.models) ? r.models.slice(0, 50) : []).filter((m) => typeof m?.id === 'string').map((m) => ({ id: m.id.slice(0, 80), name: String(m.name || m.id).slice(0, 80) }));
     if (!models.length) return msg('The other phone has no image model to lend.');
     od().lanUse = { host, port, code, net: now, models, at: Date.now() };
@@ -191,6 +194,7 @@ async function connect() {
 }
 
 function forget() {
+  asked++;
   delete od().lanUse;
   od().image = { ...(od().image || {}), engine: 'phone' };
   saveSettings(state.settings);

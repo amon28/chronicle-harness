@@ -9,7 +9,7 @@
 // sort, and a long press (or Select) to pick several.
 import { fmtBytes } from '../files.js';
 import { cleanPath, getWorkspace, getWorkspaceById, looksText, bytesToText, saveWorkspace, wsDelete, wsListing, wsPut, workspaceListing, workspaceSummaries } from '../sandbox.js';
-import { canExportLinux, canUsePhoneFolder, exportLinuxFile, listFolder, readPhoneFile, writePhoneFile } from '../phonefolder.js';
+import { canExportLinux, canUsePhoneFolder, exportLinuxFile, listFolder, phoneExists, readPhoneFile, writePhoneFile } from '../phonefolder.js';
 import { KEY_NAME, LIST_CAP, VIEW_MAX, COPY_MAX_BYTES, COPY_MAX_FILES, changeProblem, cleanPack, deletePath, errorText, folderSizes, isHidden, linuxReady, listDir, normPath, packFolder, parentOf, planFolderCopy, planPickedCopy, readLinuxFile, renamePath, statPath, weighPath } from '../linuxfiles.js';
 import { wsKey } from '../shellfs.js';
 import { chatsIn, namedWs, openDrawer, openSheet, selectConv, wsLabel } from './chatlist.js';
@@ -243,7 +243,7 @@ async function renderWs(mine) {
   const sums = await workspaceSummaries();
   if (mine !== renderSeq) return; // a newer render (typing, tapping) took over while this one was reading
   const q = query.trim().toLowerCase();
-  if (scope && !sums.some((s) => s.id === scope.id)) scope = null;
+  if (scope && (!sums.some((s) => s.id === scope.id) || chatShut(state.convs.find((c) => c.id === scope.id)))) scope = null;
   // the chat being browsed: its own files, with bytes (thumbnails, share, delete)
   const w = scope && (await getWorkspaceById(scope.id).catch((e) => (toast(`These files could not be read: ${e?.message || e}`, 5000), null)));
   if (!w) scope = null;
@@ -629,6 +629,15 @@ async function copyIntoChat(items, { skippedNote = '' } = {}) {
   const conv = state.current;
   if (!conv) return toast('Open a chat first');
   const w = await loadWs(conv.id);
+  // the names as they are stored: a folder called workspace is the workspace itself, so its files could write over one
+  // here without a question (decision 650); two with one name are kept both
+  const names = new Set();
+  items = items.map((x) => {
+    let dest = cleanPath(x.dest) || x.dest;
+    for (let i = 2; names.has(dest); i++) dest = (cleanPath(x.dest) || x.dest).replace(/(\.[^./]*)?$/, ` (${i})$1`);
+    names.add(dest);
+    return { ...x, dest };
+  });
   const clash = items.filter((x) => w.files[x.dest]).length;
   if (clash) {
     const how = await chooseOne(
@@ -669,6 +678,15 @@ async function copyIntoChat(items, { skippedNote = '' } = {}) {
   return n;
 }
 
+hooks.copyIntoChat = copyIntoChat;
+/** A chat was locked again: Files leaves its folder. */
+hooks.filesLocked = () => {
+  if (!scope || !chatShut(state.convs.find((c) => c.id === scope.id))) return;
+  scope = null;
+  picked.clear();
+  selecting = false;
+  render();
+};
 const readLinuxBytes = (path) => async () => {
   const r = await readLinuxFile(path);
   return r.error ? r : r.bytes;
@@ -686,10 +704,20 @@ async function linuxToChat(paths) {
     return copyIntoChat([{ dest: p, read: readLinuxBytes(files[0]) }]);
   }
   toast('Counting files…', 60000);
-  const items = files.map((p) => ({ rel: baseName(p), path: p, size: 0 }));
+  const items = [];
   const skipped = [];
   let more = 0;
   let bytes = 0;
+  // files picked one by one count for the limits as well (decision 650)
+  for (const p of files) {
+    const size = (lres?.all || []).find((e) => p === `${lpath.replace(/\/$/, '')}/${e.name}`)?.size || 0;
+    if (items.length >= COPY_MAX_FILES || bytes + size > COPY_MAX_BYTES) {
+      more++;
+      continue;
+    }
+    items.push({ rel: baseName(p), path: p, size });
+    bytes += size;
+  }
   for (const d of dirs) {
     const plan = await planFolderCopy(d, { maxFiles: COPY_MAX_FILES - items.length, maxBytes: COPY_MAX_BYTES - bytes }).catch((e) => ({ error: String(e?.message || e) }));
     if (plan.error) {
@@ -945,10 +973,28 @@ async function linuxDownload() {
   let ok = 0;
   const bad = [];
   const out = where === 'folder' ? (name) => ({ folder: f, path: name }) : (name) => ({ name });
+  // a file of that name in the phone folder was written over without a word (decision 650)
+  let how = '';
+  const placeFor = async (name) => {
+    if (where !== 'folder') return name;
+    const there = async (n) => !!(await phoneExists(f, n).catch(() => null))?.exists;
+    if (!(await there(name))) return name;
+    how ||= (await chooseOne(`${name} is already in “${f.name}”`, [{ label: 'Keep both', value: 'both', sub: 'The new one gets another name' }, { label: 'Replace it', value: 'replace', danger: true }, { label: 'Cancel', value: null }], paths.length > 1 ? 'The same goes for the others.' : '')) || 'no';
+    if (how === 'no') return '';
+    if (how === 'replace') return name;
+    for (let i = 2; i < 100; i++) {
+      const n = name.replace(/((?:\.tar)?\.[^./]*)?$/, ` (${i})$1`);
+      if (!(await there(n))) return n;
+    }
+    return '';
+  };
   for (const p of paths) {
     if (p.endsWith('/')) {
       try {
-        await linuxFolderDownload(p.slice(0, -1), out);
+        const base = `${baseName(p.slice(0, -1)).replace(/^\.+/, '') || 'folder'}.tar.gz`;
+        const to = await placeFor(base);
+        if (!to) continue;
+        await linuxFolderDownload(p.slice(0, -1), () => out(to));
         ok++;
       } catch (e) {
         bad.push(`${baseName(p)}: ${String(e?.message || e).replace(/^Could not save it: /, '')}`);
@@ -962,13 +1008,16 @@ async function linuxDownload() {
     }
     const label = paths.length > 1 ? `${ok + bad.length + 1}/${paths.length} ` : '';
     try {
-      const r = await exportLinuxFile(st.real, where === 'folder' ? { folder: f, path: baseName(st.real) } : {}, (done, total) => toast(`Saving ${label}${baseName(st.real)} – ${Math.round((done / Math.max(1, total)) * 100)}% of ${fmtBytes(total)}`, 60000));
+      const to = await placeFor(baseName(st.real));
+      if (!to) continue;
+      const r = await exportLinuxFile(st.real, where === 'folder' ? { folder: f, path: to } : {}, (done, total) => toast(`Saving ${label}${baseName(st.real)} – ${Math.round((done / Math.max(1, total)) * 100)}% of ${fmtBytes(total)}`, 60000));
       ok++;
       if (paths.length === 1) toast(`Saved ${r.name} (${fmtBytes(r.bytes)}) to ${r.folder}`, 5000);
     } catch (e) {
       bad.push(`${baseName(p)}: ${String(e?.message || e).replace(/^Could not save it: /, '')}`);
     }
   }
+  if (how === 'no' && !ok && !bad.length) return;
   if (paths.length > 1 || bad.length) toast(`${ok ? `Saved ${plural(ok, 'item')}` : 'Nothing saved'}${bad.length ? ` – not saved: ${bad.slice(0, 2).join('; ')}` : ''}`, 6000);
 }
 

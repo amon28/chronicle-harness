@@ -7,7 +7,7 @@ import { themeCss, themeRefused, themeSaid } from './modtheme.js';
 import { Capacitor, CapacitorHttp, registerPlugin } from '@capacitor/core';
 import { JAIL } from './jail.js';
 import { shim } from './modshim.js';
-import { frameChannel } from './runscript.js';
+import { framed, frameChannel } from './runscript.js';
 import { unsafe } from './websearch.js';
 
 export const PERMISSIONS = {
@@ -123,7 +123,7 @@ ${body.replace(/<\/script/gi, '<\\/script')}</script></body></html>`;
 const HOOK_PERM = { beforeRequest: 'request', afterReply: 'chat', userMessage: 'chat', chatOpen: 'chat', settingsChanged: '', editReply: 'edit', beforeTool: 'toolhook', afterTool: 'toolhook', sceneChange: 'roleplay', stateChanged: 'storage' };
 /** What a mod says it registered → only what its permissions cover (decision 583). */
 export function allowedParts(m, has) {
-  const l = (x, perm) => (has(perm) && Array.isArray(x) ? x.slice(0, 60) : []);
+  const l = (x, perm) => (has(perm) && Array.isArray(x) ? x.slice(0, 60).filter((p) => p && typeof p === 'object') : []);
   return {
     tools: l(m.tools, 'tools'),
     commands: l(m.commands, 'commands'),
@@ -265,6 +265,14 @@ export function syntaxPlace(code) {
 }
 const placeText = (p) => (p?.line ? ` (main.js line ${p.line}: ${p.text})` : '');
 
+const plainData = (v, deep = 0) => {
+  if (v == null || typeof v !== 'object') return true;
+  const k = Object.prototype.toString.call(v);
+  if (k === '[object Date]') return true;
+  if ((k !== '[object Object]' && k !== '[object Array]') || deep > 40) return false;
+  return Object.values(v).every((x) => plainData(x, deep + 1));
+};
+
 export class ModInstance {
   constructor(manifest, code, host) {
     this.manifest = manifest;
@@ -306,11 +314,13 @@ export class ModInstance {
       // the frame's own page gets a MessagePort; window messages are not listened to (decision 273)
       this.channel = frameChannel(f, { tag: '__mod', token: this.token, onMessage: (m) => this.handle(m), onLeft: () => this.left() });
       this.startTimer = setTimeout(() => this.fail('The mod did not finish starting within 6 seconds'), 6000);
-      f.srcdoc = modDocument(this.token, this.manifest, this.code, this.has('share') ? this.host.services?.() || {} : {});
+      this.host.mark?.(this.manifest.id, 'start');
+      f.srcdoc = framed(modDocument(this.token, this.manifest, this.code, this.has('share') ? this.host.services?.() || {} : {}));
       document.body.append(f);
     });
   }
   fail(msg) {
+    this.host.unmark?.(this.manifest.id, 'start');
     this.error = msg;
     this.ready = false;
     clearTimeout(this.startTimer);
@@ -326,6 +336,7 @@ export class ModInstance {
   }
   stop() {
     this.stopped = true;
+    this.host.unmark?.(this.manifest.id, 'start');
     this.resolveStart?.({ ok: false, error: 'The mod was stopped' });
     this.resolveStart = null;
     this.channel?.close();
@@ -359,8 +370,15 @@ export class ModInstance {
     switch (m.type) {
       case 'ready':
         clearTimeout(this.startTimer);
+        this.host.unmark?.(this.manifest.id, 'start');
+        try {
+          Object.assign(this, allowedParts(m, (p) => this.has(p)));
+        } catch (e) {
+          this.fail(`What it registered cannot be read: ${e.message}`);
+          this.stop();
+          break;
+        }
         this.ready = true;
-        Object.assign(this, allowedParts(m, (p) => this.has(p)));
         this.resolveStart?.({ ok: true, tools: this.tools.length, commands: this.commands.length, hooks: this.hooks });
         this.resolveStart = null;
         this.host.guardSeen?.(this);
@@ -390,12 +408,20 @@ export class ModInstance {
         (this.host.statusChanged || this.host.changed).call(this.host);
         break;
       case 'toast':
+        // six in ten seconds: the screen stays yours (decision 650)
+        this.toasts = (this.toasts || []).filter((t) => Date.now() - t < 10000);
+        if (this.toasts.length >= 6) {
+          this.note(`not shown, too many at once: ${m.text}`);
+          break;
+        }
+        this.toasts.push(Date.now());
         this.host.toast(`${this.manifest.name}: ${m.text}`);
         break;
       case 'log':
         this.note(String(m.text) + this.place(m.at));
         break;
       case 'result': {
+        this.host.unmark?.(this.manifest.id, 'call'); // it answered: what freezes from here is not its doing
         const p = this.pending.get(m.id);
         if (p) {
           this.pending.delete(m.id);
@@ -467,6 +493,8 @@ export class ModInstance {
         const data = this.host.data(this.manifest.id);
         if (m.type === 'storage.get') value = Object.hasOwn(data, m.k) ? data[m.k] : null;
         else if (m.type === 'storage.set') {
+          // plain data only (decision 650): what is in a Map or a Blob was not counted, and gone in a backup
+          if (!plainData(m.v)) throw new Error('mod.storage keeps texts, numbers, lists and plain objects – not a Map, a Set or a Blob');
           const next = { ...data, [m.k]: m.v };
           if (JSON.stringify(next).length > 256_000) throw new Error('Storage is full (256 KB per mod)');
           this.host.setData(this.manifest.id, next);
@@ -518,6 +546,7 @@ export class ModInstance {
       run();
       const p = { kind, name, what: `${kind} ${name}`, tap, hold: () => clearTimeout(t), go: () => this.pending.has(id) && run(), resolve: (v) => (clearTimeout(t), resolve(v)), reject: (e) => (clearTimeout(t), reject(e)) };
       this.pending.set(id, p);
+      this.host.mark?.(this.manifest.id, 'call');
       this.post({ type: 'invoke', id, kind, name, ...payload });
     });
   }
@@ -560,7 +589,8 @@ export function whereParts(inst) {
 
 /** All running mods + what the app asks of them. */
 export class ModHost {
-  constructor({ getSettings, save, toast, onChange, onStatus = onChange, ask = null, app = null, onRefresh = null, onLog = null, dialog = null }) {
+  constructor({ marks = null, getSettings, save, toast, onChange, onStatus = onChange, ask = null, app = null, onRefresh = null, onLog = null, dialog = null }) {
+    this.marks = marks;
     this.askYou = dialog;
     this.saidAt = new Map(); // mod id|what → when a failure was last shown
     this.app = app;
@@ -757,9 +787,30 @@ export class ModHost {
     if (!inst?.ready) throw new Error('That mod is not running');
     return inst.invoke('panelMessage', name, { args: data, ctx: this.about(inst, about) }, TIMEOUT.button, { tap });
   }
+  /** Noted before a mod's code runs, taken back when it answered (or a moment later, for a call): what is left was a freeze. */
+  mark(id, kind) {
+    if (!this.marks) return;
+    this.marks.add(kind, id);
+    if (kind === 'call') setTimeout(() => this.marks.drop(kind, id), 1500);
+  }
+  unmark(id, kind) {
+    this.marks?.drop(kind, id);
+  }
   async startAll() {
     // (one installed in the first moments runs already)
-    await Promise.all(this.list().filter((m) => m.enabled !== false && !this.running.has(m.id)).map((m) => this.startOne(m)));
+    // decision 650: a mod with an endless loop stood in the app's own way at every start, before it could be switched off.
+    // Who was starting (or at work) when the app froze is off; of several, each is started alone, after the others.
+    const { start = [], call = [] } = this.marks?.take() || {};
+    const bad = new Set([...call, ...(start.length === 1 ? start : [])]);
+    const froze = this.list().filter((m) => m.enabled !== false && bad.has(m.id));
+    for (const m of froze) m.enabled = false;
+    if (froze.length) {
+      this.save();
+      this.toast(`${froze.map((m) => m.name).join(', ')} did not let the app go on last time, so it is off now (🧩 Mods)`);
+    }
+    const due = this.list().filter((m) => m.enabled !== false && !this.running.has(m.id));
+    await Promise.all(due.filter((m) => !start.includes(m.id)).map((m) => this.startOne(m)));
+    for (const m of due.filter((x) => start.includes(x.id))) if (!this.running.has(m.id)) await this.startOne(m);
     this.started = true; // from here on, a mod that is not there was not just late
   }
   async startOne(rec) {

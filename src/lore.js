@@ -4,6 +4,8 @@
 // - position: before the character definition, after it, or injected into the chat at a depth with a role
 // - insertion order (lower = earlier), scan depth, token budget, recursive scanning
 
+import { runsAway } from './saferegex.js';
+
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // decision 561: a big lorebook made thousands of regular expressions per message, each run over the whole text. They are
@@ -31,13 +33,17 @@ const wordsOf = (text) => {
   return (s.words ||= new Set(text.split(/[^\p{L}\p{N}_]+/u).map(lower)));
 };
 
+/** The keys typed in one line, separated by commas; a comma inside a /regex/ belongs to it (decision 650). */
+export const splitKeys = (text) =>
+  [...String(text || '').matchAll(/\s*(\/(?:\\.|[^/\\\n])+\/[a-z]*(?=\s*(?:,|$))|[^,]*)(?:,|$)/g)].map((m) => m[1].trim()).filter(Boolean);
+
 function keyMatches(key, text, { caseSensitive = false, wholeWords = true } = {}) {
   const k = String(key).trim();
   if (!k) return false;
   const rx = k.match(/^\/(.+)\/([a-z]*)$/i);
   if (rx) {
     try {
-      return new RegExp(rx[1], rx[2]).test(text);
+      return !runsAway(rx[1], rx[2]) && new RegExp(rx[1], rx[2]).test(text);
     } catch {
       return false;
     }
@@ -125,7 +131,8 @@ export function activeLore(books, scanText, { budgetTokens = 2048, turn = null, 
   // cooldown = can't fire again for N messages after it ends. `timers` is the chat's memory: { [entryId]: { sticky, cooldown } }
   const timed = turn != null;
   const next = timed ? JSON.parse(JSON.stringify(timers || {})) : {};
-  for (const id of Object.keys(next)) if ((next[id].sticky || 0) <= turn && (next[id].cooldown || 0) <= turn) delete next[id];
+  // over, or started by a reply that is not there any more: retried or deleted (decision 650: a retry lacked the entry)
+  for (const id of Object.keys(next)) if (((next[id].sticky || 0) <= turn && (next[id].cooldown || 0) <= turn) || next[id].at >= turn) delete next[id];
   const stuck = (e) => timed && (next[e.id]?.sticky || 0) > turn;
   const cooling = (e) => timed && (next[e.id]?.cooldown || 0) > turn;
   const delayed = (e) => timed && Number(e.delay) > 0 && turn < Number(e.delay);
@@ -159,7 +166,7 @@ export function activeLore(books, scanText, { budgetTokens = 2048, turn = null, 
         if (timed && (Number(h.entry.sticky) > 0 || Number(h.entry.cooldown) > 0)) {
           const st = Number(h.entry.sticky) || 0;
           const end = turn + st;
-          next[h.entry.id] = { ...(st ? { sticky: end } : {}), ...(Number(h.entry.cooldown) > 0 ? { cooldown: end + Number(h.entry.cooldown) } : {}) };
+          next[h.entry.id] = { at: turn, ...(st ? { sticky: end } : {}), ...(Number(h.entry.cooldown) > 0 ? { cooldown: end + Number(h.entry.cooldown) } : {}) };
         }
       }
       picked.add(h);
@@ -246,8 +253,8 @@ export function importEntry(e, i, prefix) {
     ...newEntry(),
     id: `${prefix}_${i}`,
     name: e.comment || e.name || '',
-    keys: (Array.isArray(keys) ? keys : String(keys).split(',')).map(String).map((k) => k.trim()).filter(Boolean),
-    secondaryKeys: (Array.isArray(secondary) ? secondary : String(secondary).split(',')).map(String).map((k) => k.trim()).filter(Boolean),
+    keys: (Array.isArray(keys) ? keys : splitKeys(keys)).map(String).map((k) => k.trim()).filter(Boolean),
+    secondaryKeys: (Array.isArray(secondary) ? secondary : splitKeys(secondary)).map(String).map((k) => k.trim()).filter(Boolean),
     selective: !!(e.selective ?? ext.selective) && secondary.length > 0,
     logic: ST_LOGIC[ext.selectiveLogic ?? e.selectiveLogic] || 'and_any',
     content: e.content || '',

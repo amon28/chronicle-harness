@@ -1274,14 +1274,14 @@
           <div class="row gap-sm"><input id="mcp-reg-q" class="field" placeholder="github, time, notion…" autocomplete="off" /><button id="mcp-reg-go" class="ghost-btn">Search</button></div>
           <div id="mcp-reg-list" class="persona-list"></div>
         </details>
-        <label class="label">Add a server</label>
+        <label id="mcp-form-title" class="label">Add a server</label>
         <input id="mcp-url" class="field" placeholder="https://example.com/mcp  or  npx -y @scope/server …" autocomplete="off" spellcheck="false" />
         <div class="row gap-sm">
           <input id="mcp-name" class="field" placeholder="Name (optional)" />
           <input id="mcp-token" class="field" type="password" placeholder="Bearer token (optional)" autocomplete="off" />
         </div>
         <textarea id="mcp-headers" class="field mono" rows="2" placeholder="Extra headers (optional), one per line:&#10;X-Api-Key: …" autocomplete="off" spellcheck="false"></textarea>
-        <button id="mcp-add" class="primary-btn">+ Add &amp; test</button>
+        <div class="row gap-sm"><button id="mcp-add" class="primary-btn">+ Add &amp; test</button><button id="mcp-edit-stop" class="ghost-btn" hidden>Cancel</button></div>
       </div>
     </div>
 

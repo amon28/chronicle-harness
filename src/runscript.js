@@ -45,7 +45,10 @@ export function scriptDocument(token, code) {
   let seq = 0;
   let send = null;
   const out = (m) => send && send(Object.assign({ __script: T }, m));
-  try { if (typeof navigation !== 'undefined') navigation.addEventListener('navigate', (e) => { if (e.cancelable) e.preventDefault(); }); } catch (e) { /* no Navigation API: the pagehide below tells the app */ }
+  // taken before the page's own code could change it (decision 650)
+  const stopIt = typeof Event === 'undefined' ? null : Event.prototype.preventDefault, apply = Reflect.apply;
+  const halt = (e) => (stopIt ? apply(stopIt, e, []) : e.preventDefault());
+  try { if (typeof navigation !== 'undefined') navigation.addEventListener('navigate', (e) => { if (e.cancelable) halt(e); }); } catch (e) { /* no Navigation API: the pagehide below tells the app */ }
   addEventListener('pagehide', () => out({ type: 'left' }));
   const fmt = (v) => (typeof v === 'string' ? v : (() => { try { return JSON.stringify(v, null, 1); } catch (e) { return String(v); } })());
   const print = (...a) => out({ type: 'print', text: a.map(fmt).join(' ') });
@@ -83,6 +86,22 @@ export function scriptDocument(token, code) {
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'"></head><body><script>${JAIL}
 ${body.replace(/<\/script/gi, '<\\/script')}</script></body></html>`;
 }
+
+/**
+ * A sandboxed page in a frame of its own inside ours (decision 650, as stages have it): a page's Content-Security-Policy
+ * does not cover leaving the page, so a mod without any network permission could load an address with your words in it.
+ * frame-src 'none' of the page around it does: the browser itself refuses. It only hands the port over; its own document
+ * is no address.
+ */
+export const framed = (doc) => {
+  const relay = `const take = (e) => {
+  const f = document.querySelector('iframe');
+  if (f && e.source === f.contentWindow) parent.postMessage(e.data, '*');
+  else if (e.source === parent && e.ports[0]) { removeEventListener('message', take); f.contentWindow.postMessage(e.data, '*', e.ports); }
+};
+addEventListener('message', take);`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"></head><body><script>${relay}</script><iframe sandbox="allow-scripts" srcdoc="${String(doc).replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"></iframe></body></html>`;
+};
 
 /**
  * The app's side of a sandboxed frame's MessagePort (decision 273; mods use it too). The frame's first message, a
@@ -126,7 +145,7 @@ function iframeRunner(doc, onMessage, token) {
   f.setAttribute('aria-hidden', 'true');
   f.style.cssText = 'position:fixed;width:0;height:0;border:0;visibility:hidden;pointer-events:none';
   const ch = frameChannel(f, { tag: '__script', token, onMessage, onLeft: () => onMessage({ __script: token, type: 'left' }) });
-  f.srcdoc = doc;
+  f.srcdoc = framed(doc);
   document.body.append(f);
   return {
     post: ch.post,

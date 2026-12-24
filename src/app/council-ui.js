@@ -44,6 +44,7 @@ hooks.openCouncil = (question = '') => {
   $('#council-ctx').closest('label').hidden = !conv.messages.length;
   drawPicks();
   openSheet('#council-sheet', true);
+  return true;
 };
 
 function drawPicks() {
@@ -319,8 +320,8 @@ $('#council-ctx').onchange = drawCost;
 $('#council-judge').onchange = drawCost;
 $('#council-search').addEventListener('input', drawPicks);
 hooks.councilTyped = (rest) => {
+  if (hooks.openCouncil(rest) !== true) return; // it cannot run here: your question stays in the box (decision 650)
   $('#input').value = '';
   autoGrow();
   hooks.updateSend?.();
-  hooks.openCouncil(rest);
 };

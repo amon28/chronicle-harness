@@ -112,6 +112,19 @@ function applyModLooks() {
     if (!state.stream) renderMessages();
   }
 }
+let typing = null; // a setting being typed: { go, t }
+let redraw = false;
+$('#mods-sheet').addEventListener('sheet-close', () => {
+  if (!typing) return;
+  clearTimeout(typing.t);
+  typing.go();
+});
+const inField = () => document.activeElement?.matches?.('#mod-list .mod-settings input:not([type=checkbox]), #mod-list .mod-settings select');
+$('#mod-list').addEventListener('focusout', () => setTimeout(() => {
+  if (!redraw || inField()) return;
+  redraw = false;
+  if ($('#mods-sheet').classList.contains('open')) renderList();
+}, 300)); // (after the tap that left the field)
 function settingsBox(rec) {
   const inst = modHost.instance(rec.id);
   if (!inst?.ready || !inst.options?.length) return null;
@@ -125,7 +138,16 @@ function settingsBox(rec) {
     if (s.type === 'switch') f.checked = v;
     else f.value = v;
     f.dataset.key = s.key;
+    // kept as you type (decision 650): a sheet closed with Back, or a list drawn again, lost it
+    if (s.type !== 'switch' && s.type !== 'choice')
+      f.oninput = () => {
+        clearTimeout(typing?.t);
+        const go = () => ((typing = null), modHost.setSetting(rec.id, s, f.value));
+        typing = { go, t: setTimeout(go, 500) };
+      };
     f.onchange = () => {
+      clearTimeout(typing?.t);
+      typing = null;
       modHost.setSetting(rec.id, s, s.type === 'switch' ? f.checked : f.value);
       if (s.type !== 'switch') f.value = modHost.setting(rec.id, s);
     };
@@ -141,7 +163,9 @@ hooks.modsChanged = () => {
   renderChips();
   applyModLooks();
   hooks.modParts?.();
-  if ($('#mods-sheet').classList.contains('open')) renderList();
+  if (!$('#mods-sheet').classList.contains('open')) return;
+  if (inField()) redraw = true;
+  else renderList();
 };
 
 // ---------- the list ----------
@@ -400,6 +424,10 @@ $('#mod-check').onclick = async () => {
 
 // ---------- installing ----------
 let pendingInstall = null;
+let installing = false;
+const queued = [];
+/** The next one that waits: a moment after, so a second tap does not land on it. */
+const nextInstall = () => setTimeout(() => !pendingInstall && !installing && queued.shift()?.(), 700);
 /** Show the approval screen. Resolves { ok, text } once the user decides and the mod has (not) started. */
 export function confirmInstall({ manifest, code, source = 'file' }) {
   return new Promise((resolve) => {
@@ -411,8 +439,9 @@ export function confirmInstall({ manifest, code, source = 'file' }) {
       toast(e.message, 4000);
       return resolve({ ok: false, text: `Not installed: ${e.message}` });
     }
+    // one at a time: the screen you are reading does not turn into another mod's (decision 650)
+    if (pendingInstall || installing) return void queued.push(() => confirmInstall({ manifest, code, source }).then(resolve));
     const old = records().find((r) => r.id === m.id);
-    pendingInstall?.resolve({ ok: false, text: 'The user closed the install screen without installing.' });
     pendingInstall = { resolve, m, code, source, old };
     $('#mi-title').textContent = old ? `Update “${m.name}”` : `Install “${m.name}”`;
     $('#mi-meta').textContent = `${old ? `v${old.version} → ` : ''}v${m.version}${m.author ? ' · by ' + m.author : ''}${source === 'agent' ? ' · written by the assistant' : ''}`;
@@ -455,6 +484,8 @@ $('#mi-go').onclick = async () => {
   const p = pendingInstall;
   if (!p) return;
   pendingInstall = null;
+  installing = true;
+  nextInstall();
   openSheet('#mod-install-sheet', false);
   // decision 512: an update keeps a mod you switched off switched off (it was turned on again, and started)
   const rec = { ...(p.old || {}), id: p.m.id, name: p.m.name, version: p.m.version, description: p.m.description, author: p.m.author, permissions: p.m.permissions, requires: p.m.requires, provides: p.m.provides, code: p.code, enabled: p.old ? p.old.enabled !== false : true, installedAt: p.old?.installedAt || Date.now(), updatedAt: Date.now(), source: p.source };
@@ -470,6 +501,8 @@ $('#mi-go').onclick = async () => {
   else list.push(rec);
   save();
   const r = rec.enabled ? await modHost.startOne(rec) : { ok: true, off: true };
+  installing = false;
+  nextInstall();
   renderList();
   renderChips();
   const text = r.waiting ? `Installed: ${rec.name} v${rec.version}. It is not running yet: it waits for ${r.waiting.map(offeredBy).join(', ')}. It starts by itself once that is there.` : r.off ? `Updated: ${rec.name} v${rec.version}. It stays switched off, as you had it – switch it on in Settings › Mods.` : r.ok ? `Installed and running: ${rec.name} v${rec.version}.\n${whereText(rec.id)}` : `Installed, but it failed to start: ${r.error}`;
@@ -481,6 +514,7 @@ const cancelInstall = () => {
   pendingInstall = null;
   openSheet('#mod-install-sheet', false);
   p?.resolve({ ok: false, text: 'The user declined the install.' });
+  nextInstall();
 };
 $('#mi-cancel').onclick = cancelInstall;
 new MutationObserver(() => {
@@ -488,6 +522,7 @@ new MutationObserver(() => {
     const p = pendingInstall;
     pendingInstall = null;
     p.resolve({ ok: false, text: 'The user closed the install screen without installing.' });
+    nextInstall();
   }
 }).observe($('#mod-install-sheet'), { attributes: true, attributeFilter: ['class'] });
 

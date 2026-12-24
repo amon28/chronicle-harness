@@ -10,8 +10,11 @@ export const shim = (token, manifest, services = {}, lines = 0) => `
   // that goes anyway says so on its way out ("left"), and the app stops the mod.
   let send = null;
   const out = (m) => send && send({ __mod: TOKEN, ...m });
+  // taken before the page's own code could change it (decision 650)
+  const stopIt = typeof Event === 'undefined' ? null : Event.prototype.preventDefault, apply = Reflect.apply;
+  const halt = (e) => (stopIt ? apply(stopIt, e, []) : e.preventDefault());
   try {
-    if (typeof navigation !== 'undefined') navigation.addEventListener('navigate', (e) => { if (e.cancelable) e.preventDefault(); out({ type: 'log', text: 'blocked: the mod tried to load another page (' + String(e.destination && e.destination.url).slice(0, 120) + ')' }); });
+    if (typeof navigation !== 'undefined') navigation.addEventListener('navigate', (e) => { if (e.cancelable) halt(e); out({ type: 'log', text: 'blocked: the mod tried to load another page (' + String(e.destination && e.destination.url).slice(0, 120) + ')' }); });
   } catch (e) { /* no Navigation API: pagehide tells the app */ }
   addEventListener('pagehide', () => out({ type: 'left' }));
   const gotPort = new Promise((resolve) => {

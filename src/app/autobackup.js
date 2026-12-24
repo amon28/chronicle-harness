@@ -4,12 +4,13 @@ import { oldBackups, unreadNote } from '../backupzip.js';
 import { canCopyToCache, canUsePhoneFolder, listFolder, openPhoneWriter, phoneFileToCache, pickFolder, readPhoneFile, removePhoneFile } from '../phonefolder.js';
 import { ensurePersonas } from '../personas.js';
 import { fmtBytes } from '../files.js';
-import { saveSettings } from '../store.js';
+import { saveRestoredSettings, saveSettings } from '../store.js';
 import { $, state, toast } from './core.js';
+import { stopForRestore } from './settings.js';
 import { typingPause } from '../typing.js';
 
 const EVERY = { daily: 24 * 3600e3, weekly: 7 * 24 * 3600e3 };
-const NAME_RX = /^chronicle-backup-\d{4}-\d{2}-\d{2}-\d{4}\.zip$/;
+const NAME_RX = /^chronicle-backup-\d{4}-\d{2}-\d{2}-\d{4}(?:\d{2})?\.zip$/;
 const cfg = () => (state.settings.autoBackup ||= { every: 'off', keep: 5, folder: null, last: 0 });
 let running = false;
 
@@ -23,7 +24,10 @@ export async function backupNow({ quiet = false } = {}) {
   if (!c.folder || running) return false;
   running = true;
   try {
-    const name = `chronicle-backup-${stamp()}.zip`;
+    // a second one in the same minute gets two more digits: it wrote over the first, and took it away when it failed (decision 650)
+    const there = new Set((await listFolder(c.folder, '', false).catch(() => [])).map((e) => e.name));
+    let name = `chronicle-backup-${stamp()}.zip`;
+    for (let i = 1; there.has(name) && i < 100; i++) name = `chronicle-backup-${stamp()}${String(i).padStart(2, '0')}.zip`;
     const writer = openPhoneWriter(c.folder, name);
     let size;
     let stats;
@@ -80,9 +84,10 @@ async function syncNow() {
     render();
     if (!confirm(`Merge “${newest}” (${parsed.data.conversations?.length || 0} chats, ${parsed.data.settings?.memories?.length || 0} memories) into this phone?\n\nNewer copies win; nothing here is deleted.`)) return void copy?.drop();
     $('#ab-status').textContent = '⏳ Merging…';
+    await stopForRestore(); // as Restore does (decision 650): a reply still running saved its chat over the merged one
     const { settings, stats } = await applyBackup(parsed, 'merge', state.settings);
     ensurePersonas(settings);
-    await saveSettings(settings);
+    await saveRestoredSettings(settings);
     copy?.drop();
     if (stats.damaged?.length) alert(`Merged, but ${stats.damaged.length} file${stats.damaged.length === 1 ? ' was' : 's were'} damaged in the backup and left out:\n\n${stats.damaged.slice(0, 8).join('\n')}${stats.damaged.length > 8 ? '\n…' : ''}`);
     toast(`Merged ${stats.chats} changed chat${stats.chats === 1 ? '' : 's'} – reloading…`);

@@ -1,3 +1,4 @@
+import { deviceOkOnce } from './device.js';
 /**
  * android_intent: hand something to another app on the phone – open a page, start a call (dialer only), write a
  * text or email, show a place on the map, add a calendar event, set an alarm or timer, share text, open a
@@ -49,6 +50,11 @@ const isoMs = (s) => {
 export function buildIntent(a, opts = {}) {
   const k = String(a.kind || '');
   const text = (x, n = 2000) => String(x ?? '').slice(0, n);
+  // what will be handed over, in the question: long words are said to go on (decision 650 – 300 characters were shown as if that were all)
+  const said = (x, sent = 2000, n = 1500) => {
+    const t = text(x, sent);
+    return t.length > n ? `${t.slice(0, n)}…” (and ${t.length - n} more characters, not shown here)` : `${t}”`;
+  };
   switch (k) {
     case 'deep_link': {
       // an app's own link (decision 276) – testing a deep link, Home Assistant, the store page; the user is asked first
@@ -75,7 +81,7 @@ export function buildIntent(a, opts = {}) {
     case 'sms': {
       const n = String(a.to || '').trim();
       if (n && !PHONE_RX.test(n)) throw new Error('sms needs a phone number');
-      return { intent: { action: 'android.intent.action.SENDTO', data: 'smsto:' + encodeURIComponent(n), extras: { sms_body: text(a.text) } }, summary: `Write a text${n ? ' to ' + n : ''}?\n\n“${text(a.text, 300)}”\n\n(It opens in Messages – you press send.)` };
+      return { intent: { action: 'android.intent.action.SENDTO', data: 'smsto:' + encodeURIComponent(n), extras: { sms_body: text(a.text) } }, summary: `Write a text${n ? ' to ' + n : ''}?\n\n“${said(a.text)}\n\n(It opens in Messages – you press send.)` };
     }
     case 'email': {
       const to = String(a.to || '').trim();
@@ -83,7 +89,7 @@ export function buildIntent(a, opts = {}) {
       const q = new URLSearchParams();
       if (a.subject) q.set('subject', text(a.subject, 300));
       if (a.text) q.set('body', text(a.text, 8000));
-      return { intent: { action: 'android.intent.action.SENDTO', data: `mailto:${to.split(/\s*,\s*/).map(encodeURIComponent).join(',')}${q.toString() ? '?' + q.toString().replace(/\+/g, '%20') : ''}` }, summary: `Draft an email${to ? ' to ' + to : ''}${a.subject ? ` – “${text(a.subject, 120)}”` : ''}? (It opens in your mail app – you press send.)` };
+      return { intent: { action: 'android.intent.action.SENDTO', data: `mailto:${to.split(/\s*,\s*/).map(encodeURIComponent).join(',')}${q.toString() ? '?' + q.toString().replace(/\+/g, '%20') : ''}` }, summary: `Draft an email${to ? ' to ' + to : ''}${a.subject ? ` – “${text(a.subject, 120)}”` : ''}?${a.text ? `\n\n“${said(a.text, 8000)}\n\n` : ' '}(It opens in your mail app – you press send.)` };
     }
     case 'map': {
       const qy = String(a.query || '').trim();
@@ -127,7 +133,7 @@ export function buildIntent(a, opts = {}) {
     }
     case 'share': {
       if (!String(a.text || '').trim()) throw new Error('share needs text');
-      return { intent: { action: 'android.intent.action.SEND', type: 'text/plain', extras: { 'android.intent.extra.TEXT': text(a.text, 20000) }, chooser: true }, summary: `Share this?\n\n“${text(a.text, 300)}”` };
+      return { intent: { action: 'android.intent.action.SEND', type: 'text/plain', extras: { 'android.intent.extra.TEXT': text(a.text, 20000) }, chooser: true }, summary: `Share this?\n\n“${said(a.text, 20000)}` };
     }
     case 'settings': {
       const p = SETTINGS_PAGES[a.page];
@@ -145,17 +151,11 @@ export function buildIntent(a, opts = {}) {
 }
 
 /** ctx.ask(question, options), ctx.intents.start(intent) → { ok, result, display } */
-const appListOk = new Set(); // chats where you allowed the assistant to see your apps
 export async function runIntentTool(args, ctx) {
   if (args?.kind === 'list_apps') {
     if (!ctx.intents?.apps) return { ok: false, result: 'The list of apps is only available in the Android app.', display: { error: 'unavailable' } };
-    if (!appListOk.has(ctx.convId || '')) {
-      if (!ctx.ask) return { ok: false, result: 'Seeing your apps needs your approval, which is not available here.', display: { error: 'unavailable' } };
-      const yes = 'Show my apps';
-      const ans = await ctx.ask('Let the assistant see the names of the apps on your phone (to open the right one)?', [yes, 'Not now'], ctx.signal);
-      if (ans !== yes) return { ok: false, result: `The user said no (${ans}).`, display: { error: 'declined', path: 'list_apps' } };
-      appListOk.add(ctx.convId || '');
-    }
+    const no = await deviceOkOnce(ctx, 'list of your apps', 'Let the assistant see the names of the apps on your phone (to open the right one)?', 'Show my apps');
+    if (no) return no;
     ctx.onStatus?.('Waiting for Android…');
     const { apps = [] } = await ctx.intents.apps({ query: String(args.query || ''), ...(args.all ? { all: true } : {}) });
     return { ok: true, result: apps.length ? apps.map((a) => `${a.name} – ${a.package}`).join('\n') : `No app matches ${JSON.stringify(args.query || '')}. (Chronicle itself is never listed: it is the app you are running in.)`, display: { path: `list_apps${args.query ? ' ' + args.query : ''}`, count: apps.length } };

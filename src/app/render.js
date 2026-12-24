@@ -906,7 +906,7 @@ function messageNode(msg, index, reuse = null) {
         const go = el('button', 'act', '▶ Resume');
         go.onclick = () => hooks.resumeReply?.();
         note.append(go);
-      } else if (index === state.current.messages.length - 1 && (msg.content?.trim() || (state.current.acp && msg.acpParts?.length))) {
+      } else if (!msg.recap && index === state.current.messages.length - 1 && (msg.content?.trim() || (state.current.acp && msg.acpParts?.length))) {
         // (an agent of its own cut off at a tool step, no text yet: its session goes on – there was no button, decision 611)
         const go = el('button', 'act', '↻ Continue');
         go.onclick = continueReply;
@@ -930,7 +930,7 @@ function messageNode(msg, index, reuse = null) {
       actions.append(iconAct('copy', 'Copy', () => copyText(mySide || '')));
       const here = () => state.current.messages.indexOf(msg); // by message, not by the position it had when drawn
       actions.append(iconAct('edit', 'Edit', () => editReply(here(), node)));
-      if (index === state.current.messages.length - 1 && msg.content && !msg.error && msg.reviewOf == null && !msg.overview) actions.append(iconAct('next', 'Continue', continueReply)); // an agent's reply goes on in its session (decision 396)
+      if (index === state.current.messages.length - 1 && msg.content && !msg.error && msg.reviewOf == null && !msg.overview && !msg.recap) actions.append(iconAct('next', 'Continue', continueReply)); // an agent's reply goes on in its session (decision 396)
       if (msg.checkpoint && !msg.checkpoint.undone && !msg.streaming) {
         const undo = iconAct('undo', `Undo ${msg.checkpoint.count} file change${msg.checkpoint.count === 1 ? '' : 's'}`, () => undoFileChanges(msg), 'with-count');
         undo.append(el('span', 'act-count', String(msg.checkpoint.count)));

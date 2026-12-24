@@ -3,6 +3,9 @@ import { afterEach, beforeEach } from 'vitest';
 import vm from 'node:vm';
 import { ModHost } from '../../src/mods.js';
 
+/** The mod's own page, in the frame inside the app's (runscript.js framed, decision 650). */
+export const pageIn = (doc) => (/ srcdoc="([^"]*)"/.exec(doc)?.[1] ?? doc).replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+
 export const tick = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 const saved = {};
 beforeEach(() => {
@@ -19,7 +22,7 @@ beforeEach(() => {
       const sb = { setTimeout, clearTimeout, setInterval, clearInterval, Promise, console: {}, Intl, addEventListener: (t, f) => t === 'message' && inL.add(f), removeEventListener: (t, f) => inL.delete(f) };
       sb.parent = { postMessage: (data) => setTimeout(() => [...winL].forEach((f) => f({ data, source: frame.contentWindow }))) };
       sb.window = sb;
-      frame.load = () => vm.runInContext(/<script>([\s\S]*)<\/script>/.exec(frame.srcdoc)[1], vm.createContext(sb));
+      frame.load = () => vm.runInContext(/<script>([\s\S]*)<\/script>/.exec(pageIn(frame.srcdoc))[1], vm.createContext(sb));
       return frame;
     },
   };

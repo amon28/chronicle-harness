@@ -106,7 +106,7 @@ export function parseSkillMd(text) {
         key = kv[1].toLowerCase();
         // a YAML block (`description: >-` or `|`): its text is on the lines below (decision 512 – the marker was kept
         // as the start of the description)
-        meta[key] = /^[>|][+-]?\d?\s*$/.test(kv[2].trim()) ? '' : kv[2].replace(/^["']|["']$/g, '').trim();
+        meta[key] = /^[>|][+-]?\d?\s*$/.test(kv[2].trim()) ? '' : kv[2].trim().replace(/^(["'])(.*)\1$/, '$2').trim();
       } else if (key && /^\s+\S/.test(line)) meta[key] += (meta[key] ? ' ' : '') + line.trim(); // folded continuation
     }
   }

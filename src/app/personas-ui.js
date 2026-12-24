@@ -16,7 +16,8 @@ import { readCard, cardLorebook, cardPrompt, exportCardPng, fillMacros, personaT
 import { cardSource, sourceSite, applyReimport, undoReimport, cardChanges } from '../reimport.js';
 import { askText, chooseOne, confirmSheet } from './choose.js';
 import { sha256Hex, shortHash } from '../hash.js';
-import { discardEdits, pickNear, newLorebook, newEntry, importLorebook, worldInfoJson } from '../lore.js';
+import { discardEdits, pickNear, newLorebook, newEntry, importLorebook, splitKeys, worldInfoJson } from '../lore.js';
+import { runsAway } from '../saferegex.js';
 import { ensurePersonas, restoreBuiltins, builtinFor, avatarEl, imageToAvatar, imageToArt, newPersonaId, AVATAR_COLORS } from '../personas.js';
 import { anchorPopover, guardBack, guardForm, openDrawer, openSheet, persist, placeBeside, renderConvList, selectConv, setMode } from './chatlist.js';
 import { $, appMode, cardFor, chatPersona, chatPrompt, convIsRp, currentModel, defaultChatPersona, defaultRpPersona, el, enabledToolsAll, fmtTokens, groupMembers, hooks, iconOnly, isGroup, lorebookById, memoryOn, personaById, personas, pref, rpPersonaFlag, state, toast, uid, userPersona, userPersonaById, userPersonaLabel } from './core.js';
@@ -574,9 +575,8 @@ $('#story-update').onclick = async () => {
 };
 $('#story-rebuild').onclick = async () => {
   if (!confirm('Rebuild the story memory from the whole chat? Your edits will be replaced.')) return;
-  state.current.story = undefined;
   $('#story-info').textContent = 'Rebuilding from the whole chat…';
-  await updateStory(state.current, { manual: true });
+  await updateStory(state.current, { manual: true, fresh: true }); // the old one stays when this fails (decision 650)
   renderStoryBox();
 };
 
@@ -655,7 +655,8 @@ $('#me-save').onclick = () => {
   saveSettings(state.settings);
   openMePersonas();
 };
-$('#me-delete').onclick = () => {
+$('#me-delete').onclick = async () => {
+  if (!(await confirmSheet(`Delete “${userPersonaLabel(meDraft)}”?`, 'Its description and look are gone for good. Chats that use it go back to the default one.'))) return;
   state.settings.userPersonas = state.settings.userPersonas.filter((x) => x.id !== meDraft.id);
   if (state.settings.defaultUserPersonaId === meDraft.id) state.settings.defaultUserPersonaId = state.settings.userPersonas[0].id;
   saveSettings(state.settings);
@@ -1219,7 +1220,7 @@ let peRoutine = null;
 /** What the helper model of background jobs makes of a character's description (one request, on your tap). */
 async function fromDescription(system, name, text) {
   if (!text.trim()) throw new Error('write a description first');
-  const model = learnCandidates(state.models, pref('helperModel'), state.settings.model).find((id) => canCallModel(state.settings, state.models, id));
+  const model = learnCandidates(state.models, pref('helperModel'), state.settings.model, { anywhere: true }).find((id) => canCallModel(state.settings, state.models, id));
   if (!model) throw new Error('pick a model you can use first (an API key, your own endpoint or a model on the phone)');
   const local = state.models.find((x) => x.id === model)?.source === 'local';
   let out = '';
@@ -1233,6 +1234,7 @@ async function fromDescription(system, name, text) {
 const appearanceFrom = async (name, text) => cleanAppearance(await fromDescription(APPEARANCE_SYSTEM, name, text));
 function openPersonaEditor(id, opts = {}) {
   const p = id ? personaById(id) : null;
+  stopWriters();
   pendingArt = undefined;
   fillWriterModels();
   draft = p
@@ -1390,6 +1392,19 @@ $('#pe-photo-remove').onclick = () => {
 };
 
 let genStream = null;
+/** ✨ Generate and ✨ Edit belong to the persona they were started for (decision 650: they wrote into the next one opened). */
+function stopWriters() {
+  genStream?.cancel();
+  genStream = null;
+  $('#pe-generate').textContent = '✨ Generate';
+  $('#pe-gen-status').textContent = '';
+  aiRun?.handle?.cancel?.();
+  aiRun = null;
+  aiPrev = null;
+  $('#ai-run').disabled = false;
+  $('#ai-undo').hidden = true;
+  $('#ai-status').textContent = '';
+}
 $('#pe-generate').onclick = () => {
   if (genStream) {
     genStream.cancel();
@@ -1502,25 +1517,30 @@ function writePrompt({ model, messages, doneMsg = 'Done – edit it as you like.
     $('#pe-generate').textContent = '✨ Generate';
     status.textContent = msg;
   };
-  genStream = streamChat(
+  let mine = null;
+  const gone = () => mine && mine !== genStream; // stopped, or another persona is open
+  mine = genStream = streamChat(
     state.settings,
     // long output: lift any per-endpoint reply cap for this job
     { model, sessionId: 'persona-' + uid(), kind: 'persona', messages, samplers: { max_tokens: 8000 }, temperature: 0.7 },
     {
       onContent(t) {
+        if (gone()) return;
         text += t;
         out.value = text.replace(/^```\w*\n?|```\s*$/g, '').trimStart();
         out.scrollTop = out.scrollHeight;
       },
       onReasoning() {
-        status.textContent = `${name} is thinking…`;
+        if (!gone()) status.textContent = `${name} is thinking…`;
       },
       onDone(reason) {
+        if (gone()) return;
         if (!text.trim()) out.value = before;
         finish(!text.trim() ? 'No output. Try another model.' : reason === 'length' ? '⚠ Cut off (the model hit its length limit) – sections may be missing. Press ✨ Generate to extend it, or try another model.' : doneMsg);
         if (text.trim()) onDone?.();
       },
       onError(e) {
+        if (gone()) return;
         if (!text.trim()) out.value = before;
         finish('✗ ' + e.message);
       },
@@ -1590,6 +1610,10 @@ function renderHistory() {
         $('#pc-phi').value = h.card.post_history_instructions || '';
         $('#pc-note').value = h.card.depth_prompt?.prompt || '';
         $('#pe-greeting').value = h.card.first_mes || '';
+      } else if (draft.cardMode) {
+        // from before "Use character-card fields": its text goes where that put it (decision 650: nothing happened)
+        for (const x of ['personality', 'scenario', 'examples', 'system', 'phi', 'note']) $('#pc-' + x).value = '';
+        $('#pc-desc').value = h.prompt;
       } else $('#pe-prompt').value = h.prompt;
       openSheet('#history-sheet', false);
       toast('Restored into the editor – tap Save to keep it');
@@ -2258,6 +2282,7 @@ let loreBook = null;
 // character, and a lorebook made there for a character with none becomes its lorebook
 let loreFrom = '';
 let loreMade = null;
+let loreKept = false; // …and saved
 let loreWas = ''; // the lorebook as it was when its editor opened: the fields write into it as you type
 const loreTouched = new Set(); // the entries you changed, added or deleted in it
 /** The chat a lorebook belongs to while that chat is locked and shut (decision 617: its name and its story are in it). */
@@ -2279,6 +2304,11 @@ function loreEditLabel() {
   $('#pe-lore-edit').textContent = b ? `📚 Edit “${bookName(b)}”…` : '📚 Lorebooks…';
 }
 function openLorebooks() {
+  // "+ New lorebook" and straight back: nothing was made (decision 650)
+  if (loreMade && !loreMade.entries.length && $('#lb-name').value === newLorebook().name && loreMade.name === newLorebook().name && !loreKept) {
+    state.settings.lorebooks = state.settings.lorebooks.filter((b) => b !== loreMade);
+    loreMade = null;
+  }
   const list = $('#lb-list');
   list.innerHTML = '';
   if (!state.settings.lorebooks.length) list.append(el('p', 'hint pad', 'No lorebooks yet. Import a character card that has one, or create one.'));
@@ -2352,7 +2382,7 @@ function renderLoreEntries() {
       }
       return x;
     };
-    const keys = field('input', 'field', { placeholder: 'Keywords, comma separated (or /regex/i)' }, () => (e.keys || []).join(', '), (v) => (e.keys = v.split(',').map((k) => k.trim()).filter(Boolean)));
+    const keys = field('input', 'field', { placeholder: 'Keywords, comma separated (or /regex/i)' }, () => (e.keys || []).join(', '), (v) => (e.keys = splitKeys(v)));
     const content = field('textarea', 'field', { rows: 3, placeholder: 'What the model should know when a keyword comes up' }, () => e.content, (v) => (e.content = v));
     const row = el('div', 'row lore-opts');
     const chk = (label, get, set) => {
@@ -2387,7 +2417,7 @@ function renderLoreEntries() {
       return d;
     };
     const sec = field('input', 'field', { placeholder: 'Optional filter keywords' }, () => (e.secondaryKeys || []).join(', '), (v) => {
-      e.secondaryKeys = v.split(',').map((k) => k.trim()).filter(Boolean);
+      e.secondaryKeys = splitKeys(v);
       e.selective = e.secondaryKeys.length > 0;
     });
     const logic = sel([['and_any', 'AND ANY of them'], ['and_all', 'AND ALL of them'], ['not_any', 'NOT ANY of them'], ['not_all', 'NOT ALL of them']], () => e.logic || 'and_any', (v) => (e.logic = v));
@@ -2518,7 +2548,9 @@ $('#lb-save').onclick = () => {
   loreBook.name = $('#lb-name').value.trim() || 'Lorebook';
   loreBook.entries = loreBook.entries.filter((e) => e.content.trim() || e.keys.length);
   saveSettings(state.settings);
-  toast('Lorebook saved');
+  loreKept = true;
+  const slow = loreBook.entries.flatMap((e) => [...(e.keys || []), ...(e.secondaryKeys || [])]).filter((k) => /^\/.+\/[a-z]*$/i.test(k) && runsAway(k.slice(1, k.lastIndexOf('/')), k.slice(k.lastIndexOf('/') + 1)));
+  toast(slow.length ? `Saved. ${slow[0].slice(0, 40)} would freeze the app, so that key is not used` : 'Lorebook saved', slow.length ? 6000 : undefined);
   if (loreFrom === 'pe') return openSheet('#lore-sheet', false); // back to the character
   openLorebooks();
 };
@@ -2543,6 +2575,7 @@ $('#lb-new').onclick = () => {
   const b = newLorebook();
   state.settings.lorebooks.push(b);
   loreMade = b;
+  loreKept = false;
   editLorebook(b);
 };
 guardBack('#lb-back', '#lb-edit', openLorebooks);
@@ -2736,6 +2769,7 @@ const AI_CHIPS = ['More concrete detail', 'Tighten it up', 'Fix grammar and typo
 const AI_SYSTEM = `You edit one field of a roleplay character card. You get the character's name, the field's current text, and an instruction.
 Rewrite ONLY that field so it follows the instruction. Keep every fact, name and detail that the instruction does not ask you to change, keep the existing format and perspective, and keep {{char}} and {{user}} macros as they are. Do not add commentary, quotes around the text, or a heading – reply with the new field text and nothing else.`;
 let aiPrev = null;
+let aiRun = null; // the rewrite going on: { handle }
 for (const c of AI_CHIPS) {
   const b = el('button', 'ghost-btn small', c);
   b.onclick = () => ($('#ai-inst').value = c);
@@ -2748,16 +2782,18 @@ $('#ai-run').onclick = () => {
   const status = $('#ai-status');
   if (!inst) return (status.textContent = 'Say what should change first.');
   if (!ta.value.trim()) return (status.textContent = 'That field is empty – write something first, or use Generate.');
-  const model = learnCandidates(state.models, pref('helperModel'), state.settings.model)[0] || state.settings.model;
+  const model = learnCandidates(state.models, pref('helperModel'), state.settings.model, { anywhere: true })[0] || state.settings.model;
   if (!canCallModel(state.settings, state.models, model)) return (status.textContent = 'Pick a model you can use first (an API key, your own endpoint or a model on the phone).'); // decision 391
   const before = ta.value;
   $('#ai-run').disabled = true;
   status.textContent = 'Rewriting…';
   let out = '';
-  streamChat(state.settings, { model, sessionId: 'card-edit', temperature: 0.6, kind: 'helper', messages: [{ role: 'system', content: AI_SYSTEM }, { role: 'user', content: `Character: ${$('#pe-name').value.trim() || 'unnamed'}\nField: ${$('#ai-field').selectedOptions[0].textContent}\n\nCurrent text:\n${before}\n\nInstruction: ${inst}` }] }, {
+  const run = (aiRun = { handle: null });
+  run.handle = streamChat(state.settings, { model, sessionId: 'card-edit', temperature: 0.6, kind: 'helper', messages: [{ role: 'system', content: AI_SYSTEM }, { role: 'user', content: `Character: ${$('#pe-name').value.trim() || 'unnamed'}\nField: ${$('#ai-field').selectedOptions[0].textContent}\n\nCurrent text:\n${before}\n\nInstruction: ${inst}` }] }, {
     onContent: (t) => (out += t),
     onReasoning: () => {},
     onDone: () => {
+      if (aiRun !== run) return;
       $('#ai-run').disabled = false;
       const text = out.trim().replace(/^```\w*\n?|\n?```$/g, '');
       if (!text) return (status.textContent = 'The model sent nothing back.');
@@ -2768,6 +2804,7 @@ $('#ai-run').onclick = () => {
       status.textContent = 'Done – check it, then Save. Not right? Undo.';
     },
     onError: (e) => {
+      if (aiRun !== run) return;
       $('#ai-run').disabled = false;
       status.textContent = 'Failed: ' + e.message;
     },

@@ -155,6 +155,12 @@ function paintResult() {
   $('#asr-tr-stop').hidden = !trHandle;
 }
 
+/** Another recording: what was said of the last one goes. */
+function noStatus() {
+  $('#asr-status').textContent = '';
+  $('#asr-tr-status').textContent = '';
+}
+
 async function paintHistory() {
   const list = await transcripts.list().catch(() => []);
   $('#asr-hist-sec').hidden = !list.length;
@@ -168,6 +174,7 @@ async function paintHistory() {
     b.onclick = () => {
       if (job) return toast('Wait for the transcription to finish, or stop it.');
       rec = t;
+      noStatus();
       paint();
       $('#asr-result').scrollIntoView({ block: 'start', behavior: 'smooth' });
     };
@@ -202,7 +209,9 @@ export async function openTranscribe(shared = null) {
   openSheet('#asr-sheet', true);
   hooks.reconcileLocal?.();
   hooks.renderLocalModels?.();
+  if (shared?.uri && job) toast(`Not opened: ${shared.name || 'the shared recording'} – another one is being transcribed. Wait for it or stop it, then share it again.`, 6000);
   if (shared?.uri && !job) {
+    noStatus();
     source = { uri: shared.uri, name: shared.name || 'Shared recording', seconds: -1, size: -1, mime: shared.mime || '' };
     rec = null;
     audioInfo(shared.uri)
@@ -233,6 +242,7 @@ $('#asr-pick').onclick = async () => {
     if (!f?.uri) return;
     source = f;
     rec = null;
+    noStatus();
     paint();
   } catch (e) {
     toast(e.message || String(e), 5000);

@@ -122,10 +122,11 @@ describe('pc_screen: the computer’s screen, like computer use', () => {
     const no = await runPcTool('pc_screen', { action: 'click', x: 5, y: 5 }, ctx('ask', { convId: 'c2', ask: async (q) => (asked.push(q), 'Not now') }));
     expect(no.ok).toBe(false);
     const ask = async (q, opts) => (asked.push(q), opts[0]);
+    await runPcTool('pc_screen', { action: 'screenshot' }, ctx('ask', { convId: 'c3', ask })); // x and y are pixels in this chat's own look (decision 650)
     const before = inputs().length;
     await runPcTool('pc_screen', { action: 'click', x: 5, y: 5 }, ctx('ask', { convId: 'c3', ask }));
     await runPcTool('pc_screen', { action: 'click', x: 6, y: 6 }, ctx('ask', { convId: 'c3', ask }));
-    expect(asked).toHaveLength(2); // c2 once (no), c3 once for both clicks
+    expect(asked).toHaveLength(2); // c2 once (no), c3 once for the look and both clicks
     expect(asked[1]).toMatch(/see Desk's screen and use its mouse and keyboard for the rest of this chat/);
     expect(inputs().length - before).toBe(2);
     const ro = await runPcTool('pc_screen', { action: 'key', keys: 'enter' }, ctx('readonly'));
@@ -222,8 +223,10 @@ describe('the window as text', () => {
     const r = await run({ action: 'click', target: 'save' }, ctx('auto', { convId: 'r2' }));
     expect(r.images).toBeUndefined();
     expect(r.result).toMatch(/^click at Button "Save"\./);
-    await run({ action: 'click', element: 1, look: 'none' });
+    await run({ action: 'click', element: 1, look: 'none' }, ctx('auto', { convId: 'r2' }));
     expect(inputs().slice(before).map((i) => [i.x, i.y])).toEqual([[600, 700], [30, 40]]);
+    // another chat's numbers are not this one's (decision 650)
+    await expect(run({ action: 'click', element: 1, look: 'none' }, ctx('auto', { convId: 'r9' }))).rejects.toThrow('no element 1');
   });
   it('steps run in order in one call and stop at the first that fails', async () => {
     const before = inputs().length;

@@ -7,6 +7,7 @@ import { $, hooks, toast } from './core.js';
 const ID = 'terminal';
 let busy = false;
 let unsub = null;
+let live = null; // the output of the command that runs, as it comes
 const MAX = 60000;
 
 const out = () => $('#term-out');
@@ -18,9 +19,10 @@ function append(text, cls) {
     s.className = cls;
     s.textContent = text;
     o.append(s);
-  } else o.append(document.createTextNode(plain(text)));
-  while (o.textContent.length > MAX && o.firstChild) o.removeChild(o.firstChild);
+  } else o.append(document.createTextNode(plain(text).slice(-MAX)));
+  while (o.textContent.length > MAX && o.firstChild !== o.lastChild) o.removeChild(o.firstChild);
   if (near) o.scrollTop = o.scrollHeight;
+  return o.lastChild;
 }
 
 async function refresh() {
@@ -65,7 +67,7 @@ async function open(simple = false) {
   await refresh();
   unsub?.();
   unsub = await onShellOutput((e) => {
-    if (e?.id === ID && busy) append(e.data);
+    if (e?.id === ID && busy) (live ||= []).push(append(e.data));
   });
 }
 
@@ -76,9 +78,15 @@ async function run() {
   busy = true;
   input.value = '';
   append(`$ ${cmd}\n`, 't-cmd');
+  live = [];
   $('#term-run').disabled = true;
   try {
     const r = await runShell(cmd, { id: ID, timeoutMs: 300000 });
+    // the pieces, and at its end the whole output once more (decision 650: it was shown twice, and a long one not at all)
+    if (r.output) {
+      for (const n of live || []) n.remove();
+      append(r.output);
+    }
     if (r.timedOut) append('\n[timed out – the shell was restarted]\n');
     else if (r.ended) append('\n[the shell ended]\n');
     else if (r.exit) append(`[exit ${r.exit}]\n`);

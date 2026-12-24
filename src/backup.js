@@ -7,7 +7,7 @@ import { picIdOk, picType } from './picstore.js';
 import { tempIds } from './tempchats.js';
 import { encodeValue, decodeValue, localEntries, putLocalEntries } from './movedata.js';
 import { openZip, isGzip } from './zipread.js';
-import { deleteWorkspace } from './sandbox.js';
+import { deleteWorkspace, mergeWorkspace } from './sandbox.js';
 import { mergeDecks } from './flashcards.js';
 
 const SECRET_KEYS = ['apiKey', 'exaKey', 'ghToken', 'microlinkKey', 'githubToken', 'githubRefresh', 'githubSshKey', 'civitaiKey', 'elevenKey', 'localApiKey'];
@@ -292,8 +292,10 @@ export async function readBackupFile(blob) {
 
 /**
  * Apply a parsed backup. mode 'merge' keeps everything on the phone and adds what's missing
- * (newer copy of a chat wins); 'replace' wipes chats and settings first (keeping the current
- * API keys if the backup has none). Returns { settings, stats }.
+ * (newer copy of a chat wins, a file only the phone has stays); 'replace' puts the backup's chats and settings in
+ * place of the phone's (keeping the current API keys if the backup has none). What the backup does not have is deleted
+ * last, when everything else is written (decision 650): a restore that failed half way had deleted every chat first.
+ * Returns { settings, stats, removed: [the locked chats that went, with their messages] }.
  */
 /** Same memory on both sides: the more recently edited one wins. Memories only one side has are all kept. */
 export function mergeMemories(mine = [], theirs = []) {
@@ -338,11 +340,6 @@ export async function applyBackup({ data, ws, art: artFiles = {}, pics: picFiles
     settings.mcpServers = (settings.mcpServers || []).map((m) => (m.token || m.oauth || !mcpOf.get(m.id) ? m : { ...m, ...(mcpOf.get(m.id).token ? { token: mcpOf.get(m.id).token } : {}), ...(mcpOf.get(m.id).oauth ? { oauth: mcpOf.get(m.id).oauth } : {}) }));
     // the headers too (decision 273) – unless the backup has its own
     settings.mcpServers = settings.mcpServers.map((m) => (m.headers || !mcpOf.get(m.id)?.headers ? m : { ...m, headers: mcpOf.get(m.id).headers }));
-    // every chat goes: its shell copy and its line in the Files page's index too (a restored chat of the same id
-    // would otherwise get the old shell files back with its first command)
-    for (const id of await workspaces.ids()) await deleteWorkspace(id);
-    await conversations.clear();
-    await workspaces.clear();
   } else {
     settings = { ...current };
     const byId = (list) => new Map((list || []).map((x) => [x.id, x]));
@@ -374,29 +371,68 @@ export async function applyBackup({ data, ws, art: artFiles = {}, pics: picFiles
   }
   const existing = new Map((await conversations.all()).map((c) => [c.id, c]));
   let added = 0;
-  for (const c of data.conversations || []) {
-    const cur = existing.get(c.id);
-    if (cur && (cur.updatedAt || 0) >= (c.updatedAt || 0)) continue;
-    await conversations.put(c);
-    // ws: the files of every chat (a backup read whole), or a function that reads one chat's files from the file
-    const files = typeof ws === 'function' ? await ws(c.id) : ws[c.id];
-    if (files) {
-      await deleteWorkspace(c.id); // the old files, the shell's copy of them and the index line, then the backup's
-      await workspaces.put({ id: c.id, files });
-    }
-    // decision 546: the workspace it works in, when that is a deleted chat's (no chat brings it back) – if missing here
-    if (c.workspace && c.workspace !== c.id && !(data.conversations || []).some((x) => x.id === c.workspace) && !(await workspaces.get(c.workspace).catch(() => true))) {
-      const shared = typeof ws === 'function' ? await ws(c.workspace) : ws[c.workspace];
-      if (shared) await workspaces.put({ id: c.workspace, files: shared });
-    }
-    added++;
-  }
-  // decision 559: the workspaces you made by name, also when no chat of the backup works in them (one here stays as it is)
+  // ws: the files of every chat (a backup read whole), or a function that reads one chat's files from the file
+  const filesIn = async (id) => (typeof ws === 'function' ? await ws(id) : ws[id]);
+  const inBackup = new Set((data.conversations || []).map((c) => c.id));
   const named = (b.workspaces || []).map((w) => w?.id).filter(Boolean);
-  for (const id of named) {
-    if (await workspaces.get(id).catch(() => true)) continue; // (one that cannot be read now is there: not written over, decision 604)
-    const files = typeof ws === 'function' ? await ws(id) : ws[id];
-    if (files) await workspaces.put({ id, files });
+  const kept = new Set(); // replace: the workspaces that are the backup's now
+  const fresh = []; // replace: what was not here before, taken back when the restore fails
+  /** Replace: the backup's files in place of the ones here (their shell copy and index line go too, or the next command brings the old ones back). */
+  const putFiles = async (id) => {
+    const files = await filesIn(id);
+    if (!files || kept.has(id)) return;
+    const old = await workspaces.get(id);
+    if (!old) fresh.push(() => deleteWorkspace(id));
+    await deleteWorkspace(id);
+    try {
+      await workspaces.put({ id, files });
+    } catch (e) {
+      if (old) await workspaces.put(old).catch(() => {});
+      throw e;
+    }
+    kept.add(id);
+  };
+  const removed = [];
+  if (mode === 'replace') {
+    try {
+      for (const c of data.conversations || []) {
+        await putFiles(c.id);
+        // decision 546: the workspace it works in, when that is a deleted chat's (no chat brings it back)
+        if (c.workspace && !inBackup.has(c.workspace)) await putFiles(c.workspace);
+        if (!existing.has(c.id)) fresh.push(() => conversations.remove(c.id));
+        await conversations.put(c);
+        added++;
+      }
+      for (const id of named) await putFiles(id); // decision 559: also when no chat of the backup works in them
+    } catch (e) {
+      for (const undo of fresh) await undo().catch(() => {});
+      throw e;
+    }
+    for (const [id, c] of existing) {
+      if (inBackup.has(id)) continue;
+      if (c.locked) removed.push(c);
+      await conversations.remove(id);
+    }
+    for (const id of await workspaces.ids()) if (!kept.has(id)) await deleteWorkspace(id);
+  } else {
+    for (const c of data.conversations || []) {
+      const cur = existing.get(c.id);
+      if (cur && (cur.updatedAt || 0) >= (c.updatedAt || 0)) continue;
+      const files = await filesIn(c.id);
+      if (files) await mergeWorkspace(c.id, files); // before the chat: when this fails, merging again does it again
+      if (c.workspace && c.workspace !== c.id && !inBackup.has(c.workspace) && !(await workspaces.get(c.workspace).catch(() => true))) {
+        const shared = await filesIn(c.workspace);
+        if (shared) await workspaces.put({ id: c.workspace, files: shared });
+      }
+      // a chat locked here stays locked, also when the other phone's copy never was (decision 650)
+      await conversations.put(cur?.locked ? { ...c, locked: cur.locked, ...(cur.lockName ? { lockName: cur.lockName } : {}) } : c);
+      added++;
+    }
+    for (const id of named) {
+      if (await workspaces.get(id).catch(() => true)) continue; // one here stays as it is (one that cannot be read now is there: not written over, decision 604)
+      const files = await filesIn(id);
+      if (files) await workspaces.put({ id, files });
+    }
   }
   for (const [id, url] of Object.entries(artFiles)) {
     if (mode === 'replace' || !(await art.get(id))) await art.put(id, url).catch(() => {});
@@ -426,5 +462,5 @@ export async function applyBackup({ data, ws, art: artFiles = {}, pics: picFiles
     }
     if (extra.local) extras += putLocalEntries(extra.local);
   }
-  return { settings, stats: { chats: added, personas: (settings.personas || []).length, memories: (settings.memories || []).length, ...(extra ? { extras } : {}), ...(damaged?.length ? { damaged: [...damaged] } : {}) } };
+  return { settings, removed, stats: { chats: added, personas: (settings.personas || []).length, memories: (settings.memories || []).length, ...(extra ? { extras } : {}), ...(damaged?.length ? { damaged: [...damaged] } : {}) } };
 }

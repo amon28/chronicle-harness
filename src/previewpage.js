@@ -1,6 +1,7 @@
 // preview_page: the assistant looks at a web page it just wrote. The page (a workspace .html file) is made
 // self-contained – its local CSS, scripts and images are inlined – then drawn by the app's hidden WebView, and
 // the assistant gets a screenshot plus any JavaScript errors, so it can fix what it sees and look again.
+import { isLoopbackUrl, isSiteUrl } from './siteserve.js';
 import { canControlBrowser, VIEWS, runBrowser, closeBrowser, browserFor, captureFrame, contentBottom, pxPerCss, explainFailure, pageSoFar } from './browsercontrol.js';
 import { cleanPath } from './sandbox.js';
 
@@ -166,7 +167,7 @@ export const closePreview = async (api) => {
  */
 export async function renderServed(ctx, path, { suffix = '', views = ['mobile', 'desktop'], full = false, steps = null, onStage = () => {}, seen = {} } = {}) {
   const browserId = 'preview-' + String(ctx?.convId || 'main');
-  const pctx = { ...ctx, browserId, onStatus: () => {} };
+  const pctx = { ...ctx, browserId, onStatus: () => {}, pageOnly: true };
   const api = browserFor(browserId);
   const shots = [];
   const errors = new Set();
@@ -219,6 +220,11 @@ export async function renderServed(ctx, path, { suffix = '', views = ['mobile', 
           }
         }
         await collect(view);
+        // the page of another site is not this workspace's (decision 650): it is not shown from here
+        if (/^https?:/i.test(finalUrl) && !isSiteUrl(finalUrl) && !isLoopbackUrl(finalUrl)) {
+          failures.push(`${view}: the page went on to another site (${finalUrl.slice(0, 200)}), which preview_page does not show – use the browser tool for it`);
+          continue;
+        }
         at(`taking the ${view} screenshot`);
         const { shot, blank, message } = await captureFrame(api, { full });
         if (blank) {

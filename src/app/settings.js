@@ -26,7 +26,8 @@ import { COMPACT_CHOICES, compactLabel } from '../compactat.js';
 import { COMPACT_STYLES, compactStyleOf } from '../foldcontext.js';
 import { canUseShell, runShell, shellStatus } from '../shell.js';
 import { HOME_TAR, MOVE_DIR, cleanHomeCmd, homeStatusCmd, packHomeCmd, parseHomeStatus, unpackHomeCmd } from '../movedata.js';
-import { forgetKeptChats } from '../localllm.js';
+import { forgetKeptChats, isLocalModel } from '../localllm.js';
+import { agentOfModel } from '../phoneagents.js';
 import { guardBack, guardForm, markDeleted, newChat, openDrawer, openSheet, refreshUsage, selectConv } from './chatlist.js';
 import { refreshModels } from './composer.js';
 import { askText } from './choose.js';
@@ -212,6 +213,8 @@ function setSelectKeep(sel, v, label) {
 function fillSettingsForm({ refresh = false } = {}) {
   const s = state.settings;
   $('#api-key').value = s.apiKey;
+  if (!refresh) $('#api-key').type = 'password'; // shown last time: not this time (decision 650)
+  $('#toggle-key').textContent = $('#api-key').type === 'password' ? 'Show' : 'Hide';
   // the OpenCode Go card opens by itself while there is no key; its summary says what is set
   if (!refresh) $('#ocg-box').open = !s.apiKey;
   $('#ocg-sum').textContent = s.apiKey ? `Key saved${s.workspaceId ? ' · usage meters on' : ''}${pref('zenFree') ? ' · Zen free models' : ''}` : 'No key yet – add your API key here';
@@ -563,7 +566,10 @@ $('#test-conn').onclick = () => {
   readSettingsForm();
   const status = $('#settings-status');
   if (!state.settings.apiKey) return (status.textContent = 'Enter an API key first.');
-  const model = state.settings.model || 'glm-5.3-flash';
+  // a model this key is for (decision 650: with one of an endpoint selected, that one answered and the key was "connected")
+  const mine = (m) => m && !m.providerId && m.source !== 'local' && !agentOfModel(m.id) && !isLocalModel(m.id);
+  const chosen = state.models.find((m) => m.id === state.settings.model);
+  const model = (mine(chosen) && chosen.id) || state.models.find((m) => mine(m) && /flash/i.test(m.id))?.id || 'glm-5.3-flash';
   status.textContent = `Testing with ${modelName(model)}…`;
   let got = '';
   streamChat(
@@ -603,15 +609,19 @@ for (const [id, key, conv] of [['#pref-theme', 'theme'], ['#pref-bg', 'chatBg'],
     $('#bg-photo-row').hidden = !bgKinds.some((k) => ['image', 'card', 'avatar', 'scene'].includes(k));
     $('#bg-photo').hidden = !bgKinds.includes('image');
     if ((key === 'chatBg' || key === 'rpBg') && v === 'image' && !state.settings.bgImage) $('#bg-photo-input').click();
-    if (key === 'theme') document.querySelectorAll('.code-wrap.diagram').forEach((w) => {
-      // redraw diagrams in the new theme
-      w.querySelector('.mermaid-diagram')?.remove();
-      w.classList.remove('diagram');
-      delete w.dataset.done;
-    });
-    if (key === 'theme') hydrateRich(messagesEl);
+    if (key === 'theme') hooks.themeChanged();
   });
 }
+/** Diagrams and maps drawn again in the new theme. */
+hooks.themeChanged = () => {
+  document.querySelectorAll('.code-wrap.diagram').forEach((w) => {
+    w.querySelector('.mermaid-diagram')?.remove();
+    w.classList.remove('diagram');
+    delete w.dataset.done;
+  });
+  hydrateRich(messagesEl);
+  hooks.redrawMaps?.();
+};
 $('#pref-icons').addEventListener('change', (e) => {
   setPref('iconPack', e.target.value);
   setIconPack(e.target.value);
@@ -786,7 +796,7 @@ function openMcp() {
             saveSettings(state.settings);
           };
           const tag = t.annotations?.destructiveHint === true && t.annotations?.readOnlyHint !== true ? ' ⚠ can delete' : t.annotations?.readOnlyHint === true ? ' · read-only' : '';
-          l.append(c, el('span', null, t.name + tag), el('span', 'dim', t.description ? ' – ' + t.description.replace(/\s+/g, ' ').slice(0, 70) : ''));
+          l.append(c, el('span', null, t.name + tag), el('span', 'dim', t.description ? ' – ' + String(t.description).replace(/\s+/g, ' ').slice(0, 70) : ''));
           box.append(l);
         }
         status.append(box);
@@ -829,29 +839,67 @@ function openMcp() {
       stopBridge(sv); // decision 505: its program stops too
       openMcp();
     };
-    row.append(on, info, test, auth, del);
+    const ed = iconOnly('✏', 'Edit', 'act act-icon');
+    ed.onclick = () => editMcp(sv);
+    row.append(on, info, test, auth, ed, del);
     list.append(row, status);
   }
   openSheet('#mcp-sheet', true);
 }
-$('#open-mcp').onclick = openMcp;
-$('#mcp-add').onclick = () => {
+/** ✏ on a saved server: the form below holds it, and saves it with its id, tool switches and sign-in (decision 650). */
+let mcpEditing = null;
+function editMcp(sv) {
+  mcpEditing = sv;
+  $('#mcp-form-title').textContent = sv ? `Edit “${sv.name}”` : 'Add a server';
+  $('#mcp-add').textContent = sv ? 'Save & test' : '+ Add & test';
+  $('#mcp-edit-stop').hidden = !sv;
+  $('#mcp-url').value = sv ? (sv.transport === 'stdio' ? sv.command : sv.url) || '' : '';
+  $('#mcp-name').value = sv?.name || '';
+  $('#mcp-token').value = sv?.token || '';
+  $('#mcp-headers').value = sv?.headers || '';
+  if (sv) $('#mcp-form-title').scrollIntoView({ block: 'start' });
+}
+$('#mcp-edit-stop').onclick = () => editMcp(null);
+$('#open-mcp').onclick = () => (editMcp(null), openMcp());
+$('#mcp-add').onclick = async () => {
   const url = $('#mcp-url').value.trim();
+  const was = state.settings.mcpServers.includes(mcpEditing) ? mcpEditing : null;
   if (!url) return toast('Enter the server URL (https://…) or a command (npx …)');
-  if (!/^https?:\/\//.test(url)) {
+  let next;
+  if (!/^https?:\/\//i.test(url)) {
     // a command: a stdio server, run in the app's Linux behind mcp-bridge
     if (!canUseShell()) return toast('Commands need the built-in Linux – Settings › Connections › Linux terminal. Or enter an https:// URL.', 4500);
     const guess = url.split(/\s+/).find((w) => /[@/]|server|mcp/i.test(w) && !/^-/.test(w)) || url.split(/\s+/)[0];
     const name = $('#mcp-name').value.trim() || guess.replace(/^@[^/]+\//, '').replace(/^(mcp-)?server-|-mcp$/g, '').slice(0, 24) || 'local';
-    state.settings.mcpServers.push({ id: 'mcp_' + uid().slice(0, 8), name, transport: 'stdio', command: url, bridgeSecret: uid() + uid(), enabled: true });
+    next = { name, transport: 'stdio', command: url, bridgeSecret: was?.bridgeSecret || uid() + uid() };
   } else {
-    const name = $('#mcp-name').value.trim() || new URL(url).hostname.split('.').slice(-2, -1)[0] || 'server';
-    state.settings.mcpServers.push({ id: 'mcp_' + uid().slice(0, 8), name, url, token: $('#mcp-token').value.trim(), headers: $('#mcp-headers').value.trim(), enabled: true });
+    let host;
+    try {
+      host = new URL(url).hostname;
+    } catch {
+      return toast('That address is not complete – it looks like https://example.com/mcp', 4500);
+    }
+    const name = $('#mcp-name').value.trim() || host.split('.').slice(-2, -1)[0] || 'server';
+    next = { name, url, token: $('#mcp-token').value.trim(), headers: $('#mcp-headers').value.trim() };
   }
+  if (was) {
+    if (was.transport === 'stdio' && was.command !== next.command) await stopBridge(was);
+    const origin = (s) => (s.url ? new URL(s.url).origin : s.command);
+    let same = false;
+    try {
+      same = origin(was) === origin(next);
+    } catch {}
+    // another server: its sign-in, trust and pages were the old one's
+    if (!same) for (const k of ['oauth', 'needsAuth', 'wwwAuth', 'trusted', 'pages', 'toolCount', 'registry']) delete was[k];
+    for (const k of ['transport', 'command', 'bridgeSecret', 'url', 'token', 'headers']) delete was[k];
+    Object.assign(was, next);
+    delete was.needsAuth;
+  } else state.settings.mcpServers.push({ id: 'mcp_' + uid().slice(0, 8), ...next, enabled: true });
   saveSettings(state.settings);
-  $('#mcp-url').value = $('#mcp-name').value = $('#mcp-token').value = $('#mcp-headers').value = '';
+  const at = was ? state.settings.mcpServers.indexOf(was) : state.settings.mcpServers.length - 1;
+  editMcp(null);
   openMcp();
-  [...document.querySelectorAll('#mcp-list .mcp-item')].pop()?.querySelector('.act')?.click();
+  document.querySelectorAll('#mcp-list .mcp-item')[at]?.querySelector('.act')?.click();
 };
 
 // ---------- OpenCode on your PC (opencode serve + pairing link) ----------
@@ -901,9 +949,8 @@ $('#pc-connect').onclick = async () => {
   let u;
   try {
     u = new URL(link);
-  } catch {
-    return toast('Paste the link printed by `opencode pair`');
-  }
+  } catch {}
+  if (!/^https?:$/.test(u?.protocol)) return toast('Paste the link printed by `opencode pair` (it starts with http:// or https://)', 4500);
   const base = u.origin;
   const existing = state.settings.pcServers.find((x) => x.url === base);
   const name = $('#pc-name').value.trim() || existing?.name || (u.hostname.includes('.') && !/^\d/.test(u.hostname) ? u.hostname : `PC (${u.hostname})`);
@@ -1016,10 +1063,10 @@ function readProviderForm() {
     ...(provDraft.kind === 'anthropic'
       ? {}
       : {
-          context: Number($('#pv-context').value) || 32768,
+          context: Math.max(0, Number($('#pv-context').value)) || 32768,
           contextSet: Number($('#pv-context').value) > 0, // decision 500: typed – it beats what the model list says
         }),
-    maxTokens: Number($('#pv-maxtok').value) || undefined,
+    maxTokens: Math.max(0, Math.floor(Number($('#pv-maxtok').value))) || undefined, // (−5 was sent, and every request failed)
     tools: $('#pv-tools').checked,
     vision: $('#pv-vision').checked,
   };
@@ -1029,6 +1076,9 @@ $('#prov-add-custom').onclick = () => editProvider(null, 'openai');
 $('#prov-add-anthropic').onclick = () => editProvider(null, 'anthropic');
 guardBack('#pv-back', '#prov-edit', openProviders);
 $('#pv-test').onclick = async () => {
+  const form = provDraft;
+  // a late answer is not written on another endpoint's page (decision 650)
+  const say = (t) => provDraft === form && !$('#prov-edit').hidden && ($('#pv-status').textContent = t);
   const p = readProviderForm();
   if (!/^https?:\/\/./.test(p.baseUrl)) return ($('#pv-status').textContent = 'Enter the base URL (…/v1)');
   if (p.kind === 'anthropic' && !p.apiKey) return ($('#pv-status').textContent = 'Enter your Anthropic API key (platform.claude.com › API keys)');
@@ -1038,7 +1088,8 @@ $('#pv-test').onclick = async () => {
   const listLine = r.error
     ? `Model list: unavailable (${r.error.slice(0, 160)}).${names.length ? ' Using: ' + names.join(', ') : ' Type the model name(s) above.'}`
     : `Model list: ✓ ${names.length} – ${names.slice(0, 30).join(', ')}`;
-  $('#pv-status').textContent = listLine + (names.length ? `\nChat test with “${names[0]}”: sending…` : '');
+  if (provDraft !== form) return;
+  say(listLine + (names.length ? `\nChat test with “${names[0]}”: sending…` : ''));
   if (!names.length) return;
   // a real tiny chat request – the part that matters
   setModelRoutes([...state.models.filter((m) => m.providerId !== p.id), ...r.models], [...state.settings.providers.filter((x) => x.id !== p.id), p]);
@@ -1051,7 +1102,7 @@ $('#pv-test').onclick = async () => {
       onError: (e) => resolve('✗ ' + e.message.slice(0, 300)),
     });
   });
-  $('#pv-status').textContent = listLine + `\nChat test with “${names[0]}”: ${res}`;
+  say(listLine + `\nChat test with “${names[0]}”: ${res}`);
   setModelRoutes(state.models, state.settings.providers);
 };
 $('#pv-save').onclick = async () => {
@@ -1156,9 +1207,13 @@ function openUsageHistory() {
   };
   for (const [id, key] of [['#uh-run-usd', 'runLimitUsd'], ['#uh-run-m', 'runLimitM']]) {
     const f = $(id);
+    f.type = 'text';
+    f.inputMode = 'decimal';
     f.value = pref(key) || 0;
     f.onchange = () => {
-      setPref(key, Math.max(0, Number(f.value) || 0));
+      const n = Math.max(0, Number(f.value.trim().replace(',', '.')) || 0); // 0,5 is a half: a number field dropped the comma and made it 5 (decision 650)
+      f.value = n;
+      setPref(key, n);
       saveSettings(state.settings);
     };
   }
@@ -1351,17 +1406,25 @@ async function openRestore(f) {
   }
 }
 const RESTORE_INFO = (d) => `Backup from ${new Date(d.exportedAt).toLocaleString()}: ${d.conversations?.length || 0} chats, ${d.settings?.personas?.length || 0} personas, ${d.settings?.memories?.length || 0} memories, files for ${pendingRestore.wsCount ?? Object.keys(pendingRestore.ws).length} chats.${d.everything ? ' This is an Export everything (with keys, git histories and indexes): on a new app choose Replace.' : d.settings?.apiKey ? ' Includes API key.' : ''}${pendingRestore.history ? ` With ${pendingRestore.history.pictures.length} pictures of the picture history.` : ''}`;
+/**
+ * Before a restore or a merge: everything that runs stops, and is over (a reply that ended after it saved its chat over the
+ * restored one). One that does not end in time is not saved any more: the app starts again right after.
+ */
+export async function stopForRestore() {
+  stopStream();
+  hooks.stopAllWork?.();
+  sandbox.kill();
+  for (let n = 0; state.runs.size && n < 40; n++) await new Promise((r) => setTimeout(r, 100));
+  for (const id of [...state.runs.keys()]) markDeleted(id);
+}
 async function doRestore(mode) {
   if (!pendingRestore) return;
   if (mode === 'replace' && !confirm('Replace everything on this phone with the backup? Current chats and settings will be deleted.')) return;
   try {
-    stopStream();
-    // the replies running in other chats too: one ending after the restore would save its chat over the restored one
-    hooks.stopAllWork?.();
-    if (mode === 'replace') for (const id of [...state.runs.keys()]) markDeleted(id);
-    sandbox.kill();
-    const { settings, stats } = await applyBackup(pendingRestore, mode, state.settings);
+    await stopForRestore();
+    const { settings, stats, removed } = await applyBackup(pendingRestore, mode, state.settings);
     ensurePersonas(settings);
+    for (const c of removed) await hooks.lockedGone?.(c); // the pictures of locked chats go with them (decision 619)
     // the picture history, when the backup has it (decision 614): before the settings, since Keep may have to be raised
     if (pendingRestore.history) await restoreHistory(pendingRestore.history, settings, (n, of) => n % 10 === 0 && toast(`Putting back the picture history… ${n} of ${of}`));
     await saveRestoredSettings(settings);
@@ -1372,7 +1435,7 @@ async function doRestore(mode) {
     toast('Restored – reloading…');
     setTimeout(() => location.reload(), 600);
   } catch (e) {
-    toast('Restore failed: ' + e.message, 5000);
+    toast(`Restore failed: ${e.message}${mode === 'replace' ? '\n\nNo chat of this phone was deleted.' : ''}`, 9000);
   }
 }
 $('#restore-merge').onclick = () => doRestore('merge');
@@ -1393,6 +1456,7 @@ $('#clear-all').onclick = async () => {
     vectors.remove(id).catch(() => {});
     gitData.remove(id).catch(() => {});
   }
+  for (const c of state.convs.filter((x) => x.locked)) await hooks.lockedGone?.(c); // their pictures too (decision 619)
   await conversations.clear();
   forgetKeptChats(); // what an on-device model kept of them (decision 562)
   state.settings.memories = state.settings.memories.filter((m) => !m.conv); // roleplay memories go with their chats

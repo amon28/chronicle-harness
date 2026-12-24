@@ -24,16 +24,21 @@ export const newHook = () => ({ id: 'hk_' + Math.random().toString(36).slice(2, 
  * The enabled hooks for an event; tool events also filter on the tool name (matcher: a regex, empty = every tool).
  * toolName may be a list: a call known under two names (ask_model, which is asked about as delegate – decision 608).
  */
+/** The tool filter as a pattern; '*' is every tool, as in Claude Code; null when it cannot be read (the card says so, decision 650). */
+export function matcherOf(text) {
+  if (/^\s*\*?\s*$/.test(text || '')) return /^/;
+  try {
+    return new RegExp(`^(?:${text})$`);
+  } catch {
+    return null;
+  }
+}
 export function hooksFor(list, event, toolName = '') {
   return (list || []).filter((h) => {
     if (!h || h.enabled === false || h.event !== event || !String(h.command || '').trim()) return false;
-    if (!h.matcher || !/tool/.test(event)) return true;
-    try {
-      const re = new RegExp(`^(?:${h.matcher})$`);
-      return [].concat(toolName).some((n) => re.test(n));
-    } catch {
-      return false;
-    }
+    if (!/tool/.test(event)) return true;
+    const re = matcherOf(h.matcher);
+    return !!re && [].concat(toolName).some((n) => re.test(n));
   });
 }
 

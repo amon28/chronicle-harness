@@ -1,5 +1,6 @@
 // Mods that work together (decision 583): the real shim in a vm, the real host.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { pageIn } from './modvm.js';
 import vm from 'node:vm';
 import { ModHost, allowedParts, validateManifest, whereParts } from '../../src/mods.js';
 import { EXAMPLES } from '../../src/modexamples.js';
@@ -21,7 +22,7 @@ beforeEach(() => {
       const sb = { setTimeout, clearTimeout, setInterval, clearInterval, Promise, console: {}, addEventListener: (t, f) => t === 'message' && inL.add(f), removeEventListener: (t, f) => inL.delete(f) };
       sb.parent = { postMessage: (data) => setTimeout(() => [...winL].forEach((f) => f({ data, source: frame.contentWindow }))) };
       sb.window = sb;
-      frame.load = () => vm.runInContext(/<script>([\s\S]*)<\/script>/.exec(frame.srcdoc)[1], vm.createContext(sb));
+      frame.load = () => vm.runInContext(/<script>([\s\S]*)<\/script>/.exec(pageIn(frame.srcdoc))[1], vm.createContext(sb));
       return frame;
     },
   };
@@ -41,6 +42,36 @@ const host = (mods, more = {}) => {
 };
 const rec = (id, code, permissions = [], more = {}) => ({ id, name: id, version: '1', permissions, code, ...more });
 const dice = rec('dice', `mod.provide('dice', { roll: async (n) => 'rolled ' + n });`, ['share'], { provides: ['dice'] });
+
+describe('a mod that froze the app (decision 650)', () => {
+  const marksOf = (left) => {
+    const now = { start: [], call: [] };
+    return { now, take: () => left, add: (k, id) => now[k].includes(id) || now[k].push(id), drop: (k, id) => (now[k] = now[k].filter((x) => x !== id)) };
+  };
+  const cmd = (id) => rec(id, `mod.command({ name: 'go-${id}', run: () => 'ok' });`, ['commands']);
+  it('is off at the next start; of several that were starting, each is tried again', async () => {
+    const one = [cmd('a'), cmd('b')];
+    const h = host(one, { marks: marksOf({ start: ['b'] }) });
+    await h.startAll();
+    expect([one[0].enabled, one[1].enabled, h.running.has('a'), h.running.has('b')]).toEqual([undefined, false, true, false]);
+    const two = [cmd('a'), cmd('b')];
+    const h2 = host(two, { marks: marksOf({ start: ['a', 'b'] }) });
+    await h2.startAll();
+    expect([h2.running.has('a'), h2.running.has('b')]).toEqual([true, true]);
+  });
+  it('is not blamed once it has started, or answered a call', async () => {
+    const m = marksOf({});
+    const h = host([cmd('a')], { marks: m });
+    await h.startAll();
+    expect(m.now.start).toEqual([]);
+    const called = [];
+    const { add } = m;
+    m.add = (k, id) => (called.push(`${k} ${id}`), add(k, id));
+    expect(await h.runCommand('go-a', '')).toBe('ok');
+    expect(called).toEqual(['call a']);
+    expect(m.now.call).toEqual([]);
+  });
+});
 
 describe('services between mods', () => {
   it('a mod that requires a service waits for it, runs with it, and stops when it goes', async () => {

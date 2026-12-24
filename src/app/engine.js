@@ -77,7 +77,7 @@ import { isLocalModel, withoutThoughts } from '../localllm.js';
 import { ADVISOR_CAP, advisorMessages } from '../advisor.js';
 import { scriptPrompt } from '../runscript.js';
 import { runSubagent, helperToolDefs, helperMode, runsInParallel, HELPER_SYSTEM } from '../subagent.js';
-import { sandbox, getWorkspace, wsPut, snapshotFiles, recordCheckpoint, undoCheckpoint, addPhoneLog, phoneChangesOf, putPhoneBack, looksText, bytesToText } from '../sandbox.js';
+import { sandbox, getWorkspace, wsPut, snapshotFiles, saveWorkspace, recordCheckpoint, undoCheckpoint, addPhoneLog, phoneChangesOf, putPhoneBack, looksText, bytesToText } from '../sandbox.js';
 import { removePhoneFile, writePhoneFile } from '../phonefolder.js';
 import { pickFolder } from '../phonefolder.js';
 import { perfStart, perfMark, perfEnd, perfRunning } from '../perf.js';
@@ -105,7 +105,7 @@ import { CORRECT_SYSTEM, POLISH_SYSTEM, buildCorrect, buildPolish, cleanRewrite 
 import { autoTitle, chatDeleted, convListChanged, loadConvs, loadMessages, messagesLoaded, openSheet, persist, refreshUsage, resetUsageAt, selectConv } from './chatlist.js';
 import { attaching, hideSlash, openModels, renderAttachments, updateSlash } from './composer.js';
 import { applyToolPicks, applyToolset } from '../toolset.js';
-import { $, cardFor, chatPersona, personaTools, enabledToolsAll, convIsRp, copyText, currentModel, effortOptions, el, enabledTools, fmtUsage, groupMembers, hooks, isGroup, lorebookById, memoryOn, personaById, personas, pref, state, supportsImages, toast, toolsOn, uid, userName, userPersona } from './core.js';
+import { $, cardFor, chatPersona, personaTools, enabledToolsAll, convIsRp, copyText, currentModel, effortOptions, el, enabledTools, fmtUsage, groupMembers, hooks, isGroup, lorebookById, memoryOn, personaById, personas, pref, state, supportsImages, toast, toolsOn, uid, userName, userPersona, chatById } from './core.js';
 import { chatTitle, logTitle } from './lock-ui.js';
 import { isTalk } from '../talk.js';
 import { todoCount, workProgress, workWords } from '../worknotice.js';
@@ -367,10 +367,11 @@ function contextLimit(conv, me, modelId = '') {
 }
 
 /** Values for macros like {{char}}, {{user}}, {{persona}}, {{scenario}}, {{lastMessage}}… */
+let steady = 0; // the prompt of an agent's session is being written: chance and clock stand still (decision 650)
 function rpCtx(conv, me) {
   const c = cardFor(me, conv);
   const up = userPersona(conv);
-  const msgs = conv.messages.filter((m) => !m.streaming);
+  const msgs = steady ? conv.messages.filter((m) => m.greeting).slice(0, 1) : conv.messages.filter((m) => !m.streaming);
   const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
   const lastChar = [...msgs].reverse().find((m) => m.role === 'assistant' && m.content);
   return {
@@ -391,6 +392,7 @@ function rpCtx(conv, me) {
     idleMs: lastUser ? Date.now() - (lastUser.at || conv.updatedAt || Date.now()) : null,
     group: isGroup(conv) ? groupMembers(conv).map((p) => p.name).join(', ') : '',
     seed: conv.id,
+    ...(steady ? { steady } : {}),
     vars: (conv.vars ||= {}),
     globalVars: (state.settings.globalVars ||= {}),
   };
@@ -786,6 +788,14 @@ function memberSheet(conv, p) {
 }
 hooks.groupSessionPrompt = (conv) => {
   if (!groupAgent(conv)) return '';
+  steady = conv.acp?.promptAt || 1;
+  try {
+    return groupPrompt(conv);
+  } finally {
+    steady = 0;
+  }
+};
+function groupPrompt(conv) {
   const members = groupMembers(conv);
   const rp = isRpConv(conv);
   const lead = leadOf(conv);
@@ -811,7 +821,7 @@ hooks.groupSessionPrompt = (conv) => {
   const blocks = modHost.blockHints(!!rp);
   if (blocks.length) parts.push(X(`This chat also draws these code blocks:\n${blocks.join('\n')}`));
   return parts.filter((x) => x?.trim()).join('\n\n');
-};
+}
 hooks.rpSessionPrompt = (conv) => {
   const me = chatPersona(conv);
   if (isGroup(conv) || !isRpConv(conv, me)) return '';
@@ -819,6 +829,7 @@ hooks.rpSessionPrompt = (conv) => {
   conv.ctxOff = [...new Set([...(keep || []), 'lore', 'story', 'memory', 'recall', 'tracker', 'routine', 'stars'])];
   const summary = conv.summary;
   delete conv.summary; // Claude Code has the chat itself
+  steady = conv.acp?.promptAt || 1;
   try {
     const out = apiMessages(conv, { persona: me, mode: 'dry' });
     const ctx = rpCtx(conv, me);
@@ -828,6 +839,7 @@ hooks.rpSessionPrompt = (conv) => {
     const head = out.slice(0, end >= 0 ? end + 1 : 1);
     return head.map((m, i) => (i === 0 || m.role === 'system' ? String(m.content) : `${m.role === 'user' ? ctx.user : ctx.char}: ${m.content}`)).join('\n\n');
   } finally {
+    steady = 0;
     if (keep === undefined) delete conv.ctxOff;
     else conv.ctxOff = keep;
     if (summary) conv.summary = summary;
@@ -1125,7 +1137,7 @@ function stopAllWork() {
   hooks.stopLocalApi?.(); // an answer for a program in Linux (decision 620)
   hooks.stopTranscribe?.(); // and a recording being transcribed (decision 421)
   // Claude Code's background tasks too (those its adapter reported – the others cannot be asked to stop)
-  for (const { convId, task } of allBgLive()) hooks.ccStopTask?.(state.convs.find((c) => c.id === convId), task);
+  for (const { convId, task } of allBgLive()) hooks.ccStopTask?.(chatById(convId), task);
   clearTimeout(jobHoldTimer);
   ccHold = false;
   keepAliveOn = false;
@@ -1250,7 +1262,6 @@ function syncRuns() {
       // mid-job. Looked at again every 15 s until the jobs are done.
       if (keepAliveOn && !ccHold) holdForJobs();
       refreshWork(); // back to "Claude Code is connected" / "A shell job is running"
-      if (document.hidden) notifyReplyDone();
       hooks.syncWidgets?.(); // the home-screen widget: a new reply (decision 616)
       // pictures in the replies, drawn by themselves when set so (decision 413): after the replies, one at a time
       for (const [id, c] of picsDue) drawNewPics(state.current?.id === id ? state.current : c);
@@ -1264,10 +1275,12 @@ function syncRuns() {
 hooks.syncRuns = syncRuns;
 const picsDue = new Map(); // chats whose replies ended: pictures drawn once nothing writes
 /** A chat starts writing. `foreground` runs (compact, impersonate…) belong to the screen and stop when you leave the chat. */
+const noteDue = new Map(); // chat id → its own timer: of two that ended in the background only the last was said (decision 650)
 function beginRun(conv, stream, { foreground = false } = {}) {
   quietUntilIdle = false; // a new reply after Stop is protected again
   stream.foreground = foreground;
   state.runs.set(conv.id, stream);
+  clearTimeout(noteDue.get(conv.id));
   hooks.ciSent?.(conv);
   state.unseen.delete(conv.id);
   streamConvId = conv.id;
@@ -1282,6 +1295,8 @@ function endRun(conv, stream, { finished = false } = {}) {
   if (finished && state.current?.id !== conv.id && state.queues.get(conv.id)?.length)
     setTimeout(() => drainAway(conv), 500);
   if (finished && state.current?.id !== conv.id) state.unseen.add(conv.id); // done while you were elsewhere: blue dot
+  clearTimeout(noteDue.get(conv.id));
+  noteDue.set(conv.id, setTimeout(() => (noteDue.delete(conv.id), document.hidden && !state.runs.has(conv.id) && notifyReplyDone(conv)), 1100)); // (agent steps toggle quickly: once it has settled)
   // the app's held notes (decision 279) go in once nothing else is waiting: a message you queued goes first
   if (appNotes.has(conv.id)) setTimeout(() => !state.queues.get(conv.id)?.length && flushAppNotes(conv), 1500);
   streamConvId = conv.id;
@@ -1379,8 +1394,6 @@ export function noBuzz(conv) {
   const tasks = u.schedIds.map((id) => (conv.schedules || []).find((t) => t.id === id) || (conv.schedDone || []).find((t) => t.id === id));
   return tasks.every((t) => t?.buzz === false);
 }
-/** A chat by its id, also the one on screen that is not in the list: a temporary one, or one not saved yet (decision 596). */
-const chatById = (id) => (state.convs || []).find((c) => c.id === id) || (state.current?.id === id ? state.current : null);
 // the picture of the character last written with, drawn once
 let iconOf = { key: '', png: null };
 function notifyIcon(p) {
@@ -1389,9 +1402,8 @@ function notifyIcon(p) {
   if (iconOf.key !== key) iconOf = { key, png: Promise.resolve(hooks.avatarPng?.(p)).then((x) => x || '', () => '') };
   return iconOf.png;
 }
-async function notifyReplyDone() {
+async function notifyReplyDone(conv) {
   if (!KeepAlive || !pref('notifyDone')) return;
-  const conv = streamConvId ? chatById(streamConvId) : state.current;
   if (conv?.silenceUntil > Date.now()) return; // a quiet scheduled check that found nothing
   const last = [...(conv?.messages || [])].reverse().find((m) => m.role === 'assistant');
   if (!conv || !last) return;
@@ -2282,7 +2294,8 @@ async function gateSends(conv, name, args, { signal, via, canAsk, onWait, asked 
   if (conv.readOut && !asked) {
     const personal = !!conv.readMine;
     let pageHost = '';
-    if (name === 'browser' && /^(type|keyboard_type|upload|eval)$/.test(argsOf(args).action)) {
+    const acts = (a) => [a.action, ...(Array.isArray(a.steps) ? a.steps.map((s) => s?.action) : [])];
+    if (name === 'browser' && acts(argsOf(args)).some((x) => /^(type|keyboard_type|upload|eval)$/.test(x))) {
       const at = await browserFor(conv.id)?.eval?.({ js: 'location.href' }).catch(() => null);
       try {
         pageHost = new URL(String(at?.value || '').replace(/^"|"$/g, '')).hostname;
@@ -2291,7 +2304,8 @@ async function gateSends(conv, name, args, { signal, via, canAsk, onWait, asked 
       }
     }
     const words = yourWords(conv);
-    const list = mustAsk(sendsOf(name, args, { pageHost }), { read: { web: true, personal }, bypass: isBypass(conv), known: (u) => readAddress(conv, u), ok: (k) => !!k && !!conv.sendOks?.includes(k), named: (h) => namedIn(words, h) });
+    const pcAt = new Set((state.settings.pcFiles || []).flatMap((p) => [p.url, p.alt]).filter(Boolean).map((u) => /^\w+:\/\/([^/:]+)/.exec(u)?.[1]?.toLowerCase())); // a computer you connected (its Tailscale address, too)
+    const list = mustAsk(sendsOf(name, args, { pageHost }), { read: { web: true, personal }, bypass: isBypass(conv), known: (u) => readAddress(conv, u), ok: (k) => !!k && !!conv.sendOks?.includes(k), named: (h) => namedIn(words, h) || pcAt.has(h) });
     for (const s of list) {
       const key = placeKey(s);
       const place = s.tool ? toolLabel(s.tool) : s.host || 'an address it works out by itself';
@@ -2921,7 +2935,7 @@ hooks.ccRunTool = async (conv, name, args, { signal, origin = '', agentId = conv
     const r = await hooks.reviewChanges(conv.phoneFolder, phoneStage, conv).catch(() => null);
     if (r) res = { ...res, result: `${res.result}\n\n[The user reviewed the phone-folder changes: ${r.applied.length ? 'accepted ' + r.applied.map((x) => x.path).join(', ') : 'accepted nothing'}${r.rejected.length ? '; rejected ' + r.rejected.join(', ') : ''}]` };
   }
-  if (res && res.ok === false && !blocked) logError('tool', res.result, { tool: name, conv: conv.id, title: logTitle(conv, ''), model: agentName });
+  if (res && res.ok === false && !blocked) logError('tool', res.result, { secret: !!conv.locked, tool: name, conv: conv.id, title: logTitle(conv, ''), model: agentName });
   if (res?.display?.spilled && typeof res.result === 'string') res = { ...res, result: ccSpillHint(res.result, mounted) };
   if (hooked && !signal?.aborted && typeof res?.result === 'string' && hookList('post_tool', gateName).length) res = await withPostHooks(res, hookList('post_tool', gateName), { toolName: name, args: argText }, runHookCmd);
   if (hookNotes.length && typeof res?.result === 'string') res = { ...res, result: `${res.result}\n\n${hookNotes.join('\n\n')}` };
@@ -2961,6 +2975,24 @@ const agentModeOf = (conv) => effectivePhoneMode(conv?.agentMode || pref('agentM
 hooks.agentMode = agentModeOf;
 
 const phoneFolderIo = { write: writePhoneFile, remove: removePhoneFile };
+// who wrote a file last with a file tool, by workspace: chats can share one (decision 650)
+const lastWriter = new WeakMap();
+function noteWriter(ws, conv, paths, call) {
+  if (!lastWriter.has(ws)) lastWriter.set(ws, new Map());
+  for (const p of paths) {
+    const by = lastWriter.get(ws).get(p) || new Map();
+    // it changed while this call ran, but another chat's call did it
+    if (!String(call.arguments).includes(p) && [...by].some(([id, at]) => id !== conv.id && at >= call.at)) continue;
+    lastWriter.get(ws).set(p, by.set(conv.id, Date.now()));
+  }
+}
+/** Written by another chat while this reply ran, and not by this one: its undo leaves it alone. */
+function writtenByOthers(ws, conv, path, since) {
+  const by = lastWriter.get(ws)?.get(path);
+  if (!by || by.get(conv.id) >= since) return false;
+  return [...by].some(([id, at]) => id !== conv.id && at >= since);
+}
+const FILE_TOOLS = new Set(['write_file', 'edit_file', 'apply_patch', 'move_file', 'delete_file']);
 /** ↩ Put the files back as they were before this reply's tools ran. */
 async function undoFileChanges(msg) {
   const ck = msg.checkpoint;
@@ -2968,19 +3000,29 @@ async function undoFileChanges(msg) {
   const k = ck.count;
   const parts = [ck.created && `${ck.created} new file${ck.created === 1 ? '' : 's'} removed`, ck.changed && `${ck.changed} changed file${ck.changed === 1 ? '' : 's'} restored`, ck.deleted && `${ck.deleted} deleted file${ck.deleted === 1 ? '' : 's'} brought back`, ck.phone && `${ck.phone} change${ck.phone === 1 ? '' : 's'} in the phone folder undone`].filter(Boolean).join(', ');
   if (!confirm(`Undo this reply's file changes?\n\n${parts}.\n\nAnything changed in those files since then goes back too.`)) return;
-  const w = await filesOrSay(state.current);
-  const r = undoCheckpoint(w, ck.id);
+  const conv = state.current;
+  const w = await filesOrSay(conv);
+  const r = undoCheckpoint(w, ck.id, { keepPhone: true });
   if (!r) return toast('That undo point is no longer available (older ones are dropped to save space)');
-  // phone-folder changes of that reply go back too
+  // phone-folder changes of that reply go back too; those that could not (the folder is away) stay undoable (decision 650)
   const { left } = await putPhoneBack(r, phoneFolderIo);
-  if (left.length) toast(`${left.length} phone-folder change${left.length === 1 ? '' : 's'} could not be undone (too big or the folder is unavailable)`, 5000);
-  ck.undone = true;
-  persist();
-  rerenderLast();
-  renderMessages();
+  const kept = r.phoneKept && w.checkpoints.find((c) => c.id === ck.id);
+  if (kept) {
+    kept.phone = kept.phone.filter((x) => left.includes(x.path));
+    if (!kept.phone.length || kept.phone.every((x) => !x.before && x.kind !== 'new')) (undoCheckpoint(w, ck.id), (ck.undone = true)); // too big to be put back: nothing more to try
+    else {
+      Object.assign(ck, { count: kept.phone.length, created: 0, changed: 0, deleted: 0, phone: kept.phone.length });
+      delete ck.files;
+      saveWorkspace(w);
+    }
+  } else ck.undone = true;
+  persist(conv);
+  if (state.current === conv) renderMessages();
   updateFilesChip();
   hooks.workspaceChanged?.();
-  toast(`Undone: ${k} file${k === 1 ? '' : 's'} back as before`);
+  const n = k - left.length;
+  if (!left.length) return toast(`Undone: ${k} file${k === 1 ? '' : 's'} back as before`);
+  toast(`${n ? `${n} file${n === 1 ? '' : 's'} back as before, but ` : ''}${left.length} on your phone could not be put back${ck.undone ? ' (too big to be kept)' : ' (is the folder still there?) – ↩ Undo tries again'}`, 7000);
 }
 
 /** Remember why a reply ended early (hit the length limit / connection ended), or clear the flag. */
@@ -3089,8 +3131,8 @@ function streamOnce(run, msg, opts) {
         if (onScreen) $('#usage').textContent = fmtUsage(msg.usage);
         if (usage) {
           // tokens of the latest request (+ its reply) = how full the context window is now
-          const pIn = usage.prompt_tokens ?? usage.input_tokens ?? 0;
-          const pOut = usage.completion_tokens ?? usage.output_tokens ?? 0;
+          const pIn = Number(usage.prompt_tokens ?? usage.input_tokens) || 0;
+          const pOut = Number(usage.completion_tokens ?? usage.output_tokens) || 0;
           if (pIn) msg.ctx = { tokens: pIn + pOut, model: opts.model, at: Date.now() };
           if (onScreen) updateContextChip();
         }
@@ -3464,6 +3506,7 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
   // what the files looked like before this turn (for ↩ Undo); a resumed reply: before its first part, so one Undo
   // still covers the whole reply
   const fileSteps = (resume && !resume.checkpoint?.undone && ws?.checkpoints?.find((c) => c.id === resume.checkpoint?.id)?.steps) || [];
+  const startedAt = Date.now();
   const wsBefore = ws ? (resume ? beforeResume(ws, msg) : snapshotFiles(ws)) : null;
   const phoneStage = new Map(); // phone-folder changes staged for review (review mode)
   const phoneLog = []; // phone-folder changes applied at once (auto mode), with what was there before
@@ -3864,15 +3907,21 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
       }
       if (!run.stopped && !r.toolCalls?.length) markCut(msg, r.reason, r.info);
       // a goal is open and it stopped talking: remind it and carry on (a few times in a row at most)
-      if (!run.stopped && !r.toolCalls?.length && agent && goalOpen() && !msg.cut && nudges < GOAL_NUDGES && step + 1 < GOAL_STEPS) {
+      if (!run.stopped && !r.toolCalls?.length && agent && goalOpen() && !msg.cut && nudges < GOAL_NUDGES && step + 1 < GOAL_STEPS && !passed()) {
         nudges++;
         msg.rounds = [...(msg.rounds || []), { content: msg.content, reasoning: r.roundReasoning, ...keptOf(r), calls: [], steer: goalNudge(conv.goal, nudges), auto: 'goal' }];
         msg.content = '';
         redraw();
         continue;
       }
+      // the limit for one reply also ends what would send it on without a tool call (decision 650: only a tool step looked)
+      const over = !run.stopped && !r.toolCalls?.length && agent && goalOpen() && passed();
+      if (over) {
+        msg.paused = over;
+        msg.content = `${msg.content.trim()}\n\n_Paused: this reply used ${over}; the goal stays open._`.trim();
+      }
       // the whole-project checks that were too slow to run after each edit (decision 592): once at the end, at most twice
-      if (!run.stopped && !r.toolCalls?.length && !msg.cut && lateFiles.size && lateRuns < 2) {
+      if (!run.stopped && !r.toolCalls?.length && !msg.cut && lateFiles.size && lateRuns < 2 && !passed()) {
         lateRuns++;
         const paths = [...lateFiles];
         lateFiles.clear();
@@ -3885,7 +3934,7 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
         }
       }
       // stop hooks: your checks (tests, lint…) run before the agent may finish; exit 2 sends it back to work
-      if (!run.stopped && !r.toolCalls?.length && !msg.cut && stopHookRuns < 3 && hookList('stop').length) {
+      if (!run.stopped && !r.toolCalls?.length && !msg.cut && stopHookRuns < 3 && hookList('stop').length && !passed()) {
         stopHookRuns++;
         msg.note = 'Running your stop hooks…';
         redraw();
@@ -3901,7 +3950,7 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
       }
       // files were changed and nothing ran after them: back once, to check them or to say they are unchecked
       // not for a phone model: it has nothing to run a check with (decision 299)
-      if (!run.stopped && !r.toolCalls?.length && agent && !isLocalModel(model) && !msg.cut && !doneChecked && !goalOpen() && pref('checkWork') !== false && !isRpConv(conv, persona) && !(quiet && isNothingNew(msg.content)) && work.pending().length) {
+      if (!run.stopped && !r.toolCalls?.length && agent && !isLocalModel(model) && !msg.cut && !doneChecked && !goalOpen() && !passed() && pref('checkWork') !== false && !isRpConv(conv, persona) && !(quiet && isNothingNew(msg.content)) && work.pending().length) {
         doneChecked = true;
         msg.rounds = [...(msg.rounds || []), { content: msg.content, reasoning: r.roundReasoning, ...keptOf(r), calls: [], steer: doneCheckNote(work.pending()), auto: 'check' }];
         msg.content = '';
@@ -3910,7 +3959,7 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
       }
       // the to-do list still has open items while the model finishes (decision 280): back once, to close what is done
       // and own up to what was skipped – the list was left saying "▶ running" under a final answer that said it was over
-      const todoLeft = !run.stopped && !r.toolCalls?.length && agent && !msg.cut && !todoChecked && !goalOpen() && !isRpConv(conv, persona) && !quiet && todoWriteUsed(msg, conv) ? todoCheckNote(conv.todos) : '';
+      const todoLeft = !run.stopped && !r.toolCalls?.length && agent && !msg.cut && !todoChecked && !goalOpen() && !passed() && !isRpConv(conv, persona) && !quiet && todoWriteUsed(msg, conv) ? todoCheckNote(conv.todos) : '';
       if (todoLeft) {
         todoChecked = true;
         msg.rounds = [...(msg.rounds || []), { content: msg.content, reasoning: r.roundReasoning, ...keptOf(r), calls: [], steer: todoLeft, auto: 'todo' }];
@@ -4146,7 +4195,7 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
           }
         }
         // a tool that failed (not one the user's rules refused) goes to the error log with its error text only
-        if (!blocked && !loop && res && res.ok === false) logError('tool', res.display?.error && String(res.display.error).length > 12 ? res.display.error : res.result, { tool: toolCall.name, conv: conv.id, title: logTitle(conv, ''), model: modelName(msg.model) });
+        if (!blocked && !loop && res && res.ok === false) logError('tool', res.display?.error && String(res.display.error).length > 12 ? res.display.error : res.result, { secret: !!conv.locked, tool: toolCall.name, conv: conv.id, title: logTitle(conv, ''), model: modelName(msg.model) });
         if (!blocked) res = await modsAfter(conv, toolCall, res, here);
         if (!blocked && !loop && !run.stopped && hookList('post_tool', toolCall.name).length && typeof res.result === 'string') {
           call.statusText = 'running your hooks…';
@@ -4172,6 +4221,7 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
         } catch {
           /* the done check is extra: never cost the call */
         }
+        if (filesBefore && FILE_TOOLS.has(toolCall.name)) noteWriter(ws, conv, [...new Set([...Object.keys(filesBefore), ...Object.keys(ws.files)])].filter((p) => filesBefore[p] !== ws.files[p]), call);
         if (conv.goal?.status === 'active') conv.goal.steps = (conv.goal.steps || 0) + 1;
         if (toolCall.name === 'shell' || toolCall.name === 'shell_job') hooks.ciSaw?.(conv, res.result, undefined, res.ok === false || toolCall.name !== 'shell' ? {} : { command: shellCommandOf(toolCall.arguments), cwd: () => shellFolder({ convId: conv.id, phone: toolCtx.phone }) }); // a git push: its GitHub Actions runs are followed (decision 591)
         call.result = res.result;
@@ -4313,7 +4363,7 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
   // a quiet scheduled check is not read aloud: it may be taken back out a moment later
   const finished = () => !run.stopped && !quiet && !hooks.writingVersions(conv) && state.current === conv && hooks.replyDone?.(msg);
   // hit the length limit: carry on automatically (up to twice) so the reply isn't left cut off
-  for (let k = 0; k < 2 && pref('autoContinue') && msg.cut?.reason === 'length' && msg.content.trim() && !msg.error && !run.stopped && state.current === conv && !state.stream; k++) {
+  for (let k = 0; k < 2 && pref('autoContinue') && !passed() && msg.cut?.reason === 'length' && msg.content.trim() && !msg.error && !run.stopped && state.current === conv && !state.stream; k++) {
     await continueReply();
     msg.continued = (msg.continued || 0) + 1;
   }
@@ -4344,7 +4394,7 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
     else delete msg.nativeRaw;
     if (!msg.reasoning) delete msg.reasoning;
     if (ws && wsBefore) {
-      const ck = recordCheckpoint(ws, wsBefore, { steps: fileSteps, phone: phoneLog, folder: conv.phoneFolder });
+      const ck = recordCheckpoint(ws, wsBefore, { steps: fileSteps, phone: phoneLog, folder: conv.phoneFolder, skip: (p) => writtenByOthers(ws, conv, p, startedAt) });
       if (ck) {
         msg.checkpoint = { id: ck.id, count: ck.changes.length + (ck.phone || []).length, created: ck.changes.filter((c) => c.kind === 'created').length, changed: ck.changes.filter((c) => c.kind === 'changed').length, deleted: ck.changes.filter((c) => c.kind === 'deleted').length, phone: (ck.phone || []).length };
         try {
@@ -4359,7 +4409,8 @@ async function runCompletion(personaArg = null, { first = true, alts = null, gue
     if (outsideTurn.size) msg.outside = [...outsideTurn].slice(0, 60);
     else delete msg.outside;
     // review mode: the changes the assistant staged for the phone folder are shown for you to accept or reject
-    if (ws && phoneStage.size && conv.phoneFolder && !run.stopped) {
+    // (also after Stop, decision 650: they were made, and nothing said that they were dropped)
+    if (ws && phoneStage.size && conv.phoneFolder && !chatDeleted(conv.id)) {
       const folder = conv.phoneFolder;
       hooks.reviewChanges(folder, phoneStage, conv).then(async (r) => {
         if (!r) return;
@@ -4438,6 +4489,7 @@ function goOn() {
   if (last.role === 'user') return conv.acp && hooks.acpRespond && !groupAgent(conv) ? hooks.acpRespond(conv) : respond();
   if (last.error || !last.content?.trim()) return regenerate(); // the last reply is empty / failed: redo it
   if (conv.acp && hooks.acpRespond && !groupAgent(conv)) return agentGoOn(conv); // a Claude Code chat carries on in its own session (decision 287)
+  if (isGroup(conv) && !groupMembers(conv).length) return void toast(NOBODY, 5000);
   if (isGroup(conv)) return nextSpeaker();
   return runCompletion(null, { first: false, learn: false, goOn: true });
 }
@@ -4514,6 +4566,7 @@ function holdMessage({ steer = false } = {}) {
   if (editing) {
     item.edit = editing;
     setEditing(null);
+    putAsideBack(item.edit);
   }
   enqueue(conv, q, item, { steer });
 }
@@ -4908,8 +4961,8 @@ async function runQuietTask(conv, t) {
     if (state.unseen.delete(conv.id)) convListChanged(); // and no blue dot for it
     if (state.current === conv) renderMessages();
   }
-  const result = !after.length ? 'did not run – the chat was busy; it runs at the next time' : nothing ? 'nothing new' : reply?.error ? `failed: ${reply.error}` : String(reply?.content || '').replace(/\s+/g, ' ').slice(0, 160) || 'no answer';
   const live = conv.schedules?.find((k) => k.id === t.id);
+  const result = !after.length ? `did not run – the chat was busy${live ? '; it runs at the next time' : ''}` : nothing ? 'nothing new' : reply?.error ? `failed: ${reply.error}` : String(reply?.content || '').replace(/\s+/g, ' ').slice(0, 160) || 'no answer';
   if (live) recordRun(live, result, at);
   else conv.schedDone = [...(conv.schedDone || []), { id: t.id, prompt: t.prompt.slice(0, 300), quiet: true, at, result, ...(t.buzz === false ? { buzz: false } : {}) }].slice(-10); // a one-off: its result is still shown
   persist(conv);
@@ -5144,10 +5197,10 @@ async function sendNow(mine) {
   const bw = !toClaude && $('#input').value.trim().match(/^\/btw(?:\s+([\s\S]*))?$/i);
   if (bw) {
     hideSlash();
+    if (hooks.sideQuestion?.(state.current, bw[1] || '') === false) return; // not asked: the question stays in the box (decision 650)
     $('#input').value = '';
     autoGrow();
-    hooks.updateSend?.();
-    return hooks.sideQuestion?.(state.current, bw[1] || '');
+    return hooks.updateSend?.();
   }
   // /council <question>: several models at once, and one answer made of theirs (decision 616)
   const cl = !toClaude && $('#input').value.trim().match(/^\/council(?:\s+([\s\S]*))?$/i);
@@ -5486,8 +5539,9 @@ async function sendNow(mine) {
     for (const k of ['acpCursor', 'acpCursorSid', 'acpSigBefore']) if (old[k]) msg[k] = old[k];
     state.current.messages.splice(i);
     cutMarks(state.current, i);
-    if (draining && editing?.conv === state.current && editing.index >= i) setEditing(null); // the message being edited on screen went with the old version
+    if (draining && editing?.conv === state.current && editing.index < 0) setEditing(null); // the message being edited on screen went with the old version
   }
+  const aside = !draining && editing; // what was in the box before the edit comes back when it is sent
   if (!draining) setEditing(null);
   if (sendConv && state.current !== sendConv) {
     if (draining) draining.left = true;
@@ -5503,6 +5557,7 @@ async function sendNow(mine) {
   input.value = '';
   autoGrow();
   state.pending = [];
+  if (aside) putAsideBack(aside);
   draining?.taken?.(); // a queued message is in the chat now: the box is yours again, also while the reply runs (254)
   renderAttachments();
   rememberChat(state.current.id, {}); // sent: nothing left to remember for this chat
@@ -5514,8 +5569,8 @@ async function sendNow(mine) {
 
 /** `!command` from the message box: run it in the chat's shell and show the output as a reply. */
 async function runBang(conv, cmd) {
-  conv.messages.push({ role: 'user', content: '!' + cmd, at: Date.now(), shellCmd: true });
-  const msg = { role: 'assistant', content: '', streaming: true, at: Date.now(), model: 'shell', personaId: conv.personaId, shellOut: true };
+  conv.messages.push({ role: 'user', content: '!' + cmd, at: Date.now(), shellCmd: true, ...(conv.acp ? { acpAside: true } : {}) }); // told to the agent with your next message (decision 650)
+  const msg = { role: 'assistant', content: '', streaming: true, at: Date.now(), model: 'shell', personaId: conv.personaId, shellOut: true, ...(conv.acp ? { acpAside: true } : {}) };
   conv.messages.push(msg);
   if (state.current === conv) renderMessages();
   // the shell it runs in: the chat's own, or its second shell while a job holds the first (Stop must kill that one)
@@ -5641,6 +5696,8 @@ function switchVersion(index, dir) {
   for (const k of ['images', 'imagePaths', 'files']) if (!v[k]) delete m[k];
   conv.messages.splice(index + 1, Infinity, ...(v.tail || []));
   (v.tail || []).forEach(redoMemoryLog);
+  // did the agent get this wording of it? As its reply says (decision 650)
+  if (v.tail?.[0]?.role === 'assistant' && conv.acp) v.tail[0].acpUnsent ? (m.acpUnsent = true) : delete m.acpUnsent;
   m.versions[j] = { ...v, tail: null };
   m.vIndex = j;
   renderMessages();
@@ -5676,6 +5733,9 @@ function switchAlt(index, dir) {
   for (const k of ALT_FIELDS) if (!(k in fields) && !['at', 'personaId', 'model'].includes(k)) delete m[k];
   Object.assign(m, fields);
   m.altIndex = j;
+  // a retry stopped before it was sent marks its message as unsent; the version shown now may have been (decision 650)
+  const asker = conv.acp && conv.messages[index - 1];
+  if (asker?.role === 'user') m.acpUnsent ? (asker.acpUnsent = true) : delete asker.acpUnsent;
   if (tailNow.length || tail?.length) cutMarks(conv, index); // before what the shown version taught comes back
   redoMemoryLog(m);
   if (tailNow.length || tail?.length) {
@@ -5715,7 +5775,27 @@ function pager(cur, total, onPrev, onNext, nextIsNew, onList = null) {
   return wrap;
 }
 
+/**
+ * The message being edited: { conv, msg, index, aside }. Known by the message itself (decision 650): by its place, one deleted
+ * above it meanwhile made the edit replace the message after it. aside: what was in the box before (words and attachments).
+ */
 let editing = null;
+const editOf = (conv, msg, aside) => ({
+  conv,
+  msg,
+  aside,
+  get index() {
+    return conv.messages.indexOf(msg);
+  },
+});
+/** What you were typing before the edit goes back into the box. */
+function putAsideBack(e) {
+  $('#input').value = e?.aside?.text || '';
+  state.pending = e?.aside?.pending || [];
+  renderAttachments();
+  autoGrow();
+  hooks.updateSend?.();
+}
 function setEditing(e) {
   editing = e;
   setTimeout(() => hooks.updateSend?.(), 0);
@@ -5724,11 +5804,9 @@ function setEditing(e) {
   if (e) $('#edit-bar-text').textContent = 'Editing message – sending creates a new version (the old one is kept)';
 }
 $('#edit-cancel').onclick = () => {
+  const e = editing;
   setEditing(null);
-  $('#input').value = '';
-  state.pending = [];
-  renderAttachments();
-  autoGrow();
+  putAsideBack(e);
 };
 
 // ---------- story memory: important roleplay events, kept up to date in the background ----------
@@ -5747,6 +5825,7 @@ async function updateTracker(conv, { manual = false } = {}) {
     .join('\n\n')
     .slice(-16000);
   if (!recent.trim()) return false;
+  const had = conv.tracker?.text || '';
   trackerBusy.add(conv.id);
   const model = ccJobModel(conv) || (pref('storyModel') === 'chat' ? conv.model || state.settings.model : learnCandidates(state.models, 'auto', conv.model || state.settings.model)[0]); // decision 400
   const text = await new Promise((resolve) => {
@@ -5762,9 +5841,14 @@ async function updateTracker(conv, { manual = false } = {}) {
   // chat is now – unless a new reply is being written, which asks for it when it is done
   if (!asRead(newest.filter((m) => conv.messages.includes(m)))) return state.runs.has(conv.id) || chatDeleted(conv.id) ? false : updateTracker(conv, { manual });
   const sheet = cleanTracker(text, fields);
+  // decision 650: you changed the sheet meanwhile – yours stays
+  if ((conv.tracker?.text || '') !== had) return manual && toast('You changed the sheet while it was being updated, so yours was kept', 4000), false;
   if (!sheet) return false;
+  const before = conv.tracker ? { ...conv.tracker } : null;
   conv.tracker = { text: sheet, at: Date.now(), upto: conv.messages.length };
   trackerToVars(sheet, (conv.vars ||= {}));
+  const last = conv.messages.findLast((m) => m.role === 'assistant');
+  if (last) last.trackerLog = { before: last.trackerLog && before?.at === last.trackerLog.after.at ? last.trackerLog.before : before, after: { ...conv.tracker } }; // goes back with the reply
   if (!chatDeleted(conv.id)) await conversations.put(conv);
   sceneChanged(conv);
   return true;
@@ -5925,9 +6009,11 @@ function storyKnown(conv) {
   return `ALREADY KNOWN – character cards (do NOT repeat any of this in the memory):\n${lines.join('\n').slice(0, 5000)}\n\n${facts}`;
 }
 
-async function updateStory(conv, { manual = false } = {}) {
-  if (storyBusy.has(conv.id)) return false;
-  const from = conv.story?.upto || 0;
+/** fresh: written from the whole chat, without the one there is – which stays until the new one is there (decision 650). */
+async function updateStory(conv, { manual = false, fresh = false } = {}) {
+  if (storyBusy.has(conv.id)) return manual && toast('It is being updated already – try again in a moment', 4000), false;
+  const from = fresh ? 0 : conv.story?.upto || 0;
+  const had = conv.story?.text || '';
   const to = settledCount(conv.messages);
   if (to - from < 2 && !manual) return false;
   const p = chatPersona(conv);
@@ -5952,7 +6038,7 @@ async function updateStory(conv, { manual = false } = {}) {
         temperature: 0.3,
         messages: [
           { role: 'system', content: P('story') },
-          { role: 'user', content: `Roleplay between ${names}.\n\n${storyKnown(conv)}EXISTING STORY MEMORY:\n${conv.story?.text || '(empty – this is the start)'}\n\nNEW MESSAGES:\n${starHint(conv.messages.slice(from, to))}${transcript}` },
+          { role: 'user', content: `Roleplay between ${names}.\n\n${storyKnown(conv)}EXISTING STORY MEMORY:\n${(!fresh && conv.story?.text) || '(empty – this is the start)'}\n\nNEW MESSAGES:\n${starHint(conv.messages.slice(from, to))}${transcript}` },
         ],
       },
       {
@@ -5974,6 +6060,7 @@ async function updateStory(conv, { manual = false } = {}) {
     if (manual) toast('The chat changed while its story memory was being written – tap Update again', 4000);
     return false;
   }
+  if ((conv.story?.text || '') !== had) return manual && toast('You changed the story memory while it was being written, so yours was kept', 4000), false; // decision 650
   const before = conv.story ? { ...conv.story } : null;
   conv.story = { text, upto: to, at: Date.now(), model };
   const last = [...conv.messages].reverse().find((m) => m.role === 'assistant');
@@ -6067,7 +6154,15 @@ hooks.keepAttached = (conv, ...list) => {
   return true;
 };
 // leaving a chat that has unrecorded messages: write them down in the background
+const leftEdits = new Map(); // chat id → { edit, text, pending }: an edit you left half way, for when you come back
 hooks.leaveChat = (conv) => {
+  if (editing && editing.conv === conv) {
+    // the words of an edit are not a new message (decision 650): the chat's draft is what was typed before it
+    const e = editing;
+    leftEdits.set(conv.id, { edit: e, text: $('#input').value, pending: state.pending });
+    setEditing(null);
+    putAsideBack(e);
+  }
   hooks.ccLeft?.(conv); // its Claude Code session is let go a while after, when nothing runs in it (decision 404)
   if (conv && episodesOn(conv) && !state.stream && conv.messages.length - (conv.episodes?.upto || 0) >= 4) updateEpisodes(conv).catch(() => {});
   // each chat keeps the message you were typing and the place you were reading (a chat with nothing in it yet
@@ -6082,8 +6177,7 @@ hooks.leaveChat = (conv) => {
     return;
   }
   if (state.pending.length) {
-    // the pictures of a message you were editing are that message's: they go with the edit
-    if (!editing) hooks.keepAttached(conv, ...state.pending);
+    hooks.keepAttached(conv, ...state.pending);
     state.pending = [];
     renderAttachments();
   }
@@ -6123,6 +6217,16 @@ hooks.enterChat = (conv) => {
     state.pending = attachedIn.get(conv.id);
     attachedIn.delete(conv.id);
     renderAttachments();
+  }
+  const left = leftEdits.get(conv.id);
+  leftEdits.delete(conv.id);
+  if (left && left.edit.conv === conv && left.edit.index >= 0) {
+    setEditing(editOf(conv, left.edit.msg, { text: input.value, pending: state.pending }));
+    input.value = left.text;
+    state.pending = left.pending;
+    renderAttachments();
+    autoGrow();
+    hooks.updateSend?.();
   }
   const node = s.at != null ? msgNode(s.at) : null;
   if (node) {
@@ -6221,7 +6325,14 @@ async function compactChat(conv, { keep = 6, silent = false, focus = '' } = {}) 
       const h = streamChat(state.settings, { model, sessionId: conv.id + '-compact', temperature: 0.2, messages: [{ role: 'system', content: P(agentChat ? 'compact_agent' : 'compact') + (focus ? `\n\nThe user asked that the summary keep, in particular: ${focus}` : '') + short }, { role: 'user', content: body }] }, {
         onContent: (t) => (out += t),
         onReasoning: () => {},
-        onDone: () => resolve(out.trim()),
+        onDone: (reason) => {
+          // half a summary is not one (decision 650): the messages it stands for would be gone for the model
+          if (!record && /^(incomplete|length|max_tokens|repeat)$/i.test(reason || '')) {
+            toast('Could not compact: the summary was cut off. Nothing was changed – try again', 5000);
+            return resolve('');
+          }
+          resolve(out.trim());
+        },
         onError: (e) => {
           toast((record ? 'No short summary (the structured record is kept): ' : 'Could not compact: ') + e.message, 4000);
           resolve('');
@@ -6339,6 +6450,7 @@ async function askSpeakers(conv, members) {
  * - group "auto": a quick model call decides who replies (and in what order) from the conversation
  * - group "all": everyone in turn
  */
+const NOBODY = 'Nobody is left in this group: add a member in ⚙ This chat'; // (your message got no reply and no word, decision 650)
 const groupRuns = new Map(); // chat id → the group turn in progress
 async function respond(conv = state.current) {
   // the model it is sent with (decision 603): compacting or choosing who speaks takes a while, and once you are in another
@@ -6356,6 +6468,7 @@ async function respond(conv = state.current) {
   groupRuns.set(conv.id, run);
   let speakers = tagged;
   if (!speakers.length && !isGroup(conv)) return runCompletion(null, { conv });
+  if (!speakers.length && !members.length) return void toast(NOBODY, 5000);
   if (!speakers.length && conv.group.mode !== 'all') {
     speakers = await askSpeakers(conv, members);
     if (!speakers) return;
@@ -6525,10 +6638,22 @@ function undoMemoryLog(msg, { rewind = true } = {}) {
   // the messages its learning run read are unread again (the next reply reads them anew)
   if (rewind && msg?.loreRange && conv?.livingUpto != null) conv.livingUpto = Math.min(conv.livingUpto, msg.loreRange[0]);
   if (rewind && msg?.learnRange && conv?.learnedUpto != null) conv.learnedUpto = Math.min(conv.learnedUpto, msg.learnRange[0]);
+  // the scene sheet, too (decision 650: a retry was asked for with the sheet written from the reply it replaced)
+  const tl = msg?.trackerLog;
+  if (rewind && tl && conv && conv.tracker?.at === tl.after.at) setSheet(conv, tl.before);
   if (sl && conv && conv.story?.at === sl.after.at) {
     if (sl.before) conv.story = { ...sl.before };
     else delete conv.story;
   }
+}
+/** The scene sheet as it was after another version, with its chat variables. */
+function setSheet(conv, sheet) {
+  const off = trackerToVars(conv.tracker?.text || '', {});
+  for (const k of Object.keys(off)) if (conv.vars?.[k] === off[k]) delete conv.vars[k];
+  if (sheet) conv.tracker = { ...sheet };
+  else delete conv.tracker;
+  trackerToVars(sheet?.text || '', (conv.vars ||= {}));
+  sceneChanged(conv);
 }
 /** Undo several messages, newest first (so older entries end up as the final state). */
 function undoMessages(list) {
@@ -6541,6 +6666,8 @@ function redoMemoryLog(msg) {
   const conv = state.current;
   if (msg?.loreRange && conv) conv.livingUpto = Math.max(conv.livingUpto ?? 0, msg.loreRange[1]);
   if (msg?.learnRange && conv) conv.learnedUpto = Math.max(conv.learnedUpto ?? 0, msg.learnRange[1]);
+  const tl = msg?.trackerLog;
+  if (tl && conv && (conv.tracker?.at ?? null) === (tl.before?.at ?? null)) setSheet(conv, tl.after);
   if (sl && conv && (conv.story?.at ?? null) === (sl.before?.at ?? null)) conv.story = { ...sl.after };
 }
 /** The "remembered" note's Undo button: forget what this reply taught. */
@@ -6559,7 +6686,8 @@ function undoMemory(msg) {
 function editMessage(index) {
   // the running reply goes on while you edit (Cancel leaves it alone); sending the edit stops it (decision 203)
   const msg = state.current.messages[index];
-  setEditing({ conv: state.current, index });
+  const aside = editing?.conv === state.current ? editing.aside : { text: $('#input').value, pending: state.pending };
+  setEditing(editOf(state.current, msg, aside));
   $('#input').value = hooks.myWords?.(msg) ?? (msg.content || ''); // with translation: your own words (decision 613)
   state.pending = [...(msg.images || []).map((src) => ({ kind: 'image', src })), ...(msg.files || []).map((f) => ({ kind: 'file', ...f }))];
   renderAttachments();
@@ -6569,7 +6697,7 @@ function editMessage(index) {
 
 // ---------- roleplay actions: edit a reply, continue it, impersonate the user ----------
 function editReply(index, node) {
-  if (state.stream) return;
+  if (state.stream || node.querySelector('.edit-box')) return;
   const msg = state.current.messages[index];
   const body = node.querySelector('.msg-col > .md:last-of-type') || node.querySelector('.msg-col > .md');
   const ta = el('textarea', 'field edit-reply');
@@ -6613,7 +6741,7 @@ function continueReply() {
 async function continueIn(conv) {
   const msg = conv.messages[conv.messages.length - 1];
   const closed = msg?.cut?.reason === 'closed'; // cut at work, not only in a sentence (decision 611)
-  if (state.runs.has(conv.id) || !msg || msg.role !== 'assistant' || msg.overview) return;
+  if (state.runs.has(conv.id) || !msg || msg.role !== 'assistant' || msg.overview || msg.recap) return; // a recap cut off is made again: the chats it is about are not in this one (decision 650)
   const here = () => state.current === conv;
   // an agent's reply (Claude Code, a PC agent) goes on in the agent's own session, added to this reply (decision 396) –
   // not carried on by the chat's normal model
@@ -6708,6 +6836,7 @@ function goOnAfterClose(conv, how) {
 }
 hooks.goOnAfterClose = goOnAfterClose;
 
+let lastLine = { own: '', line: '' };
 async function impersonate() {
   const conv = state.current;
   if (state.stream) return;
@@ -6724,7 +6853,9 @@ async function impersonate() {
   const model = onAgent || modelFor(conv, persona);
   const input = $('#input');
   const before = input.value;
-  input.value = '';
+  // what you typed yourself stays above the line; a line written this way before makes room for the new one (decision 650)
+  const own = before === lastLine.line ? lastLine.own : before.trim() ? before.trimEnd() + '\n\n' : '';
+  input.value = own;
   const is = { cancel() {} };
   beginRun(conv, is, { foreground: true });
   input.placeholder = `Writing as ${userName()}…`;
@@ -6734,7 +6865,7 @@ async function impersonate() {
       onContent(t) {
         text += t;
         if (state.current !== conv) return;
-        input.value = text;
+        input.value = own + text;
         autoGrow();
       },
       onReasoning() {},
@@ -6749,7 +6880,9 @@ async function impersonate() {
   endRun(conv, is);
   input.placeholder = 'Message…';
   // strip a leading "Name:" the model sometimes adds
-  const line = text.replace(new RegExp(`^\\s*${userName().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:\\s*`, 'i'), '').trim() || before;
+  const said = text.replace(new RegExp(`^\\s*${userName().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:\\s*`, 'i'), '').trim();
+  const line = said ? own + said : before;
+  if (said) lastLine = { own, line };
   // you went to another chat meanwhile: the line is that chat's draft, and this box is left alone
   if (state.current !== conv) return rememberChat(conv.id, { at: recallChat(conv.id).at ?? null, draft: line });
   input.value = line;
@@ -6981,6 +7114,7 @@ function openMsgMenu(index) {
   $('#mm-more-versions').hidden = !canRetry || !hooks.offerVersions?.(m);
   $('#mm-correct').hidden = !(m.role === 'assistant' && String(m.content || '').trim() && !m.streaming);
   $('#mm-correct-box').hidden = true;
+  resetCorrect();
   $('#mm-delete-after').hidden = last;
   $('#mm-hide').textContent = m.hidden ? '👁 Show to the AI again' : '🙈 Hide from the AI (keeps it on screen)';
   $('#mm-hide').hidden = !!m.streaming;
@@ -7350,6 +7484,13 @@ $('#mm-picture').onclick = async () => {
   }
 };
 let correction = null;
+let correcting = null;
+function resetCorrect() {
+  correcting = null;
+  correction = null;
+  $('#mm-correct-go').disabled = false;
+  $('#mm-correct-go').textContent = '✏️ Correct';
+}
 $('#mm-correct').onclick = () => {
   $('#mm-actions').hidden = true;
   $('#mm-correct-box').hidden = false;
@@ -7366,9 +7507,11 @@ $('#mm-correct-go').onclick = async () => {
   const btn = $('#mm-correct-go');
   btn.disabled = true;
   btn.textContent = 'Correcting…';
+  const mine = (correcting = {}); // the menu opened for another message meanwhile: the answer is not shown there (decision 650)
   try {
     const model = ccJobModel(conv) || (msg.model && state.models.some((x) => x.id === msg.model) && msg.model) || hooks.modelHere(conv).model;
     const out = cleanRewrite(await rewriteText(conv, { system: CORRECT_SYSTEM, user: buildCorrect(msg.content, instr), model, tag: 'correct' }), msg.content);
+    if (correcting !== mine) return toast('The correction is not shown: you opened another message meanwhile. Ask for it again there', 5000);
     if (!out) throw new Error('The model sent nothing back');
     correction = { msg, text: out };
     const box = $('#mm-correct-diff');
@@ -7379,8 +7522,10 @@ $('#mm-correct-go').onclick = async () => {
   } catch (e) {
     toast(`Couldn’t correct it: ${String(e.message || e).slice(0, 120)}`, 4000);
   } finally {
-    btn.disabled = false;
-    btn.textContent = '✏️ Correct';
+    if (correcting === mine) {
+      btn.disabled = false;
+      btn.textContent = '✏️ Correct';
+    }
   }
 };
 $('#mm-correct-keep').onclick = () => {
@@ -7591,8 +7736,9 @@ function saveDraft() {
   try {
     // a temporary chat leaves nothing behind (decision 596); a locked one's goes with the chat, not into the box of the
     // new chat the app starts with (decision 610)
-    const t = state.current?.temp || state.current?.locked ? '' : input.value;
-    if (state.current?.locked && messagesLoaded(state.current)) rememberChat(state.current.id, { ...recallChat(state.current.id), draft: input.value });
+    const typed = editing ? editing.aside.text : input.value; // the words of an edit are no new message (decision 650)
+    const t = state.current?.temp || state.current?.locked ? '' : typed;
+    if (state.current?.locked && messagesLoaded(state.current)) rememberChat(state.current.id, { ...recallChat(state.current.id), draft: typed });
     if (t.trim()) localStorage.setItem('ocm_draft', JSON.stringify({ text: t, conv: state.current?.id || '', at: Date.now() }));
     else localStorage.removeItem('ocm_draft');
   } catch {}

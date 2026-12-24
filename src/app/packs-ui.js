@@ -10,6 +10,8 @@ import { newPersonaId } from '../personas.js';
 import { DEFAULT_SNIPPETS } from '../snippets.js';
 import { canUseShell } from '../shell.js';
 import { listTools as mcpListTools } from '../mcp.js';
+import { stopBridge } from '../mcpstdio.js';
+import { maskedForList } from '../mcpmanage.js';
 import { openDrawer, openSheet } from './chatlist.js';
 import { shareBytes } from './extras.js';
 import { askText } from './choose.js';
@@ -20,6 +22,13 @@ let pending = null;
 let pendingMine = []; // the items of the installed version you edited or removed (packs.js packChanges)
 let pendingFrom = null; // where it came from: { from, plugin?: true, entry? } – '' when it was a file
 const newer = new Map(); // pack id → what its source has now: { p, plugin, say } (decision 614)
+/** Removing or updating a pack: the program of a local MCP server that goes, or whose command changes, stops too (decision 650). */
+export function withoutBridges(change) {
+  const before = (state.settings.mcpServers || []).filter((s) => s.transport === 'stdio').map((s) => ({ ...s }));
+  const r = change();
+  for (const s of before) if (!(state.settings.mcpServers || []).some((x) => x.id === s.id && x.command === s.command)) stopBridge(s);
+  return r;
+}
 function openPacks() {
   const list = $('#pk-list');
   list.innerHTML = '';
@@ -33,7 +42,7 @@ function openPacks() {
     const rm = iconOnly('🗑', 'Remove', 'act act-icon');
     rm.onclick = () => {
       if (!confirm(`Remove the pack “${p.name}” and everything it installed?`)) return;
-      const n = uninstallPack(state.settings, p.id);
+      const n = withoutBridges(() => uninstallPack(state.settings, p.id));
       saveSettings(state.settings);
       toast(`Removed ${p.name} (${n} item${n === 1 ? '' : 's'})`);
       openPacks();
@@ -251,7 +260,7 @@ $('#pk-check').onclick = async () => {
 $('#pk-install').onclick = () => {
   if (!pending) return;
   const keep = new Set($('#pk-keep').checked ? pendingMine.map((x) => x.key) : []);
-  const r = installPack(state.settings, pending, { uid, newSkill, newPersona: (x) => ({ id: newPersonaId(), avatar: { emoji: '📦', bg: '#64748b' }, ...x }) }, { keep });
+  const r = withoutBridges(() => installPack(state.settings, pending, { uid, newSkill, newPersona: (x) => ({ id: newPersonaId(), avatar: { emoji: '📦', bg: '#64748b' }, ...x }) }, { keep }));
   const rec = state.settings.packs.find((x) => x.id === pending.id);
   if (pendingFrom.from) Object.assign(rec, { kind: pendingFrom.plugin ? 'claude-plugin' : undefined, from: pendingFrom.from, entry: pendingFrom.entry || undefined });
   newer.delete(pending.id);
@@ -289,6 +298,8 @@ $('#pk-make').onclick = async () => {
   if (!name) return;
   const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'my-kit';
   const defaults = new Set(DEFAULT_SNIPPETS.map((s) => s.id));
+  const mcp = (state.settings.mcpServers || []).filter((m) => !m.pack).map((m) => (m.transport === 'stdio' ? { name: m.name, command: m.command.replace(/\b[A-Z_][A-Z0-9_]*=('[^']*'|\S+)\s+/g, '') } : { name: m.name, url: m.url }));
+  const keyIn = (m) => maskedForList(m.command || m.url) !== (m.command || m.url);
   const pack = {
     chronicle_pack: 1,
     id,
@@ -298,15 +309,18 @@ $('#pk-make').onclick = async () => {
     snippets: (state.settings.snippets || []).filter((s) => !defaults.has(s.id) && !s.pack).map(({ cmd, title, text, send }) => ({ cmd, title, text, send })),
     recipes: (state.settings.recipes || []).filter((r) => !r.pack).map(({ name: n, text }) => ({ name: n, text })),
     skills: (state.settings.agentSkills || []).filter((k) => k.source !== 'builtin' && !k.pack).map(({ name: n, description, instructions, files }) => ({ name: n, description, instructions, files })),
-    // never tokens or headers: those are yours
-    mcpServers: (state.settings.mcpServers || []).filter((m) => !m.pack).map((m) => (m.transport === 'stdio' ? { name: m.name, command: m.command.replace(/\b[A-Z_][A-Z0-9_]*=('[^']*'|\S+)\s+/g, '') } : { name: m.name, url: m.url })),
+    // never tokens or headers: those are yours. A server with a key in its address or command stays out (decision 650)
+    mcpServers: mcp.filter((m) => !keyIn(m)),
   };
+  const out = mcp.filter(keyIn).map((m) => m.name);
+  const note = out.length ? `Not in the pack, because there is a key in the address or command: ${out.join(', ')}` : '';
   try {
     parsePack(pack);
   } catch (e) {
-    return toast(e.message, 4000);
+    return toast(note || e.message, 6000);
   }
   await shareBytes(`${id}.chronicle-pack.json`, new TextEncoder().encode(JSON.stringify(pack, null, 2)));
+  if (note) toast(note, 7000);
 };
 $('#settings-packs').onclick = openPacks;
 
@@ -367,12 +381,12 @@ hooks.shortcuts = {
   settings: () => state.settings,
   commit: () => saveSettings(state.settings),
   install: (p) => {
-    const r = installPack(state.settings, p, { uid, newSkill, newPersona: (x) => ({ id: newPersonaId(), avatar: { emoji: '📦', bg: '#64748b' }, ...x }) });
+    const r = withoutBridges(() => installPack(state.settings, p, { uid, newSkill, newPersona: (x) => ({ id: newPersonaId(), avatar: { emoji: '📦', bg: '#64748b' }, ...x }) }));
     saveSettings(state.settings);
     return r;
   },
   uninstall: (id) => {
-    const n = uninstallPack(state.settings, id);
+    const n = withoutBridges(() => uninstallPack(state.settings, id));
     saveSettings(state.settings);
     return n;
   },

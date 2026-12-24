@@ -6,6 +6,7 @@ import { looksText, bytesToText } from '../sandbox.js';
 import { saveSettings } from '../store.js';
 import { openSheet, persist } from './chatlist.js';
 import { $, convIsRp, el, hooks, pref, state, toast, toolsOn } from './core.js';
+import { chatTitle } from './lock-ui.js';
 import { IMG_EXT } from './render.js';
 import { chooseOne, confirmSheet } from './choose.js';
 import { noteLines } from './linenotes-ui.js';
@@ -129,14 +130,16 @@ async function beforeOf(folder, path, kind) {
   }
 }
 /** Resolves { applied: [{path, kind, before}], rejected: [paths], failed: [paths] } once you decide. */
-hooks.reviewChanges = (folder, stage, conv = state.current) =>
+// one after the other (decision 650): a second chat's review threw the first one's changes away
+let reviews = Promise.resolve();
+hooks.reviewChanges = (folder, stage, conv = state.current) => (reviews = reviews.catch(() => {}).then(() => showReview(folder, stage, conv)));
+const showReview = (folder, stage, conv) =>
   new Promise(async (resolve) => {
     const items = [];
     for (const [path, st] of stage) items.push({ path, ...st, before: await beforeOf(folder, path, st.kind) });
     items.sort((a, b) => a.path.localeCompare(b.path));
-    current?.resolve(null);
     current = { resolve, folder, items, conv, picked: new Set(items.map((i) => i.path)), notes: [] };
-    $('#review-intro').textContent = `The assistant changed ${items.length} file${items.length === 1 ? '' : 's'} in “${folder.name}”. Nothing is saved to your phone until you apply.`;
+    $('#review-intro').textContent = `${conv && conv !== state.current ? `In “${chatTitle(conv)}”: the` : 'The'} assistant changed ${items.length} file${items.length === 1 ? '' : 's'} in “${folder.name}”. Nothing is saved to your phone until you apply.`;
     $('#review-auto').checked = false;
     const box = $('#review-list');
     box.innerHTML = '';
@@ -201,8 +204,9 @@ async function finish(apply, tapped = true) {
   current = null;
   openSheet('#review-sheet', false);
   if ($('#review-auto').checked && apply) {
-    state.current.agentMode = 'auto';
-    persist();
+    const c = cur.conv || state.current; // the chat whose changes these are, not the one on screen (decision 650)
+    c.agentMode = 'auto';
+    persist(c);
     updateModeChip();
   }
   const applied = [];

@@ -1,6 +1,6 @@
 // The agent's plan tools: a to-do chip + list, and the question sheet for ask_user.
 import { openSheet, selectConv } from './chatlist.js';
-import { $, el, hooks, state, toast } from './core.js';
+import { $, el, hooks, openChats, state, toast } from './core.js';
 import { chatShut, chatTitle, openShut } from './lock-ui.js';
 import { persist } from './chatlist.js';
 import { acceptEvent, testEvent, PER_HOUR } from '../triggers.js';
@@ -225,7 +225,7 @@ function openScheduled() {
   const box = $('#sched-list');
   box.innerHTML = '';
   const soon = (c) => (c.schedules?.length ? Math.min(...c.schedules.map((t) => t.next ?? Infinity)) : Infinity);
-  const chats = (state.convs || []).filter((c) => c.schedules?.length || c.schedDone?.length).sort((a, b) => (b === state.current) - (a === state.current) || soon(a) - soon(b));
+  const chats = openChats().filter((c) => c.schedules?.length || c.schedDone?.length).sort((a, b) => (b === state.current) - (a === state.current) || soon(a) - soon(b));
   // a chat with no message yet is not kept, and neither would its task be
   if (state.current?.messages?.length) {
     const add = el('button', 'ghost-btn small sched-new', '+ New in this chat');

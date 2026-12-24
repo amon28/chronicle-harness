@@ -90,7 +90,7 @@ export function lex(src) {
     // i is just after a newline: skip each pending heredoc's body up to its delimiter line. No such line: it was not a
     // heredoc (a << in arithmetic) or was never closed – its lines are read as commands, not hidden (decision 602)
     while (heredocs.length) {
-      const { delim, strip } = heredocs.shift();
+      const { delim, strip, tok } = heredocs.shift();
       const from = i;
       for (;;) {
         if (i >= s.length) {
@@ -100,7 +100,10 @@ export function lex(src) {
         const nl = s.indexOf('\n', i);
         const line = s.slice(i, nl < 0 ? s.length : nl);
         i = nl < 0 ? s.length : nl + 1;
-        if ((strip ? line.replace(/^\t+/, '') : line) === delim) break;
+        if ((strip ? line.replace(/^\t+/, '') : line) === delim) {
+          tok.body = s.slice(from, i - (nl < 0 ? 0 : 1) - line.length);
+          break;
+        }
       }
     }
   };
@@ -195,7 +198,11 @@ export function lex(src) {
         }
       }
       if (op === '<<' || op === '<<-') {
-        if (i > arithEnd) heredocs.push({ delim: target, strip: op === '<<-' });
+        if (i > arithEnd) {
+          const tok = { t: 'heredoc', body: '' };
+          tokens.push(tok);
+          heredocs.push({ delim: target, strip: op === '<<-', tok });
+        }
       } else if (!(op === '>&' && /^\d+$|^-$/.test(target)) && op !== '<&') tokens.push({ t: 'redir', v: op, target, dyn });
       continue;
     }
@@ -220,21 +227,23 @@ export function lex(src) {
 const KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', 'for', 'case', 'esac', '!', '{', '}', 'time']);
 // prefixes that run the rest as a command; the number is how many of their own options take a value
 const WRAPPERS = {
-  sudo: /^-(u|g|h|p|C|D|r|t|U)$/,
+  sudo: /^(-(u|g|h|p|C|D|r|t|U)|--(user|group|host|prompt|close-from|chdir|role|type|other-user))$/,
   doas: /^-(u|C)$/,
-  env: /^-(u|C|S)$/,
+  env: /^(-(u|C|S)|--(unset|chdir|split-string))$/,
   command: null,
   builtin: null,
   exec: /^-a$/,
   nohup: null,
-  nice: /^-n$/,
-  ionice: /^-(c|n|p)$/,
-  timeout: /^-(s|k)$/,
-  stdbuf: /^-(i|o|e)$/,
+  setsid: null,
+  flock: /^(-(w|E)|--(timeout|wait|conflict-exit-code))$/,
+  nice: /^(-n|--adjustment)$/,
+  ionice: /^(-(c|n|p)|--(class|classdata|pid))$/,
+  timeout: /^(-(s|k)|--(signal|kill-after))$/,
+  stdbuf: /^(-(i|o|e)|--(input|output|error))$/,
   chroot: null,
   busybox: null,
-  xargs: /^-(I|L|n|P|d|E|s|a)$/,
-  watch: /^-(n|d)$/,
+  xargs: /^(-(I|L|n|P|d|E|s|a)|--(max-args|max-procs|max-chars|delimiter|arg-file))$/,
+  watch: /^(-(n|d)|--interval)$/,
   proot: null,
   sshpass: /^-(p|f|d|P)$/,
 };
@@ -245,7 +254,7 @@ export function unwrap(words) {
   let w = words.slice();
   const via = [];
   for (let guard = 0; guard < 12 && w.length; guard++) {
-    while (w.length && KEYWORDS.has(w[0].v)) w.shift();
+    while (w.length && KEYWORDS.has(w[0].v)) if (w.shift().v === 'time' && w[0]?.v === '-p') w.shift();
     while (w.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0].v) && !w[0].quoted) w.shift(); // VAR=value before a command
     if (!w.length) break;
     const name = base(w[0].v);
@@ -262,11 +271,38 @@ export function unwrap(words) {
     if (name === 'env') while (w.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0].v)) w.shift();
     if (name === 'timeout' && w.length && /^\d/.test(w[0].v)) w.shift();
     if (name === 'busybox' && w.length && w[0].v.startsWith('-')) w.shift();
+    if (name === 'flock' && w.length) w.shift(); // the lock file
+    if (name === 'flock' && w[0]?.v === '-c') w.unshift({ t: 'w', v: 'sh' }); // flock FILE -c "…"
   }
   return { argv: w, via };
 }
 
 const DEPTH = 4;
+const SHELLS = ['sh', 'bash', 'ash', 'dash', 'zsh', 'ksh'];
+// programs that pass on (some of) what comes in: the paths are those of the command before them
+const FILTERS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'head', 'tail', 'sort', 'uniq', 'sed', 'awk', 'tr', 'cut', 'tac', 'shuf']);
+/** The paths a command prints for the next one in the pipe (find /x, ls /x/*.jpg, echo a b), as words; [] when it is not one of these. */
+function printedPaths(c) {
+  let p = c;
+  while (p && FILTERS.has(p.name) && p.pipeFrom) p = p.pipeFrom;
+  if (!p) return [];
+  if (p.name === 'find' || p.name === 'fd') return (p.name === 'find' ? findPaths(p) : [{ v: '.' }]).map((w) => ({ t: 'w', dyn: false, ...w, v: joined(p.cwd, w.v.replace(/\/+$/, '') + '/found') }));
+  if (!['ls', 'echo', 'printf'].includes(p.name)) return [];
+  const ops = operands(p.args);
+  return (ops.length || p.name !== 'ls' ? ops : [{ v: 'found' }]).map((w) => ({ t: 'w', dyn: false, ...w, v: joined(p.cwd, w.v) }));
+}
+const joined = (cwd, v) => resolvePath(cwd, v) ?? v;
+/** What a shell reads as its script: a heredoc, <<< "…", or what echo prints into it. '' when it is not known. */
+function shellInput(entry, heredoc) {
+  if (operands(entry.args).length && !entry.args.some((a) => a.v === '-s')) return ''; // sh script.sh
+  if (heredoc) return heredoc.body;
+  const here = entry.redirects.find((r) => r.v === '<<<');
+  if (here) return here.target;
+  const p = entry.pipeFrom;
+  if (p?.name === 'cat' && p.heredoc) return p.heredoc.body;
+  if (p?.name !== 'echo' && p?.name !== 'printf') return '';
+  return operands(p.args).map((a) => a.v).join(' ').replace(/\\n/g, '\n');
+}
 // ssh's own options that take a value (ssh -p 22 -i key host cmd)
 const SSH_VALUE = /^-[BbcDEeFIiJLlmOoPpQRSWw]$/;
 /** ssh [options] host [command…] → { host, payload } (payload '' for a login); null when it is not that. */
@@ -310,9 +346,29 @@ export function commands(src, { cwd = WORKSPACE, depth = 0, remote = '' } = {}) 
   let cur = { words: [], redirects: [] };
   let dir = cwd;
   let prev = null; // the command before a | in this pipeline
+  // what a $name stands for, as far as the line itself says (decision 650): F=/phone/x, for f in /phone/*.jpg, find … | while
+  // read f. Only to find what needs a question: such a word stays one that is known for sure when it runs
+  const vars = new Map();
+  const learn = (name, words) => vars.set(name, [...(vars.get(name) || []), ...words]);
+  const filled = (words) =>
+    words.flatMap((w) => {
+      const m = w.dyn && /^\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/.exec(w.v);
+      const known = m && vars.get(m[1] || m[2]);
+      if (!known?.length || known.length > 50) return [w];
+      return known.map((k) => ({ ...w, glob: w.glob || k.glob, v: k.v + w.v.slice(m[0].length) }));
+    });
   const flush = (op) => {
-    const { argv, via } = unwrap(cur.words);
-    const entry = argv.length || cur.redirects.length ? { name: argv.length ? base(argv[0].v) : '', args: argv.slice(1), redirects: cur.redirects, cwd: dir, via, pipeFrom: prev, ...(remote ? { remote } : {}) } : null;
+    const raw = cur.words;
+    if (raw[0]?.v === 'for' && raw[2]?.v === 'in') learn(raw[1].v, filled(raw.slice(3)));
+    for (const w of raw[0]?.v === 'export' || raw[0]?.v === 'local' ? raw.slice(1) : raw) {
+      const a = /^([A-Za-z_]\w*)=([\s\S]*)$/.exec(w.v);
+      if (!a) break;
+      learn(a[1], filled([{ ...w, v: a[2] }]));
+    }
+    const { argv: argv0, via } = unwrap(raw);
+    const argv = vars.size ? filled(argv0) : argv0;
+    for (const r of vars.size ? cur.redirects : []) if (r.dyn && r.target) r.target = filled([{ v: r.target, dyn: true }]).find((x) => onPhone(joined(dir, x.v)))?.v ?? r.target;
+    const entry = argv.length || cur.redirects.length ? { name: argv.length ? base(argv[0].v) : '', args: argv.slice(1), redirects: cur.redirects, cwd: dir, via, pipeFrom: prev, ...(cur.heredoc ? { heredoc: cur.heredoc } : {}), ...(remote ? { remote } : {}) } : null;
     if (entry) {
       out.push(entry);
       // cd changes where the commands after it run (an unknown target makes the directory unknown)
@@ -321,8 +377,11 @@ export function commands(src, { cwd = WORKSPACE, depth = 0, remote = '' } = {}) 
         dir = !t ? '/root' : t.v === '-' || t.dyn ? null : resolvePath(dir, t.v);
       }
       // sh -c "…", bash -c '…', eval "…": the string is a command line of its own
-      if (depth < DEPTH && ['sh', 'bash', 'ash', 'dash', 'zsh', 'ksh'].includes(entry.name)) {
-        const k = entry.args.findIndex((a) => /^-[a-z]*c[a-z]*$/.test(a.v));
+      if (entry.name === 'read' && entry.pipeFrom) for (const a of operands(entry.args)) learn(a.v, printedPaths(entry.pipeFrom));
+      if (depth < DEPTH && (SHELLS.includes(entry.name) || entry.name === 'su')) {
+        const k = entry.args.findIndex((a) => /^-[a-z]*c[a-z]*$|^--command$/.test(a.v));
+        const typed = k < 0 && entry.name !== 'su' ? shellInput(entry, cur.heredoc) : ''; // sh <<EOF, echo "…" | sh (decision 650)
+        if (typed) out.push(...commands(typed, { cwd: dir, depth: depth + 1, remote }));
         if (k >= 0 && entry.args[k + 1]) out.push(...commands(entry.args[k + 1].v, { cwd: dir, depth: depth + 1, remote }));
       }
       if (depth < DEPTH && entry.name === 'eval' && entry.args.length) out.push(...commands(entry.args.map((a) => a.v).join(' '), { cwd: dir, depth: depth + 1, remote }));
@@ -344,6 +403,7 @@ export function commands(src, { cwd = WORKSPACE, depth = 0, remote = '' } = {}) 
   };
   for (const t of tokens) {
     if (t.t === 'w') cur.words.push(t);
+    else if (t.t === 'heredoc') cur.heredoc = t;
     else if (t.t === 'redir') cur.redirects.push(t);
     else flush(t.v);
   }
@@ -400,7 +460,8 @@ function removeRisk(cwd, w, remote = '') {
 }
 
 const shortFlags = (args) => args.filter((a) => /^-[A-Za-z]+$/.test(a.v)).map((a) => a.v.slice(1)).join('');
-const hasLong = (args, ...names) => args.some((a) => names.some((n) => a.v === n || a.v.startsWith(n + '=')));
+// a long option may be cut short (rm --recurs, git push --del): any beginning of the name counts
+const hasLong = (args, ...names) => args.some((a) => a.v.length > 2 && a.v.startsWith('--') && names.some((n) => n.startsWith(a.v.split('=')[0])));
 const operands = (args) => {
   const out = [];
   let opts = true;
@@ -421,6 +482,49 @@ function gitSub(args) {
   return { sub: args[k]?.v || '', rest: args.slice(k + 1) };
 }
 
+/** Does what find's -exec runs delete something? (rm, or a sh -c with an rm in it) words: those after -exec. */
+function execDeletes(words) {
+  const { argv } = unwrap(words);
+  const name = base(argv[0]?.v);
+  if (['rm', 'unlink', 'shred'].includes(name)) return true;
+  if (!SHELLS.includes(name)) return false;
+  const k = argv.findIndex((a) => /^-[a-z]*c[a-z]*$/.test(a.v));
+  return k >= 0 && !!argv[k + 1] && commands(argv[k + 1].v, { depth: DEPTH - 1 }).some((c) => ['rm', 'unlink', 'shred'].includes(c.name));
+}
+/** The value of an option in every way of writing it: -o x, -ox, -sSo x, --output x, --output=x. → values */
+function optionValues(args, letter, ...longs) {
+  const out = [];
+  args.forEach((a, k) => {
+    const long = longs.find((n) => a.v === n || a.v.startsWith(n + '='));
+    if (long) return void out.push(a.v === long ? args[k + 1]?.v : a.v.slice(long.length + 1));
+    if (!letter || !/^-[^-]/.test(a.v)) return;
+    const at = a.v.indexOf(letter);
+    if (at > 0 && /^-[A-Za-z]+$/.test(a.v.slice(0, at + 1))) out.push(a.v.slice(at + 1) || args[k + 1]?.v);
+  });
+  return out.filter(Boolean);
+}
+/** Where a program that changes files in place, downloads or unpacks writes to, by its own options (decision 650). '.' is the folder it runs in. */
+function writesTo(c) {
+  const { name, args } = c;
+  const flags = shortFlags(args);
+  const files = operands(args).map((a) => a.v);
+  if (name === 'sed' || name === 'perl') return args.some((a) => /^-[A-Za-z]*i/.test(a.v) || (name === 'sed' && a.v.startsWith('--in-place'))) ? files : [];
+  if (name === 'truncate') return files;
+  if (name === 'curl') return [...optionValues(args, 'o', '--output'), ...optionValues(args, '', '--output-dir'), ...(/O/.test(flags) || hasLong(args, '--remote-name') ? ['.'] : [])];
+  if (name === 'wget') {
+    const to = [...optionValues(args, 'O', '--output-document'), ...optionValues(args, 'P', '--directory-prefix')];
+    return to.length ? to : ['.'];
+  }
+  if (name === 'unzip') return /[lptvzZ]/.test(flags) ? [] : optionValues(args, 'd').length ? optionValues(args, 'd') : ['.'];
+  if (name === 'tar' || name === 'bsdtar') {
+    const extracts = /^-?[A-Za-z]*x/.test(args[0]?.v || '') || /x/.test(flags) || hasLong(args, '--extract', '--get');
+    if (!extracts || /[Ot]/.test(flags) || hasLong(args, '--to-stdout')) return [];
+    const to = optionValues(args, 'C', '--directory', '--cd');
+    return to.length ? to : ['.'];
+  }
+  return [];
+}
+
 // ---------- the rules ----------
 /**
  * One table: each rule looks at one simple command and returns why it needs the user's OK, or ''.
@@ -431,7 +535,7 @@ export const RULES = [
     id: 'rm-recursive',
     what: 'rm -r / -rf outside the workspace, of the workspace itself, or of anything on the phone',
     test(c) {
-      if (c.name !== 'rm') return '';
+      if (c.name !== 'rm' && c.name !== 'unlink') return '';
       const flags = shortFlags(c.args);
       const recursive = /[rR]/.test(flags) || hasLong(c.args, '--recursive');
       let targets = operands(c.args);
@@ -439,6 +543,7 @@ export const RULES = [
       if (!targets.length && c.fromStdin) {
         if (c.pipeFrom?.name === 'find') targets = findPaths(c.pipeFrom).map((w) => ({ ...w, v: w.v.replace(/\/+$/, '') + '/found' })); // what is found inside, not the folder
         else if (recursive) return 'rm -r gets its paths from the input, so what it deletes is not known before it runs';
+        else targets = printedPaths(c.pipeFrom); // ls /phone/DCIM | xargs rm (decision 650)
       }
       for (const t of targets) {
         const risk = removeRisk(c.cwd, t, c.remote);
@@ -454,7 +559,7 @@ export const RULES = [
     what: 'find … -delete (or -exec rm) on the phone',
     test(c) {
       if (c.name !== 'find') return '';
-      const deletes = c.args.some((a) => a.v === '-delete') || c.args.some((a, k) => /^-exec(dir)?$/.test(a.v) && base(c.args[k + 1]?.v) === 'rm');
+      const deletes = c.args.some((a) => a.v === '-delete') || c.args.some((a, k) => /^-(exec|ok)(dir)?$/.test(a.v) && execDeletes(c.args.slice(k + 1)));
       if (!deletes) return '';
       if (c.remote) return `find -delete removes files on ${c.remote}`;
       const paths = findPaths(c);
@@ -474,8 +579,11 @@ export const RULES = [
       if (sub === 'push' && (hasLong(rest, '--force', '--force-with-lease', '--force-if-includes', '--mirror', '--delete') || /f/.test(flags) || /d/.test(flags) || operands(rest).some((a) => a.v.startsWith('+') || /^:/.test(a.v)))) return 'git push with --force (or a delete) rewrites or removes history on the remote';
       if (sub === 'clean' && (/f/.test(flags) || hasLong(rest, '--force'))) return 'git clean -f deletes files git does not track';
       if (sub === 'checkout' && rest.some((a, k) => (a.v === '--' && rest.slice(k + 1).some((b) => b.v === '.' || /^[.*]+$/.test(b.v))) || (a.v === '.' && !rest.some((b) => b.v === '--')))) return 'git checkout . throws away uncommitted changes';
-      if (sub === 'restore' && operands(rest).some((a) => a.v === '.') && !hasLong(rest, '--staged')) return 'git restore . throws away uncommitted changes';
-      if (sub === 'branch' && (/D/.test(flags) || (hasLong(rest, '--delete') && (hasLong(rest, '--force') || /f/.test(flags))))) return 'git branch -D deletes a branch even when it is not merged';
+      if (sub === 'checkout' && (/f/.test(flags) || hasLong(rest, '--force'))) return 'git checkout -f throws away uncommitted changes';
+      if (sub === 'switch' && (/f/.test(flags) || hasLong(rest, '--force', '--discard-changes'))) return 'git switch -f throws away uncommitted changes';
+      const onlyStaged = (/S/.test(flags) || hasLong(rest, '--staged')) && !/W/.test(flags) && !hasLong(rest, '--worktree');
+      if (sub === 'restore' && operands(rest).some((a) => a.v === '.') && !onlyStaged) return 'git restore . throws away uncommitted changes';
+      if (sub === 'branch' && (/D/.test(flags) || ((/d/.test(flags) || hasLong(rest, '--delete')) && (hasLong(rest, '--force') || /f/.test(flags))))) return 'git branch -D deletes a branch even when it is not merged';
       if (sub === 'stash' && ['clear', 'drop'].includes(rest[0]?.v)) return `git stash ${rest[0].v} deletes stashed work`;
       return '';
     },
@@ -543,19 +651,19 @@ export const RULES = [
   },
   {
     id: 'phone-overwrite',
-    what: '> /phone/… (overwriting), mv/cp onto the phone, tee onto the phone',
+    what: '> /phone/… (overwriting), mv/cp onto the phone, tee, sed -i, curl -o, wget, tar x, unzip or truncate onto the phone',
     test(c) {
       if (c.remote) return ''; // a /phone on another computer is not the phone
       for (const r of c.redirects) {
         if (!/^(>|>\||&>)$/.test(r.v)) continue;
-        const p = r.dyn ? null : resolvePath(c.cwd, r.target);
+        const p = resolvePath(c.cwd, r.target); // also /phone/$name
         if (onPhone(p)) return `the > redirect overwrites ${p} on your phone`;
       }
       if (c.name === 'mv' || c.name === 'cp' || c.name === 'rsync' || c.name === 'install') {
         const ops = operands(c.args);
         const tIdx = c.args.findIndex((a) => a.v === '-t' || a.v.startsWith('--target-directory'));
         const dest = tIdx >= 0 ? (c.args[tIdx].v.includes('=') ? { v: c.args[tIdx].v.split('=')[1] } : c.args[tIdx + 1]) : ops.length > 1 ? ops.at(-1) : null;
-        const p = dest && !dest.dyn ? resolvePath(c.cwd, dest.v) : null;
+        const p = dest ? resolvePath(c.cwd, dest.v) : null;
         if (onPhone(p)) return `${c.name} writes onto your phone (${p}) and may replace files there`;
         if (c.name === 'mv') {
           const src = ops.slice(0, tIdx >= 0 ? undefined : -1).map((a) => resolvePath(c.cwd, a.v)).find(onPhone);
@@ -566,6 +674,8 @@ export const RULES = [
         const p = operands(c.args).map((a) => resolvePath(c.cwd, a.v)).find(onPhone);
         if (p) return `tee overwrites ${p} on your phone`;
       }
+      const p = writesTo(c).map((v) => resolvePath(c.cwd, v)).find(onPhone);
+      if (p) return `${c.name} writes over files on your phone (${p})`;
       return '';
     },
   },
@@ -797,7 +907,7 @@ function gitLooks(args) {
   }
   if (sub === 'remote') return !words.length || words[0].v === 'get-url'; // remote show asks the server
   if (sub === 'stash') return words[0]?.v === 'list';
-  if (sub === 'config') return flags.length > 0 && flags.every((f) => /^(--get|--get-all|--get-regexp|-l|--list|--local|--global|--show-origin)$/.test(f));
+  if (sub === 'config') return flags.some((f) => /^(--get|--get-all|--get-regexp|-l|--list)$/.test(f)) && flags.every((f) => /^(--get|--get-all|--get-regexp|-l|--list|--local|--global|--show-origin)$/.test(f));
   if (sub === 'worktree') return words[0]?.v === 'list';
   return false;
 }

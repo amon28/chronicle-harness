@@ -87,8 +87,9 @@ async function saveCurrent() {
 
 function render() {
   const all = templates();
-  const q = $("#od-tpl-q").value.trim().toLowerCase();
   $("#od-tpl-q").hidden = all.length < 8;
+  if (all.length < 8) $("#od-tpl-q").value = ""; // no box to clear it in
+  const q = $("#od-tpl-q").value.trim().toLowerCase();
   const list = q
     ? all.filter(
         (t) =>

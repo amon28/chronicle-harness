@@ -2,6 +2,7 @@
 // On Android (Capacitor) requests go through the native GoStream plugin, which
 // streams over HttpURLConnection and so isn't subject to browser CORS rules.
 // In a plain browser, requests go to an optional proxy (see /proxy).
+import { hideOwnKeys } from './ownkeys.js';
 import { agentOfModel } from './phoneagents.js';
 import { plainNetworkError, withRetryAfter } from './transient.js';
 import { bridgeBytes } from './bridgebytes.js';
@@ -551,7 +552,8 @@ export function sseParser(onEvent, onJson = null) {
   return parse;
 }
 
-function describeError(status, body) {
+const describeError = (status, body) => hideOwnKeys(errorText(status, body));
+function errorText(status, body) {
   // HTML error pages (Cloudflare & co.): show the page title / heading instead of raw markup
   if (/^\s*<(!doctype|html)/i.test(body || '')) {
     const pick = (re) => (body.match(re)?.[1] || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();

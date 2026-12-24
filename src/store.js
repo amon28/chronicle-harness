@@ -1,5 +1,6 @@
 // Tiny IndexedDB wrapper for conversations + localStorage for settings.
 import { callSite, noteSite } from './perf.js';
+import { setOwnKeys } from './ownkeys.js';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { DB_NAME, STORE, WS_STORE, FILE_STORE, MSG_STORE, CK, KV_STORE } from './dbnames.js';
 // a chat's files are records of their own (decision 259), its messages too (decision 260), the workspace's checkpoints
@@ -419,6 +420,7 @@ export async function initSettings() {
   settingsCache = { ...defaults, ...(s || {}) };
   const sec = await readSecrets();
   mergeSecrets(settingsCache, sec);
+  setOwnKeys(splitSecrets(settingsCache).secrets);
   // a local MCP server's bridge secret lives with the keys: if they were lost (decision 273), it gets a new one rather
   // than none – a bridge started with an empty secret would answer anything on the phone
   let fresh = false;
@@ -456,6 +458,7 @@ export function saveSettings(s) {
   if (restored) return saving || Promise.resolve();
   settingsCache = s;
   pendingSave = s;
+  setOwnKeys(splitSecrets(s).secrets);
   if (saving) return saving;
   saving = (async () => {
     while (pendingSave) {

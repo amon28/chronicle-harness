@@ -28,6 +28,7 @@ export function cleanTracker(answer, fields) {
   if (!got.length) return '';
   const byName = new Map(got.map(([k, v]) => [k.toLowerCase(), v]));
   const known = fields.filter((f) => byName.has(f.toLowerCase()));
+  if (!known.length && got.length < 2) return ''; // "I cannot do this: …" is no sheet (decision 650)
   const lines = known.length ? fields.map((f) => `${f}: ${byName.get(f.toLowerCase()) || '–'}`) : got.map(([k, v]) => `${k}: ${v}`);
   return lines.join('\n').slice(0, 3000);
 }

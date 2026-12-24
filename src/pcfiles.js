@@ -1,6 +1,7 @@
 // Files on the user's PC (decision 223): folders a small script on the computer shares (scripts/pc-files.py), reached
 // over the network with a secret. The assistant can look around, search, read, copy files into /workspace and – when
 // the PC allows saving and this chat's mode does – save files back. Nothing is ever deleted on the PC.
+import { deviceOkOnce } from './device.js';
 import { httpRequest } from './api.js';
 import { wsPut, looksText, bytesToText, cleanPath } from './sandbox.js';
 import { sha256Hex, shortHash } from './hash.js';
@@ -141,7 +142,7 @@ export function parsePairing(text) {
   if (u.protocol !== 'chronicle:' || (u.host || u.pathname.replace(/^\/+/, '')).toLowerCase() !== 'pc') return null;
   const url = (u.searchParams.get('u') || '').replace(/\/+$/, '');
   const secret = u.searchParams.get('s') || '';
-  if (!/^https?:\/\/[^\s/]+(:\d+)?$/.test(url) || !secret) return null;
+  if (!/^https?:\/\/[^\s/@]+(:\d+)?$/.test(url) || !secret) return null; // no user name in front: it can look like another address
   const t = u.searchParams.get('t') || '';
   let alt = '';
   if (/^[a-z0-9][a-z0-9.-]{0,252}$/i.test(t)) {
@@ -288,7 +289,7 @@ const KILL_OR_DELETE_RE = new RegExp(`${CMD_AT}(?:taskkill|stop-process|spps|pki
 // name and words, and what powershell -Command, cmd /c and wsl run is looked at the same way.
 const ALWAYS = {
   rm: 'deletes files', rmdir: 'deletes folders', unlink: 'deletes a file', shred: 'destroys files for good', del: 'deletes files', erase: 'deletes files', rd: 'deletes folders', 'remove-item': 'deletes files', ri: 'deletes files', 'clear-content': 'empties files', truncate: 'cuts files short',
-  kill: 'ends processes', pkill: 'ends processes', killall: 'ends processes', taskkill: 'ends processes', 'stop-process': 'ends processes', spps: 'ends processes',
+  tskill: 'ends processes', kill: 'ends processes', pkill: 'ends processes', killall: 'ends processes', taskkill: 'ends processes', 'stop-process': 'ends processes', spps: 'ends processes',
   shutdown: 'shuts the computer down', reboot: 'restarts the computer', poweroff: 'switches the computer off', halt: 'stops the computer', 'restart-computer': 'restarts the computer', 'stop-computer': 'switches the computer off',
   format: 'formats a disk', wipefs: 'wipes a disk', mke2fs: 'formats a disk', mkswap: 'formats a disk', diskpart: 'changes disks and partitions', 'format-volume': 'formats a disk', 'clear-disk': 'wipes a disk', 'remove-partition': 'deletes a partition', 'initialize-disk': 'wipes a disk',
   lvremove: 'deletes a volume', vgremove: 'deletes a volume group', pvremove: 'wipes a disk', 'stop-service': 'stops a service', 'remove-service': 'removes a service', 'clear-recyclebin': 'empties the recycle bin',
@@ -309,6 +310,10 @@ function pcCommandRisk(c) {
   if (name === 'dd' && lower.some((a) => a.startsWith('of='))) return `dd of= writes over a file or a disk${at}`;
   if (/^(fdisk|sfdisk|gdisk|sgdisk|cfdisk|parted)$/.test(name) && !lower.some((a) => /^(-l|--list|-p|--print|print|-d|--dump)$/.test(a))) return `${name} changes partitions${at}`;
   if (name === 'find' && (lower.includes('-delete') || args.some((a, k) => /^-(exec|execdir|ok)$/.test(a.v) && /^(rm|shred|unlink)$/.test((args[k + 1]?.v || '').split('/').pop())))) return `find -delete removes files${at}`;
+  if (name === 'robocopy' && lower.some((a) => /^\/(mir|purge|move|mov)$/.test(a))) return `robocopy deletes files${at}`;
+  if (name === 'rsync' && lower.some((a) => /^--(delete|remove-source-files)/.test(a))) return `rsync --delete removes files${at}`;
+  if (name === 'wmic' && lower.some((a) => /^(delete|terminate|uninstall)$/.test(a))) return `wmic ends or removes things${at}`;
+  if (name === 'schtasks' && lower.some((a) => /^\/(delete|end)$/.test(a))) return `schtasks removes or ends a scheduled task${at}`;
   if (name === 'crontab' && /r/.test(flagsOf(args))) return `crontab -r deletes every scheduled job${at}`;
   if (name === 'systemctl' && /^(stop|kill|disable|mask|reboot|poweroff|halt|isolate|rescue|emergency|suspend|hibernate|kexec|soft-reboot)$/.test(sub)) return `systemctl ${sub} stops a service or the computer${at}`;
   if (name === 'service' && /^(stop|kill)$/.test(args[1]?.v || '')) return `service ${args[0]?.v} stop stops a service${at}`;
@@ -353,6 +358,10 @@ function innerLine(c) {
   if (name === 'cmd') {
     const k = args.findIndex((a) => /^\/[ck]$/i.test(a.v));
     return k >= 0 ? args.slice(k + 1).map((a) => a.v).join(' ') : '';
+  }
+  if (name === 'forfiles') {
+    const k = args.findIndex((a) => /^\/c$/i.test(a.v));
+    return k >= 0 ? args[k + 1]?.v || '' : '';
   }
   if (name === 'wsl') {
     let k = 0;
@@ -441,7 +450,10 @@ export async function pcReadFile(pc, path, max = MAX_IMPORT_BYTES) {
     const b = fromB64(j.data);
     parts.push(b);
     got += b.length;
-    if (j.eof || !b.length) break;
+    if (j.eof || !b.length) {
+      if (got < j.size) throw new Error(`${path} came cut short (${fmtKB(got)} of ${fmtKB(j.size)}): it changed or is in use on the computer. Nothing was copied – try again.`);
+      break;
+    }
   }
   if (parts.length === 1) return parts[0];
   const out = new Uint8Array(got);
@@ -653,6 +665,7 @@ export async function runPcTool(name, args, ctx) {
       if (total > MAX_IMPORT_BYTES) throw new Error(`That is ${fmtKB(total)} in total – too much to copy at once (limit ${fmtKB(MAX_IMPORT_BYTES)}).`);
       const done = [];
       for (const e of files) {
+        if (ctx.signal?.aborted) throw new Error(`Stopped: ${done.length} of ${files.length} files were copied.`);
         ctx.onStatus?.(`copying ${e.path.split('/').pop()} from ${pc.name}… (${done.length + 1}/${files.length})`);
         const bytes = await pcReadFile(pc, e.path);
         const rel = st.dir ? e.path.slice(src.length).replace(/^\//, '') : e.path.split('/').pop();
@@ -782,6 +795,16 @@ export async function runPcTool(name, args, ctx) {
         return { ok: true, result: jobs.length ? `${jobs.length} job${jobs.length === 1 ? '' : 's'} on ${pc.name} (newest first; an ended one is kept for an hour):\n${lines.join('\n')}` : `No jobs on ${pc.name} (an ended one is kept for an hour, none across a restart of pc-files.py).`, display: { path: 'jobs', output: lines.join('\n').slice(0, 6000) }, meta: { surface: 'pc' } };
       }
       if (!job) throw new Error('job is required (the id pc_shell gave) – or action list to see them all');
+      if (action === 'kill') {
+        const m = mode(ctx);
+        if (m === 'readonly') return { ok: false, result: 'This chat is read-only, so nothing was ended on the computer.', display: { error: 'read-only' }, meta: { surface: 'pc' } };
+        if (m === 'ask') {
+          if (!ctx.ask) return { ok: false, result: "Ending a command on the computer needs the user's OK, which is not available here.", display: { error: 'unavailable' }, meta: { surface: 'pc' } };
+          ctx.onStatus?.('waiting for your OK…');
+          const ans = await ctx.ask(`End the command ${job} that runs on ${pc.name}?`, ['End it', 'Not now'], ctx.signal);
+          if (ans !== 'End it') return { ok: false, result: `The user said no (${ans}). It runs on.`, display: { error: 'declined', path: `job ${job}` }, meta: { surface: 'pc' } };
+        }
+      }
       const r = await pcCall(pc, '/job', { job, kill: action === 'kill', wait: action === 'wait' ? Math.max(1, Math.min(25, Number(args.wait_s) || 25)) : 0 }, { timeoutMs: 60000, running: true });
       // the last lines, like shell_job: every poll gave up to 30,000 characters of each stream again (decision 274)
       const lines = args.lines === 0 ? 0 : Math.max(1, Math.min(5000, Number(args.lines) || 80));
@@ -796,10 +819,9 @@ export async function runPcTool(name, args, ctx) {
 
 // ---------- the screen (decision 539) ----------
 const SCREEN_ACTIONS = ['screenshot', 'read', 'click', 'double_click', 'right_click', 'middle_click', 'move', 'drag', 'scroll', 'type', 'key', 'wait'];
-const shotSizes = new Map(); // PC address → the last screenshot's size and the screen's: x, y are given in the picture
-const reads = new Map(); // PC address → the last read's things, by number (decision 569)
+const shotSizes = new Map(); // "chat|PC" → the last screenshot's size and the screen's: x, y are given in the picture
+const reads = new Map(); // "chat|PC" → the last read's things, by number (decision 569)
 const lookedBy = new Map(); // "chat|PC" → text or picture, the way it looked last
-const screenOk = new Set(); // "chat|PC" the user let see and use the screen (Review mode asks once per chat)
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** The screen of a full-control PC, like computer use: a screenshot, or one mouse / keyboard action and a screenshot after it. */
@@ -817,17 +839,14 @@ async function pcScreen(pc, args, ctx) {
   if (m === 'readonly' && !looksOnly) return { ok: false, result: 'This chat is read-only: only looking at the computer is allowed, nothing was clicked or typed.', display: { error: 'read-only' }, meta };
   // Review: asked once per chat – every click asked about would make it unusable; Auto and Bypass ask nothing
   const key = `${ctx.convId || ''}|${pc.url}`;
-  if (m === 'ask' && !screenOk.has(key)) {
-    if (!ctx.ask) return { ok: false, result: "Using the computer's screen needs the user's OK, which is not available here.", display: { error: 'unavailable' }, meta };
-    ctx.onStatus?.('waiting for your OK…');
-    const yes = 'Allow for this chat';
-    const ans = await ctx.ask(`Let the assistant see ${pc.name}'s screen and use its mouse and keyboard for the rest of this chat?
+  if (m === 'ask') {
+    // kept with the chat and listed under 🔓, where it can be taken back (decision 650)
+    const no = await deviceOkOnce(ctx, `screen of ${pc.name}`, `Let the assistant see ${pc.name}'s screen and use its mouse and keyboard for the rest of this chat?
 
-It can click and type anything you could. You can watch it on the computer; moving the mouse yourself gets in its way.`, [yes, 'Not now'], ctx.signal);
-    if (ans !== yes) return { ok: false, result: `The user said no (${ans}). Nothing was looked at or done on the screen.`, display: { error: 'declined' }, meta };
-    screenOk.add(key);
+It can click and type anything you could. You can watch it on the computer; moving the mouse yourself gets in its way.`, 'Allow for this chat');
+    if (no) return { ...no, meta };
   }
-  const last = shotSizes.get(pc.url);
+  const last = shotSizes.get(key);
   const send = async (body) => {
     try {
       return await pcCall(pc, '/input', body, { timeoutMs: 40000 });
@@ -839,7 +858,7 @@ It can click and type anything you could. You can watch it on the computer; movi
   const readUi = async (ocr = false) => {
     const u = await pcCall(pc, '/ui', { ocr }, { timeoutMs: 45000 });
     const items = Array.isArray(u?.items) ? u.items : [];
-    reads.set(pc.url, items);
+    reads.set(key, items);
     return { ...u, items };
   };
   const did = [];
@@ -847,7 +866,7 @@ It can click and type anything you could. You can watch it on the computer; movi
   for (const [i, s] of steps.entries()) {
     if (ctx.signal?.aborted) break;
     try {
-      did.push(await screenStep(acts[i], s, { last, send, readUi, items: () => reads.get(pc.url) || [], signal: ctx.signal }));
+      did.push(await screenStep(acts[i], s, { last, send, readUi, items: () => reads.get(key) || [], signal: ctx.signal }));
     } catch (e) {
       if (!many) throw e;
       did.push(`Step ${i + 1} (${acts[i]}) failed, the rest was not done: ${e.message}`);
@@ -875,7 +894,7 @@ It can click and type anything you could. You can watch it on the computer; movi
     if (/\b404\b|not found/i.test(String(e?.message || e))) throw new Error(`pc-files.py on ${pc.name} is older than version 7 – update it to use the screen.`);
     throw e;
   }
-  shotSizes.set(pc.url, { w: j.width, h: j.height, sw: j.screen_width || j.width, sh: j.screen_height || j.height });
+  shotSizes.set(key, { w: j.width, h: j.height, sw: j.screen_width || j.width, sh: j.screen_height || j.height });
   const images = [{ path: `${pc.name} screen`, url: `data:${j.mime || 'image/jpeg'};base64,${j.image}` }];
   const head = `${said ? said + ' ' : ''}Screenshot of ${pc.name}'s screen${args.all_screens ? ' (every monitor)' : ''}: ${j.width}×${j.height}${j.screen_width && j.screen_width !== j.width ? ` (the screen is ${j.screen_width}×${j.screen_height}; give x and y in this picture's pixels, they are scaled for you)` : ''}`;
   if (!ctx.vision) {

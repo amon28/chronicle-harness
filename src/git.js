@@ -267,6 +267,7 @@ export function repo(workspace, store) {
     async restore(oid, label = '') {
       // its commit would end the merge as if everything had been put together (decision 611)
       if (store.merge && !store.merge.done) throw new Error('A merge is not finished – finish it or undo it first');
+      await this.commitAll('Changes before restoring'); // what was not committed yet is kept in the history (decision 650)
       const g = await git();
       const want = new Map();
       await g.walk({
@@ -277,7 +278,7 @@ export function repo(workspace, store) {
           want.set(path, await e.content());
         },
       });
-      for (const p of Object.keys(workspace.files)) if (!IGNORE(p) && !want.has(p)) delete workspace.files[p];
+      for (const p of Object.keys(workspace.files)) if (!IGNORE(p) && !UNSAFE_PATH(p) && !want.has(p)) delete workspace.files[p];
       for (const [p, data] of want) workspace.files[p] = { ...(workspace.files[p] || {}), data, mtime: Date.now() };
       return this.commitAll(`Restore ${oid.slice(0, 7)}${label ? ` (${label})` : ''}`);
     },
@@ -309,7 +310,7 @@ export function repo(workspace, store) {
     async push({ http, token }) {
       const g = await git();
       const ref = await this.branch();
-      const r = await g.push({ ...base, http, remote: 'origin', ref, onAuth: () => ({ username: 'x-access-token', password: token }) });
+      const r = await g.push({ ...base, http, remote: 'origin', ref, onAuth: () => (token ? { username: 'x-access-token', password: token } : undefined) });
       if (!r.ok) throw new Error(r.error || 'Push refused');
       return ref;
     },

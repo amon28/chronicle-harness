@@ -69,7 +69,7 @@ describe('lorebook timed effects', () => {
     const b = book({ sticky: 2, cooldown: 3 });
     let r = activeLore(b, 'a dragon', { turn: 10, timers: {} });
     expect(r.hits).toHaveLength(1);
-    expect(r.timers.x).toEqual({ sticky: 12, cooldown: 15 });
+    expect(r.timers.x).toEqual({ at: 10, sticky: 12, cooldown: 15 });
     r = activeLore(b, 'nothing here', { turn: 11, timers: r.timers });
     expect(r.hits).toHaveLength(1); // sticky
     r = activeLore(b, 'a dragon again', { turn: 13, timers: r.timers });

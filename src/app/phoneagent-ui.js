@@ -1,7 +1,7 @@
 // An agent of the phone's own Linux beside Claude Code – Google's Antigravity (decision 589), OpenAI's Codex (601): its
 // card in Settings › Account & models, its rows in the model picker, what a chat needs of it (running, its models), and its
 // usage in the side menu. One file for both; how each is run, and why only this way: antigravity.js, codex.js.
-import { $, convIsRp, el, hooks, isGroup, pref, state, toast } from './core.js';
+import { $, convIsRp, el, hooks, isGroup, pref, state, toast, chatById } from './core.js';
 import { cache, saveSettings } from '../store.js';
 import { openSheet, persist } from './chatlist.js';
 import { canPty, canUseShell, LOGIN_SHELL, plain, shellStatus } from '../shell.js';
@@ -227,7 +227,7 @@ function addPhoneAgent(id, spec) {
         if (await bridge.healthy()) return;
         if (ms && !(await bridge.diagnose()).alive) break;
         // alive but too busy to answer: with another chat's reply under way only this one fails – a restart ends them all
-        if (ms === 5000 && [...(state.runs?.keys?.() || [])].some((x) => state.convs.find((c) => c.id === x)?.acp?.agentId === id && x !== conv?.id)) throw new Error(`${NAME} is running but too busy to answer right now – try again when the other chat's reply is done`);
+        if (ms === 5000 && [...(state.runs?.keys?.() || [])].some((x) => chatById(x)?.acp?.agentId === id && x !== conv?.id)) throw new Error(`${NAME} is running but too busy to answer right now – try again when the other chat's reply is done`);
       }
       logError(spec.log, `${NAME} did not answer – starting it again`);
     }
@@ -243,7 +243,7 @@ function addPhoneAgent(id, spec) {
   me.restart = async () => {
     if (starting) await starting.catch(() => {}); // that one read the value before
     if (!running()) return true;
-    if ([...(state.runs?.keys?.() || [])].some((x) => state.convs.find((c) => c.id === x)?.acp?.agentId === id)) return false;
+    if ([...(state.runs?.keys?.() || [])].some((x) => chatById(x)?.acp?.agentId === id)) return false;
     await start();
     return true;
   };

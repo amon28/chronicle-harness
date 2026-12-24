@@ -65,10 +65,13 @@ async function run(prompt, send, tools) {
   }
   const input = $('#input');
   const body = [prompt, s.text].filter(Boolean).join(prompt && s.text && !isUrl(s.text) ? '\n\n' : ' ').trim();
-  input.value = prompt && isUrl(s.text) && prompt.includes(s.text) ? prompt : body;
+  // into the open chat: what you had typed there stays, and is not sent along by itself (decision 650)
+  const draft = here && input.value.trim() ? input.value : '';
+  const words = prompt && isUrl(s.text) && prompt.includes(s.text) ? prompt : body;
+  input.value = draft ? withShared(draft, words) : words;
   input.dispatchEvent(new Event('input', { bubbles: true }));
   if (s.files.length) await attachFiles(s.files);
-  if (send && input.value.trim()) $('#send-btn').click();
+  if (send && !draft && input.value.trim()) $('#send-btn').click();
   else input.focus();
 }
 

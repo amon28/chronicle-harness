@@ -57,7 +57,9 @@ function render() {
     ren.onclick = async () => {
       const v = await askText('Rename this computer', p.name, { ok: 'Rename', max: 60 });
       if (!v?.trim()) return;
-      p.name = v.trim().slice(0, 60);
+      const name = v.trim().slice(0, 60);
+      if (pcs().some((x) => x !== p && x.name.toLowerCase() === name.toLowerCase())) return toast(`Another computer is called ${name} already`);
+      p.name = name;
       saveSettings(state.settings);
       render();
     };

@@ -9,7 +9,7 @@
  * Guard rails: off unless the matching switch is on; the user confirms each new trigger; at most PER_HOUR runs an hour per
  * task (the native side drops the rest before waking anything); a notification trigger only for an app the user allowed.
  */
-import { privacyOf, appAllowed, cleanText, UNTRUSTED } from './private.js';
+import { privacyOf, appAllowed, cleanPair, UNTRUSTED } from './private.js';
 
 export const PER_HOUR = 6;
 export const MAX_PLACES = 10;
@@ -100,8 +100,7 @@ export function triggerMessage(t, quietToken, showCodes = false) {
   let what;
   if (ev.test) what = 'This is a test run started by the user – nothing actually happened.';
   else if (t.when?.notification) {
-    const title = cleanText(ev.title, 100, showCodes).text;
-    const text = cleanText(ev.text, 300, showCodes).text;
+    const { title, text } = cleanPair(ev.title, ev.text, 300, showCodes);
     what = `A notification from ${ev.label || t.when.notification.label} arrived at ${new Date(ev.at || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. ${UNTRUSTED}\n<notification>\n${JSON.stringify({ title, text })}\n</notification>`;
   } else if (t.when?.place) what = `The phone ${ev.on === 'leave' ? 'left' : 'arrived at'} ${t.when.place.label} at ${new Date(ev.at || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} (Android's estimate – it can be a few minutes late).`;
   else what = 'The event happened.';

@@ -310,37 +310,44 @@ async function importFromApp(sources, z = null) {
   let k = 0;
   let missing = 0;
   let last = null;
-  for (const s of sources)
-    for await (const c of eachConversation(s())) {
-      if (!wanted.has(++k)) continue;
-      const id = uid();
-      const kept = Object.create(null);
-      const conv = await toChat(c, {
-        id,
-        personaId: defaultChatPersona().id,
-        folderId,
-        put: async (f) => {
-          const name = z ? exportedFile(z.names, f.id) : '';
-          if (!name || z.size(name) > 32 * 1024 * 1024) {
-            if (!f.text) missing++;
-            return '';
-          }
-          const ext = /\.\w{1,5}$/.exec(name)?.[0] || '';
-          const base = (/\.\w{1,5}$/.test(f.name) ? f.name : f.name + ext).replace(/[\\/\p{Cc}]/gu, '_').slice(-100);
-          let path = `imported/${base}`;
-          for (let i = 2; kept[path]; i++) path = `imported/${i}-${base}`;
-          const data = await z.get(name).catch(() => null);
-          if (!data) return '';
-          kept[path] = { data, mtime: c.createdAt || Date.now() };
-          return path;
-        },
-      });
-      await conversations.put(conv);
-      if (Object.keys(kept).length) await workspaces.put({ id, files: kept });
-      if (!last || conv.updatedAt > last.updatedAt) last = conv;
-      if (++n % 10 === 0) toast(`⏳ Importing… ${n} of ${wanted.size}`, 4000);
-    }
-  await landed(last, `Imported ${chats(n)} from ${from}${folderId ? ` into the folder “${from}”` : ''}${missing ? ` – ${files(missing)} named in them are not in the export` : ''}`);
+  let stopped = '';
+  const one = async (c) => {
+    if (!wanted.has(++k)) return;
+    const id = uid();
+    const kept = Object.create(null);
+    const conv = await toChat(c, {
+      id,
+      personaId: defaultChatPersona().id,
+      folderId,
+      put: async (f) => {
+        const name = z ? exportedFile(z.names, f.id) : '';
+        if (!name || z.size(name) > 32 * 1024 * 1024) {
+          if (!f.text) missing++;
+          return '';
+        }
+        const ext = /\.\w{1,5}$/.exec(name)?.[0] || '';
+        const base = (/\.\w{1,5}$/.test(f.name) ? f.name : f.name + ext).replace(/[\\/\p{Cc}]/gu, '_').slice(-100);
+        let path = `imported/${base}`;
+        for (let i = 2; kept[path]; i++) path = `imported/${i}-${base}`;
+        const data = await z.get(name).catch(() => null);
+        if (!data) return '';
+        kept[path] = { data, mtime: c.createdAt || Date.now() };
+        return path;
+      },
+    });
+    await conversations.put(conv);
+    if (!last || conv.updatedAt > last.updatedAt) last = conv;
+    n++;
+    if (Object.keys(kept).length) await workspaces.put({ id, files: kept });
+    if (n % 10 === 0) toast(`⏳ Importing… ${n} of ${wanted.size}`, 4000);
+  };
+  try {
+    for (const s of sources) for await (const c of eachConversation(s())) await one(c);
+  } catch (e) {
+    if (!n) throw e;
+    stopped = e.message; // the ones that came over are shown; the list said there were none (decision 650)
+  }
+  await landed(last, `Imported ${chats(n)} from ${from}${folderId ? ` into the folder “${from}”` : ''}${missing ? ` – ${files(missing)} named in them are not in the export` : ''}${stopped ? `. It stopped before the other ${wanted.size - n}: ${stopped}` : ''}`);
 }
 
 async function* pieces(blob) {

@@ -15,7 +15,8 @@ export const PRESET_FIELDS = ['rpMain', 'rpPhi', 'rpNote', 'rpNoteDepth', 'rpNot
 export const presets = (s) => (Array.isArray(s?.rpPresets) ? s.rpPresets : []);
 export const presetById = (s, id) => (id ? presets(s).find((p) => p.id === id) || null : null);
 /** The preset a roleplay chat uses (its own choice, else the default), or null for Standard. */
-export const activePreset = (s, conv) => presetById(s, conv?.rpPreset !== undefined ? conv.rpPreset : s?.rpPresetId || '');
+// (its choice was deleted: the default again, as the delete question says – decision 650)
+export const activePreset = (s, conv) => (conv?.rpPreset === '' ? null : presetById(s, conv?.rpPreset) || presetById(s, s?.rpPresetId));
 /** A roleplay setting for this chat: from its preset, else from Standard (fallback(key) – the app's pref()). */
 export function presetPref(s, conv, key, fallback) {
   const p = activePreset(s, conv);
@@ -100,8 +101,20 @@ export function importPreset(text, fallbackName = 'Imported preset') {
   }
   if (!j || typeof j !== 'object' || Array.isArray(j)) throw new Error('That file is not a preset');
   if (j.chronicleRpPreset) {
-    const p = makePreset(j.name || fallbackName, j);
-    return p;
+    const ok = {};
+    // each field as the editor would take it (decision 650: a number as a prompt broke every reply)
+    for (const k of ['model', 'effort', 'samplers', ...PRESET_FIELDS]) {
+      try {
+        if (j[k] == null) continue;
+        if (k === 'samplers') {
+          const { stop, ...nums } = j.samplers;
+          ok.samplers = { ...cleanField(k, nums), ...(Array.isArray(stop) ? { stop: stop.filter((x) => typeof x === 'string' && x).slice(0, 16) } : {}) };
+        } else if (typeof j[k] === 'string' || k === 'rpNoteDepth' || k === 'rpNames') ok[k] = cleanField(k, j[k]);
+      } catch {
+        /* that field is left out */
+      }
+    }
+    return makePreset(j.name || fallbackName, ok);
   }
   // SillyTavern
   const out = { name: String(j.name || j.preset_name || fallbackName) };

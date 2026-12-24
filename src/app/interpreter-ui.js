@@ -23,6 +23,11 @@ const half = (side) => $(`#interp-${side}`);
 /** S: { turns: [{ side, text, out, error?, busy? }], phase: 'idle' | 'hear' | 'work' | 'say', side, live, handle, gen, inline, quiet } – null while closed */
 let S = null;
 hooks.interpActive = () => !!S;
+hooks.interpLocked = () => {
+  if (!S) return;
+  quit();
+  paint();
+};
 
 // ---------- the page ----------
 function open() {

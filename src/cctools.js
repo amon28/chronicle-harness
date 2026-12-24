@@ -318,7 +318,9 @@ export function checkArgs(name, schema, args, { lenient = false } = {}) {
   const known = Object.keys(props);
   const given = args && typeof args === 'object' && !Array.isArray(args) ? { ...args } : {};
   if (!known.length) return { args: given, note: '' };
-  const required = (schema.required || []).filter((k) => props[k]);
+  // (several browser actions in one call name theirs in each step: decision 650, such a call was refused)
+  const inSteps = Array.isArray(given.steps) && given.steps.length > 0 && !!props.steps;
+  const required = (schema.required || []).filter((k) => props[k] && !(k === 'action' && inSteps));
   const notes = [];
   for (const k of Object.keys(given)) {
     if (props[k]) continue;
@@ -335,8 +337,10 @@ export function checkArgs(name, schema, args, { lenient = false } = {}) {
   if (unknown.length && lenient) {
     // Chronicle's own tools: a parameter the tool does not take is left out and said, not refused (a weak model's
     // extra "reason" or "explanation" should not cost a step)
-    for (const k of unknown) delete given[k];
-    notes.push(`ignored ${unknown.map((k) => `"${k}"`).join(', ')} – ${name} takes: ${takes}`);
+    // which computer is never ignored: with one PC left, the command for the other ran on it (decision 650)
+    const left = unknown.filter((k) => !(k === 'pc' && name.startsWith('pc_')));
+    for (const k of left) delete given[k];
+    if (left.length) notes.push(`ignored ${left.map((k) => `"${k}"`).join(', ')} – ${name} takes: ${takes}`);
   } else if (unknown.length) return { error: `${name}: unknown parameter${unknown.length > 1 ? 's' : ''} ${unknown.map((k) => `"${k}"`).join(', ')}. It takes: ${takes}.` };
   // (an empty text is a value for Chronicle's own tools: write_file may make an empty file)
   const missing = required.filter((k) => given[k] === undefined || given[k] === null || (!lenient && given[k] === ''));

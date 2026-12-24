@@ -4,9 +4,9 @@
 // it, the chats' folders, the caches – from the app's own folders (ModelStore.usage) – and the chats, their files,
 // character art and pictures from its database. What can go has a box; "Delete selected" takes the ticked ones.
 import { registerPlugin, Capacitor } from '@capacitor/core';
-import { $, el, hooks, state, toast } from './core.js';
+import { $, el, hooks, state, toast, chatById } from './core.js';
 import { chatShut, chatTitle as shownTitle } from './lock-ui.js';
-import { art, pictures, saveSettings, workspaces } from '../store.js';
+import { art, gitData, pictures, saveSettings, workspaces } from '../store.js';
 import { fmtBytes as small } from '../files.js';
 import { deleteWorkspace, getWorkspaceById, workspaceSummaries } from '../sandbox.js';
 import { canUseShell, uninstallLinux } from '../shell.js';
@@ -175,7 +175,7 @@ function agentRows(a, lx) {
     // chats here have sessions, and none is among these: which is whose cannot be told
     const unsure = mine.length && !known.length;
     const del = (list, chats) => async () => {
-      if ([...(state.runs?.keys?.() || [])].some((r) => state.convs.find((c) => c.id === r)?.acp?.agentId === id)) throw new Error(`${name} is writing a reply – try again when it is done`);
+      if ([...(state.runs?.keys?.() || [])].some((r) => chatById(r)?.acp?.agentId === id)) throw new Error(`${name} is writing a reply – try again when it is done`);
       if (!canUseShell()) throw new Error('that works in the Android app');
       for (const c of chats) hooks.acpCloseSession?.(id, c.acp.sessionId, c);
       await remove(list.map((x) => x.name));
@@ -230,6 +230,12 @@ async function writeChatFiles(folder, id, dirName) {
   for (const [p, f] of Object.entries((await getWorkspaceById(id)).files)) {
     if (!f?.data) throw new Error(`${p} could not be read`);
     await writeOut(folder, `${OUT}/Chat files/${dirName}/${p.split('/').map(safeName).join('/')}`, f.data instanceof Uint8Array ? f.data : new Uint8Array(f.data));
+  }
+  // its commits (decision 650: they were deleted without a copy): a zip with a .git folder, unzipped beside the files
+  const git = (await gitData.get(id))?.git;
+  if (git && Object.keys(git).length) {
+    const { zipSync } = await import('fflate');
+    await writeOut(folder, `${OUT}/Chat files/${dirName}/git-history.zip`, zipSync(Object.fromEntries(Object.entries(git).map(([p, b]) => [`.git/${p}`, b])), { level: 0 }));
   }
 }
 async function copyOut(m, folder) {

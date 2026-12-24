@@ -23,11 +23,15 @@ export function clip(s, n) {
 // based on the live model list – so renamed/new versions are picked up automatically.
 // DeepSeek on Go needs the "Global" region enabled in the OpenCode Console, hence the fallback.
 /** Models to try for learning, in order (Auto mode gets fallbacks). */
-export function learnCandidates(models, setting, chatModel) {
+// decision 650: a chat on a model of this phone is "offline, private" – with the automatic choice its words went to a
+// server's small model all the same (memories, story notes, compaction…). It does those jobs itself now, unless a model
+// is picked for them. anywhere: for something that is no chat (writing a character).
+export function learnCandidates(models, setting, chatModel, { anywhere = false } = {}) {
   if (setting && setting !== 'auto' && setting !== 'chat' && models.some((m) => m.id === setting)) return [setting];
   // Claude Code (decision 169): first, and the automatic choice after it when Claude Code cannot answer (not running…)
   if (isAgentModel(setting)) return [setting, ...learnCandidates(models, 'auto', chatModel)];
   if (setting === 'chat') return [chatModel];
+  if (!anywhere && String(chatModel || '').startsWith('local:')) return [chatModel];
   return [...learnModelRanking(models).slice(0, 2), chatModel].filter((v, i, a) => v && a.indexOf(v) === i);
 }
 
@@ -65,7 +69,8 @@ export const visibleMemories = (memories, personaId, convId = null, rp = false) 
     if (isEvent(m)) return false;
     if ((m.scope || GLOBAL) === GLOBAL) return !rp || rpGlobal;
     if (m.scope !== personaId) return false;
-    return rp ? m.conv === convId : !m.conv;
+    // one you wrote for a character yourself is known in every roleplay with it (decision 650: it was sent in none)
+    return rp ? m.conv === convId || (!m.conv && m.source === 'manual') : !m.conv;
   });
 
 const STOP = new Set(`the and for are but not you your with that this have has had was were will would can could about from they them their what when where which who how why its it's i'm don't just like into than then too very also been being does did doing out any all some more most such only own same other our his her she him she's he's there here these those over under again once off while`.split(' '));

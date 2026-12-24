@@ -108,6 +108,11 @@ VERDICT ok=9 fail=0 ALL-GOOD
 The checks are the ones that cost us days: proot actually starting, `/workspace` being the same files on
 both sides, and the `-b` mount the phone folder needs. When one fails, the line says what came back.
 
+## What has been tested, and what to test again
+
+[`docs/AUDIT.md`](AUDIT.md) lists every feature, what was tried to break it and what came of it. `node scripts/audit-stale.mjs`
+says which areas changed since they were tested; test only those, then `--mark` them.
+
 ## What still only runs in CI
 
 The APK workflow (GitHub Actions) is the release path: it fetches proot properly, signs with your

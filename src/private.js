@@ -40,9 +40,19 @@ export function privateFlags(settings, avail = {}) {
 
 // ---------- one-time codes ----------
 
-const CODE_WORDS = /(?<![\p{L}\p{N}])(?:codes?|otp|one[- ]?time|verification|verify|verifizierung|bestätigung\p{L}*|passcode|pass code|pin|2fa|mfa|tan|security code|login code|sign[- ]in code|authentication|código|codice|kod|код\p{L}*)(?![\p{L}\p{N}])/giu;
-const CODE_RX = /(?<![\d\w])(?:\d{4,8}|\d{3}[- ]\d{3}|\d{4}[- ]\d{4})(?![\d\w])/g;
+const CODE_WORDS = /验证码|驗證碼|校验码|动态码|認証|確認コード|パスワード|인증|비밀번호|(?<![\p{L}\p{N}])(?:\p{L}*codes?|otp|one[- ]?time|verification|verify|verifizierung|bestätigung\p{L}*|passcode|pass code|pin|2fa|mfa|tan|security code|login code|sign[- ]in code|authentication|código|codice|kodu?|код\p{L}*|пароль|clave|contraseña|senha|mot de passe|passwor[dt]|kennwort|hasło|token)(?![\p{L}\p{N}])/giu;
+const CODE_RX = /(?<![\d\w])(?:(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{5,10}|\d{2}[- ]\d{2}[- ]\d{2}|\d{4,8}|\d{3}[- ]\d{3}|\d{4}[- ]\d{4})(?![\d\w])/g;
 export const CODE_MASK = '[code hidden]';
+const SPLIT = '\u0001';
+/** A title and its text, looked at as one: “Your verification code” / “482913” (decision 650). → { title, text, masked } */
+export function cleanPair(title, text, n, showCodes) {
+  const a = clip(title, 100).replaceAll(SPLIT, ' ');
+  const b = clip(text, n).replaceAll(SPLIT, ' ');
+  if (showCodes) return { title: a, text: b, masked: 0 };
+  const r = maskCodes(a + SPLIT + b);
+  const [t, x = ''] = r.text.split(SPLIT);
+  return { title: t, text: x, masked: r.masked };
+}
 /**
  * Hides what looks like a one-time code: a 4–8 digit number (also 123-456 / 1234 5678) within 60 characters of a word
  * like code, OTP or verification. → { text, masked } (masked = how many were hidden)
@@ -50,6 +60,7 @@ export const CODE_MASK = '[code hidden]';
 export function maskCodes(text) {
   const s = String(text ?? '');
   const words = [...s.matchAll(CODE_WORDS)].map((m) => [m.index, m.index + m[0].length]);
+  if (/^\s*(?:[A-Z]-)?\d{4,8}\s*$/.test(s.split(SPLIT).at(-1))) words.push([0, s.length]); // nothing but a number
   if (!words.length) return { text: s, masked: 0 };
   let masked = 0;
   const out = s.replace(CODE_RX, (m, ...rest) => {
@@ -207,7 +218,8 @@ export async function runPrivateTool(name, args = {}, ctx = {}) {
     if (!allowed.length) return unavailable('No app is allowed yet: the user picks the apps whose notifications the assistant may read in Settings › Tools & agent › 🔒 Sensitive phone access.');
     const names = allowed.map((p) => priv.labels[p] || p);
     if (action === 'list') {
-      const no = await deviceOkOnce(ctx, 'notifications', `Let the assistant read your notifications from ${names.slice(0, 6).join(', ')}${names.length > 6 ? ` and ${names.length - 6} more` : ''} in this chat?\n\n(Only these apps. One-time codes ${priv.showCodes ? 'are shown – you switched that on' : 'are hidden'}. What it reads goes to your AI provider with the chat.)`, 'Allow');
+      // the apps are part of the OK: one you allow later is asked about (decision 650)
+      const no = await deviceOkOnce(ctx, `notifications of ${[...names].sort().join(', ')}`, `Let the assistant read your notifications from ${names.slice(0, 6).join(', ')}${names.length > 6 ? ` and ${names.length - 6} more` : ''} in this chat?\n\n(Only these apps. One-time codes ${priv.showCodes ? 'are shown – you switched that on' : 'are hidden'}. What it reads goes to your AI provider with the chat.)`, 'Allow');
       if (no) return no;
       let only = '';
       if (args.app) {
@@ -223,9 +235,10 @@ export async function runPrivateTool(name, args = {}, ctx = {}) {
         const lines = items.map((n, i) => {
           const ref = `n${i + 1}`;
           const label = n.label || priv.labels[n.app] || n.app;
-          const title = cleanText(n.title, 100, priv.showCodes);
-          const text = cleanText(n.text, NOTIF_CHARS, priv.showCodes);
-          masked += title.masked + text.masked;
+          const c = cleanPair(n.title, n.text, NOTIF_CHARS, priv.showCodes);
+          const title = { text: c.title };
+          const text = { text: c.text };
+          masked += c.masked;
           map.set(ref, { key: n.key, app: n.app, label, title: title.text, raw: String(n.title ?? ''), chat: String(n.chat ?? ''), group: !!n.group, canReply: !!n.canReply });
           return `${ref} · ${label} · ${stamp(n.time)}${n.ongoing ? ' · ongoing' : ''}${priv.replies && n.canReply ? ' · can reply' : ''}\n  ${title.text ? `${title.text}: ` : ''}${text.text || '(no text)'}`;
         });

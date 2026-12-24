@@ -94,3 +94,29 @@ test('a turn Claude Code took by itself with text alone stays when it ends, and 
   await expect(app.locator('.msg.assistant')).toHaveCount(2);
   await expect(app.locator('.msg.assistant').last()).toContainText('269 songs matched.');
 });
+
+// Decision 649 (owner: "It stopped responding?"): the chat of such a turn was looked for in the saved chats only, and a
+// temporary chat is not among them – its ⏳ stayed "running" and what Claude Code went on to say was dropped
+test('in a temporary chat too, the turn Claude Code takes by itself is a reply', async ({ app }) => {
+  await app.addInitScript(shell, 22062);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await app.click('#menu-btn');
+  await app.click('#drawer-temp');
+  await expect(app.locator('#temp-bar')).toBeVisible();
+  await app.click('#model-btn');
+  await app.click('#model-list .cc-model >> nth=0', { timeout: 15000 });
+  await app.fill('#input', 'bg-task');
+  await app.click('#send-btn');
+  await expect(app.locator('.msg.assistant').last()).toContainText('The search runs in the background.', { timeout: 60000 });
+  const auto = app.locator('.msg.assistant').last();
+  await expect(auto).toContainText('269 songs matched.', { timeout: 20000 });
+  await expect(auto).toContainText('Claude Code went on by itself');
+  await expect(chip(app)).toHaveText('⏳ 1 background task done');
+  await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 15000 });
+  await expect(app.locator('#temp-bar')).toBeVisible();
+  // left: it is gone, and nothing of it is written into another chat
+  await app.click('#menu-btn');
+  await app.click('#drawer-new');
+  await expect(app.locator('.msg.assistant')).toHaveCount(0);
+});

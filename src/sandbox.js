@@ -226,6 +226,22 @@ export async function deleteWorkspace(convId) {
   await forgetChat(convId).catch(() => {}); // the shell's copy: or the next command there brings every file back
 }
 
+/**
+ * Files of a merged backup into a workspace (decision 650): the newer one of each file stays, and a file only this phone
+ * has stays too. Written at once (not after the usual pause: the app starts again right after a restore).
+ */
+export async function mergeWorkspace(id, files) {
+  const w = await getWorkspaceById(id);
+  clearTimeout(saveTimers[id]);
+  delete saveTimers[id];
+  for (const [p, f] of Object.entries(files)) if (!w.files[p] || (f.mtime || 0) > (w.files[p].mtime || 0)) setKey(w.files, p, f);
+  listings.delete(id);
+  summarize(w);
+  const now = snapOf(w);
+  await workspaces.put(w);
+  savedAs.set(w, now);
+}
+
 /** The permission bits of an entry, when they are known. */
 const modeOf = (f) => (typeof f?.mode === 'number' ? { mode: f.mode & 0o777 } : {});
 
@@ -355,13 +371,13 @@ const MAX_CHECKPOINT_BYTES = 60 * 1024 * 1024;
 const MAX_STEP_BYTES = 10 * 1024 * 1024;
 const stepBytes = (steps) => [...new Set((steps || []).flatMap((s) => s.changes.map((c) => c.before)))].reduce((n, b) => n + (b?.data?.byteLength || 0), 0);
 
-/** Compare the workspace with the snapshot taken before a turn; keep what changed so it can be undone. */
+/** Compare the workspace with the snapshot taken before a turn; keep what changed so it can be undone. extra.skip(path): somebody else's change. */
 export function recordCheckpoint(w, before, extra = {}) {
   const changes = [];
   for (const p of new Set([...Object.keys(before), ...Object.keys(w.files)])) {
     const b = before[p] || null;
     const a = w.files[p] || null;
-    if (b !== a) changes.push({ path: p, before: b, kind: !b ? 'created' : !a ? 'deleted' : 'changed' });
+    if (b !== a && !extra.skip?.(p)) changes.push({ path: p, before: b, kind: !b ? 'created' : !a ? 'deleted' : 'changed' });
   }
   const phone = (extra.phone || []).filter(Boolean);
   if (!changes.length && !phone.length) return null;

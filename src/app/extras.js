@@ -225,6 +225,7 @@ async function openFiles() {
   renderPhoneBox();
   renderWsWhere();
   $('#ws-search').value = '';
+  hooks.renderGit?.();
   await renderFiles();
   openSheet('#files-sheet', true);
 }
@@ -342,7 +343,7 @@ $('#phone-menu').addEventListener('click', (e) => e.target.closest('button') && 
 hooks.openMemory = (id) => openMemory(id);
 hooks.filesChanged = () => {
   updateFilesChip();
-  if ($('#files-sheet').classList.contains('open')) renderPhoneBox();
+  if ($('#files-sheet').classList.contains('open')) (renderPhoneBox(), hooks.renderGit?.());
 };
 $('#phone-link').onclick = async () => {
   try {
@@ -370,19 +371,19 @@ $('#phone-in').onclick = async () => {
   const btn = $('#phone-in');
   btn.disabled = true;
   try {
-    const w = await loadWs(state.current.id);
     const files = (await listFolder(f, '', true, 1000)).filter((e) => !e.isDir);
     if (!files.length) return toast('That folder is empty');
     if (files.length > 300 && !confirm(`${files.length} files – copy only the first 300?`)) return;
     let n = 0;
-    for (const e of files.slice(0, 300)) {
-      btn.textContent = `📥 ${++n}/${Math.min(files.length, 300)}`;
-      wsPut(w, e.path, await readPhoneFile(f, e.path));
-    }
-    saveWorkspace(w);
-    toast(`Copied ${n} file${n === 1 ? '' : 's'} into this chat`);
-    openFiles();
-    updateFilesChip();
+    // asks before it replaces a file of the chat, as the file manager does (decision 650)
+    const items = files.slice(0, 300).map((e) => ({
+      dest: e.path,
+      read: () => {
+        btn.textContent = `📥 ${++n}/${Math.min(files.length, 300)}`;
+        return readPhoneFile(f, e.path);
+      },
+    }));
+    if (await hooks.copyIntoChat(items)) openFiles();
   } catch (e) {
     toast('Could not copy: ' + e.message, 5000);
   } finally {
@@ -428,9 +429,17 @@ function showPreviewText(name, t, note = '') {
 
 let viewing = null; // { name, bytes, path? (workspace path → deletable) }
 const setViewing = (v) => (viewing = v);
+/** The chat of the file on screen is locked again: the file goes, too (decision 650). */
+hooks.closeShutPreview = () => {
+  const c = viewing?.convId && state.convs?.find((x) => x.id === viewing.convId);
+  if (!c || !chatShut(c)) return;
+  viewing = null;
+  openSheet('#preview-sheet', false);
+};
 async function openWsFile(path, convId = state.current.id) {
-  path = cleanPath(path) || path; // tools report "/workspace/output/x.jpg"; the files are kept as "output/x.jpg"
   const w = await loadWs(convId);
+  // tools report "/workspace/output/x.jpg"; the files are kept as "output/x.jpg". One listed as workspace/a.txt is itself (decision 650)
+  if (!w.files[path]) path = cleanPath(path) || path;
   const f = w.files[path];
   if (!f) return toast('That file no longer exists');
   viewing = { name: path, bytes: f.data, path, convId };
@@ -992,8 +1001,10 @@ $('#mem-tidy').onclick = async () => {
   const model = pickLearnModel(state.models, pref('learnModel'), state.settings.model);
   try {
     const plan = { merge: [], remove: [] };
-    for (let i = 0; i < facts.length; i += 60) {
-      const part = await tidyMemories(state.settings, { model, items: facts.slice(i, i + 60).map((m) => ({ id: m.id, text: m.text })), sessionId: 'tidy-' + Date.now() });
+    // each roleplay on its own: what one knows is not the other's (decision 650)
+    const parts = [...new Set(facts.map((m) => m.conv || ''))].map((c) => facts.filter((m) => (m.conv || '') === c)).filter((l) => l.length > 1).flatMap((l) => Array.from({ length: Math.ceil(l.length / 60) }, (_, i) => l.slice(i * 60, i * 60 + 60)));
+    for (const some of parts) {
+      const part = await tidyMemories(state.settings, { model, items: some.map((m) => ({ id: m.id, text: m.text })), sessionId: 'tidy-' + Date.now() });
       plan.merge.push(...part.merge);
       plan.remove.push(...part.remove);
     }
@@ -1188,6 +1199,9 @@ if (Capacitor.isNativePlatform()) {
       } catch {
         /* no browser */
       }
+      // what lies over everything: Back went to the sheet or the reply under it, or left the app (decision 650)
+      if (!$('#pty-view').hidden) return $('#pty-close').click();
+      if (!$('#voice-mode').hidden) return $('#vm-end').click();
       if (hooks.leaveAppPage?.()) return; // an MCP server's page on the full screen (decision 620)
       if (closeInfo()) return; // an ⓘ bubble
       if (hooks.closeWho?.()) return; // who's who (decision 523)
@@ -1244,7 +1258,7 @@ async function openExternal(url) {
 async function checkForUpdate({ manual = false } = {}) {
   const status = $('#update-status');
   const mine = await appBuild();
-  if (!manual && (!mine || !pref('updateCheck') || !state.settings.ghToken)) return;
+  if (!manual && (!mine || !pref('updateCheck'))) return;
   const last = cache('updateCheckedAt') || 0;
   if (!manual && Date.now() - last < 30 * 60e3) return; // at most every 30 minutes (on start and when the app comes back)
   if (manual) status.textContent = 'Checking…';

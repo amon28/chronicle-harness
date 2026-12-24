@@ -1,7 +1,7 @@
 // One small editor for two kinds of user rules: 🔁 regex scripts (roleplay) and 🪝 hooks (agent).
 import { saveSettings } from '../store.js';
 import { applyRegexScripts, compileFind, newRegexScript } from '../regexscripts.js';
-import { HOOK_EVENTS, newHook } from '../hooks.js';
+import { HOOK_EVENTS, matcherOf, newHook } from '../hooks.js';
 import { PERMISSION_TOOLS } from '../permissions.js';
 import { openSheet } from './chatlist.js';
 import { $, el, personas, state } from './core.js';
@@ -93,7 +93,7 @@ function regexCard(r, i) {
   const test = input('', () => upd(), { placeholder: 'Try it: type a sample message here' });
   const upd = () => {
     const bad = r.find && !compileFind(r.find);
-    preview.textContent = bad ? '⚠ That pattern is not a valid regex.' : test.value ? '→ ' + applyRegexScripts(test.value, [{ ...r, enabled: true }], { who: (r.on || ['ai'])[0], stage: r.stage || 'save', personaId: r.personaId || null }) : '';
+    preview.textContent = bad ? '⚠ That pattern is not a valid regex, or one that would freeze the app, so the rule does nothing.' : test.value ? '→ ' + applyRegexScripts(test.value, [{ ...r, enabled: true }], { who: (r.on || ['ai'])[0], stage: r.stage || 'save', personaId: r.personaId || null }) : '';
   };
   const who = el('div', 'row gap-sm');
   const on = new Set(r.on || ['ai']);
@@ -123,18 +123,22 @@ function regexCard(r, i) {
 function hookCard(h, i) {
   const card = el('div', 'rule-card');
   const row = el('div', 'row gap-sm');
-  const matcher = input(h.matcher, (v) => (h.matcher = v), { placeholder: 'Tools (regex), e.g. write_file|edit_file – empty = all', mono: true });
+  const bad = el('div', 'hint rule-bad', '⚠️ This filter cannot be read as a pattern, so the hook does not run for any tool.');
+  const check = () => (bad.hidden = !/tool/.test(h.event || 'post_tool') || !!matcherOf(h.matcher));
+  const matcher = input(h.matcher, (v) => ((h.matcher = v), check()), { placeholder: 'Tools (regex), e.g. write_file|edit_file – empty = all', mono: true });
   matcher.hidden = !/tool/.test(h.event);
   row.append(
     select(HOOK_EVENTS, h.event || 'post_tool', (v) => {
       h.event = v;
       matcher.hidden = !/tool/.test(v);
+      check();
     }),
     el('span', 'hint inline', 'timeout s'),
     input(String(h.timeout ?? 60), (v) => (h.timeout = Math.max(1, Math.min(600, Number(v) || 60))), { type: 'number' }),
   );
   row.lastChild.classList.add('num');
-  card.append(head(h, i), row, matcher, input(h.command, (v) => (h.command = v), { placeholder: 'Shell command, e.g. npx prettier -w "$(echo $TOOL_ARGS | jq -r .path)"', mono: true, multiline: true, rows: 3 }));
+  check();
+  card.append(head(h, i), row, matcher, bad, input(h.command, (v) => (h.command = v), { placeholder: 'Shell command, e.g. npx prettier -w "$(echo $TOOL_ARGS | jq -r .path)"', mono: true, multiline: true, rows: 3 }));
   return card;
 }
 

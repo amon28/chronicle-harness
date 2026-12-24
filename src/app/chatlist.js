@@ -1151,6 +1151,8 @@ $('#cm-lock').onclick = async () => {
 };
 hooks.lockChanged = () => {
   if (menuConv && chatShut(menuConv)) openSheet('#chat-menu', false);
+  hooks.filesLocked?.(); // Files on a locked chat, and its file on screen (decision 650)
+  hooks.closeShutPreview?.();
   convListChanged();
   updateShortcuts();
   hooks.syncWakePlan?.(); // what Android says when it could not run a task

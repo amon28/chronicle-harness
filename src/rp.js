@@ -37,13 +37,13 @@ function hash(str) {
   return h >>> 0;
 }
 
-function roll(spec) {
+function roll(spec, rnd = Math.random) {
   const m = String(spec).trim().match(/^(\d*)d(\d+)([+-]\d+)?$/i) || String(spec).trim().match(/^()(\d+)()$/);
   if (!m) return spec;
   const n = Math.min(100, Number(m[1] || 1));
   const sides = Math.max(1, Number(m[2]));
   let t = 0;
-  for (let i = 0; i < n; i++) t += 1 + Math.floor(Math.random() * sides);
+  for (let i = 0; i < n; i++) t += 1 + Math.floor(rnd() * sides);
   return String(t + Number(m[3] || 0));
 }
 
@@ -76,7 +76,11 @@ export function expandMacros(text, ctx = {}) {
   out = out.replace(/\{\{\/\/[\s\S]*?\}\}/g, '');
   // the date/time ones are slow to format, so they're only worked out when the text uses them
   let nowD = null;
-  const now = () => (nowD ||= new Date());
+  const now = () => (nowD ||= ctx.steady ? new Date(ctx.steady) : new Date());
+  // ctx.steady (a time): the text goes to an agent's session once and is compared with what it has at every message – by
+  // chance and by the clock it was another one each time, and the session was copied for it (decision 650)
+  let drawn = 0;
+  const rnd = ctx.steady ? () => (hash(`${ctx.seed || ''}:${ctx.steady}:${drawn++}:${text}`) % 100003) / 100003 : Math.random;
   const simple = {
     char: ctx.char,
     user: ctx.user,
@@ -158,14 +162,14 @@ export function expandMacros(text, ctx = {}) {
     const k = name.toLowerCase();
     if (k === 'random' && arg != null) {
       const opts = splitArgs(arg);
-      return opts[Math.floor(Math.random() * opts.length)].trim();
+      return opts[Math.floor(rnd() * opts.length)].trim();
     }
     if (k === 'pick' && arg != null) {
       // stable for this chat and position
       const opts = splitArgs(arg);
       return opts[hash(`${ctx.seed || ''}:${pickN++}:${arg}`) % opts.length].trim();
     }
-    if (k === 'roll' && arg != null) return roll(arg);
+    if (k === 'roll' && arg != null) return roll(arg, rnd);
     // chat variables (SillyTavern): {{setvar::name::value}} {{getvar::name}} {{addvar::name::n}} {{incvar::name}} {{decvar::name}},
     // and the same with "global" for variables shared by all chats. Setting returns nothing; the store is the caller's object.
     const vm = /^(set|get|add|inc|dec)(global)?var$/.exec(k);

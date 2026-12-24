@@ -109,7 +109,13 @@ function slashMatches() {
     if (twin) all.push(twin); // right under Chronicle's, so the two are seen together
   }
   all.push(...ccItems.filter((c) => !all.includes(c)));
-  return all.filter((s) => s.cmd.toLowerCase().startsWith(q) || s.title.toLowerCase().includes(q));
+  // the command you typed, then those that begin so, then those only described with it: Enter takes the first (decision 650)
+  const rank = (s) => (s.cmd.toLowerCase() === q ? 0 : s.cmd.toLowerCase().startsWith(q) ? 1 : s.title.toLowerCase().includes(q) ? 2 : 3);
+  return all
+    .map((s) => [rank(s), s])
+    .filter(([r]) => r < 3)
+    .sort((a, b) => a[0] - b[0])
+    .map(([, s]) => s);
 }
 function hideSlash() {
   $('#slash-menu').hidden = true;
@@ -306,10 +312,13 @@ function editSnippet(s) {
 }
 $('#snip-new').onclick = () => editSnippet(null);
 guardBack('#snip-back', '#snip-editor', openSnippets);
+/** Commands the app takes before a snippet: one of that name never ran (decision 650). /review and /best go to the snippet. */
+const APP_COMMANDS = ['impersonate', 'compact', 'voice', 'polish', 'unpolish', 'guide', 'imagine', 'learn', 'cards', 'council', 'recap', 'btw', 'plan', 'goal'];
 $('#snip-save').onclick = () => {
   const cmd = $('#snip-cmd').value.trim().replace(/^\//, '').replace(/[^\w-]/g, '');
   if (!cmd) return toast('Give it a command name, e.g. "fix"');
   if (state.settings.snippets.some((x) => x.cmd.toLowerCase() === cmd.toLowerCase() && x.id !== snipDraft.id)) return toast(`/${cmd} already exists`);
+  if (APP_COMMANDS.includes(cmd.toLowerCase())) return toast(`/${cmd} is a command of the app – give yours another name`, 4000);
   const text = $('#snip-text').value;
   if (!text.trim()) return toast('Write the snippet text');
   const s = { ...snipDraft, cmd, title: $('#snip-title').value.trim() || cmd, text, send: $('#snip-send').checked, bar: $('#snip-bar').value || undefined };

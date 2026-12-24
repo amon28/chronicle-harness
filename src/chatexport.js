@@ -166,6 +166,9 @@ export function changedCharacters(data, personas = []) {
   return out;
 }
 
+/** A message of a file somebody else may have changed: its words are text or a list of parts, or the chat could not be opened (decision 650). */
+const readable = (m) => (m.content == null || typeof m.content === 'string' || Array.isArray(m.content) ? m : { ...m, content: typeof m.content === 'object' ? JSON.stringify(m.content) : String(m.content) });
+
 /**
  * Plan an import, without changing anything. ctx: { personas, userPersonas, lorebooks, newId(), newPersonaId(),
  * newMemoryId(), now, choices? }. choices: what you said about a changed character, by id – 'mine' (use the one here),
@@ -266,9 +269,9 @@ export function planChatImport(data, ctx) {
     createdAt: Number(src.createdAt) || now,
     updatedAt: Number(src.updatedAt) || Number(src.createdAt) || now,
     personaId: pid(src.personaId),
-    messages: src.messages.map((m) => {
+    messages: src.messages.filter((m) => m && typeof m === 'object').map(readable).map((m) => {
       const x = { ...m, ...(m.personaId ? { personaId: pid(m.personaId) } : {}) };
-      if (Array.isArray(m.alts)) x.alts = m.alts.map((a) => (a && a.personaId ? { ...a, personaId: pid(a.personaId) } : a));
+      if (Array.isArray(m.alts)) x.alts = m.alts.filter((a) => a && typeof a === 'object').map(readable).map((a) => (a.personaId ? { ...a, personaId: pid(a.personaId) } : a));
       for (const k of MSG_LOCAL) delete x[k];
       return x;
     }),

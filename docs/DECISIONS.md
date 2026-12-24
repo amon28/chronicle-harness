@@ -12954,3 +12954,47 @@ Which of the three it was on the phone is not known.
 **How it was checked:** eslint; a new unit test with a file that is not there, which fails on the code before; 60 reports in a row while thousands of programs started and ended: none empty.
 
 **Not tested on a phone:** it.
+
+## 649. In a temporary chat, what an agent said after its reply was lost
+
+**Asked:** (two screenshots of a temporary chat on Claude Code: 13 steps, "… Writing it up now~", then nothing) "It stopped responding?"
+
+**Found:** an agent can end its reply while a helper or a command of its own still runs, and go on by itself when that is done (decision 284). The chat for that was looked for by its session in the saved chats, and a temporary chat is not among them, nor is one not saved yet. So what came after went nowhere, without a word. That fits the screenshots; whether it is what happened there cannot be seen from them (a model can also end its turn too early).
+
+The same look-up:
+- answered a permission question of such work "cancelled" without showing it;
+- left the ⏳ chip at "running";
+- let Stop in the notification pass over background work of a temporary chat;
+- did not count a reply in a temporary chat when an agent was asked to be idle (its update, its storage, its commands).
+
+**Changed:** one look-up in `core.js` (`openChats`, `chatById`), which has the chat on screen too, used in all of these. The memory report names such a chat "a temporary chat", not by its title.
+
+**How it was checked:** eslint; all unit tests; a new browser test in `ccbg.spec.js` (a command left running in a temporary chat, whose end brings a reply), which fails on the code before; ccbg and temp588. The browser tests of the three agents and what goes with them: 127 passed, 1 failed (`ccresume`, Retry after a restart), which fails now and then on the code before too (2 of 14 runs); looked at in the audit after this.
+
+**Not tested on a phone:** any of it.
+
+## 650. Every feature tested, and 145 findings fixed
+
+**Asked:** "Audit our every feature. Like this button does this and this, or this feature shows this and does this. Then try many ways to break it or how it would break. Sending subagents will be faster to do this. […] Document it too. So next time we can know that we already done this kind of test so next time we won't repeat."
+
+**Done:** a list of all 1,269 controls and settings pages, split into 12 areas; one helper per area wrote down what each thing does, tried to break it, and gave a failing test for what broke. I checked each finding in the code and fixed it. The record is in `docs/AUDIT.md` (one page per area in `docs/audit/`), and `scripts/audit-stale.mjs` says which areas have changed since, so the next audit tests only those.
+
+**Found and changed** (each page has all of them; the serious ones):
+- **Backup and data:** "Replace everything" that failed part of the way had already deleted what was on the phone; Merge deleted files that were only here, replaced good ones with nothing and took a chat's lock off; sharing into a chat erased what was typed. The automatic look for a new version never ran without a GitHub sign-in; now it does (at most every 30 minutes at a start).
+- **On-device chats:** compacting and learning sent the conversation to a server. They now use the chat's own model, unless a model is picked for it. An endpoint on your own PC still uses the automatic model.
+- **Claude Code:** several ways in which the next message sent the whole chat again (the app closed during a reply, Stop before a retry went out, `!command`, …), and a chat that stayed broken after its Claude Code died. The session is now told apart by a real hash, an open turn is remembered over a restart, and a lost session is opened again.
+- **What is asked first:** Git settings that run a program, everyday ways to delete or overwrite phone files, commands on a PC in Auto, a data-carrying address in the browser's `steps`, `api_request` with `save_to`. Skip on a plan was an approval. The GitHub sign-in went to any server whose address was typed under Files › Git. Commands for a paused PC ran on another one, and two chats clicked by each other's screenshots.
+- **What is written over:** files copied from Linux or brought into a chat replaced others without asking; Undo took back another chat's changes; Git › Restore lost what was not committed.
+- **Roleplay and memory:** a memory added for a character was never sent; a retried reply stayed in the scene sheet; a failed Rebuild threw the story memory away; one bad pattern in a lorebook froze the app.
+- **Mods:** a mod (or a `run_script`) without a network permission could send words out by leaving its page. Both now run in a frame inside a frame that may load nothing, as stages do. A mod with an endless loop froze the app at every start: what is starting is noted first, and if the app never got past it, that mod is off at the next start, with a word about it. Of several that were starting, each is then started alone. A call to a mod that freezes counts too; an app that went to the background does not.
+- **Look:** warnings in the light theme, words on the orange to cyan accents, buttons cut off with the largest text, Back in the terminal and voice mode, two chats that end in the background (only the last was notified).
+
+Also from the "odd" rows: a question before sharing, a text message, an email or a changed app setting shows up to 1,500 characters and says how many are left out (300, 300, none and 160 before); a limit typed as "0,5" is a half, not 5; a negative reply size is not sent; a group whose members were all deleted says so; at most 6 toasts from a mod in 10 seconds; a mod gets nothing of a locked chat.
+
+**You will notice:** a chat that reads notifications asks once more after the list of apps changed; addresses at `ts.net` are asked about, unless they are a connected PC; the OK for a PC's screen and for the list of apps is under 🔓; `mod.storage` refuses a `Map`, `Set` or `Blob` (their size was not counted).
+
+**Not done:** the other "odd" rows (for instance: Storage names only the owner of a shared workspace; dropped request parameters of an endpoint never come back; MCP servers and PCs are deleted without a question; a goal cleared while it is split into steps shows a raw error). Nothing was tried with real models or accounts.
+
+**How it was checked:** eslint; all unit tests (3,214 passed, 1 skipped); all 1,152 browser tests: 1,148 passed, 1 skipped, 3 failed. Two of those three measure speed and passed alone; the third (`ondevice.spec.js`, a LoRA by name) looked for a message that the next one covered 34 ms later, and now waits for it. After that run `src/mods.js` changed in one line (a mod that answered is not blamed): the unit tests and the browser tests of mods ran again. No Java changed.
+
+**Not tested on a phone:** any of it.

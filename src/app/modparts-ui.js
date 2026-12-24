@@ -7,6 +7,7 @@ import { stageDocument } from '../stages.js';
 import { parseTracker } from '../tracker.js';
 import { conversations } from '../store.js';
 import { chooseOne } from './choose.js';
+import { chatShut } from './lock-ui.js';
 import { loadMessages, messagesLoaded, openSheet, persist } from './chatlist.js';
 import { $, chatPersona, convIsRp, el, hooks, renderMarkdown, state, toast, uid, userName } from './core.js';
 import { modHost } from './modhost.js';
@@ -256,6 +257,7 @@ hooks.modApp = async (manifest, what, args, at = null) => {
     if (!state.runs?.has(conv.id)) persist(conv); // (a reply being written is saved with it)
     return true;
   }
+  if (conv !== state.current && chatShut(conv)) throw new Error('That chat is locked');
   const rp = convIsRp(conv);
   const me = chatPersona(conv);
   if (what === 'chat.info') return { id: conv.id, title: conv.title || '', roleplay: rp, model: conv.model || state.settings.model || '', persona: { id: me?.id || '', name: me?.name || '' }, messages: conv.messages.length };
@@ -269,7 +271,7 @@ hooks.modApp = async (manifest, what, args, at = null) => {
   }
   if (what === 'chat.send') {
     if (!args.trim()) throw new Error('mod.chat.send needs a text');
-    if (!(state.convs || []).some((c) => c.id === conv.id)) throw new Error('This chat has no message yet: put the text in the box (mod.chat.insert) and let the user send it');
+    if (!conv.messages.some((m) => !m.greeting)) throw new Error('This chat has no message yet: put the text in the box (mod.chat.insert) and let the user send it');
     hooks.sendToChat(conv.id, args.slice(0, 20000));
     return true;
   }

@@ -2,7 +2,7 @@
 // picks by RAM, resumable checked downloads with progress, delete, "use in this chat", and making images on the phone.
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { $, el, hooks, iconOnly, state, toast } from './core.js';
-import { openSheet, persist } from './chatlist.js';
+import { chatDeleted, openSheet, persist } from './chatlist.js';
 import { sumProgress } from '../worknotice.js';
 import { saveSettings } from '../store.js';
 import { refreshModels, updateModelUI } from './composer.js';
@@ -284,13 +284,23 @@ function upRow(u) {
   return r;
 }
 
+/** Why a model cannot be taken off the phone right now, or ''. */
+const inUseNow = (m) => {
+  if (m.engine === 'asr') return ''; // (removeModel asks the transcriber)
+  if (isText(m) || m.engine === 'helper' || m.engine === 'vision') return localBusy() ? 'A model on this phone is writing – wait for it, or stop it first.' : '';
+  return generating ? 'A picture is being made – wait for it, or stop it first.' : '';
+};
 async function remove(m) {
+  const busy = inUseNow(m); // said before the question, and nothing is broken off (decision 650)
+  if (busy) return toast(busy, 4000);
   // a helper serves every Gemma 4 model of its size (347 review): said before it goes
   if (!confirm(`Delete ${m.name} from this phone (${fmtBytes(m.size)})?${m.engine === 'vision' ? ' The models it fits then no longer read pictures.' : m.engine === 'helper' ? (m.custom ? ` The models from ${m.repo} then write without it.` : ' Every Gemma 4 model of its size then writes without it.') : ''}`)) return;
   await removeModel(m);
 }
 /** A model taken off the phone with everything that goes with it (asked first by the caller). → false when it could not go now */
 async function removeModel(m) {
+  const busy = inUseNow(m);
+  if (busy) return toast(busy, 4000), false;
   const nb = IMAGE_MODELS.includes(m) && device ? npuBuild(m, device) : null;
   if (nb && progress.has(nb.id)) await Store?.cancel({ id: nb.id }).catch(() => {}); // its NPU build, half-way
   if (m.engine === 'asr') {
@@ -2042,6 +2052,7 @@ async function ultrafixPicture(r, m, { prompt = '', negative = '', settings = {}
 
 /** A picture into a chat's workspace: images/image-<seed>.png (-2, -3… for the same seed again; -4x.jpg upscaled). → its path */
 async function keepInWorkspace(convId, b64, seed, workspace = null, { suffix = '', ext = 'png' } = {}) {
+  if (chatDeleted(convId)) return ''; // left (a temporary chat) or deleted while it was made: its files are gone, and stay gone (decision 650)
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
@@ -2834,13 +2845,14 @@ function ultrafixBox(r, m, prompt) {
 async function addToChat(url, prompt, m, r) {
   const conv = state.current;
   if (!conv) return;
+  if (state.runs.has(conv.id)) return toast('Wait for the reply to finish'); // put after it, the reply stood still on screen (decision 650)
   // made while another chat (or an empty one) was on screen: the file goes into this chat's workspace now
   if (r.convId !== conv.id) {
     r.saved = await keepInWorkspace(conv.id, url.split(',')[1] || '', r.seed, null, r.upscaled ? { suffix: r.ultrafixed ? '-4x-fix' : '-4x', ext: 'jpg' } : {}).catch(() => '');
     r.convId = r.saved ? conv.id : '';
   }
   if (r.upscaled) url = await chatCopy(url);
-  conv.messages.push({ role: 'assistant', content: `🎨 *${prompt.replace(/[*_]/g, '')}*`, at: Date.now(), model: `${m.name} (on this phone)`, shownImages: [{ shown: [{ url, name: picName(r), path: r.saved || '' }], caption: `${r.width}×${r.height} · ${r.steps} steps · CFG ${r.cfg} · seed ${r.seed}${r.upscaled ? ' · 4× sharper' : ''}${r.ultrafixed ? ' · UltraFix' : ''}` }], imagined: { prompt, model: m.id, seed: r.seed, width: r.width, height: r.height, steps: r.steps, cfg: r.cfg, sampler: r.sampler, ...(r.change != null ? { change: r.change } : {}), ...(r.upscaled ? { upscaled: true } : {}), ...(r.ultrafixed ? { ultrafixed: true } : {}) } });
+  conv.messages.push({ role: 'assistant', content: `🎨 *${prompt.replace(/[*_]/g, '')}*`, at: Date.now(), model: `${m.name} (on this phone)`, ...(conv.acp ? { acpAside: true } : {}), shownImages: [{ shown: [{ url, name: picName(r), path: r.saved || '' }], caption: `${r.width}×${r.height} · ${r.steps} steps · CFG ${r.cfg} · seed ${r.seed}${r.upscaled ? ' · 4× sharper' : ''}${r.ultrafixed ? ' · UltraFix' : ''}` }], imagined: { prompt, model: m.id, seed: r.seed, width: r.width, height: r.height, steps: r.steps, cfg: r.cfg, sampler: r.sampler, ...(r.change != null ? { change: r.change } : {}), ...(r.upscaled ? { upscaled: true } : {}), ...(r.ultrafixed ? { ultrafixed: true } : {}) } });
   persist(conv);
   rerenderLast();
   openSheet('#models-sheet', false);
@@ -3190,7 +3202,7 @@ $('#od-own-convert').onclick = () => ownForm('convert');
 $('#od-own-zip').onclick = () => ownForm('zip');
 $('#od-emb-btn').onclick = () => showEmbeddings();
 
-$('#od-generate').onclick = () => !generating && generate();
+$('#od-generate').onclick = () => (generating ? toast('A picture is being made already (by a chat) – wait for it') : generate());
 $('#od-gen-cancel').onclick = () => {
   stopBatch = true;
   genAbort?.abort();

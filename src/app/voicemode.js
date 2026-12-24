@@ -27,6 +27,7 @@ const level = (x) => ui().style.setProperty('--vm-level', String(x));
 
 async function turn() {
   if (!V.active) return;
+  if (document.hidden) return show('paused', ''); // not on screen: the microphone stays closed (decision 650)
   show('listening', '');
   let text = '';
   try {

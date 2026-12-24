@@ -323,7 +323,7 @@ Shows a short text (40 characters) in a chip beside the message box. Pass `''` t
 `toast` shows a message at the bottom of the screen. `log` writes to the mod's log (Mods screen › the mod › Source & logs, live). `console.log` and every error go there too, errors with the line of your code. An assistant reads it with `read_mod` and `logs: true`.
 
 ### `mod.storage` (needs `storage`)
-`await mod.storage.get(key)` → value or `null` · `await mod.storage.set(key, value)` · `await mod.storage.remove(key)`. Values must be JSON. 256 KB per mod.
+`await mod.storage.get(key)` → value or `null` · `await mod.storage.set(key, value)` · `await mod.storage.remove(key)`. Values must be JSON: texts, numbers, lists and plain objects. A `Map`, a `Set` or a `Blob` is refused. 256 KB per mod.
 
 ### `mod.fetch(url, { method, headers, body })` (needs `net:host`)
 Returns `{ status, ok, body }` where `body` is text (`text` is the same). `https://` only; addresses on your phone or home network are refused; no cookies are sent; responses over 2 MB are cut.
@@ -381,12 +381,14 @@ The most used, with their main arguments (`?` = may be left out). Others: ask fo
 | `mod.storage` | 256 KB in all |
 | `mod.state` | 20,000 characters per reply |
 | a page (`{ html }`) | 400,000 characters |
-| `mod.status` / `mod.toast` / a line of `mod.log` | 40 / 200 / 500 characters; the last 200 lines are kept |
+| `mod.status` / `mod.toast` / a line of `mod.log` | 40 / 200 / 500 characters; at most 6 toasts in 10 seconds (the rest go to the log); the last 200 lines are kept |
 | `{ block }` / `{ ask }` of a guard | 2,000 / 1,000 characters |
 | `afterTool`'s result | 60,000 characters |
 | messages `beforeRequest` adds | 10 at each end, 40,000 characters each |
 | names | tool 2–41, command, block and service 2–31, button and panel 1–31 characters; a button's label 30 |
 | the code | 400 KB |
+
+A mod whose code never ends (`while (true)`) freezes the app. It is then off at the next start, and the app says so.
 
 ---
 

@@ -167,7 +167,7 @@ async function compare(conv) {
     take.onclick = () => takeOver(conv, c, i + 1).catch((e) => toast(`Not taken: ${e?.message || e}`, 6000));
     const see = el('button', 'ghost-btn small', 'Open its chat');
     see.onclick = () => (openSheet('#tries-sheet', false), selectConv(id));
-    row.append(take, see);
+    row.append(...(conv.tries.taken ? [] : [take]), see);
     card.append(row);
     box.append(card);
   }
@@ -182,7 +182,7 @@ async function takeOver(conv, c, i) {
   const changes = sessionChanges(from);
   const lost = clashes(changes, ws.files);
   if (lost.length && !(await confirmSheet('Write over newer files?', `Changed in this chat since the attempts began:\n${lost.slice(0, 12).join('\n')}${lost.length > 12 ? `\n… and ${lost.length - 12} more` : ''}\n\nTaking try ${i} puts its versions in their place. ↩ Undo brings them back.`, 'Take it anyway'))) return;
-  if (state.runs.has(conv.id) || !conv.tries) return; // a reply began, or it was taken, while the question was open
+  if (state.runs.has(conv.id) || !conv.tries || conv.tries.taken) return; // a reply began, or it was taken, while the question was open
   const before = snapshotFiles(ws);
   for (const ch of changes) {
     const f = from.files[ch.path];
@@ -197,6 +197,7 @@ async function takeOver(conv, c, i) {
     last.checkpoint = { id: ck.id, count: ck.changes.length, created: count('created'), changed: count('changed'), deleted: count('deleted'), phone: 0, files: changeList(ck.changes, ws.files, diff) };
   }
   conv.messages.push(...msgs);
+  conv.tries.taken = true; // also when the question below is closed: not a second time (decision 650)
   await persist(conv);
   openSheet('#tries-sheet', false);
   if (state.current === conv) renderMessages();

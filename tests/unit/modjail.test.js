@@ -2,6 +2,7 @@
 // MessagePort it handed to the frame's own page, so a page the frame was navigated to can neither call the app nor
 // receive what the app sends; a frame that leaves its page stops the mod. And a mod's request is checked on every
 // redirect hop (host permission, private addresses), dropping credentials when the origin changes.
+import { pageIn } from './modvm.js';
 import { describe, it, expect, afterEach } from 'vitest';
 import vm from 'node:vm';
 import { ModInstance, modFetch } from '../../src/mods.js';
@@ -55,7 +56,7 @@ function fakeDom() {
       frames.push(frame);
       return frame;
     },
-    body: { append: (f) => f.run(f.srcdoc) },
+    body: { append: (f) => f.run(pageIn(f.srcdoc)) },
   };
   return { win, document, frames };
 }

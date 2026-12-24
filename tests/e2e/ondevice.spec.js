@@ -343,6 +343,7 @@ test.describe('a chat model draws with the phone (decision 298)', () => {
     await openOnDevice(app);
     await app.click('#models-sheet .od-tab[data-tab="image"]');
     await app.locator('.od-row[data-id="sd-anythingv5"] .od-acts .ghost-btn').click();
+    await expect(app.locator('#toast')).toContainText('Anything V5 is ready'); // (or its word comes over the next one)
     await app.click('#od-own-zip');
     const form = app.locator('#od-own-form');
     await form.locator('.od-own-name').fill('Nova LoRA');

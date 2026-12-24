@@ -29,7 +29,10 @@ const http = httpClient(bytesRequest);
 const token = () => (state.settings.githubToken || state.settings.ghToken || '').trim();
 // decision 505: a GitHub App sign-in lasts 8 hours and was renewed only before a Linux command – Push / Pull / Clone
 // here sent the expired one
-async function liveToken() {
+// only for GitHub (decision 650): it went to any server whose address was typed here, once that asked for a sign-in
+const onGithub = (url) => /^https:\/\/([^@/]*@)?(www\.)?github\.com\//i.test(String(url || ''));
+async function liveToken(url) {
+  if (!onGithub(url)) return '';
   const why = await freshGithub();
   if (why) throw new Error(why.replace(/: ask the user to sign in again/, ' – sign in again'));
   return token();
@@ -46,14 +49,17 @@ async function repoFor(conv) {
 }
 const status = (t) => ($('#git-status').textContent = t);
 
+let shownFor = ''; // the workspace the part shows
 async function render() {
   const conv = state.current;
   if (!conv) return;
   const { r } = await repoFor(conv);
+  if (state.current !== conv) return;
   $('#git-auto').checked = !!conv.git?.auto;
   $('#git-linux').hidden = !canUseShell(); // the chat's Linux folder: shown on request (decision 288)
   const log = await r.log(15);
   const remote = await r.remote().catch(() => '');
+  if (state.current !== conv) return;
   if (remote && !$('#git-remote').value) $('#git-remote').value = remote;
   $('#git-sum').textContent = r.has() ? `· ${log.length}${log.length === 15 ? '+' : ''} commit${log.length === 1 ? '' : 's'}${remote ? ' · ' + remote.replace(/^https:\/\/(www\.)?/, '').replace(/\.git$/, '') : ''}` : '· off';
   await renderMerge(conv, r);
@@ -85,7 +91,18 @@ async function render() {
     box.append(row);
   }
 }
-hooks.renderGit = render;
+/** 📁 opened (or a reply changed files): another chat's history, address and changes do not stay there (decision 650). */
+hooks.renderGit = () => {
+  const key = state.current ? wsKey(state.current.id) : '';
+  if (key !== shownFor) {
+    shownFor = key;
+    $('#git-remote').value = '';
+    status('');
+    for (const id of ['#git-log', '#git-sum', '#ws-changes-box']) $(id).replaceChildren();
+    $('#git-auto').checked = false;
+  }
+  if ($('#git-box').open) render().catch(() => {});
+};
 
 // ---------- a pull that met new commits on both sides (decision 611) ----------
 const NOTE = { both: (f) => `both changed the same lines (${f.n || 1} place${f.n > 1 ? 's' : ''})`, 'we-deleted': () => 'deleted here, changed there – it is back for now', 'they-deleted': () => 'changed here, deleted there – it is kept for now', binary: () => 'not a text: this chat’s version is kept' };
@@ -268,7 +285,7 @@ $('#git-clone').onclick = async () => {
     const { r, w } = await repoFor(conv);
     if (Object.keys(w.files).length || r.has()) throw new Error('Clone into a chat whose workspace is empty (start a new chat for it)');
     status('Cloning…');
-    await r.clone(url, { http, token: await liveToken(), onProgress: (p) => status(`Cloning… ${p.phase}${p.total ? ` ${Math.round((p.loaded / p.total) * 100)}%` : ''}`) });
+    await r.clone(url, { http, token: await liveToken(url), onProgress: (p) => status(`Cloning… ${p.phase}${p.total ? ` ${Math.round((p.loaded / p.total) * 100)}%` : ''}`) });
     saveWorkspace(w);
     filesReplaced(conv);
     await saveStore(conv.id);
@@ -284,14 +301,14 @@ $('#git-clone').onclick = async () => {
 $('#git-push').onclick = async () => {
   const conv = state.current;
   try {
-    if (!token()) throw new Error('Pushing needs a GitHub token – Settings › Connections › GitHub (a token with repo access)');
     const url = remoteUrl();
+    if (onGithub(url) && !token()) throw new Error('Pushing needs a GitHub token – Settings › Connections › GitHub (a token with repo access)');
     const { r } = await repoFor(conv);
     if (!r.has()) throw new Error('Turn on the history first (nothing has been committed)');
     await r.commitAll('Changes', { author: who() });
     if ((await r.remote()) !== url) await r.addRemote(url);
     status('Pushing…');
-    const ref = await r.push({ http, token: await liveToken() });
+    const ref = await r.push({ http, token: await liveToken(url) });
     await saveStore(conv.id);
     status(`✓ Pushed ${ref} to ${url.replace(/^https:\/\//, '')}`);
     const repoName = repoOf(url);
@@ -311,7 +328,7 @@ hooks.gitBranch = async (conv) => {
 hooks.gitPushNew = async (conv, name, branch) => {
   const { r } = await repoFor(conv);
   if (!r.has()) throw new Error('Turn on the history first (nothing has been committed)');
-  const t = await liveToken();
+  const t = await liveToken('https://github.com/');
   if (!t) throw new Error('Pushing needs a GitHub token – Settings › Connections › GitHub (a token with repo access)');
   if (repoOf(await r.remote()).toLowerCase() !== name.toLowerCase()) await r.addRemote(`https://github.com/${name}.git`);
   if ((await r.branch()) !== branch) await r.newBranch(branch); // (it is on it already: the push before this one failed)
@@ -332,7 +349,7 @@ $('#git-pull').onclick = async () => {
     await r.commitAll('Changes before pulling', { author: who() });
     status('Pulling…');
     try {
-      await r.pull({ http, token: await liveToken(), author: who() });
+      await r.pull({ http, token: await liveToken(url), author: who() });
     } catch (e) {
       // decision 611: both sides have commits (git's fast-forward cannot do that) – put together when you say so
       if (!/fast-forward|FastForward/i.test(`${e.code} ${e.message}`)) throw e;
@@ -391,7 +408,7 @@ hooks.reviewSource = async (conv, ask) => {
     let oid = await r.find(ask.ref);
     if ((await r.remote().catch(() => '')) && (await r.branch()) !== ask.ref)
       // the newest of it, when the other side can be asked; offline: as it was last fetched
-      oid = await liveToken().then((t) => r.fetchBranch(ask.ref, { http, token: t })).then(async (o) => (await saveStore(conv.id), o)).catch(() => oid);
+      oid = await r.remote().then(liveToken).then((t) => r.fetchBranch(ask.ref, { http, token: t })).then(async (o) => (await saveStore(conv.id), o)).catch(() => oid);
     if (!oid) throw Object.assign(new Error(`There is no branch or commit called “${ask.ref}”`), { noRef: true });
     const head = await r.find('HEAD');
     const base = await r.baseOf(head, oid);
@@ -447,7 +464,7 @@ $('#git-review').onclick = async () => {
   openSheet('#files-sheet', false);
   hooks.startReview?.(conv, rest).catch((e) => toast(e.message, 5000));
 };
-$('#git-box').addEventListener('toggle', () => $('#git-box').open && render());
+$('#git-box').addEventListener('toggle', () => $('#git-box').open && hooks.renderGit());
 
 // ---------- 📝 What this chat changed: every file as it was before the chat's first (remembered) change, against now ----------
 $('#ws-changes').onclick = async () => {

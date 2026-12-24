@@ -18,7 +18,15 @@ const shown = (node, page) => {
   return true;
 };
 
-const ITEMS = '.label, label.hint.inline, .toggle, h3.section, summary, .ghost-btn.block, .btn-grid > button, .link-btn';
+/** The choices under a switch are hidden while it is off: found all the same, and the switch is where it leads (decision 650). */
+const switchOf = (node, page) => {
+  let hid = null;
+  for (let n = node; n && n !== page; n = n.parentElement) if (n.hidden) (hid = n);
+  const sw = hid?.previousElementSibling;
+  return sw?.matches('label.toggle') && !sw.hidden && shown(sw, page) && !sw.querySelector('input')?.checked ? sw : null;
+};
+const nameOf = (node) => (node.matches('select') ? node.getAttribute('aria-label') : textOf(node));
+const ITEMS = '.label, label.hint.inline, .toggle, h3.section, summary, .ghost-btn.block, .btn-grid > button, .link-btn, label:has(input, select, textarea), select[aria-label], button[id].ghost-btn, button[id].primary-btn';
 let index = null;
 function buildIndex() {
   const out = [];
@@ -35,16 +43,17 @@ function buildIndex() {
     let section = '';
     for (const node of page.querySelectorAll(ITEMS)) {
       if (node.matches('h3.section')) section = textOf(node);
-      if (!shown(node, page)) continue;
+      const sw = shown(node, page) ? null : switchOf(node, page);
+      if (!shown(node, page) && !sw) continue;
       if (node.matches('button') && node.closest('.toggle, summary')) continue;
       const two = node.matches('.btn-2line') ? node.querySelector('.b-txt b') : null; // "Snippets" + its explanation
-      const label = textOf(two || node);
-      if (!label || label.length < 2) continue;
+      const label = nameOf(two || node);
+      if (!label || label.length < 2 || (node.matches('button') && !/\S\s+\S/.test(label))) continue; // (a button of one word says nothing out of its place)
       // a label's own hint is the paragraph right after its field
       let hint = extraOf(node) + (two ? ' ' + (node.querySelector('.b-txt small')?.textContent || '') : '');
       const next = node.matches('.label') ? node.nextElementSibling?.nextElementSibling : null;
       if (next?.matches('.hint')) hint += ' ' + next.textContent;
-      out.push({ kind: 'setting', page: pid, label: label.slice(0, 90), hint, where: `${titles[pid] || pid}${section && section !== label ? ` › ${section}` : ''}`, node, order: order++ });
+      out.push({ kind: 'setting', page: pid, label: label.slice(0, 90), hint, where: `${titles[pid] || pid}${section && section !== label ? ` › ${section}` : ''}`, node: sw || node, order: order++ });
     }
   }
   // the sheets a Settings button opens (memory, usage, phone models, MCP) are searched too: their settings live there
@@ -59,7 +68,7 @@ function buildIndex() {
     for (const node of sheet.querySelectorAll(ITEMS)) {
       if (node.matches('h3.section')) section = textOf(node);
       if (!shown(node, sheet) || (node.matches('button') && node.closest('.toggle, summary'))) continue;
-      const label = textOf(node);
+      const label = nameOf(node);
       if (!label || label.length < 2) continue;
       out.push({ kind: 'setting', page: pid, opener, sheet, label: label.slice(0, 90), hint: extraOf(node), where: `${titles[pid] || pid} › ${title}${section && section !== label ? ` › ${section}` : ''}`, node, order: order++ });
     }

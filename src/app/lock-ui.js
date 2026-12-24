@@ -50,7 +50,10 @@ let lying = false; // the lock lies over the app now
 hooks.isLocked = () => lying;
 Lock?.addListener?.('lock', (e) => {
   lying = !!e?.locked;
-  if (lying) hooks.locked?.();
+  if (lying) {
+    hooks.locked?.();
+    hooks.interpLocked?.(); // the talk translator hears nobody behind the lock either (decision 650)
+  }
   if (!e?.locked) waiting.splice(0).forEach((r) => r());
 })?.catch?.(() => {});
 

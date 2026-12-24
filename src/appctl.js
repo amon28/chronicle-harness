@@ -39,6 +39,8 @@ async function approve(ctx, summary, yes = 'Change it') {
   const a = await ctx.ask(summary, [yes, 'Not now'], ctx.signal);
   return a === yes ? null : { ok: false, result: `The user said no (${a}). Nothing was changed.`, display: { error: 'declined' } };
 }
+/** The new text in the question: what is not shown is said (decision 650). */
+const whole = (s, n = 1500) => (String(s).length > n ? `${String(s).slice(0, n)}… (and ${String(s).length - n} more characters, not shown here)` : String(s));
 const cut = (s, n = 160) => (String(s).length > n ? String(s).slice(0, n) + '…' : String(s));
 const shown = (s, v) => (s.type === 'choice' ? s.options.find((o) => o.value === String(v))?.label ?? v : s.type === 'switch' ? (v ? 'on' : 'off') : v === '' ? '(empty)' : v);
 
@@ -89,7 +91,7 @@ async function runSettings(args, ctx) {
     if (!s.type) throw new Error(`"${s.label}" is for the user to change – show it to them with open. Nothing was changed.`);
     return { s, value: settingValue(s, c.value) };
   });
-  const no = await approve(ctx, `Change ${plan.length === 1 ? 'this setting' : 'these settings'}?\n\n${plan.map(({ s, value }) => `${s.label}: ${cut(shown(s, s.value))} → ${cut(shown(s, value))}`).join('\n')}`);
+  const no = await approve(ctx, `Change ${plan.length === 1 ? 'this setting' : 'these settings'}?\n\n${plan.map(({ s, value }) => `${s.label}: ${cut(shown(s, s.value))} → ${whole(shown(s, value))}`).join('\n')}`);
   if (no) return no;
   host.setSettings(plan.map(({ s, value }) => ({ id: s.id, value })));
   const bad = plan.filter(({ s, value }) => String(host.setting(s.id)?.value) !== String(value));

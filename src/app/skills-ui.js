@@ -5,8 +5,9 @@ import { looksText, bytesToText } from '../sandbox.js';
 import { approxTokens } from '../files.js';
 import { MAX_FILE, cutNote, newSkill, newerBuiltin, useNewerBuiltin, putSkillFile, removeSkillFile, skillFromFiles, skillLine, skillToMd, skillUse, slugName, SKILL_NAME } from '../skills.js';
 import { uninstallPack } from '../packs.js';
-import { importPluginZip } from './packs-ui.js';
+import { importPluginZip, withoutBridges } from './packs-ui.js';
 import { newChat, openSheet, setMode } from './chatlist.js';
+import { chooseOne } from './choose.js';
 import { $, appMode, el, state, toast } from './core.js';
 import { shareBytes } from './extras.js';
 import { setChatPersona } from './render.js';
@@ -16,6 +17,8 @@ const save = () => saveSettings(state.settings);
 
 function render() {
   const box = $('#askill-list');
+  // what you typed and have not saved, and what is open, stays (decision 650: another skill's switch threw it away)
+  kept = new Map([...box.querySelectorAll('.skill-item')].map((d) => [d.skillId, d.typed?.() || {}]));
   box.innerHTML = '';
   const sk = list();
   // what they cost: their lines go along with every request of a chat with tools (decision 615)
@@ -43,6 +46,7 @@ function render() {
   }
 }
 let awayOpen = false;
+let kept = new Map(); // skill id → { open, description, instructions } as they were on screen
 /** Tokens of its line in the prompt; its instructions cost only in a chat that loads them. */
 const costOf = (k) => approxTokens(skillLine(k) + '\n');
 
@@ -73,7 +77,7 @@ function group(id, ks) {
   const rm = el('button', 'danger-btn small', `Remove ${name}`);
   rm.onclick = () => {
     if (!confirm(`Remove “${name}” and everything it installed (its skills, snippets, personas and MCP servers)?`)) return;
-    const c = uninstallPack(state.settings, id);
+    const c = withoutBridges(() => uninstallPack(state.settings, id));
     save();
     render();
     toast(`Removed ${name} (${c} item${c === 1 ? '' : 's'})`);
@@ -108,12 +112,21 @@ function item(k) {
   ins.rows = 12;
   ins.value = k.instructions;
   const files = fileBox(k);
+  d.skillId = k.id;
+  d.typed = () => ({ open: d.open, ...(desc.value !== k.description ? { description: desc.value } : {}), ...(ins.value !== k.instructions ? { instructions: ins.value } : {}) });
+  const was = kept.get(k.id);
+  if (was) {
+    d.open = !!was.open;
+    desc.value = was.description ?? desc.value;
+    ins.value = was.instructions ?? ins.value;
+  }
   const row = el('div', 'row gap-sm wrap');
   const sv = el('button', 'primary-btn small', 'Save');
   sv.onclick = () => {
     if (!desc.value.trim() || !ins.value.trim()) return toast('A skill needs a description and instructions');
     Object.assign(k, { description: desc.value.trim(), instructions: ins.value.trim(), updatedAt: Date.now() });
     save();
+    d.typed = () => ({});
     toast('Saved');
     render();
   };
@@ -150,6 +163,7 @@ function item(k) {
     now.onclick = () => {
       if (!confirm(`Replace your edited “${k.name}” with the app's new text? Your changes to it are lost (Export keeps a copy).`)) return;
       useNewerBuiltin(k);
+      d.typed = () => ({ open: d.open });
       save();
       render();
       toast('Updated');
@@ -248,6 +262,8 @@ function fileBox(k) {
 }
 
 export function openSkillsManager() {
+  // opened again: closed, except one with text you have not saved
+  for (const d of $('#askill-list').querySelectorAll('.skill-item')) if (d.typed && !('description' in d.typed()) && !('instructions' in d.typed())) d.open = false;
   render();
   openSheet('#askills-sheet', true);
 }
@@ -290,6 +306,7 @@ $('#askill-create').onclick = () => {
 async function importFiles(files) {
   let added = 0;
   let handed = 0;
+  let left = 0;
   const problems = [];
   const cut = [];
   for (const f of files) {
@@ -314,8 +331,28 @@ async function importFiles(files) {
         const sub = Object.fromEntries(Object.entries(entries).filter(([p]) => p.startsWith(base)));
         const s = skillFromFiles(sub, f.name.replace(/\.(zip|md|txt)$/i, '').replace(/\.skill$/i, ''), cut);
         const existing = list().find((k) => k.name === s.name);
-        if (existing) Object.assign(existing, { ...s, updatedAt: Date.now() });
-        else list().push(newSkill({ ...s, source: 'import' }));
+        if (existing) {
+          // yours is not replaced without asking (decision 650)
+          const how = await chooseOne(
+            `You have a skill “${s.name}” already`,
+            [
+              { label: 'Keep both', sub: 'The new one gets another name', value: 'both' },
+              { label: 'Replace mine', sub: 'Your text and its files are lost', value: 'replace', danger: true },
+              { label: 'Leave it out', value: null },
+            ],
+            '',
+          );
+          if (!how) {
+            left++;
+            continue;
+          }
+          if (how === 'replace') Object.assign(existing, { ...s, updatedAt: Date.now() });
+          else {
+            let n = 2;
+            while (list().some((k) => k.name === `${s.name.slice(0, 45)}-${n}`)) n++;
+            list().push(newSkill({ ...s, name: `${s.name.slice(0, 45)}-${n}`, source: 'import' }));
+          }
+        } else list().push(newSkill({ ...s, source: 'import' }));
         added++;
       }
     } catch (e) {
@@ -324,7 +361,7 @@ async function importFiles(files) {
   }
   if (added) save();
   render();
-  if (!added && handed && !problems.length) return;
+  if (!added && (handed || left) && !problems.length) return;
   toast(added ? `Imported ${added} skill${added === 1 ? '' : 's'}${problems.length ? ` (${problems.length} failed)` : ''}${cut.length ? `. ${cutNote(cut)}` : ''}` : `Could not import – ${problems[0] || 'nothing found'}`, 5000);
 }
 $('#askill-import').onclick = () => $('#askill-file').click();

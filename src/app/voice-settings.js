@@ -15,7 +15,9 @@ setVoiceFallback((why) => {
 });
 
 const label = (v) => `${v.label || v.name}${v.lang ? ` · ${v.lang}` : ''}${v.network ? ' · online' : ''}`;
+let filling = 0; // the newest list asked for: a slow answer for another engine is dropped (decision 650)
 async function fill(engine, selected) {
+  const mine = ++filling;
   const sel = $('#vs-voice');
   const status = $('#vs-status');
   sel.innerHTML = '';
@@ -26,6 +28,7 @@ async function fill(engine, selected) {
   status.textContent = 'Loading voices…';
   try {
     const r = await listVoices(engine || null);
+    if (mine !== filling) return;
     const eng = $('#vs-engine');
     if (!eng.options.length) {
       eng.append(new Option(`Phone default${r.defaultEngine ? ` (${(r.engines.find((e) => e.name === r.defaultEngine) || {}).label || r.defaultEngine})` : ''}`, ''));
@@ -43,6 +46,7 @@ async function fill(engine, selected) {
     const others = r.engines.filter((e) => e.name !== 'browser' && e.name !== ELEVEN).length;
     status.textContent = `${vs.length ? `${vs.length} voices` : 'This engine reports no separate voices – it uses its own'}${others <= 1 ? ' · only one engine is installed – “Get voices / engines” opens the store' : ` · ${others} engines installed`}`;
   } catch (e) {
+    if (mine !== filling) return;
     status.textContent = e.message || 'Could not load voices';
   }
 }
