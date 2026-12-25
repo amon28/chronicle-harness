@@ -1,0 +1,20 @@
+<!doctype html><meta charset=utf8><meta name=viewport content="width=device-width"><body>captions probe<script>
+// two seconds of sound, one of silence, again and again; the captions start, and every change is told to the script
+(async () => {
+  const P = Capacitor.Plugins;
+  let k = 0;
+  const waits = new Map();
+  for (const e of ['done', 'error']) await P.GoStream.addListener(e, (x) => { waits.get(x.id)?.(); waits.delete(x.id); });
+  const tell = (what, o) => new Promise((res) => { const id = 'p' + ++k; waits.set(id, res); P.GoStream.start({ id, url: 'http://127.0.0.1:8799/' + what + '?' + encodeURIComponent(JSON.stringify(o)), headers: {} }); });
+  const ac = new AudioContext(), osc = ac.createOscillator(), g = ac.createGain();
+  osc.frequency.value = 320; g.gain.value = 0; osc.connect(g).connect(ac.destination); osc.start(); await ac.resume();
+  for (let t = 0; t < 900; t += 3) { g.gain.setValueAtTime(0.4, ac.currentTime + t); g.gain.setValueAtTime(0, ac.currentTime + t + 2); }
+  await P.KeepAlive.start({ title: 'probe', text: 'probe', uri: 'chronicle://open', stop: true });
+  const first = await P.Captions.status(); await tell('status', first);
+  let last = 0, phase = '', runs = 0;
+  await P.Captions.remember({ folder: 'captions-test', language: '', drafts: true, mode: 1, keep: true }); // for the tile (decision 654)
+  await P.Captions.addListener('captions', (s) => { if (Date.now() - last < 2000 && s.phase === phase) return; last = Date.now(); if (s.phase === 'off' && phase !== 'off' && !runs++) P.KeepAlive.stop(); /* the tile's run: nothing but the captions keeps this page awake */ phase = s.phase; tell('change', s); });
+  await tell('started', await P.Captions.start({ folder: 'captions-test', language: '', drafts: true }));
+  setInterval(async () => tell('lines', (await P.Captions.lines({ from: 0 })).lines.slice(-3)), 5000);
+})().catch((e) => { document.body.textContent = String(e); Capacitor.Plugins.GoStream.start({ id: 'x', url: 'http://127.0.0.1:8799/failed?' + encodeURIComponent(String(e)), headers: {} }); });
+</script>

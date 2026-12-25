@@ -30,7 +30,7 @@ public class OcmWebView extends CapacitorWebView {
     private int windowVisibility = VISIBLE;
 
     /**
-     * While the keep-alive service runs, the page is not told that its window is gone (decision 579). Android says so
+     * While the keep-alive service runs (or live captions need the page), the page is not told that its window is gone (decision 579). Android says so
      * after the screen's onStop, so telling the page "visible" once in onStop did not last: the page was hidden a moment
      * later, its timers slowed, and a newer WebView freezes a hidden page – every tool call of Claude Code waited there
      * until the app was opened. The app's own code learns it from MainActivity instead (window.__ocmAway).
@@ -38,12 +38,12 @@ public class OcmWebView extends CapacitorWebView {
     @Override
     protected void onWindowVisibilityChanged(int visibility) {
         windowVisibility = visibility;
-        super.onWindowVisibilityChanged(GenerationService.running ? VISIBLE : visibility);
+        super.onWindowVisibilityChanged(MainActivity.busy() ? VISIBLE : visibility);
     }
 
     /** The service started or ended while the app was in the background: awake from now on, or as Android has it. */
     void syncVisibility() {
-        super.onWindowVisibilityChanged(GenerationService.running ? VISIBLE : windowVisibility);
+        super.onWindowVisibilityChanged(MainActivity.busy() ? VISIBLE : windowVisibility);
     }
 
     @Override

@@ -4,6 +4,8 @@ import { canSpeak, listVoices, speak, speechText } from '../speech.js';
 import { lookGender, speakersOf, usesQuotes, voicedParts } from '../speakers.js';
 import { stripChoices } from '../choices.js';
 import { cleanVoice } from '../voicetag.js';
+import { NEUTTS } from '../neutts.js';
+import { guessMood } from '../rpmoods.js';
 import { chatPersona, convIsRp, el, hooks, personaById, pref, toast } from './core.js';
 
 const voiceNow = (v) => ({ voice: v?.name || null, engine: v?.engine || null });
@@ -55,6 +57,19 @@ export function replyParts(conv, msg, body, { dialogueOnly = false, skipActions 
 }
 
 /**
+ * What a roleplay reply shows, told to the voice that can act it out (decision 658): its *actions* are in it, which may not
+ * be read. Only what is said in the character's own voice – a narrator, and the others, feel what they say themselves.
+ */
+export function withMood(conv, msg, body, parts) {
+  if (msg.role === 'user' || !convIsRp(conv) || !parts.some((p) => p.engine === NEUTTS)) return parts;
+  const me = speakerOf(conv, msg);
+  const own = replyVoice(me);
+  const expressions = me?.look?.expressions;
+  const mood = guessMood(body, expressions);
+  return parts.map((p) => (p.engine === NEUTTS ? { ...p, expressions, ...(mood !== 'neutral' && same(p, own) ? { mood } : {}) } : p));
+}
+
+/**
  * What is said of a message, and in whose voice: [{ text, voice, engine }], one after the other. Empty: nothing to say.
  * content: only this part of it.
  */
@@ -66,9 +81,9 @@ export function partsOf(conv, msg, content = '') {
   let r = mine ? null : replyParts(conv, msg, body, o);
   // no dialogue in it: all of it is read, as with one voice
   if (r && !r.parts.length && o.dialogueOnly) r = replyParts(conv, msg, body, { ...o, dialogueOnly: false }) || null;
-  if (r?.parts.length) return r.parts;
+  if (r?.parts.length) return withMood(conv, msg, body, r.parts);
   const text = speechText(body, o);
-  return text ? [{ text, ...replyVoice(mine ? null : speakerOf(conv, msg)) }] : [];
+  return text ? withMood(conv, msg, body, [{ text, ...replyVoice(mine ? null : speakerOf(conv, msg)) }]) : [];
 }
 
 const label = (v) => `${v.label || v.name.replace(/[-_#]+/g, ' ').trim()}${v.lang ? ` · ${v.lang}` : ''}${v.network ? ' · online' : ''}`;
@@ -117,7 +132,7 @@ export function voicePick({ title, value, none, sample, onChange }) {
         engine.dataset.full = '1';
         engine.value = eng || '';
       }
-      const list = [...r.voices].sort((a, b) => a.network - b.network || String(a.lang).localeCompare(b.lang) || a.name.localeCompare(b.name));
+      const list = [...r.voices].sort((a, b) => !!b.own - !!a.own || a.network - b.network || String(a.lang).localeCompare(b.lang) || a.name.localeCompare(b.name));
       voice.replaceChildren(new Option(eng ? 'The engine’s default voice' : none, ''), ...list.map((x) => new Option(label(x), x.name)));
       if (name && !list.some((x) => x.name === name)) voice.append(new Option(`${v.label || name} (not found)`, name));
       voice.value = name || '';

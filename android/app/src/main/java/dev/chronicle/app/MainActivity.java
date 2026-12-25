@@ -70,6 +70,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LocalApiPlugin.class); // the phone's models for programs in Linux (decision 620)
         registerPlugin(LockPlugin.class); // app lock and locked chats (decision 610)
         registerPlugin(AsrPlugin.class); // speech to text on the phone (decision 421)
+        registerPlugin(NeuVoicePlugin.class); // a voice made on this phone (decision 655)
+        registerPlugin(CaptionPlugin.class); // live captions of what the phone plays (decision 651)
         Launch.watch(getApplication()); // before this screen starts: it is counted too
         super.onCreate(savedInstanceState);
         // Capacitor 9 expects the window edge-to-edge (decision 329 review): its System Bars plugin hands the bars' real
@@ -239,11 +241,16 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    /** The page has work to do behind other apps. */
+    static boolean busy() {
+        return GenerationService.running || CaptionService.needsPage();
+    }
+
     private void wakeWeb() {
         try {
             if (getBridge() == null || getBridge().getWebView() == null) return;
             if (getBridge().getWebView() instanceof OcmWebView) ((OcmWebView) getBridge().getWebView()).syncVisibility();
-            if (GenerationService.running) {
+            if (busy()) {
                 getBridge().getWebView().onResume();
                 getBridge().getWebView().resumeTimers();
             }

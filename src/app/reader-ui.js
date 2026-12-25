@@ -6,10 +6,9 @@
 // hooks.localWork): it is started while the app is on screen, by your tap, which is what Android 17 asks of an app that
 // plays sound in the background. A second service would only be a second notification.
 import { Capacitor, registerPlugin } from '@capacitor/core';
-import { ELEVEN, isElevenVoice } from '../elevenlabs.js';
 import { isPrivateChat } from '../privatechat.js';
 import { asleep, isReadable, otherMessage, piecesOf, SLEEP, timeLeft } from '../readaloud.js';
-import { prepareSpeech, speak, stopSpeaking } from '../speech.js';
+import { byApp, isPaid, phoneVoice, prepareSpeech, speak, stopSpeaking } from '../speech.js';
 import { selectConv } from './chatlist.js';
 import { chooseOne, confirmSheet } from './choose.js';
 import { $, chatPersona, hooks, personaById, pref, state, toast, userName } from './core.js';
@@ -25,7 +24,8 @@ let R = null;
 let gen = 0; // each start, pause and jump: what an earlier piece says when it ends is no longer heard
 let releaseT = 0;
 
-const online = (p) => !R?.phone && p.engine === ELEVEN && (!p.voice || isElevenVoice(p.voice));
+// ElevenLabs or NeuTTS (decision 655): the app plays it, and it is the one that holds the phone's sound
+const online = (p) => !R?.phone && byApp(p.engine, p.voice);
 const rate = () => Number(pref('ttsRate')) || 1;
 const speakerOf = (conv, m) => (m.role === 'user' ? userName(conv) : (personaById(m.personaId) || chatPersona(conv))?.name || 'Assistant');
 
@@ -45,6 +45,7 @@ async function play() {
   r.playing = true;
   hold();
   draw();
+  let begun = false;
   while (R === r && gen === mine) {
     const p = r.pieces[r.at];
     if (!p) return finish(r);
@@ -52,7 +53,8 @@ async function play() {
     tell();
     const next = r.pieces[r.at + 1];
     if (next && online(next)) prepareSpeech(next.text, next); // made while this one is said: no gap between them
-    const how = await say(p);
+    const how = await say(p, begun ? 0 : undefined, next);
+    begun = true;
     if (R !== r || gen !== mine) return;
     if (how === 'stopped') return r.out ? pause(true) : stop(); // something else in the app speaks, or the microphone was opened
     if (how === 'error') {
@@ -68,13 +70,16 @@ async function play() {
     }
   }
 }
-function say(p) {
+/** patience, next: src/neutts.js (decision 660). */
+function say(p, patience, next) {
   return new Promise((resolve) => {
-    const off = !online(p);
     speak(p.text, {
       rate: rate(),
-      voice: off && isElevenVoice(p.voice) ? null : p.voice || null,
-      engine: off && p.engine === ELEVEN ? null : p.engine || null,
+      mood: p.mood,
+      expressions: p.expressions,
+      patience,
+      next: R?.phone ? null : next,
+      ...(online(p) ? { voice: p.voice || null, engine: p.engine } : phoneVoice(p)),
       onEnd: resolve,
       // it said why once: the rest is read by the phone's voice, not tried again each time
       onPhone: () => R && ((R.phone = true), tell()),
@@ -242,7 +247,7 @@ hooks.readFrom = async (conv, index) => {
   const pieces = chat(conv.messages.slice(index));
   if (!pieces.length) return toast('Nothing to read from here');
   // an online voice is paid by the character: said first when it is more than a long reply
-  const chars = pieces.filter(online).reduce((n, p) => n + p.text.length, 0);
+  const chars = pieces.filter((p) => isPaid(p.engine, p.voice)).reduce((n, p) => n + p.text.length, 0);
   if (chars > 5000 && !(await confirmSheet('Read all of it with ElevenLabs?', `About ${chars.toLocaleString()} characters, ${timeLeft(pieces, 0, rate())}. ElevenLabs counts them against your credits as they are read – stopping earlier uses fewer.`, 'Read it', 'Not now'))) return;
   if (hooks.voiceActive?.()) return;
   begin({ conv, pieces, chat });

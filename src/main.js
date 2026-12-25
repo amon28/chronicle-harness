@@ -66,6 +66,8 @@ import './app/skills-ui.js';
 import './app/share-ui.js';
 import './app/transcribe-ui.js';
 import './app/interpreter-ui.js'; // decision 619
+import './app/captions-ui.js'; // decision 651
+import './app/clone-ui.js'; // decision 656
 import './app/plan-ui.js';
 import './app/autobackup.js';
 import './app/mods-ui.js';
@@ -144,5 +146,6 @@ import { openSettings } from './app/settings.js';
   watchIcons(); // icons in place of the interface's emoji (line icons first; another pack redraws them)
   if (pref('iconPack') !== 'line') setIconPack(pref('iconPack'));
   trackSites(pref('perfTrace')); // 🩺 on: timers and database reads note who started them (decision 247)
+  hooks.captionsReady?.().catch(() => {}); // the live captions' tile (decision 654)
   document.body.dataset.ready = '1'; // the app is up and listening (the page shell is visible earlier)
 })();

@@ -1,0 +1,5 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <!-- live captions need Android 10: no tile below it -->
+    <bool name="captions">false</bool>
+</resources>

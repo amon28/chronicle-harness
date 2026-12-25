@@ -50,6 +50,13 @@ The machine needs three things that a fresh install does not have:
    GGUF files: `scripts/test-llama-host.sh model.gguf [more.gguf…]` (needs cmake and a C++ compiler; CI runs it with
    SmolLM2 135M and Qwen 3.5 0.8B MTP).
 
+5. **NeuTTS (the on-device voice, decision 655).** `scripts/fetch-neutts.sh` fetches Neuphonic's runtime at a pinned commit, applies `scripts/neutts-tune.patch`
+   and builds it for arm64 (NDK, a JDK, clang, make, zip; about 5 minutes), without its usage reports. Without it the app
+   builds and has no NeuTTS voice (`ALLOW_NO_NEUTTS=1` for `scripts/check-engines.sh`). Its model files are given out only
+   to people who accept the terms on Hugging Face, so nothing here downloads them; `scripts/test-neutts-host.sh` checks
+   the JNI bridge on a computer against a stand-in for the engine, and `scripts/test-neutts-tune.sh` the patch itself: the
+   real engine with a toy model of random weights (builds the engine for the computer first, some minutes).
+
 ## The loop
 
 ```powershell

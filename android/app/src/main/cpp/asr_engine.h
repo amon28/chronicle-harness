@@ -19,14 +19,17 @@ struct Asr;
  * The model and its audio encoder (mmproj); nullptr on failure, with why in err. `device`: a ggml_backend_dev_t to run
  * them on (the NPU, decision 425) or nullptr for the CPU; when they cannot be loaded there, the CPU, and where() says so.
  */
+// droppable (decision 653, on the CPU): cancel() and drop() end it while the audio is read, too, not only between words
 // hear_device (decision 484): the audio encoder on this device (the GPU, or the NPU) while the text is written on the CPU
-Asr *load(const std::string &model, const std::string &mmproj, int n_threads, std::string &err, void *device = nullptr, int lanes = 1, void *hear_device = nullptr);
+Asr *load(const std::string &model, const std::string &mmproj, int n_threads, std::string &err, void *device = nullptr, int lanes = 1, void *hear_device = nullptr, bool droppable = false);
 /** Where it runs: "cpu", "npu (HTP0)", or "cpu (the NPU could not load it: …)". */
 std::string where(const Asr *a);
 void set_where(Asr *a, const std::string &backend);
 void free_asr(Asr *a);
 /** From any thread: stops at the next token. */
 void cancel(Asr *a);
+/** Only the transcribe() running now ends (as cancelled); switched off again before the next one. (decision 653) */
+void drop(Asr *a, bool on);
 
 struct Opts {
     std::string language; // "" = the model tells it from the audio; else its English name ("Japanese")

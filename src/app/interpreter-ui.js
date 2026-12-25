@@ -4,8 +4,7 @@
 // audio › Translate) puts it into the other language. Nothing is kept unless you say so when you close it.
 import { streamChat } from '../api.js';
 import { cleanTalk, hearError, langOfPhone, speechCode, TALK_LANGS, talkLang, talkMessages, talkPage, voiceFor } from '../interpreter.js';
-import { canListen, canListenLive, canSpeak, canStayOffline, installVoices, keepScreen, listen, listenLive, listVoices, micPermission, speak, stopSpeaking } from '../speech.js';
-import { ELEVEN } from '../elevenlabs.js';
+import { canListen, canListenLive, canSpeak, canStayOffline, installVoices, keepScreen, listen, listenLive, listVoices, micPermission, phoneVoice, speak, stopSpeaking } from '../speech.js';
 import { isLocalModel } from '../localllm.js';
 import { canCallModel } from '../models.js';
 import { askText, chooseOne, confirmSheet } from './choose.js';
@@ -111,11 +110,11 @@ $('#interp-speak').onchange = (e) => {
 $('#interp-online').onchange = (e) => (setPref('talkOnline', e.target.checked), paint());
 $('#interp-voices').onclick = () => installVoices?.()?.catch?.((e) => toast(e.message || 'Could not open it'));
 
-// the phone's own voices, also when ElevenLabs reads the chats: nothing said here goes to a voice service
+// the phone's own voices, also when ElevenLabs or NeuTTS reads the chats: nothing said here goes to a voice service, and
+// a text-to-speech app knows far more languages than NeuTTS
 function readVoices() {
   const s = S;
-  const own = pref('ttsEngine');
-  s.engine = own && own !== ELEVEN ? own : null;
+  s.engine = phoneVoice({ engine: pref('ttsEngine') }).engine;
   listVoices(s.engine)
     .then((r) => (s.voices = r.voices || []))
     .catch(() => (s.voices = []))

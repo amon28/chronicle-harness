@@ -44,7 +44,7 @@ You don't need Claude at all: any OpenAI-compatible provider works, and the app 
 
 **Mods and stages.** Small sandboxed scripts add buttons, panels, commands and services to the app, and a stage gives a roleplay its own live screen. Agents can write them; you see the code and its permissions before anything is installed.
 
-**Voice.** Speech to text on the phone, hands-free conversations, voices from the phone or ElevenLabs, and sound files with a playable waveform.
+**Voice.** Speech to text on the phone, hands-free conversations, voices from the phone, NeuTTS (made on the phone, also in a voice cloned from a recording) or ElevenLabs, and sound files with a playable waveform. Live captions of what the phone plays, translated if you like.
 
 **Models on the phone.** Chat models that run offline: any GGUF from Hugging Face on llama.cpp (on the CPU or the Adreno GPU) and LiteRT-LM models, with tools, thinking and a speed line under each reply.
 
@@ -161,4 +161,6 @@ CI runs all three on every push. Things only a real phone can check (background 
 
 ## Licence
 
-No licence has been chosen yet, so all rights are reserved for now.
+Chronicle's own code is under the **Apache License 2.0 with the Commons Clause** ([`LICENSE`](LICENSE)), copyright 2026 amon28. In short: use it, change it and share it for free, with the licence and the name kept; the right to sell it, or a service that is mostly it, is not given. So the source is available, but it is not “open source” as the Open Source Initiative defines it. The text in `LICENSE` is what counts.
+
+The code, engines, models and voices made by others keep their own licences, listed in [`docs/THIRD_PARTY.md`](docs/THIRD_PARTY.md). Some allow only non-commercial use, local-dream's image engine among them.

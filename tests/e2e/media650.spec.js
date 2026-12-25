@@ -209,6 +209,8 @@ const imageModel = async (app) => {
   await tap(app, '#open-models-2');
   await app.click('#models-sheet .od-tab[data-tab="image"]');
   await app.locator('.od-row[data-id="sd-anythingv5"] .od-acts .ghost-btn').click();
+  // downloaded: "on this phone" alone is also in the hint about its NPU build, which is there while it still comes in
+  await expect(app.locator('.od-row[data-id="sd-anythingv5"]')).not.toContainText(/Pause|%/);
   await expect(app.locator('.od-row[data-id="sd-anythingv5"]')).toContainText('on this phone');
 };
 const studio = async (app) => {

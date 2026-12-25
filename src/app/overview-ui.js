@@ -187,7 +187,7 @@ async function write(conv, msg, text, title) {
 }
 async function cast(voices, lang) {
   const engine = pref('ttsEngine') || '';
-  const list = voices.every(Boolean) ? [] : await listVoices(engine || null).then((r) => r.voices || [], () => []);
+  const list = voices.every(Boolean) ? [] : await listVoices(engine || null).then((r) => (r.voices || []).filter((v) => !v.own), () => []); // a cloned voice (decision 656) only where you picked it
   return castVoices(voices, list, { lang, main: pref('ttsVoice') || '', engine, phone: navigator.language || '', all: engine === ELEVEN });
 }
 

@@ -213,4 +213,66 @@ JNIEXPORT void JNICALL Java_dev_chronicle_app_AsrPlugin_nativeCancel(JNIEnv *, j
     if (cur) chronicle::asr::cancel(cur);
 }
 
+// ---- live captions (decision 651): the model stays loaded, and each piece of what the phone plays is written as it comes ----
+
+JNIEXPORT jlong JNICALL Java_dev_chronicle_app_CaptionService_nativeOpen(JNIEnv *env, jclass, jstring model, jstring mmproj, jint threads, jobjectArray why) {
+    std::string err;
+    chronicle::asr::Asr *a = nullptr;
+    try {
+        a = chronicle::asr::load(jstr(env, model), jstr(env, mmproj), threads, err, nullptr, 1, nullptr, true); // one lane: one thing is said at a time
+    } catch (const std::exception &x) {
+        err = x.what();
+    }
+    if (!a && why) {
+        jstring s = env->NewStringUTF(err_json(err).c_str());
+        if (s) env->SetObjectArrayElement(why, 0, s);
+    }
+    return (jlong) a;
+}
+
+// a piece of at most some seconds → { language, text, the error or nothing } (UTF-8); null when it was stopped
+JNIEXPORT jobjectArray JNICALL Java_dev_chronicle_app_CaptionService_nativeHear(JNIEnv *env, jclass, jlong h, jfloatArray pcm, jstring language, jstring words) {
+    auto *a = reinterpret_cast<chronicle::asr::Asr *>(h);
+    if (!a) return nullptr;
+    chronicle::asr::drop(a, false);
+    jsize n = env->GetArrayLength(pcm);
+    std::vector<float> buf((size_t) n);
+    if (n) env->GetFloatArrayRegion(pcm, 0, n, buf.data());
+    std::string lang, text, out;
+    try {
+        chronicle::asr::Opts o;
+        o.language = jstr(env, language);
+        o.words = jstr(env, words);
+        // a few seconds alone say little about how loud the talk is: raised less than a recording, or a breath becomes a word
+        o.gain = chronicle::asr::level_gain(buf.data(), buf.size(), 8.f);
+        out = chronicle::asr::transcribe(a, buf.data(), buf.size(), o, [&](const chronicle::asr::Piece &p) {
+            if (!p.language.empty()) lang = p.language;
+            if (!p.text.empty()) text += (text.empty() ? "" : " ") + p.text;
+        });
+    } catch (const std::exception &x) {
+        out = err_json(x.what());
+    }
+    if (out.find("\"cancelled\":true") != std::string::npos) return nullptr;
+    jobjectArray r = env->NewObjectArray(3, env->FindClass("[B"), nullptr);
+    if (!r) return nullptr;
+    env->SetObjectArrayElement(r, 0, bytes(env, lang));
+    env->SetObjectArrayElement(r, 1, bytes(env, text));
+    env->SetObjectArrayElement(r, 2, bytes(env, out.rfind("{\"error\"", 0) == 0 ? out : ""));
+    return r;
+}
+
+/** From any thread: the draft being written ends at its next token, the next piece is written as always. */
+JNIEXPORT void JNICALL Java_dev_chronicle_app_CaptionService_nativeDrop(JNIEnv *, jclass, jlong h) {
+    chronicle::asr::drop(reinterpret_cast<chronicle::asr::Asr *>(h), true);
+}
+
+/** From any thread: the piece being written ends at its next token, and no other is written. */
+JNIEXPORT void JNICALL Java_dev_chronicle_app_CaptionService_nativeStop(JNIEnv *, jclass, jlong h) {
+    chronicle::asr::cancel(reinterpret_cast<chronicle::asr::Asr *>(h));
+}
+
+JNIEXPORT void JNICALL Java_dev_chronicle_app_CaptionService_nativeClose(JNIEnv *, jclass, jlong h) {
+    chronicle::asr::free_asr(reinterpret_cast<chronicle::asr::Asr *>(h));
+}
+
 } // extern "C"

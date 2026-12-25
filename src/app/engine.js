@@ -1096,6 +1096,7 @@ function baseNotice() {
   if (localWork.get('download')) return { title: 'Downloading on-device models', text: `${localWork.get('download')} download${localWork.get('download') === 1 ? '' : 's'} – paused ones resume where they stopped`, uri: 'chronicle://open', stop: true };
   if (localWork.get('image')) return { title: 'Making an image on this phone', text: 'Keeps going if you switch apps', uri: 'chronicle://open', stop: true };
   if (localWork.get('transcribe')) return { title: 'Transcribing a recording on this phone', text: 'Keeps going if you switch apps', uri: 'chronicle://open', stop: true };
+  if (localWork.get('captions')) return { title: 'Translating the live captions', text: 'Stop ends the captions too', uri: 'chronicle://open', stop: true };
   if (localWork.get('api')) return { title: 'A program in Linux is using a phone model', text: 'Asked by a script or tool in the app’s Linux', uri: 'chronicle://open', stop: true };
   if (localWork.get('reading')) return { title: 'Reading aloud', text: 'Keeps going with the screen off', uri: 'chronicle://open', stop: true };
   if (localWork.get('sound')) return { title: 'Making a sound file', text: 'Keeps going if you switch apps', uri: 'chronicle://open', stop: true };
@@ -1136,6 +1137,7 @@ function stopAllWork() {
   hooks.stopSoundFile?.(); // an audio overview's file (decision 619)
   hooks.stopLocalApi?.(); // an answer for a program in Linux (decision 620)
   hooks.stopTranscribe?.(); // and a recording being transcribed (decision 421)
+  if (localWork.get('captions')) hooks.stopCaptions?.(); // translated captions (decision 652)
   // Claude Code's background tasks too (those its adapter reported – the others cannot be asked to stop)
   for (const { convId, task } of allBgLive()) hooks.ccStopTask?.(chatById(convId), task);
   clearTimeout(jobHoldTimer);

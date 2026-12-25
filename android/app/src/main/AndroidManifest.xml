@@ -157,6 +157,31 @@
             android:exported="false"
             android:process=":hear" />
 
+        <!-- live captions (decision 651): the sound other apps play, after Android's own question each time -->
+        <service
+            android:name=".CaptionService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+        <!-- their quick-settings tile, and what a tap on it opens over the app in front (decision 654) -->
+        <service
+            android:name=".CaptionTileService"
+            android:enabled="@bool/captions"
+            android:exported="true"
+            android:icon="@drawable/ic_captions"
+            android:label="@string/tile_captions"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <activity
+            android:name=".CaptionStartActivity"
+            android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|uiMode"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <service
             android:name=".GenerationService"
             android:exported="false"
@@ -215,6 +240,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- live captions (decision 651): hearing what other apps play, and the caption box over them -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- Settings › Background: "Run without battery limits" asks Android to leave the app out of battery optimisation -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- android_intent list_apps with all: also the apps without a launcher icon -->

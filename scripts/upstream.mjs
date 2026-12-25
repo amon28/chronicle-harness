@@ -259,6 +259,13 @@ async function check() {
   // engines and native code
   const sd = read('scripts/fetch-sd.sh');
   release({ section: 'Engines and native code', name: 'local-dream', url: 'https://github.com/xororz/local-dream/releases', what: 'image engine, DiT engine, QNN runtime, upscalers', pinned: shellVar(sd, 'TAG'), where: 'scripts/fetch-sd.sh' }, () => gitTags('xororz/local-dream'));
+  const neu = shellVar(read('scripts/fetch-neutts.sh'), 'COMMIT').slice(0, 10); // pinned by commit, so compared as one
+  jobs.push(() =>
+    safe({ section: 'Engines and native code', name: 'NeuTTS runtime', url: 'https://github.com/neuphonic/neutts/commits/main', what: 'the on-device voice', pinned: neu, where: 'scripts/fetch-neutts.sh' }, async () => {
+      const latest = execFileSync('git', ['ls-remote', 'https://github.com/neuphonic/neutts.git', 'HEAD'], { encoding: 'utf8', timeout: 120000 }).slice(0, 10);
+      return { status: latest === neu ? 'current' : 'newer', latest, note: '' };
+    }),
+  );
   const ll = read('scripts/fetch-llama.sh');
   release({ section: 'Engines and native code', name: 'llama.cpp', url: 'https://github.com/ggml-org/llama.cpp/releases', what: 'GGUF text engine (CPU, Adreno OpenCL)', pinned: shellVar(ll, 'TAG'), where: 'scripts/fetch-llama.sh' }, async () => gitTags('ggml-org/llama.cpp').filter((t) => /^b\d+$/.test(t)));
   for (const m of ll.matchAll(/^fetch_cl (\S+) (\S+) /gm)) {

@@ -46,4 +46,8 @@ done
 for so in libQnnHtp.so libQnnSystem.so libQnnHtpV79Skel.so libQnnHtpV79Stub.so; do
   unzip -l "$APK" "assets/qnn252/$so" >/dev/null 2>&1 || { echo "assets/qnn252/$so: missing (was scripts/fetch-qnn-speech.sh run?)"; bad=1; }
 done
+# the on-device voice (decision 655, scripts/fetch-neutts.sh): the engine, our bridge to it, its voices and its licence
+for f in lib/arm64-v8a/libneutts.so lib/arm64-v8a/libchronicle_neutts.so assets/neutts/voices/voices.json assets/neutts/data/zh_g2p.bin assets/neutts/licenses/LICENSE; do
+  unzip -l "$APK" "$f" >/dev/null 2>&1 || { if [ -z "${ALLOW_NO_NEUTTS:-}" ]; then echo "$f: missing (was scripts/fetch-neutts.sh run?)"; bad=1; fi; }
+done
 exit $bad

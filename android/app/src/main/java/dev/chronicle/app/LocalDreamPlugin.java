@@ -55,7 +55,7 @@ import androidx.activity.result.ActivityResult;
 @CapacitorPlugin(name = "LocalDream")
 public class LocalDreamPlugin extends Plugin {
     /** A LoRA being copied in from the file picker (decision 509). */
-    private static final String IMPORTING = ".importing";
+    static final String IMPORTING = ".importing";
 
     private static final int PORT = 18081;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -990,7 +990,7 @@ public class LocalDreamPlugin extends Plugin {
         startActivityForResult(call, i, "onImportPicked");
     }
 
-    private static String displayName(ContentResolver cr, Uri uri, long[] size) {
+    static String displayName(ContentResolver cr, Uri uri, long[] size) {
         String name = "";
         try (android.database.Cursor c = cr.query(uri, new String[] { android.provider.OpenableColumns.SIZE, android.provider.OpenableColumns.DISPLAY_NAME }, null, null, null)) {
             if (c != null && c.moveToFirst()) {

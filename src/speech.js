@@ -3,6 +3,7 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { voiceAsSpeech } from './voicetag.js';
 import { ELEVEN, ELEVEN_LABEL, elevenAudio, elevenSpeak, elevenVoiceOr, elevenVoices, isElevenVoice, speechPieces } from './elevenlabs.js';
+import { isNeuVoice, Neu, neuClip, neuHow, NEUTTS, NEUTTS_LABEL, neuSpeak, neuStatus, neuVoices, neuWarm } from './neutts.js';
 import { turnEnd } from './turnend.js';
 
 const native = globalThis.__ocmSpeech || (Capacitor.isNativePlatform() ? registerPlugin('Speech') : null); // tests put a stand-in in
@@ -25,19 +26,40 @@ export const isSpeaking = () => !!current;
 
 // a character with a phone voice of its own keeps it when ElevenLabs is the engine for everyone else
 const online = (engine, voice) => engine === ELEVEN && (!voice || isElevenVoice(voice));
+// the same for the voice made on the phone (decision 655)
+const here = (engine, voice) => engine === NEUTTS && (!voice || isNeuVoice(voice));
+/** Is it paid by the character: ElevenLabs? */
+export const isPaid = online;
+/** Changes when words said before would sound another way now (NeuTTS's settings of a voice). */
+export const howKey = (engine, voice) => (here(engine, voice) ? neuHow(voice) : '');
+/** Is it said by the app itself – ElevenLabs or NeuTTS – and not by a text-to-speech app of the phone? */
+export const byApp = (engine, voice = null) => online(engine, voice) || here(engine, voice);
+/** The voice without what only the app's own engines know: what a text-to-speech app of the phone can be asked for. */
+export const phoneVoice = ({ voice = null, engine = null } = {}) => ({
+  voice: voice && !isElevenVoice(voice) && !isNeuVoice(voice) ? voice : null,
+  engine: engine && engine !== ELEVEN && engine !== NEUTTS ? engine : null,
+});
 let onFallback = null;
-/** fn(message): an online voice failed and the phone's own voice reads instead. */
+/** fn(message): one of the app's own voices failed and the phone's voice reads instead. */
 export const setVoiceFallback = (fn) => (onFallback = fn);
 
 /** Speak `text` (stops anything already being read). onEnd(how) fires when it finishes or is stopped. */
-export async function speak(text, { rate = 1, pitch = 1, onEnd, onPhone, onHeld, voice = null, engine = null } = {}) {
+/**
+ * mood, expressions: what the reply shows, for a voice that can act it out (decision 658). patience, next: src/neutts.js;
+ * next is a part like the ones of speakParts.
+ */
+export async function speak(text, { rate = 1, pitch = 1, onEnd, onPhone, onHeld, voice = null, engine = null, mood = '', expressions, patience, next = null } = {}) {
   stopSpeaking();
   const id = 's' + ++seq;
   current = { id, onEnd };
-  if (online(engine, voice)) {
-    current.stop = elevenSpeak(text, {
+  if (byApp(engine, voice)) {
+    current.stop = (online(engine, voice) ? elevenSpeak : neuSpeak)(text, {
       voice,
       rate,
+      mood,
+      expressions,
+      patience,
+      next: next && here(next.engine, next.voice) ? next : undefined,
       onEnd: (how) => ended(id, how),
       onHeld: () => current?.id === id && onHeld?.(),
       onFail: (e) => {
@@ -50,8 +72,7 @@ export async function speak(text, { rate = 1, pitch = 1, onEnd, onPhone, onHeld,
     });
     return;
   }
-  if (engine === ELEVEN) engine = null;
-  if (isElevenVoice(voice)) voice = null;
+  ({ voice, engine } = phoneVoice({ voice, engine }));
   if (native) {
     try {
       await native.speak({ text, rate, pitch, id, voice: voice || undefined, engine: engine || undefined });
@@ -75,14 +96,14 @@ export async function speak(text, { rate = 1, pitch = 1, onEnd, onPhone, onHeld,
  * One reply in more than one voice (decision 613): parts [{ text, voice, engine }], one after the other. onEnd(how) once,
  * for all of it. The next part of an online voice is made while this one is read – it is asked for once either way.
  */
-export function speakParts(parts, { rate = 1, onEnd } = {}) {
-  let phone = false; // the online voice failed: the phone's voices read the rest, without trying (and saying so) again
+export function speakParts(parts, { rate = 1, onEnd, patience } = {}) {
+  let phone = false; // the app's own voice failed: the phone's voices read the rest, without trying (and saying so) again
   const go = (i) => {
     const p = parts[i];
-    const own = phone && online(p.engine, p.voice) ? {} : { voice: p.voice, engine: p.engine };
+    const own = phone && byApp(p.engine, p.voice) ? {} : { voice: p.voice, engine: p.engine };
     const next = parts[i + 1];
     if (next && !phone && online(next.engine, next.voice)) elevenVoiceOr(next.voice).then((v) => elevenAudio(speechPieces(next.text)[0], v)).catch(() => {}); // a failure is met when its turn comes
-    return speak(p.text, { rate, ...own, onPhone: () => (phone = true), onEnd: (how) => (how === 'done' && next ? go(i + 1).catch(() => {}) : onEnd?.(how)) });
+    return speak(p.text, { rate, mood: p.mood, expressions: p.expressions, ...own, next, patience: i ? 0 : patience, onPhone: () => (phone = true), onEnd: (how) => (how === 'done' && next ? go(i + 1).catch(() => {}) : onEnd?.(how)) });
   };
   if (!parts.length) return Promise.resolve(onEnd?.('done'));
   return go(0);
@@ -91,6 +112,11 @@ export function speakParts(parts, { rate = 1, onEnd } = {}) {
 /** What an online voice says next, made ahead so there is no gap (decision 616). A failure is met when its turn comes. */
 export function prepareSpeech(text, { voice = null, engine = null } = {}) {
   if (online(engine, voice)) elevenVoiceOr(voice).then((v) => elevenAudio(text, v)).catch(() => {});
+}
+
+/** A conversation begins: a voice made on the phone is loaded before its first word. */
+export function warmVoice({ voice = null, engine = null } = {}) {
+  if (here(engine, voice)) neuWarm(voice);
 }
 
 export function stopSpeaking() {
@@ -103,8 +129,8 @@ export function stopSpeaking() {
 }
 
 /** Can the voice write what it says to a file (decision 568)? On the phone; a browser's voice cannot. */
-export const canMakeClip = (engine = null, voice = null) => online(engine, voice) || typeof native?.clip === 'function';
-/** The words as a sound file (WAV bytes, or MP3 from ElevenLabs), kept on the phone so the same words are not made twice. */
+export const canMakeClip = (engine = null, voice = null) => online(engine, voice) || (here(engine, voice) && !!Neu) || typeof native?.clip === 'function';
+/** The words as a sound file (WAV bytes, or MP3 from ElevenLabs), at `rate` only from a phone's voice: the app's own (byApp) are played faster. Kept on the phone so the same words are not made twice. */
 export async function makeClip(text, { rate = 1, voice = null, engine = null } = {}) {
   if (online(engine, voice)) {
     const v = await elevenVoiceOr(voice);
@@ -112,8 +138,18 @@ export async function makeClip(text, { rate = 1, voice = null, engine = null } =
     for (const piece of speechPieces(text)) parts.push(await elevenAudio(piece, v));
     return new Uint8Array(await new Blob(parts).arrayBuffer()); // MP3 pieces play on as one
   }
-  const r = await native.clip({ text, rate, voice: voice || undefined, engine: engine && engine !== ELEVEN ? engine : undefined });
-  const bin = atob(r.data);
+  let data;
+  if (here(engine, voice)) {
+    try {
+      data = await neuClip(text, voice);
+    } catch (e) {
+      if (typeof native?.clip !== 'function') throw e;
+      onFallback?.(e.message || String(e));
+    }
+  }
+  const v = phoneVoice({ voice, engine });
+  data ||= (await native.clip({ text, rate: byApp(engine, voice) ? 1 : rate, voice: v.voice || undefined, engine: v.engine || undefined })).data;
+  const bin = atob(data);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
@@ -352,8 +388,11 @@ export function speechText(md, { dialogueOnly = false, skipActions = false, stri
  * On Android, "engines" are TTS apps (Google, Samsung, a voice-cloning app like CloneTTS…).
  */
 export async function listVoices(engine = null) {
-  const r = await phoneVoices(engine === ELEVEN ? null : engine);
-  const engines = [...(r.engines || []), { name: ELEVEN, label: ELEVEN_LABEL }];
+  const own = engine === ELEVEN || engine === NEUTTS;
+  const r = await phoneVoices(own ? null : engine);
+  const mine = await neuStatus();
+  const engines = [...(r.engines || []), ...(mine.engine ? [{ name: NEUTTS, label: NEUTTS_LABEL }] : []), { name: ELEVEN, label: ELEVEN_LABEL }];
+  if (engine === NEUTTS) return { ...r, engines, engine, voices: neuVoices(), ...(mine.ready ? {} : { error: mine.engine ? 'Its model files are not on this phone yet: Settings › Voice says how to get them' : 'This build of the app has no NeuTTS engine' }) };
   if (engine !== ELEVEN) return { ...r, engines };
   try {
     return { ...r, engines, engine, voices: await elevenVoices() };

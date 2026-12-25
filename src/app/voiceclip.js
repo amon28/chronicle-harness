@@ -3,7 +3,7 @@
 // writes them to a file); where there is no way to make a file (a browser) the voice reads it live.
 import { chatPersona, el, personaById, pref, state, toast } from './core.js';
 import { loadWs } from './extras.js';
-import { canMakeClip, makeClip, speak, speechText, stopSpeaking } from '../speech.js';
+import { byApp, canMakeClip, howKey, makeClip, speak, speechText, stopSpeaking } from '../speech.js';
 import { audioMime, clock, guessPeaks, guessSeconds, peaksOf } from '../voicetag.js';
 
 const BARS = 40;
@@ -90,8 +90,9 @@ export function voiceClip(clip, { personaId = null, convId = state.current?.id }
     box.classList.remove('playing', 'loading');
   };
   const fromFile = !clip.text;
+  const keyNow = () => (fromFile ? `f|${convId}|${clip.path}` : `t|${v.engine}|${v.voice}|${v.rate}|${howKey(v.engine, v.voice)}|${words}`);
   const sound = () =>
-    load(fromFile ? `f|${convId}|${clip.path}` : `t|${v.engine}|${v.voice}|${v.rate}|${words}`, async () => {
+    load(keyNow(), async () => {
       if (!fromFile) {
         const bytes = await makeClip(words, v);
         return soundOf(bytes, bytes[0] === 0x52 && bytes[1] === 0x49 ? 'audio/wav' : 'audio/mpeg'); // "RI"FF
@@ -105,6 +106,7 @@ export function voiceClip(clip, { personaId = null, convId = state.current?.id }
       return s;
     });
   let audio = null;
+  let made = ''; // what the sound was made from: tuned since then, the voice says it anew (decision 662)
   let raf = 0;
   const tick = () => {
     cancelAnimationFrame(raf);
@@ -139,12 +141,16 @@ export function voiceClip(clip, { personaId = null, convId = state.current?.id }
       return speak(words, { ...v, onEnd: () => ((on = false), at(0), idle()) }).catch((e) => toast(e.message || 'Could not play it'));
     }
     try {
-      if (!audio) {
+      if (!audio || made !== keyNow()) {
         box.classList.add('loading');
+        stopSpeaking(); // the phone's own voice makes it only once nothing is read aloud
+        const key = keyNow();
         const s = await sound();
         box.classList.remove('loading');
         if (!box.isConnected) return;
         audio = new Audio(s.url);
+        made = key;
+        if (!fromFile && byApp(v.engine, v.voice)) audio.defaultPlaybackRate = audio.playbackRate = v.rate || 1;
         audio.onloadedmetadata = () => Number.isFinite(audio.duration) && (seconds = audio.duration);
         audio.onpause = () => (idle(), tick());
         audio.onended = () => ((audio.currentTime = 0), at(0), idle());

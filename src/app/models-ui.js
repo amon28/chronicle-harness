@@ -19,6 +19,7 @@ import { cancelOther, lanEngineNow, lanOffered, makeOnOther, paintEngineChoice, 
 import { cleanPath, getWorkspace, shotName, wsPut } from '../sandbox.js';
 import { blendBack, cleanEdge, edgeFor, focusArea, growMask, maskBits, maskBox, softEdge } from '../maskwork.js';
 import { ASR_MODELS, asrBroken } from '../asr.js';
+import { NEUTTS_FOLDER } from '../neutts.js';
 import { RP_SAMPLERS, RP_SAMPLER_HINT } from '../rpsamplers.js';
 import { chatImageAsk, turboSizes, mirrorUrl, engineOf, chipFit, chroniclePick, turboMemNote, IMAGE_MODELS, samplersFor, samplerFor, cutFrom1024, ownId, ownKind, ownModel, speedLines, MAX_REFS, ULTRAFIX_PROMPT, ultrafixSettings, ultrafixStrength, ultrafixable, ultrafixWhyNot, isDitFamily, customDims, editsWithPictures, startsFromPictures, guidesWithPictures, turboStarts, startWhyNot, SHARED_ENCODER, TURBO_ENCODER, TURBO_GUIDE, guideWhyNot, clampGuide, strideFor, OUT_STEPS, THINK_STEPS, UPSCALERS, clampCfg, cleanCfgPart, cfgStepsFor, clampSteps, clampStrength, cleanSampler, cleanSeed, imageDims, npuVariant, shapeOf, upscalerBuild, upscalerFor, npuCanMake, SAMPLERS, familyOf, samplerName, sidesFor, TEXT_MODELS, allTextModels, ctxChoices, customFromHf, deviceLine, draftFor, fileName, fmtBytes, ggufFiles, isHelperGguf, llamaWhere, isVisionGguf, customVisions, VISIONS, visionsFor, visionOn, customHelpers, memoryWarning, modelIdOf, moeShare, streamsHere, npuBuild, picksFor, ramFor, ramGb, searchGguf, settingsOf, HELPERS, helperFor, helperOn, nearestSteps, stepMenu, stepsFor, SCHEDULES, schedulesFor, scheduleFor, scheduleName, samplerWithSchedule, stepsForHeat, suggestedFile, timingLine, tuned, urlOf, whyNot } from '../ondevice.js';
 import { checkLoaded, letAppFirst, llamaSpeedTest, loadedLocal, localBusy, npuMathInUse, onLocalChange, retryGpu, setBeforeNative, setOnLengthRefused, setOnModelInfo, syncOnDevice, unloadLocal } from '../localllm.js';
@@ -357,6 +358,7 @@ const storageEntries = () => [...all(), TURBO_GUIDE, TURBO_ENCODER, ...(device ?
 hooks.storageModel = (name) => {
   const m = storageEntries().find((x) => fileName(x) === name);
   if (m) return { label: m.name, kind: isText(m) || m.engine === 'helper' || m.engine === 'vision' ? 'text' : m.engine === 'asr' ? 'speech' : 'image' };
+  if (name === NEUTTS_FOLDER) return { label: 'NeuTTS Mini 1 (voice)', kind: 'speech' };
   if (name === SHARED_ENCODER) return { label: 'Anima Turbo picture encoder (shared)', kind: 'image' };
   const own = (od().own || []).find((x) => x.id === name);
   if (own) return { label: own.name || name, kind: 'image' };

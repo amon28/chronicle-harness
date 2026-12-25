@@ -910,7 +910,12 @@ let pendingArt; // undefined = unchanged, null = remove, string = new art
 function voiceLabel(v) {
   return `${v.label || v.name.replace(/[-_#]+/g, ' ').trim()}${v.lang ? ` · ${v.lang}` : ''}${v.network ? ' · online' : ''}`;
 }
+let voiceTurn = 0; // a list for another engine, or another persona, that comes late is dropped
+let voicesIn = false; // the list is there: what the select shows is what is meant
+let engineBy = false; // the engine was changed by hand
 async function fillVoices(engine, selected) {
+  const mine = ++voiceTurn;
+  voicesIn = false;
   const sel = $('#pe-voice');
   const status = $('#pe-voice-status');
   sel.innerHTML = '';
@@ -918,17 +923,23 @@ async function fillVoices(engine, selected) {
   status.textContent = 'Loading voices…';
   try {
     const r = await listVoices(engine || null);
+    if (mine !== voiceTurn) return;
     const eng = $('#pe-voice-engine');
     if (!eng.options.length) {
       eng.append(new Option(`Phone default${r.defaultEngine ? ` (${(r.engines.find((e) => e.name === r.defaultEngine) || {}).label || r.defaultEngine})` : ''}`, ''));
       for (const e of r.engines) if (e.name !== 'browser') eng.append(new Option(e.label || e.name, e.name));
+      if (engine && ![...eng.options].some((o) => o.value === engine)) eng.append(new Option(`${engine} (not on this phone)`, engine));
       eng.value = engine || '';
     }
-    const vs = [...r.voices].sort((a, b) => (a.network - b.network) || a.lang.localeCompare(b.lang) || a.name.localeCompare(b.name));
+    const vs = [...r.voices].sort((a, b) => !!b.own - !!a.own || (a.network - b.network) || a.lang.localeCompare(b.lang) || a.name.localeCompare(b.name));
     for (const v of vs) sel.append(new Option(voiceLabel(v), v.name));
-    sel.value = vs.some((v) => v.name === selected) ? selected : '';
+    // deleted, or the list could not be asked for: saving something else must not take it away
+    if (selected && !vs.some((v) => v.name === selected)) sel.append(new Option(`${draft?.voice?.label || selected} (not found)`, selected));
+    sel.value = selected || '';
+    voicesIn = true;
     status.textContent = r.error || (vs.length ? `${vs.length} voices` : 'This engine reports no separate voices – it uses its default.');
   } catch (e) {
+    if (mine !== voiceTurn) return;
     status.textContent = e.message || 'Could not load voices';
   }
   updateVoiceSummary();
@@ -940,6 +951,8 @@ function updateVoiceSummary() {
 function initVoicePicker() {
   const box = $('#pe-voice-box');
   box.hidden = !canSpeak();
+  voiceTurn++;
+  voicesIn = engineBy = false;
   initNarrator();
   if (box.hidden) return;
   $('#pe-voice-engine').innerHTML = '';
@@ -948,7 +961,7 @@ function initVoicePicker() {
   box.open = false;
   $('#pe-voice-sum').textContent = v.name ? `– ${v.label || v.name}` : '';
   // voices load when the section is opened (asking the engines takes a moment)
-  box.ontoggle = () => box.open && !$('#pe-voice').options.length && fillVoices(v.engine, v.name);
+  box.ontoggle = () => box.open && !voicesIn && (engineBy ? fillVoices($('#pe-voice-engine').value, '') : fillVoices(v.engine, v.name));
 }
 // decision 613: who reads the narration of this character's replies
 let narratorPick = null;
@@ -971,12 +984,15 @@ function initNarrator() {
   box.append(off);
 }
 function readVoicePicker() {
-  if (!$('#pe-voice').options.length) return draft.voice; // never opened: unchanged
-  const name = $('#pe-voice').value;
   const engine = $('#pe-voice-engine').value;
-  return name || engine ? { name: name || undefined, engine: engine || undefined, ...(name && engine === 'elevenlabs' ? { label: $('#pe-voice').selectedOptions[0]?.textContent } : {}) } : undefined;
+  if (!voicesIn) return engineBy ? (engine ? { engine } : undefined) : draft.voice; // never opened, or still loading: unchanged
+  const name = $('#pe-voice').value;
+  return name || engine ? { name: name || undefined, engine: engine || undefined, ...(name && (engine === 'elevenlabs' || engine === 'neutts') ? { label: $('#pe-voice').selectedOptions[0]?.textContent.replace(/ \(not found\)$/, '') } : {}) } : undefined;
 }
-$('#pe-voice-engine').addEventListener('change', () => fillVoices($('#pe-voice-engine').value, ''));
+$('#pe-voice-engine').addEventListener('change', () => {
+  engineBy = true;
+  fillVoices($('#pe-voice-engine').value, '');
+});
 $('#pe-voice').addEventListener('change', updateVoiceSummary);
 $('#pe-voice-test').onclick = () => {
   const name = $('#pe-name').value.trim() || 'this persona';

@@ -74,6 +74,8 @@ struct Asr {
     std::string mmproj_path;
     int n_threads = 4;
     std::atomic<bool> stop{false};
+    std::atomic<bool> drop{false}; // only what is being written now is not wanted any more (decision 653)
+    int nodes = 0; // the audio encoder's steps, counted (droppable)
     long read_ms = 0, write_ms = 0; // decision 472: reading a piece (its audio and prompt) and writing its text, summed
     ~Asr() {
         if (smpl) llama_sampler_free(smpl);
@@ -84,7 +86,20 @@ struct Asr {
     }
 };
 
-static Asr *load_on(const std::string &model, const std::string &mmproj, int n_threads, std::string &err, ggml_backend_dev_t dev, int lanes = 1, ggml_backend_dev_t hear = nullptr);
+// Live captions (decision 653): hearing a piece is most of the work, and a draft nobody wants any more must not finish it.
+// The encoder asks every few steps – often in its first ones, the convolutions, which take most of its time – and the text
+// model between its own. What they leave behind is never read.
+static bool hear_step(ggml_tensor *, bool ask, void *p) {
+    auto *a = static_cast<Asr *>(p);
+    if (ask) return ++a->nodes % (a->nodes <= 48 ? 6 : 48) == 0;
+    return !(a->stop || a->drop);
+}
+static bool read_step(void *p) {
+    auto *a = static_cast<Asr *>(p);
+    return a->stop || a->drop;
+}
+
+static Asr *load_on(const std::string &model, const std::string &mmproj, int n_threads, std::string &err, ggml_backend_dev_t dev, int lanes = 1, ggml_backend_dev_t hear = nullptr, bool droppable = false);
 
 /** The audio part made again on the CPU (decision 484): the device it was on failed. False when that cannot be done either. */
 static bool hear_on_cpu(Asr *a) {
@@ -103,7 +118,7 @@ static bool hear_on_cpu(Asr *a) {
     return true;
 }
 
-Asr *load(const std::string &model, const std::string &mmproj, int n_threads, std::string &err, void *device, int lanes, void *hear_device) {
+Asr *load(const std::string &model, const std::string &mmproj, int n_threads, std::string &err, void *device, int lanes, void *hear_device, bool droppable) {
     auto dev = static_cast<ggml_backend_dev_t>(device);
     if (!dev && hear_device) return load_on(model, mmproj, n_threads, err, nullptr, lanes, static_cast<ggml_backend_dev_t>(hear_device));
     if (dev) {
@@ -120,7 +135,7 @@ Asr *load(const std::string &model, const std::string &mmproj, int n_threads, st
         if (a) a->backend = "cpu (the NPU could not load it: " + (why.empty() ? std::string("no reason given") : why) + ")";
         return a;
     }
-    return load_on(model, mmproj, n_threads, err, nullptr, lanes);
+    return load_on(model, mmproj, n_threads, err, nullptr, lanes, nullptr, droppable);
 }
 
 std::string where(const Asr *a) { return a ? a->backend : ""; }
@@ -128,7 +143,7 @@ void set_where(Asr *a, const std::string &backend) {
     if (a) a->backend = backend;
 }
 
-static Asr *load_on(const std::string &model, const std::string &mmproj, int n_threads, std::string &err, ggml_backend_dev_t dev, int lanes, ggml_backend_dev_t hear) {
+static Asr *load_on(const std::string &model, const std::string &mmproj, int n_threads, std::string &err, ggml_backend_dev_t dev, int lanes, ggml_backend_dev_t hear, bool droppable) {
     auto a = std::make_unique<Asr>();
     a->mmproj_path = mmproj;
     a->n_threads = n_threads > 0 ? n_threads : 4;
@@ -162,6 +177,11 @@ static Asr *load_on(const std::string &model, const std::string &mmproj, int n_t
         return nullptr;
     }
     mtmd_context_params mcp = mtmd_context_params_default();
+    if (droppable) {
+        llama_set_abort_callback(a->ctx, read_step, a.get());
+        mcp.cb_eval = hear_step;
+        mcp.cb_eval_user_data = a.get();
+    }
     // the audio encoder where the model is – or, decision 484, on a device of its own while the text is the CPU's
     ggml_backend_dev_t enc = hear ? hear : dev;
     mcp.use_gpu = enc != nullptr;
@@ -213,6 +233,9 @@ void free_asr(Asr *a) { delete a; }
 
 void cancel(Asr *a) {
     if (a) a->stop = true;
+}
+void drop(Asr *a, bool on) {
+    if (a) a->drop = on;
 }
 
 std::vector<size_t> cut_points(const float *pcm, size_t n, int piece_s) {
@@ -369,7 +392,10 @@ static bool run_piece(Asr *a, const float *pcm, size_t n, const Opts &o, const T
     }
     llama_pos n_past = 0;
     const auto r0 = std::chrono::steady_clock::now();
-    if (mtmd_helper_eval_chunks(a->mtmd, a->ctx, chunks.get(), 0, 0, a->n_batch, true, &n_past)) {
+    a->nodes = 0;
+    const bool unread = mtmd_helper_eval_chunks(a->mtmd, a->ctx, chunks.get(), 0, 0, a->n_batch, true, &n_past);
+    if (a->stop || a->drop) return false; // (hear_step, read_step: it may have ended halfway)
+    if (unread) {
         // decision 484: the device hearing it failed – once more with the audio part on the CPU
         bool again = hear_on_cpu(a);
         if (again) {
@@ -391,7 +417,7 @@ static bool run_piece(Asr *a, const float *pcm, size_t n, const Opts &o, const T
     std::string pending;
     bool ok = true;
     for (int i = 0; i < max_tokens; i++) {
-        if (a->stop) {
+        if (a->stop || a->drop) {
             ok = false;
             break;
         }
@@ -415,7 +441,7 @@ static bool run_piece(Asr *a, const float *pcm, size_t n, const Opts &o, const T
         batch.seq_id[0][0] = 0;
         batch.logits[0] = 1;
         if (llama_decode(a->ctx, batch)) {
-            err = "the speech model stopped (decode)";
+            if (!a->stop && !a->drop) err = "the speech model stopped (decode)";
             ok = false;
             break;
         }
@@ -554,7 +580,7 @@ static std::string transcribe_lanes(Asr *a, const float *pcm, size_t n, const Op
     std::vector<int> in_batch;
     std::string err;
     for (;;) {
-        if (a->stop) {
+        if (a->stop || a->drop) {
             cancelled = true;
             break;
         }

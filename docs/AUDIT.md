@@ -20,6 +20,8 @@ On 24 December 2026 every button, field, switch, command and tool of the app (as
 
 All 145 findings were fixed in decision 650, nearly all with a test that failed before (the files with `650` in their name in `tests/unit` and `tests/e2e`). A row of the first column can hold several buttons.
 
+Looked at again since then: the phone's own voices (655 to 661) in decision 662, 14 findings, all fixed, at the end of page 11.
+
 ## What was not tested
 - **Nothing on a real phone.** Android's own side (camera, microphone, notifications, widgets, on-device engines, background work) was read or played by stand-ins. `docs/DEVICE-TESTS.md` is the list for the phone.
 - No real models or accounts: Claude Code, Codex, Antigravity, GitHub, MCP servers and PCs were stand-ins.

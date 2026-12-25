@@ -93,6 +93,19 @@ if (CHRONICLE_NPU)
     add_dependencies(chronicle_llama chronicle_htp_skels)
 endif ()
 
+# NeuTTS Mini 1, the on-device voice (decision 655): Neuphonic's own library, built apart by scripts/fetch-neutts.sh (not
+# in git; its ggml is of another version and stays hidden inside it), and our bridge to it.
+set(NEUTTS_DIR ${CMAKE_CURRENT_LIST_DIR}/neutts)
+if (ANDROID AND EXISTS ${NEUTTS_DIR}/lib/${ANDROID_ABI}/libneutts.so AND EXISTS ${NEUTTS_DIR}/include/neutts.h)
+    add_library(neutts SHARED IMPORTED)
+    set_target_properties(neutts PROPERTIES IMPORTED_LOCATION ${NEUTTS_DIR}/lib/${ANDROID_ABI}/libneutts.so)
+    add_library(chronicle_neutts SHARED neutts/neutts_jni.cpp)
+    target_include_directories(chronicle_neutts PRIVATE ${NEUTTS_DIR}/include)
+    target_link_libraries(chronicle_neutts neutts)
+elseif (ANDROID)
+    message(WARNING "No NeuTTS library in ${NEUTTS_DIR} (run scripts/fetch-neutts.sh): this build has no NeuTTS voice")
+endif ()
+
 # Qwen3-ASR 0.6B on the 8 Elite's NPU (decision 426): a program as anima_engine is, around LiteRT's graph built for that
 # chip. LiteRT is opened at run time (dlopen), so it builds without LiteRT or Qualcomm's headers; nlohmann/json reads
 # the model's vocabulary.

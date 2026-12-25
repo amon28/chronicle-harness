@@ -1171,6 +1171,7 @@ function handleDeepLink(url) {
     KeepAlive?.clear({ id: id || undefined }).catch(() => {});
     return;
   }
+  if (what === 'captions') return void hooks.openCaptions?.(true); // their quick-settings tile (decision 654)
   if (what === 'talk') return void openTalk(u.searchParams.get('persona')); // a character's conversation (decision 610)
   if (what !== 'new') return;
   document.querySelectorAll('.sheet.open').forEach((x) => openSheet('#' + x.id, false));

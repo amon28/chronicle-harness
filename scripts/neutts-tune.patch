@@ -1,0 +1,369 @@
+diff --git a/runtime/include/neutts.h b/runtime/include/neutts.h
+index f670a21..a116125 100644
+--- a/runtime/include/neutts.h
++++ b/runtime/include/neutts.h
+@@ -1,3 +1,4 @@
++/* Changed for Chronicle (github.com/amon28/chronicle-harness), December 2026: neutts_tuning, neutts_model_tune, neutts_voice_sound. */
+ /*
+  * NeuTTS: on-device text to speech.
+  *
+@@ -83,6 +84,20 @@ NEUTTS_API neutts_status neutts_model_open(const char * backbone_path, const cha
+                                            const neutts_options * options, neutts_model ** out_model);
+ NEUTTS_API void          neutts_model_close(neutts_model * model);
+ 
++/* How the next requests are spoken, as factors of the model's own settings: 1 is as it was made. Start from
++ * neutts_tuning_default(). Values out of range are brought into it. */
++typedef struct neutts_tuning {
++    double liveliness;  /* how much the melody and the sound vary (the sampling temperature of the frames) */
++    double rhythm;      /* how much the length of words and pauses varies (the temperature of the timings) */
++    double likeness;    /* how closely the recording's voice and manner are followed (its guidance) */
++    double pace;        /* how fast it speaks: 1.2 is a fifth faster. The words are said faster, the sound is not squeezed */
++    double pauses;      /* how long the pauses are, beside the pace */
++    double detail;      /* how finely the sound is worked out (the steps of the flow): 2 takes twice the steps */
++    double reserved[4];
++} neutts_tuning;
++NEUTTS_API neutts_tuning neutts_tuning_default(void);
++NEUTTS_API neutts_status neutts_model_tune(neutts_model * model, const neutts_tuning * tuning);
++
+ typedef enum {
+     NEUTTS_COMPUTE_CPU = 0,        /* the CPU */
+     NEUTTS_COMPUTE_CPU_LOADING,    /* the CPU, while the Neural Engine's models load */
+@@ -146,6 +161,9 @@ NEUTTS_API neutts_status neutts_synthesize(neutts_model * model, const neutts_vo
+ /* Audio as it is made, on the calling thread. Return 0 to stop. out_audio may be NULL. */
+ typedef int (*neutts_audio_callback)(const float * samples, size_t n_samples, void * user);
+ 
++/* The recording a voice was made from, as the engine keeps it, in one call of on_audio. */
++NEUTTS_API neutts_status neutts_voice_sound(const neutts_voice * voice, neutts_audio_callback on_audio, void * user);
++
+ NEUTTS_API neutts_status neutts_synthesize_stream(neutts_model * model, const neutts_voice * voice,
+                                                   const char * text, const char * language, uint64_t seed,
+                                                   neutts_audio_callback on_audio, void * user,
+diff --git a/runtime/src/engine/neutts_mini.cpp b/runtime/src/engine/neutts_mini.cpp
+index a4915fa..a5d5e49 100644
+--- a/runtime/src/engine/neutts_mini.cpp
++++ b/runtime/src/engine/neutts_mini.cpp
+@@ -1,3 +1,4 @@
++// Changed for Chronicle (github.com/amon28/chronicle-harness), December 2026: mtts_engine_tune, a seed for each sentence.
+ #include "neutts_mini.h"
+ 
+ #include "minitts/minidec.h"
+@@ -105,6 +106,8 @@ struct mtts_engine {
+     int dec_threads = 0;
+     bool trim = true;
+     bool generate_pause = false;
++    minitts::Settings own; // the model file's settings, once mtts_engine_tune changed them
++    bool own_set = false;
+     std::mutex mu;
+     std::unique_ptr<neurun::Compute> side;
+     std::atomic<int> coreml{MTTS_COREML_NONE};
+@@ -167,6 +170,16 @@ void set_pause(mtts_engine & e) {
+     e.gen->prefill_pause(e.generate_pause || !e.trim ? std::vector<float>() : minitts::pause_stand_in(*e.model));
+ }
+ 
++// Another seed for each sentence of a request, the first with the request's own: with one seed for all of them, sentences
++// alike were said alike.
++uint64_t sentence_seed(uint64_t seed, size_t k) {
++    if (!k) return seed;
++    uint64_t z = seed + k * 0x9E3779B97F4A7C15ull;
++    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
++    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
++    return z ^ (z >> 31);
++}
++
+ struct Request {
+     std::vector<std::string> units;
+     minitts::Prompt p;
+@@ -806,6 +819,7 @@ void synthesize_parts(mtts_engine & e, const mtts_voice & v, const std::vector<s
+     const int sr = e.dec->sample_rate(), budget = e.model->settings.max_frames_cap;
+     double prefill_ms = 0;
+     bool first = true;
++    size_t k = 0;
+     for (const std::string & part : parts) {
+         std::optional<Request> q, lowered;
+         try {
+@@ -819,7 +833,7 @@ void synthesize_parts(mtts_engine & e, const mtts_voice & v, const std::vector<s
+             break;
+         }
+         mtts_result one;
+-        synthesize_request(e, v, *in, seed, one);
++        synthesize_request(e, v, *in, sentence_seed(seed, k++), one);
+         append_part(res, one, sr, first);
+         prefill_ms += one.stats.prefill_ms;
+         first = false;
+@@ -873,7 +887,7 @@ void stream_sentences(mtts_engine & e, const mtts_voice & v, const std::vector<s
+         const clk::time_point tk = first ? t0 : clk::now(), tq = first ? t1 : tk;
+         Streamer s(e, v, q.p, o, on_audio, user, tk, on_word, (int) res->words.size(), res->audio.size() / (double) sr);
+         if (k + 1 < parts.size()) gen.set_next([&request, k] { return request(k + 1); }, &v.voice);
+-        minitts::NativeDraws draws(seed);
++        minitts::NativeDraws draws(sentence_seed(seed, k - k0));
+         minitts::Result r = gen.generate(q.p, v.voice, draws, false, nullptr, 0, &s);
+         s.generation_started(tq + std::chrono::duration_cast<clk::duration>(
+                                       std::chrono::duration<double, std::milli>(r.prefill_ms)));
+@@ -1163,6 +1177,32 @@ mtts_status mtts_engine_open(const char * backbone_path, const char * decoder_pa
+ 
+ void mtts_engine_close(mtts_engine * engine) { delete engine; }
+ 
++mtts_status mtts_engine_tune(mtts_engine * engine, double liveliness, double rhythm, double likeness, double pace,
++                             double pauses, double detail) {
++    if (!engine) return fail(MTTS_ERR_INVALID_ARG, "engine is NULL");
++    auto within = [](double v, double lo, double hi) { return v >= lo ? std::min(v, hi) : v < lo ? lo : 1.0; }; // NaN: 1
++    return guarded(MTTS_ERR_INTERNAL, [&] {
++        std::lock_guard<std::mutex> lock(engine->mu);
++        minitts::Settings & s = engine->model->settings;
++        if (!engine->own_set) {
++            engine->own = s;
++            engine->own_set = true;
++        }
++        const minitts::Settings & own = engine->own;
++        s.temp = std::min(own.temp * within(liveliness, 0.25, 4.0), std::max(own.temp, 1.2));
++        s.event_temp = own.event_temp * within(rhythm, 0.25, 2.0);
++        // never to 0: a request without this guidance takes another path, for which the voices are not prepared
++        s.voice = own.voice * within(likeness, 0.1, 5.0);
++        s.pace = within(pace, 0.5, 2.0);
++        s.pauses = within(pauses, 0.25, 3.0);
++        const int steps = std::max(1, std::min((int) std::lround(own.steps * within(detail, 0.5, 4.0)), std::max(own.steps, 32)));
++        if (steps != s.steps) {
++            engine->model->set_steps(steps);
++            engine->gen->steps_changed();
++        }
++    });
++}
++
+ int mtts_engine_threads(const mtts_engine * engine) { return engine ? engine->gen->compute().threads() : 0; }
+ int mtts_engine_gen_threads(const mtts_engine * engine) { return engine ? engine->gen->gen_threads() : 0; }
+ 
+@@ -1231,6 +1271,25 @@ mtts_status mtts_voice_open_ex(mtts_engine * engine, const char * mtv_path, cons
+     return st;
+ }
+ 
++mtts_status mtts_voice_sound(const mtts_voice * v, int (*on_audio)(const float *, size_t, void *), void * user) {
++    if (!v || !v->engine || !on_audio) return fail(MTTS_ERR_INVALID_ARG, "NULL argument");
++    std::vector<float> audio;
++    const mtts_status st = guarded(MTTS_ERR_INTERNAL, [&] {
++        mtts_engine & e = *v->engine;
++        std::lock_guard<std::mutex> lock(e.mu);
++        const minitts::Decoder & dec = *e.dec;
++        const int n = v->voice.frames;
++        std::vector<float> in((size_t) n * 512);
++        dec.latent_in(e.gen->compute(), v->voice.y.data(), n, nullptr, in.data());
++        minitts::Decoder::State s;
++        dec.reset(s);
++        audio.resize((size_t) n * dec.samples_per_frame());
++        dec.decode_frames(e.gen->compute(), s, in.data(), n, audio.data(), e.chunk);
++    });
++    if (st == MTTS_OK) on_audio(audio.data(), audio.size(), user);
++    return st;
++}
++
+ mtts_status mtts_voice_create(mtts_engine * engine, const char * encoder_path, const float * samples, size_t n_samples,
+                               int sample_rate, const char * transcript, const char * language, const char * out_path) {
+     return mtts_voice_create_ex(engine, encoder_path, samples, n_samples, sample_rate, transcript, language, out_path,
+diff --git a/runtime/src/engine/neutts_mini.h b/runtime/src/engine/neutts_mini.h
+index 043a97d..57dcba7 100644
+--- a/runtime/src/engine/neutts_mini.h
++++ b/runtime/src/engine/neutts_mini.h
+@@ -1,3 +1,4 @@
++/* Changed for Chronicle (github.com/amon28/chronicle-harness), December 2026: mtts_engine_tune, mtts_voice_sound. */
+ #ifndef NEUTTS_MINI_H
+ #define NEUTTS_MINI_H
+ 
+@@ -79,6 +80,10 @@ MTTS_API mtts_status mtts_engine_open(const char * backbone_path, const char * d
+                                       const mtts_engine_options * options, mtts_engine ** out_engine);
+ 
+ MTTS_API void mtts_engine_close(mtts_engine * engine);
++MTTS_API mtts_status mtts_engine_tune(mtts_engine * engine, double liveliness, double rhythm, double likeness, double pace,
++                                      double pauses, double detail);
++
++MTTS_API mtts_status mtts_voice_sound(const mtts_voice * voice, int (*on_audio)(const float *, size_t, void *), void * user);
+ 
+ MTTS_API int mtts_engine_threads(const mtts_engine * engine);
+ MTTS_API int mtts_engine_gen_threads(const mtts_engine * engine);
+diff --git a/runtime/src/neutts.cpp b/runtime/src/neutts.cpp
+index fde2c43..77360be 100644
+--- a/runtime/src/neutts.cpp
++++ b/runtime/src/neutts.cpp
+@@ -1,3 +1,4 @@
++// Changed for Chronicle (github.com/amon28/chronicle-harness), December 2026: neutts_tuning, neutts_model_tune, neutts_voice_sound.
+ #include "neutts.h"
+ 
+ #include "neutts_mini.h"
+@@ -373,6 +374,19 @@ void neutts_model_close(neutts_model * model) {
+     delete model;
+ }
+ 
++neutts_tuning neutts_tuning_default(void) {
++    neutts_tuning t{};
++    t.liveliness = t.rhythm = t.likeness = t.pace = t.pauses = t.detail = 1.0;
++    return t;
++}
++
++neutts_status neutts_model_tune(neutts_model * model, const neutts_tuning * tuning) {
++    if (!model) return fail(NEUTTS_ERR_INVALID_ARG, "NULL argument");
++    const neutts_tuning t = tuning ? *tuning : neutts_tuning_default();
++    const mtts_status s = mtts_engine_tune(model->engine, t.liveliness, t.rhythm, t.likeness, t.pace, t.pauses, t.detail);
++    return s == MTTS_OK ? NEUTTS_OK : from_engine(s);
++}
++
+ neutts_compute neutts_model_compute(const neutts_model * model) {
+     switch (model ? mtts_engine_coreml(model->engine) : MTTS_COREML_NONE) {
+         case MTTS_COREML_LOADING: return NEUTTS_COMPUTE_CPU_LOADING;
+@@ -456,6 +470,11 @@ void neutts_voice_close(neutts_voice * voice) {
+     delete voice;
+ }
+ 
++neutts_status neutts_voice_sound(const neutts_voice * voice, neutts_audio_callback on_audio, void * user) {
++    if (!voice || !on_audio) return fail(NEUTTS_ERR_INVALID_ARG, "NULL argument");
++    return from_engine(mtts_voice_sound(voice->voice, on_audio, user));
++}
++
+ static neutts_status speak(neutts_model * model, const neutts_voice * voice, const char * text, const char * language,
+                            uint64_t seed, neutts_audio_callback on_audio, void * user, neutts_audio ** out_audio,
+                            neutts_word_callback on_word = nullptr) {
+diff --git a/runtime/src/runtime/models/minitts/minitts.cpp b/runtime/src/runtime/models/minitts/minitts.cpp
+index f9296f5..15b60dd 100644
+--- a/runtime/src/runtime/models/minitts/minitts.cpp
++++ b/runtime/src/runtime/models/minitts/minitts.cpp
+@@ -1,3 +1,4 @@
++// Changed for Chronicle (github.com/amon28/chronicle-harness), December 2026: the pace, the pauses and the steps can be set.
+ #include "minitts/minitts.h"
+ #include "minitts/ops.h"
+ #include "neurun/coreml.h"
+@@ -472,6 +473,12 @@ Prompt make_prompt(const Model & m, const std::string & iso, const std::vector<s
+     if (!vt.empty() && vt.size() < p.text.size() && std::equal(vt.begin(), vt.end(), p.text.begin())) p.voice_text = (int) vt.size();
+     p.units = target_units;
+     for (const std::string & u : target_units) p.n_units += is_nonspeech(u) ? 0 : 1;
++    if (m.settings.pace != 1.0) {
++        const std::vector<std::vector<int32_t>> vu = unit_ids(m, voice_units), tu = unit_ids(m, target_units);
++        for (size_t i = 0; i < vu.size(); ++i) p.voice_tokens += is_nonspeech(voice_units[i]) ? 0 : (int) vu[i].size();
++        for (size_t i = 0; i < tu.size(); ++i)
++            if (!is_nonspeech(target_units[i])) p.unit_tokens.push_back((int) tu[i].size());
++    }
+     std::string norm = target_norm;
+     if (iso == "ja") {
+         norm.clear();
+@@ -1402,6 +1409,56 @@ int draw(const float * lg, const uint8_t * al, const float * q, int n, std::vect
+ 
+ }
+ 
++// The model says how long each word and each pause is going to be before it makes its sound, and then keeps to it. So the
++// pace is set there: the word is said faster, and nothing is squeezed afterwards.
++class Pacer {
++public:
++    Pacer(const Settings & s, const Prompt & p, const std::vector<int32_t> & recorded) : s_(s), p_(p) {
++        if (s.pace == 1.0 || p.voice_tokens <= 0) return;
++        std::vector<std::pair<double, double>> u;
++        std::vector<std::string> viol;
++        parse_stream(recorded, u, viol);
++        double t = 0;
++        for (const auto & w : u) t += w.second - w.first;
++        per_token_ = t / p.voice_tokens;
++    }
++
++    // c: the length the model wants, for the word or the pause that `g` is at
++    int length(int c, const Grammar & g) {
++        const int d = c - DUR0;
++        if (d < 1 || (s_.pace == 1.0 && s_.pauses == 1.0)) return c;
++        if (g.phase == Grammar::STRESS) return DUR0 + word(d, g.done);
++        if (g.phase != Grammar::GAP) return c;
++        int n = clamp(d / s_.pace * s_.pauses);
++        if (g.done == g.n_units) { // what is after the last word ends with a frame
++            const int e = (int) std::nearbyint(g.last_end / RES);
++            while ((e + n) % STEPS) ++n;
++            if (n > DUR_MAX) return c;
++        }
++        return DUR0 + n;
++    }
++
++private:
++    static int clamp(double n) { return std::max(1, std::min(DUR_MAX, (int) std::lround(n))); }
++
++    int word(int d, int k) {
++        int n = clamp(d / s_.pace);
++        if (per_token_ > 0 && k < (int) p_.unit_tokens.size()) {
++            // It hears itself speak faster and wants to go faster still: once it is well past the pace asked for, by the
++            // recording's own, a word is left as long as it wants it.
++            due_ += p_.unit_tokens[k] * per_token_ / s_.pace;
++            const double now = said_ + n * RES;
++            if (s_.pace > 1.0 ? now < 0.75 * due_ : now > 1.35 * due_) n = d;
++        }
++        said_ += n * RES;
++        return n;
++    }
++
++    const Settings & s_;
++    const Prompt & p_;
++    double per_token_ = 0, due_ = 0, said_ = 0;
++};
++
+ void parse_stream(const std::vector<int32_t> & stream, std::vector<std::pair<double, double>> & units,
+                   std::vector<std::string> & viol) {
+     units.clear();
+@@ -1482,6 +1539,8 @@ Generator::Generator(const Model & m, int threads, int gen_threads) : m_(m), com
+ 
+ Generator::~Generator() { end_ahead(); }
+ 
++void Generator::steps_changed() { head_ = std::make_unique<FlowHead>(m_, compute_); }
++
+ template <typename Dst>
+ static void transpose_rows8(const uint16_t * src, int64_t rs, int rows, int np, Dst dst, size_t pstride) {
+     const int np8 = (np + 7) / 8 * 8;
+@@ -2800,6 +2859,7 @@ Result Generator::run(const Prompt & pr, const Voice & voice, Draws & draws, boo
+ 
+     on_steps.emplace(compute_, gen_threads_);
+     Grammar gram(pr.n_units, timed);
++    Pacer pacer(S, pr, voice.stream);
+     if (res.ref_gap.done) { gram.phase = Grammar::PAUSE; gram.until = res.ref_gap.until; }
+     const float sq = (float) std::sqrt(S.temp);
+     std::vector<float> eps(X), x0(X), x(X), q(NE), v(trace ? (size_t) S.steps * X : 0);
+@@ -2827,7 +2887,7 @@ Result Generator::run(const Prompt & pr, const Voice & voice, Draws & draws, boo
+             if (S.dur_floor && gram.phase == Grammar::STRESS && gram.done == 0)
+                 for (int i = 0; i < S.dur_floor; ++i) al[DUR0 + i] = 0;
+             draws.q(step, q.data(), NE);
+-            c = draw(lg.data(), al.data(), q.data(), NE);
++            c = pacer.length(draw(lg.data(), al.data(), q.data(), NE), gram);
+         }
+         if (trace) {
+             StepTrace st;
+diff --git a/runtime/src/runtime/models/minitts/minitts.h b/runtime/src/runtime/models/minitts/minitts.h
+index 8ffe65e..deac02f 100644
+--- a/runtime/src/runtime/models/minitts/minitts.h
++++ b/runtime/src/runtime/models/minitts/minitts.h
+@@ -1,3 +1,4 @@
++/* Changed for Chronicle (github.com/amon28/chronicle-harness), December 2026: the pace, the pauses and the steps can be set. */
+ #pragma once
+ 
+ #include "minitts/ops.h"
+@@ -45,6 +46,7 @@ struct Settings {
+     double event_temp = 1.0;
+     std::vector<double> r50;
+     int max_frames_cap = 375;
++    double pace = 1.0, pauses = 1.0; // not of the model file: how fast it speaks, and how long its pauses are
+ };
+ 
+ struct Block {
+@@ -88,6 +90,7 @@ public:
+ 
+     const neurun::GgufFile & gguf() const { return gguf_; }
+     int lang_index(const std::string & iso) const;
++    void set_steps(int n) { settings.steps = n; compute_time_emb(); }
+ 
+ private:
+     void compute_time_emb();
+@@ -108,6 +111,9 @@ struct Prompt {
+     int n_units = 0;
+     int max_frames = 0;
+     double typical_frames = 0;
++
++    std::vector<int> unit_tokens; // of each spoken word
++    int voice_tokens = 0;         // of all the words the recording says
+ };
+ 
+ Prompt make_prompt(const Model & m, const std::string & iso, const std::vector<std::string> & voice_units,
+@@ -201,6 +207,7 @@ public:
+                     const float * force_frames = nullptr, int n_force = 0, Listener * listener = nullptr);
+ 
+     void prepare(Voice & v);
++    void steps_changed(); // the model's settings.steps
+ 
+     std::vector<float> text_attention(const std::vector<int32_t> & prefix, const std::vector<int32_t> & text,
+                                       const float * x, int n, const std::vector<std::pair<int, int>> & heads);

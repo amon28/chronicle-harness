@@ -4,9 +4,9 @@
 // While an agent works in steps (decision 618) it goes on listening: what you say is a message typed meanwhile – it waits
 // for the reply's end, or steers with ↪ – and "stop" ends the work.
 import { $, chatPersona, hooks, personaById, pref, state, toast } from './core.js';
-import { canListen, canListenLive, closedUpto, listen, listenLive, micPermission, nextSpeakable, speakParts, speechText, stopSpeaking } from '../speech.js';
+import { canListen, canListenLive, closedUpto, listen, listenLive, micPermission, nextSpeakable, speakParts, speechText, stopSpeaking, warmVoice } from '../speech.js';
 import { stripChoices } from '../choices.js';
-import { replyParts, replyVoice } from './readvoices.js';
+import { replyParts, replyVoice, withMood } from './readvoices.js';
 import { doingNow, HOLD_MS, inSteps, isYou, PROGRESS_FIRST_MS, PROGRESS_MS, spokenOrder } from '../voicework.js';
 import { autoGrow, holdMessage, input, isRpConv, send, stopStream } from './engine.js';
 
@@ -163,6 +163,7 @@ async function converse(text) {
 async function follow(conv, from, mine, before = null) {
   const spoken = new Map(before ? [before] : []); // message → how much of its text has been read
   const roundOf = new Map(); // message → the step its text belongs to: with each step the text begins anew
+  const begun = new Set(); // messages some of which was heard: the rest follows at once
   const saidOf = new Map(); // message → how much of its filtered text (dialogue only / no actions) has been said
   const voicesOf = new Map(); // message in several voices → { said, quotes } (decision 613)
   let idle = 0;
@@ -246,7 +247,9 @@ async function follow(conv, from, mine, before = null) {
       said = true;
       deafen(); // it would hear itself
       show('speaking', null);
-      const how = await say(typeof words === 'string' ? [{ text: words, ...replyVoice(personaById(m.personaId) || chatPersona(conv)) }] : words);
+      const list = typeof words === 'string' ? [{ text: words, ...replyVoice(personaById(m.personaId) || chatPersona(conv)) }] : words;
+      const how = await say(withMood(conv, m, body.slice(0, spoken.get(m)), list), begun.has(m) ? 0 : 2000); // the mood so far (decision 658)
+      begun.add(m);
       if (!V.active || V.gen !== mine) return;
       if (how === 'stopped' && !V.talk) return; // interrupted: the tap handler takes over
       toldAt = Date.now();
@@ -286,9 +289,10 @@ function paragraphsOf(body) {
   const fences = [...body.matchAll(/^[ \t]*(?:```|~~~)/gm)].map((m) => m.index);
   return body.slice(0, fences.length % 2 ? fences.at(-1) : body.length).lastIndexOf('\n') + 1;
 }
-function say(parts) {
+/** patience: ms the first words may be waited for, for a better intonation (decision 660). */
+function say(parts, patience = 0) {
   return new Promise((resolve) => {
-    speakParts(parts, { rate: Number(pref('ttsRate')) || 1, onEnd: resolve }).catch(() => resolve('error'));
+    speakParts(parts, { rate: Number(pref('ttsRate')) || 1, patience, onEnd: resolve }).catch(() => resolve('error'));
   });
 }
 
@@ -306,6 +310,7 @@ async function start() {
   document.body.classList.add('voice-on');
   $('#vm-who').textContent = chatPersona()?.name || 'Assistant';
   hooks.ambientSync?.(); // the microphone would hear it (decision 613)
+  warmVoice(replyVoice(chatPersona())); // decision 655
   // begun beside a reply being written (decision 618): what it says from here on is read, and you can talk to it
   const conv = state.current;
   const at = conv?.messages.findLastIndex((m) => m.role === 'assistant' && m.streaming) ?? -1;

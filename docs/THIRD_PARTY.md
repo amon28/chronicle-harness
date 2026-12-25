@@ -1,5 +1,7 @@
 # Third-party code and models
 
+Chronicle's own code is under the Apache License 2.0 with the Commons Clause (`LICENSE`). What is listed here was made by others and keeps its own licence.
+
 ## On-device models (decision 292)
 
 ### local-dream – the on-device image engine
@@ -61,6 +63,13 @@ github.com/amon28/chronicle-harness, checked by SHA-256); not shipped in the app
 - Licence: MIT – https://github.com/ggml-org/llama.cpp/blob/master/LICENSE
 - Version: release `b12973`, commit `59b716523f1ba73be12a9f0f51eb4c072b7fa523` (`scripts/fetch-llama.sh` checks it). Not changed.
 - It brings Arm's KleidiAI kernels (Apache 2.0, https://gitlab.arm.com/kleidi/kleidiai) and LLVM's OpenMP runtime (`libomp.so`, Apache 2.0 with LLVM exceptions) from the NDK.
+
+### NeuTTS Mini 1 – the on-device voice (decision 655)
+- What: Neuphonic's NeuTTS runtime 2.0.1 (`libneutts.so`), its word lists and 22 stock voices, shipped in the app; our bridge is `android/app/src/main/cpp/neutts/neutts_jni.cpp`.
+- Author: Neuphonic Limited – https://github.com/neuphonic/neutts, commit `508ae30ef672c0c523365d1671fbbd29851ada4d` (`scripts/fetch-neutts.sh` checks it). Changed in one thing: `scripts/neutts-tune.patch` lets the app set how it speaks – liveliness, rhythm, likeness, pace, pauses and detail – and hear the recording a voice was made from (each changed file says so). Built with its usage reports compiled out (its own build option) and without its Android layer.
+- Licence: NeuTTS Open License 1.1 – free, commercial use only for those below US$1 million of revenue a year; whoever gets the app gets the licence. It, the notices and the licences of what it contains (ggml, ICU, jieba, pypinyin, Open JTalk, MeCab, SentencePiece, Arm Optimized Routines, llama.cpp's tokenizer) are in the APK under `assets/neutts/licenses`.
+- Voices: made by Neuphonic from recordings of Google's FLEURS (CC BY 4.0) and Mozilla Common Voice (CC0 1.0); which is which is in `assets/neutts/voices/VOICES.md`.
+- The model files (`neutts-backbone-q8_0.gguf`, `neutts-decoder-q8_0.gguf`, and `neutts-voice-encoder-q8_0.gguf` for cloning) are not shipped: each user accepts Neuphonic's terms at https://huggingface.co/neuphonic/neutts-mini-1 and downloads them.
 
 ### GGUF models in the list (decision 296)
 Downloaded by you from Hugging Face, pinned to a commit and checked by SHA-256; none is shipped in the app.

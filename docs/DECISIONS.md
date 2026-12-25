@@ -12998,3 +12998,285 @@ Also from the "odd" rows: a question before sharing, a text message, an email or
 **How it was checked:** eslint; all unit tests (3,214 passed, 1 skipped); all 1,152 browser tests: 1,148 passed, 1 skipped, 3 failed. Two of those three measure speed and passed alone; the third (`ondevice.spec.js`, a LoRA by name) looked for a message that the next one covered 34 ms later, and now waits for it. After that run `src/mods.js` changed in one line (a mod that answered is not blamed): the unit tests and the browser tests of mods ran again. No Java changed.
 
 **Not tested on a phone:** any of it.
+
+## 651. Live captions of what the phone plays: a test version
+
+**Asked:** "Maybe we can add realtime translation of phone audio? watching a youtube video or a video. A caption will appear with translation they are saying." Then, to the plan in two steps: "yes build the test version". And: "you can check locallive an OBS plugin" (LocalVocal, GPL-2.0: ideas only).
+
+**Found:**
+- Android 10+ gives an app the sound of others (`AudioPlaybackCapture`), after its own question each time, and only of apps that allow it. Which of the big ones do is not written down anywhere reliable: it has to be tried. Hence a first version without translation.
+- The speech engine loaded its model for each file and freed it after. Captions need it kept.
+- Qwen3-ASR 0.6B writes pieces of 1.5 to 5 seconds well (test speech, on this computer): the words are right, a date in the shortest one was wrong and right in the longer one. Hiss gives nothing.
+
+**Changed:**
+- `CaptionService` (foreground service, type mediaProjection): one thread hears, one writes. Over 18 s waiting, the oldest piece is left out and counted.
+- `CaptionCutter`: pieces end at a pause of 0.44 s, or after 6 s at the quietest moment. The background's level is followed, so quiet music does not join sentences.
+- `asr_jni.cpp`: `nativeOpen / Hear / Stop / Close`, on the CPU, one piece at a time. A piece is raised at most 8 times (a file: 30), or a breath becomes a word.
+- Drafts: about every second, what is being said so far is written too, dimmer (LocalVocal has the same). Only while the phone writes at least 1.5 times as fast as the sound plays.
+- `CaptionBox`: the floating box. Moved, resized, paused, larger letters; its place is kept for an upright and a turned phone apart; emptied after 12 s without words.
+- 💬 Live captions page: language, model (llama.cpp ones), start and stop, what was heard, and the figures of a test: how long it listened, how much of it had sound, how fast it writes, how far behind.
+- Nothing but zeros for 5 s while something plays: the box says that the app may not allow it.
+- Two new permissions: `SYSTEM_ALERT_WINDOW` (the box) and `FOREGROUND_SERVICE_MEDIA_PROJECTION`.
+
+**Not done:** the translation, saved transcripts, a tile or shortcut (step two). The GPU and the NPU for hearing: a refused GPU job ends the process, which is the app's here. LiteRT speech models. For step two, LocalVocal's way is worth a look: a small model made for translating only (M2M100), instead of a chat model.
+
+**How it was checked:** eslint; new JVM tests (cutting, lines, the box's place), new unit tests, new browser tests with a stand-in for the native side, and those of Transcribe and the talk translator. The engine as the captions use it (loaded once, four pieces, hiss, stopped midway) with the real model on this computer. On an Android 16 emulator (`.github/workflows/captest.yml`, run by `[captest]` in a commit message) with a stand-in for the speech model: Android's question, the capture, pieces of the right length for a minute, also after Home, the box over the home screen, no crash. All unit tests. Not the full browser run. One test of 650 (`media650.spec.js`, the Studio while a chat model draws) failed now, on the code before as well: it did not wait for its pretend download to finish. It does now.
+
+**Not tested on a phone:** any of it. Not seen anywhere: the real model inside the service, the box on a turned phone (the emulator's home screen does not turn), what a locked screen does (the emulator has no lock), YouTube and other apps.
+
+## 652. The live captions, translated
+
+**Asked:** "Maybe we can add realtime translation of phone audio? … A caption will appear with translation they are saying." And, after trying the test version (651): "Listening to youtube speaking English. The output is correct". So YouTube lets its sound through and the phone writes it right: step two.
+
+**Changed:**
+- 💬 Live captions: *Translate to* (off by default), *With* (a model), *Show the original words too*. All three can be changed while the captions run.
+- The page translates (`captions-ui.js`), so every model the app can call will do; the service only shows the result (`CaptionLines.translated`, `rows`). The background protection (`hooks.localWork('captions')`) keeps the page awake while the video is in front; only while something is translated.
+- A line goes to the model as soon as it is written, and again when it grew. Until its translation is there, the box shows it as spoken, dimmer. Two at once with a provider, one with a phone model.
+- Only the newest three lines are ever asked for. A slow model skips to what is said now, and the page counts what was left out.
+- The model gets the four lines before with their translations, for names and pronouns, and is asked for as little thinking as it takes (`quickEffort`).
+- A line that is in that language already is not sent anywhere.
+- No answer in 20 s, or an error: the box says why in its small line; asked again after 2, 4, … at most 30 s.
+- The app closed under the captions: the box says so; opened again, it goes on.
+- The page says that the written words (not the sound) go to the model.
+
+**Not done:** Claude Code, Antigravity and Codex as translators here: they need seconds to start for each line. A small model made only for translating (LocalVocal's way): worth it if the phone's own models prove too slow. Saved transcripts, a tile.
+
+**How it was checked:** eslint, all unit tests (5 new), the captions' JVM tests (1 new), the captions' browser tests (2 new, with a stand-in for the box and for the model: the page closed, a line that grows, another language midway, a slow model, a refusal), Transcribe and the talk translator. Not the full browser run. That the page goes on behind another app was seen on the emulator in 651, before there was a translation.
+
+**Not tested on a phone:** the translation, its speed and its quality with a real model; a phone model beside the speech model.
+
+## 653. Live captions: each line half a second to a second sooner
+
+**Asked:** the user's screen recording (22 s): the captions of 652 over a page that plays Japanese voices, both languages shown. It works; what could be better in it?
+
+**Found, in the recording:** a line was translated 1.3 to 2.3 s after it was written, and written 1.1 to 1.9 s after its last word. And the words before the end of a sentence stood still for its last 2 or 3 seconds.
+- When the sentence ended, the phone was often still writing a draft of its first part. The finished piece waited for that, and the draft was thrown away unseen.
+- Only 0.44 s of silence ends a piece, and only then its writing began.
+- `nativeStop` ended a piece between two words only; hearing it is about 80 % of the time (measured on this computer), and the first steps of the encoder are most of that.
+- With no model picked, the smallest was taken: that is one tuned for a single language, when such a one is on the phone.
+
+**Changed:**
+- 0.2 s into a silence the sound so far is, to the sample, what the finished piece will be (`CaptionCutter.ending`). It is written then, before the pause is long enough; when it is, the words are there or on their way and are not written twice. When the talk goes on, it was a draft like any other.
+- `CaptionDesk` (new, no Android in it): what is written next. A finished piece, or that early one, ends the draft that is being written.
+- The engine can drop a piece while it hears it (`drop`, with mtmd's own callback between steps and llama.cpp's abort callback): within 5 to 140 ms here, and the next piece has the same words as without. Captions only: it costs 3 to 5 %.
+- One tuned for a language is taken by itself only when that language is picked under *Spoken in*.
+- The box is less see-through: the page's own text was read along with the captions.
+
+**Not done:** translating a draft before the sentence ends: it would double or triple the requests. A new cut after shorter pauses: sentences would fall apart, and the translation with them.
+
+**How it was checked:** JVM tests (3 new) and the Android build; unit tests; the captions' browser tests; the real 0.6B model on this computer with the pieces of the recording (dropped at 0.2, 1 and 2.2 s, then written again: the same words). The recording's sound replayed against writers of four speeds, old order and new: a line comes 0.5 to 1 s sooner on average (mean 2.1 → 1.3 s at the speed closest to the phone's). Not the full browser run, not the emulator.
+
+**Not tested on a phone:** the new order and the drop.
+
+## 654. Live captions: a quick-settings tile, and their text kept when wanted
+
+**Asked:** “yes build the tile. The 2 can be an option, default is off.” (2: save what was said.)
+
+**Changed:**
+- **The tile** (`CaptionTileService`, Android 10+): a tap opens a screen without anything on it (`CaptionStartActivity`) that puts Android's question over the app in front; yes, and the captions run. Another tap ends them. It is lit while they run.
+- It starts with what the page chose last (`CaptionStart.remember`: speech model, language, drafts, translation, keeping the text). The page tells it at each start of the app, at each change, and when a speech model comes or goes.
+- When something is missing (no speech model, the box not allowed), it opens the page. The same when a translation or the text is wanted and Chronicle is closed, as the page does that work: it is opened, starts them, and goes back behind the video.
+- A link cannot start them: `chronicle://captions` only opens the page. That the tile was tapped is kept in the app's process (`CaptionPlugin.asked`), not in the link.
+- With Chronicle asleep behind the video, the page has to wake up to translate. It counts as visible while the captions need it (`CaptionService.needsPage`), as it does during the keep-alive service.
+- *Add to quick settings* on the page is Android 13's own question; below that, how to do it by hand.
+- **Keep the text** (`capSave`, off): a run becomes one of the *Earlier transcripts* on the Transcribe page, with the translation, so text, subtitles and *Ask in a chat* are there too. It is put away every 20 s and at the end. The sound is never kept. Each run has a number (when it began), so that a text is neither saved twice nor mixed with the next.
+
+**Not done:** Android's question each time cannot be left out: it belongs to capturing what other apps play.
+
+**How it was checked:** the emulator test (`[captest]`, Android 16, the speech model a stand-in) now taps the real tile from the home screen: it ends captions that run, starts them after Android's question with the page behind other apps, is lit meanwhile, and ends them again; the page went on working all the time. Three new browser tests (what the tile starts with, opened by the tile and back, the text kept only when wanted) and a unit test; the unit tests that read the docs and the page. Not the full browser run. The way through the page while Chronicle is closed was only run in the browser.
+
+**Not tested on a phone:** the tile, the way back to the video, the kept text.
+
+## 655. NeuTTS Mini 1: a voice made on the phone, test version
+
+**Asked:** “yeah build it. Demo sounds good. Will be useful for conversation mode. Research first for other TTS like it. Compare them” (after a post about NeuTTS Mini 1).
+
+**Found**, on the models' own pages on 24 December 2026 (speeds are their makers'):
+
+| | Size | First sound | Cloning on the phone | Languages | Licence |
+|---|---|---|---|---|---|
+| **NeuTTS Mini 1** | 79 MB | about 0.05 s, median of 43 phones | yes (49 MB more) | 9 | free, commercial below US$1 M a year |
+| Gradium Phonon 31M | 65 MB | not found (its 40M sibling: 0.2 s, measured by Neuphonic) | no, only in their online studio | English | Apache 2.0 for the 31M; most others non-commercial |
+| Kyutai Pocket TTS | 100M parameters | 0.2 s on a MacBook | yes | 6 or 7 | CC BY 4.0 |
+| Kokoro 82M | 82M parameters | 2.8 s (measured by Neuphonic) | no | 8 (from memory, not looked up) | Apache 2.0, but it installs espeak-ng (GPL) |
+| Supertonic 3 | 99M parameters | not found | no | 31 | OpenRAIL-M; given up by its maker |
+| KittenTTS 2 | 4–83 MB; 0.5–3.5 GB with cloning and feelings | not found | only the big one | 8–16 (the small ones) | like NeuTTS for the big one |
+
+- Nobody independent has compared NeuTTS Mini 1 yet. In Gradium's own blind test (17,270 votes) Phonon came first and the NeuTTS before this one last of four, close together.
+- NeuTTS fits conversation mode best on paper: the quickest first word, more than English, cloning on the phone for later, a plain C library that hides its own ggml, no GPL. It has no feelings to ask for (laughing, whispering); the small ones that do are abandoned (Supertonic) or much bigger (KittenTTS 2).
+- Its model files are only given to people who accept the terms on Hugging Face. Its library counts usage and its Android layer sends the counts to its maker once a day.
+
+**Changed:**
+- `scripts/fetch-neutts.sh` builds the engine from its pinned source, with the usage reports compiled out, and without the layer that sends them. The app grows by the library, the word lists and 22 voices.
+- `NeuVoicePlugin`: the two files are picked once (`Settings › Voice › Engine: NeuTTS`), checked and tried at once. The sound is played while the rest of it is made (`NeuTalk`). It pauses for a call, stops when another app takes the sound or the headphones come out, and lets the model go after five minutes.
+- `src/neutts.js`, one more engine in `speech.js` beside ElevenLabs: read aloud, the reader bar, voice mode (which loads the model when it opens), a voice for each character and the narrator, voice messages and the audio overview. What it cannot do (files missing, Japanese, Cyrillic…) is read by the phone's voice, and it says why. Chinese and Korean words get a voice that speaks them.
+- *Test this voice* shows the time to the first sound and how much faster than speech this phone makes it.
+- `ReaderPlugin`, the reader bar and the talk translator asked “is it ElevenLabs?”; they now ask whether the app itself speaks (`byApp`, `phoneVoice`).
+- Found by the full unit run: 654's `CaptionPlugin` read a number with `call.getLong`, which 336 forbids. It worked, as that number is always big; it is `Args.whole` now.
+
+**Not done:** cloning (next), Japanese (its dictionary is another 107 MB), the talk translator (the phone's engines know far more languages), the speed chosen in Settings in a sound file (it is made at normal speed, like ElevenLabs'). No checksum of the picked files: Hugging Face shows it only to those who accepted the terms, so the engine opens them right away instead.
+
+**How it was checked:** the bridge on this computer against a stand-in for the engine (`scripts/test-neutts-host.sh`, with the JVM's JNI checks); 8 JVM tests of the speaking; 11 unit tests and all others; 3 browser tests with a stand-in for the plugin, and those of ElevenLabs, voice mode, voice messages, the reader, the audio overview, the talk translator and personas; the Android build with the real library. Not the full browser run, not the emulator.
+
+**Not tested at all yet:** the real model. Its files need the terms accepted, so nothing here has made a sound with it: whether it opens, how it sounds and how fast it is will first be seen on the phone.
+
+## 656. NeuTTS: a voice cloned from a recording
+
+**Asked:** “how about the cloning?”, with a screenshot of 655 on the phone: the model opens and speaks; first sound after 0.05 s, 4.3 s of speech made in 0.38 s (11.4× faster than it is said).
+
+**Found**, in the engine's header and guide: it takes up to 20 s of one person, sounds most like them with 5 to 8 s, and needs every word they say, as text. A cut in the middle of a word, or a wrong word, spoils the voice. It says itself what is wrong with a recording (noise, echo, too short, other words).
+
+**Changed:**
+- *Clone a voice* (`#clone-sheet`, `clone-ui.js`) under NeuTTS in Settings › Voice. Its third file (`neutts-voice-encoder-q8_0.gguf`, 49 MB) is picked like the first two.
+- Two ways: **read a sentence aloud** (one for each of the eight languages, so its words are known), or **a sound file** of up to 10 minutes. Of a file you pick the start and the length; it begins at the first word, with 8 s.
+- Both ends are moved to the quietest place within 0.35 s (`quietNear`), so a cut falls between words.
+- With a speech model on the phone the words of the part are written down by it, and again when the part changes, as long as you have not changed them yourself. Without one you type them.
+- The microphone is read by the plugin (`recordStart`), from the source without the phone's noise filter and level control, which would become part of the voice.
+- The engine's remarks are shown in plain words after the voice is made. The new voice is played once then, and not picked for you.
+- A cloned voice is one more NeuTTS voice (`my-…`), the first in each list: read aloud, conversation mode, characters, narrator, voice messages. It speaks other languages itself, instead of handing over to a stock voice. The audio overview does not choose it by itself.
+- A box has to be ticked for each voice: it is my own, or the person said I may clone it.
+- The recording is not kept: only the voice and the words said in it. They stay on the phone when the model files are deleted. Deleting a voice also deletes the voice messages kept in the cache.
+- Found on the way: English words given to a Chinese or Korean stock voice were sent as Chinese or Korean; they go to an English voice now.
+
+**Not done:** cloned voices in backups (they are a person's voice; made again in a minute). Renaming one.
+
+**How it was checked:** the bridge on this computer against a stand-in for the engine, with a voice made and a refused recording; 10 JVM tests; unit tests (6 new); 4 browser tests with stand-ins for the engine, the microphone and the speech model; those of 655, ElevenLabs, voice mode, transcribing, captions and the reader; the Android build. Not the full browser run.
+
+**Not tested on a phone:** the cloning itself, the microphone, and how much a voice sounds like its owner.
+
+## 657. NeuTTS: tuning a voice, and livelier clones
+
+**Asked:** “cloning works kinda. Voice kinda sounds robotic. Is there no tuning? it feels lifeless”.
+
+**Found**, in the engine's source:
+- Its C API has no setting for how it speaks but a seed. Inside there are three, read from the model file and never offered: the temperature of the sound (0.4 in the source; the model file has its own value, not seen here), the temperature of the timings, and how strongly it follows the recording.
+- 655 gave each sentence the seed 0. Neuphonic's own Python package takes another for each call.
+- A cloned voice copies the manner of its recording, and the text we gave to read was a plain statement: read flat, spoken flat.
+- NeuTTS Mini has no emotions. NeuTTS-2E has (six, English, four fixed voices, no cloning, not in this runtime).
+
+**Changed:**
+- `scripts/neutts-tune.patch` adds `neutts_model_tune` to the engine: three factors of the model's own settings, kept within bounds, set under the engine's lock before each reply.
+- *Tune this voice* under the voice in Settings › Voice: Liveliness, Rhythm, Likeness. The middle is the voice as it was made, and it speaks after each change. Kept per voice (`neuTune`), so a character has the voice as you tuned it.
+- Another seed for each sentence. A voice message keeps one seed for the same words, so it does not change when played again.
+- *Clone a voice* offers a lively text first and a calm one, says to read it as if you meant it, and says the same of a sound file.
+- The test sentence has a question, a surprise and a calm line.
+
+**Not done:** another default for liveliness: nobody here can hear it, the user's ear decides. More steps for the sound: it would need rebuilt graphs, and could not be tried without the model.
+
+**How it was checked:** the bridge on this computer against a stand-in for the engine (factors and seed arrive); the patched engine built for arm64 and exports the new call; NeuTalkTest on the JVM; all unit tests (1 new); the browser tests of 655 and 656 (1 new). Not the full browser run.
+
+**Not tested at all yet:** how any of it sounds.
+
+## 658. NeuTTS: pace and pauses in the engine, words acted out, manners of a cloned voice
+
+**Asked:** “Try modifying the engine look into what needs improving and what to add while I test.”
+
+**Found**, in the engine's source:
+- The model draws the length of each word and of each pause first, and then makes the sound to fit. So a slower or a faster voice needs no stretching: the length can be changed where it is drawn. The app's reading speed stretches the finished sound.
+- The sound itself is made in a few steps per frame, a number read from the model file. More steps cost time and nothing else has to be rebuilt (657 thought it would need rebuilt graphs: only one table).
+- One request is made as one breath, up to 300 characters of ours: the model carries its melody across the sentences in it. Cutting at every sentence would lose that. (657 says each sentence got another seed: it is each such piece.)
+- It says no more than 30 seconds in one go, so a slow voice needs shorter pieces.
+- It has no moods, but it copies the manner of the recording it is given.
+
+**Changed:**
+- `scripts/neutts-tune.patch`: `neutts_model_tune` takes a struct with six factors – liveliness, rhythm, likeness, and new: pace, pauses, detail. Out of range is brought into range, what is no number is left alone. A word that has run well past its pace keeps the length the model wants, so it cannot run away.
+- *Tune this voice*: Pace, Pauses, and *Finer sound* (twice the steps). Kept per voice, as before.
+- *Act out the words* (`neuAct`, on; `src/neuact.js`): a text is cut into stretches that are said one way, by what each sentence says (the word lists of the expression pictures) and how it ends. Small factors only, on top of what is set for the voice, never past the sliders' ends. Stretches under 25 characters join their neighbour; a plain text stays whole. In a roleplay the mood of the whole reply counts too, read from its *actions* even when those are not spoken, for the character's own voice only.
+- *Clone a voice*: the same person in another manner – lively, calm, sad, angry, soft –, each with its own words to read in the eight languages. They are no voices of their own in the lists: a stretch is said in the recording whose manner fits, else in the main one. One recording per manner; they are deleted with the voice; the tuning of the main voice holds for them.
+- Each piece sent to the plugin now carries its voice and its factors.
+
+**Not done:** a new default for any slider: nobody here can hear it. Voice messages follow their words, not the reply's mood.
+
+**How it was checked:** the changed engine itself on this computer, with a toy model of random weights (`scripts/test-neutts-tune.sh`, 17 checks, in 8 bits and in full precision): asked for a pace of 0.8, 1.25 and 1.5 the words came out at 0.82–0.83, 1.22–1.23 and 1.47 and the pauses about the same, pauses asked for twice as long came out 1.98 times as long with the words 3% shorter, all of it goes back to as it was made; the same checks failed on a build without the change. The bridge against a stand-in; the arm64 build; NeuTalkTest on the JVM (1 new); all unit tests (10 new; two old ones ran into their time limit while the engine was tested beside them, and passed by themselves); the browser tests of 655, 656, voice mode and voice messages (2 new). Not the full browser run.
+
+**Not tested at all yet:** how any of it sounds, and how much slower *Finer sound* is on a phone. The texts to read in the seven other languages were not checked by a speaker.
+
+## 659. NeuTTS: the best of several takes, and the liveliest part of a recording
+
+**Asked:** after 658: “It sounds close now with tuning and adjustments”; what is still off: “The voice is there but the intonations how they say the words. I already gave 21s long voice”.
+
+**Found:**
+- The model makes up another melody each time it says the same words, and the first one was always played.
+- Of a sound file *Clone a voice* takes 8 seconds from the first word unless the sliders are moved (the maker names 5 to 8 seconds as the best length, 20 is the limit). That the rest is not used was not said anywhere.
+- The engine keeps the recording of a voice in its own form, and its decoder can turn that into sound again: so how the person speaks is known for voices that were cloned before, too.
+
+**Changed:**
+- *Pick the best intonation* under *Tune this voice* (off; `best` in `neuTune`): a piece is said up to 4 times unheard and the one closest to the recording is played (`NeuTakes.java`, `NeuMelody.java`): where the pitch lies, how far it goes up and down, how much it moves, no cracks, and a plain sentence that does not end like a question. With more Liveliness set, a wider melody is the closer one. Another take is only begun while there is time: about 2.5 seconds before the first sound, then while enough is still to be heard. Pieces are at most 160 characters then. Voice messages always get all 4. *Test this voice* says how many were made.
+- `neutts_voice_sound` in the engine patch: the recording as the engine has it.
+- *Clone a voice*: says that only the marked part is used, and *Find the liveliest part* looks for the 8 seconds in which the voice goes up and down the most, in the first two minutes.
+
+**Not done:** it measures the melody as a whole. Whether the right word is stressed it cannot tell. More than one part of a long recording for one voice.
+
+**How it was checked:** the pitch tracking against Praat on 17 seconds of real speech (95% of the moments within a semitone, 2% an octave off, the same spread; 4 ms for a second of speech on this computer); 5 new JVM tests, on made-up voices of a known pitch (the flat, the sung and the wrong one lose; no time, one take; stopped, none); the engine test with a toy model (2 new checks, 8 bits and full precision); the bridge; 1 new and 1 changed unit test and all the others; the browser tests of 655 and 656 (1 new). Not the full browser run.
+
+**Not tested at all yet:** how it sounds with the real model, how many takes a phone manages in the time, and whether the closest melody is also the one that sounds right.
+
+## 660. NeuTTS: the best of several takes, on a phone where one take takes 2.4 seconds
+
+**Asked:** a screenshot of 659 with *Pick the best intonation* and *Finer sound* on: “First sound after 2.4 s · 9.4 s of speech made in 2.4 s (3.8× faster than it is said)”, and no word of several takes.
+
+**Found:** the switch did nothing there. The test sentence was one piece of 9.4 s; one take of it took 2.4 s, and another was only begun when it fitted into 2.5 s in all. That there had been one take only was not said. In a conversation and in a reading, each part also began anew with nothing made before it.
+
+**Changed:**
+- With the switch on, a text is cut between sentences only (never within one, unless it is over 300 characters), into pieces of at most 130 characters, the first at most 70 where its first sentence allows it (`takePieces`): a short first piece leaves time for more takes.
+- The first piece gets at least 2 takes, and more within 4 seconds, 2 seconds in a conversation (`patience`). What follows something that was just said is not waited for.
+- What is said next (`next`: the next part of a reading or of a reply in several voices) is made while the rest of this is heard.
+- *Test this voice* says “the best of 3 tries”, or “only one try: there was no time for more”.
+
+**Not done:** nothing is made ahead between the parts of a reply that is still being written: each of those begins with one take, heard as it is made; the pieces after it get as many as there is time for.
+
+**How it was checked:** 17 JVM tests of the voice classes (1 new, 1 extended), the release code compiles, 1 new and 1 changed unit test and all the others, the browser tests of 655, conversation mode, 609 and the page reader. Not the full browser run. By the figures of the screenshot a first piece of 70 characters should take a little over a second a take: reckoned, not measured.
+
+**Not tested on a phone:** all of it; how it sounds with the real model cannot be heard here.
+
+## 661. NeuTTS: words that go up
+
+**Asked:** after 660 (“okay better”): “It can't get words like this / right now: broad daylight / her voice: broad dayli^ght / the li in light sounds high. It how they pronounce certain words. Can that be replicated or not?”, and to the offer of a list of words: “Let's try building it.”
+
+**Found:**
+- The model takes the sound and the manner from the recording. It has no input for the pitch of a word or a syllable.
+- The engine tells where each word is while it speaks (`neutts_synthesize_stream_words`), at another pace too; not where a syllable is.
+
+**Changed:**
+- *Words that go up* under a NeuTTS voice (`neuLift`: per voice `{ marks, up, last }`): a word or a phrase on each line with a ^ after the letters that go high, how high (1 to 9 semitones, 4 at first), and the last important word of each sentence. A button puts the ^ in, another says the lines.
+- `src/neulift.js`: which words of a text are meant, and where in the word the syllable is, reckoned from its letters.
+- `NeuLift.java`: around that place the loudest voice is looked for, and the pitch raised by putting the periods of the voice closer together (PSOLA, written for this): the length stays, and so does the timbre. A word without a voice in it (a whisper) stays as it is; *Test this voice* and *Hear them* then say “1 of 2 words went up”.
+- A word can only be raised when its piece is made: such a piece is not heard while it is made, and a voice with such words gets the short pieces of 660.
+
+**Not done:** learning from the recording which words go up. Words that go down. The last word in Chinese.
+
+**How it was checked:** the raising against Praat on 17 seconds of real speech, 12 places: asked for 2, 4 and 8 semitones, the highest rise was 2.1 to 3.3, 4.0 to 5.6 and 8.1 to 9.9; elsewhere 0.4% of the moments differ by more than half a semitone; the harmonics are as clear as before within half a dB, the first two formants move by about 40 Hz. 4 new JVM tests (made-up voices at three pitches), the bridge (words as UTF-8, an exception out of the callback), the engine with the toy model (the words and their places, 8 bits and full precision), 5 new unit tests, 1 new browser test: it found that the words of the voice before stayed on the page when another was picked.
+
+**Not tested at all yet:** how it sounds with the real model and a cloned voice, and how often the reckoned syllable is the right one there.
+
+## 662. The phone's own voices looked over
+
+**Asked:** “audit the features we just added” (NeuTTS, 655 to 661).
+
+**Found:** by two reviewers and own tries, each checked in the code and nearly all with a test: the list with what was tried is at the end of `docs/audit/11-on-device-images-speech.md` (V1 to V14). The worst: a persona lost its voice when it was saved too soon; a second recording was made into a voice with the words of the first; a long reading with a free voice asked for ElevenLabs credits; seconds of silence between two voices.
+
+**Changed:**
+- *Personas*: until the list of voices is there, saving changes nothing about the voice. One that is gone is named with “(not found)” and kept until another is picked. A list that comes late is dropped.
+- *Clone a voice*: another sound has other words; the words stay when manner or language are changed; what you typed meanwhile is not replaced; words of a part you moved away from are dropped. Deleting the voice in use sets the default one. The page says that a backup does not have these voices.
+- *Reading*: only ElevenLabs' characters are counted for its question. No sentence ends after “Mr.”, “p.m.” or an initial.
+- *Voice messages*: made anew when the voice is tuned, played at the set speed, and made a piece at a time so that reading aloud gets in between.
+- *Words that go up*: silent -e, -es, -ed; “people^”; “daylight's” and “l'amour”; the ^ of other keyboards; two vowels that are two syllables (go^ing, goi^ng); a comma in a line. Each word now says how often it is in the text and where it stands (`of`, `near`), so the one that was meant goes up.
+- *Android's side*: what can be heard while it is made is not made ahead; nothing is spoken over a call; the model is let go after a failure too; the counts belong to their own part.
+
+**Not done:** marks inside Chinese text; numbers other than as the last word.
+
+**How it was checked:** 6 new browser tests and 7 new unit tests, all of which fail on the code before; 3 new JVM tests (24 for NeuTTS, passed); the 8 browser files about voices and reading (39 passed), all unit tests (3,266 passed, 1 skipped), lint, the bridge test, the release build. The silence between two voices was measured by a reviewer with the app's own classes and an engine played at the speed of 660: 3.8 s before, 0.08 s when nothing is made ahead. Not the full browser suite.
+
+**Not tested on a phone:** all of it; above all calls, and a voice message with a reading at the same time.
+
+## 663. A licence: Apache 2.0 with the Commons Clause
+
+**Asked:** “I like Apache but not allow people from selling it”, then “yes add it to the public repo along with our new changes”.
+
+**Found:** Apache 2.0 alone allows selling. The Commons Clause is a condition put on top of it that takes only that right away; PolyForm Noncommercial would forbid every business use.
+
+**Changed:** `LICENSE`: the Commons Clause v1.0 as on commonsclause.com with its three lines filled in (Chronicle, Apache License 2.0, amon28), then the Apache text as on apache.org, unchanged. The README, `docs/THIRD_PARTY.md` and `package.json` name it. What others made keeps its own licence.
+
+**To know:** it is “source available”, not open source. A larger product that has Chronicle in it as one part may still be sold (the clause's own FAQ); a copy of it may not. Copies taken under it keep it, also if the licence changes later.
+
+**How it was checked:** the Apache text against the one Debian ships: the same, byte for byte.

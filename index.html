@@ -722,6 +722,21 @@
             <select id="vs-eleven-model" class="field"></select>
             <p class="hint">The words that are read aloud go to ElevenLabs and use your credits there. Without a connection or credits, the phone's own voice reads instead.</p>
           </div>
+          <div id="vs-neu" hidden>
+            <p class="hint">A voice made on this phone, by Neuphonic: nothing said leaves it, and it works without a connection. Free to use, also commercially below US$1 million a year. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>English, German, French, Spanish, Portuguese, Italian, Korean and Chinese. A voice sounds best in its own language. Words in another language, and anything it cannot say, are read by the phone's own voice.<br>The model stays in memory for five minutes after its last word (about 200 MB).<br>NeuTTS reports usage counts to its maker by default; in Chronicle that part is left out of the engine.</span></p>
+            <div id="vs-neu-get" hidden>
+              <p class="hint"><b>1.</b> Open its page on Hugging Face, sign in, accept the terms, and download these two files (79 MB):<br><code>neutts-backbone-q8_0.gguf</code><br><code>neutts-decoder-q8_0.gguf</code><br><b>2.</b> Come back and pick both files here. After that the downloads can be deleted.</p>
+              <div class="row gap-sm wrap">
+                <button id="vs-neu-page" type="button" class="ghost-btn small">🌐 Open its page</button>
+                <button id="vs-neu-pick" type="button" class="ghost-btn small">📂 Pick the files</button>
+              </div>
+            </div>
+            <p id="vs-neu-note" class="hint" aria-live="polite"></p>
+            <div class="row gap-sm wrap">
+              <button id="vs-neu-clone" type="button" class="ghost-btn small" hidden>🎙 Clone a voice</button>
+              <button id="vs-neu-forget" type="button" class="ghost-btn small danger" hidden>🗑 Delete its files</button>
+            </div>
+          </div>
           <label class="label">Voice</label>
           <select id="vs-voice" class="field"></select>
           <div class="row gap-sm wrap">
@@ -729,6 +744,26 @@
             <button id="vs-install" class="ghost-btn small">⬇ Get voices / engines</button>
           </div>
           <p id="vs-status" class="hint"></p>
+          <details id="vs-tune" class="voice-pick" hidden>
+            <summary>🎚 Tune this voice <span id="vs-tune-now" class="dim"></span></summary>
+            <div id="vs-tune-rows"></div>
+            <label class="toggle"><input id="vs-tune-best" type="checkbox" /> <span>Pick the best intonation<small class="t-hint">Says each part up to 4 times unheard and keeps the one that goes up and down most like the recording. It starts to speak up to 4 seconds later; in a conversation 2</small></span></label>
+            <label class="toggle"><input id="vs-tune-fine" type="checkbox" /> <span>Finer sound<small class="t-hint">Twice the steps for each bit of sound: slower to make, and it may sound less metallic</small></span></label>
+            <p class="hint">The middle is the voice as it was made. It speaks after each change; every time a little different, as people do. Kept for this voice wherever it is used. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden><b>Liveliness</b>: how much the melody goes up and down. Try this first when a voice sounds flat; too much, and it stumbles or garbles a word.<br><b>Rhythm</b>: how much the length of words and pauses varies.<br><b>Likeness</b>: how closely it follows the recording, in sound and in manner. More helps a cloned voice whose recording is lively; too much sounds strained.<br><b>Pace</b> and <b>Pauses</b>: the engine itself speaks faster or slower. The speech speed above stretches the finished sound instead; compare the two.<br>A cloned voice copies the manner of its recording too: one read in a flat voice stays flat. Make it again from livelier words for the biggest change.</span></p>
+            <button id="vs-tune-reset" type="button" class="ghost-btn small">↺ As it was made</button>
+          </details>
+          <details id="vs-lift" class="voice-pick" hidden>
+            <summary>🎵 Words that go up: <span id="vs-lift-now" class="dim"></span></summary>
+            <p class="hint">How this person says certain words. Write one on each line, with a ^ after the letters that go high: <code>dayli^ght</code> <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>A cloned voice copies the sound of a person, not the melody of single words: this raises it afterwards. A phrase goes up only as that phrase: <code>broad dayli^ght</code>. Where the letters are in the sound is reckoned, so it can be a little off; a high step can sound made. Words that are written down are never changed in the chat. Kept for this voice wherever it is used.</span></p>
+            <textarea id="vs-lift-words" class="field" rows="4" placeholder="dayli^ght" maxlength="4000" aria-label="Words that go up" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea>
+            <div class="row gap-sm wrap">
+              <button id="vs-lift-mark" type="button" class="ghost-btn small" title="Put a ^ where the cursor is">^ Goes up here</button>
+              <button id="vs-lift-hear" type="button" class="ghost-btn small">▶ Hear them</button>
+            </div>
+            <label class="cl-slide"><span class="dim">How high</span><input id="vs-lift-up" type="range" min="1" max="9" step="1" /><span id="vs-lift-num" class="cl-num"></span></label>
+            <label class="toggle"><input id="vs-lift-last" type="checkbox" /> <span>The last important word of each sentence<small class="t-hint">For someone who ends that way whatever they say</small></span></label>
+          </details>
+          <label id="vs-act-row" class="toggle" hidden><input id="vs-act" type="checkbox" /> <span>Act out the words<small class="t-hint">Livelier at an exclamation, slower and with longer pauses where it is sad or trails off; in a roleplay also by what the character does. A cloned voice uses its other manners</small></span></label>
           <div id="vs-narrator"></div>
           <p class="hint">The narrator reads what is not in quotes, once “read only the dialogue” above is off. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>What a character says is read in that character's voice – theirs in 🎭 Personas › a character › 🔊 Voice, and the other people of a card in 🎨 Look in pictures › 👥 Cast. When it is not clear who speaks, it is the character's own voice.<br>Voices of one engine follow each other at once; the phone needs about a second to change to another engine. ElevenLabs is asked for no more characters than with one voice.</span></p>
           <h3 class="section">💬 Conversation</h3>
@@ -738,6 +773,7 @@
           <label class="toggle"><input id="pref-voice-progress" type="checkbox" /> <span>Say what an agent is doing<small class="t-hint">While it works for longer: “Reading files”, “Running a command” – one short line now and then, never a file’s name. Off by default.</small></span></label>
           <p class="hint">Hold 🎤 (or type <code>/voice</code>) for voice mode: a hands-free conversation. While an agent works you can go on talking: it gets your words after its reply, or at once with ↪, and “stop” ends its work. Each character can have its own voice in 🎭 Personas.</p>
           <button id="vs-interp" type="button" class="ghost-btn block btn-2line"><span class="b-ico">🌍</span><span class="b-txt"><b>Talk translator</b><small>Two people, two languages, one phone between them</small></span><span class="chev">›</span></button>
+          <button id="vs-captions" type="button" class="ghost-btn block btn-2line"><span class="b-ico">💬</span><span class="b-txt"><b>Live captions</b><small>What a video in any app says, written in a box over it (test version)</small></span><span class="chev">›</span></button>
         </section>
 
         <!-- 🔔 Notifications & background -->
@@ -2833,7 +2869,7 @@
         </details>
         <details class="od-credits">
           <summary>Credits and licences</summary>
-          <p class="hint">Text models run on <b>Google LiteRT-LM</b> (Apache 2.0). Images are made with <b>local-dream</b> v3 by xororz (github.com/xororz/local-dream, CC BY-NC 4.0 – used non-commercially, with thanks); its DiT engine is built on <b>stable-diffusion.cpp</b> (leejet, with happyyzy's phone optimisations) and <b>ggml</b> (MIT). The NPU runs on <b>Qualcomm's QNN runtime</b> 2.51 for the Snapdragon 8 Elite, shipped as local-dream ships it, under Qualcomm's terms (its licence and notices come with the app: QNN_LICENSE.pdf and QNN_NOTICE.txt in the APK's assets/ldrt/licenses). The model screen follows <b>Off Grid AI</b>'s (github.com/off-grid-ai/OGAM, MIT, Mohammed Ali Chherawalla). Image models: xororz/sd-mnn and sd-qnn on Hugging Face (Stable Diffusion 1.5 models, CreativeML OpenRAIL-M); xororz/sdxl-qnn – Illustrious XL v16 (OnomaAI, Illustrious licence) and CyberRealistic XL v10 (CreativeML OpenRAIL++-M), the fast builds with DMD2 (CC BY-NC 4.0); Z-Image Turbo (Tongyi-MAI, Apache 2.0) and FLUX.2 Klein 4B (Black Forest Labs, Apache 2.0, with Qwen3 4B), their text encoders and VAEs for the phone by zhiyuanasad (marked "other" licence on Hugging Face, with no licence text). FLUX.2 Klein 9B (Black Forest Labs, FLUX Non-Commercial License; GGUF by leejet), FLUX.3 Image Klein (Black Forest Labs, FLUX Kommunity License; fp8 by unsloth), Qwen Image 2.1 and its Turbo (Qwen, Qwen Research License; fp8 by unsloth, VAE by Comfy-Org) and Krea 2 Turbo (Krea, Krea 2 Community License; GGUF by gguf-org), with Qwen3 8B and Qwen3-VL 4B/8B (Alibaba, Apache 2.0; GGUF by bartowski) and the Wan 2.1 VAE (Wan-AI, Apache 2.0) – these licences are for non-commercial or limited use, shown before each downloads. Anima (CircleStone Labs with Comfy Org, on NVIDIA Cosmos-Predict2; CircleStone Labs Non-Commercial License – the model is licensed by CircleStone Labs LLC, copyright CircleStone Labs LLC) and fine-tunes of it (WAI, NovaAnime, AnimaYume, Miaomiao, Rin Flanime, Sam Anima Realistic, CyberRealistic – by their authors, under the same licence), built for the NPU by xororz (xororz/anima-qnn). Upscalers: xororz/upscaler – Real-ESRGAN x4plus anime 6B (Xintao Wang et al., BSD-3-Clause) and 4x-UltraSharp V2 Lite (Kim2091, CC BY-NC-SA 4.0). Text models: Qwen (Alibaba) and Gemma (Google), Apache 2.0, from litert-community on Hugging Face. GGUF models run on <b>llama.cpp</b> by Georgi Gerganov and the ggml authors (github.com/ggml-org/llama.cpp, MIT); the GGUF list: LFM3 (Liquid AI, LFM Open License), Qwen 3.5 with MTP (Alibaba, Apache 2.0, built by unsloth), K2 Horizon (IFM, Apache 2.0), Spark X2.6 (XHToken, Apache 2.0) – the list after Off Grid AI's catalogue. A model you add from Hugging Face keeps its own licence, shown before you download it. Converting your own SD 1.5 model uses local-dream's base files (its MNN text encoder, CLIP-skip encoders, VAE and tokenizer from Stable Diffusion 1.5, CreativeML OpenRAIL-M) and its converter; a model, LoRA or embedding you add keeps its own licence.</p>
+          <p class="hint">Text models run on <b>Google LiteRT-LM</b> (Apache 2.0). The voice made on the phone is <b>NeuTTS Mini 1</b> by Neuphonic (github.com/neuphonic/neutts, NeuTTS Open License 1.1: commercial use only below US$1 million of revenue a year; its licence and notices come with the app, in the APK's assets/neutts/licenses), with voices from Google's FLEURS (CC BY 4.0) and Mozilla Common Voice (CC0). Images are made with <b>local-dream</b> v3 by xororz (github.com/xororz/local-dream, CC BY-NC 4.0 – used non-commercially, with thanks); its DiT engine is built on <b>stable-diffusion.cpp</b> (leejet, with happyyzy's phone optimisations) and <b>ggml</b> (MIT). The NPU runs on <b>Qualcomm's QNN runtime</b> 2.51 for the Snapdragon 8 Elite, shipped as local-dream ships it, under Qualcomm's terms (its licence and notices come with the app: QNN_LICENSE.pdf and QNN_NOTICE.txt in the APK's assets/ldrt/licenses). The model screen follows <b>Off Grid AI</b>'s (github.com/off-grid-ai/OGAM, MIT, Mohammed Ali Chherawalla). Image models: xororz/sd-mnn and sd-qnn on Hugging Face (Stable Diffusion 1.5 models, CreativeML OpenRAIL-M); xororz/sdxl-qnn – Illustrious XL v16 (OnomaAI, Illustrious licence) and CyberRealistic XL v10 (CreativeML OpenRAIL++-M), the fast builds with DMD2 (CC BY-NC 4.0); Z-Image Turbo (Tongyi-MAI, Apache 2.0) and FLUX.2 Klein 4B (Black Forest Labs, Apache 2.0, with Qwen3 4B), their text encoders and VAEs for the phone by zhiyuanasad (marked "other" licence on Hugging Face, with no licence text). FLUX.2 Klein 9B (Black Forest Labs, FLUX Non-Commercial License; GGUF by leejet), FLUX.3 Image Klein (Black Forest Labs, FLUX Kommunity License; fp8 by unsloth), Qwen Image 2.1 and its Turbo (Qwen, Qwen Research License; fp8 by unsloth, VAE by Comfy-Org) and Krea 2 Turbo (Krea, Krea 2 Community License; GGUF by gguf-org), with Qwen3 8B and Qwen3-VL 4B/8B (Alibaba, Apache 2.0; GGUF by bartowski) and the Wan 2.1 VAE (Wan-AI, Apache 2.0) – these licences are for non-commercial or limited use, shown before each downloads. Anima (CircleStone Labs with Comfy Org, on NVIDIA Cosmos-Predict2; CircleStone Labs Non-Commercial License – the model is licensed by CircleStone Labs LLC, copyright CircleStone Labs LLC) and fine-tunes of it (WAI, NovaAnime, AnimaYume, Miaomiao, Rin Flanime, Sam Anima Realistic, CyberRealistic – by their authors, under the same licence), built for the NPU by xororz (xororz/anima-qnn). Upscalers: xororz/upscaler – Real-ESRGAN x4plus anime 6B (Xintao Wang et al., BSD-3-Clause) and 4x-UltraSharp V2 Lite (Kim2091, CC BY-NC-SA 4.0). Text models: Qwen (Alibaba) and Gemma (Google), Apache 2.0, from litert-community on Hugging Face. GGUF models run on <b>llama.cpp</b> by Georgi Gerganov and the ggml authors (github.com/ggml-org/llama.cpp, MIT); the GGUF list: LFM3 (Liquid AI, LFM Open License), Qwen 3.5 with MTP (Alibaba, Apache 2.0, built by unsloth), K2 Horizon (IFM, Apache 2.0), Spark X2.6 (XHToken, Apache 2.0) – the list after Off Grid AI's catalogue. A model you add from Hugging Face keeps its own licence, shown before you download it. Converting your own SD 1.5 model uses local-dream's base files (its MNN text encoder, CLIP-skip encoders, VAE and tokenizer from Stable Diffusion 1.5, CreativeML OpenRAIL-M) and its converter; a model, LoRA or embedding you add keeps its own licence.</p>
         </details>
       </div>
     </div>
@@ -2848,6 +2884,7 @@
         </div>
         <p class="hint">An audio file, or a video's sound, becomes text on this phone – offline, nothing is uploaded. Then translate it with any model.</p>
         <button id="open-interp" type="button" class="ghost-btn block btn-2line"><span class="b-ico">🌍</span><span class="b-txt"><b>Talk translator</b><small>Two people, two languages: speak in turn, each reads and hears it in their own</small></span><span class="chev">›</span></button>
+        <button id="open-captions" type="button" class="ghost-btn block btn-2line"><span class="b-ico">💬</span><span class="b-txt"><b>Live captions</b><small>What a video in any app says, written in a box over it (test version)</small></span><span class="chev">›</span></button>
         <p id="asr-web" class="hint" hidden>Transcribing runs in the Android app.</p>
         <div id="asr-get" class="asr-get" hidden>
           <b>Get a speech model once</b>
@@ -2932,6 +2969,7 @@
               <label class="toggle small"><input id="interp-auto" type="checkbox" /> <span>Take turns by itself <span class="dim">(after one is translated, it listens to the other)</span></span></label>
               <label class="toggle small"><input id="interp-online" type="checkbox" /> <span>Speech recognition may go online <span class="dim">(hears more languages, often better)</span></span></label>
               <button id="interp-voices" type="button" class="ghost-btn small" hidden>🔊 Get more voices</button>
+              <button id="interp-captions" type="button" class="ghost-btn small">💬 Live captions of a video</button>
               <p class="hint">Heard wrong? Tap the words to correct them. Tap a translation to hear it again. Nothing is kept when you close this, unless you choose to.</p>
             </details>
           </div>
@@ -2943,6 +2981,115 @@
               <button type="button" class="icon-btn interp-type" aria-label="Type instead">⌨</button>
             </div>
           </section>
+      </div>
+    </div>
+
+    <!-- Live captions of what the phone plays (decision 651) -->
+    <div id="clone-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2>🎙 Clone a voice</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <p class="hint">A few seconds of someone talking become a voice for reading aloud, conversations and characters. It is made on this phone; the recording is not kept and goes nowhere.</p>
+        <div id="cl-get" class="asr-get" hidden>
+          <b>One more file</b>
+          <p class="hint">Cloning needs <code id="cl-file-name"></code> (49 MB), from the same page as the other two.</p>
+          <div class="row gap-sm wrap">
+            <button id="cl-page" type="button" class="ghost-btn small">🌐 Open its page</button>
+            <button id="cl-pick" type="button" class="ghost-btn small">📂 Pick the file</button>
+          </div>
+          <p id="cl-get-note" class="hint" aria-live="polite"></p>
+        </div>
+        <div id="cl-main" hidden>
+          <div id="cl-for-row" hidden>
+            <label class="label" for="cl-for">What this is</label>
+            <select id="cl-for" class="field"></select>
+            <p class="hint">The same person recorded sad, angry or softly: NeuTTS then speaks each sentence in the manner that fits its words.</p>
+          </div>
+          <label class="label" for="cl-lang">Language of the recording</label>
+          <select id="cl-lang" class="field"></select>
+          <label id="cl-mood-label" class="label" for="cl-mood">How it is said</label>
+          <select id="cl-mood" class="field"></select>
+          <p class="hint">Read this aloud as if you meant it: the voice copies how you say it, not only how you sound.</p>
+          <blockquote id="cl-read" class="cl-read"></blockquote>
+          <div class="row gap-sm wrap">
+            <button id="cl-rec" type="button" class="ghost-btn small">🎤 Record</button>
+            <button id="cl-file" type="button" class="ghost-btn small">📂 Use a sound file instead</button>
+            <span id="cl-time" class="dim"></span>
+          </div>
+          <input id="cl-input" type="file" accept="audio/*,video/*" hidden />
+          <div class="cl-level" aria-hidden="true"><span id="cl-meter"></span></div>
+          <div id="cl-part" hidden>
+            <label class="label" for="cl-from">The part to use: <span id="cl-span" class="dim"></span></label>
+            <label class="cl-slide"><span class="dim">Start</span> <input id="cl-from" type="range" min="0" max="0" step="0.1" value="0" /></label>
+            <label class="cl-slide"><span class="dim">Length</span> <input id="cl-long" type="range" min="2" max="20" step="0.1" value="8" /></label>
+            <div class="row gap-sm wrap">
+              <button id="cl-listen" type="button" class="ghost-btn small">▶ Listen to this part</button>
+              <button id="cl-best" type="button" class="ghost-btn small" title="The 8 seconds in which the voice goes up and down the most: the clone copies that">✨ Find the liveliest part</button>
+              <button id="cl-write" type="button" class="ghost-btn small">📝 Write down what is said</button>
+            </div>
+            <label class="label" for="cl-said">What is said in it, word for word</label>
+            <textarea id="cl-said" class="field" rows="3" maxlength="1000"></textarea>
+            <div id="cl-named">
+              <label class="label" for="cl-name">Name</label>
+              <input id="cl-name" class="field" maxlength="40" autocomplete="off" />
+            </div>
+            <label class="toggle"><input id="cl-ok" type="checkbox" /> <span>This is my own voice, or this person said I may clone it</span></label>
+            <button id="cl-make" type="button" class="primary-btn">Make the voice</button>
+          </div>
+          <p id="cl-status" class="hint" aria-live="polite"></p>
+        </div>
+        <div id="cl-list"></div>
+      </div>
+    </div>
+
+    <div id="cap-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head asr-head">
+          <h2>💬 Live captions</h2>
+          <button id="cap-models" type="button" class="chip-btn" title="Speech models: download, delete, models for one language">📴 Models</button>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <p class="hint">What a video or a game says, as text in a box that floats over the app – as it is spoken, or in your language.</p>
+        <p id="cap-web" class="hint" hidden>Live captions run in the Android app.</p>
+        <div id="cap-get" class="asr-get" hidden>
+          <b>Get a speech model first</b>
+          <p class="hint">Qwen3-ASR 0.6B is the one to try: the fastest, about 1 GB. The LiteRT ones cannot do this.</p>
+          <button id="cap-get-model" type="button" class="primary-btn">Speech models</button>
+        </div>
+        <div id="cap-main" hidden>
+          <div class="row gap-sm wrap asr-opts">
+            <label class="asr-opt"><span class="dim">Spoken in</span> <select id="cap-lang" class="field small"></select></label>
+            <label class="asr-opt"><span class="dim">Model</span> <select id="cap-model" class="field small"></select></label>
+          </div>
+          <div class="row gap-sm wrap asr-opts">
+            <label class="asr-opt"><span class="dim">Translate to</span> <select id="cap-to" class="field small"></select></label>
+            <label id="cap-tr-row" class="asr-opt" hidden><span class="dim">With</span> <select id="cap-tr-model" class="field small"></select></label>
+          </div>
+          <div id="cap-tr-more" hidden>
+            <label class="toggle"><input id="cap-both" type="checkbox" /> <span>Show the original words too<small class="t-hint">Above their translation.</small></span></label>
+            <p id="cap-tr-note" class="hint"></p>
+          </div>
+          <label class="toggle"><input id="cap-drafts" type="checkbox" /> <span>Show words before the sentence ends<small class="t-hint">Dimmer, and corrected when it is finished. More work for the phone.</small></span></label>
+          <label class="toggle"><input id="cap-save" type="checkbox" /> <span>Keep the text<small class="t-hint">What was said and its translation, in Transcribe audio › Earlier transcripts. Never the sound.</small></span></label>
+          <div class="row gap-sm">
+            <button id="cap-start" type="button" class="primary-btn">Start</button>
+            <button id="cap-stop" type="button" class="ghost-btn" hidden>Stop</button>
+          </div>
+          <div id="cap-state" class="asr-status" role="status"></div>
+          <div id="cap-figures" class="dim asr-status"></div>
+          <div id="cap-tile">
+            <p class="hint">Start them from quick settings, over the app you are in: swipe down and tap <b>Live captions</b>. It takes the choices on this page.</p>
+            <button id="cap-tile-add" type="button" class="ghost-btn small">➕ Add to quick settings</button>
+          </div>
+          <p class="hint">Android asks each time “Share your screen with Chronicle?” – say yes, for the entire screen. Chronicle takes only the sound, not the picture; the sound is written on this phone and not kept. Drag the box by its top line, change its size at the corner. Phone calls, and apps that forbid it, stay silent.</p>
+        </div>
+        <div id="cap-result" hidden>
+          <h3 class="section">What was heard</h3>
+          <div id="cap-out" class="asr-out cap-out" tabindex="0"></div>
+          <div class="row gap-sm wrap asr-acts"><button id="cap-copy" type="button" class="ghost-btn small">📋 Copy</button></div>
+        </div>
       </div>
     </div>
 

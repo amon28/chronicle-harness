@@ -15,7 +15,22 @@ Tests: `tests/e2e/media650.spec.js` (10, all fail now), `tests/e2e/media650b.spe
 | `pref-tts-dialogue` | Voice | In roleplay read only quoted speech |
 | `pref-tts-rate` | Voice | Reading speed |
 | "More about this" (2 buttons) | Voice | Explain better voices and narrator/character voices |
-| `vs-engine` | Voice | Speech engine (phone engines or ElevenLabs) |
+| `vs-engine` | Voice | Speech engine (phone engines, NeuTTS or ElevenLabs) |
+| `vs-neu-page` | Voice | NeuTTS: opens its page on Hugging Face |
+| `vs-neu-pick` | Voice | NeuTTS: picks the two model files |
+| `vs-neu-forget` | Voice | NeuTTS: deletes them (asks first) |
+| `vs-neu-clone` | Voice | opens Clone a voice (`clone-sheet`) |
+| `vs-tune`, `vs-tune-fine`, `vs-tune-best`, `vs-tune-reset` | Voice | NeuTTS: liveliness, rhythm, likeness, pace, pauses of the voice picked; finer sound; the best of up to 4 takes; back to as it was made |
+| `vs-lift`, `vs-lift-words`, `vs-lift-mark`, `vs-lift-hear`, `vs-lift-up`, `vs-lift-last` | Voice | NeuTTS: words that go up in this voice, the ^ at the cursor, hearing them (the last eight lines), how high, the last important word of each sentence |
+| `vs-act` | Voice | NeuTTS: acts out the words (says a lively and a sad text when switched) |
+| `cl-for` | Clone a voice | a new voice, or another manner of one that is there |
+| `cl-mood` | Clone a voice | the manner, and its text to read: lively, calm, sad, angry, soft |
+| `cl-page`, `cl-pick` | Clone a voice | the page and the picker for the third file |
+| `cl-lang` | Clone a voice | the recording's language, and the words to read |
+| `cl-rec`, `cl-file`, `cl-input` | Clone a voice | the microphone (20 s at most), or a sound file (10 minutes at most) |
+| `cl-from`, `cl-long`, `cl-listen`, `cl-best` | Clone a voice | the part to use, hearing it, and finding the liveliest 8 seconds |
+| `cl-said`, `cl-write` | Clone a voice | the words said; written by the phone's speech model when there is one |
+| `cl-name`, `cl-ok`, `cl-make` | Clone a voice | its name, the speaker's consent (asked for each voice), and making it |
 | `vs-eleven-key` | Voice | ElevenLabs key (a secret: left out of backups) |
 | `vs-eleven-model` | Voice | ElevenLabs model |
 | `vs-voice` | Voice | Default voice |
@@ -57,6 +72,20 @@ Tests: `tests/e2e/media650.spec.js` (10, all fail now), `tests/e2e/media650b.spe
 | `interp-speak`, `interp-auto`, `interp-online` | options | Read translation aloud; take turns by itself; let recognition go online |
 | `interp-voices` | options | Get missing voices |
 | Heard text / translation (made in JS) | each half | Correct what was heard; say it again; ↻ retry |
+
+### Live captions (`cap-sheet`, decisions 651, 652, 654)
+| Control | Where | What it does |
+|---|---|---|
+| `open-captions`, `vs-captions`, `interp-captions` | Transcribe, Voice, talk translator | Open the page |
+| `cap-models`, `cap-get-model` | page | Speech models; the second only when none is there that can do it |
+| `cap-lang`, `cap-model`, `cap-drafts` | page | Language spoken, model (llama.cpp ones), words before the sentence ends; fixed while they run |
+| `cap-start`, `cap-stop` | page | Android's setting for the box (once), Android's question (each time), then the box; end |
+| `cap-to`, `cap-tr-model`, `cap-both` | page | Translate to, with which model (no agents), the original words too; can be changed while they run |
+| `cap-copy` | page | Copy what was heard, with the translations |
+| `cap-save` | page | Keep the text of each run in Transcribe › Earlier transcripts (off by default); switched on it takes this run from its start, switched off while they run it takes back what was put away |
+| `cap-tile-add` | page | Android's question to add the quick-settings tile; how to do it by hand where it cannot ask; hidden once it is there |
+| Live captions tile | quick settings | Start over the app in front (Android's question), end; opens the page when something is missing |
+| ❚❚ / ▶, A+, ✕, top line, ◢ | the box | Pause, larger letters, end, move, size |
 
 ### Transcribe audio (`asr-sheet`)
 | Control | Where | What it does |
@@ -241,3 +270,48 @@ Repro: F10. Confirmed.
 - LAN lending between two phones, the local API port from Linux, own-model conversion: only read or left to existing tests.
 - Damaged history zip, tag list limits, audio overview when its chat is deleted mid-write: not tried.
 - Small screen / largest text and light theme for these sheets: not tried.
+
+## The voices of the phone, once more (decisions 655 to 661, looked at in 662)
+Two reviewers read the code (the pages; Android's side), each finding was then checked by hand. Tests: `tests/e2e/audit662.spec.js`, `clone656.spec.js`, `tests/unit/neulift.test.js`, `neutts.test.js`, `NeuLiftTest`, `NeuTalkTest`.
+
+### What was tried
+| Try | What happened |
+|---|---|
+| Save a persona while its voices load, or when they cannot be loaded | broke (V1), fixed |
+| A persona whose cloned voice was deleted; the list of one persona arriving while another is open | broke (V1), fixed |
+| A second recording after words were typed for the first; a manner changed after recording | broke (V2), fixed |
+| Type while the words are being written down; move the part meanwhile | broke (V4), fixed |
+| Read more than 5,000 characters with NeuTTS | broke (V3), fixed |
+| Delete the voice that Settings uses; delete when the phone refuses; delete the voice another manner is being made for | broke (V5), fixed |
+| Tune a voice, then play a voice message again; other reading speeds | broke (V6), fixed |
+| “Mr.”, “p.m.”, “U.S.”, initials; people^, walked^, sometimes^, daylight's, l'amour, the ^ of other keyboards, a comma in a line | broke (V7, V8), fixed |
+| “$5 … five dollars”, “every day … everyday”, “2026” as the last word | broke (V9), fixed |
+| A short line and then a long one in a reading; a voice message made during a reading | broke (V10, V11), fixed |
+| Read aloud during a call; a recording the engine refuses; 35 ms of sound | broke (V12 to V14), fixed |
+| 320 pixels wide, the largest text | held |
+| Restart; delete a voice with words and tuning; six quick taps on “Hear them”; other engine and back | held (switching the engine picks the default voice again: odd, as before; the words stay with their voice) |
+| 20,000 words with 200 marks | held: 68 ms |
+| 20,000 random texts cut into pieces | held: nothing lost or said twice |
+| 8,117 random sounds, times and marks into the raising | held: no exception, nothing out of range, 31 ms at most |
+| Stop before, during and after each step; closing the sheet while it records | held (read) |
+
+### Findings, all fixed in 662
+- **V1. High.** A persona lost its voice when saved while the voices loaded or could not be loaded, or when its voice was no longer there; a late list went to the persona opened next. Now it keeps its voice, shown as “(not found)”.
+- **V2. High.** The words typed for one recording were kept for the next one: a voice made with the wrong words. Changing the manner blanked right ones.
+- **V3. High.** A long reading with NeuTTS asked to spend ElevenLabs credits.
+- **V4. Medium.** The words heard replaced what was typed meanwhile, or came from the part before.
+- **V5. Medium.** Settings showed the default voice while the deleted one was still set; the phone's voice read. After a refused deletion the tuning was gone. The clone page stayed at “another manner of” a deleted voice.
+- **V6. Medium.** A voice message kept its old sound after tuning, and was not played at the set speed.
+- **V7. Medium.** A sentence ended after “Mr.” or “p.m.”: a cut there, and the wrong last word went up.
+- **V8. Medium.** The wrong syllable (people^, walked^), or nothing (daylight's, ˆ typed by another keyboard); in “well, he^llo” each “well” went up.
+- **V9. Medium.** What is said can have a word more often than what is written: the first one went up.
+- **V10. Medium.** Seconds of silence between two voices: the next long line was made whole ahead, though it could have been heard while it was made.
+- **V11. Medium.** Reading aloud waited until a whole voice message was made, and the other way round.
+- **V12. Low.** “Read aloud” tapped during a call spoke over it.
+- **V13. Low.** The model stayed in memory after a failure.
+- **V14. Low.** An error at 35 to 42 ms of sound; the counts of tries and raised words took in the next part; another manner that is the voice's own was never used.
+
+### Limits that stay
+- A word in the middle of a Chinese text cannot be marked. A marked phrase in a sentence of over 300 letters can be cut apart.
+- A year or an amount is said in other words: only as the last word does it go up, the last of what is said.
+- Not covered: the real model, a phone, calls and headphones; how it sounds.

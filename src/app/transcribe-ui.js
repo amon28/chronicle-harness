@@ -47,6 +47,11 @@ function fillBackends() {
   }[runtimeOf(m)] || "CPU + GPU for hearing: the audio – most of the time – is heard on the GPU while the CPU writes the text. NPU: a Snapdragon's, through llama.cpp's Hexagon backend – experimental. When a device will not take it, the CPU runs it and the Done line says why";
 }
 
+/** The speech model and where it runs, as picked on this page, for another page's own recording. → { model, backend } or null */
+export function pickedAsr() {
+  const m = asrModel();
+  return m && { model: m, backend: cleanAsrBackend(pref(backendPref(m)), m) };
+}
 hooks.asrBusyWith = (m) => !!job && job.model === m.id;
 hooks.stopTranscribe = () => {
   if (job) cancelTranscribe(job.id);
@@ -80,12 +85,13 @@ function fillSelects() {
   fillTranslateModels($('#asr-tr-model'));
 }
 /** Translate with: the chat's model first, then the rest; Claude Code's when it is set up. The talk translator has the same list (and setting). */
-export function fillTranslateModels(tr) {
-  const keep = tr.value || pref('asrTrModel') || state.settings.model;
+export function fillTranslateModels(tr, { want = '', agents = true } = {}) {
+  const keep = tr.value || want || pref('asrTrModel') || state.settings.model;
   tr.innerHTML = '';
   const cur = state.models.find((m) => m.id === state.settings.model);
   if (cur) tr.append(new Option(`${cur.name} (the chat's model)`, cur.id));
   for (const m of state.models) if (m.id !== cur?.id && (!m.type || m.type === 'chat')) tr.append(new Option(m.name, m.id));
+  if (!agents) return void ([...tr.options].some((o) => o.value === keep) && (tr.value = keep)); // live captions: starting an agent takes seconds
   const cc = hooks.ccJobModels?.() || [];
   if (cc.length) {
     const g = document.createElement('optgroup');
@@ -162,7 +168,8 @@ function noStatus() {
 }
 
 async function paintHistory() {
-  const list = await transcripts.list().catch(() => []);
+  const now = hooks.captionsSaving?.(); // still being written: it shows when the captions end
+  const list = (await transcripts.list().catch(() => [])).filter((t) => t.id !== now);
   $('#asr-hist-sec').hidden = !list.length;
   const box = $('#asr-hist');
   box.innerHTML = '';
@@ -230,6 +237,8 @@ hooks.asrModelsChanged = () => {
   fillSelects();
   paint();
 };
+
+hooks.transcriptsChanged = () => $('#asr-sheet').classList.contains('open') && paintHistory();
 
 $('#open-transcribe').onclick = () => openTranscribe();
 $('#cmp-transcribe').onclick = () => {

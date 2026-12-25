@@ -52,6 +52,19 @@ jobs:
           scripts/fetch-llama.sh
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;30.0.16248370" "cmake;4.1.2" > /dev/null
 
+      # its ICU and its engine are built from source: kept between runs, for as long as the script stays the same
+      - name: Kept build of NeuTTS
+        uses: actions/cache@v5
+        with:
+          path: |
+            android/app/src/main/cpp/neutts/lib
+            android/app/src/main/cpp/neutts/include
+            android/app/src/main/assets/neutts
+          key: neutts-${{ hashFiles('scripts/fetch-neutts.sh', 'scripts/neutts-tune.patch') }}
+
+      - name: Build NeuTTS (the on-device voice)
+        run: ANDROID_NDK="$ANDROID_HOME/ndk/30.0.16248370" scripts/fetch-neutts.sh
+
       - name: Build web app
         run: |
           npm ci

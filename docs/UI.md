@@ -60,7 +60,7 @@ Settings has a menu with search (`#set-search`; it opens the fold a setting is i
 | Memory | use, learn, episodes, learn model, cross recall |
 | Tools & agent | add-ons & permissions first, then tool switches, phone, asking first, helper models; rare options in folds (`.pc-adv.set-fold`) under Fine-tuning. A new switch goes to its group; a rare one into a fold, not to the end of the page |
 | Connections | MCP, terminal, Keys for agents (`#keys-sheet`, form `#key-sheet`, keys-ui.js; also opened by an agent's request through `hooks.askAgentKey`), GitHub, OpenCode on PC, PC agents, PC files, automation |
-| Voice | read-aloud, and the talk translator's button. The engine, voice and narrator (`#vs-narrator`) are set through `setPref` |
+| Voice | read-aloud, and the talk translator's button. The engine, voice and narrator (`#vs-narrator`) are set through `setPref`; `#vs-eleven` and `#vs-neu` show with their engine; `#vs-neu-clone` opens `#clone-sheet` (clone-ui.js); `#vs-tune` holds the sliders of the voice picked (`neuTune`) |
 | Notifications | scheduled tasks, done notices, a cut-off reply going on by itself, proactive messages, quiet hours, home-screen widgets |
 | Appearance | theme, icons, accent, tint, backgrounds, text size, code display |
 | Prompts | every built-in prompt, with tabs and search |
@@ -98,6 +98,7 @@ Settings opens from many places:
 | `#recap-sheet` | `/recap`, Retry under a recap | which days, which chats, which model (`recapModel`; recap-ui.js) |
 | `#overview-sheet` | message ⋯ › Audio overview…, the file viewer, Retry under a script | what it is about, length, model, the two voices (`overviewModel`, `overviewMinutes`, `overviewVoiceA`, `overviewVoiceB`; overview-ui.js, decision 619) |
 | `#interp-sheet` (full) | the Transcribe page, Settings › Voice | the talk translator: `talkMine`, `talkTheirs`, `talkAuto`, `talkSpeak`, `talkOnline`; its model is Transcribe's `asrTrModel` (interpreter-ui.js, decision 619) |
+| `#cap-sheet` | the Transcribe page, Settings › Voice, the talk translator's options | live captions: `capModel`, `capLang`, `capDrafts`, and their translation `capTo`, `capTrModel`, `capBoth`, the text kept `capSave`; their quick-settings tile is CaptionTileService.java, what it starts with CaptionStart.java; the box over other apps is Android's own window (captions-ui.js, CaptionService.java, CaptionBox.java) |
 | `#od-history-sheet` | Image Studio › 🕘 History, Storage, "Pictures in this chat" › 🔍 All chats | pictures made on the phone and, once you search, those in chats (imagehistory.js, src/picfind.js) |
 | `#rules-sheet` | Roleplay presets (regex), Tools (hooks, permissions) | rules of three kinds |
 | `#pulls-sheet` | Files › Git › Pull requests (`#git-pulls`) | the open pull requests of the repository; a row → `#pull-sheet` (its page: text, checks, comments with tick boxes, `#pull-ask`, `#pull-follow`), "Open a pull request" → `#pullnew-sheet` (pulls-ui.js, decision 618) |
