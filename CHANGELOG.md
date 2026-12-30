@@ -2,7 +2,7 @@
 
 The newest version is at the top. Install it from the [latest release](https://github.com/amon28/chronicle-harness/releases/tag/latest): it goes over the version you have, and your chats stay. The build number is in Settings, under App updates. Some older versions have no number here, because it was not written down.
 
-## 30 December 2026
+## 30 December 2026 · build 523595
 
 **New**
 - **Your chats come back by themselves.** The app keeps a second copy of your chats, characters and settings, and uses it if Android ever deletes them on a nearly full phone.
