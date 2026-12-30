@@ -6,7 +6,12 @@ import { P } from './prompts.js';
 
 const uid = () => 'm_' + (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}${Math.random()}`).replace(/-/g, '').slice(0, 10);
 
-export const MAX_MEMORIES = 200;
+// How much the app keeps of what it learned by itself. What you wrote or pinned is not counted: only you delete that
+// (or ask for it in a chat: “Forgot: …” under the reply says so, with an Undo).
+export const MAX_PLACE = 200; // learned facts of one persona, or of one roleplay
+export const MAX_LEARNED = 1000; // learned facts of all of them together (the settings are saved whole)
+export const MAX_NOTES_KEPT = 200; // notes on a chat, one per persona and chat
+const MAX_READ = 400; // memories a learning request carries: everyone's and a persona's own, both full
 const MAX_FACT = 160; // learned memories: one short sentence
 const MAX_BULLET = 130;
 const MAX_NOTES = 650;
@@ -93,11 +98,23 @@ function unspacedWords(run) {
   const c = [...run];
   return c.length < 2 ? c.filter((w) => !saysNothing(w)) : c.slice(1).map((x, i) => c[i] + x).filter((w) => !saysNothing(w));
 }
+// Korean joins a word and its particle, and most words have two letters: “커피” was no word, nor the one in “커피를” (decision 716)
+const PARTICLE = /(?:에서|에게|으로|이랑|하고|은|는|이|가|을|를|에|의|도|로|와|과|만|랑)$/;
+const hangul = (w) => {
+  for (let t = w.replace(PARTICLE, ''); t !== w && t.length > 1; t = w.replace(PARTICLE, '')) w = t;
+  return w;
+};
+const STOP_KO = new Set('그리고 하지만 그래서 그런데 오늘 지금 정말 너무 아주 우리 저희 당신 나는 나도 나를 나의 나랑 나만 나와 나에게 나한테 내가 내게 저는 저도 저를 저의 저랑 저만 저와 저에게 저한테 제가 제게 너는 너도 너를 너의 너랑 너에게 너한테 네가 무엇 있다 없다 하다 이다 한다 했다 해요 있어 없어 있어요 없어요 그냥 어떻 어때'.split(' ').map(hangul));
+/** Lower case and without accents: many type “cafe” for “café” (and one letter can be stored in two ways). */
+export const plain = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').normalize('NFC');
 /** The words of a text that say what it is about, each once. */
 export function tokenize(s) {
   const unspaced = [];
-  const rest = String(s || '').toLowerCase().replace(UNSPACED, (run) => (unspaced.push(...unspacedWords(run)), ' '));
-  return [...new Set([...(rest.match(/[\p{L}\p{N}]{3,}/gu) || []).filter((w) => !STOP.has(w)).map(stem), ...unspaced])];
+  const rest = String(s || '').toLowerCase().normalize('NFC').replace(UNSPACED, (run) => (unspaced.push(...unspacedWords(run)), ' '));
+  const ko = (rest.match(/\p{sc=Hangul}{2,}/gu) || []).map(hangul).filter((w) => !STOP_KO.has(w));
+  // the accents go after the look at STOP: “thé” is not “the” (review of 716)
+  // \p{M}: the vowels of Hindi, Tamil… are signs on the letters – without them no word there had three letters (decision 716)
+  return [...new Set([...(rest.match(/[\p{L}\p{M}\p{N}]{3,}/gu) || []).filter((w) => !STOP.has(w) && !/^\p{sc=Hangul}+$/u.test(w)).map((w) => stem(plain(w))), ...ko, ...unspaced])];
 }
 
 /** A short key for a piece of text (vectors of note bullets and story paragraphs are cached under it). */
@@ -352,8 +369,10 @@ function parseJson(text) {
 /** Ask a model which memories to add/update/remove after an exchange. Resolves {add, update, remove}. */
 // turns: a batch – every user message since the last check, [{ user, assistant }] oldest first (one request for all)
 export function extractMemories(settings, { model, memories, userText, assistantText, turns = null, sessionId, name = 'the assistant', username = 'the user', character = '' }) {
-  const current = memories.length ? memories.map((m) => `${m.id}: ${m.text}`).join('\n') : '(none yet)';
-  const cap = turns?.length > 1 ? Math.max(1200, Math.floor(8000 / turns.length)) : 6000;
+  // what you wrote has no limit, a request does (1,000 are some 33K tokens each time): over it, those that fit what was said
+  const read = selectMemories(memories, (turns?.length ? turns.map((t) => t.user) : [userText]).join('\n'), MAX_READ);
+  const current = read.length ? read.map((m) => `${m.id}: ${m.text}`).join('\n') : '(none yet)';
+  const cap = turns?.length > 1 ? Math.min(6000, Math.max(1200, Math.floor(18000 / turns.length))) : 6000;
   const exchange =
     turns?.length > 1
       ? `(${turns.length} messages from ${username} since the last check, oldest first – each counts as one of the latest messages)\n\n` + turns.map((t) => `USER: ${String(t.user || '').slice(0, cap)}${t.assistant ? `\n\nASSISTANT: ${String(t.assistant).slice(0, 600)}` : ''}`).join('\n\n')
@@ -389,7 +408,11 @@ export function extractMemories(settings, { model, memories, userText, assistant
   });
 }
 
-const norm = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+// only the punctuation and the case do not count. A sign that changes the meaning does (decision 716: “writes C#” was not
+// noted over “writes C++”), and so do the vowel signs of Hindi, Thai…
+const norm = (s) => s.normalize('NFC').toLowerCase().replace(/[\ufe00-\ufe0f]/g, '').replace(/[^\p{L}\p{M}\p{N}\p{Sc}\p{Sm}#%]+/gu, ' ').trim();
+/** Do these two say the same, but for case and punctuation? */
+export const sameFact = (a, b) => norm(a) === norm(b);
 
 /** Apply changes in place (new ones get `scope`; only memories in `allowedIds` can change). Returns notes. */
 export function applyMemoryChanges(memories, { add, update, remove }, source, scope = GLOBAL, allowedIds = null, extra = {}) {
@@ -406,39 +429,64 @@ export function applyMemoryChanges(memories, { add, update, remove }, source, sc
   }
   for (const u of update) {
     const m = allowed(u.id) && memories.find((x) => x.id === u.id);
-    if (m && u.text.trim() && norm(m.text) !== norm(u.text)) {
+    if (m && u.text.trim() && !sameFact(m.text, u.text)) {
       m.text = clip(u.text, MAX_FACT);
       delete m.vec; // decision 511: smart memory ranked it by its old wording
       m.updatedAt = now;
       notes.push(`Updated: ${m.text}`);
     }
   }
+  const added = [];
   for (const text of add) {
     const t = clip(text, MAX_FACT);
-    if (memories.some((m) => norm(m.text) === norm(t) && ((m.scope || GLOBAL) === GLOBAL || (m.scope === scope && (m.conv || null) === (extra.conv || null))))) continue;
-    memories.push({ id: uid(), text: t, createdAt: now, updatedAt: now, source, scope, ...extra });
-    notes.push(`Learned: ${t}`);
+    if (memories.some((m) => sameFact(m.text, t) && ((m.scope || GLOBAL) === GLOBAL || (m.scope === scope && (m.conv || null) === (extra.conv || null))))) continue;
+    const m = { id: uid(), text: t, createdAt: now, updatedAt: now, source, scope, ...extra };
+    memories.push(m);
+    added.push(m);
   }
-  trimMemories(memories);
+  if (!added.length) return notes; // nothing new, so nothing has to make room
+  // "Learned" only for what is really in the list, and what went for it is said (the reply's log has it: Undo)
+  const gone = new Set(trimMemories(memories));
+  for (const m of added) if (!gone.has(m)) notes.push(`Learned: ${m.text}`);
+  const old = gone.size - added.filter((m) => gone.has(m)).length;
+  if (old) notes.push(`Dropped ${old} old one${old > 1 ? 's' : ''} to make room (Undo brings ${old > 1 ? 'them' : 'it'} back)`);
   return notes;
 }
 
+const isYours = (m) => !!m.pinned || m.source === 'manual';
+const oldestFirst = (a, b) => (a.updatedAt || a.createdAt || 0) - (b.updatedAt || b.createdAt || 0);
+/** Take these out of the list, in place. → them */
+function dropFrom(memories, list) {
+  const drop = new Set(list);
+  if (drop.size) for (let i = memories.length - 1; i >= 0; i--) if (drop.has(memories[i])) memories.splice(i, 1);
+  return list;
+}
+
 /**
- * Over the cap, the least wanted go first (decision 475: it was the oldest, whatever it was – often a fact you wrote or
- * pinned): what was learned before what you wrote, each the longest unchanged first; a pinned one never.
+ * Over a limit, the learned facts unchanged longest go; one you wrote or pinned never does. The limit is for each
+ * persona and each roleplay: it was one for the whole list, so new stories made the old ones forget, and 200 facts of
+ * your own left no room to learn. → the ones that went
  */
-export function trimMemories(memories, max = MAX_MEMORIES) {
-  // decision 511: a chat's notes go before learned facts – one per chat, they pushed out long-standing facts ("allergic
-  // to …") as chats piled up
-  const rank = (m) => (m.kind === 'event' ? -1 : m.source === 'manual' ? 1 : 0);
-  const at = (m) => m.updatedAt || m.createdAt || 0;
-  const order = memories
-    .filter((m) => !m.pinned)
-    .sort((a, b) => rank(a) - rank(b) || at(a) - at(b));
-  const drop = new Set(order.slice(0, Math.max(0, memories.length - max)));
-  if (!drop.size) return 0;
-  for (let i = memories.length - 1; i >= 0; i--) if (drop.has(memories[i])) memories.splice(i, 1);
-  return drop.size;
+export function trimMemories(memories, { place = MAX_PLACE, learned = MAX_LEARNED } = {}) {
+  const facts = memories.filter((m) => !isEvent(m) && !isYours(m)).sort(oldestFirst);
+  const drop = [];
+  const places = new Map();
+  for (const m of facts) {
+    const k = `${m.scope || GLOBAL}|${m.conv || ''}`;
+    if (!places.has(k)) places.set(k, []);
+    places.get(k).push(m);
+  }
+  for (const list of places.values()) drop.push(...list.slice(0, Math.max(0, list.length - place)));
+  const went = new Set(drop);
+  const left = facts.filter((m) => !went.has(m));
+  drop.push(...left.slice(0, Math.max(0, left.length - learned)));
+  return dropFrom(memories, drop);
+}
+
+/** The notes on chats are counted apart: with 200 facts in the list, a new note was deleted as soon as it was written. */
+export function trimNotes(memories, max = MAX_NOTES_KEPT) {
+  const notes = memories.filter((m) => isEvent(m) && !isYours(m)).sort(oldestFirst);
+  return dropFrom(memories, notes.slice(0, Math.max(0, notes.length - max)));
 }
 
 export const newMemory = (text, scope = GLOBAL) => ({ id: uid(), text: text.trim().slice(0, 300), createdAt: Date.now(), updatedAt: Date.now(), source: 'manual', scope });
@@ -510,8 +558,10 @@ export function applyEpisode(memories, { personaId, convId, title, notes, rp = f
   const now = Date.now();
   if (!text) return false;
   if (i >= 0) Object.assign(memories[i], { text, title, rp, updatedAt: now });
-  else memories.push({ id: uid(), kind: 'event', scope: personaId, conv: convId, title, text, rp, source: 'learned', createdAt: now, updatedAt: now });
-  trimMemories(memories);
+  else {
+    memories.push({ id: uid(), kind: 'event', scope: personaId, conv: convId, title, text, rp, source: 'learned', createdAt: now, updatedAt: now });
+    trimNotes(memories);
+  }
   return true;
 }
 
@@ -623,26 +673,40 @@ export function diffMemories(before, memories) {
   for (const m of memories) {
     const b = before.get(m.id);
     if (!b) added.push({ ...m });
-    else if (b.text !== m.text) updated.push({ id: m.id, before: b.text, after: m.text });
+    else if (b.text !== m.text) updated.push({ id: m.id, before: b.text, after: m.text, ...(b.pinned && { pinned: true }) });
   }
   for (const [id, b] of before) if (!now.has(id)) removed.push(b);
-  return added.length || updated.length || removed.length ? { added, updated, removed } : null;
+  // room: made since the limits spare what you wrote (see applyMemoryLog)
+  return added.length || updated.length || removed.length ? { added, updated, removed, room: true } : null;
 }
 
-/** Undo a log (entries you edited by hand since are left alone). Returns true if anything changed. */
-export function revertMemoryLog(memories, log) {
+/**
+ * Undo a log. What you edited by hand since is left alone, and so is what you pinned since: a retry or a swipe is about
+ * the reply, not about that fact (pinned: true – those too). Returns true if anything changed.
+ */
+export function revertMemoryLog(memories, log, { pinned = false } = {}) {
   if (!log) return false;
   let changed = false;
   for (const a of log.added || []) {
-    const i = memories.findIndex((m) => m.id === a.id && m.text === a.text);
+    const i = memories.findIndex((m) => m.id === a.id && m.text === a.text && (pinned || !m.pinned));
     if (i >= 0) (memories.splice(i, 1), (changed = true));
   }
   for (const u of log.updated || []) {
     const m = memories.find((x) => x.id === u.id);
+    // pinned with the new wording (the log of an older version does not say when: put back, as it was)
+    if (m?.pinned && !u.pinned && log.room && !pinned) continue;
     if (m && m.text === u.after) (Object.assign(m, { text: u.before }), delete m.vec, (changed = true)); // its vector was of the other wording (decision 511)
   }
   for (const r of log.removed || []) if (!memories.some((m) => m.id === r.id)) (memories.push({ ...r }), (changed = true));
   return changed;
+}
+
+/** Every memory the replies noted as added or dropped (memoryLog), in all versions of them and the messages kept with those. */
+export function memoriesNoted(v, out = []) {
+  if (!v || typeof v !== 'object') return out;
+  if (!Array.isArray(v) && v.memoryLog) out.push(...(v.memoryLog.added || []), ...(v.memoryLog.removed || []));
+  for (const x of Array.isArray(v) ? v : Object.values(v)) if (x !== v.memoryLog) memoriesNoted(x, out);
+  return out;
 }
 
 /** Redo a log (when a reply that taught something becomes the visible version again). */
@@ -656,6 +720,9 @@ export function applyMemoryLog(memories, log) {
   }
   for (const r of log.removed || []) {
     const i = memories.findIndex((m) => m.id === r.id);
+    // not one you pinned since. And a log of an older version may hold up to all you wrote, dropped by its limit of 200:
+    // Undo or a retry brings those back, and going back to that reply must not drop them a second time
+    if (i >= 0 && ((memories[i].pinned && !r.pinned) || (r.source === 'manual' && !log.room))) continue;
     if (i >= 0) (memories.splice(i, 1), (changed = true));
   }
   return changed;

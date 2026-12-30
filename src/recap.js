@@ -1,6 +1,7 @@
 // /recap (decision 616): what happened in your chats lately – which chats, cut to what is worth sending, in pieces a model
 // can take, and what it is asked. Pure; the sheet and the run are in app/recap-ui.js.
 import { isPrivateChat } from './privatechat.js';
+import { wordsOf } from './notices.js';
 
 const CHARS = 3.6; // characters in a token, as everywhere in the app
 const DAY = 86400000;
@@ -25,7 +26,7 @@ export const inRecap = (c, from) => !isPrivateChat(c) && !c.recap && (c.updatedA
 const clip = (t, head, tail) => (t.length <= head + tail + 40 ? t : `${t.slice(0, head).trimEnd()} […] ${t.slice(-tail).trimStart()}`);
 /** A message as it goes into the recap: code as its size, long ones with their start and end (a decision is often last). */
 function lineOf(m, who) {
-  const t = String(m.content || '')
+  const t = wordsOf(m)
     .replace(/```(\w*)[^\n]*\n([\s\S]*?)(```|$)/g, (x, lang, code) => (x.length < 200 ? x : `[${lang || 'code'}, ${code.split('\n').length} lines]`))
     .replace(/<think>[\s\S]*?(<\/think>|$)/gi, '')
     .replace(/\n{2,}/g, '\n')
@@ -39,7 +40,7 @@ function lineOf(m, who) {
 export function chatPart(conv, from, { rp = false, name = (m) => (m.role === 'user' ? 'User' : 'Assistant') } = {}) {
   const got = (conv.messages || []).filter((m) => (m.at || 0) >= from && !m.greeting && !m.streaming && !m.error && !m.hidden && !m.fromApp && !m.scheduled && !m.shellCmd && !m.shellOut);
   const lines = got.map((m) => lineOf(m, name(m))).filter(Boolean);
-  if (!got.some((m) => m.role === 'assistant' && String(m.content || '').trim()) || !lines.length) return null;
+  if (!got.some((m) => m.role === 'assistant' && wordsOf(m).trim()) || !lines.length) return null;
   return { id: conv.id, title: String(conv.title || 'New chat').replace(/\s+/g, ' ').slice(0, 80), rp, before: rp ? String(conv.story?.text || '').trim().slice(-1500) : '', lines };
 }
 

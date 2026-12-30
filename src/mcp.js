@@ -3,23 +3,52 @@
 // something (mcpask.js). On Android requests go through native HTTP, so servers don't need CORS.
 // Since 2026-07-28 the protocol has no handshake and no session: every request says who asks. A server that knows only
 // that is spoken to that way (decision 620); every other one as before, so nothing changes for the servers you have.
-import { noteMcpTool } from './mcphints.js';
-import { httpRequest } from './api.js';
+import { noteMcpTool, ownerOf } from './mcphints.js';
+import { httpRequest as sendRequest } from './api.js';
 import { questionOf } from './mcpask.js';
 import { refresh as refreshToken, expiring } from './mcpauth.js';
 import { isStdio, bridgeUrl, ensureBridge, health } from './mcpstdio.js';
 import { APP_MIME, UI_EXT, pageUriOf, visibleTo } from './mcpapp.js';
+
+// A server that sends its requests on to another address ("/mcp" → "/mcp/"): Android does not follow a POST, and the
+// answer was "unexpected response" (decision 723). Followed on the same host only: the requests carry your key.
+const movedTo = new Map(); // address → where its server sends requests on to
+function sameHost(from, to) {
+  return from.origin === to.origin || (from.protocol === 'http:' && to.protocol === 'https:' && from.hostname === to.hostname && !from.port && !to.port);
+}
+async function httpRequest(address, o) {
+  let url = movedTo.get(address) || address;
+  movedTo.delete(address); // known again once it answers there
+  let forNow = false;
+  for (let n = 0; ; n++) {
+    const r = await sendRequest(url, { ...o, manual: true });
+    const to = [301, 302, 303, 307, 308].includes(r.status) && r.headers.location;
+    if (!to) {
+      // remembered only when it was the server that answered: a sign-in page or a broken one was asked until the app was
+      // started again, also after the right key was entered
+      if (url !== address && !forNow && r.status < 300 && !/html/i.test(r.headers['content-type'] || '')) movedTo.set(address, url);
+      return r;
+    }
+    const next = new URL(to, url);
+    if (!sameHost(new URL(url), next)) throw new Error(`it has moved to ${next.href.slice(0, 200)} – if that is right, enter that address (Settings › Connections › MCP servers)`);
+    if (n >= 5) throw new Error('it keeps sending the request on to another address');
+    url = next.href;
+    forNow ||= r.status === 302 || r.status === 303; // as to a sign-in page
+  }
+}
 
 let saveAuth = () => {};
 /** How a refreshed sign-in is stored (the settings). */
 export const setAuthSaver = (fn) => (saveAuth = fn);
 const renewing = new Map(); // server id → its renewal under way: a refresh token is good for one use at some servers
 function renewToken(server) {
+  const was = server.oauth;
   if (!renewing.has(server.id))
     renewing.set(
       server.id,
-      refreshToken(server.oauth, { http: httpRequest })
+      refreshToken(server.oauth, { http: sendRequest })
         .then((o) => {
+          if (server.oauth !== was) return; // signed out, or another address was entered meanwhile (decision 723)
           server.oauth = o;
           saveAuth(server);
         })
@@ -81,14 +110,10 @@ export function parseHeaders(text) {
 }
 
 function parseRpc(body, id) {
-  const lines = body.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim());
-  const msgs = (lines.length ? lines : [body]).map((t) => {
-    try {
-      return JSON.parse(t);
-    } catch {
-      return null;
-    }
-  });
+  const lines = [];
+  eventReader((e) => e.data && lines.push(e.data))(`${body}\n\n`); // (one message can be spread over several data: lines)
+  // (…or, from a server that leaves out the empty line between them, each data: line is a message)
+  const msgs = (lines.length ? lines : [body]).flatMap((t) => asJson(t) ?? t.split('\n').map(asJson));
   // (a question of the server's own can carry the same number as our request)
   return msgs.find((m) => m && m.id === id && !m.method) || msgs.reverse().find((m) => m && (m.result || m.error));
 }
@@ -109,8 +134,9 @@ function eventReader(onEvent) {
         else if (k === 'event' || k === 'id' || k === 'retry') e[k] = v;
       }
       buf = buf.slice(m.index + m[0].length);
-      e.data = data.join('\n');
-      onEvent(e);
+      const all = data.join('\n');
+      // (a server that leaves out the empty line between its messages: each data: line is one)
+      for (const d of data.length > 1 && !asJson(all) && data.every(asJson) ? data : [all]) onEvent({ ...e, data: d });
     }
   };
 }
@@ -254,6 +280,7 @@ export function progressText(p) {
 }
 
 async function callHttp(server, headers, id, body, { ask, signal, onProgress }) {
+  const { url } = server; // all of this call goes there, with this key, also when another is entered while it runs
   const began = Date.now();
   const open = new AbortController();
   const stop = () => open.abort();
@@ -276,7 +303,7 @@ async function callHttp(server, headers, id, body, { ask, signal, onProgress }) 
         asking++;
         ctl().hold();
         answerFor(m, ask, open.signal)
-          .then((a) => httpRequest(server.url, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: m.id, ...a }), timeoutMs: 15000 }))
+          .then((a) => httpRequest(url, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: m.id, ...a }), timeoutMs: 15000 }))
           .catch(() => {})
           .finally(() => --asking || ctl().go());
       } else if (m.id === id && !m.method) {
@@ -287,7 +314,7 @@ async function callHttp(server, headers, id, body, { ask, signal, onProgress }) 
   const send = (o) => {
     let now;
     const feed = reader(() => now);
-    return httpRequest(server.url, { ...o, headers: o.headers || headers, timeoutMs: CALL_MS, signal, onText: (t, ctl) => ((now = ctl), feed(t)) });
+    return httpRequest(url, { ...o, headers: o.headers || headers, timeoutMs: CALL_MS, signal, onText: (t, ctl) => ((now = ctl), feed(t)) });
   };
   try {
     let r = await send({ method: 'POST', body });
@@ -302,7 +329,7 @@ async function callHttp(server, headers, id, body, { ask, signal, onProgress }) 
     // the closed connection says it – except to a program behind the bridge
     if ((signal?.aborted || /timed out/i.test(e.message)) && (!isStateless(server) || server.transport === 'stdio')) {
       const h = Object.fromEntries(Object.entries(headers).filter(([k]) => !/^mcp-(method|name|param-)/i.test(k)));
-      httpRequest(server.url, { method: 'POST', headers: h, body: JSON.stringify(cancelNote(id, signal)), timeoutMs: 10000 }).catch(() => {});
+      httpRequest(url, { method: 'POST', headers: h, body: JSON.stringify(cancelNote(id, signal)), timeoutMs: 10000 }).catch(() => {});
     }
     throw e;
   } finally {
@@ -315,12 +342,13 @@ const cancelNote = (id, signal) => ({ jsonrpc: '2.0', method: 'notifications/can
 /** The server's tools changed: the list is read again before the next message. */
 function staleTools(server) {
   const st = sessions.get(server.id);
-  if (st?.tools) st.stale = true;
+  if (st) st.stale = true; // (without tools: the list is one kept from an earlier run)
 }
 
-async function rpcHttp(server, method, params, { notify = false, renewed = false, ask = null, signal = null, onProgress = null } = {}) {
+async function rpcHttp(server, method, params, { notify = false, renewed = false, ask = null, signal = null, onProgress = null, still = null } = {}) {
   const now = isStateless(server) && method !== 'initialize';
   const headers = await headersFor(server, method === 'initialize', now ? STATELESS : '');
+  still?.();
   const st = sessions.get(server.id) || {};
   const id = notify ? undefined : rpcId++;
   if (method === 'tools/call') params = { ...params, _meta: { ...params?._meta, progressToken: id } };
@@ -332,7 +360,7 @@ async function rpcHttp(server, method, params, { notify = false, renewed = false
   if (r.status === 401 && server.oauth?.refresh && !renewed) {
     // the token ran out early: renew it once and ask again
     const ok = await renewToken(server).then(() => true, () => false);
-    if (ok) return rpcHttp(server, method, params, { notify, renewed: true, ask, signal, onProgress });
+    if (ok) return rpcHttp(server, method, params, { notify, renewed: true, ask, signal, onProgress, still });
   }
   if (r.status === 404 && st.sessionId && method !== 'initialize') {
     sessions.delete(server.id); // session expired → start over once
@@ -362,6 +390,7 @@ async function openOld(server) {
   const waiting = new Map(); // request id → { resolve, reject, hold, go, ask, signal }
   let idle = 0;
   const link = {
+    at: server.url,
     endpoint: '',
     waiting,
     close(why = 'the connection closed before it answered') {
@@ -420,7 +449,9 @@ async function openOld(server) {
   return link;
 }
 async function postOld(server, link, msg) {
-  const r = await httpRequest(link.endpoint, { method: 'POST', headers: await headersFor(server, msg.method === 'initialize'), body: JSON.stringify(msg), timeoutMs: 15000 });
+  const headers = await headersFor(server, msg.method === 'initialize');
+  if (server.url !== link.at) return link.close('its address was changed meanwhile'); // the new one's key is not for the old one
+  const r = await httpRequest(link.endpoint, { method: 'POST', headers, body: JSON.stringify(msg), timeoutMs: 15000 });
   if ((r.status === 404 || r.status === 400) && msg.method !== 'initialize') {
     link.close();
     throw Object.assign(new Error('session expired'), { retry: true });
@@ -428,10 +459,11 @@ async function postOld(server, link, msg) {
   const no = refusal(server, r);
   if (no) throw no;
 }
-async function rpcOld(server, method, params, { notify = false, ask = null, signal = null, onProgress = null } = {}) {
+async function rpcOld(server, method, params, { notify = false, ask = null, signal = null, onProgress = null, still = null } = {}) {
   let link = links.get(server.id);
   if (method === 'initialize') link = await openOld(server);
   else if (!link) throw Object.assign(new Error('session expired'), { retry: true });
+  still?.();
   link.touch();
   if (notify) return void (await postOld(server, link, { jsonrpc: '2.0', method, ...(params ? { params } : {}) }));
   const id = rpcId++;
@@ -525,21 +557,22 @@ const loadSaved = () => {
     return {};
   }
 };
-const saveTools = (id, tools, offers) => {
+const saveTools = (id, tools, offers, where) => {
   try {
     const all = loadSaved();
-    all[id] = { tools, at: Date.now(), ...(offers ? { offers } : {}) };
+    all[id] = { tools, where, at: Date.now(), ...(offers ? { offers } : {}) };
     localStorage.setItem(KEY, JSON.stringify(all));
   } catch {
     /* storage unavailable */
   }
 };
-/** Tools remembered for a server (this run, or an earlier one), however old – or null. */
+/** Tools remembered for a server (this run, or an earlier one), however old – or null. Not those of an address it had before (decision 723). */
 export function cachedTools(server) {
   const st = sessions.get(server.id);
-  if (st?.tools) return { tools: st.tools, at: st.at, offers: st.offers };
+  const its = (c) => c?.tools && (!c.where || c.where === whereOf(server));
+  if (its(st)) return { tools: st.tools, at: st.at, offers: st.offers };
   const saved = loadSaved()[server.id];
-  return saved?.tools ? saved : null;
+  return its(saved) ? saved : null;
 }
 /** True when an enabled server has no remembered tool list yet, so the first message has to wait for it. */
 export const needsConnect = (servers) => servers.some((s) => s.enabled !== false && (s.url || isStdio(s)) && !cachedTools(s));
@@ -564,7 +597,21 @@ export async function listTools(server, { force = false } = {}) {
   return fetchTools(server, force);
 }
 
-async function fetchTools(server, force = false) {
+/**
+ * Two at once (Test while a reply connects, Test twice) are one: the second threw the session of the first away, and that
+ * one failed (decision 723). A server that was changed meanwhile is connected anew.
+ */
+const fetching = new Map(); // server id → { as, job }
+function fetchTools(server, force = false) {
+  const as = JSON.stringify([whereOf(server), server.token, server.headers, server.oauth?.access, server.pages?.on]);
+  const now = fetching.get(server.id);
+  if (now?.as === as) return now.job;
+  const job = readTools(server, force).finally(() => fetching.get(server.id)?.job === job && fetching.delete(server.id));
+  fetching.set(server.id, { as, job });
+  return job;
+}
+async function readTools(server, force) {
+  const where = whereOf(server);
   if (force) {
     sessions.delete(server.id);
     stateless.delete(server.id);
@@ -575,13 +622,17 @@ async function fetchTools(server, force = false) {
     let cursor;
     for (let page = 0; page < 10; page++) {
       const res = await rpc(server, 'tools/list', cursor ? { cursor } : {});
+      if (!res || typeof res !== 'object') throw new Error(`${server.name}: unexpected response`);
+      // an old-style server that says "changed" right after each start: said before this answer, so it is in it. It was connected again for every message
+      if (!page && links.has(server.id) && sessions.has(server.id)) sessions.get(server.id).stale = false;
       // one the protocol calls invalid is left out, not the whole list (x-mcp-header, 2026-07-28)
-      tools.push(...(res.tools || []).filter((t) => t?.name && (isStdio(server) || headerParams(t.inputSchema))));
+      tools.push(...[].concat(res.tools || []).filter((t) => t?.name && typeof t.name === 'string' && (isStdio(server) || headerParams(t.inputSchema))));
       cursor = res.nextCursor;
       if (!cursor) break;
     }
-    sessions.set(server.id, { ...(sessions.get(server.id) || {}), tools, at: Date.now() });
-    saveTools(server.id, tools, sessions.get(server.id).offers);
+    if (whereOf(server) !== where) return tools; // it was given another address meanwhile: these are not its tools
+    sessions.set(server.id, { ...(sessions.get(server.id) || {}), tools, where, at: Date.now() });
+    saveTools(server.id, tools, sessions.get(server.id).offers, where);
     failed.delete(server.id);
     return tools;
   } catch (e) {
@@ -679,7 +730,12 @@ export async function callTool(server, name, args, { elicit = null, signal = nul
     notes.push(`${server.name} asked the user ${said}: ${a.action === 'accept' ? (q.link ? 'they opened its page' : 'answered') : a.action === 'decline' ? 'they declined' : 'they did not answer'}.`);
     return a;
   };
-  const run = () => answered(server, 'tools/call', { name, arguments: args || {} }, { ask, signal, onProgress });
+  // given another address while it connects or asks: the call was allowed for the one it had (decision 723)
+  const whose = ownerOf(server, name);
+  const still = () => {
+    if (ownerOf(server, name) !== whose) throw new Error(`${server.name}: its address was changed meanwhile, so this was not sent`);
+  };
+  const run = () => answered(server, 'tools/call', { name, arguments: args || {} }, { ask, signal, onProgress, still });
   let res;
   try {
     res = await run();
@@ -692,16 +748,17 @@ export async function callTool(server, name, args, { elicit = null, signal = nul
   }
   // pictures in the result (a screenshot, a chart) are kept for the model to see (decision 201): at most 4, 4 MB each
   const images = [];
-  const parts = (res.content || []).map((c) => {
+  const parts = [].concat(res?.content || []).filter(Boolean).map((c) => {
+    if (typeof c === 'string') return c;
     if (c.type === 'image' && typeof c.data === 'string' && /^image\/(png|jpeg|gif|webp)$/.test(c.mimeType || '') && c.data.length < 4e6 && images.length < 4) {
       images.push({ path: `${name} picture ${images.length + 1}`, url: `data:${c.mimeType};base64,${c.data}` });
       return `[picture ${images.length} – shown to you after this result]`;
     }
     return c.type === 'text' ? c.text : c.type === 'resource' ? c.resource?.text || `[resource ${c.resource?.uri}]` : c.type === 'resource_link' ? linkText(server, c) : `[${c.type}]`;
   });
-  if (res.structuredContent !== undefined && !parts.length) parts.push(JSON.stringify(res.structuredContent));
+  if (res?.structuredContent !== undefined && !parts.length) parts.push(JSON.stringify(res.structuredContent));
   if (notes.length) parts.push(`[${notes.join(' ')}]`);
-  return { text: parts.join('\n') || '(no content)', isError: !!res.isError, images, raw: res };
+  return { text: parts.join('\n') || '(no content)', isError: !!res?.isError, images, raw: res };
 }
 /** A file or document a tool points at instead of sending it (decision 620: it was only "[resource_link]"). */
 const linkText = (server, c) => `[${String(c.title || c.name || 'a resource').slice(0, 120)}: ${String(c.uri).slice(0, 500)}${c.description ? ` – ${String(c.description).slice(0, 200)}` : ''}${/^https?:/i.test(c.uri) ? '' : ` – read it with mcp_resource, server "${server.name}"`}]`;
@@ -715,10 +772,10 @@ export async function runResourceTool(servers, args, opts = {}) {
   if (!args.uri) {
     const out = [];
     for (const s of named ? [named] : has) {
-      const { list, templates } = await listResources(s).catch((e) => ({ list: [], templates: [], error: e.message }));
+      const { list, templates, error } = await listResources(s).catch((e) => ({ list: [], templates: [], error: e.message || String(e) }));
       out.push(`${s.name}:`, ...list.slice(0, 100).map((r) => `- ${r.uri} – ${r.title || r.name || ''}${r.description ? `: ${String(r.description).replace(/\s+/g, ' ').slice(0, 160)}` : ''}${r.size ? ` (${r.size} bytes)` : ''}`), ...templates.slice(0, 30).map((t) => `- ${t.uriTemplate} (fill in the {…}) – ${t.title || t.name || ''}${t.description ? `: ${String(t.description).replace(/\s+/g, ' ').slice(0, 160)}` : ''}`));
       if (list.length > 100) out.push(`… and ${list.length - 100} more`);
-      if (!list.length && !templates.length) out.push('(nothing listed)');
+      if (!list.length && !templates.length) out.push(error ? `(could not be read: ${error})` : '(nothing listed)'); // (a server that is down looked empty, decision 768)
     }
     return { ok: true, text: out.join('\n') };
   }
@@ -767,13 +824,13 @@ export async function mcpToolDefs(servers, { force = false } = {}) {
       const base = mcpToolName(s, t.name);
       if (!visibleTo(t, 'model')) {
         // only for the server's own page (MCP Apps): not offered to the model, but its label counts when the page calls it
-        if (!route[base]) noteMcpTool(base, t.annotations, s.trusted === true);
+        if (!route[base]) noteMcpTool(base, t.annotations, s.trusted === true, s, t.name);
         continue;
       }
       let name = base;
       for (let n = 2; route[name]; n++) name = base.slice(0, 64 - String(n).length - 1) + '_' + n;
       route[name] = { server: s, tool: t.name };
-      noteMcpTool(name, t.annotations, s.trusted === true);
+      noteMcpTool(name, t.annotations, s.trusted === true, s, t.name);
       const schema = t.inputSchema && typeof t.inputSchema === 'object' ? { ...t.inputSchema } : { type: 'object', properties: {} };
       delete schema.$schema;
       if (schema.type !== 'object') schema.type = 'object';
@@ -784,6 +841,7 @@ export async function mcpToolDefs(servers, { force = false } = {}) {
   const has = on.filter((s) => serverOffers(s, 'resources'));
   if (has.length && !route.mcp_resource) {
     route.mcp_resource = { resources: has };
+    noteMcpTool('mcp_resource', null, false, has); // an OK for it is for these servers
     defs.push(resourceDef(has.map((s) => s.name)));
   }
   return { defs, route, errors };

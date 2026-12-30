@@ -9,7 +9,8 @@
 // - it runs as itself, always the whole program: its own chats and one-on-one roleplays, and tasks a model hands it
 //   (decision 590). Background text jobs (titles, summaries, memory) come close to using it as a bare model, so they
 //   run only when the user, told of that, switched them on (decision 594; off by default).
-import { bridgeUrl, cleanCwd, makeBridge, parseInstall } from './claudecode.js';
+import { FINISH_DPKG } from './pkg.js';
+import { bridgeUrl, cleanCwd, INSTALL_STATE, makeBridge, parseInstall } from './claudecode.js';
 import { runShell } from './shell.js';
 import { guardKeptInBypass, SECRET_PATH } from './permissions.js';
 import { shellDanger } from './shellguard.js';
@@ -31,6 +32,7 @@ export function agyInstallScript() {
     'export DEBIAN_FRONTEND=noninteractive',
     'if ! command -v curl >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then',
     '  echo "apt-get install ca-certificates curl python3 procps"',
+    `  ${FINISH_DPKG}`,
     '  apt-get update -q >/dev/null || { echo "@@FAIL apt-get update (no connection?)"; exit 1; }',
     '  apt-get install -y -q --no-install-recommends ca-certificates curl python3 procps || { echo "@@FAIL apt"; exit 1; }',
     'fi',
@@ -74,11 +76,13 @@ export function agyPollCmd({ dir = AGY_DIR } = {}) {
   return [
     '# ocm-agy poll',
     `D='${dir}'`,
+    // before the log: when it ends in between, the log would be without its end, and a good install "failed" (decision 724)
+    INSTALL_STATE,
     'echo "@@LOG"',
     'tail -c 8000 "$D/install.log" 2>/dev/null',
     'echo',
     'echo "@@STATE"',
-    'if [ -f "$D/install.exit" ]; then echo "exit $(cat "$D/install.exit")"; elif [ -f "$D/install.pid" ] && kill -0 "$(cat "$D/install.pid")" 2>/dev/null; then echo running; else echo none; fi',
+    'echo "$S"',
   ].join('\n');
 }
 /** Installed, and signed in or not: of the sign-in only the command's exit code is looked at. */

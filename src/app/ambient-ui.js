@@ -5,6 +5,7 @@ import { persist } from './chatlist.js';
 import { AMBIENT, ambientLoop, sceneSound } from '../ambient.js';
 import { stripChoices } from '../choices.js';
 import { logError } from '../errorlog.js';
+import { wordsOf } from '../notices.js';
 
 const LOUD = 0.35; // quiet: under a voice reading, at any volume
 let ctx = null;
@@ -20,7 +21,7 @@ function wanted() {
   if (byScene) return byScene;
   // the newest replies: a scene goes on for a while without naming its rain again
   for (const m of (conv.messages || []).filter((x) => x.role === 'assistant' && !x.streaming && x.content).slice(-3).reverse()) {
-    const k = sceneSound(stripChoices(m.content));
+    const k = sceneSound(stripChoices(wordsOf(m)));
     if (k) return k;
   }
   return null;

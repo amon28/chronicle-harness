@@ -1,12 +1,14 @@
 // The ad blocker's settings and upkeep (decision 533): the lists on Settings › Tools & agent › 🛡 Ad blocker, and the
 // phone's browsers kept up to date – at start (on/off and the sites it is off for), when the settings are saved, and
 // before the assistant opens a page (the lists downloaded again when older than 4 days, in the background).
-import { $, el, hooks, state, toast } from './core.js';
+import { $, el, hooks, pref, state, toast } from './core.js';
+import { setPref } from './extras.js';
 import { adStore } from '../store.js';
 import { canFetchAnySite, httpGet } from '../api.js';
 import { AD_LISTS } from '../adblock.js';
 import { adSettings, refreshLists, syncBrowser } from '../adblockstore.js';
 import { nativeBrowser, setAdblockSync } from '../browsercontrol.js';
+import '../browserrest.js'; // its switch (Settings › Data › Speed switches)
 
 // tests answer the downloads themselves (globalThis.__ocmAdHttp); a web build cannot fetch the lists (no CORS there)
 const deps = { get: adStore.get, put: adStore.put, http: (url) => (globalThis.__ocmAdHttp ? globalThis.__ocmAdHttp(url) : httpGet(url, {}, 90000)), now: () => Date.now() };
@@ -58,15 +60,18 @@ const mb = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.round(n / 1
 async function renderAdLists() {
   const box = $('#adblock-lists');
   if (!box) return;
+  // (read first, shown all at once: a change saved while half of them stood there switched the others back, decision 760)
+  const had = await Promise.all(AD_LISTS.map((l) => deps.get(`adlist:${l.id}`).catch(() => null)));
   const s = settings();
   box.replaceChildren();
-  for (const l of AD_LISTS) {
-    const have = await deps.get(`adlist:${l.id}`).catch(() => null);
+  for (const [i, l] of AD_LISTS.entries()) {
+    const have = had[i];
     const row = el('label', 'toggle adlist-row');
     const cb = el('input', 'adlist-on');
     cb.type = 'checkbox';
     cb.dataset.id = l.id;
     cb.checked = !!s.lists[l.id];
+    cb.onchange = () => setPref('adLists', { ...settings().lists, ...pref('adLists'), [l.id]: cb.checked });
     const when = have?.text ? `${mb(have.bytes || have.text.length)} · ${ago(have.at)}` : 'not downloaded yet';
     const txt = el('span', null, l.name);
     txt.append(el('small', 't-hint', `${l.what} – ${when}${have?.error ? ` · last try failed: ${have.error}` : ''}`));
@@ -85,8 +90,7 @@ $('#adblock-update')?.addEventListener('click', async () => {
   b.disabled = true;
   $('#adblock-status').textContent = 'Downloading…';
   try {
-    // the switches as they are on the screen, before Done
-    const s = { ...settings(), lists: Object.fromEntries([...document.querySelectorAll('#adblock-lists .adlist-on')].map((x) => [x.dataset.id, x.checked])) };
+    const s = settings();
     const r = await refreshLists(s, deps, { force: true });
     const bad = r.filter((x) => !x.ok);
     const done = await syncBrowser(nativeBrowser(), s, deps, { validSelector });

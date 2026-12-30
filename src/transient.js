@@ -27,6 +27,51 @@ export function plainNetworkError(t, who = 'the provider') {
   return '';
 }
 
+/**
+ * An error that came inside an answer that had begun (HTTP 200) – decision 715. Its own number says what it is (OpenRouter:
+ * code 502, "Provider returned error"), or its name does (OpenAI's Responses API: server_error); only the words were
+ * kept, so it was not tried again, nor waited for, as the same error is when it comes at once.
+ */
+export function streamErrorText(e) {
+  const words = e?.message || (typeof e === 'string' ? e : JSON.stringify(e));
+  const code = { server_error: 500, rate_limit_exceeded: 429 }[e?.code] || Number(e?.code) || Number(e?.status);
+  return (code === 429 || (code >= 500 && code < 600)) && !/\bHTTP \d{3}\b/.test(words) ? `HTTP ${code} – ${words}` : words;
+}
+
+/**
+ * Whether an answer ended before it was whole: its length limit, or the connection. Half an answer of a job behind the
+ * chat is none (decision 650, 715): it took the place of the whole story memory, the scene sheet, your words.
+ */
+export const lengthCut = (reason) => /length|max_tokens/i.test(String(reason || '')); // also Mistral's model_length
+export const cutOff = (reason) => lengthCut(reason) || /^(incomplete|error|content_filter)$/i.test(String(reason || ''));
+/** …said to the user, by its reason. */
+export const cutWords = (reason) =>
+  lengthCut(reason)
+    ? 'the answer was cut off at the longest reply (Max reply), so nothing was changed – raise it, or try another model'
+    : /content_filter/i.test(reason || '')
+      ? "the provider's filter cut off the answer, so nothing was changed – try another model"
+      : 'the answer was cut off, so nothing was changed – try again';
+
+/**
+ * Whether a refusal says that the model reads no pictures at all. Only the plain ways to say so: anything about this
+ * picture, its kind or how many there are is the user's to see, and in doubt it is no. names: the model's own names,
+ * which can hold such a word ("min_p is not supported by grok-2-vision").
+ */
+export function picturesRefused(text, names = []) {
+  let t = String(text || '');
+  for (const n of names) if (n?.length > 2) t = t.replaceAll(n, 'the model');
+  if (/\bHTTP 5\d\d\b/.test(t) && !/mmproj/i.test(t)) return false; // (llama.cpp says it with a 500)
+  if (/image_url is only supported by certain models/i.test(t)) return true; // OpenAI
+  if (/HTTP 429|\btools?\b|too (?:large|big|many|small)|more than|multiple|at most|exceed|\bsize|dimension|animated|gif|svg|jpe?g|png|webp|\burls?\b|\b(?:in)?valid\b|format|mime|image type|corrupt|decod|download|fetch/i.test(t)) return false;
+  return (
+    /unknown variant [`'"]?(?:image|input_image)/i.test(t) ||
+    /\bcontent\b.{0,12}(?:must|should) be a string/i.test(t) ||
+    /(?:^|[–:.,"'`(]\s*)(?:image\w*|vision|multi-?modal)(?: (?:inputs?|content|parts?|understanding|messages))? (?:is |are )?not (?:supported|enabled)/i.test(t) ||
+    /(?:does|do) not support (?:image\w*|vision|multi-?modal)(?: (?:inputs?|content|parts?|understanding|messages))?(?=\s*(?:$|[.,;:!)"'`]))/i.test(t) ||
+    /not a multi-?modal model|no endpoints found that support image|only supports? text\b|text[- ]only model/i.test(t)
+  );
+}
+
 /** Remembers on the error how long the server asked to wait (its Retry-After header), when it said so. */
 export function withRetryAfter(err, headers) {
   const h = (k) => (typeof headers?.get === 'function' ? headers.get(k) : headers?.[k]);

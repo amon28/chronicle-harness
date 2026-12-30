@@ -1,11 +1,13 @@
 import { EXPRESSIONS_MAX, MOOD_NAMES, cleanExpressions } from './rpmoods.js';
 import { cleanAliases, cleanCast } from './rppics.js';
+import { cleanOutfits, MAX_OUTFITS } from './outfits.js';
 import { TOOL_GROUPS } from './toolset.js';
 import { planPersonaEdit, planLoreEdit, CARD_FIELDS, PERSONA_FIELDS } from './editpersona.js';
 import { newEntry } from './lore.js';
 import { keepTextPics } from './cardpics.js';
 import { pictureSettings, sameName } from './picmeta.js';
 import { PRESET_FIELD_HELP, STARTERS, planPresetChange, presetView, presets as presetList, findPreset } from './rppresets.js';
+import { bytesFromB64 } from './bytes64.js';
 // Tools that let the assistant make things for you: a chat persona, a lorebook, or a full roleplay character (card with
 // its own lorebook). Every one asks you first and nothing is added without a yes.
 const fn = (name, description, properties, required = []) => ({
@@ -17,12 +19,15 @@ const IMAGE_ARG = { type: 'integer', description: 'Optional: use a picture the u
 // a picture you made or changed yourself – a crop, a make_image result, a file you downloaded (decision 311)
 const IMAGE_PATH_ARG = { type: 'string', description: 'Optional, instead of image: a picture file to use as its picture – one you made or edited (e.g. a crop saved as images/avatar.png, a make_image result), a workspace path, /phone/<path>, or an absolute path in the Linux shell. Save the file first, then pass its path here; there is no need to show it to the user and ask them to send it back.' };
 
+// decision 753: said once, for the character itself; a row of cast or cast_changes takes the same (planLook checks them)
+const OUTFITS_ARG = { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, words: { type: 'string' }, when: { type: 'string' } } } };
 // how pictures drawn on the phone show a character (decision 431): the look the persona editor has, set by the tools
 const LOOK_ARG = {
   type: 'object',
   description: "Optional: how pictures drawn on this phone during roleplay show it (its look). Only the fields you give change; \"\" clears one. appearance: the character's features as comma-separated English image-model words, used in every picture that names them. style: the art style for every picture in a chat with them – scenes too (medium, rendering, line work, colours, lighting, quality words; from picture_settings). negative: what to leave out. model and loras: only ones this phone has (picture_settings lists them). seed: keeps the character looking the same. cast: a card with MORE THAN ONE character – each of the others gets a row of their own (name, appearance, their own loras and seed), so a picture that names one draws them as they look (aliases: the other names the story uses for them, like a title – \"Captain Ashby\"); do not put their looks into the card's description. cast_changes: change, rename or take out one of them (or their pictures) without sending the whole cast again.",
   properties: {
     appearance: { type: 'string', description: 'e.g. 1girl, silver hair, long braid, green eyes, black coat' },
+    outfits: { ...OUTFITS_ARG, description: `Named clothes, kept out of appearance (body, hair, face). First = default. Whole list, max ${MAX_OUTFITS}; [] clears. A cast row takes outfits too.` },
     style: { type: 'string', description: 'e.g. anime screencap, cel shading, soft lighting, pastel colors' },
     negative: { type: 'string' },
     model: { type: 'string', description: "An image model on this phone (id or name); \"\" for the Image Studio's" },
@@ -63,6 +68,7 @@ const LOOK_ARG = {
           rename_to: { type: 'string' },
           remove: { type: 'boolean' },
           appearance: { type: 'string' },
+          outfits: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, words: { type: 'string' } } } },
           loras: { type: 'array', items: { type: 'object', properties: { file: { type: 'string' }, strength: { type: 'number' } }, required: ['file'] } },
           seed: { type: 'integer' },
           negative: { type: 'string' },
@@ -304,6 +310,16 @@ function planLook(v, ctx) {
   const text = (k) => (x[k] == null ? undefined : String(x[k]));
   if (text('appearance') !== undefined || text('words') !== undefined) out.words = text('appearance') ?? text('words');
   for (const k of ['style', 'negative', 'shape']) if (text(k) !== undefined) out[k] = text(k);
+  // decision 753: the whole list; [] or "" clears it. What was not kept is said
+  const outfits = (list, where) => {
+    if (list === '') return [];
+    if (!Array.isArray(list)) throw new Error(`${where} must be a list of {name, words, when?}`);
+    const kept = cleanOutfits(list.map((o) => ({ name: o?.name, words: o?.words ?? o?.appearance ?? o?.clothes, when: o?.when })));
+    if (list.length && !kept.length) throw new Error(`${where}: each needs a name and words – nothing was changed`); // (not: none, which clears them)
+    if (kept.length < list.length) (out.lookNotes ||= []).push(`${where}: ${kept.length} of ${list.length} kept (up to ${MAX_OUTFITS}, each with a name and words)`);
+    return kept;
+  };
+  if (x.outfits != null) out.outfits = outfits(x.outfits, 'look.outfits');
   if (x.seed !== undefined) out.seed = x.seed === null ? '' : x.seed;
   if (x.size != null) out.size = x.size;
   if (x.model != null) {
@@ -334,6 +350,11 @@ function planLook(v, ctx) {
   if (x.cast != null) {
     if (x.cast !== '' && !Array.isArray(x.cast)) throw new Error('look.cast must be a list of {name, appearance, loras?, seed?, negative?}');
     out.cast = cleanCast((x.cast || []).map((r, i) => ({ name: r?.name, aliases: r?.aliases, words: r?.appearance ?? r?.words, ...(r?.loras != null ? { loras: loraPicks(r.loras, `look.cast[${i}].loras`) } : {}), seed: r?.seed, negative: r?.negative })));
+    // (a row that says nothing of outfits keeps the ones it has: setLook)
+    for (const row of out.cast) {
+      const r = x.cast.find((o) => String(o?.name || '').replace(/\s+/g, ' ').trim().slice(0, 40) === row.name);
+      if (r?.outfits != null) row.outfits = outfits(r.outfits, `look.cast ${row.name}: outfits`);
+    }
     if (Array.isArray(x.cast) && x.cast.length && !out.cast.length) throw new Error('look.cast: each needs a name (2 letters or more)');
     // decision 529: rows left out (no name, the same name twice) are said
     if (Array.isArray(x.cast) && out.cast.length < x.cast.length) {
@@ -372,6 +393,7 @@ function planLook(v, ctx) {
       }
       const set = {};
       if (r.appearance != null || r.words != null) set.words = String(r.appearance ?? r.words).replace(/\s+/g, ' ').trim().slice(0, 600);
+      if (r.outfits != null) set.outfits = outfits(r.outfits, `look.cast_changes[${i}].outfits`);
       if (r.negative != null) set.negative = String(r.negative).replace(/\s+/g, ' ').trim().slice(0, 300);
       if (r.aliases != null) set.aliases = cleanAliases(r.aliases, r.rename_to || name); // decision 530
       if (r.seed !== undefined) set.seed = r.seed === null || r.seed === '' ? undefined : r.seed;
@@ -392,7 +414,7 @@ function planLook(v, ctx) {
 
 /** The fields of a cast row the tool reads – the schema's, and the names an agent guesses for a picture (decision 528). */
 const PIC_ALIASES = ['add_pictures', 'pictures', 'images', 'image_paths', 'image', 'image_path', 'imagePath', 'picture', 'avatar', 'portrait', 'photo', 'path', 'file'];
-const CAST_KEYS = new Set(['name', 'aliases', 'appearance', 'words', 'loras', 'seed', 'negative', 'remove_pictures', 'main_picture', ...PIC_ALIASES]);
+const CAST_KEYS = new Set(['name', 'aliases', 'appearance', 'words', 'outfits', 'loras', 'seed', 'negative', 'remove_pictures', 'main_picture', ...PIC_ALIASES]);
 const CHANGE_KEYS = new Set([...CAST_KEYS, 'rename_to', 'remove']);
 /** A cast row's pictures to add, under any of those names: a path is a file, a number a picture the user sent. */
 function castPicsAsked(r) {
@@ -412,7 +434,7 @@ function castPicsAsked(r) {
 const castPicsDone = (look) =>
   (look?.castPics?.length ? ` Cast pictures: ${look.castPics.map((o) => `${o.name}${o.add.length ? ` +${o.add.length}` : ''}${o.remove.length ? ` −${o.remove.length}` : ''}${o.main ? ` (main: ${o.main})` : ''}`).join('; ')} – read_persona shows each one's count.` : '') +
   (look?.lookNotes?.length ? ` Note: ${look.lookNotes.join('; ')}.` : '') +
-  (look?.castIgnored?.length ? ` Not used (no such cast field): ${look.castIgnored.join(', ')}. A cast row takes name, aliases, appearance, loras, seed, negative, add_pictures [{ image_path } or { image: n }], remove_pictures, main_picture.` : '');
+  (look?.castIgnored?.length ? ` Not used (no such cast field): ${look.castIgnored.join(', ')}. A cast row takes name, aliases, appearance, outfits, loras, seed, negative, add_pictures [{ image_path } or { image: n }], remove_pictures, main_picture.` : '');
 
 /** Decision 527: the pictures a look's cast adds, read (a picture the user sent, or a file) – before the user is asked. */
 async function castPictures(look, ctx, deps) {
@@ -425,7 +447,7 @@ async function castPictures(look, ctx, deps) {
 function castChangesText(look, had) {
   if (!look?.castChanges?.length) return '';
   const known = new Set((had || []).map((n) => String(n).toLowerCase()));
-  const words = { words: 'appearance', negative: 'leave out', seed: 'seed', loras: 'LoRAs', aliases: 'other names' };
+  const words = { words: 'appearance', outfits: 'outfits', negative: 'leave out', seed: 'seed', loras: 'LoRAs', aliases: 'other names' };
   return look.castChanges
     .map((c) => {
       const there = !had || known.has(c.name.toLowerCase());
@@ -435,9 +457,10 @@ function castChangesText(look, had) {
     })
     .join('; ');
 }
-const LOOK_NAMES = { words: 'appearance', style: 'art style', negative: 'leave out', model: 'model', loras: 'LoRAs', seed: 'seed', shape: 'shape', size: 'size', expressions: 'own expressions', cast: 'cast', castPics: 'cast pictures', castChanges: 'cast changes' };
+const outfitsText = (list) => list.map((o, i) => `${o.name}${i ? '' : ' (default)'}${o.when ? `, ${o.when}` : ''}: ${(o.words || '').slice(0, 120)}`).join('; ');
+const LOOK_NAMES = { words: 'appearance', outfits: 'outfits', style: 'art style', negative: 'leave out', model: 'model', loras: 'LoRAs', seed: 'seed', shape: 'shape', size: 'size', expressions: 'own expressions', cast: 'cast', castPics: 'cast pictures', castChanges: 'cast changes' };
 const lookLabel = (look) => (look ? `look (${Object.keys(look).filter((k) => k !== 'castIgnored' && k !== 'lookNotes').map((k) => LOOK_NAMES[k] || k).join(', ')})` : '');
-const lookShown = (look) => (look?.style ? `\n\nArt style: ${look.style.slice(0, 300)}` : '') + (look?.words ? `\n\nAppearance: ${look.words.slice(0, 300)}` : '') + (look?.expressions?.length ? `\n\nOwn expressions: ${look.expressions.map((o) => o.name).join(', ')}` : '') + (look?.cast?.length ? `\n\nCast: ${look.cast.map((c) => `${c.name}${c.words ? ` – ${c.words.slice(0, 120)}` : ''}`).join('; ')}` : '') + (look?.castPics?.length ? `\n\nCast pictures: ${look.castPics.map((o) => `${o.name}${o.add.length ? ` +${o.add.length}` : ''}${o.remove.length ? ` −${o.remove.length}` : ''}${o.main ? ` (main: ${o.main})` : ''}`).join('; ')}` : '');
+const lookShown = (look) => (look?.style ? `\n\nArt style: ${look.style.slice(0, 300)}` : '') + (look?.words ? `\n\nAppearance: ${look.words.slice(0, 300)}` : '') + (look?.outfits?.length ? `\n\nOutfits: ${outfitsText(look.outfits)}` : '') + (look?.expressions?.length ? `\n\nOwn expressions: ${look.expressions.map((o) => o.name).join(', ')}` : '') + (look?.cast?.length ? `\n\nCast: ${look.cast.map((c) => `${c.name}${c.words ? ` – ${c.words.slice(0, 120)}` : ''}${c.outfits?.length ? ` (outfits: ${c.outfits.map((o) => o.name).join(', ')})` : ''}`).join('; ')}` : '') + (look?.castPics?.length ? `\n\nCast pictures: ${look.castPics.map((o) => `${o.name}${o.add.length ? ` +${o.add.length}` : ''}${o.remove.length ? ` −${o.remove.length}` : ''}${o.main ? ` (main: ${o.main})` : ''}`).join('; ')}` : '');
 
 /** The picture picture_settings reads: its own bytes (the file as sent, settings and all) → { bytes, label, url?, path? } */
 async function pictureSource(args, ctx, deps) {
@@ -455,8 +478,7 @@ async function pictureSource(args, ctx, deps) {
     const bytes = await deps.imageBytes(kept).catch(() => null);
     if (bytes) return { bytes, label: kept.split('/').pop(), url, sent: true };
   }
-  const bin = atob(url.split(',')[1] || '');
-  return { bytes: Uint8Array.from(bin, (c) => c.charCodeAt(0)), label: 'the picture they sent', url, sent: true, copy: true };
+  return { bytes: bytesFromB64(url.split(',')[1] || ''), label: 'the picture they sent', url, sent: true, copy: true };
 }
 
 /** What the phone has of a picture's model and LoRAs. */
@@ -498,6 +520,12 @@ function readPersona(ctx, q) {
 
 /** Long JSON, cut with a marker that says so (it was cut silently, in the middle of a field). */
 const cutText = (text, max = 24000) => (text.length > max ? `${text.slice(0, max)}\n… [cut: ${text.length - max} more characters – ask for one field, e.g. read_persona and then edit_persona with only what changes]` : text);
+
+/** Tool groups and tools you switched off for the persona of THIS chat stay off: the assistant may take more away, not switch them on (decision 699). */
+function notOwn(ctx, p, args) {
+  const open = ctx.creator.opens?.(ctx.convId, p.id, !args ? { gone: true } : { toolset: Array.isArray(args.toolset) ? args.toolset.filter((g) => GROUPS.includes(g)) : undefined, toolPicks: picksArg(args), toolKits: kitsArg(args) }) || [];
+  if (open.length) throw new Error(`Not changed: “${p.name}” is the persona of this chat, and the user switched this off for it: ${open.join('; ')}. Only the user can switch it on: Personas › ${p.name} › 🛠 Tools. Leave toolset, add_tools, remove_tools and tool_kits out to change the rest.`);
+}
 
 async function approve(ctx, summary, yes = 'Add it') {
   if (!ctx.ask) throw new Error('Creating things needs your approval, which is not available here.');
@@ -658,7 +686,7 @@ export async function runCreatorTool(name, args, ctx, deps = {}) {
     // model describes it (as view_images does)
     const pic = await ctx.creator.picture?.(p.id);
     if (!pic?.url) return { ok: true, result: `${text}\n\n[${p.name} has no picture – only an emoji avatar.]`, display: { path: p.name } };
-    const bytes = Uint8Array.from(atob(pic.url.split(',')[1] || ''), (c) => c.charCodeAt(0));
+    const bytes = bytesFromB64(pic.url.split(',')[1] || '');
     const label = `${p.name} – ${pic.kind}`;
     const url = deps.shrinkImage ? await deps.shrinkImage(bytes, /^data:image\/jpe?g/.test(pic.url) ? 'picture.jpg' : 'picture.png') : pic.url;
     const images = [{ path: label, url }];
@@ -713,21 +741,31 @@ export async function runCreatorTool(name, args, ctx, deps = {}) {
     const summary = `Add the character “${card.data.name}”?\n\n${String(card.data.description).replace(/\s+/g, ' ').slice(0, 220)}…\n\n${[card.data.first_mes ? 'first message' : '', card.data.alternate_greetings?.length ? `${card.data.alternate_greetings.length} extra greetings` : '', card.data.mes_example ? 'example dialogue' : '', n ? `lorebook with ${n} entries` : '', image ? picLabel(args) : '', picsLabel(pics), lookLabel(look), toolsNote(args)].filter(Boolean).join(' · ')}${lookShown(look)}`;
     const target = args.replace ? ctx.creator.find(String(args.replace), 'character') : null;
     if (args.replace && (!target || target.ambiguous || !target.character)) throw new Error(lookupError(args.replace, target, ctx, true));
-    const no = await approve(ctx, target ? summary.replace(/^Add the character/, 'Replace the character').replace('?\n', ` (keeps its place in your list)?\n`) : summary);
+    if (target) notOwn(ctx, target, args);
+    // decision 746: the same card a second time is not added, and the user is not asked about it
+    const have = (h) => ({ ok: true, result: `Nothing was added: the user already has “${h.name}” (${h.id}), a character with this card or most of its text. To change it: edit_persona for a part, or save_character with replace: "${h.id}" for the whole card. A second one only when the user asks for it: then give it a name of its own.`, display: { path: h.name } });
+    const here = !target && (await ctx.creator.already?.(card));
+    if (here) return have(here);
+    const lost = target ? await ctx.creator.overwrites?.(target.id, card) : [];
+    const over = lost?.length ? `\nThis overwrites what was changed in it since it was imported: ${lost.join(', ')}.\n` : lost === null ? '\nWhat you changed in it yourself is overwritten too.\n' : ''; // decision 746
+    const no = await approve(ctx, target ? summary.replace(/^Add the character/, 'Replace the character').replace('?\n', () => ` (keeps its place in your list)?\n${over}`) : summary);
     if (no) return declined(no);
     await storePics(ctx, pics);
     const r = await ctx.creator.character(card, image, target?.id, { tools: args.tools, toolset: args.toolset, toolPicks: picksArg(args), toolKits: kitsArg(args), look: look || undefined });
+    if (r.here) return have(r);
     return { ok: true, result: `${r.updated ? 'Updated' : 'Added'} ${r.name}${r.lorebook ? ` with a ${r.lorebook}-entry lorebook` : ''}${image ? ` and ${picLabel(args, true)}` : ''}.${pics.length ? ` ${pics.length === 1 ? 'The picture' : `The ${pics.length} pictures`} in its texts ${pics.length === 1 ? 'is' : 'are'} kept in the app (the text now points at card-pic:… – leave those as they are).` : ''} The user finds it in their Roleplay list.${castPicsDone(look)}`, display: { path: r.name } };
   }
   if (name === 'edit_persona') {
     const cur = readPersona(ctx, args.persona);
     if (args.delete === true) {
       if (cur.builtin) throw new Error(`“${cur.name}” is built in and cannot be deleted – it can be changed, or restored in its editor`);
+      notOwn(ctx, cur, null); // the chat would go on with the default persona and all its tools
       const no = await approve(ctx, `Delete ${cur.character ? 'the character' : 'the persona'} “${cur.name}” and the memories it learned? Chats that used it switch to the default persona.`, 'Delete it');
       if (no) return declined(no);
       await ctx.creator.remove(cur.id);
       return { ok: true, result: `Deleted “${cur.name}”.`, display: { path: cur.name } };
     }
+    notOwn(ctx, cur, args);
     const plan = planPersonaEdit(cur, args);
     const image = await pickImage(args, ctx, deps);
     const pics = plan.card ? await textPics(plan.card, CARD_PIC_FIELDS, deps, cur.card || {}) : await textPics(plan.persona, PERSONA_PIC_FIELDS, deps, cur);
@@ -796,6 +834,7 @@ export async function runCreatorTool(name, args, ctx, deps = {}) {
     const existing = ctx.creator.find(String(args.id || title), args.id ? undefined : 'persona');
     if (existing?.ambiguous) throw new Error(lookupError(args.id || title, existing, ctx, false));
     if (existing?.character) throw new Error(`“${existing.name}” (${existing.id}) is a roleplay character – change it with save_character and replace: "${existing.id}"`);
+    if (existing) notOwn(ctx, existing, args);
     const no = await approve(ctx, `${existing ? 'Update' : 'Add'} the persona “${title}”${existing?.builtin ? ' (a built-in persona – it can be restored to the original in its editor)' : ''}${image ? ` with ${picLabel(args)}` : ''}${pics.length ? `${image ? ' and' : ' with'} ${picsLabel(pics)}` : ''}${look ? ` and its ${lookLabel(look)}` : ''}?\n\n${String(args.description || prompt).replace(/\s+/g, ' ').slice(0, 220)}${toolsNote(args) ? `\n\n${toolsNote(args)}` : ''}${lookShown(look)}`);
     if (no) return declined(no);
     await storePics(ctx, pics);

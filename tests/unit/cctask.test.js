@@ -130,6 +130,8 @@ function fakeClient(script) {
   c.newSession = async (cwd, o) => (c.calls.push(['new', cwd, o]), c.configs.set('s1', cfg('default', 'default')), 's1');
   c.setConfigOption = async (sid, id, v) => {
     c.calls.push(['set', id, v]);
+    // as claude-agent-acp: a model that is not listed is tried, and refused when Claude Code has none of that name
+    if (id === 'model' && !['default', 'sonnet', ...(c.unlisted || [])].includes(v)) throw Object.assign(new Error(`Invalid params: Model '${v}' not found`), { code: -32602 });
     const cur = c.configs.get(sid);
     c.configs.set(sid, cfg(id === 'model' ? v : cur[0].currentValue, id === 'effort' ? v : cur[1].currentValue));
   };
@@ -151,6 +153,20 @@ const runner = (client, extra = {}) =>
   runClaudeCodeTask({ client, watch: (sid, fn) => (fn ? client.watchers.set(sid, fn) : client.watchers.delete(sid)), permit: (sid, fn) => (fn ? client.permits.set(sid, fn) : client.permits.delete(sid)), ask: async () => 'Allow', cwd: '/chats/c1', task: 'Build it', ...extra });
 
 describe('the hidden-session runner', () => {
+  it('a model Claude Code does not list but runs is asked for by name (decision 736); another agent is not asked', async () => {
+    const client = fakeClient(({ end }) => end());
+    client.unlisted = ['claude-opus-5-5'];
+    expect((await runner(client, { model: 'claude-opus-5-5' })).model).toBe('claude-opus-5-5');
+    const agy = fakeClient(({ end }) => end());
+    agy.unlisted = ['claude-opus-5-5'];
+    await expect(runner(agy, { model: 'claude-opus-5-5', name: 'Antigravity' })).rejects.toThrow(/no model "claude-opus-5-5"/);
+    expect(agy.calls.some((c) => c[0] === 'set')).toBe(false);
+  });
+  it('a check that failed for another reason (a limit) is that error, not "no such model"', async () => {
+    const client = fakeClient(({ end }) => end());
+    client.setConfigOption = async () => { throw Object.assign(new Error('Internal error'), { code: -32603, data: { details: 'API error: 429' } }); };
+    await expect(runner(client, { model: 'claude-opus-5-5' })).rejects.toThrow('Internal error');
+  });
   it('Antigravity as a tool (decision 590): its own name, limits and switches; its instructions on top of the task', async () => {
     const info = ccTaskInfo({ on: true, ready: READY });
     const d = toolDefs({ ...ALL, antigravity: info }).find((x) => x.function.name === 'antigravity');

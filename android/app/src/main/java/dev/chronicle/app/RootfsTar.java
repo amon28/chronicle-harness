@@ -22,7 +22,8 @@ import java.util.zip.GZIPInputStream;
  * Unpacks a root filesystem (.tar.gz) into a folder, in Java (decision 190). Android's own tar cannot make the hard
  * links a Debian image has (an app may not create hard links in its storage – proot fakes them for the same reason):
  * here a hard link becomes a copy of the file. Symbolic links, modes and dates are kept; ustar, GNU long names and pax
- * headers are read. Nothing is written outside the folder: a name with ".." or a link that would lead out is refused.
+ * headers are read. Nothing is written outside the folder: a name with ".." is refused, and a link on the way is
+ * followed as Linux will see it, inside the folder.
  * Plain Java only (java.nio needs API 26, the app's minimum), so it is tested on a computer too.
  */
 public final class RootfsTar {
@@ -46,6 +47,8 @@ public final class RootfsTar {
             String paxPath = null;
             String paxLink = null;
             long paxSize = -1;
+            Path seen = null; // the last file's folder, and where it really is: most entries lie beside the one before
+            Path seenReal = null;
             while (true) {
                 if (!readFully(in, h)) break;
                 if (allZero(h)) break; // end of archive
@@ -84,6 +87,12 @@ public final class RootfsTar {
                     if (target != null && target.equals(root) && type == '5') dirModes.add(new Object[] {root, mode, mtime});
                     continue;
                 }
+                if (!target.getParent().equals(seen)) {
+                    seenReal = real(root, target).getParent();
+                    seen = target.getParent();
+                }
+                target = seenReal.resolve(target.getFileName());
+                if (type != '0' && type != 0 && type != '7') seen = null; // it may make, or take away, a link on the way
                 Files.createDirectories(target.getParent());
                 switch (type) {
                     case '5':
@@ -100,8 +109,10 @@ public final class RootfsTar {
                     case '1': {
                         // a hard link: a copy of the file it names (both were the same file; nothing writes through it)
                         Path from = inside(root, link);
+                        if (from != null && !from.equals(root)) from = real(root, from);
                         clear(target);
-                        if (from != null && Files.isRegularFile(from, LinkOption.NOFOLLOW_LINKS)) {
+                        if (from != null && Files.isSymbolicLink(from)) Files.copy(from, target, LinkOption.NOFOLLOW_LINKS); // the link itself
+                        else if (from != null && Files.isRegularFile(from, LinkOption.NOFOLLOW_LINKS)) {
                             Files.copy(from, target);
                             chmod(target, mode);
                             target.toFile().setLastModified(mtime * 1000);
@@ -127,6 +138,8 @@ public final class RootfsTar {
         }
         for (int i = dirModes.size() - 1; i >= 0; i--) {
             Object[] d = dirModes.get(i);
+            // it, or a folder above it, is a link by now: what it names has its own mode
+            if (!d[0].equals(root) && (!real(root, (Path) d[0]).equals(d[0]) || !Files.isDirectory((Path) d[0], LinkOption.NOFOLLOW_LINKS))) continue;
             chmod((Path) d[0], (Integer) d[1]);
             ((Path) d[0]).toFile().setLastModified((Long) d[2] * 1000);
         }
@@ -148,13 +161,40 @@ public final class RootfsTar {
 
     /** The path inside the root, or null when the name leads out of it. */
     static Path inside(Path root, String name) {
-        String n = name.replace('\\', '/');
+        String n = name;
         while (n.startsWith("./")) n = n.substring(2);
         while (n.startsWith("/")) n = n.substring(1);
         if (n.isEmpty() || n.equals(".")) return root;
         for (String part : n.split("/")) if (part.equals("..")) return null;
         Path p = root.resolve(n).normalize();
         return p.startsWith(root) ? p : null;
+    }
+
+    /**
+     * Where a folder of the image really is: a link on the way is followed as Linux will see it, "/run" and any ".." of
+     * it from the image's own root. Java alone would follow it out of the folder (or fail on one that is not there yet).
+     */
+    private static Path real(Path root, Path at, String names, int[] links) throws IOException {
+        if (++links[0] > 40) throw new IOException("The image has a link that leads to itself, or too many links: " + names);
+        for (String part : names.split("/")) {
+            if (part.isEmpty() || part.equals(".")) continue;
+            if (part.equals("..")) {
+                if (!at.equals(root)) at = at.getParent();
+                continue;
+            }
+            Path next = at.resolve(part);
+            if (Files.isSymbolicLink(next)) {
+                String to = Files.readSymbolicLink(next).toString();
+                next = real(root, to.startsWith("/") ? root : at, to, links);
+            }
+            at = next;
+        }
+        return at;
+    }
+
+    /** The same place with every link on the way to it followed; the last name is left as it is. */
+    private static Path real(Path root, Path p) throws IOException {
+        return real(root, root, root.relativize(p.getParent()).toString(), new int[1]).resolve(p.getFileName());
     }
 
     private static void chmod(Path p, int mode) {

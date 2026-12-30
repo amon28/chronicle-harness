@@ -57,7 +57,7 @@ export function cardPicText(text) {
   const note = (cap) => (String(cap || '').trim() ? `[picture: ${String(cap).trim()}]` : '[picture]');
   return s
     .replace(new RegExp(`!\\[([^\\]\\n]{0,300})\\]\\(\\s*card-pic:${HASH}\\s*\\)`, 'g'), (_, cap) => note(cap))
-    .replace(new RegExp(`<img\\b[^>]*?card-pic:${HASH}[^>]*>`, 'gi'), (tag) => note(/\balt\s*=\s*(["'])([^"'\n]*)\1/i.exec(tag)?.[2]));
+    .replace(new RegExp(`<img\\b(?:[^<>]|<(?!img\\b))*?card-pic:${HASH}[^>]*>`, 'gi'), (tag) => note(/\balt\s*=\s*(["'])([^"'\n]*)\1/i.exec(tag)?.[2]));
 }
 
 /** For showing (before sanitizing): an <img src="card-pic:…"> keeps its picture in data-card-pic, which the app

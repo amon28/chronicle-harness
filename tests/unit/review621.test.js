@@ -5,7 +5,7 @@ import { outsideAttempt } from '../../src/tries.js';
 import { mergeCopy, copyReport } from '../../src/helpercopies.js';
 import { setGithubAuth } from '../../src/github.js';
 import { chatTranscript, oldSpills, searchChats } from '../../src/context.js';
-import { historyShown, madeInChat } from '../../src/picfind.js';
+import { historyShown, madeInChat, seedsIn } from '../../src/picfind.js';
 import { withEarlierTurns, earlierIsCut } from '../../src/ccmodels.js';
 import { storyMoment } from '../../src/routine.js';
 import { talkPage } from '../../src/interpreter.js';
@@ -113,6 +113,10 @@ describe('deleting a locked chat (decision 621)', () => {
   const records = [{ id: 1, at: at + 5000, params: { seed: 7 } }, { id: 2, at: at - 864e5, params: { seed: 7 } }, { id: 3, at, chat: 'x', params: { seed: 7 } }, { id: 4, at, chat: '', params: { seed: 7 } }, { id: 5, at, chat: 'L', params: {} }];
   it('takes its own pictures only, not every picture with a character’s fixed seed', () => {
     expect(madeInChat(records, 'L', messages).map((r) => r.id)).toEqual([1, 5]);
+    // the same messages put aside by an edit of an earlier one: they are kept with its old version
+    const edited = [{ role: 'user', content: 'new', alts: [{ content: 'old', tail: messages }, { content: 'new' }] }];
+    expect(madeInChat(records, 'L', edited).map((r) => r.id)).toEqual([1, 5]);
+    expect([...seedsIn(edited)].sort()).toEqual([...seedsIn(messages)].sort());
     expect(historyShown(records, [{ id: 'L', locked: true }], new Set([7])).map((r) => r.id)).toEqual([3, 4]);
   });
 });

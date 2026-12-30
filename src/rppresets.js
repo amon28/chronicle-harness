@@ -125,7 +125,11 @@ export function importPreset(text, fallbackName = 'Imported preset') {
   if (stop?.length) samplers.stop = stop.filter((x) => typeof x === 'string' && x).slice(0, 16);
   if (Object.keys(samplers).length) out.samplers = samplers;
   if (Array.isArray(j.prompts)) {
-    const by = Object.fromEntries(j.prompts.filter((x) => x && typeof x.content === 'string').map((x) => [x.identifier, x.content]));
+    // one that is switched off there stays out (decision 709); 100001 is SillyTavern's order for every character
+    const orders = Array.isArray(j.prompt_order) ? j.prompt_order : [];
+    const order = (orders.find((x) => x?.character_id === 100001) || orders.at(-1))?.order;
+    const off = new Set((Array.isArray(order) ? order : []).filter((x) => x?.enabled === false).map((x) => x.identifier));
+    const by = Object.fromEntries(j.prompts.filter((x) => x && typeof x.content === 'string' && !off.has(x.identifier)).map((x) => [x.identifier, x.content]));
     if (by.main?.trim()) out.rpMain = by.main;
     if (by.jailbreak?.trim()) out.rpPhi = by.jailbreak;
   }

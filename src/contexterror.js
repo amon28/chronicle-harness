@@ -17,6 +17,11 @@ const SAYS_TOO_LONG = [
   /request too large/i,
   /input length and `?max_tokens`? exceed context limit/i, // Anthropic, when the reply space does not fit
   /token count \(?[\d,]+\)? exceeds/i, // Google
+  /exceeds? the available context size/i, // llama.cpp's server
+  /greater than the context length/i, // LM Studio
+  /exceeded model token limit/i, // Kimi
+  /tokens in request more than max tokens allowed|prompt exceeds max length/i, // GLM
+  /maximum prompt length is/i, // Grok
 ];
 
 const n = (s) => Number(String(s).replace(/[,_\s]/g, ''));
@@ -39,6 +44,9 @@ export function parseContextError(text) {
   const comp = /([\d,]+) (?:tokens )?in the completion/i.exec(t) || /max_tokens[^\d]{0,20}([\d,]+)/i.exec(t);
   if (comp) completion = n(comp[1]);
   const L = [
+    /available context size \(([\d,]+)/i, // llama.cpp
+    /model token limit: ?([\d,]+)/i, // Kimi
+    /maximum prompt length is ([\d,]+)/i, // Grok
     /maximum context length (?:is|of) ([\d,]+)/i, // OpenAI-style
     /maximum number of tokens allowed \(([\d,]+)\)/i, // Google
     /([\d,]+) tokens? > ([\d,]+) maximum/i, // Anthropic "prompt is too long: 210000 tokens > 200000 maximum"
@@ -56,7 +64,7 @@ export function parseContextError(text) {
     } else limit = n(m[1]);
     break;
   }
-  const R = [/resulted in ([\d,]+) tokens/i, /token count \(([\d,]+)\)/i, /(?:requested|you requested|your (?:prompt|input|request)[^\d]{0,30}) ([\d,]+) tokens/i, /prompt is too long: ([\d,]+)/i, /input length ([\d,]+)/i, /(?:input|prompt) tokens? \(?([\d,]+)\)?/i];
+  const R = [/request \(([\d,]+) tokens\)/i, /\(requested: ?([\d,]+)\)/i, /request contains ([\d,]+) tokens/i, /resulted in ([\d,]+) tokens/i, /token count \(([\d,]+)\)/i, /(?:requested|you requested|your (?:prompt|input|request)[^\d]{0,30}) ([\d,]+) tokens/i, /prompt is too long: ([\d,]+)/i, /input length ([\d,]+)/i, /(?:input|prompt) tokens? \(?([\d,]+)\)?/i];
   if (!requested) for (const rx of R) {
     const m = rx.exec(t);
     if (m) {

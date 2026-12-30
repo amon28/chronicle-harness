@@ -8,8 +8,11 @@
 //     Chunks keep that spike at a few megabytes.
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
+import { b64FromBytes as b64 } from './bytes64.js';
 
 const modeNative = Capacitor.isNativePlatform() ? registerPlugin('FileMode') : null;
+// Settings › Storage's own delete: it takes a symbolic link away and never goes into it
+const storeNative = Capacitor.isNativePlatform() ? registerPlugin('ModelStore') : null;
 /** Tests install globalThis.__ocmMode with { stat, chmod } and, when they can, { modes, execs }. */
 const modeImpl = () => globalThis.__ocmMode || modeNative;
 
@@ -28,15 +31,16 @@ export const SHELL_ONLY = new Set(['node_modules', '.git', '.venv', 'venv', '__p
 export const shellOnly = (p) => String(p).split('/').some((s) => SHELL_ONLY.has(s));
 const CHUNK = 4 * 1024 * 1024; // base64 of this is ~5.3 MB: the heap spike per call
 export const TMP_SUFFIX = '.ocm-tmp';
+/** A big file Android is still copying in (decision 734): under a name of its own until it is whole. Never listed as a file: listTree has them in `halves`. */
+export const HALF = '.chronicle-copy';
+// (only a name the app or Android makes: a file of the chat may end like that too)
+const HALF_NAME = /(^|\/)\.([a-z0-9]{1,10}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})\.chronicle-copy$/;
+export const isHalf = (p) => HALF_NAME.test(String(p));
+export const halfFor = (path) => path.slice(0, path.lastIndexOf('/') + 1) + '.' + Math.random().toString(36).slice(2, 12) + HALF; // (short: the file's own name may be as long as names can be)
 
 /** Tests install globalThis.__ocmFiles with the same shape as the Capacitor plugin. */
 const impl = () => globalThis.__ocmFiles || Filesystem;
 
-const b64 = (bytes) => {
-  let s = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-  return btoa(s);
-};
 const unB64 = (s) => {
   const bin = atob(String(s || ''));
   const out = new Uint8Array(bin.length);
@@ -67,11 +71,13 @@ export async function hostPath(dir) {
  * The map also says how much of the tree it saw, because the reconciler reads "not listed" as "deleted":
  *   out.incomplete - '' when every directory was read; otherwise why not (the entry cap was reached, a
  *                    directory could not be read). A caller must not infer a delete from an incomplete listing.
+ *   out.halves     - [path, { size, mtime }] of copies that are not finished (HALF).
  *   out.excluded   - directories that are never walked (node_modules, .git): they stay in the shell only.
  */
 /** listTree's answer from FileModePlugin.modes({ stat: true }): every file's mode, size and time in one native walk. */
 function fromModes(dir, r) {
   const out = new Map();
+  out.halves = [];
   const modes = r.files || {};
   for (const [p, st] of Object.entries(r.info || {})) {
     if (p.endsWith(TMP_SUFFIX)) {
@@ -81,6 +87,10 @@ function fromModes(dir, r) {
     }
     if (shellOnly(p)) continue;
     const entry = { size: Number(st?.[0]) || 0, mtime: Number(st?.[1]) || 0 };
+    if (isHalf(p)) {
+      out.halves.push([p, entry]);
+      continue;
+    }
     const mode = modes[p];
     if (typeof mode === 'number') {
       entry.mode = mode & 0o777;
@@ -98,6 +108,7 @@ function fromModes(dir, r) {
 }
 export async function listTree(dir) {
   const out = new Map();
+  out.halves = [];
   let incomplete = '';
   const excluded = [];
   // only Android reports a mode; without the plugin the listing says nothing about it (rather than
@@ -155,6 +166,7 @@ export async function listTree(dir) {
         continue;
       }
       if (f.type === 'directory') await walk(p);
+      else if (isHalf(p)) out.halves.push([p, { size: f.size || 0, mtime: f.mtime || 0 }]);
       else {
         const entry = { size: f.size || 0, mtime: f.mtime || 0 };
         if (modeMap) {
@@ -337,7 +349,8 @@ export async function removeFile(dir, path) {
 }
 
 /** Where a chat's /workspace and its copy of the phone folder (/phone, when it cannot be bound) live under ROOT. */
-const safe = (s) => String(s || 'main').replace(/[^\w.-]/g, '_').slice(0, 48) || 'main';
+// (a name of dots only is no folder's name: '..' led out of the chats' folders, and a restore cleared there)
+const safe = (s) => String(s || 'main').replace(/[^\w.-]/g, '_').slice(0, 48).replace(/^\.+$/, (d) => '_'.repeat(d.length)) || 'main';
 /**
  * Decision 546: a chat can work in another chat's workspace (its files, its Linux /workspace, its Claude Code folder).
  * fn(chatId) → the id of the workspace it uses (its own id when none is chosen). Set by the app, which knows the chats.
@@ -347,6 +360,9 @@ export const setWorkspaceOf = (fn) => (keyOf = fn);
 export const wsKey = (convId) => keyOf(convId) || convId;
 const ownWork = (id) => 'work/' + safe(id);
 const ownPhone = (id) => 'phone/' + safe(id);
+/** The Linux folder of a workspace, by the workspace's id. */
+export const workFolder = ownWork;
+export const phoneFolder = ownPhone;
 export const workDir = (convId) => ownWork(wsKey(convId));
 export const phoneDir = (convId) => ownPhone(wsKey(convId));
 
@@ -359,6 +375,95 @@ export async function forgetChat(convId) {
   // the workspace's own folders, by its id – never the one a chat points at (that is another chat's)
   await removeDir(ownWork(convId));
   await removeDir(ownPhone(convId));
+}
+
+/**
+ * What Restore › Replace never takes out of a chat's Linux folder: git and the installs the app keeps no copy of (.git can
+ * be a file too, in a submodule), and proot's hidden .l2s. files – they hold the bytes of hard links.
+ */
+export const staysInLinux = (p) => shellOnly(p) || /(^|\/)\.l2s\.[^/]*$/.test(p);
+
+/** The symbolic links in a folder and whether it has files; null when Android does not say. */
+const linksIn = async (dir) => {
+  const r = await modeImpl()?.modes?.({ path: rel(dir, '') }).catch(() => null);
+  return r && { links: new Set(r.links || []), any: Object.keys(r.files || {}).length > 0 };
+};
+/** What a restore must know of a chat's two folders before it writes: the links in each, the files of /phone's copy, and whether there are any files. */
+export async function linuxSide(id) {
+  const work = await linksIn(ownWork(id));
+  const phone = await listTree(ownPhone(id));
+  return { workLinks: work?.links || new Set(), phoneLinks: (await linksIn(ownPhone(id)))?.links || new Set(), phone, any: phone.size > 0 || (work ? work.any : await exists(ownWork(id), '')) };
+}
+
+/** Does this path lead through one of these links? Written there, it would land where the link goes (the phone's own storage at /sdcard). */
+export const throughLink = (links, p) => {
+  for (let i = p.indexOf('/'); links.size && i > 0; i = p.indexOf('/', i + 1)) if (links.has(p.slice(0, i))) return true;
+  return false;
+};
+
+/** Is a git project in this chat's Linux folder? null: not found, but the folder could not be looked through to the end. */
+export async function hasGit(id) {
+  const dir = ownWork(id);
+  const r = await modeImpl()?.modes?.({ path: rel(dir, ''), stat: true }).catch(() => null);
+  if (r?.excluded?.some((p) => /(^|\/)\.git$/.test(p)) || (await exists(dir, '.git'))) return true;
+  if (r?.excluded && !r.incomplete) return false;
+  const { files } = await impl().readdir({ path: rel(dir, ''), directory: Directory.Data }).catch(() => ({ files: [] }));
+  for (const f of files) if (f.type === 'directory' && (await exists(dir, f.name + '/.git'))) return true;
+  return r?.incomplete ? null : false;
+}
+
+/**
+ * Take the files goes(path, entry) names out of one folder, and the folders that leaves empty; everything else stays. A list
+ * that stopped at its limit is asked for again until nothing is left to take; what a program makes meanwhile is not taken, or
+ * this might never end. → { why: '' or what could not be cleared, tree: what is there now }
+ */
+async function clearFiles(dir, goes) {
+  const tried = new Set();
+  const began = Date.now();
+  for (let whole = false, first = true; ; first = false) {
+    const tree = await listTree(dir);
+    const list = whole ? [] : [...tree, ...(tree.halves || [])].filter(([p, e]) => !tried.has(p) && (first || e.mtime <= began) && goes(p, e)).map(([p]) => p);
+    whole = !tree.incomplete; // all of it was seen now: a name that comes later is new
+    if (!list.length) {
+      const stuck = [...tried].filter((p) => tree.has(p));
+      const why = [stuck.length ? `could not delete ${stuck.slice(0, 3).join(', ')}${stuck.length > 3 ? ` and ${stuck.length - 3} more` : ''}` : '', tree.incomplete].filter(Boolean).join('; ');
+      return { why, tree };
+    }
+    const parents = new Set();
+    for (let i = 0; i < list.length; i += 16)
+      await Promise.all(
+        list.slice(i, i + 16).map((p) => {
+          tried.add(p);
+          for (let at = p.lastIndexOf('/'); at > 0; at = p.lastIndexOf('/', at - 1)) parents.add(p.slice(0, at));
+          return impl().deleteFile({ path: rel(dir, p), directory: Directory.Data }).catch(() => {});
+        }),
+      );
+    // the deepest first, each looked at once (removeFile looks after every file: thousands in one folder took too long)
+    for (const p of [...parents].sort((a, b) => b.split('/').length - a.split('/').length)) {
+      const kids = (await impl().readdir({ path: rel(dir, p), directory: Directory.Data }).catch(() => null))?.files;
+      if (kids && !kids.length) await impl().rmdir({ path: rel(dir, p), directory: Directory.Data, recursive: false }).catch(() => {});
+    }
+  }
+}
+
+/**
+ * A restored chat's Linux folders: the files work(path, entry) and phone(path, entry) name go, and the links in /workspace
+ * link(path) names (the link, never what it leads to); the rest stays. → { why: '' or what could not be cleared, links, tree:
+ * the files still in /workspace }
+ */
+export async function clearShell(id, { work, link, phone }) {
+  const dir = ownWork(id);
+  const { why: left, tree } = await clearFiles(dir, work);
+  const why = [left];
+  const links = (await linksIn(dir))?.links || new Set(); // looked at after the files went: a full folder's list stops early
+  for (const p of links) {
+    if (!link(p)) continue;
+    const gone = await impl().deleteFile({ path: rel(dir, p), directory: Directory.Data }).then(() => true, () => exists(dir, p).then((there) => !there));
+    if (gone) links.delete(p); // (a link to nothing is refused; a sync writes over it)
+    else why.push(`could not delete the link ${p}`);
+  }
+  await clearFiles(ownPhone(id), (p, e) => !staysInLinux(p) && phone(p, e)); // one left there is known as it is: never sent to the phone
+  return { why: why.filter(Boolean).join('; '), links, tree };
 }
 
 /** The folders of helpers' copies (decision 618) an app that was closed left behind. prefix: how their ids begin; but: the ones in use. */
@@ -376,7 +481,13 @@ export async function moveFile(from, path, to, as = path) {
   return name;
 }
 
-/** Remove a whole directory tree (when a chat's shell workspace is thrown away). */
+/**
+ * Remove a whole directory tree (when a chat's shell workspace is thrown away). On the phone not with Filesystem.rmdir: it
+ * goes into symbolic links, so a link to /sdcard/Download in a chat's folder emptied the phone's own Download.
+ */
 export async function removeDir(dir) {
+  const store = globalThis.__ocmModelStore || storeNative;
+  const [, side, name] = /^(work|phone)\/([^/]+)$/.exec(dir) || [];
+  if (name && store?.removeUsage) return void (await store.removeUsage({ area: side === 'work' ? 'chatWork' : 'chatPhone', names: [name] }).catch(() => {}));
   await impl().rmdir({ path: rel(dir, ''), directory: Directory.Data, recursive: true }).catch(() => {});
 }

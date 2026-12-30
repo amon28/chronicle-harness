@@ -1,7 +1,7 @@
 # 06. Personas, memory, skills
-Tested: 24 December 2026, on the app as of decision 649 (the code lines named below are of that day). What stands under Findings was fixed in decision 650; “odd” rows are as they were, unless they say fixed.
+Tested: 24 December 2026, on the app as of decision 649 (the code lines named below are of that day), and again on 28 December what changed since, and two things that write the same text at once (rows 37 to 67, findings G1 to G12, decision 716). What stands under Findings was fixed in decision 650, G1 to G12 in 716; “odd” rows are as they were, unless they say fixed.
 
-Files: src/app/personas-ui.js, src/app/charview.js, src/app/extras.js (memory sheet), src/app/learn-ui.js, src/app/skills-ui.js, src/app/settings.js (saved tools, prompts page), src/app/engine.js (learning), src/memory.js, src/skills.js, src/personas.js, src/prompts.js, src/cards.js, src/remember.js, src/chatexport.js
+Files: src/app/personas-ui.js, src/app/charview.js, src/app/extras.js (memory sheet), src/app/learn-ui.js, src/app/skills-ui.js, src/app/settings.js (saved tools, prompts page), src/app/engine.js (learning), src/memory.js, src/skills.js, src/personas.js, src/prompts.js, src/cards.js, src/remember.js, src/chatexport.js, src/app/memedit.js, src/learn.js, src/findpersona.js, src/managetools.js (memory tool), src/backup.js (Merge)
 
 ## What each thing does
 ### Persona manager (`personas-sheet`) and held menu
@@ -127,7 +127,7 @@ Files: src/app/personas-ui.js, src/app/charview.js, src/app/extras.js (memory sh
 | 11 | History | Restore: note depth and role | odd: stay as now | read `personas-ui.js:1590` |
 | 12 | Card import | name of only spaces | BROKE, fixed (F9) | tried here |
 | 13 | Card import | {}, arrays, null, no name | held (clear error) | tried here (vitest, removed) |
-| 14 | Card import | description as a list or number | odd: error "trim is not a function"; lorebook may stay behind | read `cards.js:193`, `personas-ui.js` importCardFile |
+| 14 | Card import | description as a list or number | fixed (709); was odd: error "trim is not a function"; lorebook may stay behind | read `cards.js:193`, `personas-ui.js` importCardFile |
 | 15 | Card import | same card twice | odd: two characters | read |
 | 16 | Card export/import | round trip | held | unit `cardround604`, `cards`, `charx` (ran); test `reimport.spec.js:55` (read) |
 | 17 | Editor | double tap Save / Create / Add | held | read (sheet closes, input cleared, buttons disabled) |
@@ -135,7 +135,7 @@ Files: src/app/personas-ui.js, src/app/charview.js, src/app/extras.js (memory sh
 | 19 | Duplicate then delete original | cast pictures of the copy | held | read `rppics-ui.js:225` |
 | 20 | Built-ins | restore, update of unchanged ones | held | unit `builtinpersonas641` (ran) |
 | 21 | Memory add | for a roleplay character in the sheet | BROKE, fixed (F1) | tried here |
-| 22 | Memory edit | move a roleplay memory to an assistant, or a shared one to a character | odd: then never sent (same cause as F1) | read `memory.js` visibleMemories, `extras.js` edit |
+| 22 | Memory edit | move a roleplay memory to an assistant, or a shared one to a character | fixed (709); was odd: then never sent (same cause as F1) | read `memory.js` visibleMemories, `extras.js` edit |
 | 23 | Tidy up | a character with two roleplays | BROKE, fixed (F4) | tried here |
 | 24 | Tidy / shorten / clear | apply, untick, undo, locked chat's notes | held | test `memory.spec.js:113,183` (ran) |
 | 25 | Learning | retry, edit, swipe, Undo note, group, persona off, batching | held | test `memory.spec.js`, `memorybatch.spec.js` (memory.spec ran) |
@@ -148,9 +148,40 @@ Files: src/app/personas-ui.js, src/app/charview.js, src/app/extras.js (memory sh
 | 32 | Skills screen | close the sheet with unsaved edits | not tried; no guard on that sheet, so likely lost | read `skills-ui.js` |
 | 33 | Skill export | quoted word at the end of the description | BROKE, fixed (F10) | tried here |
 | 34 | Skills | create, files, bad zip, edited built-in | held | test `skills.spec.js` (ran) |
-| 35 | Built-in skill | Delete | odd: no way to get it back (assistants have Restore) | read `skills.js` addBuiltinSkills |
+| 35 | Built-in skill | Delete | fixed (709); was odd: no way to get it back (assistants have Restore) | read `skills.js` addBuiltinSkills |
 | 36 | Prompts | edit, reset, search, tabs | held | test `prompts.spec.js` (ran) |
-| 37 | Site browsers, home-screen pin, voices, photo picker, smart memory download | | not tried: needs a real phone or real sites | |
+| 37 | Learning | you change the memory while the model is asked | BROKE, fixed (G1) | tried here |
+| 38 | Learning | two chats change the same memory at once | BROKE, fixed (G1) | tried here |
+| 39 | Notes on a chat | you change them while the model is asked | BROKE, fixed (G1) | tried here |
+| 40 | Memory ✎ | opened, the text learned anew meanwhile, only its scope changed, Save | BROKE, fixed (G1) | tried here |
+| 41 | Shorten | you change one while it runs; the next batch fails | BROKE, fixed (G1); what was shortened before is saved now | tried here; read |
+| 42 | Memory ✎ | the assistant's `memory` tool changes or adds one while you type | held | test `formskept.spec.js` (ran) |
+| 43 | Learning | the persona deleted while the model is asked | BROKE, fixed (G2) | tried here |
+| 44 | Persona | deleted while its reply runs, then the chat goes on | held | tried here |
+| 45 | Persona editor | the assistant deletes the persona while you write in it, Save | BROKE, fixed (G3) | tried here |
+| 46 | Persona | the assistant writes over your text (`edit_persona`, `save_persona`, `save_character` with replace) | BROKE, fixed (G4) | tried here (the first two) |
+| 47 | Persona | `save_persona` with the name of a roleplay character, with a look or picture | BROKE, fixed (G5) | tried here (look) |
+| 48 | Skills screen | a file's text typed, then another skill's switch or this one's Save | BROKE, fixed (G6) | tried here |
+| 49 | Skills screen | the assistant changes or deletes the skill while you write in it | BROKE, fixed (G7) | tried here |
+| 50 | SKILL.md | Windows line ends; quotes as YAML has them | BROKE, fixed (G8) | tried here (vitest) |
+| 51 | Skill import | a zip with a picture or a font | was left out without a word; said now (G8) | tried here |
+| 52 | `save_skill`, `edit_skill` | a description over 600 characters | was cut without a word; said now (G8) | tried here (vitest) |
+| 53 | Skill import | the same one twice | held (asks) | read `skills-ui.js` importFiles |
+| 54 | Skill import | a name with accents or in another script | odd: “Café notes” becomes caf-notes; without any Latin letter the file's name is used, or a clear error | read `skills.js` slugName |
+| 55 | Memories by words | Hindi, Korean, accents left out | BROKE, fixed (G9) | tried here (vitest) |
+| 56 | Learning | an update that differs only in a sign (C++ to C#) or a vowel sign | BROKE, fixed (G9) | tried here (vitest) |
+| 57 | `memory` tool | in a roleplay, for this persona | BROKE, fixed (G10) | tried here (vitest) |
+| 58 | `memory` tool | edit with smart memory; a text over 300 characters; list with a query without accents | BROKE, fixed (G10) | tried here (vitest) |
+| 59 | `memory` tool | in a roleplay, for everyone (its default) | odd: goes to the assistants, as `# text` does; the roleplay itself sees it only with “About you in roleplays” on | read |
+| 60 | Merge of another phone's backup | skills that came with the app; a skill or saved tool of the same name | BROKE, fixed (G11) | tried here (vitest) |
+| 61 | Merge | skills doubled by an earlier merge | odd: stay double; delete one by hand | read |
+| 62 | Backup of a newer version | a built-in assistant this app does not know | held (kept, can be deleted, no Reset) | read `personas.js`, `personas-ui.js` |
+| 63 | Memory › Clear | after Tidy up | BROKE, fixed (G12) | tried here |
+| 64 | This chat | a memory being added, then another one's pin | BROKE, fixed (G12) | tried here |
+| 65 | Limits | 300 in every field, 200 rows drawn, ✂ in Remember | held (the field stops, “Show all”, the cut text is shown before it is kept) | read; test `memorylist.spec.js` (ran) |
+| 66 | Limits | notes on a chat over 650 characters | odd: five full bullets lose the last few letters | read `memory.js` applyEpisode |
+| 67 | Character search | “zoe” for “Zoë” | odd: not found, as in the other lists | read `personas-ui.js` |
+| 68 | Site browsers, home-screen pin, voices, photo picker, smart memory download | | not tried: needs a real phone or real sites | |
 
 ## Findings
 Severity order: F5, F7 high; F1, F2, F3, F4, F6, F8 medium; F9, F10 low. All confirmed by a failing test (`tests/e2e/personas650.spec.js`, `tests/unit/personas650.test.js`).
@@ -214,6 +245,21 @@ Cause: `cards.js:114` checks `!d.name` before `trim()`. Fix: trim first. Test: F
 
 Severity: low
 Cause: `skills.js` parseSkillMd strips a quote at either end even when unpaired. Fix: strip only a matching pair. Test: `tests/unit/personas650.test.js`. Confirmed.
+
+### Found again, 28 December (all fixed in decision 716, each with a test that failed first: `tests/e2e/personas716.spec.js`, `tests/unit/personas716.test.js`, `tests/unit/mergenames716.test.js`)
+- **G1. What you write in a memory while the app learns was written over** (high). A learning request takes seconds; its answer was applied to the text as it was by then, so your correction, or what another chat had just learned, was gone. Now the model is asked once more with the list as it is, and after that yours stays. The same for the notes on a chat (read again after the next reply), for ✂ Shorten and for Save after only the scope was changed.
+- **G2. A deleted persona left memories behind** (low): learned a moment after it was deleted, listed under “Deleted persona”.
+- **G3. Save in the editor of a persona the assistant had deleted said “Persona saved” and saved nothing** (medium). It is put back.
+- **G4. The assistant's rewrite of your persona was not in Version history** (medium), so your text was gone.
+- **G5. A new chat persona's look and picture went to the roleplay character with the same name** (medium).
+- **G6. Text typed in a skill's file was thrown away by another skill's switch or by the skill's own Save** (medium).
+- **G7. Save on a skill wrote back every field as the screen showed it** (medium): over what the assistant had changed meanwhile, and into nothing when it had deleted the skill. Only what you changed is written; when both changed the same text you are asked.
+- **G8. A SKILL.md written on Windows lost its name and description** (medium); `''` and `\"` stayed in the text; pictures in a zip and the end of a long description went without a word.
+- **G9. Memories in Hindi and most Korean ones never fitted a conversation**, nor did “café” when “cafe” was typed (medium); “writes C#” was not noted over “writes C++”; two personas whose names differ in vowel signs were taken for one.
+- **G10. What a character noted with the `memory` tool in a roleplay was never sent** (medium, the same cause as F1); an edited memory was ranked by its old words; the cut to 300 characters was not said.
+- **G11. Merging another phone's backup doubled the app's own skills** (medium), and could give two saved tools one name, which a model's server refuses.
+- **G12. “Forget everything” left what Tidy up had removed**, and its Undo brought it back (low); a memory being typed in This chat went with a tap on another one's pin (low).
+- **After a review of these repairs** (each again with a test that failed first): Merge left out a skill of the app's or of a pack that you had edited on the other phone, without a word – it now takes the place of an untouched one, or comes in under another name; a memory you deleted or gave to another persona during learning, and a second learning request that fails (the first answer is used without what conflicts); text typed in a skill the assistant deleted, in a skill's file when you tap another one (you are asked), and in This chat after another chat's panel; a name with an emoji, “thé”, Korean “I” and “my”; quotes inside a quoted description; and in a roleplay the memory tool lists only what is known there, and says “already there” only of that. As it was: there, too, the tool saves for everyone unless told otherwise.
 
 ## Not covered
 Real phone (photo picker and crop, in-app card browsers, home-screen pins, voices, smart-memory download), real models (quality of learning, tidy, generate), lorebooks and roleplay behaviour (area 07), expression portraits and cast drawing, light theme and largest text on these sheets, pack and Claude plugin install (only the grouping was read), Claude Code's copy of skills.

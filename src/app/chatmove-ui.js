@@ -79,12 +79,12 @@ function paintMany() {
     }),
   );
   if (!show.length) list.append(el('p', 'hint', 'Nothing found.'));
-  if (show.length > DRAWN) list.append(el('p', 'hint', `${show.length - DRAWN} more – search to see them.`));
+  if (show.length > DRAWN) list.append(el('p', 'hint', `${show.length - DRAWN} more are not listed – search to see them. The button above ticks them too.`));
 }
 function tellMany() {
   const n = pick.on.size;
   const show = matching();
-  $('#many-all').textContent = show.length && show.every((x) => pick.on.has(x.key)) ? 'Select none' : show.length < pick.items.length ? `Select these ${show.length}` : 'Select all';
+  $('#many-all').textContent = show.length && show.every((x) => pick.on.has(x.key)) ? 'Select none' : show.length < pick.items.length ? `Select these ${show.length}` : show.length > DRAWN ? `Select all ${show.length}` : 'Select all'; // decision 749: it says how many when some are not listed
   $('#many-go').textContent = pick.go(n);
   $('#many-go').disabled = !n;
   pick.changed?.(pick.on, $('#many-opt').checked);
@@ -101,6 +101,8 @@ $('#many-all').onclick = () => {
 $('#many-opt').addEventListener('change', () => pick && tellMany());
 $('#many-go').onclick = () => pick?.on.size && pick.done({ keys: [...pick.on], option: $('#many-opt').checked });
 $('#many-sheet').addEventListener('sheet-close', () => pick?.done(null));
+/** A locked chat of the list was shut again: the list goes with its name. */
+hooks.pickLocked = () => pick?.items.some((x) => chatShut((state.convs || []).find((c) => c.id === x.key))) && pick.done(null);
 
 // ---------- out ----------
 /** What of a workspace goes into the zip, and what stays out with the reason. Its bytes are read for that, one at a time. */
@@ -267,7 +269,7 @@ async function importChatsZip(z) {
       if (!withFiles || !c.dir) continue;
       if (owner.has(c.dir)) {
         conv.workspace = owner.get(c.dir);
-        await conversations.put(conv);
+        await conversations.put(conv, 'new');
       } else {
         const got = await filesFromZip(z, c.dir, meta[c.dir] || {}, damaged);
         await workspaces.put({ id: conv.id, files: got });
@@ -335,7 +337,7 @@ async function importFromApp(sources, z = null) {
         return path;
       },
     });
-    await conversations.put(conv);
+    await conversations.put(conv, 'new');
     if (!last || conv.updatedAt > last.updatedAt) last = conv;
     n++;
     if (Object.keys(kept).length) await workspaces.put({ id, files: kept });
@@ -382,6 +384,7 @@ $('#st-import').onclick = async () => {
     { label: '📄 Chat files', value: 'files', sub: 'Chronicle .json or SillyTavern .jsonl, several at once' },
   ]);
   if (!kind) return;
+  if (hooks.restoreRuns?.() || hooks.mergeRuns?.()) return void toast('A restore is running: wait until it is done.', 6000);
   // a big file is copied into the app's storage first and read from there in exact pieces (decision 220)
   if (kind === 'files' || !canPickToCache()) return $('#st-file').click();
   let f = null;

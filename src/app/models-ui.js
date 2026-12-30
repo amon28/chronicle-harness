@@ -3,12 +3,14 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { $, el, hooks, iconOnly, state, toast } from './core.js';
 import { chatDeleted, openSheet, persist } from './chatlist.js';
+import { pictureLine } from '../picline.js';
 import { sumProgress } from '../worknotice.js';
 import { saveSettings } from '../store.js';
 import { refreshModels, updateModelUI } from './composer.js';
 import { rerenderLast } from './render.js';
 import { openImageViewer } from './extras.js';
 import { liveImageNode } from './imagelive.js';
+import { roomAfter } from './room-ui.js';
 import { copySettings, initImageHistory, paramsOf, remember, wireImageHistory } from './imagehistory.js';
 import { initImageTemplates, wireImageTemplates } from './templates-ui.js';
 import { applyLoras, initLoras, loraLibrary, lorasPicked, refreshLoraLibrary, showLoras, wireLoras } from './loras-ui.js';
@@ -21,8 +23,10 @@ import { blendBack, cleanEdge, edgeFor, focusArea, growMask, maskBits, maskBox, 
 import { ASR_MODELS, asrBroken } from '../asr.js';
 import { NEUTTS_FOLDER } from '../neutts.js';
 import { RP_SAMPLERS, RP_SAMPLER_HINT } from '../rpsamplers.js';
-import { chatImageAsk, turboSizes, mirrorUrl, engineOf, chipFit, chroniclePick, turboMemNote, IMAGE_MODELS, samplersFor, samplerFor, cutFrom1024, ownId, ownKind, ownModel, speedLines, MAX_REFS, ULTRAFIX_PROMPT, ultrafixSettings, ultrafixStrength, ultrafixable, ultrafixWhyNot, isDitFamily, customDims, editsWithPictures, startsFromPictures, guidesWithPictures, turboStarts, startWhyNot, SHARED_ENCODER, TURBO_ENCODER, TURBO_GUIDE, guideWhyNot, clampGuide, strideFor, OUT_STEPS, THINK_STEPS, UPSCALERS, clampCfg, cleanCfgPart, cfgStepsFor, clampSteps, clampStrength, cleanSampler, cleanSeed, imageDims, npuVariant, shapeOf, upscalerBuild, upscalerFor, npuCanMake, SAMPLERS, familyOf, samplerName, sidesFor, TEXT_MODELS, allTextModels, ctxChoices, customFromHf, deviceLine, draftFor, fileName, fmtBytes, ggufFiles, isHelperGguf, llamaWhere, isVisionGguf, customVisions, VISIONS, visionsFor, visionOn, customHelpers, memoryWarning, modelIdOf, moeShare, streamsHere, npuBuild, picksFor, ramFor, ramGb, searchGguf, settingsOf, HELPERS, helperFor, helperOn, nearestSteps, stepMenu, stepsFor, SCHEDULES, schedulesFor, scheduleFor, scheduleName, samplerWithSchedule, stepsForHeat, suggestedFile, timingLine, tuned, urlOf, whyNot } from '../ondevice.js';
-import { checkLoaded, letAppFirst, llamaSpeedTest, loadedLocal, localBusy, npuMathInUse, onLocalChange, retryGpu, setBeforeNative, setOnLengthRefused, setOnModelInfo, syncOnDevice, unloadLocal } from '../localllm.js';
+import { chatImageAsk, turboSizes, spaceNeeded, mirrorUrl, engineOf, chipFit, chroniclePick, turboMemNote, IMAGE_MODELS, samplersFor, samplerFor, cutFrom1024, ownId, ownKind, ownModel, speedLines, MAX_REFS, ULTRAFIX_PROMPT, ultrafixSettings, ultrafixStrength, ultrafixable, ultrafixWhyNot, isDitFamily, customDims, editsWithPictures, startsFromPictures, guidesWithPictures, turboStarts, startWhyNot, SHARED_ENCODER, TURBO_ENCODER, TURBO_GUIDE, guideWhyNot, clampGuide, strideFor, OUT_STEPS, THINK_STEPS, UPSCALERS, clampCfg, cleanCfgPart, cfgStepsFor, clampSteps, clampStrength, cleanSampler, cleanSeed, imageDims, npuVariant, shapeOf, upscalerBuild, upscalerFor, npuCanMake, SAMPLERS, familyOf, samplerName, sidesFor, TEXT_MODELS, allTextModels, ctxChoices, customFromHf, deviceLine, draftFor, fileName, fmtBytes, ggufFiles, isHelperGguf, llamaWhere, isVisionGguf, customVisions, VISIONS, visionsFor, visionOn, customHelpers, memoryWarning, modelIdOf, moeShare, streamsHere, npuBuild, picksFor, ramFor, ramGb, searchGguf, settingsOf, HELPERS, helperFor, helperOn, nearestSteps, stepMenu, stepsFor, SCHEDULES, schedulesFor, scheduleFor, scheduleName, samplerWithSchedule, stepsForHeat, suggestedFile, timingLine, tuned, urlOf, whyNot } from '../ondevice.js';
+import { checkLoaded, CPU_COUNTS, draftCounts, letAppFirst, llamaSpeedTest, loadedLocal, localBusy, npuMathInUse, onLocalChange, retryGpu, setBeforeNative, setOnLengthRefused, setOnModelInfo, syncOnDevice, unloadFile, unloadLocal } from '../localllm.js';
+import { keepInBackground } from '../keeploaded.js';
+import { modelAnswered, modelAsked, modelFreed, modelIn } from '../modellog.js';
 
 const native = Capacitor.isNativePlatform();
 const Store = globalThis.__ocmModelStore || (native ? registerPlugin('ModelStore') : null);
@@ -38,6 +42,7 @@ let ownBusy = ''; // the folder being copied, unpacked or converted: one at a ti
 let convertingNow = ''; // the folder the engine is converting: no picture meanwhile (it would wait minutes behind it)
 let shownFor = ''; // the image model (and whether its NPU build is there) the Image tab's choices were last shown for
 const progress = new Map(); // catalogue id → { done, total }
+const waitsFor = new Map(); // download id → 'network' | 'unmetered': it waits, and goes on by itself
 let listening = null;
 const od = () => (state.settings.ondevice ||= { installed: {} });
 const installed = (m) => !!od().installed?.[m.id];
@@ -69,6 +74,14 @@ function listen() {
       tellProgress();
       paintRow(e.id);
     }),
+    Store.addListener('waiting', (e) => {
+      if (e.for) waitsFor.set(e.id, e.for);
+      else waitsFor.delete(e.id);
+      paintRow(e.id);
+      if (/:\d+$/.test(e.id)) paintRow(e.id.replace(/:\d+$/, '')); // a file of a model made of several
+      // a LoRA from Civitai (loras-ui.js): its line shows only what came in
+      if (e.for && e.id.startsWith('civ-')) toast(e.for === 'network' ? 'The LoRA download is waiting for the network – it goes on by itself' : 'The LoRA download is waiting for Wi-Fi. To use this network, tap Stop, then Download.', 8000);
+    }),
     Store.addListener('finished', (e) => finished(e)),
   ]);
   return listening;
@@ -82,10 +95,17 @@ const busyCount = () => progress.size;
 /** Android 16's Live Update (decision 610). A model of several files is there as a whole and as the file coming in: once. */
 const tellProgress = () => hooks.workProgress?.('download', sumProgress([...progress].filter(([id]) => !/:\d+$/.test(id) || !progress.has(id.replace(/:\d+$/, ''))).map(([, p]) => p)));
 const waiters = new Map(); // download id → resolve({ ok, error, cancelled }) for downloads made one after another
+/** How a download ended: a toast, and a notification when nobody is there to see one. */
+function said(id, title, text, ms = 6000) {
+  toast(text, ms);
+  if (document.hidden) hooks.ciNotify?.({ id: `download:${id}`, kind: 'download', title, body: text, uri: 'chronicle://open' });
+}
+const waitText = (id) => ({ network: 'waiting for the network', unmetered: 'waiting for Wi-Fi – to use this network, tap Pause and start it again' })[waitsFor.get(id) || waitsFor.get(filesNow.get(id))] || '';
 
 function finished(e) {
   const m = byId(e.id);
   progress.delete(e.id);
+  waitsFor.delete(e.id);
   hooks.localWork?.('download', busyCount());
   if (progress.size) tellProgress();
   const w = waiters.get(e.id);
@@ -98,18 +118,26 @@ function finished(e) {
   if (e.ok) {
     od().installed[m.id] = { at: Date.now(), bytes: m.size };
     saveSettings(state.settings);
-    toast(`${m.name} is ready – ${m.engine === 'asr' ? 'transcribe recordings in 🎙 Transcribe audio' : m.engine === 'vision' ? 'its models read the pictures in a chat now' : m.engine === 'helper' ? 'run the ⚡ Speed test on the model to see whether guessing ahead is faster on this phone' : isText(m) ? 'pick it in the model list' : 'make pictures in the 🎨 Image Studio'}`, 6000);
+    said(m.id, '✅ Download ready', `${m.name} is ready – ${m.engine === 'asr' ? 'transcribe recordings in 🎙 Transcribe audio' : m.engine === 'vision' ? 'its models read the pictures in a chat now' : m.engine === 'helper' ? 'run the ⚡ Speed test on the model to see whether guessing ahead is faster on this phone' : isText(m) ? 'pick it in the model list' : 'make pictures in the 🎨 Image Studio'}`);
     if (m.engine === 'helper' || m.engine === 'vision') syncCustom();
     if (isText(m) || m.engine === 'vision') refreshModels(true); // 544: its models now take pictures
-  } else if (!e.cancelled) toast(`${m.name}: ${e.error}`, 6000);
+  } else if (!e.cancelled) said(m.id, '❌ Download stopped', `${m.name}: ${e.error}`);
   render();
+  if (!e.ok) reconcile().catch(() => {}); // what came in can be resumed or deleted from its row
 }
 
+/** Would a download leave so little room that Android's browser part may delete the app's database (decision 759)? → what to say, or '' */
+const roomLeft = (m, bytes, when) => roomAfter(bytes, [...progress].filter(([id]) => id !== m.id && !(/:\d+$/.test(id) && progress.has(id.replace(/:\d+$/, '')))).reduce((n, [, p]) => n + Math.max(0, (p.total || 0) - (p.done || 0)), 0), when);
+const peak = (m) => (m.unzip ? 'While it is unpacked' : undefined); // (the zip and what is in it)
 async function download(m) {
   if (!Store) return toast('On-device models run in the Android app');
   if (progress.has(m.id)) return; // already coming in (a second tap on Add)
-  const why = device ? whyNot(m, device, onPhone.get(fileName(m))?.bytes) : ''; // not read yet: no warning made of zeros
-  if (why && !confirm(`${m.name} ${why}. Download it anyway?`)) return;
+  const have = onPhone.get(fileName(m))?.bytes || 0;
+  const why = device ? whyNot(m, device, have) : ''; // not read yet: no warning made of zeros
+  const after = / free – this phone has /.test(why) ? '' : await roomLeft(m, spaceNeeded(m) - have, peak(m));
+  if (progress.has(m.id)) return;
+  const says = why ? `${m.name} ${why}.` : `${m.name}: ${fmtBytes(m.size - have)} to download.`;
+  if ((why || after) && !confirm(after ? `${says} ${after}\n\nDownload it anyway?` : `${says} Download it anyway?`)) return;
   await listen();
   progress.set(m.id, { done: 0, total: m.size });
   hooks.localWork?.('download', busyCount());
@@ -135,6 +163,7 @@ const pausing = new Set(); // models made of several files that were paused
 const filesNow = new Map(); // model id → the id of the file coming in now
 async function downloadFiles(m) {
   let done = 0;
+  let unmetered; // the network the first one began on goes for all: no next file begins over mobile data by itself
   pausing.delete(m.id);
   try {
     for (const [i, f] of m.files.entries()) {
@@ -146,7 +175,8 @@ async function downloadFiles(m) {
         progress.set(m.id, { done: done + (e.done || 0), total: m.size });
         paintRow(m.id);
       });
-      const r = await fetchOne(fid, { url: urlOf(f), name: f.local, folder: fileName(m), size: f.size, sha256: f.sha256 }, f.size).finally(() => sub?.remove?.());
+      const r = await fetchOne(fid, { url: urlOf(f), name: f.local, folder: fileName(m), size: f.size, sha256: f.sha256, ...(unmetered == null ? {} : { unmetered }) }, f.size).finally(() => sub?.remove?.());
+      unmetered ??= r.unmetered;
       if (!r.ok) throw new Error(r.cancelled ? 'paused' : r.error);
       done += f.size;
     }
@@ -181,6 +211,23 @@ async function fetchOne(id, opts, total) {
 const npuOf = (m) => (m && device ? npuBuild(m, device) : null);
 const npuInstalled = (m) => !!(npuOf(m) && od().installed?.[npuOf(m).id]);
 let npuBusy = '';
+/** What the row says while the build comes in, or why it does not. */
+const npuText = (b) => {
+  const p = progress.get(b.id);
+  return [p?.done ? `NPU build ${Math.floor((p.done / (p.total || 1)) * 100)}%` : 'Downloading the NPU build…', waitText(b.id)].filter(Boolean).join(' · ');
+};
+/** Pause for a download that is not its row's own model: an NPU build, an upscaler. */
+function pauseBtn(id) {
+  const b = el('button', 'ghost-btn small', 'Pause');
+  b.title = 'Stop for now – what was downloaded is kept, and it resumes from there';
+  b.onclick = () => Store?.cancel({ id });
+  return b;
+}
+/** What is still to come of one that came in part of the way, or 0 */
+const toGo = (b) => {
+  const part = onPhone.get(fileName(b));
+  return part?.partial && part.bytes ? b.size - part.bytes : 0;
+};
 function npuStatus(m, text) {
   const s = document.querySelector(`#models-sheet .od-row[data-id="${m.id}"] .od-npu-status`);
   if (s) s.textContent = text;
@@ -190,6 +237,9 @@ async function downloadNpu(m) {
   const b = npuOf(m);
   if (!Store || !b || npuBusy) return;
   npuBusy = m.id;
+  const have = onPhone.get(fileName(b))?.bytes || 0;
+  const after = await roomLeft(b, spaceNeeded(b) - have, peak(b));
+  if (after && !confirm(`The NPU build of ${m.name}: ${fmtBytes(b.size - have)} to download. ${after}\n\nDownload it anyway?`)) return (npuBusy = ''), render();
   render();
   try {
     npuStatus(m, `NPU build for ${b.variant}…`);
@@ -197,12 +247,13 @@ async function downloadNpu(m) {
     if (!r.ok) throw new Error(r.cancelled ? 'paused' : r.error);
     od().installed[b.id] = { at: Date.now(), bytes: b.size, variant: b.variant };
     saveSettings(state.settings);
-    toast(`${m.name} now makes images on the NPU`, 5000);
+    said(b.id, '✅ Download ready', `${m.name} now makes images on the NPU`, 5000);
   } catch (err) {
-    if (err.message !== 'paused') toast(`${m.name} (NPU): ${err.message}`, 6000);
+    if (err.message !== 'paused') said(b.id, '❌ Download stopped', `${m.name} (NPU): ${err.message}`);
   } finally {
     npuBusy = '';
     render();
+    if (!npuInstalled(m)) reconcile().catch(() => {}); // its button: how much is still to come
   }
 }
 
@@ -214,6 +265,10 @@ function upStatus(u, text) {
   const s = document.querySelector(`#od-up-list .od-row[data-id="${u.id}"] .od-size`);
   if (s) s.textContent = text;
 }
+const upText = (u) => {
+  const p = progress.get(`up:${u.id}`);
+  return [`${Math.floor(((p?.done || 0) / (p?.total || 1)) * 100)}%`, waitText(`up:${u.id}`)].filter(Boolean).join(' · ');
+};
 /** An upscaler for this phone's chip. → true when it is on the phone */
 async function getUpscaler(u) {
   const b = upOf(u);
@@ -233,6 +288,7 @@ async function getUpscaler(u) {
   } finally {
     upBusy = '';
     render();
+    if (!upInstalled(u)) reconcile().catch(() => {});
   }
 }
 /** Decision 359: the guide reader, downloaded the first time a guide picture is used. */
@@ -254,7 +310,7 @@ async function getEncoder() {
 async function removeUpscaler(u) {
   const b = upOf(u);
   if (!confirm(`Delete ${u.name} from this phone (${fmtBytes(b?.size || 0)})?`)) return;
-  await Dream?.stop().catch(() => {});
+  await stopPictures(`the file of ${u.name} was deleted`);
   await Store?.remove({ name: od().installed?.[u.id]?.file || fileName(b) }).catch(() => {});
   delete od().installed[u.id];
   saveSettings(state.settings);
@@ -267,16 +323,15 @@ function upRow(u) {
   const head = el('div', 'od-row-head');
   head.append(el('b', null, u.name), engineBadge(u), el('span', 'od-badge', 'NPU'));
   if (upInstalled(u)) head.append(el('span', 'od-badge ok', 'on this phone'));
-  const p = progress.get(`up:${u.id}`);
-  r.append(head, el('div', 'od-desc', u.desc), el('div', 'dim od-size', p ? `${Math.floor((p.done / (p.total || 1)) * 100)}%` : [fmtBytes(b.size), u.license].filter(Boolean).join(' · ')));
+  r.append(head, el('div', 'od-desc', u.desc), el('div', 'dim od-size', progress.has(`up:${u.id}`) ? upText(u) : [fmtBytes(b.size), u.license].filter(Boolean).join(' · ')));
   const acts = el('div', 'row gap-sm wrap od-acts');
-  if (upBusy === u.id) acts.append(el('span', 'dim', 'Downloading…'));
+  if (upBusy === u.id) acts.append(el('span', 'dim', 'Downloading…'), pauseBtn(`up:${u.id}`));
   else if (upInstalled(u)) {
     const del = iconOnly('🗑', 'Delete');
     del.onclick = () => removeUpscaler(u);
     acts.append(del);
   } else {
-    const dl = el('button', 'ghost-btn small', `⬇ Download ${fmtBytes(b.size)}`);
+    const dl = el('button', 'ghost-btn small', toGo(b) ? `⬇ Resume · ${fmtBytes(toGo(b))} to go` : `⬇ Download ${fmtBytes(b.size)}`);
     dl.disabled = !!upBusy || !!npuBusy;
     dl.onclick = () => getUpscaler(u);
     acts.append(dl);
@@ -289,16 +344,17 @@ function upRow(u) {
 const inUseNow = (m) => {
   if (m.engine === 'asr') return ''; // (removeModel asks the transcriber)
   if (isText(m) || m.engine === 'helper' || m.engine === 'vision') return localBusy() ? 'A model on this phone is writing – wait for it, or stop it first.' : '';
-  return generating ? 'A picture is being made – wait for it, or stop it first.' : '';
+  return picBusy() ? 'A picture is being made – wait for it, or stop it first.' : '';
 };
+/** What else stops working without it: a helper serves every Gemma 4 model of its size (347 review). Settings › Storage says it too (decision 709). */
+const losesWith = (m) => (m.engine === 'vision' ? 'The models it fits then no longer read pictures.' : m.engine === 'helper' ? (m.custom ? `The models from ${m.repo} then write without it.` : 'Every Gemma 4 model of its size then writes without it.') : '');
 async function remove(m) {
   const busy = inUseNow(m); // said before the question, and nothing is broken off (decision 650)
   if (busy) return toast(busy, 4000);
-  // a helper serves every Gemma 4 model of its size (347 review): said before it goes
-  if (!confirm(`Delete ${m.name} from this phone (${fmtBytes(m.size)})?${m.engine === 'vision' ? ' The models it fits then no longer read pictures.' : m.engine === 'helper' ? (m.custom ? ` The models from ${m.repo} then write without it.` : ' Every Gemma 4 model of its size then writes without it.') : ''}`)) return;
-  await removeModel(m);
+  if (!confirm(`Delete ${m.name} from this phone (${fmtBytes(m.size)})?${losesWith(m) && ' ' + losesWith(m)}`)) return;
+  await removeModel(m).catch((e) => toast(`${m.name}: ${e.message}`, 4000));
 }
-/** A model taken off the phone with everything that goes with it (asked first by the caller). → false when it could not go now */
+/** A model taken off the phone with everything that goes with it (asked first by the caller). → false when it could not go now, throws while it is still being downloaded */
 async function removeModel(m) {
   const busy = inUseNow(m);
   if (busy) return toast(busy, 4000), false;
@@ -306,9 +362,11 @@ async function removeModel(m) {
   if (nb && progress.has(nb.id)) await Store?.cancel({ id: nb.id }).catch(() => {}); // its NPU build, half-way
   if (m.engine === 'asr') {
     if (hooks.asrBusyWith?.(m)) return toast('It is transcribing – stop that first.', 4000), false;
-  } else if (isText(m) || m.engine === 'helper' || m.engine === 'vision') await unloadLocal();
-  else await Dream?.stop().catch(() => {});
-  await Store?.remove({ name: fileName(m) }).catch(() => {});
+  } else if (isText(m) || m.engine === 'helper' || m.engine === 'vision') await unloadFile(fileName(m), `the file of ${m.name} was deleted`);
+  else await stopPictures(`the file of ${m.name} was deleted`);
+  // the phone's side knows what still comes in, also when the page has started anew since: it stays, and that is said
+  const no = await Store?.remove({ name: fileName(m) }).then(() => '', (e) => String(e?.message || e));
+  if (/still being downloaded/.test(no)) throw new Error(no);
   delete od().installed[m.id];
   if (od().encSizes) delete od().encSizes[m.id]; // decision 494: its enc.bin went with its folder
   // its NPU build goes with it (the shared NPU runtime stays for the others)
@@ -357,11 +415,19 @@ async function removeModel(m) {
 const storageEntries = () => [...all(), TURBO_GUIDE, TURBO_ENCODER, ...(device ? [...IMAGE_MODELS.map((m) => npuBuild(m, device)), ...UPSCALERS.map((u) => upscalerBuild(u, device))].filter(Boolean) : [])];
 hooks.storageModel = (name) => {
   const m = storageEntries().find((x) => fileName(x) === name);
-  if (m) return { label: m.name, kind: isText(m) || m.engine === 'helper' || m.engine === 'vision' ? 'text' : m.engine === 'asr' ? 'speech' : 'image' };
-  if (name === NEUTTS_FOLDER) return { label: 'NeuTTS Mini 1 (voice)', kind: 'speech' };
-  if (name === SHARED_ENCODER) return { label: 'Anima Turbo picture encoder (shared)', kind: 'image' };
+  if (m) {
+    // decision 759, what the list says of it. own: made or added from a file, it cannot be downloaded again; npu: the folder that goes with it
+    const id = modelIdOf(m);
+    const used = isText(m) && (state.settings.model === id || (state.convs || []).some((c) => c.modelPin === id));
+    const npu = IMAGE_MODELS.includes(m) && od().installed?.[`${m.id}-npu`] ? `${m.id}-npu` : '';
+    const note = [m.custom && m.repo ? `from Hugging Face (${m.repo})` : '', used ? 'your chats use it now' : ''].filter(Boolean).join(' · ');
+    const loses = [losesWith(m), npu && 'Its NPU build goes too.', used && 'Your chats use it now: they go on with another model.'].filter(Boolean).join(' ');
+    return { label: m.name, loses, note, npu, own: !!m.own, kind: isText(m) || m.engine === 'helper' || m.engine === 'vision' ? 'text' : m.engine === 'asr' ? 'speech' : 'image' };
+  }
+  if (name === NEUTTS_FOLDER) return { label: 'NeuTTS Mini 1 (voice)', kind: 'speech', note: 'its files are fetched from Hugging Face and picked by hand' };
+  if (name === SHARED_ENCODER) return { label: 'Anima Turbo picture encoder (shared)', kind: 'image', own: true, note: 'added from your file' };
   const own = (od().own || []).find((x) => x.id === name);
-  if (own) return { label: own.name || name, kind: 'image' };
+  if (own) return { label: own.name || name, kind: 'image', own: true }; // (your own file: it cannot be downloaded again)
   if (/\.part$/.test(name)) return { label: `${name.replace(/\.part$/, '')} – a download left part of the way`, kind: 'partial' };
   return null;
 };
@@ -369,9 +435,9 @@ hooks.storageRemoveModel = async (name) => {
   const m = storageEntries().find((x) => fileName(x) === name);
   if (m && (await removeModel(m)) === false) return false;
   if (!m) {
-    await unloadLocal();
-    await Dream?.stop().catch(() => {});
-    await Store?.remove({ name: name.replace(/\.part$/, '') }).catch(() => {});
+    await unloadFile(name, 'a file was deleted in Storage');
+    await stopPictures('a file was deleted in Storage');
+    await Store?.remove({ name: name.replace(/\.part$/, '') }); // refused while it is being downloaded: said, not "deleted"
   }
   await reconcile();
   return true;
@@ -400,7 +466,7 @@ async function useInChat(m) {
 
 function sizeLine(m) {
   const p = progress.get(m.id);
-  if (p) return `${fmtBytes(p.done)} of ${fmtBytes(p.total || m.size)} · ${Math.floor(((p.done || 0) / (p.total || m.size)) * 100)}%`;
+  if (p) return [`${fmtBytes(p.done)} of ${fmtBytes(p.total || m.size)}`, `${Math.floor(((p.done || 0) / (p.total || m.size)) * 100)}%`, waitText(m.id)].filter(Boolean).join(' · ');
   return [fmtBytes(m.size), m.params, m.license].filter(Boolean).join(' · ');
 }
 
@@ -445,9 +511,9 @@ function row(m) {
   if (npu) {
     const line = el('div', 'od-npu');
     if (npuInstalled(m)) line.append(el('span', 'od-badge ok', '⚡ NPU'), el('span', 'dim', ' 3–5× faster on this phone’s Snapdragon NPU'));
-    else if (npuBusy === m.id) line.append(el('span', 'dim od-npu-status', 'Downloading the NPU build…'));
+    else if (npuBusy === m.id) line.append(el('span', 'dim od-npu-status', npuText(npu)), ' ', pauseBtn(npu.id));
     else {
-      const b = el('button', 'ghost-btn small', `⚡ NPU build ${fmtBytes(npu.size)}`);
+      const b = el('button', 'ghost-btn small', toGo(npu) ? `⚡ Resume the NPU build · ${fmtBytes(toGo(npu))} to go` : `⚡ NPU build ${fmtBytes(npu.size)}`);
       b.title = 'Makes images 3–5× faster on the Snapdragon NPU, and up to 1024 × 1024';
       b.disabled = !!npuBusy;
       b.onclick = () => downloadNpu(m);
@@ -478,7 +544,7 @@ function row(m) {
     }
     if (m.engine === 'llama') {
       const t = speedBusy === m.id ? el('button', 'ghost-btn small od-speed', 'Testing…') : iconOnly('⚡', 'Speed test', 'ghost-btn small od-speed');
-      t.title = `Speed test: measures replies on this phone with 4, 6 and 8 threads (1, 2 and 4 on the GPU)${m.mtp && !helperFor(m) ? ', and with the MTP head guessing 2, 3 and 4 tokens ahead and without it,' : helperOn(m) ? ', and with the helper model guessing 2, 3 and 4 tokens ahead and without it,' : ''} and keeps the fastest`;
+      t.title = `Speed test: measures replies on this phone with ${countsSaid()} threads (1, 2 and 4 on the GPU)${m.mtp && !helperFor(m) ? `, and with the MTP head guessing ${draftsSaid()} tokens ahead and without it,` : helperOn(m) ? `, and with the helper model guessing ${draftsSaid()} tokens ahead and without it,` : ''} and keeps the fastest`;
       t.disabled = !!speedBusy;
       t.onclick = () => speedTest(m);
       acts.append(t);
@@ -582,8 +648,9 @@ function saveModelSettings(m, patch, { keepLoaded = false } = {}) {
       saveSettings(state.settings);
     }
   }
-  // the model in memory runs with what it was loaded with: let it go, so the next reply loads it as now set
-  if (!keepLoaded && loadedLocal()?.id === m.id && !localBusy() && Object.keys(patch).some((k) => ['ctx', 'backend', 'threads', 'mtp', 'draft'].includes(k))) unloadLocal();
+  // the model in memory runs with what it was loaded with: let it go, so the next reply loads it as now set (another
+  // thread count needs no load: the engine takes it with the next reply – decision 685)
+  if (!keepLoaded && loadedLocal()?.id === m.id && !localBusy() && Object.keys(patch).some((k) => ['ctx', 'backend', 'mtp', 'draft'].includes(k))) unloadLocal(`its settings were changed (${Object.keys(patch).join(', ')})`);
   refreshModels(true); // the model list says the new chat length
   const r = document.querySelector(`#models-sheet .od-row[data-id="${m.id}"] .od-tuned`);
   if (r) r.textContent = summaryLine(m, tuned(m));
@@ -756,7 +823,7 @@ function settingsPanel(m) {
       again.onclick = async () => {
         if (localBusy()) return toast('Wait for the reply to finish, then try again.', 4000);
         await retryGpu(m, 'npu');
-        if (loadedLocal()?.id === m.id) await unloadLocal();
+        if (loadedLocal()?.id === m.id) await unloadLocal('you tapped “Try the NPU again”');
         delete od().npuCrashed[m.id];
         saveSettings(state.settings);
         toast(`${m.name} tries the NPU with the next reply. If the app closes, it goes back to the CPU.`, 6000);
@@ -776,7 +843,7 @@ function settingsPanel(m) {
         // a reply under way holds the engine: the model could not be let go of, so nothing would change yet
         if (localBusy()) return toast('Wait for the reply to finish, then try again.', 4000);
         await retryGpu(m);
-        if (loadedLocal()?.id === m.id) await unloadLocal(); // the next reply loads it on the GPU
+        if (loadedLocal()?.id === m.id) await unloadLocal('you tapped “Try the GPU again”'); // the next reply loads it on the GPU
         delete od().gpuCrashed[m.id];
         if (od().helperCrashed) delete od().helperCrashed[m.id]; // the phone forgot both (351 review)
         saveSettings(state.settings);
@@ -793,7 +860,7 @@ function settingsPanel(m) {
       again.onclick = async () => {
         if (localBusy()) return toast('Wait for the reply to finish, then try again.', 4000);
         await retryGpu(m);
-        if (loadedLocal()?.id === m.id) await unloadLocal();
+        if (loadedLocal()?.id === m.id) await unloadLocal('you tapped “Try the GPU again”');
         delete od().helperCrashed[m.id];
         if (od().gpuCrashed) delete od().gpuCrashed[m.id];
         saveSettings(state.settings);
@@ -807,7 +874,7 @@ function settingsPanel(m) {
     box.append(pick('Guesses from the chat', 'ngram', [['', 'On (default)'], ['off', 'Off']], 'When the reply repeats words already in the chat (a rewrite, a quote, code being edited), what came next there is guessed and checked several words at a time – up to about 3× faster there in tests, with the same reply, and no slower otherwise. In Qwen3.5 and LFM2 a guess is shorter (at most 4 tokens, or as many as the MTP head guesses), as far as their memory can go back; some models of that kind (Mamba, RWKV, Jamba…) cannot use them at all.'));
     // decision 348: a thought cut after so many tokens, then the answer
     box.append(pick('Thinking budget', 'thinkBudget', [['', 'No limit (default)'], ...THINK_STEPS.map((n) => [n, `${fmtK(n)} tokens`])], 'With 🧠 thinking on: the thought ends after this many tokens and the model answers – sooner, but a hard question may get a worse answer. For models that think (Qwen3, Gemma 4, DeepSeek R1…). 512 tokens of the reply are always kept for the answer, so in a short chat the thought may end sooner.'));
-    box.append(pick('CPU threads', 'threads', [['', "The phone's fast cores (default)"], ...[1, 2, 3, 4, 5, 6, 8].map((n) => [n, `${n}`])], 'The threads that write the reply (the chat is read with every fast core). More is not always faster: the ⚡ Speed test tries 4, 6 and 8 (1, 2 and 4 on the GPU, which needs few) and keeps the fastest when this is left at the default.'));
+    box.append(pick('CPU threads', 'threads', [['', "The phone's fast cores (default)"], ...[1, 2, 3, 4, 5, 6, 8].map((n) => [n, `${n}`])], `The threads that write the reply (the chat is read with every fast core). More is not always faster: the ⚡ Speed test tries ${countsSaid()} (1, 2 and 4 on the GPU, which needs few) and keeps the fastest when this is left at the default.`));
     box.append(repoExtras(m)); // decision 544
     if (m.mtp && !helperFor(m)) box.append(pick('MTP head', 'mtp', [['', 'As the speed test found (default)'], ['on', 'On'], ['off', 'Off']], ''));
     else if (helperFor(m)) box.append(helperRow(m, pick));
@@ -858,7 +925,7 @@ function renderNow() {
     const b = el('button', 'ghost-btn small', localBusy() ? 'Let it go after this reply' : 'Let it go');
     b.title = 'Frees its memory now; the next reply loads it again';
     b.onclick = async () => {
-      await unloadLocal();
+      await unloadLocal('you tapped “Let it go”');
       toast(`${l.name} let go of its memory`);
       renderNow();
     };
@@ -875,7 +942,7 @@ function renderNow() {
     syncCustom();
     saveSettings(state.settings);
   };
-  f.append(sel, el('small', 'dim', 'A loaded model answers at once; letting it go sooner gives the memory back to other apps.'));
+  f.append(sel, el('small', 'dim', `A loaded model answers at once; letting it go sooner gives the memory back to other apps.${keepInBackground() ? ' After you leave the app, a text model stays for 10 minutes at most.' : ''}`));
   box.append(f);
   // how the NPU does its sums (decision 429): shown once a text or speech model is set to the NPU
   if (Object.values(od().settings || {}).some((s) => s?.backend === 'npu') || od().npuMath) {
@@ -959,14 +1026,12 @@ hooks.paintOnDeviceSum = paintAccountSum;
 function paintRow(id) {
   if (id.startsWith('up:')) {
     const u = UPSCALERS.find((x) => `up:${x.id}` === id);
-    const p = progress.get(id);
-    if (u && p) upStatus(u, `${u.name} ${Math.floor((p.done / (p.total || 1)) * 100)}%`);
+    if (u && progress.has(id)) upStatus(u, upText(u));
     return;
   }
   if (id.startsWith('qnn:') || id.endsWith('-npu')) {
-    const p = progress.get(id);
     const owner = imageModels().find((x) => x.id === npuBusy);
-    if (owner && p && id.endsWith('-npu')) npuStatus(owner, `NPU build ${Math.floor((p.done / (p.total || 1)) * 100)}%`);
+    if (owner && progress.has(id) && npuOf(owner)?.id === id) npuStatus(owner, npuText(npuOf(owner)));
     return;
   }
   const m = byId(id);
@@ -1383,7 +1448,7 @@ initImageTemplates({ current: studioParams, apply: applyParams, samplerName });
 function studioDims(m) {
   return $('#od-shape').value === 'custom' ? customDims(m, $('#od-w').value, $('#od-h').value) : imageDims($('#od-shape').value, $('#od-size').value, m);
 }
-initLoras({ Dream, Store, model: () => imageModels().find((x) => x.id === $('#od-img-model').value), dims: () => studioDims(imageModels().find((x) => x.id === $('#od-img-model').value)) });
+initLoras({ Dream, Store, roomLeft, model: () => imageModels().find((x) => x.id === $('#od-img-model').value), dims: () => studioDims(imageModels().find((x) => x.id === $('#od-img-model').value)) });
 function sizeNote() {
   const m = imageModels().find((x) => x.id === $('#od-img-model').value);
   const custom = $('#od-shape').value === 'custom';
@@ -1521,7 +1586,7 @@ hooks.localInMemory = () => {
 hooks.letGoLocal = async () => {
   const l = loadedLocal();
   if (!l) return;
-  await unloadLocal();
+  await unloadLocal('you tapped “Let it go”');
   toast(`${l.name} let go of its memory`);
 };
 // the picker follows the model in memory (a reply loading one, the idle timer letting it go)
@@ -1556,6 +1621,10 @@ $('#od-asr-open').onclick = () => {
 
 // ---------- GGUF: the MTP speed test and Hugging Face (decision 296) ----------
 let speedBusy = '';
+/** The CPU thread counts the speed test tries, in words: "4, 6 and 8". */
+const inWords = (ns) => ns.join(', ').replace(/, (\d+)$/, ' and $1');
+const countsSaid = () => inWords(CPU_COUNTS);
+const draftsSaid = () => inWords(draftCounts());
 function mtpLine(m) {
   const d = od().draft?.[m.id];
   // decision 471: ⚙'s On or Off wins over what the speed test chose, and the line says so (it told only the test's choice)
@@ -1673,6 +1742,18 @@ $('#od-hf-q').addEventListener('keydown', (e) => {
 // ---------- making images ----------
 let genId = 0;
 let generating = false;
+let studio = false; // the Studio's Generate runs on this phone: all of its pictures, also between two of them
+// the chats' pictures wait their turn: for the Studio's (the whole batch), for each other, for a model being converted
+const picLine = pictureLine(() => generating || studio || !!convertingNow);
+let textTurn = false; // a text model's reply has the turn, no picture
+const picBusy = () => generating || studio || (picLine.turn() && !textTurn);
+/** The engine was let go. The background protection ends only when no picture waits: Android does not let it start again behind another app. */
+function engineFree() {
+  picLine.next();
+  if (generating || convertingNow || (studio && !stopBatch) || picLine.left() || hooks.replyPicsLeft?.()) hooks.workProgress?.('image', null); // not the last one's step
+  else hooks.localWork?.('image', 0);
+}
+hooks.replyPicsDone = engineFree; // the last one is kept with its message
 let idleStop = null;
 // why the image engine is not running now (decision 326): said when a picture has to start it again
 let engineGone = 'first';
@@ -1699,17 +1780,79 @@ function armIdleStop() {
 async function letGo(why) {
   const st = await Dream?.status?.().catch(() => null);
   if (st?.running) engineGone = why;
+  return stopPictures({ idle: `no picture for ${keepMinutes()} min`, text: 'a text model on the phone needed the memory', speech: 'turning speech into text needed the memory' }[why]);
+}
+/** The image engine is stopped; why: for the model log only (modellog.js). */
+function stopPictures(why) {
+  modelFreed('picture', why);
   return Dream?.stop().catch(() => {});
+}
+// The model log's view of the image engine (modellog.js): the phone says when the engine really starts ('engineStart'),
+// not for whom – that is what was asked last.
+let picFor = null; // { model, why, free } asked for now
+let picLoad = null; // the engine's start for it, once there was one
+let picFirst = 0; // when it first said it was at work
+let picKey = '';
+let picMaybe = ''; // something since that may have let it go
+let picListening = false;
+function pictureFor(o) {
+  picFor = o;
+  if (!picLoad?.entry) {
+    // (a start still under way, the warm-up's, is this picture's too)
+    picLoad = null;
+    picFirst = 0;
+  }
+  if (picListening) return;
+  picListening = true;
+  Dream.addListener?.('engineStart', (e) => {
+    if (modelIn('picture')) modelFreed('picture', e.key !== picKey ? `another model, size or option was needed (${picFor.why})` : `it had stopped, nobody said why (unknown${picMaybe && `; perhaps ${picMaybe}`})`);
+    picKey = e.key;
+    picMaybe = '';
+    picLoad = modelAsked({ kind: 'picture', ...picFor });
+  })?.catch?.(() => {});
+}
+/** What was asked for is there, or not. Of an error only its start: after it comes what the engine printed. */
+function pictureCame(r, err = null) {
+  const at = picLoad?.entry?.at;
+  if (!at) return;
+  const there = picFirst || (err ? 0 : Date.now());
+  modelAnswered(picLoad, { backend: r?.backend, loadLog: { at, ...(there ? { ms: there - at } : {}) } }, err ? String(err.message || err).split(':')[0].slice(0, 80) : '');
 }
 // a text model on the phone loads only once the image engine has let go of its memory – never beside it (decision 295)
 setBeforeNative(() => {
-  if (generating) throw new Error('an image is being made on this phone – wait for it, then send again');
+  // a chat's picture has the engine: the reply takes the next turn, before the pictures that wait. After its own
+  // make_image it would else break off, as the next picture has begun by then
+  if (picLine.turn() && !textTurn && !studio) return textAfterPicture();
+  if (picBusy()) throw new Error('an image is being made on this phone – wait for it, then send again');
   clearIdleStop();
   return letGo('text');
 });
+/** Resolves when the phone's text model may load; the pictures go on once no text model writes any more. */
+function textAfterPicture() {
+  return new Promise((ready, fail) => {
+    picLine
+      .take(
+        async (signal) => {
+          textTurn = true;
+          try {
+            clearIdleStop();
+            await letGo('text');
+            ready();
+            // (it is not busy yet while it loads its engine; one that was stopped meanwhile never is)
+            for (let i = 0; !signal.aborted && (localBusy() || i < 10); i = localBusy() ? 10 : i + 1) await new Promise((r) => setTimeout(r, 200));
+          } finally {
+            textTurn = false;
+          }
+        },
+        { first: true },
+      )
+      .catch(fail)
+      .finally(engineFree);
+  });
+}
 // decision 509: a transcription gets the memory too – the image engine lets go first, as for a text model
 hooks.freeForSpeech = async () => {
-  if (generating) throw new Error('an image is being made on this phone – wait for it, then transcribe');
+  if (picBusy()) throw new Error('an image is being made on this phone – wait for it, then transcribe');
   clearIdleStop();
   await letAppFirst(); // a program in Linux using a phone model (decision 620)
   await letGo('speech');
@@ -1737,7 +1880,7 @@ function onEngineStart(say) {
  */
 let warming = null;
 async function warmUp() {
-  if (!Dream?.start || warming || generating || convertingNow || loadedLocal() || (od().image?.engine === 'lan' && od().lanUse)) return;
+  if (!Dream?.start || warming || picBusy() || convertingNow || loadedLocal() || (od().image?.engine === 'lan' && od().lanUse)) return;
   const have = imageModels().filter(installed);
   const m = have.find((x) => x.id === od().image?.model) || have[0];
   if (!m) return;
@@ -1749,8 +1892,9 @@ async function warmUp() {
   const npuName = ownNpu ? fileName(m) : kind === 'sd15' && npuInstalled(m) && npuCanMake(dims) ? fileName(npuOf(m)) : '';
   const slots = kind === 'animaturbo' && lorasInUse(lorasPicked()).length > 0;
   clearIdleStop();
+  pictureFor({ model: m.name, why: 'the Image Studio was opened, ahead of a picture' });
   warming = Dream.start({ kind, name: ownNpu ? '' : fileName(m), npuName, ...(kind === 'anima' ? animaOf(m) : {}), ...dims, ...(slots ? { slots } : {}) })
-    .catch(() => {}) // a picture asked for later starts it and says why it could not
+    .then(pictureCame, (e) => pictureCame(null, e)) // a picture asked for later starts it and says why it could not
     .finally(() => {
       warming = null;
       if (!generating) armIdleStop(); // let go after a while if no picture comes, as after a picture
@@ -1811,7 +1955,7 @@ async function makeRemote(use, { prompt, negative = '', modelId = '', steps = 0,
 }
 async function makeHere({ prompt, negative = '', modelId = '', steps = 0, quality = 0, size = 0, shape = '', width = 0, height = 0, cfg = null, cfgPart = null, seed, sampler = '', schedule = '', start = null, startFrom = '', maskFrom = '', maskAreas = [], maskGrow = null, maskFeather = null, maskFocus = true, maskPreview = false, strength = null, guide = null, turboPic = 'start', references = [], loras = [], convId = '', workspace = null, onStatus = () => {}, onProgress = null, signal = null, chat = false, forOther = false } = {}) {
   if (!Dream) throw new Error('Image making runs in the Android app');
-  if (generating) throw new Error('a picture is being made on this phone already – wait for it');
+  if (generating || (!chat && picLine.turn() && !textTurn)) throw new Error('a picture is being made on this phone already – wait for it');
   if (convertingNow) throw new Error('a model is being converted on this phone – wait for it'); // decision 318 review
   // a chat model's start picture: a file in the chat's workspace (decision 310); its own shape unless one is asked
   if (!start && startFrom) {
@@ -1887,7 +2031,8 @@ async function makeHere({ prompt, negative = '', modelId = '', steps = 0, qualit
       await getGuideReader();
       stillWanted();
     }
-    await unloadLocal();
+    const picWhy = forOther ? 'a picture for another phone' : chat ? 'a picture for a chat or a character' : 'a picture in the Image Studio';
+    await unloadLocal(`${picWhy} needed the memory`);
     stillWanted();
     clearIdleStop();
     // an SD 1.5 NPU build makes 512 × 512 and its patch sizes: another size goes to the GPU or CPU (decision 312)
@@ -1908,6 +2053,7 @@ async function makeHere({ prompt, negative = '', modelId = '', steps = 0, qualit
     });
     sub = await Dream.addListener('progress', (e) => {
       if (e.id !== id) return;
+      picFirst ||= Date.now();
       if (e.preview) seen = `data:image/jpeg;base64,${e.preview}`;
       // step 0: the engine is getting ready (decision 355: its own counting is turned into the steps drawn)
       onStatus(e.step ? `Step ${e.step} of ${e.total}…` : 'Getting ready…');
@@ -1942,7 +2088,9 @@ async function makeHere({ prompt, negative = '', modelId = '', steps = 0, qualit
     // default two in a picture, not four (Anima Turbo's are about 0.1 s and stay as they are)
     const looks = stride === 'q' && kind !== 'animaturbo' && dims.width * dims.height >= 1024 * 1024 ? Math.max(1, Math.ceil(heat.steps / 2)) : 0;
     const anima = kind === 'anima' ? animaOf(m) : null;
+    pictureFor({ model: m.name, why: picWhy, free: device?.availMem });
     const r = await Dream.generate({ id, kind, name: ownNpu ? '' : fileName(m), npuName, ...(anima || {}), prompt, negative, steps: heat.steps, cfg: useCfg, scheduler: kind === 'animaturbo' ? useSampler : samplerWithSchedule(useSampler, useSchedule), ...(kind === 'animaturbo' && useSchedule !== 'simple' ? { schedule: useSchedule } : {}), ...(s === undefined ? {} : { seed: s }), ...dims, gpu: !!device?.opencl, preview: !!onProgress && stride !== 'off', stride: stride === 'q' ? looks : strideFor(stride, heat.steps), ...(refs.length ? { references: refs } : {}), ...(useLoras.length ? { loras: useLoras } : {}), ...(cfgSteps ? { cfgSteps } : {}), ...(guided ? { image: from.image, guide: follow, guideFile: TURBO_GUIDE.file } : from ? { image: from.image, ...(from.mask ? { mask: from.mask } : {}), denoise: change } : {}) }).catch((err) => {
+      pictureCame(null, err);
       // the guide reader deleted since (decision 359): fetched again next time
       if (guided && /guide reader is not on this phone/.test(err?.message || '')) {
         delete od().installed[TURBO_GUIDE.id];
@@ -1954,6 +2102,7 @@ async function makeHere({ prompt, negative = '', modelId = '', steps = 0, qualit
       if (anima && !anima.lowram && !forOther && !signal?.aborted && err instanceof Error && !/cancelled|not complete|no NPU runtime|not part of this build|answered 4\d\d/i.test(err.message.slice(0, 60))) err.message = `${err.message} – Low RAM is off for this model; turn it back on if this happens again`;
       throw err;
     });
+    pictureCame(r);
     // kept as a file in the chat's workspace (decision 308): images/image-<seed>.png, next to the chat's other files
     // decision 542: the new part put back into the start picture by its soft edge (from close up: shrunk to its place)
     if (fit && r.png) {
@@ -1980,7 +2129,7 @@ async function makeHere({ prompt, negative = '', modelId = '', steps = 0, qualit
     generating = false;
     // the engine holds ~2 GB: let it go when no image is made for the time chosen (decision 326)
     armIdleStop();
-    hooks.localWork?.('image', 0);
+    engineFree();
   }
 }
 /**
@@ -1992,7 +2141,7 @@ async function makeHere({ prompt, negative = '', modelId = '', steps = 0, qualit
 let ultrafixStopped = false;
 async function ultrafixPicture(r, m, { prompt = '', negative = '', settings = {}, onStatus = () => {} } = {}) {
   if (!Dream) throw new Error('UltraFix runs in the Android app');
-  if (generating) throw new Error('a picture is being made on this phone already – wait for it');
+  if (picBusy()) throw new Error('a picture is being made on this phone already – wait for it');
   if (convertingNow) throw new Error('a model is being converted on this phone – wait for it'); // decision 318 review
   const kind = familyOf(m);
   const why = ultrafixWhyNot({ kind, width: r.width, height: r.height });
@@ -2010,18 +2159,20 @@ async function ultrafixPicture(r, m, { prompt = '', negative = '', settings = {}
   };
   $('#od-gen-cancel').hidden = false;
   try {
-    await unloadLocal();
+    await unloadLocal('UltraFix of a picture needed the memory');
     stillWanted();
     clearIdleStop();
     onStatus('UltraFix: getting ready…');
     startSub = await onEngineStart((why) => onStatus(`UltraFix: starting the image engine (${why})…`));
     sub = await Dream.addListener('progress', (e) => {
       if (e.id !== id) return;
+      picFirst ||= Date.now();
       onStatus(`UltraFix: step ${e.step} of ${e.total}… (each step is every tile of the picture)`);
       if (e.step) hooks.workProgress?.('image', { done: e.step, total: e.total });
     });
     stillWanted();
     const t0 = Date.now();
+    pictureFor({ model: m.name, why: 'UltraFix of a picture' });
     const res = await Dream.generate({
       id,
       kind,
@@ -2039,7 +2190,11 @@ async function ultrafixPicture(r, m, { prompt = '', negative = '', settings = {}
       denoise: ultrafixStrength(u.change, u.steps),
       ultrafix: true,
       preview: false,
+    }).catch((err) => {
+      pictureCame(null, err);
+      throw err;
     });
+    pictureCame(res);
     const b64 = res.jpg || res.png;
     return { b64, url: `data:image/${res.jpg ? 'jpeg' : 'png'};base64,${b64}`, seconds: Math.round((Date.now() - t0) / 1000), steps: u.steps, change: u.change, quality: u.quality };
   } finally {
@@ -2048,7 +2203,7 @@ async function ultrafixPicture(r, m, { prompt = '', negative = '', settings = {}
     generating = false;
     $('#od-gen-cancel').hidden = true;
     armIdleStop();
-    hooks.localWork?.('image', 0);
+    engineFree();
   }
 }
 
@@ -2463,7 +2618,8 @@ $('#od-mask-clear').onclick = () => {
  */
 async function upscalePicture({ b64, style, ask = true, onStatus = () => {}, signal = null }) {
   if (!Dream?.upscale) throw new Error('4× upscaling runs in the Android app');
-  if (generating) throw new Error('a picture is being made on this phone already – wait for it');
+  const taken = () => generating || (ask && picBusy()); // (ask: the Studio's; a chat's has its turn already)
+  if (taken()) throw new Error('a picture is being made on this phone already – wait for it');
   if (convertingNow) throw new Error('a model is being converted on this phone – wait for it'); // decision 318 review
   const u = upscalerFor(style);
   const b = upOf(u);
@@ -2474,7 +2630,7 @@ async function upscalePicture({ b64, style, ask = true, onStatus = () => {}, sig
     onStatus(`Downloading ${u.name}…`);
     if (!(await getUpscaler(u))) throw new Error('the upscaler did not download');
     // a picture may have been started while it downloaded: one at a time (decision 310 review)
-    if (generating) throw new Error('a picture is being made on this phone already – wait for it');
+    if (taken()) throw new Error('a picture is being made on this phone already – wait for it');
   if (convertingNow) throw new Error('a model is being converted on this phone – wait for it'); // decision 318 review
   }
   if (signal?.aborted) throw new Error('cancelled');
@@ -2486,13 +2642,14 @@ async function upscalePicture({ b64, style, ask = true, onStatus = () => {}, sig
   try {
     onStatus('Making it 4× sharper on the NPU…');
     const t0 = Date.now();
+    picMaybe = 'for the 4× upscaler';
     const r = await Dream.upscale({ upscaler: od().installed[u.id]?.file || fileName(b), png: b64 });
     return { url: `data:image/jpeg;base64,${r.jpg}`, b64: r.jpg, width: r.width, height: r.height, seconds: Math.round((Date.now() - t0) / 1000), upscaler: u.name };
   } finally {
     signal?.removeEventListener?.('abort', stop);
     generating = false;
     armIdleStop();
-    hooks.localWork?.('image', 0);
+    engineFree();
   }
 }
 
@@ -2523,6 +2680,28 @@ function chatCopy(url) {
  * words go into the prompt.
  */
 hooks.makeImage = async (o) => {
+  if (Dream) hooks.localWork?.('image', 1); // from the wait on, not only from the drawing
+  try {
+    return await picLine.take(
+      (signal) => {
+        if ((o.convId && chatDeleted(o.convId)) || o.gone?.()) throw new Error('cancelled'); // the chat was left (a temporary one) or deleted while it waited, or the reply
+        return makeForChat({ ...o, signal });
+      },
+      {
+        signal: o.signal,
+        onWait: () => {
+          const why = convertingNow ? 'Waiting for the model being converted…' : 'Waiting for the picture before it…';
+          if (o.onStatus) o.onStatus(why);
+          else toast(why, 4000);
+        },
+      },
+    );
+  } finally {
+    engineFree();
+  }
+};
+/** A chat's picture at its turn: what is on the phone is looked at now – a model may have come or gone while it waited. */
+async function makeForChat(o) {
   const { model: wantModel, loras: wantLoras, ...rest } = o;
   const have = imageModels().filter(installed);
   const m = wantModel ? pickImageModel(have, wantModel) : have.find((x) => x.id === od().image?.model) || have[0];
@@ -2550,7 +2729,7 @@ hooks.makeImage = async (o) => {
   } catch (err) {
     return { ...r, upscaleNote: `It was not made 4× sharper: ${err.message}.` };
   }
-};
+}
 /** Whether a chat model may be offered make_image: an image model is on this phone. */
 hooks.canMakeImage = () => !!Dream && imageModels().some(installed);
 /**
@@ -2586,7 +2765,7 @@ if (Dream) setTimeout(() => refreshLoraLibrary().catch(() => {}), 3000);
 let genAbort = null; // the Studio's Generate: aborted by Stop (decision 471)
 async function generate() {
   if (!Dream) return toast('Image making runs in the Android app');
-  if (generating) return;
+  if (picBusy()) return;
   const prompt = $('#od-prompt').value.trim();
   if (!prompt) return toast('Describe the image first');
   $('#od-generate').disabled = true;
@@ -2614,6 +2793,7 @@ async function generate() {
   // decision 471: a Stop before the engine had the request (a text model unloading first) was forgotten and the picture
   // made anyway – the engine's own flag is set again when the request arrives. The batch's own signal is checked first
   genAbort = new AbortController();
+  studio = !(od().image?.engine === 'lan' && od().lanUse); // made on another phone: this one's engine is free
   try {
     const seed0 = cleanSeed($('#od-seed').value);
     // what was set when Generate was pressed, for every picture of the batch (decision 315 review)
@@ -2649,6 +2829,10 @@ async function generate() {
     $('#od-gen-out').hidden = false;
     $('#od-generate').disabled = false;
     $('#od-gen-cancel').hidden = true;
+    if (studio) {
+      studio = false;
+      engineFree();
+    }
   }
 }
 /** A small copy of a picture for the strip under it (decision 315 review). */
@@ -2675,7 +2859,10 @@ let batch = [];
 /** The ongoing notification's Stop (decision 283): downloads pause and the image being made stops (decision 295). */
 hooks.stopLocalWork = () => {
   for (const id of progress.keys()) Store?.cancel({ id }).catch(() => {});
-  if (generating) {
+  // the pictures that wait too, whoever asked for them: each Stop only brought the next one before
+  hooks.stopReplyPics?.();
+  picLine.stop();
+  if (generating || studio) {
     stopBatch = true;
     genAbort?.abort();
     Dream?.cancel().catch(() => {});
@@ -3121,7 +3308,7 @@ function ownForm(kind) {
   };
   q('.od-own-go').onclick = async () => {
     if (!picked || picking) return;
-    if (generating) return toast('A picture is being made – wait for it');
+    if (picBusy()) return toast('A picture is being made – wait for it');
     const go = q('.od-own-go');
     go.disabled = true;
     q('.od-own-pick').disabled = true;
@@ -3131,7 +3318,7 @@ function ownForm(kind) {
     hooks.localWork?.('image', 1);
     const sub = await Dream.addListener('convertProgress', (e) => e.folder === folder && (status.textContent = `Converting… ${e.line}`));
     try {
-      await unloadLocal(); // the conversion takes a few GB: the text model goes
+      await unloadLocal('an image model is being converted'); // the conversion takes a few GB: the text model goes
       const clipSkip = Number(q('.od-own-clip').value) === 2 ? 2 : 1;
       const r = await Dream.convert({ folder, clipSkip, loras: loras.map(({ as, weight }) => ({ as, weight })) });
       const k = ownKind(r.files || []);
@@ -3153,7 +3340,7 @@ function ownForm(kind) {
     } finally {
       if (convertingNow === folder) convertingNow = '';
       sub?.remove?.();
-      hooks.localWork?.('image', 0);
+      engineFree();
     }
   };
 }
@@ -3178,7 +3365,7 @@ async function showEmbeddings() {
       const del = el('button', 'ghost-btn small', '🗑');
       del.title = `Delete ${word}`;
       del.onclick = async () => {
-        if (generating || convertingNow) return toast('The image engine is busy – wait for it');
+        if (picBusy() || convertingNow) return toast('The image engine is busy – wait for it');
         if (!confirm(`Delete the embedding ${word}?`)) return;
         await Dream.removeEmbedding({ name: e.name }).catch((err) => toast(err.message));
         fill();
@@ -3188,7 +3375,7 @@ async function showEmbeddings() {
     }
   };
   box.querySelector('.od-emb-add').onclick = async () => {
-    if (generating || convertingNow) return toast('The image engine is busy – wait for it');
+    if (picBusy() || convertingNow) return toast('The image engine is busy – wait for it');
     try {
       const r = await Dream.addEmbedding();
       if (r?.name) toast(`Added – write ${r.name.replace(/\.safetensors$/, '')} in a prompt to use it`);
@@ -3204,7 +3391,7 @@ $('#od-own-convert').onclick = () => ownForm('convert');
 $('#od-own-zip').onclick = () => ownForm('zip');
 $('#od-emb-btn').onclick = () => showEmbeddings();
 
-$('#od-generate').onclick = () => (generating ? toast('A picture is being made already (by a chat) – wait for it') : generate());
+$('#od-generate').onclick = () => (picBusy() ? toast('A picture is being made already (by a chat) – wait for it') : generate());
 $('#od-gen-cancel').onclick = () => {
   stopBatch = true;
   genAbort?.abort();
@@ -3237,7 +3424,7 @@ wireLoras();
 wireUpkeep({
   Store,
   Dream,
-  busy: () => (generating ? 'A picture is being made – wait for it' : convertingNow || ownBusy ? 'A model is being added – wait for it' : ''),
+  busy: () => (picBusy() ? 'A picture is being made – wait for it' : convertingNow || ownBusy ? 'A model is being added – wait for it' : ''),
   nameOf: (folder) => imageModels().find((m) => fileName(m) === folder || npuOf(m) && fileName(npuOf(m)) === folder)?.name || folder,
   refresh: () => reconcile(),
 });
@@ -3245,7 +3432,7 @@ wireUpkeep({
 wireLanEngine({
   makeImage: makeHere,
   offered: () => IMAGE_MODELS.filter(installed),
-  busy: () => (generating ? 'it is making a picture' : convertingNow || ownBusy ? 'it is adding a model' : localBusy() ? 'its text model is busy' : ''),
+  busy: () => (picBusy() ? 'it is making a picture' : convertingNow || ownBusy ? 'it is adding a model' : localBusy() ? 'its text model is busy' : ''),
   changed: () => {
     shownFor = '';
     render();

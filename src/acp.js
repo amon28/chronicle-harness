@@ -9,6 +9,7 @@ import { cleanReply, withoutEmoji } from './rpmarks.js';
 // (terminal_output_delta: Codex's adapter then sends a command's output, piece by piece – decision 601)
 const ASYNC_TASKS_META = { jetbrains: { air: { version: 1, capabilities: ['asyncTasks'] } }, terminal_output_delta: true };
 
+const CLOSED = 'the connection was closed (Claude Code or the agent was restarted or stopped) – send again';
 export class AcpClient {
   /** http(url, { method, headers, body, timeoutMs }) → { status, body } */
   /**
@@ -38,6 +39,7 @@ export class AcpClient {
     this.configs = new Map(); // session id → its configOptions (model, effort, mode…), as the agent last sent them
     this.calls = new Map(); // tool call id → what it was announced as (decision 601): a question about it may name only the id
     this.replaying = new Set(); // sessions whose session/load is under way (their history comes back as updates)
+    this.loading = new Map(); // the same → { p: its answer, at: when the last of that history came }
   }
   async post(msg, path = '/send') {
     // 45 s: a busy phone (Claude Code working under proot) can be slow to take a message it does deliver
@@ -47,6 +49,7 @@ export class AcpClient {
   }
   /** onPosted: the bridge took the request (it is the agent's now) – long before a prompt's answer, which ends the turn. */
   request(method, params, { onPosted = null } = {}) {
+    if (this.closed) return Promise.reject(new Error(CLOSED)); // nobody reads an answer any more: it was waited for until its time was up (decision 705)
     const id = this.id++;
     // its answer is proof it was taken too: a fast answer can come back through the event loop before the post itself
     // returns, and the turn then ended as "never reached the agent" (decision 403)
@@ -95,6 +98,7 @@ export class AcpClient {
         if (await down()) return;
         continue;
       }
+      if (this.closed) return; // let go of while this answer was on its way: the client after this one reads the same events
       if (r.status === 401) return this.fail(new Error('The PC agent refused the secret'));
       if (r.status >= 400) {
         if (await down()) return;
@@ -125,6 +129,7 @@ export class AcpClient {
     }
   }
   fail(e) {
+    if (this.closed) return; // let go of while Linux was asked about it: its end is known
     for (const p of this.pending.values()) p.reject(e);
     this.pending.clear();
     this.closed = true;
@@ -144,6 +149,7 @@ export class AcpClient {
     }
     if (m.method === 'session/update') {
       const u = m.params?.update || {};
+      if (this.loading.has(m.params?.sessionId)) this.loading.get(m.params.sessionId).at = Date.now();
       this.noteCall(u);
       if (u.sessionUpdate === 'config_option_update') this.keepConfig(m.params?.sessionId, { configOptions: u.configOptions });
       // a session being loaded replays its history as updates: said, so they are not taken for new work (decision 284)
@@ -167,7 +173,7 @@ export class AcpClient {
             await new Promise((res) => setTimeout(res, 1500 * (i + 1)));
           }
         }
-        this.onPermissionLost?.(m.params);
+        if (optionId || !this.closed) this.onPermissionLost?.(m.params); // (the agent ended with its question open: nobody answered, and nobody waits)
       })();
       return;
     }
@@ -267,14 +273,17 @@ export class AcpClient {
   /** The agent's session from before, if it can load sessions. */
   async loadSession(sessionId, cwd = '.', { mcpServers = [], meta = null } = {}) {
     if (!this.info?.agentCapabilities?.loadSession) return false;
+    if (this.loading.has(sessionId)) return this.loading.get(sessionId).p; // still at it (nobody waited any more): one is enough
     this.replaying.add(sessionId);
-    try {
-      const r = await this.request('session/load', { sessionId, cwd, mcpServers, ...(meta ? { _meta: meta } : {}) });
-      this.keepConfig(sessionId, r);
-    } finally {
-      this.replaying.delete(sessionId);
-    }
-    return true;
+    const over = () => (this.replaying.delete(sessionId), this.loading.delete(sessionId)); // at once: what comes right behind the answer is new
+    const p = this.request('session/load', { sessionId, cwd, mcpServers, ...(meta ? { _meta: meta } : {}) })
+      .then((r) => (over(), this.keepConfig(sessionId, r), true), (e) => (over(), Promise.reject(e)));
+    this.loading.set(sessionId, { p, at: 0 });
+    return p;
+  }
+  /** When the last of the history a session/load sends back came (0: none is under way, or nothing came yet). */
+  loadHeard(sessionId) {
+    return this.loading.get(sessionId)?.at || 0;
   }
   /**
    * The agent's session from before, without replaying it (ACP session/resume, when the agent offers it): the other way
@@ -282,6 +291,9 @@ export class AcpClient {
    */
   async resumeSession(sessionId, cwd = '.', { mcpServers = [], meta = null } = {}) {
     if (!this.info?.agentCapabilities?.sessionCapabilities?.resume) return false;
+    // a session/load of it still runs (Stop, or its time was up): waited for. What comes until it ends is its history and
+    // is dropped – a message sent meanwhile got its whole answer dropped with it (decision 721)
+    if (await this.loading.get(sessionId)?.p.catch(() => false)) return true;
     const r = await this.request('session/resume', { sessionId, cwd, mcpServers, ...(meta ? { _meta: meta } : {}) });
     this.keepConfig(sessionId, r);
     return true;
@@ -305,7 +317,7 @@ export class AcpClient {
   /** session/set_config_option (the model, its effort…): the agent answers with all the options as they are now. */
   async setConfigOption(sessionId, configId, value) {
     const was = this.configs.get(sessionId);
-    const own = was?.find((o) => o.id === configId && o.viaSetModel);
+    const own = was?.find((o) => o?.id === configId && o.viaSetModel);
     if (own) {
       const r = await this.request('session/set_model', { sessionId, modelId: value });
       // it answers with nothing, or with its options (the thinking levels follow the model)
@@ -339,7 +351,7 @@ export class AcpClient {
   /** Let go of the connection (Claude Code restarted or stopped, the agent removed): what still waits fails now. */
   close() {
     this.closed = true;
-    const e = new Error('the connection was closed (Claude Code or the agent was restarted or stopped) – send again');
+    const e = new Error(CLOSED);
     for (const p of this.pending.values()) p.reject(e);
     this.pending.clear();
   }
@@ -452,7 +464,9 @@ export function readUpdate(u) {
 // an ACP tool call as one of the app's own tool cards: the kind picks the icon and label, the title (a command, a
 // path) is plain text – never Markdown, so a `\(` or `*` in a shell command is not read as math or emphasis
 const KIND_TOOL = { execute: 'shell', read: 'read_file', edit: 'edit_file', delete: 'delete_file', move: 'move_file', search: 'grep_files', fetch: 'fetch_url' };
-const STATUS = { pending: 'running', in_progress: 'running', completed: 'done', failed: 'error' };
+// (unknown: the app was closed, or the reply was over, before the agent said how the step ended: cutstep.js endOpenParts)
+const STATUS = { pending: 'running', in_progress: 'running', completed: 'done', failed: 'error', unknown: 'cancelled' };
+const unknown = (p) => `[Outcome unknown: the agent had asked for this, and ${p.over ? 'the reply was over' : 'Chronicle was closed'} before it said how it ended. It may have been done, in part or in full, or not at all. Look first whether it took effect.]`;
 export function acpCall(p) {
   const name = KIND_TOOL[p.kind] || 'agent_tool';
   const title = String(p.title || 'Tool');
@@ -461,9 +475,10 @@ export function acpCall(p) {
     name,
     arguments: JSON.stringify(name === 'fetch_url' ? { urls: [title] } : { path: title }),
     status: STATUS[p.status] || 'done',
-    ...(STATUS[p.status] === 'running' ? { statusText: p.status === 'pending' ? 'waiting…' : 'running…' } : {}),
-    result: [title.length > 80 ? title : '', p.output || ''].filter(Boolean).join('\n\n'),
+    ...(STATUS[p.status] === 'running' ? { statusText: p.doing || (p.status === 'pending' ? 'waiting…' : 'running…') } : {}),
+    result: [title.length > 80 ? title : '', p.status === 'unknown' ? unknown(p) : '', p.output || ''].filter(Boolean).join('\n\n'),
     display: p.output ? { output: p.output } : {},
+    ...(p.status === 'unknown' ? { unsure: true } : {}),
     ...(p.at ? { at: p.at } : {}),
     ...(p.ms != null ? { ms: p.ms } : {}),
   };
@@ -530,7 +545,7 @@ export function agentTurnForModel(parts, who = 'Claude Code') {
     .join('')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-  const steps = (parts || []).filter((p) => p.t !== 'text').map((p) => `${p.kind === 'execute' ? 'ran ' : ''}${String(p.title || 'a tool').replace(/\s+/g, ' ').slice(0, 200)}${p.status === 'failed' ? ' (failed)' : ''}`);
+  const steps = (parts || []).filter((p) => p.t !== 'text').map((p) => `${p.kind === 'execute' ? 'ran ' : ''}${String(p.title || 'a tool').replace(/\s+/g, ' ').slice(0, 200)}${p.status === 'failed' ? ' (failed)' : p.status === 'unknown' ? ' (outcome unknown)' : ''}`);
   if (!steps.length) return words;
   // a long turn: its last steps (the latest edits and commands are the ones that matter now)
   const list = steps.length > 16 ? [`${steps.length - 16} earlier steps`, ...steps.slice(-16)] : steps;
@@ -543,7 +558,7 @@ export function agentTurnForModel(parts, who = 'Claude Code') {
  */
 export function agentReplyText(parts) {
   return (parts || [])
-    .map((p) => (p.t === 'text' ? p.s : `\n[${p.kind === 'execute' ? 'Ran' : 'Tool'}: ${String(p.title || 'Tool').slice(0, 300)}${p.status === 'failed' ? ' – failed' : ''}]\n`))
+    .map((p) => (p.t === 'text' ? p.s : `\n[${p.kind === 'execute' ? 'Ran' : 'Tool'}: ${String(p.title || 'Tool').slice(0, 300)}${p.status === 'failed' ? ' – failed' : p.status === 'unknown' ? ' (outcome unknown)' : ''}]\n`))
     .join('')
     .replace(/\n{3,}/g, '\n\n')
     .trim();

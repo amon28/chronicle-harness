@@ -1,6 +1,7 @@
 // Speech to text on the phone (decision 421): Qwen3-ASR (Apache-2.0) run by llama.cpp – an audio file, or a video's
 // sound, becomes text offline. The models, their languages, and how a transcript is written out, timed and translated.
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import { modelAnswered, modelAsked, modelFreed } from './modellog.js';
 
 const part = (repo, commit, path, local, size, sha256) => ({ repo, commit, path, local, size, sha256 });
 const ASR = (id, name, desc, params, files, minRam, more = {}) => ({
@@ -297,13 +298,20 @@ export const cancelTranscribe = (id) => Plugin?.cancel({ id }).catch(() => {});
  */
 export async function transcribe(id, source, { model, language = '', kind = 'talk', words = '', backend = 'cpu', onPiece, onProgress } = {}) {
   if (!Plugin) throw new Error('Transcribing runs in the Android app');
+  // for the model log: loaded for this recording, and let go with its end
+  let asked = null;
+  let heard = false;
   const subs = await Promise.all([
-    Plugin.addListener('asrPiece', (e) => e.id === id && onPiece?.(e)),
-    Plugin.addListener('asrProgress', (e) => e.id === id && onProgress?.(e)),
+    Plugin.addListener('asrPiece', (e) => e.id === id && ((heard = true), onPiece?.(e))),
+    Plugin.addListener('asrProgress', (e) => {
+      if (e.id !== id) return;
+      if (e.stage === 'loading') asked ||= modelAsked({ kind: 'speech', model: model?.name, why: String(id).startsWith('clone-') ? 'writing down a voice’s recording' : 'Transcribe audio' });
+      onProgress?.(e);
+    }),
   ]);
   try {
     const litert = isLitertAsr(model);
-    return await Plugin.transcribe({
+    const r = await Plugin.transcribe({
       id,
       source,
       folder: model.file,
@@ -313,6 +321,14 @@ export async function transcribe(id, source, { model, language = '', kind = 'tal
       runtime: runtimeOf(model),
       backend: cleanAsrBackend(backend, model),
     });
+    modelAnswered(asked, { backend: r?.backend });
+    if (asked) modelFreed('speech', r?.cancelled ? 'you stopped it' : 'the recording was done');
+    if (r?.freedNpu) modelFreed('picture', 'speech on the NPU was needed');
+    return r;
+  } catch (e) {
+    modelAnswered(asked, {}, heard ? '' : e?.message);
+    if (asked) modelFreed('speech', `it failed: ${String(e?.message || e).split(':')[0]}`);
+    throw e;
   } finally {
     for (const s of subs) s?.remove?.();
   }

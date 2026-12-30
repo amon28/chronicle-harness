@@ -8,11 +8,12 @@ import { builtinFor } from '../personas.js';
 import { EXAMPLES, headerFor } from '../modexamples.js';
 import { collapseDiff, diffStats, lineDiff } from '../diff.js';
 import { SENSITIVE, checkCode, describePerm, isNewer, parseModFiles, parseModSource, validateManifest, whereParts } from '../mods.js';
-import { newChat, openSheet, setMode } from './chatlist.js';
-import { $, appMode, applyPrefs, convIsRp, el, hooks, iconOnly, pref, renderMarkdown, state, toast } from './core.js';
+import { guardForm, newChat, openSheet } from './chatlist.js';
+import { $, applyPrefs, convIsRp, el, hooks, iconOnly, pref, renderMarkdown, state, toast } from './core.js';
 import { shareBytes } from './extras.js';
 import { modHost } from './modhost.js';
-import { renderMessages, setChatPersona } from './render.js';
+import { setChatPersona } from './render.js';
+import { wordsOf } from '../notices.js';
 
 const records = () => (state.settings.mods ||= []);
 const save = () => saveSettings(state.settings);
@@ -20,21 +21,34 @@ hooks.modsSave = save;
 const isRp = () => convIsRp(state.current);
 
 // ---------- status chips ----------
+let boxDrawn = '[]';
+/**
+ * The buttons are drawn again only when they are others: a mod's status can change all the time, and with each one a
+ * finger lost the button under it, and one that was at work could be pressed once more (decision 713).
+ */
 function renderChips() {
   const box = $('#mod-chips');
-  box.innerHTML = '';
-  for (const b of modHost.buttonList('box', isRp())) {
-    const x = el('button', 'meta-chip mod-btn', `${b.icon ? b.icon + ' ' : ''}${b.label}`);
-    x.title = `${b.label} · ${b.mod}`;
-    x.onclick = () => press(b, x, { draft: $('#input').value, conversation: { id: state.current?.id, title: state.current?.title || '' } });
-    box.append(x);
+  const list = modHost.buttonList('box', isRp());
+  const now = JSON.stringify(list);
+  if (now !== boxDrawn) {
+    boxDrawn = now;
+    box.querySelectorAll('.mod-btn').forEach((x) => x.remove());
+    box.prepend(...list.map((b) => {
+      const x = el('button', 'meta-chip mod-btn', `${b.icon ? b.icon + ' ' : ''}${b.label}`);
+      x.title = `${b.label} · ${b.mod}`;
+      x.onclick = () => press(b, x, { draft: $('#input').value, conversation: { id: state.current?.id, title: state.current?.title || '' } });
+      return x;
+    }));
   }
-  for (const c of modHost.chips(isRp())) {
-    const b = el('button', 'meta-chip', c.text);
+  const had = [...box.querySelectorAll(':scope > :not(.mod-btn)')];
+  const chips = modHost.chips(isRp());
+  for (const [i, c] of chips.entries()) {
+    const b = had[i] || box.appendChild(el('button', 'meta-chip'));
+    if (b.textContent !== c.text) b.textContent = c.text;
     b.title = c.name;
     b.onclick = () => openMods(c.id);
-    box.append(b);
   }
+  had.slice(chips.length).forEach((x) => x.remove());
 }
 hooks.modChips = renderChips;
 /** The items mods add to the open chat's ⋮ menu (place: 'menu'). compact: the chat list's own menu has none. */
@@ -89,7 +103,7 @@ hooks.modButtons = (actions, msg) => {
     const x = el('button', 'act mod-act', b.icon || b.label);
     x.title = `${b.label} · ${b.mod}`;
     x.setAttribute('aria-label', b.label);
-    x.onclick = () => press(b, x, { text: msg.content || '', role: msg.role, conversation: { id: state.current?.id, title: state.current?.title || '' } }, msg.role === 'assistant' ? msg : null);
+    x.onclick = () => press(b, x, { text: wordsOf(msg), role: msg.role, conversation: { id: state.current?.id, title: state.current?.title || '' } }, msg.role === 'assistant' ? msg : null);
     actions.append(x);
   }
 };
@@ -97,8 +111,10 @@ hooks.modChatOpen = (c) => {
   const rp = convIsRp(c);
   if (modHost.hasHook('chatOpen', rp)) modHost.runHook('chatOpen', { conversation: { id: c.id, title: c.title || '' }, roleplay: rp }, rp, hooks.modAbout(c));
 };
-let drawnButtons = '';
+let drawnButtons = '[[],[],[]]'; // nothing from mods
+let looksLater = 0;
 function applyModLooks() {
+  clearTimeout(looksLater);
   const css = modHost.themeCss();
   let s = $('#mod-theme');
   if (!s && css) document.head.append((s = Object.assign(el('style'), { id: 'mod-theme' })));
@@ -107,10 +123,12 @@ function applyModLooks() {
     applyPrefs(); // the status bar takes the background's colour
   }
   const now = JSON.stringify([modHost.buttonList('message'), [...modHost.blockNames()], records().map((r) => r.where || '')]);
-  if (now !== drawnButtons) {
-    drawnButtons = now;
-    if (!state.stream) renderMessages();
-  }
+  if (now === drawnButtons) return;
+  // while a reply is written its chat is not drawn anew: afterwards (decision 713: the messages above it never were, also
+  // when the assistant installed the mod in that reply)
+  if (state.stream) return void (looksLater = setTimeout(applyModLooks, 1000));
+  drawnButtons = now;
+  hooks.redrawChat(); // (it went to the end of the chat, just after it had opened where you were reading)
 }
 let typing = null; // a setting being typed: { go, t }
 let redraw = false;
@@ -343,6 +361,7 @@ function showDetail(rec) {
   $('#mod-detail-code').value = rec.code;
   $('#mod-detail-save').disabled = true;
   openSheet('#mod-detail-sheet', true);
+  guardForm($('#mod-detail-edit'), { settle: false }); // your edits went without a word with a tap outside (decision 713)
 }
 hooks.modLogged = (id) => detail?.id === id && $('#mod-detail-sheet').classList.contains('open') && showLogs();
 $('#mod-detail-code').addEventListener('input', () => ($('#mod-detail-save').disabled = $('#mod-detail-code').value === detail?.code));
@@ -352,6 +371,7 @@ $('#mod-detail-save').onclick = async () => {
     if (next.manifest.id !== detail.id && !confirm(`The id is now “${next.manifest.id}”: this installs a second mod and leaves “${detail.name}” as it is.`)) return;
     const r = await confirmInstall({ ...next, source: 'edited' });
     if (r.ok) showDetail(records().find((x) => x.id === next.manifest.id));
+    else if (stored().code === $('#mod-detail-code').value) guardForm($('#mod-detail-edit'), { settle: false }); // installed, but it did not start: kept
   } catch (e) {
     toast(e.message, 5000);
   }
@@ -568,8 +588,7 @@ $('#mod-make').onclick = () => {
     save();
   }
   openSheet('#mods-sheet', false);
-  if (appMode === 'rp') setMode('chat');
-  newChat();
+  newChat({ side: 'chat' });
   setChatPersona('mod-builder');
   $('#input').focus();
 };

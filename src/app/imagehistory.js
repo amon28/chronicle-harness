@@ -10,7 +10,6 @@ import { messagesLoaded, openSheet, selectConv } from './chatlist.js';
 import { chatPics, hasWords, historyShown, madeInChat, seedsIn } from '../picfind.js';
 import { picDataUrl, setPicImg } from '../picstore.js';
 import { isPrivateChat } from '../privatechat.js';
-import { msgNode, reachMessage } from './render.js';
 import { conversations, pictures, saveSettings, tagList } from '../store.js';
 import { isTempId } from '../tempchats.js';
 import { fmtBytes } from '../files.js';
@@ -91,7 +90,7 @@ export async function remember(r, { kind = 'made', prompt, negative } = {}) {
     const keep = keepCount();
     if (!keep) return null;
     // made in a temporary or a locked chat: it stays there, and its words are not listed here (decision 617)
-    if (r.madeIn && (isTempId(r.madeIn) || (state.convs || []).find((c) => c.id === r.madeIn)?.locked)) return null;
+    if (r.madeIn && (isTempId(r.madeIn) || lockedGone.has(r.madeIn) || (state.convs || []).find((c) => c.id === r.madeIn)?.locked)) return null;
     const b64 = r.b64 || String(r.url || '').split(',')[1];
     if (!b64) return null;
     const bytes = b64ToBytes(b64);
@@ -312,14 +311,18 @@ async function goToPic() {
   for (const id of ['#od-history-sheet', '#studio-sheet', '#models-sheet', '#settings-sheet']) openSheet(id, false);
   await selectConv(p.conv);
   if (state.current?.id !== p.conv) return;
-  reachMessage(p.index);
-  msgNode(p.index)?.scrollIntoView({ block: 'center' });
+  hooks.goToMessage?.(state.current, p.index); // after the chat has gone to the place you were reading
 }
-/** A locked chat is deleted: its pictures, which the history no longer listed, go too – nobody could find them to delete. */
-hooks.lockedGone = async (c) => {
-  const messages = await messagesOf(c); // asked for first: they are being deleted
-  const ids = madeInChat(await pictures.list().catch(() => []), c.id, messages).map((r) => r.id);
-  if (ids.length) await pictures.remove(ids).catch(() => {});
+const lockedGone = new Set(); // locked chats deleted since the start: a picture still drawn for one is not kept either (decision 730)
+/** A locked chat is deleted: its pictures, which the history no longer listed, go too – nobody could find them to delete. Found before it goes; → what deletes them. */
+hooks.lockedPics = async (c) => {
+  lockedGone.add(c.id);
+  const messages = await messagesOf(c);
+  let ids = [];
+  try {
+    ids = madeInChat(await pictures.list(), c.id, messages).map((r) => r.id);
+  } catch {} // a damaged message must not keep the chat from being deleted
+  return async () => void (ids.length && (await pictures.remove(ids).catch(() => {})));
 };
 
 /** The sheet closed: the records and the big picture go from memory. */

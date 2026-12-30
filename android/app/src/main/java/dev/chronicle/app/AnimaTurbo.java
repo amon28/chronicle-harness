@@ -80,13 +80,13 @@ final class AnimaTurbo {
 
     /**
      * Was an end of the app, as Android recorded it (ApplicationExitInfo: its reason, and the signal for SIGNALED), one
-     * for memory – the only kind keeping the prompt reader loaded can cause (decision 346 review)? Out of memory, or a
-     * kill (how some phones report the low-memory killer); no record (Android 10 and older): yes. Closed by the user, a
-     * crash, an update: no.
+     * for memory – the only kind keeping the prompt reader loaded can cause (decision 346 review)? Out of memory, over
+     * Android 17's memory limit for one app, or a kill (how some phones report the low-memory killer); no record
+     * (Android 10 and older): yes. Closed by the user, a crash, an update: no.
      */
     static boolean memoryEnd(Integer reason, int status) {
         if (reason == null) return true;
-        return reason == GpuExit.LOW_MEMORY || (reason == GpuExit.SIGNALED && status == GpuExit.SIGKILL);
+        return reason == GpuExit.LOW_MEMORY || reason == GpuExit.MEMORY_LIMITER || (reason == GpuExit.SIGNALED && status == GpuExit.SIGKILL);
     }
 
     /** The engine's process was killed (SIGKILL: the low-memory killer) the last time it ended by itself. */
@@ -246,6 +246,15 @@ final class AnimaTurbo {
         Run r = run;
         if (r == null || !r.proc.isAlive() || !sizes.contains(w + "x" + h)) return;
         r.send(new JSONObject().put("op", "warm").put("id", "w" + System.nanoTime()).put("width", w).put("height", h).put("slots", slots).toString());
+    }
+
+    /**
+     * The speed switch swap-one-piece in a picture's request: a new prompt then lets go only one piece of the drawing
+     * model for the prompt reader, not all of it (pipeline.cpp). Off: nothing is said, so the engine does as before.
+     */
+    static JSONObject withSwap(JSONObject req, boolean on) throws Exception {
+        if (on) req.put("swapOne", true);
+        return req;
     }
 
     /**

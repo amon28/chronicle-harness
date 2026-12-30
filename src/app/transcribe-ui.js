@@ -1,6 +1,7 @@
 // 🎙 Transcribe audio (decision 421): pick a recording (or share one to Chronicle), turn it into text on the phone with
 // Qwen3-ASR, then copy it, save it as text or subtitles, ask about it in a chat, or translate it with any model.
-import { streamChat } from '../api.js';
+import { cutOff, lengthCut } from '../transient.js';
+import { streamJob } from '../wholejobs.js';
 import { ASR_KINDS, BACKEND_LABEL, asrBroken, backendsFor, ASR_LANGUAGES, ASR_MODELS, TRANSLATE_TO, cleanAsrBackend, cleanAsrKind, cleanAsrWords, isLitertAsr, runtimeOf, audioInfo, canTranscribe, cancelTranscribe, etaSeconds, fmtTime, mainLanguage, outName, parseTimed, pickAudio, transcribe, transcriptSrt, transcriptText, translateMessages, translateParts } from '../asr.js';
 import { canCallModel } from '../models.js';
 import { localBusy, unloadLocal } from '../localllm.js';
@@ -167,13 +168,14 @@ function noStatus() {
   $('#asr-tr-status').textContent = '';
 }
 
+let histAll = false; // the newest 30, or all of them (until the page is opened again)
 async function paintHistory() {
   const now = hooks.captionsSaving?.(); // still being written: it shows when the captions end
   const list = (await transcripts.list().catch(() => [])).filter((t) => t.id !== now);
   $('#asr-hist-sec').hidden = !list.length;
   const box = $('#asr-hist');
   box.innerHTML = '';
-  for (const t of list.slice(0, 30)) {
+  for (const t of list.slice(0, histAll ? Infinity : 30)) {
     const item = el('div', 'asr-hist-item');
     const b = el('button', 'menu-item');
     const words = transcriptText(t.pieces).slice(0, 90);
@@ -199,6 +201,11 @@ async function paintHistory() {
     item.append(b, x);
     box.append(item);
   }
+  if (!histAll && list.length > 30) {
+    const more = el('button', 'ghost-btn small', `Show all ${list.length}`);
+    more.onclick = () => ((histAll = true), paintHistory());
+    box.append(more);
+  }
 }
 
 /** Opens the page – with a file shared to Chronicle, when there is one. */
@@ -212,6 +219,7 @@ function readPace(done, started) {
 }
 
 export async function openTranscribe(shared = null) {
+  histAll = false;
   fillSelects();
   openSheet('#asr-sheet', true);
   hooks.reconcileLocal?.();
@@ -295,10 +303,16 @@ export const speedSplit = (r) => {
   return ` Hearing the audio took ${fmtTime(r.audioMs / 1000)}, writing the text ${fmtTime(r.textMs / 1000)}${r.lanes > 1 ? ` (${r.lanes} pieces at a time)` : ''}.`;
 };
 
+let savedAt = 0;
+/** The first piece at once, then when no more come for a moment, at the latest 5 s after the last time: pieces that kept coming put it off for ever. */
 const saveSoon = () => {
   clearTimeout(saveTimer);
   const r = rec;
-  saveTimer = setTimeout(() => r && transcripts.put(r).catch(() => {}), 1500);
+  const wait = r?.pieces.length === 1 ? 0 : Math.max(0, Math.min(1500, 5000 - (Date.now() - savedAt)));
+  saveTimer = setTimeout(() => {
+    savedAt = Date.now();
+    if (r) transcripts.put(r).catch(() => {});
+  }, wait);
 };
 
 $('#asr-start').onclick = async () => {
@@ -323,7 +337,7 @@ $('#asr-start').onclick = async () => {
     // decision 509: the speech model and the recording's sound get the memory – a chat model left loaded and the image
     // engine stayed beside them, and a long file could have Android close the app
     await hooks.freeForSpeech?.();
-    if (!localBusy()) await unloadLocal();
+    if (!localBusy()) await unloadLocal('turning speech into text needed the memory');
     const r = await transcribe(id, source.uri, {
       model: m,
       language,
@@ -420,6 +434,7 @@ $('#asr-tr-go').onclick = async () => {
   const from = mainLanguage(r.pieces);
   const done = [];
   const cut = [];
+  const lost = []; // …and the ones whose connection ended
   trStop = false;
   const status = $('#asr-tr-status');
   r.translation = { to, model, text: '', pieces: null, at: Date.now() };
@@ -437,14 +452,14 @@ $('#asr-tr-go').onclick = async () => {
       let text = '';
       await new Promise((resolve, reject) => {
         trSettle = resolve;
-        trHandle = streamChat(state.settings, { model, messages: translateMessages(part, to, { times: true, from }), sessionId: `${r.id}-translate-${i}`, temperature: 0.2, kind: 'helper', ...(local ? { samplers: { max_tokens: 2048 } } : {}) }, {
+        trHandle = streamJob(state.settings, state.models, { model, messages: translateMessages(part, to, { times: true, from }), sessionId: `${r.id}-translate-${i}`, temperature: 0.2, kind: 'helper', ...(local ? { samplers: { max_tokens: 2048 } } : {}) }, {
           onContent: (t) => {
             text += t;
             show(text);
           },
           onReasoning: () => {},
           onDone: (reason) => {
-            if (/length|max_tokens/i.test(String(reason || ''))) cut.push(i + 1); // said, not passed off as the whole part
+            if (cutOff(reason)) (lengthCut(reason) ? cut : lost).push(i + 1); // said, not passed off as the whole part
             resolve();
           },
           onError: (e) => reject(e),
@@ -457,7 +472,7 @@ $('#asr-tr-go').onclick = async () => {
       show();
     }
     r.translation.pieces = parseTimed(r.translation.text, r.pieces);
-    const cutNote = cut.length ? ` Part${cut.length > 1 ? 's' : ''} ${cut.join(', ')} hit the model's reply length and ${cut.length > 1 ? 'are' : 'is'} cut short at the end – a model with a longer reply length translates ${cut.length > 1 ? 'them' : 'it'} whole.` : '';
+    const cutNote = (cut.length ? ` Part${cut.length > 1 ? 's' : ''} ${cut.join(', ')} hit the model's reply length and ${cut.length > 1 ? 'are' : 'is'} cut short at the end – a model with a longer reply length translates ${cut.length > 1 ? 'them' : 'it'} whole.` : '') + (lost.length ? ` Part${lost.length > 1 ? 's' : ''} ${lost.join(', ')}: the connection ended and the translation is cut short – translate it again.` : '');
     if (rec === r) status.textContent = (trStop ? 'Stopped – what was translated is kept.' : `Translated into ${to}.`) + cutNote;
   } catch (e) {
     show();

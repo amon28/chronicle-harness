@@ -21,6 +21,10 @@ describe('after the oldest steps of a reply are folded', () => {
     expect(t).not.toMatch(/surface=|Not folded/);
     expect(foldText(2, 'RECORD')).not.toContain('Still in force');
   });
+  it('an "already loaded" does not take the place of the guidance', () => {
+    const t = keptGuides([rounds[0], { calls: [call('load_tools', { names: ['pc_shell'] }, 'Already loaded: pc_shell – call it now.')] }], 2);
+    expect(t).toContain('How to use the PC.');
+  });
   it('what does not fit is named', () => {
     const t = keptGuides(rounds, 2, 25);
     expect(t).toContain('Step one, step two.');

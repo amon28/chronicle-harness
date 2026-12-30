@@ -5,6 +5,9 @@
 // Everything here except runAnthropicStream / listAnthropicModels / goStreamFetch is pure.
 import { plainNetworkError, withRetryAfter } from './transient.js';
 import { prefillAsk } from './prefill.js';
+import { POINT_BEFORE } from './rp.js';
+import { claudeToolIds } from './toolids.js';
+import { hideOwnKeys } from './ownkeys.js';
 import { claudeCost, isAnthropicHost } from './claudeprices.js';
 
 export const ANTHROPIC_DEFAULT_MODEL = 'claude-opus-5-5';
@@ -59,6 +62,9 @@ export function anthropicModel(p, m) {
     anthropic: { adaptive, effort, output: Number(m.max_tokens) || undefined },
   };
 }
+
+/** A block that may carry a cache point: not thinking, not an empty text (the API refuses both). */
+const takesPoint = (b) => !['thinking', 'redacted_thinking'].includes(b.type) && (b.type !== 'text' || !!b.text?.trim());
 
 const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => (x?.type === 'text' ? x.text : '')).join('') : '');
 function parseArgs(s) {
@@ -160,7 +166,7 @@ function flattenTools(messages) {
  */
 export function toAnthropicMessages(input, { tools = true } = {}) {
   let msgs = (input || []).filter(Boolean);
-  if (!tools) msgs = flattenTools(msgs);
+  msgs = tools ? claudeToolIds(msgs) : flattenTools(msgs);
   if (msgs.at(-1)?.prefill) msgs = [...msgs.slice(0, -1), { role: 'system', content: prefillAsk(textOf(msgs.at(-1).content)) }];
   const sys = [];
   let i = 0;
@@ -171,6 +177,7 @@ export function toAnthropicMessages(input, { tools = true } = {}) {
   let lastHist = msgs.length - 1;
   while (lastHist >= i && msgs[lastHist].role === 'system') lastHist--;
   let histEnd = null;
+  let beforeNote = null; // the last block before the notes at a depth that is the same next turn (rp.js)
   const add = (role, blocks) => {
     if (!blocks.length) return;
     const prev = out[out.length - 1];
@@ -181,6 +188,7 @@ export function toAnthropicMessages(input, { tools = true } = {}) {
   for (const [k, m] of msgs.slice(i).entries()) {
     const before = out.length ? out[out.length - 1].content.length : 0;
     const countBefore = out.length;
+    if (m[POINT_BEFORE]) beforeNote = out.flatMap((x) => x.content).findLast(takesPoint) || null;
     if (m.role === 'system') {
       const t = textOf(m.content);
       if (t.trim()) add('user', [{ type: 'text', text: `[System note]\n${t}` }]);
@@ -205,7 +213,8 @@ export function toAnthropicMessages(input, { tools = true } = {}) {
   const hasThinking = out.some((m) => m.role === 'assistant' && m.content.some((b) => b.type === 'thinking' || b.type === 'redacted_thinking'));
   // a dropped prefill took the end of the history with it
   if (histEnd && !out.some((m) => m.content.includes(histEnd))) histEnd = null;
-  return { system: sys.join('\n\n'), messages: out, droppedPrefill, hasThinking, histEnd };
+  if (beforeNote && !out.some((m) => m.content.includes(beforeNote))) beforeNote = null;
+  return { system: sys.join('\n\n'), messages: out, droppedPrefill, hasThinking, histEnd, beforeNote };
 }
 
 /** OpenAI-style tool definitions → Anthropic tools. */
@@ -241,6 +250,12 @@ export function anthropicParams({ model, messages, tools, effort, samplers, maxT
   const h = conv.histEnd;
   const last = conv.messages.at(-1)?.content.at(-1);
   if (h && h !== last && !['thinking', 'redacted_thinking'].includes(h.type)) h.cache_control = cc;
+  // …and one before the first moving note at a depth (author's note, character's note, world info): it moves up with
+  // every turn, so what ended at a point after it is never found again, and only the system prompt was. That makes four
+  // points, Anthropic's limit. With the hour on only when the end of the history is kept that long too: otherwise the
+  // history goes in at the five-minute price today, and the hour's price is lost when the next message comes later.
+  const b = conv.beforeNote;
+  if (b && b !== last && !b.cache_control && (!longCache || h?.cache_control)) b.cache_control = cc;
   if (caps.adaptive !== false) params.thinking = { type: 'adaptive', display: 'summarized' };
   const e = anthropicEffort(effort, caps.effort || EFFORT_LEVELS);
   if (e) params.output_config = { effort: e };
@@ -395,7 +410,7 @@ export function runAnthropicStream({ client, A, params, hasThinking, onUsageReco
           beta = false;
           continue;
         }
-        return done(() => handlers.onError?.(withRetryAfter(new Error(describeAnthropicError(e, A)), e?.headers)));
+        return done(() => handlers.onError?.(withRetryAfter(new Error(hideOwnKeys(describeAnthropicError(e, A))), e?.headers)));
       }
     }
   })();

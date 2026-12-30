@@ -19,12 +19,16 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.security.cert.CertificateException;
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLHandshakeException;
+import javax.net.ssl.SSLPeerUnverifiedException;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -43,6 +47,8 @@ public class SplitDownloadTest {
     private final AtomicBoolean wrongRange = new AtomicBoolean(false);
     private final AtomicInteger slowMs = new AtomicInteger(0);
     private final AtomicInteger requests = new AtomicInteger(0);
+    private final java.util.Set<Socket> open = ConcurrentHashMap.newKeySet();
+    private final AtomicLong sent = new AtomicLong(); // all bytes of the file
     private final AtomicInteger status = new AtomicInteger(0); // answer every request with this, when set
 
     @Before
@@ -53,11 +59,20 @@ public class SplitDownloadTest {
         }
         dir = Files.createTempDirectory("split").toFile();
         // a small HTTP/1.1 server (the JDK's own is not on Android's class path): one request per connection
-        server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+        listen(0);
+        url = "http://127.0.0.1:" + server.getLocalPort() + "/model.bin";
+    }
+
+    private void listen(int port) throws IOException {
+        ServerSocket s = new ServerSocket();
+        s.setReuseAddress(true);
+        s.bind(new java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 50);
+        server = s;
         Thread accept = new Thread(() -> {
-            while (!server.isClosed()) {
+            while (!s.isClosed()) {
                 try {
-                    Socket sock = server.accept();
+                    Socket sock = s.accept();
+                    open.add(sock);
                     new Thread(() -> serve(sock)).start();
                 } catch (IOException e) {
                     return;
@@ -66,7 +81,19 @@ public class SplitDownloadTest {
         });
         accept.setDaemon(true);
         accept.start();
-        url = "http://127.0.0.1:" + server.getLocalPort() + "/model.bin";
+    }
+
+    /** Nothing answers any more, and what is open is reset, as Android does to a network that is gone. */
+    private void goAway() throws IOException {
+        server.close();
+        for (Socket s : open) {
+            try {
+                s.setSoLinger(true, 0);
+                s.close();
+            } catch (IOException alreadyClosed) {
+            }
+        }
+        open.clear();
     }
 
     private void serve(Socket sock) {
@@ -96,14 +123,15 @@ public class SplitDownloadTest {
             head.append("Content-Length: ").append(to - from + 1).append("\r\nConnection: close\r\n\r\n");
             OutputStream out = s.getOutputStream();
             out.write(head.toString().getBytes(StandardCharsets.ISO_8859_1));
-            long at = from, sent = 0;
+            long at = from, here = 0;
             int drop = dropAfter.get();
             while (at <= to) {
                 int n = (int) Math.min(1 << 16, to - at + 1);
-                if (drop > 0 && sent >= drop && drops.getAndIncrement() < 4) return; // the connection goes away mid-way
+                if (drop > 0 && here >= drop && drops.getAndIncrement() < 4) return; // the connection goes away mid-way
                 out.write(data, (int) at, n);
                 at += n;
-                sent += n;
+                here += n;
+                sent.addAndGet(n);
                 if (slowMs.get() > 0) Thread.sleep(slowMs.get());
             }
             out.flush();
@@ -251,6 +279,228 @@ public class SplitDownloadTest {
         }
         assertTrue("stopped within the wait", System.currentTimeMillis() - t < 2500);
         assertNotNull("its progress is kept", SplitDownload.read(part, SIZE));
+    }
+
+    /** A network for the tests: its clock runs faster, and it can be metered. */
+    private static class Net extends SplitDownload.Net {
+        final int speed;
+        volatile boolean ok = true;
+        final java.util.List<Integer> said = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        Net(int speed) {
+            this.speed = speed;
+        }
+
+        @Override
+        boolean allowed() {
+            return ok;
+        }
+
+        @Override
+        long now() {
+            return super.now() * speed;
+        }
+
+        @Override
+        void waiting(int what) {
+            if (what != (said.isEmpty() ? NOTHING : said.get(said.size() - 1))) said.add(what);
+        }
+
+        void until(int what) throws InterruptedException {
+            for (int i = 0; i < 1000 && (said.isEmpty() || said.get(said.size() - 1) != what); i++) Thread.sleep(10);
+            assertEquals(what, (int) said.get(said.size() - 1));
+        }
+    }
+
+    /** Runs a whole download on a thread of its own. → how it ends: null (finished) or what it threw */
+    private java.util.concurrent.Future<Exception> start(File part, AtomicBoolean stop, Net net) {
+        java.util.concurrent.ExecutorService x = java.util.concurrent.Executors.newSingleThreadExecutor();
+        java.util.concurrent.Future<Exception> f = x.submit(() -> {
+            try {
+                long[][] kept = SplitDownload.read(part, SIZE);
+                SplitDownload.fetch(url, part, SIZE, kept != null ? kept : SplitDownload.plan(0, SIZE, 4), stop, new ConcurrentHashMap<>(), "m", (d) -> {}, net);
+                return null;
+            } catch (Exception e) {
+                return e;
+            }
+        });
+        x.shutdown();
+        return f;
+    }
+
+    private static Exception ended(java.util.concurrent.Future<Exception> end) throws Exception {
+        return end.get(60, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    @Test
+    public void aNetworkThatIsGoneIsWaitedFor() throws Exception {
+        slowMs.set(4);
+        Net net = new Net(60);
+        File part = new File(dir, "model.bin.part");
+        java.util.concurrent.Future<Exception> end = start(part, new AtomicBoolean(false), net);
+        Thread.sleep(400);
+        int port = server.getLocalPort();
+        goAway();
+        net.until(SplitDownload.Net.NETWORK);
+        Thread.sleep(3000); // three minutes: five tries were over after 15 s
+        listen(port);
+        slowMs.set(0);
+        assertNull(ended(end));
+        assertArrayEquals(data, Files.readAllBytes(part.toPath()));
+        assertEquals(java.util.Arrays.asList(SplitDownload.Net.NETWORK, SplitDownload.Net.NOTHING), net.said);
+    }
+
+    @Test
+    public void afterHalfAnHourWithoutAByteItEnds() throws Exception {
+        slowMs.set(4);
+        Net net = new Net(1000);
+        File part = new File(dir, "model.bin.part");
+        java.util.concurrent.Future<Exception> end = start(part, new AtomicBoolean(false), net);
+        Thread.sleep(400);
+        goAway();
+        long t = net.now();
+        assertTrue(String.valueOf(ended(end)), ended(end) instanceof java.net.SocketException);
+        long waited = net.now() - t;
+        assertTrue(waited + " ms", waited >= SplitDownload.WAIT_MS - 1000 && waited < 2 * SplitDownload.WAIT_MS);
+        assertTrue("what came in is kept", SplitDownload.partBytes(part) > 0);
+        assertEquals("it no longer waits", SplitDownload.Net.NOTHING, (int) net.said.get(net.said.size() - 1));
+    }
+
+    @Test
+    public void anAddressThatNeverAnsweredIsNotWaitedFor() throws Exception {
+        goAway();
+        Net net = new Net(1);
+        AtomicBoolean stop = new AtomicBoolean(false);
+        java.util.concurrent.Future<Exception> end = start(new File(dir, "model.bin.part"), stop, net);
+        Thread.sleep(1500);
+        assertTrue("its five tries, as ever", net.said.isEmpty());
+        stop.set(true);
+        assertTrue(ended(end) instanceof InterruptedException);
+    }
+
+    @Test
+    public void nothingMoreComesInOverAMeteredNetwork() throws Exception {
+        slowMs.set(4);
+        Net net = new Net(1);
+        File part = new File(dir, "model.bin.part");
+        java.util.concurrent.Future<Exception> end = start(part, new AtomicBoolean(false), net);
+        Thread.sleep(400);
+        net.ok = false; // the connections stay open: a VPN whose Wi-Fi became mobile data
+        long before = sent.get();
+        net.until(SplitDownload.Net.UNMETERED);
+        int asked = requests.get();
+        Thread.sleep(1500);
+        long more = sent.get() - before;
+        assertTrue(more + " bytes were still sent", more < 32 << 20 && end.isDone() == false);
+        long still = sent.get();
+        Thread.sleep(500);
+        assertEquals("nothing comes any more", still, sent.get());
+        assertEquals("and nothing is asked for", asked, requests.get());
+        slowMs.set(0);
+        net.ok = true;
+        long t = System.currentTimeMillis();
+        net.changed();
+        assertNull(ended(end));
+        assertTrue("it went on at once", System.currentTimeMillis() - t < 5000);
+        assertArrayEquals(data, Files.readAllBytes(part.toPath()));
+    }
+
+    @Test
+    public void withoutWifiForHalfAnHourItEndsAndSaysWhy() throws Exception {
+        Net net = new Net(2000);
+        net.ok = false; // its turn came when Wi-Fi was gone already
+        java.util.concurrent.Future<Exception> end = start(new File(dir, "model.bin.part"), new AtomicBoolean(false), net);
+        assertTrue(String.valueOf(ended(end)), ended(end) instanceof SplitDownload.Metered);
+        assertEquals(0, requests.get());
+        try {
+            SplitDownload.untilAllowed(net, new AtomicBoolean(false)); // over one connection: the same
+            fail("it went on");
+        } catch (SplitDownload.Metered expected) {
+        }
+    }
+
+    @Test
+    public void aPauseDuringAWaitIsAtOnceAndWhatCameInCanGo() throws Exception {
+        slowMs.set(4);
+        for (boolean wifi : new boolean[] { true, false }) {
+            Net net = new Net(1);
+            AtomicBoolean stop = new AtomicBoolean(false);
+            File part = new File(dir, "model.bin.part");
+            java.util.concurrent.Future<Exception> end = start(part, stop, net);
+            Thread.sleep(400);
+            if (wifi) net.ok = false;
+            else goAway();
+            net.until(wifi ? SplitDownload.Net.UNMETERED : SplitDownload.Net.NETWORK);
+            Thread.sleep(wifi ? 500 : 3500);
+            long t = System.nanoTime();
+            stop.set(true); // as ModelStorePlugin.cancel
+            net.changed();
+            assertTrue(ended(end) instanceof InterruptedException);
+            assertTrue("at once", System.nanoTime() - t < 700_000_000L);
+            assertNotNull(SplitDownload.read(part, SIZE));
+            assertTrue(part.delete() && SplitDownload.rangesOf(part).delete());
+            Thread.sleep(300);
+            assertFalse("nothing writes it again", part.exists() || SplitDownload.rangesOf(part).exists());
+        }
+    }
+
+    /** The phone slept through the wait (its lock is let go): the alarm at the end tries once more before it gives up. */
+    @Test
+    public void atTheEndOfTheWaitItTriesOnceMore() throws Exception {
+        slowMs.set(4);
+        AtomicLong slept = new AtomicLong();
+        Net net = new Net(1) {
+            @Override
+            long now() {
+                return super.now() + slept.get();
+            }
+        };
+        File part = new File(dir, "model.bin.part");
+        java.util.concurrent.Future<Exception> end = start(part, new AtomicBoolean(false), net);
+        Thread.sleep(400);
+        int port = server.getLocalPort();
+        goAway();
+        net.until(SplitDownload.Net.NETWORK);
+        slowMs.set(0);
+        listen(port);
+        slept.set(SplitDownload.WAIT_MS + 1000);
+        net.changed();
+        assertNull(ended(end));
+        assertArrayEquals(data, Files.readAllBytes(part.toPath()));
+    }
+
+    @Test
+    public void overHttpsACutConnectionIsALostNetworkAndAWrongCertificateIsNot() {
+        assertTrue(SplitDownload.lost((IOException) new SSLHandshakeException("Remote host terminated the handshake").initCause(new java.io.EOFException())));
+        assertTrue(SplitDownload.lost(new SSLException("Read error: I/O error during system call, Software caused connection abort")));
+        // a Wi-Fi with a sign-in page answers with a certificate of its own
+        assertFalse(SplitDownload.lost((IOException) new SSLHandshakeException("bad").initCause(new CertificateException("no trust anchor"))));
+        assertFalse(SplitDownload.lost(new SSLPeerUnverifiedException("Hostname not verified")));
+        assertFalse(SplitDownload.lost(new IOException("No space left on device")));
+        assertFalse(SplitDownload.lost(new IOException("HTTP 503")));
+    }
+
+    /** The app closed while it waited: a new start goes on from what is on the disk, as before. */
+    @Test
+    public void whatCameInBeforeAWaitIsOnTheDisk() throws Exception {
+        slowMs.set(4);
+        Net net = new Net(1);
+        AtomicBoolean stop = new AtomicBoolean(false);
+        File part = new File(dir, "model.bin.part");
+        java.util.concurrent.Future<Exception> end = start(part, stop, net);
+        Thread.sleep(400);
+        net.ok = false;
+        net.until(SplitDownload.Net.UNMETERED);
+        Thread.sleep(3000);
+        long[][] kept = SplitDownload.read(part, SIZE); // (the download still waits: nothing was told to save)
+        long in = SplitDownload.done(kept);
+        assertTrue(in > 0);
+        byte[] f = Files.readAllBytes(part.toPath());
+        for (long[] r : kept) for (int i = (int) r[0]; i < r[2]; i++) if (f[i] != data[i]) fail("byte " + i);
+        stop.set(true);
+        net.changed();
+        assertTrue(ended(end) instanceof InterruptedException);
+        assertEquals("nothing was missing there", in, SplitDownload.partBytes(part));
     }
 
     @Test

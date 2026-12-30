@@ -5,7 +5,7 @@ import { moodClue } from './rpmoods.js';
 
 /** The manners a voice can be recorded in, and which one fits a mood of rpmoods.js. */
 export const MANNERS = [['lively', 'Lively'], ['calm', 'Calm'], ['sad', 'Sad'], ['angry', 'Angry'], ['soft', 'Soft, close to a whisper']];
-const MANNER = { happy: 'lively', surprised: 'lively', excited: 'lively', neutral: 'calm', thinking: 'calm', sad: 'sad', angry: 'angry', scared: 'soft', embarrassed: 'soft', asking: 'calm', trailing: 'calm' };
+const MANNER = { happy: 'lively', surprised: 'lively', excited: 'lively', neutral: 'calm', thinking: 'calm', sad: 'sad', angry: 'angry', scared: 'soft', embarrassed: 'soft', asking: 'calm', trailing: 'calm', calm: 'calm', soft: 'soft' };
 
 // factors on top of what is set for the voice; small ones: it should sound meant, not acted
 const HOW = {
@@ -19,7 +19,14 @@ const HOW = {
   thinking: { pace: 0.94, pauses: 1.25 },
   asking: { live: 1.15 },
   trailing: { live: 0.9, pace: 0.92, pauses: 1.3 },
+  // only asked for by name, in the Voice Studio (decision 664)
+  calm: { live: 0.85, pace: 0.96 },
+  soft: { live: 0.85, pace: 0.94, pauses: 1.1 },
 };
+/** What a manner asked for by name does → { manner, how } */
+export const wayOf = (way) => ({ manner: MANNER[way] || '', how: HOW[way] || {} });
+/** The same more or less strongly: 1 as it is, 2 twice as much. */
+export const stronger = (how, strong = 1) => Object.fromEntries(Object.entries(how).map(([k, v]) => [k, v ** strong]));
 const cut = (text) => String(text || '').match(/[^\n]*?[.!?…]["'”’»)\]]*(?=\s)\s*|[^\n]*?[。！？]+[”’」』]*|[^\n]+\n*|\n+/g) || [];
 // "Mr. Smith", "J. Smith", "5 p.m. on Monday": no sentence ends there
 const TITLE = /(^|[\s("“‘'«])(Mr|Mrs|Ms|Dr|Prof|St|Mt|Hr|Fr|Sr|Sra|Mme|Dott|(?!I)\p{Lu})\.[^\S\n]+$/u;
@@ -37,7 +44,7 @@ export function sentences(text) {
 
 /** One sentence → [what is felt, how it ends] */
 function read(s, mood, expressions) {
-  const own = moodClue(s, expressions);
+  const own = moodClue(s.replace(/\^/g, ''), expressions);
   // " … " with a space before it is what the app puts between two bits of dialogue: nobody trails off
   const end = s.trim().replace(/\s+…$/, '').replace(/["'”’»)\]」』*]+$/, '');
   const feel = own.sure ? own.mood : mood || 'neutral';

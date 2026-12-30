@@ -6,6 +6,7 @@ import { runTool } from './tools.js';
 import { closeBrowser } from './browsercontrol.js';
 import { sandbox, deleteWorkspace } from './sandbox.js';
 import { killShell, setShellSoftLimit, SHELL_SOFT_MS } from './shell.js';
+import { b64FromBytes, bytesFromB64 } from './bytes64.js';
 
 const CONV = 'agentsim';
 const td = new TextDecoder();
@@ -909,9 +910,7 @@ export async function runAgentScenarios(check) {
       try {
         const { Capacitor, registerPlugin } = await import('@capacitor/core');
         if (!Capacitor.isNativePlatform()) return;
-        let b = '';
-        for (let i = 0; i < bytes.length; i += 32768) b += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
-        await registerPlugin('SelfTest').keep({ name, base64: btoa(b) });
+        await registerPlugin('SelfTest').keep({ name, base64: b64FromBytes(bytes) });
       } catch {
         /* only for looking at by hand */
       }
@@ -937,7 +936,7 @@ export async function runAgentScenarios(check) {
       const inks = [];
       for (const im of pics) {
         inks.push(Math.round((await ink(im.url)) * 1000) / 10);
-        await keep(`${label}-${String(im.path).replace(/\D+/g, '_')}.jpg`, Uint8Array.from(atob(im.url.split(',')[1]), (c) => c.charCodeAt(0)));
+        await keep(`${label}-${String(im.path).replace(/\D+/g, '_')}.jpg`, bytesFromB64(im.url.split(',')[1]));
       }
       if (f) await keep(`${label}.pdf`, f.data);
       const head = f ? td.decode(f.data.subarray(0, 5)) : '';
@@ -1074,7 +1073,7 @@ export async function runAgentScenarios(check) {
     // the shell's copy of the workspace outlives the app's: empty it, so the next run starts from nothing
     await tool('shell', { command: 'pkill -f "python3 server.py" 2>/dev/null; rm -rf /workspace/* /workspace/.[!.]* 2>/dev/null; true' }).catch(() => {});
     await killShell('chat:' + CONV).catch(() => {});
-    await killShell('chat:' + CONV + ':check').catch(() => {}); // the syntax checker's shell
+    await killShell('check').catch(() => {}); // the syntax checker's shell
     sandbox.kill?.();
     await deleteWorkspace(CONV).catch(() => {});
   }

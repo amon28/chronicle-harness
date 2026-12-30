@@ -67,17 +67,22 @@ export function captionFigures(s) {
 
 /**
  * A run as a transcript, as the Transcribe page keeps them (decision 654). lines and tr as in captionText; a line that
- * was not translated in time is left out of the translation. null when nothing was said.
+ * was not translated in time is left out of the translation. older: line number → { out, to, model }, the newest last:
+ * what was translated before the language was switched off or changed; it stands where tr has nothing. The language that
+ * is named is the last one that has a line. null when nothing was said.
  */
-export function captionRecord({ began, heard, lines, tr = new Map(), to = '', trModel = '', model = '', done = true }) {
+export function captionRecord({ began, heard, lines, tr = new Map(), older = new Map(), to = '', trModel = '', model = '', done = true }) {
   const pieces = [...(lines || [])].sort((a, b) => a.n - b.n).filter((l) => String(l.text || '').trim());
   if (!pieces.length) return null;
-  const out = to ? pieces.filter((l) => tr.get(l.n)?.out).map((l) => ({ start: l.start, end: l.end, language: '', text: tr.get(l.n).out })) : [];
+  const before = (l) => (older.get(l.n)?.to && older.get(l.n).out) || ''; // in a language nobody knows any more: left out
+  const now = (l) => (to && tr.get(l.n)?.out) || '';
+  const out = pieces.map((l) => ({ start: l.start, end: l.end, language: '', text: now(l) || before(l) })).filter((l) => l.text);
+  const by = pieces.some(now) ? { to, model: trModel } : [...older.values()].filter((t) => t.to).at(-1);
   const day = new Date(began).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   const spoken = pieces.map(({ start, end, language, text }) => ({ start, end, language, text }));
   return {
     id: `cap-${began}`, name: `Live captions, ${day}`, source: '', seconds: Math.max(Number(heard) || 0, spoken.at(-1).end), model, language: mainLanguage(spoken), kind: 'talk', words: '',
-    pieces: spoken, at: began, done, ...(out.length ? { translation: { to, model: trModel, text: transcriptText(out), pieces: out, at: began } } : {}),
+    pieces: spoken, at: began, done, ...(out.length ? { translation: { to: by.to, model: by.model || '', text: transcriptText(out), pieces: out, at: began } } : {}),
   };
 }
 

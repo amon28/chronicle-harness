@@ -45,4 +45,45 @@ describe('a stdio server removed or switched off (decision 505)', () => {
     await stopBridge(server, { exec });
     expect(cmds).toEqual([]); // once
   });
+  it('stops one that still ran when the app was opened again (decision 723)', async () => {
+    const server = { id: 'mcp_still', name: 'Files', transport: 'stdio', command: 'python3 s.py', bridgeSecret: 's' };
+    const real = globalThis.fetch;
+    globalThis.fetch = async () => new Response('{}', { status: 200 });
+    const cmds = [];
+    const exec = async (c) => (cmds.push(c), { output: '' });
+    try {
+      await ensureBridge(server, { exec });
+      expect(cmds).toEqual([]); // it runs already
+      await stopBridge(server, { exec });
+      expect(cmds[0]).toContain(`pkill -f 'mcp-bridge --port ${bridgePort(server)} '`);
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
+  it('one whose command was changed while it was starting is started with the new command', async () => {
+    const server = { id: 'mcp_edit', name: 'Files', transport: 'stdio', command: 'python3 old.py', bridgeSecret: 's' };
+    const real = globalThis.fetch;
+    const cmds = [];
+    let running = '';
+    globalThis.fetch = async (u, o) => new Response('{}', { status: !running ? 500 : o.headers.Authorization === `Bearer ${running}` ? 200 : 401 });
+    const exec = async (c) => {
+      cmds.push(c);
+      await new Promise((r) => setTimeout(r, 20));
+      running = /--secret '([^']+)'/.exec(c)?.[1] || running;
+      return { output: '' };
+    };
+    globalThis.__ocmShell = {};
+    try {
+      const one = ensureBridge(server, { exec, wait: 50 });
+      await new Promise((r) => setTimeout(r, 5));
+      Object.assign(server, { command: 'python3 new.py', bridgeSecret: 't' });
+      await ensureBridge(server, { exec, wait: 50 });
+      await one.catch(() => {});
+      expect(cmds.filter((c) => c.includes('new.py')).length).toBe(1);
+      expect(running).toBe('t');
+    } finally {
+      globalThis.fetch = real;
+      delete globalThis.__ocmShell;
+    }
+  });
 });

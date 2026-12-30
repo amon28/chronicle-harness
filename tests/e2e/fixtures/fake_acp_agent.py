@@ -11,12 +11,23 @@ import json, os, sys, threading, time, urllib.request, urllib.error
 # FAKE_ACP_STORE (decision 234): like Claude Code, sessions are kept on disk – a restarted agent can session/resume them
 STORE = os.environ.get("FAKE_ACP_STORE", "")
 USAGE_PLAIN = "Current session\n\u2588\u2588\u2588\u258c          27% used\nResets 11:59pm (UTC)\n\nCurrent week (all models)\n\u2588\u2588\u2588\u2588\u258c          44% used\nResets Dec 30, 5am (UTC)\n" 
+def opened(how):
+    """How a session was opened again, for a test to read."""
+    if STORE:
+        with open(STORE + ".opened", "a") as f:
+            f.write(how + "\n")
+
+
 def stored():
     try:
         with open(STORE) as f:
             return json.load(f)
     except (OSError, ValueError):
         return {}
+def new_id():
+    n = len(sessions) + len(stored()) + 1
+    while "s" + str(n) in sessions or "s" + str(n) in stored(): n += 1  # (after a restart a copy got the id of a stored session)
+    return "s" + str(n)
 def store(sid, s):
     if STORE:
         d = stored()
@@ -142,16 +153,22 @@ for line in sys.stdin:
     elif m.get("method") == "session/load":
         sid = m["params"]["sessionId"]
         old = stored().get(sid)
-        if not old:
+        opened("load")
+        if not old or os.path.exists(STORE + ".noload"):  # (.noload: a test wants every load to fail)
             send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32603, "message": "Session not found"}})
             continue
-        hist = sessions.get(sid, {}).get("hist", [])
-        sessions[sid] = {**old, "sets": [], "mcp": m["params"].get("mcpServers") or [], "meta": m["params"].get("_meta") or {}, "loaded": True, "hist": hist}
+        hist = sessions.get(sid, {}).get("hist") or old.get("hist") or []
+        # as claude-agent-acp 0.120: the replay is something shown – with each message's cursor and the one at the end – so
+        # the next prompt gets a cursor before it, as it does not after a resume (decision 705)
+        sessions[sid] = {**old, "sets": [], "mcp": m["params"].get("mcpServers") or [], "meta": m["params"].get("_meta") or {}, "loaded": True, "hist": hist, "unanchored": not hist}
         for h in hist:
             upd(sid, {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": h.get("text", "")}})
+            if h.get("cursor") and CURSORS: upd(sid, {"sessionUpdate": "cursor_update", "cursorId": h["cursor"], "anchor": {"type": "user_message", "messageId": "m", "position": "before"}, "capabilities": {"fork": {}}})
+        end_cursor(sid)
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"configOptions": config(sessions[sid])}})
     elif m.get("method") == "session/resume":
         sid = m["params"]["sessionId"]
+        opened("resume")
         old = stored().get(sid)
         if not old:
             send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32603, "message": "Session not found"}})
@@ -159,7 +176,7 @@ for line in sys.stdin:
         sessions[sid] = {**old, "sets": [], "mcp": m["params"].get("mcpServers") or [], "meta": m["params"].get("_meta") or {}, "resumed": True, "unanchored": True}
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"configOptions": config(sessions[sid])}})
     elif m.get("method") == "session/new":
-        sid = "s" + str(len(sessions) + len(stored()) + 1)
+        sid = new_id()
         sp = (m["params"].get("systemPrompt") or {})
         sessions[sid] = {"model": "default", "effort": "default", "sets": [], "sp": "".join(b.get("text", "") for b in sp.get("content", [])), "spmode": sp.get("mode", ""), "mcp": m["params"].get("mcpServers") or [], "meta": m["params"].get("_meta") or {}, "cwd": m["params"].get("cwd", "")}
         store(sid, sessions[sid])
@@ -167,7 +184,7 @@ for line in sys.stdin:
         # like claude-agent-acp after a session is set up: its slash commands
         send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "available_commands_update", "availableCommands": [{"name": "compact", "description": "Clear conversation history but keep a summary in context", "input": {"hint": "<optional custom summarization instructions>"}}, {"name": "review", "description": "Review a pull request"}, {"name": "add-dir", "description": "Add a new working directory", "input": {"hint": "<path>"}}]}}})
     elif m.get("method") == "session/fork":
-        src = sessions.get(m["params"]["sessionId"])
+        src = sessions.get(m["params"]["sessionId"]) or stored().get(m["params"]["sessionId"])  # (from its stored history, as the adapter: also one that is not open)
         hist = (src or {}).get("hist", [])
         # without a cursorId: the whole session (decision 389), as claude-agent-acp
         cid = m["params"].get("cursorId")
@@ -175,7 +192,7 @@ for line in sys.stdin:
         if src is None or at is None:
             send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32602, "message": "no such cursor"}})
             continue
-        sid = "s" + str(len(sessions) + len(stored()) + 1)
+        sid = new_id()
         sessions[sid] = {**src, "sets": [], "hist": hist[:at], "forkedFrom": m["params"]["sessionId"], "mcp": m["params"].get("mcpServers") or src.get("mcp", []), "closed": False, "unanchored": True}
         if m["params"].get("systemPrompt"):  # a copy starts with the prompt it is handed (decision 556)
             sessions[sid]["sp"] = "".join(b.get("text", "") for b in m["params"]["systemPrompt"].get("content", []))
@@ -183,6 +200,9 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": sid, "configOptions": config(sessions[sid])}})
     elif m.get("method") == "session/set_config_option":
         p = m["params"]; s = sessions[p["sessionId"]]
+        if p["configId"] == "model" and p["value"].endswith("-gone"):  # a model Claude Code does not have: refused as its adapter does (decision 736)
+            send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32602, "message": f"Invalid params: Invalid value for config option model: {p['value']}. Model '{p['value']}' not found"}})
+            continue
         s["model" if p["configId"] == "model" else "effort"] = p["value"]
         if p["configId"] == "model" and s["effort"] not in ["default"] + LEVELS.get(s["model"], []): s["effort"] = "default"
         s["sets"].append(p["configId"] + "=" + p["value"])
@@ -284,7 +304,7 @@ for line in sys.stdin:
             continue
         if last == "mcp-info" or "mcp-info" in text.split("\n"):  # (a roleplay's turn has its context after your words)
             s = sessions[sid]
-            chunk(sid, "servers: " + ",".join(x.get("name", "") + ":" + x.get("type", "stdio") for x in s["mcp"]) + " | meta: " + json.dumps(s["meta"].get("claudeCode", {}).get("options", {})) + " | cwd: " + s["cwd"] + " | sp: " + s["sp"][-160:])
+            chunk(sid, "servers: " + ",".join(x.get("name", "") + ":" + x.get("type", "stdio") for x in s["mcp"]) + " | meta: " + json.dumps(s["meta"].get("claudeCode", {}).get("options", {})) + " | cwd: " + s["cwd"] + " | sp: " + s["sp"][-600:])
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
             continue
         if "background text job" in sessions[sid]["sp"]:

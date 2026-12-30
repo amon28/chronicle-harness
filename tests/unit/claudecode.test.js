@@ -27,8 +27,9 @@ function fakeBin(root, { distro = 'alpine', nodeVersion = 'v22.11.0', authJson =
   };
   if (distro === 'alpine') put('apk', 'case "$1" in info) exit 1;; add) shift; echo "(fake apk) installing $*"; exit 0;; esac');
   else put('apt-get', `echo "(fake apt-get) $*"; echo "$*" >> "${root}/apt.log"; exit 0`);
-  // node: the version we choose; anything else goes to the real node (the status filter uses node -e)
-  put('node', `if [ "$1" = "--version" ]; then echo ${nodeVersion}; exit 0; fi\nexec ${process.execPath} "$@"`);
+  // node: the version we choose, to a script as well; anything else goes to the real node (the status filter uses node -e)
+  writeFileSync(join(root, 'version.cjs'), `Object.defineProperty(process, 'version', { value: '${nodeVersion}' });`);
+  put('node', `if [ "$1" = "--version" ]; then echo ${nodeVersion}; exit 0; fi\nexec ${process.execPath} -r ${join(root, 'version.cjs')} "$@"`);
   put('npm', `case "$1" in install) echo "(fake npm) $*"; echo "$*" >> "${root}/npm.log"; exit 0;; ls) echo "/usr/local/lib"; echo "└── ${ACP_PKG}@0.107.0"; exit 0;; esac`);
   put('claude', `case "$1" in --version) echo "2.1.325 (Claude Code)";; auth) echo '${authJson}';; esac`);
   put('claude-agent-acp', `exec python3 ${FAKE_AGENT}`);
@@ -238,6 +239,7 @@ describe('start and stop', () => {
     expect(cmd).toContain("N=''; command -v nice >/dev/null 2>&1 && N='nice -n 10'");
     expect(launch).toContain('setsid nohup $N python3 ');
     expect(() => startCmd({ secret: 'short' })).toThrow();
+    expect(launch).not.toContain('ACP_BRIDGE_GATHER='); // its text comes in the bridge's own steps
     // decision 289: Linux gets the phone's time zone when it has it; a strange name is never put in the command
     const secret2 = 'b'.repeat(24);
     expect(startCmd({ secret: secret2, tz: 'Asia/Manila' })).toContain("[ -f '/usr/share/zoneinfo/Asia/Manila' ] && export TZ='Asia/Manila'");

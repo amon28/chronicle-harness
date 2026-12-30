@@ -17,3 +17,4 @@ trap 'rm -rf "$OUT"' EXIT
 g++ -std=c++17 -O1 -o "$OUT/schedule_test" "$A/host-test/schedule_test.cpp" "$A/schedule.cpp" && "$OUT/schedule_test" # decision 541
 g++ -std=c++17 -O1 -I"$L/vendor" -I"$Q" -o "$OUT/anima_test" "$A/host-test/anima_test.cpp" "$A/pipeline.cpp" "$A/schedule.cpp" "$A/lora.cpp" "$A/diskcache.cpp" "$A/qnn.cpp" "$A/tokenize.cpp" "$L/src/unicode.cpp" "$L/src/unicode-data.cpp" -ldl -pthread
 "$OUT/anima_test" "$TOK/qwen_tokenizer.json" "$TOK/t5_tokenizer.json" "$A/host-test/fixture.json"
+JSON_INCLUDE="$PWD/$L/vendor" "$A/host-test/swap_test.sh" # the speed switch swap-one-piece

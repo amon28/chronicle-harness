@@ -6,6 +6,7 @@
 //             it is only hidden in what tools give back
 // The values are in the secure store (store.js) and in no backup made without keys (backup.js).
 import { Capacitor, CapacitorHttp, registerPlugin } from '@capacitor/core';
+import { bytesFromB64 } from './bytes64.js';
 
 export const KINDS = [
   ['api', 'API key – the app adds it to requests'],
@@ -24,10 +25,15 @@ const HEADERS_NO = /^(host|authorization|proxy-.*|cookie|connection|content-leng
 const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'];
 
 let keys = [];
+const gone = []; // deleted or given another value since the start: a request or a program under way may still hold the old one, so it stays hidden (decision 730)
 let masks = null;
+const said = new Map(); // "[key x]" → every value these words have stood for since the start
+const MASK = /\[(?:key |GitHub token\])/;
 /** The user's keys (settings.agentKeys, with their values): at start and after every change. */
 export function setAgentKeys(list) {
+  const had = keys;
   keys = Array.isArray(list) ? list : [];
+  gone.push(...had.filter((k) => k.value && ![...keys, ...gone].some((x) => x.value === k.value && (x.user || '') === (k.user || ''))));
   masks = null;
 }
 export const agentKeys = () => keys;
@@ -93,39 +99,90 @@ const b64 = (s) => {
   return btoa(bin);
 };
 const json = (s) => JSON.stringify(s).slice(1, -1);
+/** Every way a key's value may be written. */
+function masksOf(k, add) {
+  const v = String(k.value || '');
+  if (!v) return;
+  for (const f of [v, json(v), encodeURIComponent(v), encodeURIComponent(v).replace(/%20/g, '+'), new URLSearchParams([['', v]]).toString().slice(1), json(v).replace(/\//g, '\\/'), b64(v), b64(v).replace(/=+$/, ''), b64(v).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')]) add(f, k.name);
+  if (k.user) add(b64(`${k.user}:${v}`), k.name);
+  if (/\n/.test(v)) for (const line of v.split(/\r?\n/)) if (line.trim().length >= 16) add(line.trim(), k.name);
+}
 function maskList() {
   if (masks) return masks;
   const out = new Map();
   const add = (v, name) => v && v.length >= MIN_LEN && !out.has(v) && out.set(v, `[key ${name}]`);
-  for (const k of keys) {
-    const v = String(k.value || '');
-    if (!v) continue;
-    // a switched-off key is hidden too: a program may still hold it
-    for (const f of [v, json(v), encodeURIComponent(v), encodeURIComponent(v).replace(/%20/g, '+'), new URLSearchParams([['', v]]).toString().slice(1), json(v).replace(/\//g, '\\/'), b64(v), b64(v).replace(/=+$/, ''), b64(v).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')]) add(f, k.name);
-    if (k.user) add(b64(`${k.user}:${v}`), k.name);
-    if (/\n/.test(v)) for (const line of v.split(/\r?\n/)) if (line.trim().length >= 16) add(line.trim(), k.name);
-  }
+  for (const k of keys) masksOf(k, add); // a switched-off key is hidden too: a program may still hold it
   for (const v of own) if (v.secret) for (const f of [v.value, b64(v.value), b64(v.value).replace(/=+$/, '')]) add(f, v.name);
+  for (const k of gone) masksOf(k, add);
+  if (github) masksOf({ name: '', value: github }, (v) => v.length >= MIN_LEN && !out.has(v) && out.set(v, '[GitHub token]'));
+  for (const [v, to] of out) said.set(to, (said.get(to) || new Set()).add(v));
   // longest first: one value may be part of another
   return (masks = [...out].sort((a, b) => b[0].length - a[0].length));
 }
+const anyKeys = () => !!(keys.length || own.length || gone.length || github);
+let github = ''; // the sign-in the shell holds as a file: a copy of it read by another tool, or in base64, showed it (decision 768)
+export function hideGithub(token) {
+  if (github && token && token !== github) gone.push({ name: 'GitHub', value: github }); // renewed or replaced: what runs may still hold the old one
+  github = String(token || '');
+  masks = null;
+}
 /** Text for a model, the log or the screen: a saved value (also as base64 or URL-encoded) shows as [key name]. */
 export function maskKeys(text) {
-  if (typeof text !== 'string' || !(keys.length || own.length)) return text;
+  if (typeof text !== 'string' || !anyKeys()) return text;
   let s = text;
   for (const [v, to] of maskList()) if (s.includes(v)) s = s.split(v).join(to);
   return s;
 }
+/**
+ * …and back, in a file that holds the value: a model that reads "[key x]" there and saves the file again would have put
+ * these words in the value's place (decision 768). Only what `held` (the file as it is) has in it already. Where the
+ * words stand for more than one thing there (a key in two forms, or a text that has just these words), each line that
+ * is as the model saw it gets its own back; for another line nothing is guessed: it throws, and nothing is written.
+ */
+export function unmaskIn(text, held) {
+  if (typeof text !== 'string' || !held || !anyKeys() || !MASK.test(text)) return text;
+  const there = maskList().filter(([v]) => held.includes(v));
+  let s = text;
+  for (const to of new Set([...there.map(([, x]) => x), ...said.keys()])) {
+    if (!s.includes(to)) continue;
+    const now = there.some(([, x]) => x === to); // a key renamed, or a token renewed, since the model read it: by the words it saw then
+    const what = new Set();
+    let rest = held;
+    for (const [v, x] of there) {
+      if (!rest.includes(v)) continue; // only as a part of a longer one
+      if (now ? x === to : said.get(to).has(v)) what.add(v);
+      rest = rest.split(v).join('\0');
+    }
+    if (what.size && rest.includes(to)) what.add(to); // the file has the words themselves too
+    if (what.size === 1) s = s.split(to).join([...what][0]);
+    else if (what.size) {
+      const was = new Map(); // a line as it was shown → what it is
+      for (const l of held.split(/\r?\n/)) {
+        const shown = maskKeys(l).trimEnd();
+        if (shown !== l.trimEnd() || l.includes(to)) was.set(shown, was.has(shown) && was.get(shown) !== l ? null : l); // null: two lines that look the same
+      }
+      s = s.split('\n').map((l) => {
+        if (!l.includes(to)) return l;
+        const real = was.get(maskKeys(l).trimEnd()); // (another of its keys may be back in it by now)
+        if (real == null) throw new Error(`Nothing was changed: "${to}" stands for a saved key that you do not see, and in this file for more than one thing, so it is not clear what belongs in the line "${maskKeys(l).trim().slice(0, 120)}". Leave the lines with ${to} exactly as they are (edit_file on the other lines), or tell the user.`);
+        return real + (l.endsWith('\r') ? '\r' : '');
+      }).join('\n');
+    }
+  }
+  return s;
+}
+/** Edits as the model wrote them, where the file holds a saved key it only saw as "[key x]" (decision 768). */
+export const realEdits = (edits, held) => edits.map((e) => ({ ...e, old_text: unmaskIn(e?.old_text ?? e?.old, held), new_text: unmaskIn(e?.new_text ?? e?.new, held) }));
 /** The same for everything a tool gives back except pictures and files (bytes). */
 export function maskDeep(x, depth = 0) {
   if (typeof x === 'string') return maskKeys(x);
-  if (!(keys.length || own.length) || !x || typeof x !== 'object' || depth > 8 || ArrayBuffer.isView(x) || x instanceof ArrayBuffer) return x;
+  if (!anyKeys() || !x || typeof x !== 'object' || depth > 8 || ArrayBuffer.isView(x) || x instanceof ArrayBuffer) return x;
   if (Array.isArray(x)) return x.map((v) => maskDeep(v, depth + 1));
   if (Object.getPrototypeOf(x) !== Object.prototype) return x;
   return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, maskDeep(v, depth + 1)]));
 }
 export function maskResult(res) {
-  if (!res || !(keys.length || own.length)) return res;
+  if (!res || !anyKeys()) return res;
   return { ...res, result: maskDeep(res.result), ...(res.display ? { display: maskDeep(res.display) } : {}) };
 }
 
@@ -134,6 +191,7 @@ const shq = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
 const envKeys = (agents) => keys.filter((k) => k.kind === 'env' && usable(k) && ENV_NAME.test(k.name) && !ENV_NO.test(k.name) && !/\0/.test(k.value) && (!agents || (k.agents && !AGENT_NO.test(k.name))));
 /** The variables Claude Code, Antigravity and Codex start with: only the ones the user ticked for them. */
 export const agentEnvLines = () => exportLines(envKeys(true));
+export const agentEnv = () => Object.fromEntries(envKeys(true).map((k) => [k.name, k.value]));
 /** Takes out what an earlier run of these lines put in, then sets the variables. In no file and no process's arguments. */
 function exportLines(list) {
   return ['for _k in $OCM_KEY_NAMES; do unset "$_k"; done; unset _k OCM_KEY_NAMES', ...list.map((k) => `export ${k.name}=${shq(k.value)}`), ...(list.length ? [`export OCM_KEY_NAMES='${list.map((k) => k.name).join(' ')}'`] : [])];
@@ -163,7 +221,7 @@ export async function syncShellKeys(exec, shellId) {
 // ---------- the request ----------
 let goStream = null;
 const nativePublic = (url) => (goStream ||= registerPlugin('GoStream')).checkPublic({ url });
-const bytesOf = (b) => Uint8Array.from(atob(String(b || '').replace(/\s+/g, '')), (c) => c.charCodeAt(0));
+const bytesOf = (b) => bytesFromB64(String(b || '').replace(/\s+/g, ''));
 /** One request, no redirect followed. → { status, headers, text | bytes } */
 async function sendOnce(url, method, headers, body, timeoutMs) {
   if (globalThis.__ocmKeyHttp) return globalThis.__ocmKeyHttp(url, method, headers, body);

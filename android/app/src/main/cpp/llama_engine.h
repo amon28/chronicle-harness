@@ -48,6 +48,9 @@ struct LoadOpts {
     // job the driver refused, Gemma 4's 512-wide heads), the next try there goes without it – and with a 16-bit memory,
     // which attention without it needs
     bool no_fa = false;
+    // on the GPU or the NPU: Gemma 4's per-layer table is read from the file as needed, not copied into memory. Off until
+    // it was tried on a phone; a model without such a table loads the same either way
+    bool lazy_table = false;
     uint64_t ram = 0; // the phone's RAM in bytes, for runs_from_storage (decision 436); 0: read from the system
 };
 
@@ -80,6 +83,9 @@ struct GenOpts {
     // tokens the MTP head guesses ahead this time (up to LoadOpts.draft): 0 = off. Whether it is faster depends on
     // the phone, so the app measures it (the Models sheet's speed test) and passes what won.
     int draft = 0;
+    // the head runs only as often as that. false: as often as LoadOpts.draft and the rest thrown away, as it did before.
+    // Only the checks set it: the app has no switch for it until research/bench/guess-count/switch.patch is applied
+    bool draft_exact = true;
     // tokens a guess from the chat may give this time (decision 349; up to LoadOpts.ngram): 0 = off
     int ngram = 0;
     // a one-off request beside the chat (a title, a memory note…): the chat's memory is set aside and put back after,
@@ -96,8 +102,12 @@ void free_engine(Engine *e);
 void cancel(Engine *e);
 /** Clears an earlier Stop before a request: called when the request is taken up, so a Stop after it is not lost. */
 void arm(Engine *e);
-/** The threads that write the reply, without loading the model again (the speed test tries a few – decision 344). */
-void set_threads(Engine *e, int n_threads);
+/**
+ * The threads that write the reply, without loading the model again (the speed test tries a few – decision 344).
+ * n_threads_batch: also those that read the chat, as load() takes them (another count in the model's settings, decision
+ * 685); 0 leaves them. Between two replies only.
+ */
+void set_threads(Engine *e, int n_threads, int n_threads_batch = 0);
 /**
  * The chat → a reply, streamed in whole UTF-8 characters; returns a JSON object of figures (or {"error":…}).
  * A chat that ends on the model's own message continues that message (the template's continuation), not a new one.
@@ -115,6 +125,17 @@ void set_vision(Engine *e, const std::string &mmproj_path);
 void keep_in(Engine *e, const std::string &dir);
 /** Keeps the chat in memory now; false: nothing worth keeping, no room, or it is kept already. */
 bool keep(Engine *e);
+/**
+ * The same in two halves (decision 690), to let the model go between them: the first writes the files and needs the
+ * engine, the second checks them, waits until they are on the storage and only then lets the copy from before go. Until
+ * then no other engine gets at the folder, so the second has to follow, on the same thread; ended in between, the copy
+ * from before is still there. null: as keep()'s false.
+ */
+struct Keeping;
+Keeping *keep_begin(Engine *e);
+bool keep_end(Keeping *k);
+/** Every chat kept in this folder goes; a save under way in this process is waited for. Not for the main thread. */
+void forget_kept(const std::string &dir);
 /** The chat in memory is not to be kept (it may be one just deleted). */
 void keep_not(Engine *e);
 /** {"desc","ctxTrain","params","template","mtp","memory","backend"} */
@@ -152,5 +173,12 @@ bool runs_from_storage(uint64_t file_bytes, uint64_t ram_bytes);
  * GPU 1.15 times that and 512 MB; on the NPU twice that and 1 GB (see llama_engine.cpp).
  */
 double device_need_bytes(size_t on_dev, bool npu);
+/**
+ * What the phone must have free for that, with the bytes of tables copied into its memory beside (0: read from the file).
+ * left: the bytes of a table asked for in the file; the NPU's sum was measured with it copied, and goes down by it.
+ */
+double phone_need_bytes(size_t on_dev, size_t copied, bool npu, size_t left = 0);
+/** For the checks: what the phone says it has free, in bytes (0: it is asked). */
+extern size_t mem_available_said;
 
 } // namespace chronicle

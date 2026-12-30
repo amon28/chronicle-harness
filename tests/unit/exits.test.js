@@ -34,6 +34,37 @@ describe('exitNotes', () => {
     expect(exitNotes({ exits: [{ at: 9, reason: 2, status: 9, importance: 125 }] }, 0, fmt).notes[0]).toBe('Chronicle stopped at T9: it was killed (signal 9) – on many phones that is Android freeing memory. It was in the background, with its notification.');
   });
 
+  it("a kill by Android 17's memory limit is named, by its reason or by its words, with what helps", () => {
+    const say = (e, llama, dream) => exitNotes({ exits: [{ at: 9, status: 0, importance: 125, rssKb: 4404019, pid: 7, ...e }], llama, dream }, 0, fmt);
+    const off = ' Android allows an app less memory while it is not on the screen.';
+    const smaller = ' A smaller on-device model needs less.';
+    const sooner = ' Models › Keep a model loaded after its reply can let it go sooner.';
+    const text = `Chronicle stopped at T9: Android closed it because it used more memory than Android allows one app. It was in the background, with its notification and held 4.2 GB. Android: MemoryLimiter:AnonSwap.${off}`;
+    expect(say({ reason: 17, desc: 'MemoryLimiter:AnonSwap' }).notes).toEqual([text]);
+    expect(say({ reason: 13, desc: 'MemoryLimiter:AnonSwap' }).notes).toEqual([text]); // before 17 QPR2
+    expect(say({ reason: 17 }).notes[0]).toBe(text.replace(' Android: MemoryLimiter:AnonSwap.', ''));
+    // said at once when an on-device model was working
+    const gemma = { pid: 7, model: 'Gemma', where: 'cpu', phase: 'writing' };
+    const r = say({ reason: 17 }, [gemma]);
+    expect(r.told).toEqual(['Chronicle closed while Gemma was writing its reply on the CPU: Android closed it because it used more memory than Android allows one app (the app held 4.2 GB). More in the error log.']);
+    expect(r.notes[0]).toContain('The on-device model Gemma was writing its reply on the CPU.');
+    // only what fits: the off-screen limit when it was off the screen, a smaller model when one was there, and letting it
+    // go sooner when it only lay in memory
+    const ends = (e, l, dream) => say({ reason: 17, ...e }, l, dream).notes[0].replace(/^.*?held 4\.2 GB\./, '');
+    expect(ends({}, [gemma])).toBe(` The on-device model Gemma was writing its reply on the CPU.${off}${smaller}`);
+    expect(ends({ importance: 100 }, [gemma])).toBe(` The on-device model Gemma was writing its reply on the CPU.${smaller}`);
+    expect(ends({ importance: 400 }, [{ ...gemma, phase: 'in memory' }])).toBe(` The on-device model Gemma was in memory on the CPU, not working.${off}${smaller}${sooner}`);
+    expect(ends({ importance: 100 })).toBe(''); // no model of the app's: a Linux build, say
+    expect(ends({ importance: 200 })).toBe(''); // still visible, behind a dialog of another app
+    expect(ends({ importance: 100 }, [{ ...gemma, pid: 8 }])).toBe(''); // another process's model
+    expect(ends({ importance: 100 }, [], [{ pid: 7, model: 'Anima', phase: 'drawing' }])).toBe(' The image engine was drawing with Anima.');
+    // OTHER for another reason, and another reason with such words, stay as they were
+    expect(say({ reason: 13, desc: 'too many cached' }).notes[0]).toBe('Chronicle stopped at T9: it stopped (Android gave no reason). It was in the background, with its notification and held 4.2 GB. Android: too many cached');
+    expect(say({ reason: 3, desc: 'MemoryLimiter' }).notes[0]).toContain('Android closed it to free memory');
+    // the speech helper let go for memory is still nothing to report
+    expect(say({ reason: 17, process: 'dev.chronicle.app:hear' }).notes).toEqual([]);
+  });
+
   // decision 411: the Java stack trace the app noted goes with Android's "it crashed"
   const npe = [
     'java.lang.RuntimeException: java.lang.NullPointerException: Attempt to get length of null array',

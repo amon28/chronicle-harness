@@ -8,6 +8,37 @@ import { cardPicHtml } from './cardpics.js';
 import { webAddress, webAddresses } from './webpics.js';
 import { POINT_SCRIPT } from './pointpage.js';
 import { plainFences } from './userfence.js';
+import { speedSwitch } from './speedswitch.js';
+
+const keepMath = speedSwitch({ id: 'keep-math', group: 'chats', name: 'Keep drawn formulas while a reply is written' });
+/** A Map of the results used last: at most `items` of them, and `chars` characters of keys and HTML in all. */
+export function lastUsed(items, chars) {
+  const all = new Map();
+  let size = 0;
+  const drop = (key) => {
+    size -= key.length + (all.get(key)?.html.length || 0);
+    all.delete(key);
+  };
+  return {
+    get(key) {
+      const v = all.get(key);
+      if (v !== undefined) {
+        all.delete(key);
+        all.set(key, v);
+      }
+      return v;
+    },
+    set(key, v) {
+      if (all.has(key)) drop(key);
+      all.set(key, v);
+      size += key.length + (v?.html.length || 0);
+      while (all.size > items || size > chars) drop(all.keys().next().value);
+    },
+    get count() {
+      return all.size;
+    },
+  };
+}
 
 marked.setOptions({ gfm: true, breaks: true });
 // a picture kept from a character's text (decision 430): drawn from the app's store by hydrateRich – a card-pic: address
@@ -259,27 +290,35 @@ function previewDocRaw(lang, code) {
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body>${code}</body></html>`;
 }
 
-function highlight(codeEl, lang, allowAuto) {
-  const text = codeEl.textContent;
+// A reply's code box was coloured when it closed, on every update until its paragraph was finished, and once more at
+// the end of the reply: the same text in the same language gives the same colours.
+const codeSeen = lastUsed(60, 4e6);
+/** → { html, name: the language }, null when it stays plain */
+export function colouredCode(text, lang, allowAuto) {
   const name = ALIASES[lang] || lang;
+  const auto = !lang && allowAuto && text.length < 6000;
+  if (!auto && !(name && hljs.getLanguage(name))) return null;
+  const key = `${auto ? '' : name}\n${text}`;
+  let c = codeSeen.get(key);
+  if (c !== undefined) return c;
+  if (auto) {
+    const r = hljs.highlightAuto(text);
+    c = r.relevance >= 5 ? { html: r.value, name: r.language } : null;
+  } else c = { html: hljs.highlight(text, { language: name, ignoreIllegals: true }).value, name };
+  codeSeen.set(key, c);
+  return c;
+}
+
+function highlight(codeEl, lang, allowAuto) {
   try {
-    if (name && hljs.getLanguage(name)) {
-      codeEl.innerHTML = hljs.highlight(text, { language: name, ignoreIllegals: true }).value;
-      codeEl.classList.add('hljs');
-      return name;
-    }
-    if (!lang && allowAuto && text.length < 6000) {
-      const r = hljs.highlightAuto(text);
-      if (r.relevance >= 5) {
-        codeEl.innerHTML = r.value;
-        codeEl.classList.add('hljs');
-        return r.language;
-      }
-    }
+    const c = colouredCode(codeEl.textContent, lang, allowAuto);
+    if (!c) return '';
+    codeEl.innerHTML = c.html;
+    codeEl.classList.add('hljs');
+    return c.name;
   } catch {
-    /* leave plain */
+    return ''; // leave plain
   }
-  return '';
 }
 
 // ---------- HTML-styled text (character cards often have a designed description / greeting) ----------
@@ -532,6 +571,40 @@ export function renderUserText(text, opts) {
 
 // ---------- lazy rendering of math (KaTeX) and diagrams (Mermaid) ----------
 let katexP, mermaidP;
+let katex = null; // once it is loaded
+const texSeen = lastUsed(1000, 4e6);
+const texKey = (tex, block) => (block ? 'b' : 'i') + tex;
+function texHtml(tex, block) {
+  const keep = tex != null && keepMath(); // HTML in a reply can have the class without a formula
+  const seen = keep && texSeen.get(texKey(tex, block));
+  if (seen) return seen.html;
+  const html = katex.renderToString(tex, { displayMode: block, throwOnError: false, strict: 'ignore' });
+  if (keep) texSeen.set(texKey(tex, block), { html });
+  return html;
+}
+// a formula as renderMarkdown gives it (mathEl, after the sanitizer). In the HTML's text a < is always written &lt;, and
+// in an attribute a " is &quot;, so this finds elements only.
+const MATH_RX = /<(span|div) class="math( math-block)?" data-tex="([^"]*)">[^<]*<\/\1>/g;
+const ENTITY = { '&amp;': '&', '&quot;': '"', '&lt;': '<', '&gt;': '>', '&nbsp;': '\u00a0' };
+/**
+ * renderMarkdown's HTML with its formulas drawn, as hydrateRich leaves them. A reply being written is built anew on
+ * every update, and without this each formula in its last paragraph went back to its TeX and was drawn again.
+ * The ones drawn before are put in, and up to `fresh` new ones; the rest wait for hydrateRich, so that opening a chat
+ * full of formulas shows its text first. Only for a box that hydrateRich goes over (core.js), and not for a previewed
+ * .md file: that has no KaTeX styles.
+ */
+export function drawnMath(html, fresh = 0) {
+  if (!katex || !html.includes(' data-tex="') || !keepMath()) return html;
+  return html.replace(MATH_RX, (whole, tag, block, attr) => {
+    const tex = attr.replace(/&(?:amp|quot|lt|gt|nbsp);/g, (e) => ENTITY[e]);
+    if (!texSeen.get(texKey(tex, !!block)) && fresh-- <= 0) return whole;
+    try {
+      return `<${tag} class="math${block || ''}" data-tex="${attr}" data-done="1">${texHtml(tex, !!block)}</${tag}>`;
+    } catch {
+      return whole; // hydrateRich leaves its TeX
+    }
+  });
+}
 const svgCache = new Map();
 let mermaidN = 0;
 export const darkMode = () => {
@@ -583,12 +656,12 @@ export async function hydrateRich(root) {
   const maths = root.querySelectorAll('.math:not([data-done])');
   if (maths.length) {
     katexP ||= Promise.all([import('katex'), import('katex/dist/katex.min.css')]).then(([k]) => k.default);
-    const katex = await katexP;
+    katex = await katexP;
     for (const m of maths) {
       if (m.dataset.done) continue;
       m.dataset.done = '1';
       try {
-        m.innerHTML = katex.renderToString(m.dataset.tex, { displayMode: m.classList.contains('math-block'), throwOnError: false, strict: 'ignore' });
+        m.innerHTML = texHtml(m.dataset.tex, m.classList.contains('math-block'));
       } catch {
         /* leave the TeX source */
       }

@@ -64,10 +64,20 @@ public class AnimaTurboTest {
     public void onlyAnEndForMemoryTurnsItOff() {
         assertTrue(AnimaTurbo.memoryEnd(GpuExit.LOW_MEMORY, 0));
         assertTrue("the low-memory killer as some phones report it", AnimaTurbo.memoryEnd(GpuExit.SIGNALED, GpuExit.SIGKILL));
+        assertTrue("over Android 17's memory limit for one app", AnimaTurbo.memoryEnd(17, 0));
         assertTrue("no record (Android 10 and older)", AnimaTurbo.memoryEnd(null, 0));
         assertFalse("swiped away", AnimaTurbo.memoryEnd(GpuExit.USER_REQUESTED, 0));
         assertFalse(AnimaTurbo.memoryEnd(GpuExit.CRASH_NATIVE, 6));
         assertFalse(AnimaTurbo.memoryEnd(GpuExit.SIGNALED, 11));
         assertFalse(AnimaTurbo.memoryEnd(GpuExit.PACKAGE_UPDATED, 0));
+        assertTrue("the same before 17 QPR2", AnimaTurbo.memoryEnd(GpuExit.reasonOf(GpuExit.OTHER, "MemoryLimiter:AnonSwap"), 0));
+        assertFalse("OTHER alone says nothing about memory", AnimaTurbo.memoryEnd(GpuExit.OTHER, 0));
+    }
+
+    @Test
+    public void theSwapIsAskedOnlyWithItsSwitchOn() throws Exception {
+        JSONObject off = AnimaTurbo.withSwap(LocalDreamPlugin.turboRequest("a cat", 768, 768, 8, 3, "euler", false, 0), false);
+        assertFalse(off.has("swapOne")); // the request as it was before the switch
+        assertTrue(AnimaTurbo.withSwap(LocalDreamPlugin.turboRequest("a cat", 768, 768, 8, 3, "euler", false, 0), true).getBoolean("swapOne"));
     }
 }

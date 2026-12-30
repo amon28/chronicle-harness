@@ -6,11 +6,14 @@ import { art } from '../store.js';
 import { setPicImg } from '../picstore.js';
 import { expandMacros } from '../rp.js';
 import { loraLabel } from '../loras.js';
+import { personaLine, readable } from '../readable.js';
 import { portraitKey, moodsOf } from '../rpmoods.js';
 import { lastMention, mentionMatcher, nameForms } from '../storypeople.js';
 import { $, chatPersona, convIsRp, el, groupMembers, hooks, iconOnly, pref, state, toast, userPersona } from './core.js';
 import { openImageViewer } from './extras.js';
 import { drawWho } from './rppics-ui.js';
+import { wearKey } from '../rppics.js';
+import { wearPick, whoWears } from './wear-ui.js';
 
 const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 
@@ -112,7 +115,7 @@ function build() {
   let x0 = null;
   let y0 = 0;
   panel.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('button,input,.who-moods')) return;
+    if (e.target.closest('button,input,select,.who-moods')) return;
     x0 = e.clientX;
     y0 = e.clientY;
   });
@@ -186,7 +189,7 @@ async function openWho(key) {
   hero.append(img, el('div', 'who-initial', (who.name || '?').slice(0, 1).toUpperCase()));
   const cap = el('div', 'who-cap');
   cap.append(el('h2', null, who.name));
-  const sub = who.kind === 'char' ? clean(who.persona.description).slice(0, 80) : who.kind === 'cast' ? (who.row.aliases?.length ? `Also called ${who.row.aliases.join(', ')}` : who.persona.name) : '';
+  const sub = who.kind === 'char' ? personaLine(who.persona, { max: 80, user: userPersona(conv)?.name || 'User' }) : who.kind === 'cast' ? (who.row.aliases?.length ? `Also called ${who.row.aliases.join(', ')}` : who.persona.name) : '';
   if (sub) cap.append(el('div', 'who-sub', sub));
   hero.append(cap);
   body.append(hero);
@@ -248,11 +251,17 @@ async function openWho(key) {
     tags.slice(0, 24).forEach((t) => chips.append(el('span', 'who-chip', t)));
     body.append(chips);
   }
+  // what they wear in pictures now (decision 753)
+  const wears = who.kind !== 'lore' && whoWears(conv).find((p) => wearKey(p) === wearKey({ id: who.persona.id, cast: who.kind === 'cast' ? who.row.name : '' }));
+  if (wears) {
+    head('👗 Wears');
+    body.append(wearPick(conv, wears));
+  }
   // what the card, your persona or the lorebook says of them
   const about = who.kind === 'char' ? who.persona.card?.description || who.persona.description || who.persona.prompt : who.kind === 'me' ? who.persona.description : who.kind === 'lore' ? who.entry.content : '';
   if (clean(about)) {
     head('About');
-    const full = macro(about, conv, who.name).trim();
+    const full = readable(macro(about, conv, who.name), { max: 20000, lines: true }); // decision 747
     const p = el('p', 'who-about', cut(full, 420));
     body.append(p);
     if (full.length > 420) {
@@ -289,7 +298,7 @@ async function openWho(key) {
   body.append(dl);
   // draw them now; edit their look
   const acts = el('div', 'who-acts');
-  if (hooks.canMakeImage?.() && tags.length) {
+  if (hooks.canMakeImage?.() && (tags.length || wears)) {
     const d = el('button', 'primary-btn who-draw', '🎨 Draw them');
     d.type = 'button';
     d.onclick = async () => {

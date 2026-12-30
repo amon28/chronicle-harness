@@ -10,8 +10,10 @@ import { bridgeBytes } from './bridgebytes.js';
 import { PIN_VH, UNPIN_VH, FREEZE_WINDOW, THAW_WINDOW } from './vhpin.js';
 import { PAGE_SCRIPT } from './pagescript.js';
 import { readAll } from './readall.js';
+import { speedOn } from './speedswitch.js';
 import { effectOf, sameText, challengeOf } from './browsereffect.js';
 import { workspaceTarget, serveWorkspace, isSiteUrl, isLoopbackUrl, siteOrigin, SITE_PROBE } from './siteserve.js';
+import { b64FromBytes, bytesFromB64 } from './bytes64.js';
 
 export { PAGE_SCRIPT };
 
@@ -53,7 +55,8 @@ export const onBrowserChange = (f) => { listeners.add(f); };
 /** The native browser for one chat: every call carries the chat's id so each chat gets its own WebView. */
 // tabs, real keys, request routes, the cookie jar and HTTP sign-in (decision 211)
 // …and the console as Android saw it (decision 273)
-const OPTIONAL = ['key', 'tabs', 'switchTab', 'closeTab', 'route', 'cookieJar', 'httpCredentials', 'console'];
+// …and what the phone's connection can do now (decision 697)
+const OPTIONAL = ['key', 'tabs', 'switchTab', 'closeTab', 'route', 'cookieJar', 'httpCredentials', 'console', 'netWhy'];
 const bind = (raw, id) => {
   if (!raw) return raw;
   const w = (m) => (o = {}) => raw[m]({ ...o, id });
@@ -103,6 +106,33 @@ export async function pageProblem(api) {
   if (/^(webpage not available|this site can.t be reached|this page isn.t working)$/i.test(String(st?.title || '').trim())) return `the browser is showing its own error page ("${st.title}")`;
   return null;
 }
+
+/**
+ * Why a page did not come, by what the phone knows about its connection now (decision 697): no network, a Wi-Fi login page
+ * that waits, a name that is not found. → a sentence without its full stop, or ''
+ */
+async function netWhy(api, url) {
+  let host = '';
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    return '';
+  }
+  if (isSiteUrl(url) || isLoopbackUrl(url) || !api.netWhy) return '';
+  const n = await Promise.race([Promise.resolve(api.netWhy({ host })).catch(() => null), sleep(8000).then(() => null)]);
+  if (!n || typeof n !== 'object') return '';
+  if (n.online === false) return 'the phone has no internet connection now';
+  if (n.login) return 'the Wi-Fi the phone is on has a login page that waits: the user has to sign in to this Wi-Fi first (Android shows a notification for it), or switch to mobile data';
+  if (n.found === false) return Number(n.ms) > 2500 ? `the name ${host} was not found: the name servers of the network the phone is on did not answer in ${Math.round(n.ms / 1000)} s – that is the network, not the address` : `the phone did not find the name ${host} (a typo in the address, or this network's name servers do not know it)`;
+  if (n.valid === false) return 'the phone is on a network, but Android says there is no internet behind it';
+  return n.found ? `the name ${host} was found, but nothing came from the site` : '';
+}
+/** Which document the page is, as a number: another one after a page was loaded. null: it does not say. */
+const docOf = async (api) => {
+  const t = await probe(api.eval({ js: 'performance.timeOrigin' }));
+  const n = parse(t?.value);
+  return typeof n === 'number' ? n : null;
+};
 
 /**
  * Why something failed, and on whose side: bad input, the network or the site, the page itself, a timeout, the phone's
@@ -383,7 +413,7 @@ globalThis.__ocmCaptureCut = async (id, full) => {
   const api = browserFor(id);
   const c = await captureFrame(api, { full });
   const cb = await contentBottom(api);
-  const bytes = Uint8Array.from(atob(c.shot.base64), (x) => x.charCodeAt(0));
+  const bytes = bytesFromB64(c.shot.base64);
   const px = cb?.w ? Math.ceil(cb.b * pxPerCss(c.shot, cb.w)) : 0;
   const cut = await cropToContent(bytes, c.shot.height, px);
   const k = pxPerCss(c.shot, cb?.w) || 1;
@@ -511,11 +541,6 @@ async function settleNav(api, ms, S) {
 }
 const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', pdf: 'application/pdf', txt: 'text/plain', md: 'text/markdown', csv: 'text/csv', json: 'application/json', html: 'text/html', zip: 'application/zip', mp3: 'audio/mpeg', wav: 'audio/wav', mp4: 'video/mp4', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
 const mimeFor = (p) => MIME[String(p).split('.').pop().toLowerCase()] || 'application/octet-stream';
-function bytesToB64(u8) {
-  let s = '';
-  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
-  return btoa(s);
-}
 /** The page-side switch for how alert/confirm/prompt are answered. */
 const dialogSet = (d) => `(window.__ocmDialogMode=${JSON.stringify(d.mode)},window.__ocmPromptText=${d.text == null ? 'null' : JSON.stringify(d.text)},"ok")`;
 const T = (a) => JSON.stringify({ id: a.id ?? null, selector: a.selector || null, nth: a.nth ?? 0, ...(a.has_text != null && a.has_text !== '' ? { has_text: String(a.has_text) } : {}) });
@@ -569,6 +594,16 @@ function statusNotes(st, S) {
 }
 
 /** run in the page, throw if the page threw */
+/** wait_ms: the page has to go on by itself meanwhile, so it is asked something now and then, which keeps a page that may
+ * rest (src/browserrest.js) awake and drawn at full speed. Without that switch: a plain wait. */
+export const waitAwake = async (api, ms) => {
+  const end = Date.now() + Math.min(15000, ms);
+  while (speedOn('browser-rest') && end - Date.now() > 900) {
+    Promise.resolve(api.eval({ js: '1' })).catch(() => {}); // not waited for: a page in the middle of a load may never answer
+    await sleep(900);
+  }
+  await sleep(Math.max(0, end - Date.now()));
+};
 const pg = async (api, expr) => {
   const r = await run(api, expr);
   if (r?.__error) throw new Error(r.__error);
@@ -719,7 +754,7 @@ async function pageDownloads(api, ctx) {
     const d = got[k];
     if (d.state === 'done' && ctx.saveDownload) {
       const b64 = await run(api, `JSON.stringify(window.__ocmDownloads[${k}].b64||'')`).catch(() => '');
-      const bytes = Uint8Array.from(atob(String(b64 || '')), (c) => c.charCodeAt(0));
+      const bytes = bytesFromB64(String(b64 || ''));
       lines.push(`The page downloaded ${JSON.stringify(d.name)} (${d.size} bytes) – saved as ${ctx.saveDownload(d.name, bytes)}.`);
     } else if (d.state === 'done') lines.push(`The page downloaded ${JSON.stringify(d.name)} (${d.size} bytes), but there is no workspace to save it in.`);
     else lines.push(`The page tried to download ${JSON.stringify(d.name)} but it failed (${d.state === 'fetching' ? 'still loading after 5 s' : d.error}).`);
@@ -764,10 +799,7 @@ export function dataUrlFile(url) {
   let base64;
   if (b64) base64 = m[2].replace(/\s+/g, '');
   else {
-    const bytes = new TextEncoder().encode(decodeURIComponent(m[2]));
-    let t = '';
-    for (let i = 0; i < bytes.length; i += 32768) t += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
-    base64 = btoa(t);
+    base64 = b64FromBytes(new TextEncoder().encode(decodeURIComponent(m[2])));
   }
   return { status: 200, mime: meta[0].trim() || 'text/plain', url: '', base64 };
 }
@@ -1109,6 +1141,10 @@ async function runBrowserNow(args, ctx, gen) {
     if (msg === STOPPED || !live()) throw e;
     const action = String(args.action || 'browser action');
     const { side, why } = explainFailure(msg, { site: !!S.site, loopback: !!S.loopback });
+    if (action === 'open' && /net::ERR_(NAME|INTERNET|NETWORK|ADDRESS|CONNECTION|TIMED|EMPTY|CERT|SSL)/.test(msg)) {
+      const net = await netWhy(api, String(args.url || ''));
+      if (net) N.note = `${N.note}What the phone says now: ${net}.`;
+    }
     const soFar = side === 'bad input' || side === 'not available' ? '' : await pageSoFar(api).catch(() => '');
     throw new Error([`${action} failed (${side}): ${why}`, soFar, N.note.trim()].filter(Boolean).join('\n'));
   }
@@ -1149,8 +1185,17 @@ async function stayInside(action, args, ctx, S, api) {
   throw new Error(`The page of ${host} was closed: it is on the user's own network, and this chat may not use that address now (the permission was taken back, or the phone is on another Wi-Fi). Only with their OK: local_network action request, with this address.`);
 }
 
+/** The page asked for never came: said as that, and nothing of a page from before is shown. The next action tries it again. */
+async function nothingCame(S, api, url, note = '') {
+  const why = await netWhy(api, url);
+  await closeBrowser(S.id);
+  const said = `the page did not load${why ? ` – ${why}` : ': nothing came from the site in the time the phone waits'}`;
+  return { ok: false, result: `${note ? `${note.trim()}\n\n` : ''}FAILED: ${said}. (${url})`, display: { error: said.slice(0, 160) } };
+}
+
 async function runAction(args, ctx, S, api, N) {
   const action = String(args.action || '');
+  S.fresh = false; // a page is opened in this action
   // what the user did on the page they watched is about THAT page: an open replaces it, so the note is dropped (it
   // read as if the user had used the page just opened, which they never saw)
   N.note = action === 'open' ? '' : S.userNote || '';
@@ -1181,6 +1226,7 @@ async function runAction(args, ctx, S, api, N) {
     // decision 533: the ad blocker – up to date before the page loads; adblock:false opens this page without it
     if (adblockSync) await adblockSync().catch(() => {});
     const ab = args.adblock === false ? { adblock: false } : {};
+    const before = S.openUrl ? await docOf(api) : null;
     try {
       await api.open({ ...o, ...v, ...hd, ...ab });
     } catch (e) {
@@ -1192,16 +1238,19 @@ async function runAction(args, ctx, S, api, N) {
     S.scripted = S.routed ? 'route' : '';
     S.secretTyped = false;
     S.openUrl = url;
+    S.fresh = true;
     ping();
     S.lastPage = { url, view: args.view === 'desktop' ? 'desktop' : 'mobile' };
     S.dialog = null; // a page opened by address starts with the default (dialogs accepted)
     // say when the address was changed: a file:// path or a bare path became the served workspace origin
     if (o.root && /^file:/i.test(asked)) N.note += `[Opened ${url}: "${asked}" is a file in /workspace, so it is served from this chat's workspace origin (${siteOrigin(ctx?.convId)}/) like a web server would serve it – it was NOT opened as ${/^file:/i.test(asked) ? 'a file:// page (file:// cannot be opened here)' : 'a local file'}. Relative links, redirects, localStorage and sessionStorage behave as on a real https site.]\n\n`;
     // wait_ms asked for: that long (for animations that change nothing a script can see), then only until it is loaded
-    if (Number(args.wait_ms) > 0) await sleep(Math.min(15000, Number(args.wait_ms) | 0));
+    if (Number(args.wait_ms) > 0) await waitAwake(api, Number(args.wait_ms) | 0);
     await settle(api, Number(args.wait_ms) > 0 ? 0 : 900);
     S.adBlocked = 0;
-    await peekStatus(api, S);
+    const seen = await peekStatus(api, S);
+    // the phone waits 25 s and then goes on with what is there: also when that is still the page from before (697)
+    if (before != null && !S.heldStatus?.download && (await docOf(api)) === before && !(url.includes('#') && (await addressNow(S, api)).split('#')[0] === url.split('#')[0])) return nothingCame(S, api, url, [N.note, seen].filter(Boolean).join('\n'));
     // what the ad blocker kept out of this page: said once, so a page that looks broken can be opened without it
     if (S.adBlocked > 0) N.note += `[Ad blocker: ${S.adBlocked} ad and tracker request${S.adBlocked === 1 ? ' was' : 's were'} not loaded on this page. If something the page needs is missing (a video, a form that does nothing, an empty box), open it again with adblock: false.]\n\n`;
   } else {
@@ -1219,6 +1268,7 @@ async function runAction(args, ctx, S, api, N) {
       if (S.site && isSiteUrl(S.lastPage.url)) S.root = await serveWorkspace(ctx.workspace, ctx.convId);
       await api.open({ ...reopenArgs(S, S.lastPage.url), ...(S.lastPage.size || VIEWS[S.lastPage.view] || VIEWS.mobile) }); // the window it had: one set with viewport, too
       S.openUrl = S.lastPage.url;
+      S.fresh = true;
       ping();
       S.tabSeq = null;
       await settle(api, 900);
@@ -1311,7 +1361,7 @@ async function runAction(args, ctx, S, api, N) {
         if (!f) throw new Error(`${p} is not in the workspace`);
         total += f.data.byteLength;
         if (total > 15e6) throw new Error('Those files are too big to upload this way (15 MB at most)');
-        return { name: p.split('/').pop(), type: mimeFor(p), b64: bytesToB64(f.data), ...(f.mtime ? { mtime: f.mtime } : {}) };
+        return { name: p.split('/').pop(), type: mimeFor(p), b64: b64FromBytes(f.data), ...(f.mtime ? { mtime: f.mtime } : {}) };
       });
       say('Attaching files…');
       actNote = await pg(api, `window.__ocmB.upload(${T(args)},${JSON.stringify(files)})`);
@@ -1581,7 +1631,7 @@ async function runAction(args, ctx, S, api, N) {
         const snap0 = await run(api, 'window.__ocmB.snapshot(0,300)');
         return { ok: false, result: `FAILED: ${capNote}.\n\n${fmt(snap0)}`, display: { error: `no usable screenshot: ${capNote}`.slice(0, 120) } };
       }
-      let bytes = Uint8Array.from(atob(shot.base64), (c) => c.charCodeAt(0));
+      let bytes = bytesFromB64(shot.base64);
       // a page that ends above the bottom of the capture: cut there, like preview_page does. Not gated on shot.tall:
       // a full-page capture of a short page is one screen plus rounding, and that is the case this is for. A full
       // capture starts at the top of the document; a screen capture at the scroll position.
@@ -1829,7 +1879,7 @@ async function runAction(args, ctx, S, api, N) {
       S.tabOpened = false;
     }
   }
-  if (action === 'read' && Number(args.wait_ms) > 0) await sleep(Math.min(15000, Number(args.wait_ms)));
+  if (action === 'read' && Number(args.wait_ms) > 0) await waitAwake(api, Number(args.wait_ms));
   const off = action === 'read' ? Number(args.offset) | 0 : 0;
   const maxc = action === 'read' ? Number(args.max_chars) | 0 : 0;
   let snap;
@@ -1847,10 +1897,13 @@ async function runAction(args, ctx, S, api, N) {
   if (!snap || typeof snap !== 'object') throw new Error(`the page did not answer Chronicle's page script (it got ${JSON.stringify(snap)}) – it was probably loading another page at that moment, or the page's own scripts broke the helper; read it again`);
   // a tab the page opened empty and wrote itself (window.open() then document.write) is on about:blank
   const bad = allowedNow(S, snap.url) || ((S.tabCount | 0) > 1 && /^about:blank/i.test(String(snap.url || ''))) ? null : unsafe(snap.url);
-  if (bad) {
+  const empty = S.fresh && /^about:blank$/i.test(String(snap.url || '')); // what every tab starts with
+  if (bad && !(empty && S.heldStatus?.download)) {
     // an error answer with an empty body (a bare 404, 500…) leaves the browser on its own error page: say the status
     const prob = /^(chrome-error:|about:blank|data:)/i.test(String(snap.url || '')) ? await pageProblem(api) : null;
     if (prob) return { ok: false, result: `FAILED: ${prob}.`, display: { error: prob.slice(0, 120) } };
+    // still on the empty page every tab starts with: nothing "moved" there, the page asked for did not come (decision 697)
+    if (empty) return nothingCame(S, api, S.openUrl, N.note);
     await closeBrowser(S.id);
     return { ok: false, result: `The page moved to an address that is not allowed (${bad}); the browser was closed.`, display: { error: `blocked: the page moved to an address that is not allowed (${bad})` } };
   }

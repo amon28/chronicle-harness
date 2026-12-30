@@ -25,6 +25,9 @@ describe('a quiet check the app was closed during', () => {
     expect(unfinishedQuietCheck([...before, check])).toBe(2);
     expect(unfinishedQuietCheck([...before, check, { role: 'assistant', content: 'The pri', streaming: true }])).toBe(2);
     expect(unfinishedQuietCheck([...before, check, { role: 'assistant', content: 'NOTHING_NEW' }])).toBe(2); // closed just before it was taken out
+    // an agent's, with the app's own note in front of it (decision 731)
+    const parts = [{ t: 'text', app: true, s: '_(A new Claude Code session: …)_\n\n' }, { t: 'text', s: 'NOTHING_NEW' }];
+    expect(unfinishedQuietCheck([...before, check, { role: 'assistant', content: parts.map((p) => p.s).join(''), acpParts: parts }])).toBe(2);
   });
   it('stays when it said something, failed, or you wrote after it', () => {
     expect(unfinishedQuietCheck([...before, check, { role: 'assistant', content: 'The price dropped to 40 €' }])).toBe(-1);

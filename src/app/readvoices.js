@@ -7,6 +7,7 @@ import { cleanVoice } from '../voicetag.js';
 import { NEUTTS } from '../neutts.js';
 import { guessMood } from '../rpmoods.js';
 import { chatPersona, convIsRp, el, hooks, personaById, pref, toast } from './core.js';
+import { wordsOf } from '../notices.js';
 
 const voiceNow = (v) => ({ voice: v?.name || null, engine: v?.engine || null });
 /** The voice a persona's replies are read in: its own, else the one in Settings › Voice. → { voice, engine } */
@@ -42,7 +43,7 @@ function castOf(conv, msg, dialogueOnly) {
 }
 
 /** Do this chat's replies put speech in quotes? The newest ones tell; `body` is the reply being read. */
-const quotesIn = (conv, body) => usesQuotes(body) || (conv.messages || []).filter((m) => m.role === 'assistant').slice(-6).some((m) => usesQuotes(m.content));
+export const quotesIn = (conv, body) => usesQuotes(body) || (conv.messages || []).filter((m) => m.role === 'assistant').slice(-6).some((m) => usesQuotes(wordsOf(m)));
 
 /**
  * A reply (or, while it is written, its finished paragraphs) as pieces in their voices, or null when one voice reads it.
@@ -75,7 +76,7 @@ export function withMood(conv, msg, body, parts) {
  */
 export function partsOf(conv, msg, content = '') {
   if (msg.overview && hooks.overviewParts) return hooks.overviewParts(msg, content); // two voices of its own (decision 619)
-  const body = stripChoices(content || (hooks.shownText?.(msg) ?? msg.content));
+  const body = stripChoices(content || (hooks.shownText?.(msg) ?? wordsOf(msg)));
   const mine = msg.role === 'user';
   const o = { dialogueOnly: !mine && !!pref('ttsDialogue') && !!hooks.isRpConv?.(conv, speakerOf(conv, msg)), skipActions: !!pref('ttsSkipActions') };
   let r = mine ? null : replyParts(conv, msg, body, o);

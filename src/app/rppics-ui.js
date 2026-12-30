@@ -6,18 +6,74 @@ import { el, groupMembers, hooks, iconOnly, personaById, pref, state, toast, use
 import { persist } from './chatlist.js';
 import { openImageViewer } from './extras.js';
 import { castPicsToDrop, cleanCast, cleanLook, MAX_CAST, MAX_CAST_PICS, picRequest, picTags, PIC_NEGATIVE } from '../rppics.js';
+import { dressed, withoutBraces } from '../outfits.js';
+import { wornNow } from '../worn.js';
+import { outfitEditor } from './outfits-ui.js';
 import { loraLabel } from '../loras.js';
 import { EXPRESSIONS_MAX, cleanExpressions, moodAnchors, moodClue, moodEmoji, moodPrompt, moodText, moodsOf, nearestMood, portraitKey, portraitMood } from '../rpmoods.js';
 import { art } from '../store.js';
 import { cosine, loadEmbedder } from '../embed.js';
 import { sigOf } from '../stages.js';
 import { logError } from '../errorlog.js';
+import { speedSwitch } from '../speedswitch.js';
 import { voicePick } from './readvoices.js';
+import { wordsOf } from '../notices.js';
+import { P, PROMPT_DEFS } from '../prompts.js';
+import { dropMarks, everyOf, hasPicture, holdPictures, isDue, picGate, settlePictures, turnAt } from '../picturn.js';
 
 /** 'off' | 'tap' | 'auto' */
 export const picsMode = () => (['off', 'tap', 'auto'].includes(pref('rpPics')) ? pref('rpPics') : 'tap');
 /** Whether a reply may be told about picture tags: they are on, and an image model is on this phone. */
 export const picsOffered = () => picsMode() !== 'off' && !!hooks.canMakeImage?.();
+
+// ---------- how often (decision 754) ----------
+/** 'fit' | '1' | '3' | '5' | '10' | 'ask': this chat's own, else the one in Settings */
+export const picEvery = (conv) => everyOf(conv?.picEvery, pref('rpPicEvery'));
+/** Are the pictures of this reply counted? (not in “when it fits”, with pictures off, or outside a roleplay) */
+const inStory = (conv, msg) => !!conv && !!hooks.isRpConv?.(conv, personaById(msg?.personaId) || undefined);
+const counted = (conv, msg) => picsMode() !== 'off' && !!conv && picEvery(conv) !== 'fit' && inStory(conv, msg);
+/** How a reply asks for a picture. For every reply, the default prompt goes without “and not in every reply”; yours goes as it is. */
+export function picturesPrompt(conv) {
+  const t = P('rp_pictures');
+  return picEvery(conv) === '1' && t === PROMPT_DEFS.find((d) => d.key === 'rp_pictures').default ? t.replace(', and not in every reply', '') : t;
+}
+/** What goes with the message: is a picture due in the reply that is written now, or that comes next? goOn: the last reply goes on. */
+export function picTurnLine(conv, { goOn = false } = {}) {
+  const every = picEvery(conv);
+  if (every === 'fit' || !picsOffered()) return '';
+  const last = conv.messages.length - 1;
+  const i = last >= 0 && (goOn || conv.messages[last].streaming) ? last : last + 1;
+  // (at most one per reply: one in it from before Continue, or from before a tool step, is the one)
+  return isDue(every, conv.messages, i) && !hasPicture(conv.messages[i]) ? P('rp_pic_due') : P('rp_pic_wait', { scenes: scenesOn() ? ' (scene pictures aside)' : '' });
+}
+/** Can a picture of the story come in the reply written now? As the model finds it fitting, when it is due, or when you asked for one. */
+export function picMayCome(conv, { goOn = false } = {}) {
+  const every = picEvery(conv);
+  if (every === 'fit') return true;
+  const last = conv.messages.length - 1;
+  const i = last >= 0 && (goOn || conv.messages[last].streaming) ? last : last + 1;
+  const { due, asked } = turnAt(every, conv.messages, i);
+  return (due || asked) && !hasPicture(conv.messages[i]);
+}
+const turnOf = (conv, msg) => {
+  const i = conv.messages.indexOf(msg);
+  return i < 0 ? null : turnAt(picEvery(conv), conv.messages, i);
+};
+/** A reply ended: a picture before its turn that nobody asked for goes out of it. */
+hooks.holdPics = (conv, msg) => {
+  const turn = counted(conv, msg) && turnOf(conv, msg);
+  if (turn) holdPictures(msg, turn);
+  else if (inStory(conv, msg)) dropMarks(msg);
+};
+/** A reply goes on: the pictures in it stay. */
+hooks.settlePics = (conv, msg) => counted(conv, msg) && settlePictures(msg);
+/** While a reply is written: its texts, in their order, without what will go. → (text) → text, or null when nothing is held back */
+export function livePics(conv, msg) {
+  const turn = msg.streaming && counted(conv, msg) && turnOf(conv, msg);
+  if (!turn) return null;
+  const gate = picGate({ ...turn, ok: msg.picOk });
+  return (t) => gate.pass(t, { live: true });
+}
 
 const queue = [];
 const queued = new Set(); // msg-key pairs waiting or being drawn
@@ -29,37 +85,79 @@ const jobId = (msg, key) => {
   if (!msgIds.has(msg)) msgIds.set(msg, ++nextMsgId);
   return `${msgIds.get(msg)}:${key}`;
 };
+// "Drawing…" only once it is: before that another chat's picture, or the Image Studio's, may be the one being made
+const statusText = (p) => (!p ? 'Waiting to draw…' : p.step ? `Drawing… step ${p.step} of ${p.total}` : p.starting ? 'Starting the image engine…' : 'Getting ready…');
+/** The reply pictures still to come: the background protection stays for them (models-ui). */
+hooks.replyPicsLeft = () => queue.filter((j) => !j.abort.signal.aborted).length;
+/**
+ * The notification's Stop: the picture being drawn and all that wait. Each is marked, or the next reply of the same turn
+ * would draw it after all; its Draw button stays.
+ */
+hooks.stopReplyPics = () => {
+  const chats = new Set();
+  for (const j of [...queue]) {
+    j.abort.abort();
+    if (j === queue[0] && running) continue; // run() ends it
+    queue.splice(queue.indexOf(j), 1);
+    queued.delete(jobId(j.msg, j.tag.key));
+    markStopped(j);
+    chats.add(j.conv);
+    hooks.drawMsg?.(j.conv, j.msg);
+  }
+  for (const c of chats) persist(c).catch(() => {});
+};
+/** The version of the reply this tag stands in: you may have swiped to another one while it was drawn (decision 709). */
+const homeOf = (msg, tag) => [msg, ...(msg.alts || [])].find((v) => v && picTags(v.content).some((t) => t.key === tag.key)) || msg;
+function markStopped({ msg, tag }) {
+  const v = homeOf(msg, tag);
+  if (!v.pics?.[tag.key]?.url) (v.pics ||= {})[tag.key] = { stopped: true };
+}
 
 /** Who a picture may show: the chat's character (and a group's), and your persona – each with its look. */
-function people(conv, msg) {
+export function people(conv, msg) {
   const list = [personaById(msg?.personaId), personaById(conv?.personaId), ...groupMembers(conv)].filter(Boolean);
   const out = [];
   for (const p of list) if (!out.some((x) => x.id === p.id)) out.push(p);
   const me = userPersona(conv);
-  return [...out.map((p) => ({ name: p.card?.nickname || p.name, look: cleanLook(p.look) })), ...out.filter((p) => p.card?.nickname).map((p) => ({ name: p.name, look: cleanLook(p.look) })), ...(me ? [{ name: me.name, look: cleanLook(me.look) }] : [])];
+  return [...out.map((p) => ({ id: p.id, name: p.card?.nickname || p.name, look: cleanLook(p.look) })), ...out.filter((p) => p.card?.nickname).map((p) => ({ id: p.id, name: p.name, look: cleanLook(p.look) })), ...(me ? [{ id: me.id, me: true, name: me.name, look: cleanLook(me.look) }] : [])];
 }
 
 /** Decision 523: a picture of one person of the story, with their look (who's who's Draw them). → makeImage's result */
 export function drawWho(conv, name, onProgress) {
-  const ask = picRequest({ prompt: `${name}, portrait, looking at viewer, simple background` }, people(conv, null), hooks.chatLore?.(conv) || []);
+  const all = people(conv, null);
+  const ask = picRequest({ prompt: `${name}, portrait, looking at viewer, simple background` }, all, hooks.chatLore?.(conv) || [], wornNow(conv, all)); // (in what they wear now, decision 753)
   return hooks.makeImage({ prompt: ask.prompt, negative: ask.negative, convId: conv.id, ...(ask.model ? { model: ask.model } : {}), ...(ask.loras ? { loras: ask.loras } : {}), ...(ask.seed != null ? { seed: ask.seed } : {}), shape: ask.shape || 'portrait', ...(ask.size ? { size: ask.size } : {}), onProgress });
 }
 
-/** A big PNG as a JPEG for keeping with the message (a 1024 picture is ~1.5 MB as PNG). */
+/** A big PNG as a JPEG for keeping with the message (a 1024 picture is ~1.5 MB as PNG). One you can see through stays exact: a JPEG has no such pixels. */
 function smaller(url) {
   if (!/^data:image\/png/.test(url) || url.length < 600000) return Promise.resolve(url);
   return new Promise((resolve) => {
     const i = new Image();
     i.onload = () => {
-      const c = document.createElement('canvas');
-      c.width = i.naturalWidth;
-      c.height = i.naturalHeight;
-      c.getContext('2d').drawImage(i, 0, 0);
-      resolve(c.toDataURL('image/jpeg', 0.9));
+      try {
+        const c = document.createElement('canvas');
+        c.width = i.naturalWidth;
+        c.height = i.naturalHeight;
+        const g = c.getContext('2d');
+        g.drawImage(i, 0, 0);
+        const px = g.getImageData(0, 0, c.width, c.height).data;
+        for (let k = 3; k < px.length; k += 4) if (px[k] !== 255) return resolve(url);
+        const jpg = c.toDataURL('image/jpeg', 0.9);
+        resolve(/^data:image\/jpeg/.test(jpg) && jpg.length < url.length ? jpg : url);
+      } catch {
+        resolve(url); // no memory for it: the picture as it is
+      }
     };
     i.onerror = () => resolve(url);
     i.src = url;
   });
+}
+const jpegCopy = speedSwitch({ id: 'png-as-jpeg', group: 'files', name: 'Keep a smaller copy of a made picture in the chat', hint: 'For pictures the assistant makes, and “Picture this”. The exact one is in the chat’s files (images/), and in the picture history while that keeps it: delete or undo that file, and only the smaller copy is left. Off: the chat keeps it a second time in full.' });
+/** The chat's own copy of a made picture (r: makeImage's result) → { url, name }. Only when the exact one is in the chat's files. */
+export async function chatPic(r, name) {
+  const url = r.saved && jpegCopy() ? await smaller(r.url) : r.url;
+  return { url, name: url === r.url ? name : name.replace(/\.png$/, '.jpg') };
 }
 
 function setStatus(key, text) {
@@ -71,15 +169,26 @@ async function run() {
   running = true;
   try {
     while (queue.length) {
-      const { conv, msg, tag, fresh } = queue[0];
-      const ask = picRequest(tag, people(conv, msg), hooks.chatLore?.(conv) || []);
-      const prev = msg.pics?.[tag.key];
+      const { conv, msg, tag, fresh, abort } = queue[0];
+      const gone = () => !conv.messages?.includes(msg); // deleted, or written anew: nobody asks for its pictures now
+      if (gone()) {
+        queue.shift();
+        queued.delete(jobId(msg, tag.key));
+        continue;
+      }
+      const all = people(conv, msg);
+      const ask = picRequest(tag, all, hooks.chatLore?.(conv) || [], wornNow(conv, all, { msg, key: tag.key })); // decision 753: what was worn at that reply
+      // the version it stands in, and its list of pictures: a swipe or a Retry meanwhile takes that along (decision 763)
+      const kept = (homeOf(msg, tag).pics ||= {});
+      const prev = kept[tag.key];
       try {
-        setStatus(tag.key, 'Drawing…');
         const r = await hooks.makeImage({
           prompt: ask.prompt,
           negative: ask.negative,
           convId: conv.id,
+          signal: abort.signal,
+          gone, // looked at again at its turn
+          onStatus: () => {}, // its card says it (without this a wait is a toast)
           ...(ask.model ? { model: ask.model } : {}),
           ...(ask.loras ? { loras: ask.loras } : {}),
           // the look's seed keeps a character the same; Redraw without one asks for a new picture
@@ -89,12 +198,14 @@ async function run() {
           onProgress: (p) => {
             if (!p) return;
             progress.set(tag.key, p);
-            setStatus(tag.key, p.step ? `Drawing… step ${p.step} of ${p.total}` : p.starting ? 'Starting the image engine…' : 'Getting ready…');
+            setStatus(tag.key, statusText(p));
           },
         });
-        (msg.pics ||= {})[tag.key] = { url: await smaller(r.url), seed: r.seed, model: r.model, ...(r.saved ? { path: r.saved } : {}), ...(ask.who.length ? { who: ask.who } : {}), ...(tag.scene ? { scene: true } : {}), at: Date.now() };
+        const pic = { url: await smaller(r.url), seed: r.seed, model: r.model, ...(r.saved ? { path: r.saved } : {}), ...(ask.who.length ? { who: ask.who } : {}), ...(tag.scene ? { scene: true } : {}), at: Date.now() };
+        kept[tag.key] = pic;
       } catch (e) {
-        (msg.pics ||= {})[tag.key] = { ...(prev?.url ? prev : {}), error: String(e?.message || e).slice(0, 300) };
+        if (abort.signal.aborted) markStopped(queue[0]);
+        else if (!gone()) kept[tag.key] = { ...(prev?.url ? prev : {}), error: String(e?.message || e).slice(0, 300) };
       }
       progress.delete(tag.key);
       queue.shift();
@@ -105,6 +216,7 @@ async function run() {
     }
   } finally {
     running = false;
+    hooks.replyPicsDone?.();
   }
 }
 
@@ -114,7 +226,7 @@ export function drawPic(conv, msg, tag, { fresh = false } = {}) {
   if (queued.has(id)) return;
   if (msg.pics?.[tag.key]?.error) delete msg.pics[tag.key].error;
   queued.add(id);
-  queue.push({ conv, msg, tag, fresh });
+  queue.push({ conv, msg, tag, fresh, abort: new AbortController() });
   hooks.drawMsg?.(conv, msg);
   run();
 }
@@ -174,16 +286,16 @@ function picCard(conv, msg, tag) {
   if (got?.url) {
     const img = el('img');
     setPicImg(img, got.url); // decision 486: a picture kept apart is read when shown
-    img.alt = tag.caption || tag.prompt;
+    img.alt = tag.caption || withoutBraces(tag.prompt);
     img.loading = 'lazy';
     img.onclick = async () => openImageViewer(await picDataUrl(got.url), tag.caption || 'Picture');
     fig.append(img);
   }
   const cap = el('figcaption', 'rp-pic-cap');
-  cap.append(el('span', 'rp-pic-text', `${tag.scene ? '🏞' : tag.photo ? '📷' : '🖼'} ${tag.caption || tag.prompt.slice(0, 120)}`));
+  cap.append(el('span', 'rp-pic-text', `${tag.scene ? '🏞' : tag.photo ? '📷' : '🖼'} ${tag.caption || withoutBraces(tag.prompt).slice(0, 120)}`));
   const acts = el('span', 'rp-pic-acts');
   const p = progress.get(tag.key);
-  if (waiting) acts.append(el('span', 'rp-pic-status dim', p?.step ? `Drawing… step ${p.step} of ${p.total}` : queue[0]?.tag.key === tag.key ? 'Drawing…' : 'Waiting to draw…'));
+  if (waiting) acts.append(el('span', 'rp-pic-status dim', statusText(p)));
   else if (picsMode() !== 'off' && hooks.canMakeImage?.()) {
     const b = el('button', 'link-btn rp-pic-draw', got?.url ? '↻' : '🎨 Draw');
     b.title = got?.url ? 'Draw it again' : 'Draw this picture on the phone';
@@ -293,7 +405,7 @@ function castPicStrip(it, keep) {
  * test picture (with the card's style and model). lib: the LoRAs on this phone; look(): the card's look as it is now.
  * → { box, read() → rows }
  */
-function castEditor(rows, lib, look) {
+function castEditor(rows, lib, look, split) {
   const box = el('details', 'look-cast');
   box.open = rows.length > 0;
   const sum = el('summary', null, `👥 Cast – other characters in this card${rows.length ? ` (${rows.length})` : ''}`);
@@ -347,7 +459,8 @@ function castEditor(rows, lib, look) {
     neg.value = r.negative || '';
     // decision 613: how they sound when a reply is read aloud
     const voice = voicePick({ title: 'Voice', value: r.voice, none: 'the character’s own voice', sample: () => `Hi, I'm ${name.value.trim() || 'someone in this story'}. This is how I sound.` });
-    const it = { row, name, aliases, words, lora, w, seed, neg, voice, extra: (r.loras || []).slice(1), pics: [...(r.pics || [])], fresh: new Set() };
+    const outfits = outfitEditor(r.outfits, { words, split: split && ((t) => split(name.value, t)) }); // decision 753
+    const it = { row, name, aliases, words, outfits, lora, w, seed, neg, voice, extra: (r.loras || []).slice(1), pics: [...(r.pics || [])], fresh: new Set() };
     // decision 527: their pictures – kept in the store at once, taken out of it when the card is saved without them
     const keep = async (url) => {
       if (it.pics.length >= MAX_CAST_PICS) return toast(`At most ${MAX_CAST_PICS} pictures each`);
@@ -381,13 +494,13 @@ function castEditor(rows, lib, look) {
     test.disabled = !hooks.imageChoices?.();
     test.onclick = async () => {
       const c = rowOf(it);
-      if (!c?.words) return toast('Write their appearance first');
+      if (!dressed(c)) return toast('Write their appearance first');
       const card = look() || {};
       const loras = c.loras || card.loras;
       test.disabled = true;
       out.textContent = 'Drawing…';
       try {
-        const r2 = await hooks.makeImage({ prompt: [card.style, c.words, 'portrait, looking at viewer, simple background'].filter(Boolean).join(', '), negative: [PIC_NEGATIVE, c.negative].filter(Boolean).join(', '), ...(card.model ? { model: card.model } : {}), ...(loras?.length ? { loras: loras.map((x) => ({ name: x.file, weight: x.strength })) } : {}), ...((c.seed ?? card.seed) != null ? { seed: c.seed ?? card.seed } : {}), ...(card.shape ? { shape: card.shape } : {}), ...(card.size ? { size: card.size } : {}), onProgress: (p) => p?.step && (out.textContent = `Drawing… step ${p.step} of ${p.total}`) });
+        const r2 = await hooks.makeImage({ prompt: [card.style, dressed(c), 'portrait, looking at viewer, simple background'].filter(Boolean).join(', '), negative: [PIC_NEGATIVE, c.negative].filter(Boolean).join(', '), ...(card.model ? { model: card.model } : {}), ...(loras?.length ? { loras: loras.map((x) => ({ name: x.file, weight: x.strength })) } : {}), ...((c.seed ?? card.seed) != null ? { seed: c.seed ?? card.seed } : {}), ...(card.shape ? { shape: card.shape } : {}), ...(card.size ? { size: card.size } : {}), onProgress: (p) => p?.step && (out.textContent = `Drawing… step ${p.step} of ${p.total}`) });
         out.textContent = '';
         const img = el('img', 'look-test-img');
         img.src = r2.url;
@@ -412,13 +525,13 @@ function castEditor(rows, lib, look) {
     lr.append(lora, w, seed);
     name.addEventListener('input', () => (rname.textContent = name.value.trim() || 'New character'));
     words.addEventListener('input', () => (rwords.textContent = words.value));
-    row.append(rsum, head, aliases, castPicStrip(it, keep), words, lr, neg, voice.box, out);
+    row.append(rsum, head, aliases, castPicStrip(it, keep), words, outfits.box, lr, neg, voice.box, out);
     live.push(it);
     list.append(row);
     sum.textContent = `👥 Cast – other characters in this card (${live.length})`;
     return it;
   };
-  const rowOf = (it) => cleanCast([{ name: it.name.value, aliases: it.aliases.value, words: it.words.value, loras: [...(it.lora.value ? [{ file: it.lora.value, strength: it.w.value }] : []), ...it.extra], seed: it.seed.value, negative: it.neg.value, pics: it.pics, voice: it.voice.read() }])[0];
+  const rowOf = (it) => cleanCast([{ name: it.name.value, aliases: it.aliases.value, words: it.words.value, outfits: it.outfits.read(), loras: [...(it.lora.value ? [{ file: it.lora.value, strength: it.w.value }] : []), ...it.extra], seed: it.seed.value, negative: it.neg.value, pics: it.pics, voice: it.voice.read() }])[0];
   for (const r of rows) add(r, rows.length <= 3); // a few: open; many: folded
   const more = el('button', 'ghost-btn small cast-add', '+ Character');
   more.type = 'button';
@@ -477,7 +590,7 @@ function appearanceButton(words, describe) {
  * Fills a <details> with the look's fields and gives back read() → the look (or undefined). The models and LoRAs are
  * the ones on this phone (models-ui's imageChoices).
  */
-export function lookEditor(box, look = {}, { portraitsFor, onPortraits, onAvatar, describe } = {}) {
+export function lookEditor(box, look = {}, { portraitsFor, onPortraits, onAvatar, describe, split } = {}) {
   const l = cleanLook(look) || {};
   box.querySelector('.look-body')?.remove();
   const body = el('div', 'look-body');
@@ -491,6 +604,8 @@ export function lookEditor(box, look = {}, { portraitsFor, onPortraits, onAvatar
   words.value = l.words || '';
   body.append(el('label', 'label', 'Appearance (comma-separated English words)'), words);
   if (describe) body.append(...appearanceButton(words, describe));
+  const outfits = outfitEditor(l.outfits, { words, split: split && ((t) => split('', t)) }); // decision 753
+  body.append(outfits.box);
   // decision 431: how every picture of a chat with them is drawn, also scenes and pictures they are not in
   const style = el('textarea', 'field look-style');
   style.rows = 2;
@@ -562,8 +677,8 @@ export function lookEditor(box, look = {}, { portraitsFor, onPortraits, onAvatar
   let drawn = [...(l.portraits || [])];
   let exprs = l.expressions || []; // the character's own expressions (decision 443), set in the portraits' box
   // the cast (decision 522): the other characters in this card, each with their own look – characters only
-  const cast = portraitsFor !== undefined ? castEditor(l.cast || [], lib, () => read()) : null;
-  const read = () => cleanLook({ words: words.value, style: style.value, model: model.value, loras: loraRows.map((r) => ({ file: r.sel.value, strength: r.w.value })), seed: seed.value, shape: shape.value, size: size.value, negative: neg.value, portraits: drawn, expressions: exprs, cast: cast ? cast.read() : l.cast });
+  const cast = portraitsFor !== undefined ? castEditor(l.cast || [], lib, () => read(), split) : null;
+  const read = () => cleanLook({ words: words.value, outfits: outfits.read(), style: style.value, model: model.value, loras: loraRows.map((r) => ({ file: r.sel.value, strength: r.w.value })), seed: seed.value, shape: shape.value, size: size.value, negative: neg.value, portraits: drawn, expressions: exprs, cast: cast ? cast.read() : l.cast });
   const test = el('button', 'ghost-btn small look-test', '🎨 Draw a test picture');
   test.type = 'button';
   const out = el('div', 'look-out');
@@ -571,11 +686,11 @@ export function lookEditor(box, look = {}, { portraitsFor, onPortraits, onAvatar
   if (!choices) body.append(el('p', 'hint', 'No image model is on this phone yet: download one in On-device models › Image.'));
   test.onclick = async () => {
     const lk = read();
-    if (!lk?.words) return toast('Write the appearance first');
+    if (!dressed(lk)) return toast('Write the appearance first');
     test.disabled = true;
     out.textContent = 'Drawing…';
     try {
-      const r = await hooks.makeImage({ prompt: [lk.style, lk.words, 'portrait, looking at viewer, simple background'].filter(Boolean).join(', '), negative: [PIC_NEGATIVE, lk.negative].filter(Boolean).join(', '), ...(lk.model ? { model: lk.model } : {}), ...(lk.loras ? { loras: lk.loras.map((x) => ({ name: x.file, weight: x.strength })) } : {}), ...(lk.seed != null ? { seed: lk.seed } : {}), ...(lk.shape ? { shape: lk.shape } : {}), ...(lk.size ? { size: lk.size } : {}), onProgress: (p) => p?.step && (out.textContent = `Drawing… step ${p.step} of ${p.total}`) });
+      const r = await hooks.makeImage({ prompt: [lk.style, dressed(lk), 'portrait, looking at viewer, simple background'].filter(Boolean).join(', '), negative: [PIC_NEGATIVE, lk.negative].filter(Boolean).join(', '), ...(lk.model ? { model: lk.model } : {}), ...(lk.loras ? { loras: lk.loras.map((x) => ({ name: x.file, weight: x.strength })) } : {}), ...(lk.seed != null ? { seed: lk.seed } : {}), ...(lk.shape ? { shape: lk.shape } : {}), ...(lk.size ? { size: lk.size } : {}), onProgress: (p) => p?.step && (out.textContent = `Drawing… step ${p.step} of ${p.total}`) });
       out.textContent = '';
       const img = el('img', 'look-test-img');
       img.src = r.url;
@@ -766,7 +881,8 @@ function portraitBox(id, read, getDrawn, setDrawn, seedInput, canDraw, setExprs)
   const clear = el('button', 'link-btn danger-text look-moods-clear', 'Remove them');
   clear.type = 'button';
   clear.onclick = async () => {
-    if (!getDrawn().length || busy || !confirm('Remove all of the portraits?')) return;
+    if (!getDrawn().length) return toast('No portraits yet');
+    if (busy || !confirm('Remove all of the portraits?')) return;
     for (const m of getDrawn()) {
       portraitUrls.delete(portraitKey(id, m));
       await art.remove(portraitKey(id, m)).catch(() => {});
@@ -831,7 +947,7 @@ export function showPortrait(p, text, av, after, msg = null) {
   if (msg.streaming || comparing.get(msg) === text) return; // drawn again meanwhile, or it could not be asked
   comparing.set(msg, text);
   moodByMeaning(p, text).then((m) => {
-    if (m === undefined || msg.content !== text) return;
+    if (m === undefined || wordsOf(msg) !== text) return;
     msg.mood = { of: sigOf(text), ...(m ? { m } : {}) };
     const conv = state.current?.messages?.includes(msg) && state.current;
     if (conv?.messages.some((x) => !x.greeting)) persist(conv); // (a chat with only a greeting is not kept yet)
@@ -846,7 +962,7 @@ async function moodByMeaning(p, text) {
   const t = moodText(text);
   if (!t) return null;
   try {
-    const embed = await loadEmbedder();
+    const embed = await loadEmbedder(null, 'a reply’s mood by meaning');
     const anchors = moodAnchors(p.look?.portraits || [], p.look?.expressions);
     const unit = (v) => {
       const l = Math.hypot(...v) || 1;

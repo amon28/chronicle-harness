@@ -51,12 +51,22 @@ describe('structured compaction record', () => {
     expect(rec).toContain('#3 $ cd app && node test.js → exit 0');
   });
   it('keeps errors, URLs, searches, the tool steps and the open to-do list', () => {
-    expect(rec).toMatch(/## Errors seen\n#3 shell cd app && node test\.js: exit code 1\n#5 the reply stopped: Network error/);
+    expect(rec).toMatch(/## Errors seen\n#3 shell cd app && node test\.js: exit code 1 \| Error: boom\n#5 the reply stopped: Network error/);
     expect(rec).toContain('https://developer.mozilla.org/en-US/docs/Web/API/localStorage');
     expect(rec).toContain('searched: localStorage quota');
     expect(rec).toMatch(/#1: list_files ✓ · write_file app\/index\.html ✓/);
     expect(rec).toMatch(/shell cd app && node test\.js ✗/);
     expect(rec).toMatch(/## Open to-do list \/ plan\n\[Reminder[^\n]*\]\nTo-do list:\n- \[x\] write tests\n- \[>\] style it/);
+  });
+  it('a failed command says what failed, not only its exit code – other tools as before', () => {
+    const seen = (c) => /## Errors seen\n([^\n]*)/.exec(structuredRecord([reply([c])]))[1];
+    const out = `exit code 1\n> vitest run\n${'✓ passes\n'.repeat(200)}TypeError: qzx is undefined\n at a.js:4\nTests 0 failed setup, 1 broken\nFAIL tests/a.test.js\n[surface=linux-shell ok=0 bytes=9 ms=3 proof=sha256:ab]`;
+    expect(seen(call('shell', { command: 'npm test' }, out, 'error', { display: { error: 'exit code 1' } }))).toBe('#0 shell npm test: exit code 1 | TypeError: qzx is undefined | FAIL tests/a.test.js');
+    expect(seen(call('shell_job', { action: 'poll', job_id: 'job_a' }, 'job_a DONE exit=2 after 40 s\nmake\nsrc/a.c:4:2: error: undeclared x\n', 'error'))).toContain('exit=2 after 40 s | src/a.c:4:2: error: undeclared x');
+    expect(seen(call('shell', { command: 'false' }, 'exit code 1\n(no output)', 'error'))).toBe('#0 shell false: exit code 1');
+    expect(seen(call('read_file', { path: 'a.js' }, 'Error: No file a.js\nfatal: not this', 'error'))).toBe('#0 read_file a.js: No file a.js');
+    const long = seen(call('shell', { command: 'x' }, `exit code 1\n${Array.from({ length: 50 }, (_, i) => `error: ${i} ${'y'.repeat(300)}`).join('\n')}`, 'error'));
+    expect(long.length).toBeLessThan(270); // the entry is no longer than it could be before
   });
   it('is deterministic and does not touch the messages', () => {
     const before = JSON.stringify(msgs);

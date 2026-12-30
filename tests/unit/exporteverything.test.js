@@ -9,7 +9,7 @@ const db = vi.hoisted(() => {
   };
   const kv = new Map();
   return {
-    conversations: table(),
+    liveReplies: { remove: async () => {}, all: async () => [] }, mergeMark: { put: async () => {} }, phoneReviews: { removeAll: async () => {} }, vectors: { remove: async () => {} }, gitData: { remove: async () => {} }, conversations: table(),
     workspaces: table(),
     art: { ...table(), keys: async () => [], read: async () => null },
     pics: { keys: async () => [], get: async () => null },

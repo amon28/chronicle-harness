@@ -2925,7 +2925,15 @@ test('browse and search Civitai, a link, the key asked for, downloaded into the 
   // the fake downloader puts the file in the LoRA list too, as the phone's folder would have it
   await app.addInitScript(() => {
     const d = globalThis.__ocmModelStore.download;
+    // this download waits for Wi-Fi first, as after leaving the house: the LoRA's own line says so
+    const on = globalThis.__ocmModelStore.addListener;
+    const waits = [];
+    globalThis.__ocmModelStore.addListener = (n, fn) => (n === 'waiting' && waits.push(fn), on(n, fn));
     globalThis.__ocmModelStore.download = async (o) => {
+      if (o.folder === 'anima-loras') {
+        waits.forEach((fn) => fn({ id: o.id, for: 'unmetered' }));
+        await new Promise((r) => (globalThis.__wifiBack = r));
+      }
       if (o.folder === 'anima-loras') (globalThis.__loras ||= []).push({ file: o.name, bytes: 1048576, mtime: 5, layers: 280, rank: 8, format: 'kohya' });
       return d({ ...o, size: o.size || 1048576 });
     };
@@ -2968,6 +2976,8 @@ test('browse and search Civitai, a link, the key asked for, downloaded into the 
   await app.fill('#od-civ-key', 'KEY123');
   await app.locator('#od-civ-key').dispatchEvent('change');
   await cards.first().locator('.od-civ-get').click();
+  await expect(cards.first().locator('.od-civ-progress')).toHaveText('waiting for Wi-Fi');
+  await app.evaluate(() => globalThis.__wifiBack());
   await expect(app.locator('#toast')).toContainText('Anima Colorfix is on this phone', { timeout: 5000 });
   const dl = await app.evaluate(() => globalThis.__calls.downloads.find((d) => d.folder === 'anima-loras'));
   expect(dl).toMatchObject({ id: 'civ-5011', url: 'https://civitai.com/api/download/models/5011?token=KEY123', name: 'Anima_colorfix_v1_.safetensors', folder: 'anima-loras', size: 1048576, sha256: SHA });
@@ -3273,4 +3283,72 @@ test('the Image Studio warms the image engine for the chosen model and size', as
   // tapping into the prompt: warmed for the size chosen since
   await app.locator('#od-prompt').focus();
   await expect.poll(() => app.evaluate(() => globalThis.__calls.starts.at(-1))).toMatchObject({ kind: 'animaturbo', width: 384, height: 672 });
+});
+
+// why and when a model on this phone was loaded or let go (src/modellog.js): read in Settings › Data › Error log
+test('the log of the local models: a load for a reply, a switch, your let-go, a picture, and the app started again', async ({ app }) => {
+  await app.addInitScript(() => (globalThis.__keepFiles = true));
+  await app.addInitScript(fakes);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  const get = async (id) => {
+    await app.locator(`.od-row[data-id="${id}"] .od-acts .ghost-btn`, { hasText: '⬇' }).click();
+    await expect(app.locator(`.od-row[data-id="${id}"]`)).toContainText('on this phone', { timeout: 5000 });
+  };
+  const chatWith = async (id, text) => {
+    await app.locator(`.od-row[data-id="${id}"] .primary-btn`).click();
+    await app.fill('#input', text);
+    await app.click('#send-btn');
+    await expect(app.locator('.msg.assistant').last()).toContainText('Hello from the phone.', { timeout: 15000 });
+    await app.waitForFunction(() => !document.body.classList.contains('streaming'));
+  };
+  await openOnDevice(app);
+  await get('gemma-4-e2b');
+  await get('qwen3.5-0.8b');
+  await chatWith('gemma-4-e2b', 'Alex has a secret');
+  await openOnDevice(app);
+  await chatWith('qwen3.5-0.8b', 'and another');
+  await openOnDevice(app);
+  await app.locator('#od-now .ghost-btn', { hasText: 'Let it go' }).click();
+  await expect(app.locator('#od-now')).toContainText('No text model in memory');
+  await app.click('#models-sheet .od-tab[data-tab="image"]');
+  await app.locator('.od-row[data-id="sd-anythingv5"] .od-acts .ghost-btn').click();
+  await toStudio(app);
+  await expect(app.locator('#od-imagine')).toBeVisible({ timeout: 5000 });
+  await app.fill('#od-prompt', 'a red kite');
+  await app.click('#od-generate');
+  await expect(app.locator('#od-gen-status')).toContainText('Made ');
+  await closeStudio(app);
+  const openLog = async () => {
+    await app.click('#menu-btn');
+    await app.click('#open-settings');
+    await app.click('.set-item[data-page="data"]');
+    await expect(app.locator('#errlog-count')).toHaveText(''); // they are no errors, and not counted as such
+    await app.click('#errlog-open');
+    await app.locator('#errlog-filters .filter-chip', { hasText: 'Local models' }).click();
+  };
+  await openLog();
+  const rows = app.locator('#errlog-list .errlog-item');
+  await expect(rows).toHaveCount(5);
+  const oldest = (n) => rows.nth(4 - n);
+  await expect(oldest(0)).toContainText(/Text · loaded.*Gemma 4 E2B · on gpu .*for: a chat reply/);
+  await expect(oldest(1)).toContainText(/Text · let go.*Gemma 4 E2B · was in memory for .* · why: Qwen 3\.5 0\.8B was needed \(a chat reply\)/);
+  await expect(oldest(2)).toContainText(/Text · loaded.*Qwen 3\.5 0\.8B · .*for: a chat reply/);
+  await expect(oldest(3)).toContainText(/Text · let go.*Qwen 3\.5 0\.8B · .*why: you tapped “Let it go”/);
+  await expect(oldest(4)).toContainText(/Pictures · loaded.*Anything V5.*for: a picture in the Image Studio/);
+  // Copy gives these lines
+  await app.evaluate(() => (navigator.clipboard.writeText = async (t) => void (globalThis.__copied = t)));
+  await app.click('#errlog-copy');
+  const copied = await app.evaluate(() => globalThis.__copied);
+  expect(copied.split('\n')).toHaveLength(5);
+  expect(copied).toContain('why: you tapped “Let it go”');
+  expect(copied).not.toMatch(/Alex|secret|kite/);
+  // the app started again: what was in memory went with it
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openLog();
+  await expect(rows).toHaveCount(6);
+  await expect(rows.first()).toContainText(/Pictures · let go.*Anything V5 · why: the app was closed or ended/);
+  await app.click('#errlog-clear');
+  await expect(rows).toHaveCount(0);
 });

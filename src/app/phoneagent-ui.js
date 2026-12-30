@@ -138,8 +138,14 @@ function addPhoneAgent(id, spec) {
   function follow() {
     if (polling) return;
     polling = (async () => {
-      for (;;) {
+      for (let silent = 0; ; ) {
         const r = await spec.poll().catch((e) => ({ state: 'failed', log: String(e?.message || e) }));
+        // Linux busy (that is when an install runs): one look without an answer does not mean it stopped (decision 723)
+        if (!r.answered && ++silent < 8) {
+          await new Promise((res) => setTimeout(res, 1500));
+          continue;
+        }
+        silent = 0;
         log(r.log);
         if (r.state === 'running') {
           render();
@@ -195,6 +201,7 @@ function addPhoneAgent(id, spec) {
     toast('Signing in needs the full terminal (Settings › Connections › Linux terminal › 🖥 Full terminal)');
   };
   at$('start').onclick = async () => {
+    if (!((await hooks.mayRestartAgent?.(id, NAME)) ?? true)) return;
     try {
       await start();
       toast(`${NAME} is running – New chat, or pick it in the model picker`);
@@ -237,6 +244,9 @@ function addPhoneAgent(id, spec) {
       seen(st);
     }
     if (!st.installed) throw new Error(`it is not installed yet – ${WHERE}`);
+    // Linux took long to say so, and another chat's message has started it meanwhile (decision 731, as 721 for Claude Code): its reply was ended
+    if (starting) return starting;
+    if (running() && (await bridge.healthy())) return;
     await start();
   };
   /** A setting it reads only when it starts: started again now, unless a reply is being written. → was it (or need it not be)? */

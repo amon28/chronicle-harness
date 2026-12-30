@@ -108,6 +108,7 @@ test('Stop: phone changes the reply had already made are offered, or you are tol
   await app.fill('#input', calls([['phone_write', { path: 'a.txt', content: 'x' }], ['ask_user', { question: 'Go on?', options: ['Yes', 'No'] }]]));
   await app.click('#send-btn');
   await expect(app.locator('#ask-question')).toContainText('Go on?');
+  await app.waitForTimeout(400); // a tap in the same moment as Send is not Stop (decision 709)
   await app.evaluate(() => document.querySelector('#stop-btn, #send-btn.stop, #send-btn')?.click());
   await idle(app);
   await app.waitForTimeout(1000);

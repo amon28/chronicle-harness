@@ -3,7 +3,7 @@
 // out with your decision (review-ui.js).
 import { el, hooks, state, toast } from './core.js';
 import { openSheet, persist } from './chatlist.js';
-import { askText } from './choose.js';
+import { askText, confirmSheet } from './choose.js';
 import { lineSpots, noteAt, notesMessage, withNote } from '../linenotes.js';
 
 const drawn = new Set(); // what shows comments now: redrawn when one is added
@@ -11,13 +11,21 @@ function refresh() {
   for (const d of [...drawn]) d.node.isConnected ? d.draw() : drawn.delete(d);
 }
 let sweep = 0;
-/** Kept while it is on screen; what a redrawn chat left behind goes a moment later (it is not on screen yet now). */
+/** Kept while it is on screen; what a redrawn chat left behind goes after 3 s (it is not on screen yet now), also while new cards keep coming. */
 function keep(d) {
+  d.at = Date.now();
   drawn.add(d);
-  clearTimeout(sweep);
-  sweep = setTimeout(() => {
-    for (const x of [...drawn]) if (!x.node.isConnected) drawn.delete(x);
-  }, 3000);
+  sweep ||= setTimeout(clean, 3000);
+}
+function clean() {
+  sweep = 0;
+  let young = false;
+  for (const d of [...drawn]) {
+    if (d.node.isConnected) continue;
+    if (Date.now() - d.at < 2900) young = true;
+    else drawn.delete(d);
+  }
+  if (young) sweep = setTimeout(clean, 3000);
 }
 /** The comments of the chat on screen, not sent yet. */
 const chatNotes = () => {
@@ -83,7 +91,8 @@ hooks.notesBar = () => {
       hooks.sendToChat?.(conv.id, text);
     };
     const drop = el('button', 'ghost-btn small', 'Remove them');
-    drop.onclick = () => {
+    drop.onclick = async () => {
+      if (!(await confirmSheet(`Remove ${n === 1 ? 'your 1 comment' : `your ${n} comments`}?`, 'What you wrote is not sent, and is gone.', 'Remove'))) return;
       store.set([]);
       refresh();
     };

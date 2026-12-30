@@ -20,8 +20,10 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * GGUF models on the phone with llama.cpp (decision 296) – any model from Hugging Face in llama.cpp's format, on the
@@ -33,7 +35,8 @@ import java.util.concurrent.ThreadLocalRandom;
  * messages: [{role, content}], temperature, topK, topP, minP, repeatPenalty, dryMultiplier, dryBase, dryAllowed,
  * xtcChance, xtcThreshold, adaptiveTarget, adaptiveDecay, maxOutput, draft, side }) with events "token"
  * {id, text}, "done" {id, text, prompt, reused, generated, prefillTps, decodeTps, ttft, drafted, accepted, stopped?},
- * "error" {id, message, tooLong?} · cancel({ id }) · unload() · status()
+ * "error" {id, message, tooLong?} · cancel({ id }) · unload() · status() · lazyTable({ on }) ·
+ * keepLoaded({ on, minutes })
  */
 @CapacitorPlugin(name = "Llama")
 public class LlamaPlugin extends Plugin {
@@ -43,10 +46,10 @@ public class LlamaPlugin extends Plugin {
     static native void nativeInit(String libDir, String stateDir);
 
     // accel: 0 the CPU, 1 the GPU, 2 the NPU (decision 427)
-    static native long nativeLoad(String path, int nCtx, int nThreads, int nThreadsBatch, int draftMax, int accel, String draftPath, int ngramMax);
+    static native long nativeLoad(String path, int nCtx, int nThreads, int nThreadsBatch, int draftMax, int accel, String draftPath, int ngramMax, boolean lazyTable);
 
-    /** The threads that write the reply, without loading again (decision 344). */
-    static native void nativeSetThreads(long h, int nThreads);
+    /** The threads that write the reply, without loading again (decision 344); batch: those that read the chat too, 0 leaves them. */
+    static native void nativeSetThreads(long h, int nThreads, int batch);
 
     static native String nativeLastError();
 
@@ -57,25 +60,38 @@ public class LlamaPlugin extends Plugin {
 
     static native boolean nativeKeep(long h);
 
+    /** The half of it that needs the model. 0: nothing to keep; else nativeKeepEnd has to follow on this thread, whatever happens. */
+    static native long nativeKeepBegin(long h);
+
+    /** The other half, the model may be gone by now: checked, forced to the storage, and the copy from before goes. */
+    static native boolean nativeKeepEnd(long k);
+
     static native void nativeKeepNot(long h);
+
+    /** Everything kept in this folder goes, once no engine of this process is at work there (decision 690). On the worker only. */
+    static native void nativeForgetKept(String dir);
 
     static native void nativeCancel(long h);
 
     static native void nativeArm(long h);
 
-    static native String nativeGenerate(long h, String[] roles, byte[][] contents, float temp, int topK, float topP, float minP, float repeatPenalty, float dryMultiplier, float dryBase, int dryAllowed, float xtcChance, float xtcThreshold, float adaptiveTarget, float adaptiveDecay, int seed, int maxOut, boolean thinking, int thinkBudget, int draft, int ngram, boolean side, byte[][] images, int[] owners, Object callback);
+    static native String nativeGenerate(long h, String[] roles, byte[][] contents, float temp, int topK, float topP, float minP, float repeatPenalty, float dryMultiplier, float dryBase, int dryAllowed, float xtcChance, float xtcThreshold, float adaptiveTarget, float adaptiveDecay, int seed, int maxOut, boolean thinking, int thinkBudget, int draft, boolean draftExact, int ngram, boolean side, byte[][] images, int[] owners, Object callback);
 
     static native String nativeInfo(long h);
     /** Decision 544: the model's vision file (its mmproj), or null for none – loaded with the chat's first picture. */
     static native void nativeSetVision(long h, String mmprojPath);
 
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    // (what still comes after the plugin's end is dropped: refused, it would end Capacitor's thread, and the app, with an error)
+    private final ExecutorService worker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), new ThreadPoolExecutor.DiscardPolicy());
     private final Set<String> cancelled = ConcurrentHashMap.newKeySet();
     private final Set<String> queued = ConcurrentHashMap.newKeySet(); // chat ids waiting for the worker or running
     // the handle is freed and stopped only under this lock: a Stop never reaches an engine being freed
     private final Object hLock = new Object();
     private volatile long handle = 0;
     private String loadedName = "";
+    // the switch "Read Gemma's word table from the file" (src/gemmatable.js): for the next load on the GPU or the NPU
+    private volatile boolean lazyTable = false;
+    private boolean loadedLazyTable = false;
     private boolean loadedFaOff = false; // on the GPU without flash attention (decision 434)
     private int loadedCtx = 0;
     private boolean loadedMtp = false;
@@ -90,6 +106,15 @@ public class LlamaPlugin extends Plugin {
     private volatile String activeId = "";
     private volatile boolean busy = false;
     private volatile boolean trimPending = false;
+    // for the app's model log (src/modellog.js), told with "done", "error" and status(): the load a request needed and
+    // what was not the same as in memory { at, because, ms } – empty: none, no ms: it failed –, and the last time Android
+    // had the model let go { at, name, why }
+    private JSObject loadLog = new JSObject();
+    private volatile JSObject gone = null;
+    private volatile String trimWhy = "";
+    private volatile JSObject kept = null; // the last time it stayed when Android put the app away { at, free }
+    private volatile long loadedSize = 0; // of its files, 0: no model in memory
+    private KeepLoaded keep;
     private ComponentCallbacks2 memWatch;
 
     /**
@@ -138,14 +163,64 @@ public class LlamaPlugin extends Plugin {
         return libLoaded;
     }
 
+    // decision 684: how long the model stays once the app was left
+    private final KeepLoaded.Engine stay = new KeepLoaded.Engine() {
+        @Override
+        public long size() {
+            return loadedSize;
+        }
+
+        @Override
+        public boolean busy() {
+            return busy;
+        }
+
+        @Override
+        public void letGo() {
+            worker.execute(() -> {
+                String why = keep.due();
+                if (why == null) {
+                    keep.look(); // used again meanwhile, or the app is back
+                    return;
+                }
+                trimWhy = why;
+                releaseForAndroid();
+            });
+        }
+
+        @Override
+        public void kept(long free) {
+            kept = new JSObject().put("at", System.currentTimeMillis()).put("free", free);
+            // Android may still close the app before the 10 minutes are over: the chat it has read is saved now, too
+            worker.execute(() -> {
+                if (handle != 0) nativeKeep(handle);
+            });
+        }
+    };
+
+    @Override
+    protected void handleOnStop() {
+        super.handleOnStop();
+        keep.left();
+    }
+
+    @Override
+    protected void handleOnStart() {
+        super.handleOnStart();
+        keep.back();
+    }
+
     @Override
     public void load() {
+        keep = KeepLoadedReceiver.watch(getContext(), 0, stay, worker);
         memWatch = new ComponentCallbacks2() {
             @Override
             public void onTrimMemory(int level) {
-                if (level < ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) return;
+                String why = keep.trim(level);
+                if (why == null) return;
+                trimWhy = why;
                 if (busy) trimPending = true;
-                else worker.execute(LlamaPlugin.this::release);
+                else worker.execute(LlamaPlugin.this::releaseForAndroid);
             }
 
             @Override
@@ -153,8 +228,9 @@ public class LlamaPlugin extends Plugin {
 
             @Override
             public void onLowMemory() {
+                trimWhy = "Android said the phone is short of memory";
                 if (busy) trimPending = true;
-                else worker.execute(LlamaPlugin.this::release);
+                else worker.execute(LlamaPlugin.this::releaseForAndroid);
             }
         };
         getContext().registerComponentCallbacks(memWatch);
@@ -164,8 +240,11 @@ public class LlamaPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         if (memWatch != null) getContext().unregisterComponentCallbacks(memWatch);
-        // a reply being written stops at its next step; then the model goes, and the worker with it
+        KeepLoadedReceiver.end(keep);
+        // a reply being written stops at its next step; then the model goes, and the worker with it. One whose model still
+        // loads, or that waits, does not begin (decision 708): the page that asked is gone
         synchronized (hLock) {
+            cancelled.addAll(queued);
             if (busy && handle != 0) nativeCancel(handle);
         }
         worker.execute(this::release);
@@ -182,35 +261,55 @@ public class LlamaPlugin extends Plugin {
     @PluginMethod
     public void forgetKept(PluginCall call) {
         worker.execute(() -> {
-            File[] all = keptDir().listFiles();
-            if (all != null) for (File f : all) f.delete();
+            if (libLoaded) {
+                nativeForgetKept(keptDir().getAbsolutePath());
+            } else { // no engine in this process yet
+                File[] all = keptDir().listFiles();
+                if (all != null) for (File f : all) f.delete();
+            }
             if (handle != 0) nativeKeepNot(handle); // it may hold the deleted one
             call.resolve();
         });
     }
 
+    private void releaseForAndroid() {
+        if (handle != 0) gone = new JSObject().put("at", System.currentTimeMillis()).put("name", loadedName).put("why", trimWhy);
+        release();
+    }
+
+    /** "chat length 4096 → 8192, " when the two differ, else nothing. */
+    static String differs(String what, Object was, Object now) {
+        return was.equals(now) ? "" : what + " " + was + " → " + now + ", ";
+    }
+
     private void release() {
         // the chat it holds, so that the next load goes on from it (decision 562): this runs on the worker, as everything
-        // that uses the engine does, and a Stop may still come while it writes
-        if (handle != 0) nativeKeep(handle);
-        synchronized (hLock) {
-            long h = handle;
-            handle = 0;
-            loadedName = "";
-            loadedCtx = 0;
-            loadedThreads = 0;
-            loadedAsked = -1;
-            loadedGpuAsked = -1;
-            loadedHelper = "";
-            loadedNgram = 0;
-            loadedFaOff = false;
-            loadedInfo = new JSONObject();
-            loadedAccel = "cpu";
-            loadedBackend = "cpu";
-            if (h != 0) nativeFree(h);
+        // that uses the engine does, and a Stop may still come while it writes. Waiting for the storage comes after the model
+        // is gone (decision 690): Android may want its memory now
+        long keeping = handle != 0 ? nativeKeepBegin(handle) : 0;
+        try {
+            synchronized (hLock) {
+                long h = handle;
+                handle = 0;
+                loadedSize = 0;
+                loadedName = "";
+                loadedCtx = 0;
+                loadedThreads = 0;
+                loadedAsked = -1;
+                loadedGpuAsked = -1;
+                loadedHelper = "";
+                loadedNgram = 0;
+                loadedFaOff = false;
+                loadedInfo = new JSONObject();
+                loadedAccel = "cpu";
+                loadedBackend = "cpu";
+                if (h != 0) nativeFree(h);
+            }
+            clearGpuMarker(); // let go of normally: whatever was on the GPU did not end the app
+            stateFile().delete(); // nothing in memory (decision 433)
+        } finally {
+            if (keeping != 0) nativeKeepEnd(keeping);
         }
-        clearGpuMarker(); // let go of normally: whatever was on the GPU did not end the app
-        stateFile().delete(); // nothing in memory (decision 433)
     }
 
     /** The most tokens the MTP head guesses ahead; each request asks for 0 to this (decision 346). */
@@ -442,7 +541,7 @@ public class LlamaPlugin extends Plugin {
                 android.app.ActivityManager am = (android.app.ActivityManager) getContext().getSystemService(android.content.Context.ACTIVITY_SERVICE);
                 java.util.List<android.app.ApplicationExitInfo> exits = am == null ? java.util.Collections.emptyList() : am.getHistoricalProcessExitReasons(getContext().getPackageName(), pid, 1);
                 if (!exits.isEmpty()) {
-                    reason = exits.get(0).getReason();
+                    reason = GpuExit.reasonOf(exits.get(0).getReason(), exits.get(0).getDescription());
                     status = exits.get(0).getStatus();
                 }
             }
@@ -566,6 +665,15 @@ public class LlamaPlugin extends Plugin {
         throw new IllegalStateException("the model is not downloaded");
     }
 
+    /** The bytes of a model's file, all its parts together. */
+    private static long sizeOf(File f) {
+        if (!f.getName().contains("-00001-of-")) return f.length();
+        long all = 0;
+        File[] parts = f.getParentFile().listFiles();
+        if (parts != null) for (File p : parts) all += p.length();
+        return all;
+    }
+
     /**
      * A model's name as the GPU's crash records keep it, or "npu:" and its name for the NPU (decision 427): the NPU's
      * Hexagon backend runs in the app as the GPU's does, so an abort there ends the app too and is kept the same way.
@@ -589,7 +697,16 @@ public class LlamaPlugin extends Plugin {
         // guesses from the chat (decision 349): without a head each request says whether it takes them; with one (a head or
         // helper is asked first by llama.cpp's set) they are part of the set-up, so off means loaded without them
         int ngramMax = !mtp || ngramOn ? NGRAM_MAX : 0;
-        if (handle != 0 && name.equals(loadedName) && ctx == loadedCtx && mtp == loadedMtp && asked == loadedAsked && (npu ? "npu" : gpu ? "gpu" : "cpu").equals(loadedAccel) && gpuAsked == loadedGpuAsked && helper.equals(loadedHelper) && ngramMax == loadedNgram) return;
+        final boolean lazy = lazyTable && (gpu || npu);
+        if (handle != 0 && lazy == loadedLazyTable && name.equals(loadedName) && ctx == loadedCtx && mtp == loadedMtp && (npu ? "npu" : gpu ? "gpu" : "cpu").equals(loadedAccel) && helper.equals(loadedHelper) && ngramMax == loadedNgram) {
+            if (asked != loadedAsked || gpuAsked != loadedGpuAsked) newThreads(asked, gpuAsked);
+            return;
+        }
+        String why = handle == 0 ? "" : differs("model", loadedName, name) + differs("chat length", loadedCtx, ctx) + differs("guessing ahead", loadedMtp, mtp) + differs("CPU threads asked", loadedAsked, asked)
+            + differs("runs on", loadedAccel, npu ? "npu" : gpu ? "gpu" : "cpu") + differs("GPU threads asked", loadedGpuAsked, gpuAsked) + differs("helper", loadedHelper.isEmpty() ? "none" : loadedHelper, helper.isEmpty() ? "none" : helper)
+            + differs("longest guess from the chat", loadedNgram, ngramMax) + differs("table read from the file", loadedLazyTable, lazy);
+        final long from = System.currentTimeMillis();
+        loadLog = new JSObject().put("at", from).put("because", why.replaceAll(", $", ""));
         release();
         File f = ModelStorePlugin.inDir(getContext(), name);
         if (!f.exists()) throw new IllegalStateException("the model is not downloaded");
@@ -620,9 +737,9 @@ public class LlamaPlugin extends Plugin {
         // the NPU the same (decision 428): the CPU mostly waits for it, and more threads only spin; the speed test tries 1, 2
         // and 4 there too. It reads with that count as well (the engine sets it: a model that falls back to the CPU reads
         // with every fast core)
-        int threads = asked > 0 ? asked : onGpu ? (gpuAsked > 0 ? gpuAsked : GPU_THREADS) : bigCores();
+        int threads = writers(asked, gpuAsked, onGpu);
         // the MTP head may guess up to 4 ahead: each request says how many (the speed test finds the best, decision 346)
-        long h = nativeLoad(f.getAbsolutePath(), ctx, threads, Math.max(threads, fastCores()), mtp ? DRAFT_MAX : 0, onGpu ? (npu ? 2 : faOff ? 3 : 1) : 0, helperLoads ? hf.getAbsolutePath() : null, ngramMax);
+        long h = nativeLoad(f.getAbsolutePath(), ctx, threads, Math.max(threads, fastCores()), mtp ? DRAFT_MAX : 0, onGpu ? (npu ? 2 : faOff ? 3 : 1) : 0, helperLoads ? hf.getAbsolutePath() : null, ngramMax, lazy);
         if (h == 0) {
             clearGpuMarker(); // an error, not a crash
             throw new IllegalStateException(nativeLastError());
@@ -630,6 +747,7 @@ public class LlamaPlugin extends Plugin {
         nativeKeepIn(h, keptDir().getAbsolutePath());
         synchronized (hLock) {
             handle = h;
+            loadedSize = Math.max(1, sizeOf(f) + (helperLoads ? hf.length() : 0));
             loadedName = name;
             loadedCtx = ctx;
             loadedMtp = mtp;
@@ -638,6 +756,7 @@ public class LlamaPlugin extends Plugin {
             loadedGpuAsked = gpuAsked;
             loadedHelper = helper;
             loadedNgram = ngramMax;
+            loadedLazyTable = lazy;
             loadedFaOff = faOff && onGpu;
             loadedAccel = npu ? "npu" : gpu ? "gpu" : "cpu";
             loadedInfo = new JSONObject(nativeInfo(h));
@@ -661,10 +780,41 @@ public class LlamaPlugin extends Plugin {
             // the GPU did not take it after all: the CPU's own default, not the GPU's two threads
             if (asked == 0 && onGpu && !loadedBackend.startsWith(dev)) {
                 loadedThreads = bigCores();
-                nativeSetThreads(h, loadedThreads);
+                nativeSetThreads(h, loadedThreads, 0);
             }
         }
         if (onGpu && !loadedBackend.startsWith(dev)) clearGpuMarker(); // it went to the CPU after all
+        loadLog.put("ms", System.currentTimeMillis() - from);
+    }
+
+    /** The threads that write a reply: the model's setting, else the count the speed test found, else the default there. */
+    private static int writers(int asked, int gpuAsked, boolean onGpu) {
+        return asked > 0 ? asked : onGpu ? (gpuAsked > 0 ? gpuAsked : GPU_THREADS) : bigCores();
+    }
+
+    /** Only the thread counts changed (decision 685): set on the model in memory, on the worker and so between two replies. */
+    private void newThreads(int asked, int gpuAsked) {
+        int threads = writers(asked, gpuAsked, !"cpu".equals(loadedAccel) && loadedBackend.startsWith(loadedAccel));
+        synchronized (hLock) {
+            nativeSetThreads(handle, threads, Math.max(threads, fastCores()));
+            loadedThreads = threads;
+            loadedAsked = asked;
+            loadedGpuAsked = gpuAsked;
+        }
+    }
+
+    /** Gemma 4's per-layer table on the GPU or the NPU: read from the file as needed ({ on }), else copied into memory. */
+    @PluginMethod
+    public void lazyTable(PluginCall call) {
+        lazyTable = Boolean.TRUE.equals(call.getBoolean("on", false));
+        call.resolve();
+    }
+
+    /** How long a text model stays once the app was left, on both engines (src/keeploaded.js): { on?, minutes? }, kept. */
+    @PluginMethod
+    public void keepLoaded(PluginCall call) {
+        KeepLoadedReceiver.choose(getContext(), call.getBoolean("on"), call.getInt("minutes"));
+        call.resolve();
     }
 
     @PluginMethod
@@ -676,6 +826,7 @@ public class LlamaPlugin extends Plugin {
                 if ("npu".equals(accelOf(call))) applyNpuMath(getContext(), call.getString("npuMath", ""));
                 ensureModel(name, ctx, call.getInt("draft", 0) > 0, call.getInt("threads", 0), accelOf(call), call.getInt("gpuThreads", 0), call.getString("helper", ""), call.getInt("ngram", 0) > 0);
                 noteState(loadedName, loadedBackend, "in memory");
+                keep.used();
                 JSObject r = new JSObject(nativeInfo(handle));
                 r.put("threads", loadedThreads);
                 call.resolve(r);
@@ -703,6 +854,8 @@ public class LlamaPlugin extends Plugin {
         r.put("fastCores", fastCores());
         r.put("busy", busy);
         r.put("available", ensureLib());
+        if (gone != null) r.put("gone", gone);
+        if (kept != null) r.put("kept", kept);
         if (!libLoaded) r.put("error", libError);
         call.resolve(r);
     }
@@ -770,6 +923,7 @@ public class LlamaPlugin extends Plugin {
         final float adaptive = (float) Math.max(-1, Math.min(1, call.getDouble("adaptiveTarget", -1.0)));
         final float adaptiveDecay = (float) Math.max(0, Math.min(0.99, call.getDouble("adaptiveDecay", 0.9)));
         final int draft = Math.max(0, Math.min(DRAFT_MAX, call.getInt("draft", 0)));
+        final boolean draftExact = !Boolean.FALSE.equals(call.getBoolean("draftExact", true)); // a speed switch (src/localllm.js)
         // guesses from the chat (decision 349): up to this many at once, 0 = off
         final int ngram = Math.max(0, Math.min(NGRAM_MAX, call.getInt("ngram", 0)));
         final int threads = Math.max(0, Math.min(8, call.getInt("threads", 0)));
@@ -825,6 +979,7 @@ public class LlamaPlugin extends Plugin {
                 busy = true;
                 activeId = id;
             }
+            loadLog = new JSObject();
             try {
                 if (cancelled.remove(id)) {
                     done(id, "", "{\"stopped\":\"cancelled\"}");
@@ -848,12 +1003,12 @@ public class LlamaPlugin extends Plugin {
                 }
                 Sink sink = new Sink(this, id);
                 final boolean trying = side && tryThreads > 0 && tryThreads != loadedThreads;
-                if (trying) nativeSetThreads(handle, tryThreads);
+                if (trying) nativeSetThreads(handle, tryThreads, 0);
                 String figures;
                 try {
-                    figures = nativeGenerate(handle, roles, contents, temp, topK, topP, minP, rep, dry, dryBase, dryAllowed, xtcChance, xtcThreshold, adaptive, adaptiveDecay, ThreadLocalRandom.current().nextInt(1, Integer.MAX_VALUE), maxOut, thinking, thinkBudget, draft, ngram, side, images, owners, sink);
+                    figures = nativeGenerate(handle, roles, contents, temp, topK, topP, minP, rep, dry, dryBase, dryAllowed, xtcChance, xtcThreshold, adaptive, adaptiveDecay, ThreadLocalRandom.current().nextInt(1, Integer.MAX_VALUE), maxOut, thinking, thinkBudget, draft, draftExact, ngram, side, images, owners, sink);
                 } finally {
-                    if (trying) nativeSetThreads(handle, loadedThreads);
+                    if (trying) nativeSetThreads(handle, loadedThreads, 0);
                 }
                 JSONObject f = new JSONObject(figures);
                 if (!f.has("error")) {
@@ -872,6 +1027,7 @@ public class LlamaPlugin extends Plugin {
                     d.put("id", id);
                     d.put("message", f.getString("error"));
                     if (f.optBoolean("tooLong")) d.put("tooLong", true);
+                    tell(d);
                     notifyListeners("error", d);
                     return;
                 }
@@ -880,6 +1036,7 @@ public class LlamaPlugin extends Plugin {
                 JSObject d = new JSObject();
                 d.put("id", id);
                 d.put("message", String.valueOf(e.getMessage()));
+                tell(d);
                 notifyListeners("error", d);
             } finally {
                 synchronized (hLock) {
@@ -892,10 +1049,17 @@ public class LlamaPlugin extends Plugin {
                 else stateFile().delete();
                 if (trimPending) {
                     trimPending = false;
-                    release();
+                    releaseForAndroid();
                 }
+                keep.used();
             }
         });
+    }
+
+    private void tell(JSObject d) {
+        d.put("loadLog", loadLog);
+        if (gone != null) d.put("gone", gone);
+        if (kept != null) d.put("kept", kept);
     }
 
     private void done(String id, String text, String figures) throws Exception {
@@ -904,6 +1068,7 @@ public class LlamaPlugin extends Plugin {
         d.put("text", text);
         d.put("backend", loadedBackend + " (llama.cpp)");
         if (!figures.contains("\"stopped\":\"cancelled\"")) clearGpuMarker(); // it answered on the GPU: not the GPU that ends the app
+        tell(d);
         notifyListeners("done", d);
     }
 }

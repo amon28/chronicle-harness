@@ -211,6 +211,7 @@ test.describe('memories in the chat sheet', () => {
     await expect(app.locator('#chat-mem-info')).toContainText('3 of 6');
     await expect(app.locator('#chat-mem-list .cm-item.off')).toHaveCount(3);
     await app.locator('.cm-item', { hasText: 'Allergic to peanuts' }).locator('button[aria-label="Delete memory"]').click();
+    await app.click('#choose-list .menu-item.danger'); // asked first (decision 709)
     await expect(app.locator('#chat-mem-list .cm-item')).toHaveCount(5);
     // edit one in place
     await app.locator('.cm-item', { hasText: 'Lives in Cebu' }).locator('button[aria-label="Edit memory"]').click();

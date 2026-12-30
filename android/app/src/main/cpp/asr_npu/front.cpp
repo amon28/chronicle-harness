@@ -173,9 +173,7 @@ bool to_bytes(const std::string &s, const std::vector<int> &inv, std::string &ou
 
 void Detok::load_map(const std::unordered_map<std::string, int32_t> &vocab) {
     static const std::vector<int> inv = unicode_to_byte();
-    int32_t top = 0;
-    for (auto &kv : vocab) top = std::max(top, kv.second);
-    pieces_.assign(std::max<int32_t>(top + 1, kAsrText + 1), std::string());
+    pieces_.assign(kAsrText + 1, std::string());  // not by the file's highest number: a damaged one asked for gigabytes
     std::string b;
     for (auto &kv : vocab)
         // Qwen's special tokens start at <|endoftext|>: none is text but <asr_text>, which the app's parser reads

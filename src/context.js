@@ -4,11 +4,16 @@
 //  - search_chats / read_chat: the assistant can look things up in your earlier chats.
 // Pure functions here; tools.js and engine.js wire them in.
 import { keyArg } from './foldcontext.js';
+import { errorLines } from './errorlines.js';
+import { searchPattern, wordStart } from './foldtext.js';
 
 export const SPILL_AT = 16000; // a result longer than this is spilled
 export const SPILL_KEEP = 12 * 1024; // what the model still sees of it (start + end)
 export const SPILL_DIR = '.out';
 export const SPILL_FILES = 30; // older spills are deleted
+
+/** Where the full text of a cut result is. trimResult finds the path by these words and ccSpillHint (cctools.js) the advice. */
+export const savedNote = (chars, path) => `The full output (${chars} chars) is saved in ${path} – read parts of it with read_file (start_line / offset) or search it with grep_files (path ".out") instead of running this again.`;
 
 /** → { text, spilled } – the head and tail of a long result, with a pointer to the full file. */
 export function spillText(full, path) {
@@ -17,7 +22,7 @@ export function spillText(full, path) {
   const tail = SPILL_KEEP - head;
   const cutHead = full.lastIndexOf('\n', head) > head * 0.8 ? full.lastIndexOf('\n', head) : head;
   const cutTail = full.indexOf('\n', full.length - tail) > 0 && full.indexOf('\n', full.length - tail) < full.length - tail * 0.8 ? full.indexOf('\n', full.length - tail) + 1 : full.length - tail;
-  const where = path ? `The full output (${full.length} chars) is saved in ${path} – read parts of it with read_file (start_line / offset) or search it with grep_files (path ".out") instead of running this again.` : `${full.length - (cutHead + full.length - cutTail)} chars were left out.`;
+  const where = path ? savedNote(full.length, path) : `${full.length - (cutHead + full.length - cutTail)} chars were left out.`;
   return { text: `${full.slice(0, cutHead)}\n\n… [${full.length - cutHead - (full.length - cutTail)} chars not shown. ${where}] …\n\n${full.slice(cutTail)}`, spilled: !!path };
 }
 
@@ -61,11 +66,11 @@ export const PRUNE_STEP = 10; // rounds are trimmed ten at a time, so the start 
 
 const TRIM_HEAD = 300;
 const TRIM_TAIL = 150;
-const TRIM_LINE = 120;
 const TRIM_ERRORS = 3;
-const ERROR_LINE = /\b(error|failed|exception|traceback|exit code [1-9]|TIMED OUT|KILLED|not found|denied)\b/i;
+// where the app saved the full text (savedNote), said in lines of its own: a path that merely stands in an output is not it
+const SAVED = /^(?:… \[\d+ chars not shown\. |\[)The full output \(\d+ chars\) is saved in (\.out\/[\w-]+\.txt) /gm;
 
-/** A trimmed old result: the head, up to 3 error-like lines from the middle, the tail, and a note. Deterministic; body <= ~900 chars. */
+/** A trimmed old result: the head, up to 3 error-like lines from the middle, the tail, and a note (with where the full text is saved). Deterministic; body <= ~900 chars. */
 // the same old results are trimmed again for every request and on every chat opened: each one once (decision 258). Keyed
 // by the result text itself (the chat holds it anyway); a few thousand kept.
 const trimmed = new Map();
@@ -88,20 +93,26 @@ function trimNow(s) {
   const head = nl > TRIM_HEAD * 0.6 ? h.slice(0, nl) : h;
   const tailStart = Math.max(head.length, body.length - TRIM_TAIL);
   const tail = body.slice(tailStart).trimStart();
-  const errors = body
-    .slice(head.length, tailStart)
-    .split('\n')
-    .filter((l) => ERROR_LINE.test(l))
-    .slice(0, TRIM_ERRORS)
-    .map((l) => l.trim().slice(0, TRIM_LINE));
+  const errors = errorLines(body.slice(head.length, tailStart), TRIM_ERRORS);
+  const saved = [...new Set([...body.matchAll(SAVED)].map((m) => m[1]))].slice(0, 2); // only the newest SPILL_FILES are kept: it may be gone
   const parts = [head];
   if (errors.length) parts.push('…', ...errors);
   if (tail) parts.push('…', tail);
-  return `${parts.join('\n')}\n… [older tool result trimmed: ${s.length} chars – you already used it; call the tool again (or read the file) if you need the details]${evidence ? '\n' + evidence : ''}`;
+  return `${parts.join('\n')}\n… [older tool result trimmed: ${s.length} chars – you already used it; ${saved.length ? `the full output is in ${saved.join(' and ')}, if it is still there: look there with read_file or grep_files before you run this again` : 'call the tool again (or read the file) if you need the details'}]${evidence ? '\n' + evidence : ''}`;
 }
 
 /** How many of the current reply's rounds get trimmed results (0 while the reply is short). */
 export const roundsToTrim = (n) => Math.max(0, Math.floor((n - KEEP_ROUNDS) / PRUNE_STEP) * PRUNE_STEP);
+
+/**
+ * Whether a reply's own old results go short: while it is written, and – `keep` – also once it is finished, the same ones
+ * as in its last request. They used to come back in full in the next message, so the provider's cache ended at the first
+ * of them, and a turn or two later they were trimmed again.
+ */
+export const trimsItself = (m, keep) => !!(m.streaming || keep) && !!m.rounds?.length;
+
+/** What the system prompt says of the workspace: the same with and without files in it (the first file written changed it). */
+export const FILES_LINE = '- Files from earlier in this chat, or attached by the user, may already be in the workspace: list_files shows them.';
 
 /**
  * The index from which messages keep their tool results in full: at least the last `turns` user messages. The line
@@ -117,7 +128,7 @@ export function pruneBoundary(messages, turns = 2, step = 3) {
 }
 
 // ---------- your earlier chats ----------
-const words = (q) => [...new Set(String(q || '').toLowerCase().match(/[\p{L}\p{N}_.-]{2,}/gu) || [])];
+const words = (q) => [...new Set(String(q || '').normalize('NFC').toLowerCase().match(/[\p{L}\p{N}_.-]{2,}/gu) || [])];
 const textOfMsg = (m) => [m.content || '', ...(m.rounds || []).map((r) => r.content || '')].join('\n');
 
 /** → [{ id, title, at, score, snippet }] best first. convs: [{ id, title, messages, updatedAt }]. */
@@ -126,33 +137,34 @@ export function searchChats(convs, query, { exclude = null, max = 8, since = 0, 
   if (!terms.length) return [];
   // a word matches where a word starts (decision 270): "cat" no longer finds every "locate" and "education", while
   // "plan" still finds "planning"
-  const res = terms.map((w) => new RegExp(`(?<![\\p{L}\\p{N}])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'u'));
-  const has = (low, k) => res[k].test(low);
-  const pos = (low, k) => low.search(res[k]);
+  // (“cafe” finds “Café” and the other way round: decision 744)
+  const res = terms.map((w) => searchPattern(w));
+  const pos = (t, k) => wordStart(t, res[k]);
+  const has = (t, k) => pos(t, k) >= 0;
   const inRange = (t) => (!since || t >= since) && (!before || t < before);
   const out = [];
   for (const c of convs) {
     if (c.id === exclude || !c.messages?.length) continue;
-    const title = String(c.title || '').toLowerCase();
+    const title = String(c.title || '');
     const msgs = c.messages.filter((m) => !m.hidden && (!(since || before) || inRange(m.at || c.updatedAt || 0)));
     if (!msgs.length) continue;
     let score = 0;
     let best = { n: 0, text: '', at: 0 };
+    const said = new Set(); // the words its messages have
     for (const m of msgs) {
       const t = textOfMsg(m);
       if (!t) continue;
-      const low = t.toLowerCase();
-      const n = terms.reduce((k, _, i) => k + (has(low, i) ? 1 : 0), 0);
+      const n = terms.reduce((k, _, i) => k + (has(t, i) ? (said.add(i), 1) : 0), 0);
       if (!n) continue;
       score += n;
-      if (n > best.n) best = { n, text: t, at: m.at || 0, low };
+      if (n > best.n) best = { n, text: t, at: m.at || 0 };
     }
     score += terms.reduce((k, _, i) => k + (has(title, i) ? 3 : 0), 0);
     if (!score) continue;
-    const all = terms.every((_, i) => has(title, i) || msgs.some((m) => has(textOfMsg(m).toLowerCase(), i)));
+    const all = terms.every((_, i) => has(title, i) || said.has(i));
     let snippet = '';
     if (best.text) {
-      const at = Math.max(0, Math.min(...terms.map((_, i) => pos(best.low, i)).filter((i) => i >= 0)) - 80);
+      const at = Math.max(0, Math.min(...terms.map((_, i) => pos(best.text, i)).filter((i) => i >= 0)) - 80);
       snippet = (at ? '…' : '') + best.text.slice(at, at + 240).replace(/\s+/g, ' ').trim() + (best.text.length > at + 240 ? '…' : '');
     }
     out.push({ id: c.id, title: c.title || 'Untitled chat', at: best.at || c.updatedAt || c.messages.at(-1)?.at || 0, score: score + (all ? 10 : 0), snippet });

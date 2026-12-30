@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 // Docker Hub, as it answers for Debian's image (decision 190): a token, the list of images, the arm64 one's layers
 const LAYER = 'sha256:' + 'ab'.repeat(32);
 vi.mock('../../src/api.js', () => ({
@@ -21,6 +21,9 @@ vi.mock('../../src/api.js', () => ({
 const { debianImage, clipOutput, plain, runShellTool, runShellJobTool, shellDefs, shellJobDefs, setShellSoftLimit, finishedResult, hookOutput, NOT_RUN, shellFolder, uninstallLinux } = await import('../../src/shell.js');
 const { toolkitMeta } = await import('../../src/toolkit.js');
 const { getJob, listJobs } = await import('../../src/jobs.js');
+const { trimResult } = await import('../../src/context.js');
+const { setAgentKeys } = await import('../../src/agentkeys.js');
+const { setGithubAuth } = await import('../../src/github.js');
 
 let calls;
 let pending;
@@ -192,6 +195,56 @@ describe('built-in Linux', () => {
   });
 });
 
+describe('many chats use Linux (decision 710)', () => {
+  const T0 = Date.now();
+  afterEach(() => vi.useRealTimers());
+  const use = (c, more) => runShellTool({ command: 'ls', timeout_s: 5, ...more }, { convId: c, workspace: { id: c, files: {} } });
+  const kills = () => calls.filter((c) => c.kill).map((c) => c.kill);
+  it('past eight shells the longest unused are let go, and their next command is told so', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: T0 + 5 * 3600000 }); // what earlier tests used is long unused: it goes first
+    for (let i = 1; i <= 8; i++) await use('m' + i);
+    calls = [];
+    await use('m1'); // used again: no longer the oldest
+    await use('m9'); // nine, but all just used: each stays
+    expect(kills()).toEqual([]);
+    vi.setSystemTime(T0 + 6 * 3600000);
+    await use('m10');
+    await tick();
+    expect(kills()).toEqual(['chat:m2', 'chat:m3']);
+    const again = await use('m2');
+    expect(again.result).toContain('cd and variables are reset');
+    expect((await use('m2')).result).not.toContain('reset');
+    expect((await use('m1')).result).not.toContain('reset');
+  });
+  it('one with a command still running stays', async () => {
+    setShellSoftLimit(5);
+    const job = await use('n0', { command: sleepCmd, timeout_s: 600 });
+    expect(job.result).toMatch(/job_/);
+    setShellSoftLimit(30000);
+    vi.useFakeTimers({ toFake: ['Date'], now: T0 + 12 * 3600000 });
+    calls = [];
+    for (let i = 1; i <= 9; i++) await use('n' + i);
+    await tick();
+    expect(kills()).not.toContain('chat:n0');
+    expect(kills()).toContain('chat:m10'); // unused as long, nothing running
+    pending.forEach((f) => f({ output: 'ok', exit: 0 }));
+  });
+});
+
+describe('what a program tells the terminal itself is not output', () => {
+  const link = (end, text) => `\u001b]8;;https://a.b/c${end}${text}\u001b]8;;${end}`;
+  it('titles and links go, whichever way they end; their text and the lines around them stay', () => {
+    expect(plain(`a ${link('\u0007', 'one')} b\nc ${link('\u001b\\', 'two')} d\nreal error\n\u001b]0;title\u0007end`)).toBe('a one b\nc two d\nreal error\nend');
+    // one that never ends takes no other line with it
+    expect(plain('\u001b]0;half a title\nreal error\nbeep\u0007')).toContain('\nreal error\nbeep');
+  });
+  it('many links do not hold the app up', () => {
+    const t = Array.from({ length: 20000 }, (_, i) => link('\u001b\\', `file ${i}`)).join('\n');
+    const t0 = performance.now();
+    expect(plain(t).endsWith('\nfile 19999')).toBe(true);
+    expect(performance.now() - t0).toBeLessThan(2000); // some 10 ms; each link looking on to the end of the text: many seconds
+  });
+});
 describe('job handles', () => {
   it('an id from the job script is pointed at job out, not only "no job" (decision 269)', async () => {
     const r = await runShellJobTool({ action: 'poll', job_id: '17' });
@@ -240,6 +293,116 @@ describe('job handles', () => {
     expect(h.result).not.toContain('Chronicle sends you a message');
     pending.forEach((resolve) => resolve({ output: 'ok', exit: 0 }));
     await tick(30);
+  });
+  describe('a finished job with a long output', () => {
+    const KEY = 'zq-secret-0123456789';
+    const PEM = `-----BEGIN RSA PRIVATE KEY-----\n${'MIIabc123\n'.repeat(20)}-----END RSA PRIVATE KEY-----`;
+    const build = (n, more = {}) => Array.from({ length: n }, (_, i) => more[i] ?? `[${i}] compiling module number ${i} of the project`).join('\n');
+    const outs = (w) => Object.keys(w.files).filter((p) => p.startsWith('.out/'));
+    const read = (w, p) => new TextDecoder().decode(w.files[p].data);
+    let n = 0;
+    // starts a job, ends it with this output, → a poll function
+    const ended = async (output, { exit = 1, files = {}, workspace = { id: 'long' + ++n, files } } = {}) => {
+      setShellSoftLimit(20);
+      const ctx = { convId: 'long' + n, workspace };
+      const id = (await runShellTool({ command: sleepCmd }, ctx)).display.job;
+      pending.at(-1)({ output, exit });
+      await getJob(id).done;
+      return { w: workspace, job: getJob(id), poll: (args = {}) => runShellJobTool({ action: 'poll', job_id: id, ...args }, ctx) };
+    };
+    afterEach(() => {
+      setAgentKeys([]);
+      setGithubAuth({});
+    });
+    it('is saved once in .out/, and every poll says where', async () => {
+      const { w, poll } = await ended(build(3000, { 900: 'src/a.js:42: error: undeclared x' }));
+      const r = await poll();
+      expect(r.result).not.toContain('undeclared x');
+      const [path, ...others] = outs(w);
+      expect(others).toEqual([]);
+      expect(r.result).toContain(`is saved in ${path} – read parts of it with read_file`);
+      expect(r.display.spilled).toBe(path);
+      expect(r.result.length).toBeLessThan(14000); // not cut a second time by runTool
+      expect(read(w, path)).toBe(build(3000, { 900: 'src/a.js:42: error: undeclared x' }));
+      const first = w.files[path];
+      expect((await poll({ lines: 0 })).result).toContain(path);
+      expect((await poll({ action: 'wait', lines: 400 })).result).toContain(path);
+      expect(outs(w)).toEqual([path]);
+      expect(w.files[path]).toBe(first);
+      // the path is still there when the result is old (context.js)
+      expect(trimResult(r.result)).toContain(`the full output is in ${path}, if it is still there`);
+      // deleted since: written again
+      delete w.files[path];
+      await poll();
+      expect(outs(w)).toHaveLength(1);
+    });
+    it('holds no saved key, no GitHub token and no private key', async () => {
+      setAgentKeys([{ name: 'DEMO', value: KEY }]);
+      setGithubAuth({ githubToken: 'tok-0123456789abcdefghij' });
+      const { w, poll } = await ended(build(3000, { 700: `key ${KEY} and ${btoa(KEY)}`, 701: `half \u001b[31m${KEY.slice(0, 8)}\u001b[0m${KEY.slice(8)}`, 800: 'token tok-0123456789abcdefghij', 900: PEM }));
+      await poll();
+      const text = read(w, outs(w)[0]);
+      expect(text).toContain('key [key DEMO] and [key DEMO]');
+      expect(text).toContain('half [key DEMO]');
+      expect(text).toContain('token [GitHub token]');
+      expect(text).toContain('[private key hidden]');
+      for (const bad of [KEY, btoa(KEY), 'tok-0123', 'MIIabc123', '\u001b[']) expect(text).not.toContain(bad);
+    });
+    it('of an output over 512 KB the cut start holds no rest of a key', async () => {
+      setAgentKeys([{ name: 'DEMO', value: KEY }]);
+      const keep = 512 * 1024;
+      for (const [secret, off] of [[KEY, 5], [PEM, 60]]) {
+        const after = `\n${build(12000)}`.slice(0, keep - secret.length + off); // the cut falls inside the secret
+        const { w, job, poll } = await ended('x'.repeat(2000) + secret + after);
+        expect(job.output).toContain(secret.slice(off + 1, off + 14)); // half of it is in what the app kept
+        await poll();
+        const text = read(w, outs(w)[0]);
+        expect(text).toMatch(/^… \[\d+ characters of earlier output left out\] …\n/);
+        expect(text).not.toContain(secret.slice(off + 1, off + 14));
+        expect(text).not.toContain('MIIabc123');
+        expect(text).toContain('compiling module number 5000 ');
+      }
+    });
+    it('is not saved when a poll can show it all, nor while it runs, nor without a workspace', async () => {
+      const short = await ended(build(200));
+      expect((await short.poll()).result).not.toContain('.out/');
+      expect(outs(short.w)).toEqual([]);
+      const bar = await ended(`${'\rReceiving objects: 37%'.repeat(2000)}\ndone`, { exit: 0 });
+      expect((await bar.poll()).result).not.toContain('.out/');
+      const none = await ended(build(3000), { workspace: null });
+      expect((await none.poll()).result).toMatch(/DONE exit=1/);
+      const ctx = { convId: 'longrun', workspace: { id: 'longrun', files: {} } };
+      const id = (await runShellTool({ command: sleepCmd }, ctx)).display.job;
+      const job = getJob(id);
+      job.output = build(3000);
+      const r = await runShellJobTool({ action: 'poll', job_id: id }, ctx);
+      expect(r.result).toContain('a poll names the file in .out/ with all of it, once it has ended');
+      expect(outs(ctx.workspace)).toEqual([]);
+      job.output = 'short';
+      expect((await runShellJobTool({ action: 'poll', job_id: id }, ctx)).result).not.toContain('.out/');
+      pending.at(-1)({ output: 'ok', exit: 0 });
+      await job.done;
+    });
+    it('with links and a window title in it is still saved whole', async () => {
+      const link = (i) => `\u001b]8;;file:///src/${i}.js\u001b\\src/${i}.js\u001b]8;;\u001b\\ compiled for the project`;
+      const { w, poll } = await ended(`${Array.from({ length: 900 }, (_, i) => link(i)).join('\n')}\n\u001b]0;done\u0007 finished`);
+      const r = await poll();
+      expect(r.result).toContain('src/899.js compiled for the project\n finished');
+      const text = read(w, outs(w)[0]);
+      expect(text.split('\n')).toHaveLength(901);
+      expect(text).toContain('\nsrc/450.js compiled for the project\n');
+      expect(text).not.toContain('\u001b');
+    });
+    it('keeps to the newest 30 saved outputs, and a full workspace does not cost the answer', async () => {
+      const files = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`.out/shell-${i}.txt`, { data: new Uint8Array(1), mtime: 1000 + i }]));
+      const { w, poll } = await ended(build(3000), { files });
+      await poll();
+      expect(outs(w)).toHaveLength(30);
+      expect(w.files['.out/shell-0.txt']).toBeUndefined();
+      expect(outs(w).some((p) => p.startsWith('.out/shell_job-'))).toBe(true);
+      const full = await ended(build(3000), { files: Object.freeze({}) });
+      expect((await full.poll()).result).toMatch(/DONE exit=1[\s\S]*module number 2999/);
+    });
   });
   it('a job in the main shell does not block a second command', async () => {
     setShellSoftLimit(40);

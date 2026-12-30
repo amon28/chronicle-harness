@@ -1,3 +1,4 @@
+import { wordsOf } from './notices.js';
 // Story map: how a chat branched. Pure helpers; the screen is in app/storymap-ui.js.
 
 /** The chat tree around `cur`: the root it came from, and everything forked from it, as nested nodes. */
@@ -34,6 +35,32 @@ export function flattenTree(node, out = []) {
 const snip = (t) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, 90);
 /** How many places with other versions hide inside the messages kept with a version (its "tail"). */
 const hiddenForks = (tail) => (tail || []).reduce((n, m) => n + (m.versions?.length > 1 || m.alts?.length > 1 ? 1 : 0) + (m.versions || []).reduce((k, v) => k + hiddenForks(v.tail), 0) + (m.alts || []).reduce((k, a) => k + hiddenForks(a.tail), 0), 0);
+/** The versions of these messages that are not shown and keep the messages that followed them, and how many those are (nested ones too). */
+export function keptWith(messages) {
+  let versions = 0;
+  let count = 0;
+  const look = (list) => {
+    for (const m of list || []) {
+      if (!m) continue;
+      const shownVersion = m.vIndex ?? (m.versions?.length || 1) - 1;
+      for (const v of [...(m.versions || []).filter((_, n) => n !== shownVersion), ...(m.alts || []).filter((_, n) => n !== (m.altIndex ?? 0))]) {
+        if (!v?.tail?.length) continue;
+        versions++;
+        count += v.tail.length;
+        look(v.tail);
+      }
+    }
+  };
+  look(messages);
+  return { versions, count };
+}
+/** For a question before messages are deleted. '' when no other version keeps anything. */
+export function keptWithNote(messages) {
+  const { versions, count } = keptWith(messages);
+  if (!count) return '';
+  const whose = messages.length > 1 ? `${versions === 1 ? 'Another version' : 'Other versions'} of these messages` : versions === 1 ? 'Its other version' : 'Its other versions';
+  return `${whose} ${versions === 1 ? 'keeps' : 'keep'} ${count} later message${count === 1 ? '' : 's'}. ${count === 1 ? 'It is' : 'They are'} deleted too.`;
+}
 
 /**
  * The places in this chat where the story forked inside the chat itself: a reply you retried (kind 'retry', its
@@ -53,8 +80,8 @@ export function alternates(conv) {
         role: m.role,
         count: list.length,
         shown: cur + 1,
-        snippet: snip(m.content),
-        options: list.map((v, n) => ({ n, current: n === cur, snippet: snip(n === cur ? m.content : typeof v === 'string' ? v : v?.content), after: n === cur ? here : v?.tail?.length || 0, forks: n === cur ? 0 : hiddenForks(v?.tail) })),
+        snippet: snip(wordsOf(m)),
+        options: list.map((v, n) => ({ n, current: n === cur, snippet: snip(n === cur ? wordsOf(m) : typeof v === 'string' ? v : wordsOf(v)), after: n === cur ? here : v?.tail?.length || 0, forks: n === cur ? 0 : hiddenForks(v?.tail) })),
       });
     };
     add('edit', m.versions, m.vIndex ?? (m.versions?.length || 1) - 1);

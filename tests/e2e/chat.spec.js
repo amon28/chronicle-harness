@@ -22,6 +22,7 @@ test('retry keeps alternatives that can be swiped', async ({ app }) => {
 });
 
 test('settings survive a reload', async ({ app }) => {
+  await app.evaluate(() => document.querySelector('#open-settings').click()); // (closed, its fields save nothing: they may be old or never filled)
   await app.evaluate(() => {
     const s = document.querySelector('#pref-textsize');
     s.value = 'xl';

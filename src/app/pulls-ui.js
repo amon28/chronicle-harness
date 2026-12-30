@@ -21,7 +21,8 @@ import { modelName } from './render.js';
 
 const wait = () => globalThis.__ocmPullMs ?? 2500;
 let here = null; // { conv, repo }: what the sheets show
-let asked = 0; // the newest request: an older answer that comes late is thrown away
+let asked = 0; // the newest request for a page: an older answer that comes late is thrown away
+let listed = 0; // the same for the list: a page opened meanwhile must not throw away the list behind it (decision 732)
 const said = (e) => String(e?.message || e);
 const ago = (at) => (at ? new Date(at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
 const button = (cls, text, fn) => {
@@ -95,17 +96,17 @@ $('#pulls-again').onclick = () => drawList();
 async function drawList() {
   const { conv, repo } = here;
   const box = $('#pulls-list');
-  const mine = ++asked;
+  const mine = ++listed;
   $('#pulls-repo').textContent = repo;
   box.replaceChildren(el('p', 'hint', 'Asking GitHub…'));
   let list;
   try {
     list = await listPulls(repo);
   } catch (e) {
-    if (mine === asked) box.replaceChildren(el('p', 'hint', said(e)));
+    if (mine === listed) box.replaceChildren(el('p', 'hint', said(e)));
     return;
   }
-  if (mine !== asked) return;
+  if (mine !== listed) return;
   box.replaceChildren(
     ...list.map((p) => {
       const b = el('button', 'menu-item pull-row');
@@ -172,6 +173,7 @@ const section = (title, ...nodes) => {
 const STATE = { open: 'Open', draft: 'Draft – not ready to be put in yet', merged: 'Merged', closed: 'Closed without merging' };
 const CHECK = { failed: '❌', running: '⏳', passed: '✅', skipped: '⚪' };
 const typed = new Map(); // what you began to write, by place: a redrawn or closed page does not lose it
+const posting = new Set(); // answers on their way: the page opened again shows the words and the button once more (decision 732)
 /** A field that opens under a thread (or the page) for your answer; it goes out on its button only. */
 function answerBox(key, words, send) {
   const box = el('div', 'pull-answer');
@@ -181,12 +183,27 @@ function answerBox(key, words, send) {
   t.rows = 3;
   t.placeholder = 'Your words – everyone who can see the pull request can read them';
   t.setAttribute('aria-label', words);
+  t.dataset.at = key;
   box.append(
     t,
     button('primary-btn small', words, async () => {
       if (!t.value.trim()) return t.focus();
-      await send(t.value.trim());
-      typed.delete(key);
+      if (posting.has(key)) return toast('It is still on its way to GitHub');
+      posting.add(key);
+      const text = t.value;
+      try {
+        await send(text.trim());
+      } catch (e) {
+        // GitHub said no, or was not asked: that is known. Else it may have it already
+        throw e?.status || /sign in|name the repo/i.test(said(e)) ? e : new Error('No answer from GitHub: this may be posted or not. Tap 🔄 Refresh and look before you post it again');
+      } finally {
+        posting.delete(key);
+      }
+      if (typed.get(key) === text) {
+        typed.delete(key); // what you wrote on meanwhile stays
+        // the page opened again shows it in a box of its own until GitHub was read anew: one more tap posted it twice
+        for (const x of $('#pull-body').querySelectorAll('.pull-answer textarea')) if (x.dataset.at === key) x.value = '';
+      }
       toast('Posted on GitHub');
       await loadPull();
     }),
@@ -323,7 +340,8 @@ function threadBox(t) {
 
 /** Into the message box as chips; you read them there, change the words, and send – or not. */
 $('#pull-ask').onclick = async () => {
-  const { conv, repo, pull: p } = here;
+  const at = here;
+  const { conv, repo, pull: p } = at;
   const b = $('#pull-ask');
   if (state.current !== conv) return toast('Another chat is open now – open the pull request from that one');
   b.disabled = true;
@@ -334,7 +352,7 @@ $('#pull-ask').onclick = async () => {
       c.why ??= await whyFailed(repo, c);
       checks.push(c);
     }
-    if (state.current !== conv) return;
+    if (state.current !== conv || here !== at) return; // another page is open now, with ticks of its own (decision 732)
     const quotes = pullQuotes(repo, p, { body: picked.body, checks, threads: [...picked.threads], reviews: [...picked.reviews], talk: [...picked.talk] });
     state.pending.push(...quotes);
     renderAttachments();
@@ -354,12 +372,14 @@ $('#pull-ask').onclick = async () => {
 
 // ---------- a new one ----------
 $('#pulls-new').onclick = () => newPull().catch((e) => toast(said(e), 5000));
-let form = null; // { conv, repo, main, change }
+let form = null; // { conv, repo, main, change, words: you wrote a title or a description }
 async function newPull() {
   const { conv, repo } = here;
-  form = { conv, repo, main: '', change: null };
+  if ($('#pn-go').disabled && form?.conv === conv && form.repo === repo) return openSheet('#pullnew-sheet', true); // it is being created: the same one, or a tap made it twice
+  const goOn = form?.words && form.conv === conv && form.repo === repo; // half written, then a tap outside: it is still there (decision 732)
+  form = { conv, repo, main: '', change: null, words: goOn };
   $('#pn-repo').textContent = `${repo}. It is made on GitHub when you tap Create, and everyone who can see the repository can see it.`;
-  for (const id of ['#pn-title', '#pn-text']) $(id).value = '';
+  if (!goOn) for (const id of ['#pn-title', '#pn-text']) $(id).value = '';
   $('#pn-draft').checked = false;
   $('#pn-status').textContent = 'Asking GitHub for the branches…';
   $('#pn-what').textContent = '';
@@ -411,6 +431,7 @@ async function compare() {
     if (f === form) $('#pn-what').textContent = said(e);
   }
 }
+for (const id of ['#pn-title', '#pn-text']) $(id).addEventListener('input', () => form && (form.words = !!($('#pn-title').value + $('#pn-text').value).trim()));
 $('#pn-head').addEventListener('change', compare);
 $('#pn-base').addEventListener('change', compare);
 $('#pn-push').onclick = async () => {
@@ -459,6 +480,7 @@ $('#pn-write').onclick = async () => {
     if (!out) throw new Error('The model sent nothing back');
     $('#pn-title').value = out.title;
     $('#pn-text').value = out.body;
+    f.words = true;
     $('#pn-status').textContent = 'A draft: read it over before you create it.';
   } catch (e) {
     if (f === form) $('#pn-status').textContent = `✗ ${said(e).slice(0, 200)}`;

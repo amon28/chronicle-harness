@@ -3,7 +3,7 @@
 //   saved_tools  – list / read / delete / switch off the reusable Python tools made with save_tool
 //   manage_mod   – switch a mod on or off, or remove it (asks first)
 //   read_lorebook – list lorebooks, or read one (also those not attached to a character)
-import { GLOBAL, hiddenBook, hiddenMemory, newMemory } from './memory.js';
+import { GLOBAL, hiddenBook, hiddenMemory, isEvent, newMemory, plain, visibleMemories } from './memory.js';
 
 const fn = (name, description, properties, required = []) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
 
@@ -67,6 +67,8 @@ export function nearDuplicate(a, b) {
   return both / Math.min(x.size, y.size) >= 0.7 && both / Math.max(x.size, y.size) >= 0.5;
 }
 
+/** Said when a memory was cut (decision 716). */
+const cutTo = (t, kept) => (t.length > kept.length ? `\n(Too long: only the first ${kept.length} of ${t.length} characters were kept. Say it shorter with action edit, or add the rest as another memory.)` : '');
 const scopeLabel = (m, personaName) => ((m.scope || GLOBAL) === GLOBAL ? 'everyone' : personaName(m.scope) || m.scope);
 
 /** → { ok, result, display } or null when the name is not ours. ctx.settings, ctx.save(), ctx.personaId, ctx.personaName(id), ctx.ask, ctx.mods */
@@ -75,11 +77,12 @@ export async function runManageTool(name, args, ctx) {
   if (name === 'memory') {
     if (ctx.memoryOff) return { ok: false, result: 'Memory is off for this chat or this persona: memories are not read or saved here. The user can switch it on in the chat settings or the persona editor.', display: { error: 'memory off' } };
     const list = (s.memories ||= []);
-    const mine = list.filter((m) => !hiddenMemory(m, ctx.convId)); // not what was noted in another chat you locked (decision 617)
+    // not what was noted in another chat you locked (decision 617), nor, in a roleplay, in another one: each starts fresh (716)
+    const mine = list.filter((m) => !hiddenMemory(m, ctx.convId) && !(ctx.rp && m.conv && m.conv !== ctx.convId));
     const pn = ctx.personaName || (() => '');
     const a = String(args.action || 'list');
     if (a === 'list') {
-      const q = String(args.query || '').toLowerCase();
+      const q = plain(args.query);
       // another persona's memories are its own: shown only when asked for (scope all)
       const view = ['all', 'everyone', 'this_persona'].includes(args.scope) ? args.scope : 'mine';
       const inView = (m) => {
@@ -89,14 +92,16 @@ export async function runManageTool(name, args, ctx) {
         if (view === 'this_persona') return !!ctx.personaId && sc === ctx.personaId;
         return sc === GLOBAL || (!!ctx.personaId && sc === ctx.personaId);
       };
-      const all = mine.filter((m) => inView(m) && (!q || String(m.text).toLowerCase().includes(q)));
+      // in a roleplay only what is known there (decision 567), and its own notes
+      const known = ctx.rp && new Set([...visibleMemories(mine, ctx.personaId, ctx.convId, true), ...mine.filter((m) => isEvent(m) && m.conv === ctx.convId && m.scope === ctx.personaId)]);
+      const all = mine.filter((m) => inView(m) && (!known || known.has(m)) && (!q || plain(m.text).includes(q)));
       const limit = Math.max(1, Math.min(200, Number(args.limit) || 50));
       const offset = Math.max(0, Number(args.offset) || 0);
       const rows = all.slice(offset, offset + limit);
-      const others = view === 'mine' ? mine.length - mine.filter(inView).length : 0;
+      const others = view === 'mine' && !known ? mine.length - mine.filter(inView).length : 0;
       const line = (m) => `${m.id} [${scopeLabel(m, pn)}${m.pinned ? ', pinned' : ''}${m.updatedAt || m.createdAt ? ', noted ' + new Date(m.updatedAt || m.createdAt).toISOString().slice(0, 10) : ''}] ${m.text}`;
       const more = offset + rows.length < all.length ? `\n… ${all.length - offset - rows.length} more – list again with offset ${offset + rows.length}.` : '';
-      const note = others ? `\n(${others} memories of other personas are not shown – scope all lists them.)` : '';
+      const note = known ? '\n(In a roleplay only what is known in it is listed.)' : others ? `\n(${others} memories of other personas are not shown – scope all lists them.)` : '';
       const head = all.length > rows.length ? `Memories ${offset + 1}–${offset + rows.length} of ${all.length}:\n` : '';
       return { ok: true, result: rows.length ? head + rows.map(line).join('\n') + more + note : (q ? `No memory contains "${args.query}".` : offset && all.length ? `Nothing after ${offset} – there are ${all.length}.` : 'There are no memories here yet.') + note, display: { path: 'memories', count: rows.length } };
     }
@@ -106,15 +111,18 @@ export async function runManageTool(name, args, ctx) {
       // decision 458: only a memory that reaches where this one would (everyone's, or this persona's) is "already
       // there" – another persona's own one is not, and its id is not in this chat's list
       const scope = args.scope === 'this_persona' && ctx.personaId ? ctx.personaId : GLOBAL;
-      const reach = list.filter((m) => [GLOBAL, scope].includes(m.scope || GLOBAL) && (scope !== GLOBAL || (m.scope || GLOBAL) === GLOBAL));
+      const own = ctx.rp && scope !== GLOBAL ? ctx.convId : ''; // a roleplay's own
+      // in a roleplay, only what it is given: not one of another roleplay, nor everyone's when those stay out of it
+      const reach = ctx.rp && scope !== GLOBAL ? visibleMemories(list, scope, ctx.convId, true) : list.filter((m) => [GLOBAL, scope].includes(m.scope || GLOBAL) && (scope !== GLOBAL || (m.scope || GLOBAL) === GLOBAL) && !m.conv);
       if (reach.some((m) => String(m.text).trim().toLowerCase() === t.toLowerCase())) return { ok: true, result: 'That memory is already there.', display: { path: t.slice(0, 60) } };
       const twin = !args.force && reach.find((m) => nearDuplicate(m.text, t));
       if (twin) return { ok: false, result: `Not added: it is nearly the same as ${twin.id} ("${twin.text}"). If that one changed, edit it (action edit, id ${twin.id}); if they really say different things, add again with force: true.`, display: { error: 'near-duplicate' } };
       const m = newMemory(t, scope);
       m.source = 'assistant';
+      if (own) m.conv = own; // (decision 716: without it, it was sent in no roleplay)
       list.push(m);
       ctx.save();
-      return { ok: true, result: `Remembered (${m.id}, ${scopeLabel(m, pn)}): ${m.text}`, display: { path: m.text.slice(0, 60) } };
+      return { ok: true, result: `Remembered (${m.id}, ${scopeLabel(m, pn)}): ${m.text}${cutTo(t, m.text)}`, display: { path: m.text.slice(0, 60) } };
     }
     const m = mine.find((x) => x.id === args.id);
     if (!m) throw new Error(`No memory with id ${args.id} – call memory with action list`);
@@ -123,9 +131,10 @@ export async function runManageTool(name, args, ctx) {
       if (!t) throw new Error('text is required');
       const before = m.text;
       m.text = t.slice(0, 300);
+      delete m.vec; // smart memory ranked it by its old wording
       m.updatedAt = Date.now();
       ctx.save();
-      return { ok: true, result: `Changed ${m.id}: "${before}" → "${m.text}"`, display: { path: m.text.slice(0, 60) } };
+      return { ok: true, result: `Changed ${m.id}: "${before}" → "${m.text}"${cutTo(t, m.text)}`, display: { path: m.text.slice(0, 60) } };
     }
     if (a === 'forget') {
       s.memories = list.filter((x) => x !== m);

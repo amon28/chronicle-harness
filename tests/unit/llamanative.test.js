@@ -9,6 +9,10 @@ const lsubs = {};
 let mod;
 let ondevice;
 beforeAll(async () => {
+  // the speed test here is the one with its switches off, as it was; its thread counts: tests/unit/speedcounts.test.js,
+  // with the best setting run twice: tests/unit/fairspeed.test.js; a title takes the model chosen for it (side-on-loaded
+  // off): on, tests/unit/noreload.test.js
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: (k) => (['speed:fair-speed-test', 'speed:side-on-loaded'].includes(k) ? '0' : null), setItem() {} } });
   globalThis.__ocmLlama = {
     addListener: async (n, fn) => ((subs[n] ||= []).push(fn), { remove() {} }),
     chat: async (o) => (log.push('llama chat'), calls.push(o)),

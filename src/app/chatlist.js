@@ -4,9 +4,15 @@ import { browserOpen, onBrowserChange, viewBrowser } from '../browsercontrol.js'
 import { streamChat, getUsage } from '../api.js';
 import { canCallModel } from '../models.js';
 import { CLOSED_ERROR } from '../cutreply.js';
-import { art, conversations, gitData, liveReplies, saveSettings, vectors } from '../store.js';
+import { acpRounds } from '../acp.js';
+import { endOpenParts, partsFrom, settleCut } from '../cutstep.js';
+import { putLiveBack } from '../livecopy.js';
+import { onRoom, roomLow } from '../freeroom.js';
+import { art, chatsHeld, chatsRefused, chatStored, conversations, gitData, liveReplies, onChatStored, phoneReviews, saveSettings, tempList, vectors } from '../store.js';
 import { externalizePics, hasInlinePics, picRefsIn, sweepPics, withPicData } from '../picstore.js';
 import { getWorkspace, deleteWorkspace, sweepShots } from '../sandbox.js';
+import { cancelJob, jobsOf } from '../modeljobs.js';
+import { releaseChatShells } from '../shell.js';
 import { setWorkspaceOf, wsKey } from '../shellfs.js';
 import { expireCallImages, shotTtl } from '../shotttl.js';
 import { expandMapBlocks } from '../mapblock.js';
@@ -17,24 +23,30 @@ import { parseStChat, toStChat, toReadable } from '../stchat.js';
 import { chatHtml } from '../chathtml.js';
 import { convTime, groupConvs, shortTime } from '../convgroups.js';
 import { folderSetUp, folderStart, setFolderUp } from '../folders.js';
+import { FIRST, folderRows, inParts } from '../folderrows.js';
 import { modelRows } from '../memory.js';
 import { buildChatExport, chatPersonaIds, detectChatFile, parseChatExport, planChatImport } from '../chatexport.js';
 import { updateModelUI } from './composer.js';
-import { $, appMode, chatPersona, convIsRp, defaultPersona, el, groupMembers, hooks, isGroup, personaById, pref, rpPersonaFlag, setAppMode, state, toast, uid } from './core.js';
+import { $, appMode, chatPersona, convIsRp, defaultPersona, el, groupMembers, hooks, isGroup, personaById, pref, rpPersonaFlag, saidBy, setAppMode, state, toast, uid } from './core.js';
 import { confirmSheet } from './choose.js';
 import { canLock, chatShut, chatTitle, logTitle, openShut, shutOthers, titleById, toggleChatLock } from './lock-ui.js';
 import { compactChat, openInspector, setEditing } from './engine.js';
-import { setPref, shareBytes, updateFilesChip, updateShortcuts, updateToolsChip } from './extras.js';
-import { addGreeting, groupAvatar, openFind, renderMessages, updateHeader } from './render.js';
+import { shareBytes, updateFilesChip, updateShortcuts, updateToolsChip } from './extras.js';
+import { begun, dropDeleted, findChat, forgetDrafts, isNew, isUntouched, lastOf, noteOpen, notHere, readFirst, sideOf, sidesRead, strayed, waitedInVain, waitsFor } from './sides.js'; // decision 750
+import { addGreeting, clearMessages, groupAvatar, openFind, renderMessages, updateHeader } from './render.js';
 import { openUsageHistory } from './settings.js';
 import { makeChatPersona, withHistory } from './personas-ui.js';
 import { askChanged } from './chatmove-ui.js';
 import { P } from '../prompts.js';
-import { unfinishedQuietCheck } from '../autonomy.js';
+import { cutCheckDid, unfinishedQuietCheck } from '../autonomy.js';
 import { splitQuotes } from '../quotes.js';
-import { keepShown } from '../versions.js';
+import { cutMarks, keepShown } from '../versions.js';
 import { perfMark, perfStart } from '../perf.js';
+import { forgetChat } from '../chatstate.js';
+import { forgetWaiting, keepWaiting, readWords, writeWords } from '../queuestore.js';
 import { keptTemp, setTempIds, tempIds } from '../tempchats.js';
+import { wordsOf } from '../notices.js';
+import { findIn, searchPattern } from '../foldtext.js';
 
 // decision 532 (owner: "The scroll of agent chat list also affect roleplay chat list. It shouldn't."): one list, two
 // tabs – each tab keeps where you had scrolled to
@@ -161,8 +173,11 @@ function openDrawer(open) {
   if (open) refreshUsage();
   if (open) for (const a of hooks.eachPhoneAgent?.() || []) a.drawer(); // Antigravity's and Codex's limits (decisions 595, 601)
   if (open) hooks.ccDrawer?.(); // Claude Code's subscription usage, a line under the Go one (decision 165)
-  if (open && (listStale || listDay !== new Date().toDateString())) renderConvList(); // stale, or "Today" became "Yesterday" while the app was open
+  if (open) awayFromList = false;
+  if (open && (listStale || extraOver() || listDay !== new Date().toDateString())) renderConvList(); // stale, or "Today" became "Yesterday" while the app was open
+  if (!open && document.body.classList.contains('drawer-open')) slidesOut = performance.now() + 400;
   document.body.classList.toggle('drawer-open', open);
+  if (open) (quietFrom = 0), fillParts();
   $('#drawer').setAttribute('aria-hidden', String(!open));
 }
 /**
@@ -174,6 +189,9 @@ const layer = (x) => Number(getComputedStyle(x).zIndex) || 0;
 function openSheet(id, open) {
   const s = $(id);
   const was = s.classList.contains('open');
+  // the box you are in saves when it is left: now, while the chat it belongs to is still the open one (a tapped
+  // notification closes the sheets and changes the chat in one go)
+  if (was && !open && s.contains(document.activeElement)) document.activeElement.blur();
   if (open && !was) {
     hooks.leaveAppPage?.(); // an MCP server's page on the full screen would hide it (decision 620)
     s.style.zIndex = '';
@@ -185,6 +203,9 @@ function openSheet(id, open) {
       s.style.zIndex = String(Math.min(Math.max(40, ...under) + 1, 59));
     }
   }
+  // closed-sheets.css: a card styled during the start, while its sheet is skipped, can have a slide that never began
+  // (no start time, and standing where an open card stands): ended here, or the first opening would not move
+  if (open && !was) s.querySelector('.sheet-card')?.getAnimations?.().forEach((a) => a.startTime == null && a.finish());
   s.classList.toggle('open', open);
   s.setAttribute('aria-hidden', String(!open));
   if (open && !was && s.hasAttribute('data-guard')) guardForm(s);
@@ -244,44 +265,51 @@ const anySheetOpen = () => [...document.querySelectorAll('.sheet.open')].reduce(
 
 // ---------- editors with a Save button (data-guard): Back or a tap outside asks before throwing away what you typed ----------
 const formOf = (s) => JSON.stringify([...s.querySelectorAll('input:not([type=file]), textarea, select')].map((e) => (e.type === 'checkbox' || e.type === 'radio' ? e.checked : e.value)));
-const cleanForm = new Map();
-function guardForm(s) {
-  cleanForm.set(s.id, formOf(s));
+const cleanForm = new WeakMap();
+/** settle: false – nothing in it is filled in later, what changes from now on is yours. */
+function guardForm(s, { settle = true } = {}) {
+  cleanForm.set(s, formOf(s));
+  if (!settle) return;
   // what an editor fills in a moment later (a picture, a list read from storage) is not a change of yours
   let typed = false;
   const mark = () => (typed = true);
   s.addEventListener('input', mark, { once: true });
   setTimeout(() => {
     s.removeEventListener('input', mark);
-    if (!typed && (s.classList.contains('open') || s.offsetParent)) cleanForm.set(s.id, formOf(s));
+    if (!typed && (s.classList.contains('open') || s.offsetParent)) cleanForm.set(s, formOf(s));
   }, 400);
 }
-/** May this editor be left? Asks when something in it is not saved. */
-async function mayLeave(s) {
-  if (!cleanForm.has(s.id) || cleanForm.get(s.id) === formOf(s)) return true;
+const unsavedForm = (s) => cleanForm.has(s) && cleanForm.get(s) !== formOf(s);
+/** May these editors be left? Asks (once) when something in them is not saved. */
+async function mayLeave(...forms) {
+  const typed = forms.filter(unsavedForm);
+  if (!typed.length) return true;
   if (!(await confirmSheet('Discard your changes?', 'What you changed here is not saved yet.', 'Discard', 'Keep editing'))) return false;
-  s.dispatchEvent(new Event('discard')); // for an editor that writes as you type
+  for (const s of typed) s.dispatchEvent(new Event('discard')); // for an editor that writes as you type
   return true;
 }
 // A sheet with a list and an editor in it (endpoints, your personas, lorebooks, snippets, recipes, stages): the editor
 // itself has the data-guard, and is guarded each time it is filled (guardForm). Its Back button, Android's Back, ✕ and a
 // tap outside all threw away what was typed, without a word (decision 604)
-const innerEditor = (s) => [...s.querySelectorAll('[data-guard]')].find((b) => !b.hidden);
+const innerEditors = (s) => [...s.querySelectorAll('[data-guard]')].filter((b) => !b.hidden); // several in This chat and in a memory list
 /** The Back button of such an editor: `go` shows the list. */
 // (a function, not a const: files that load before this one is done use it at once)
 function guardBack(btn, box, go) {
   $(btn).onclick = async () => (await mayLeave($(box))) && go();
 }
 /** Close a sheet the way Back and a tap outside do: an editor with unsaved changes asks first. */
+const guarded = (s) => (s.hasAttribute('data-guard') ? [s] : innerEditors(s));
+const sheetMayLeave = (s) => mayLeave(...guarded(s));
+const sheetUnsaved = (s) => guarded(s).some(unsavedForm);
 async function closeSheetAsked(s) {
-  const box = s.hasAttribute('data-guard') ? s : innerEditor(s);
-  if (box && !(await mayLeave(box))) return;
+  if (!(await sheetMayLeave(s))) return false;
   openSheet('#' + s.id, false);
+  return true;
 }
 document.querySelectorAll('.sheet').forEach((s) => {
   s.addEventListener('click', (e) => {
     if (e.target === s && !s.classList.contains('modal')) return closeSheetAsked(s);
-    if (e.target.closest('[data-close]')) return innerEditor(s) ? closeSheetAsked(s) : openSheet('#' + s.id, false);
+    if (e.target.closest('[data-close]')) return innerEditors(s).length ? closeSheetAsked(s) : openSheet('#' + s.id, false);
   });
 });
 $('#menu-btn').onclick = () => openDrawer(true);
@@ -289,14 +317,40 @@ $('#scrim').onclick = () => openDrawer(false);
 
 // ---------- conversations ----------
 let loadedOnce = false;
-const liveSaved = new Set(); // chats with a reply saved on its own (removed once the chat is saved after its run)
+const liveSaved = new Map(); // chat id → the number of the last save of its reply on its own (removed once the chat is saved after it)
+let liveSaves = 0;
+const countLive = (id) => liveSaved.set(id, ++liveSaves);
+const liveOld = new Set(); // chats whose copy is from before this start: removed once the chat is saved with it
+const liveRounds = new Map(); // chat id → { msg, n, p, resumed }: how many steps of which reply the last such save holds (p: an agent's parts that are over)
+hooks.hasLiveReply = (id) => liveSaved.has(id);
 hooks.saveLiveReply = (c, at) => {
-  if (c.temp) return;
-  liveSaved.add(c.id);
+  if (c.temp || deleted.has(c.id) || chatsHeld()) return Promise.resolve();
+  countLive(c.id);
+  liveOld.delete(c.id); // written over
   // without the versions before it (decision 603): they are in the chat, saved whole when the reply began, and can hold
   // the whole later conversation – too much to write again every few seconds
-  const { alts: _a, ...msg } = c.messages[at];
-  liveReplies.put(c.id, { index: at, at: Date.now(), msg }).catch(() => {});
+  const whole = c.messages[at];
+  const { alts, ...msg } = whole;
+  const n = (msg.rounds || []).length;
+  const p = partsFrom(msg.acpParts);
+  return liveReplies
+    .put(c.id, { index: at, at: Date.now(), msg, versions: alts?.length || 0 }) // (versions: a retried one is known by them)
+    .then(() => liveSaved.has(c.id) && liveRounds.set(c.id, { msg: whole, n, p, resumed: msg.resumed }))
+    .catch(() => {});
+};
+/** Before a call that changes something, and when it ended (decision 666): only the steps since the last save above. */
+hooks.saveSteps = (c, msg) => {
+  const at = c.messages.lastIndexOf(msg);
+  if (c.temp || at < 0 || deleted.has(c.id) || chatsHeld()) return Promise.resolve();
+  const was = liveRounds.get(c.id);
+  // (a resumed reply is the same object, but steps put on a copy from before Resume would be taken for older than the chat)
+  if (was?.msg !== msg || was.resumed !== msg.resumed) return hooks.saveLiveReply(c, at);
+  countLive(c.id);
+  // an agent's: its parts (its rounds are made of them again when they are read, afterLoad)
+  if (msg.acpParts) return liveReplies.putSteps(c.id, { index: at, at: Date.now(), replyAt: msg.at, from: was.n, rounds: [], partsFrom: was.p, parts: msg.acpParts.slice(was.p), content: msg.content, reasoning: msg.reasoning }).catch(() => {});
+  const rounds = msg.rounds || [];
+  const from = Math.max(0, Math.min(was.n, rounds.length) - 1); // the last one was perhaps not over
+  return liveReplies.putSteps(c.id, { index: at, at: Date.now(), replyAt: msg.at, from, rounds: rounds.slice(from), content: msg.content, reasoning: msg.reasoning, checkpoint: msg.checkpoint }).catch(() => {});
 };
 // ---------- chats whose messages are not loaded yet (decision 260) ----------
 // At start only the chats' records are read (title, times, settings): the list shows at once. Each chat's messages are
@@ -345,7 +399,8 @@ function loadInBackground() {
   const idle = () => new Promise((r) => (typeof requestIdleCallback === 'function' ? requestIdleCallback(() => r(), { timeout: 400 }) : setTimeout(r, 20)));
   background = (async () => {
     for (;;) {
-      const next = (state.convs || []).find((c) => unloaded.has(c) && !failedMsgs.has(c));
+      // (first the two chats you had open: a switch between the sides comes back to them, decision 750)
+      const next = [...readFirst(), ...(state.convs || [])].find((c) => unloaded.has(c) && !failedMsgs.has(c));
       if (!next) break;
       await idle();
       await loadMessages(next);
@@ -353,7 +408,7 @@ function loadInBackground() {
     while (toConvert.length) {
       const c = toConvert.shift();
       await idle();
-      if (state.convs.includes(c) && messagesLoaded(c)) await conversations.put(c).catch(() => {});
+      if (state.convs.includes(c) && !deleted.has(c.id) && messagesLoaded(c)) await conversations.put(c).catch(() => {});
     }
     await sweepPicsDaily();
   })().finally(() => (background = null));
@@ -365,6 +420,7 @@ function loadInBackground() {
  * might refer to any of them: then nothing is deleted).
  */
 async function sweepPicsDaily() {
+  if (chatsHeld()) return; // a restore puts pictures there whose chats this page does not have
   if ((state.convs || []).some((c) => unloaded.has(c) || failedMsgs.has(c))) return;
   let last = 0;
   try {
@@ -385,25 +441,28 @@ async function sweepPicsDaily() {
     return keep;
   }).catch(() => 0);
 }
+/** The chat is saved: the copy an earlier run left of its last reply is not needed (a new reply's own is not touched). */
+function dropOldLive(c) {
+  if (liveOld.delete(c.id)) liveReplies.remove(c.id).catch(() => {});
+}
 /** What a chat whose messages were just loaded may still need: a reply saved on its own, a cut-off one marked as such. */
 function afterLoad(c) {
   let changed = false;
   const r = liveByChat.get(c.id);
   if (r) {
     liveByChat.delete(c.id);
-    liveReplies.remove(c.id).catch(() => {});
-    const was = c.messages[r.index];
-    // put back unless the chat was saved after the reply (its copy is the newer one). Decision 501: only as the chat's
-    // last message – a later one in the stored chat was saved after this copy (a second turn Claude Code took by itself
-    // while the first was open), and cutting the chat after this one took it out.
-    if (r.msg && r.index >= 0 && r.index >= c.messages.length - 1 && r.index <= c.messages.length && (!was || was.streaming)) {
-      c.messages[r.index] = { ...r.msg, ...(was?.alts && !r.msg.alts ? { alts: was.alts, altIndex: was.altIndex } : {}), streaming: true };
-      changed = true;
-    }
+    liveOld.add(c.id);
+    const had = c.messages.length;
+    const back = putLiveBack(c.messages, r);
+    if (back) changed = true;
+    if (back === 'retried' && had > r.index + 1) cutMarks(c, r.index); // later messages went with the older version, as Retry does
   }
   // a quiet check whose run the app did not live to finish: it would have been taken out, so it is now
   const q = unfinishedQuietCheck(c.messages);
   if (q >= 0) {
+    const did = cutCheckDid(c.messages.slice(q));
+    const cut = did.length && c.schedGoing?.find((x) => c.messages[q].schedIds?.includes(x.id));
+    if (cut) cut.did = did; // told to the run that comes after it (decision 745)
     c.messages.splice(q);
     changed = true;
   }
@@ -412,6 +471,11 @@ function afterLoad(c) {
     if (!m.streaming) continue;
     delete m.streaming;
     delete m.live;
+    if (m.acpParts?.length) {
+      endOpenParts(m.acpParts); // an agent's steps: how the open ones ended is not known
+      Object.assign(m, acpRounds(m.acpParts));
+    } else settleCut(m.rounds); // the step it was at: what ended is kept, the rest says what is known (decision 666)
+    hooks.holdPics?.(c, m); // a picture before its turn, also in half a reply (decision 754)
     if (!m.content?.trim() && !(m.rounds || []).length) m.error = CLOSED_ERROR;
     // a half-written reply says it was cut off, with Continue, instead of looking finished (decision 172)
     else if (!m.error) m.cut = { reason: 'closed' };
@@ -423,7 +487,9 @@ function afterLoad(c) {
   // decision 518: the pictures the assistant was shown (its screenshots) are kept inside a message only for a while
   if (expireCallImages(c.messages, shotTtl(pref('shotHours')))) changed = true;
   if (state.unseen.has(c.id)) convListChanged();
-  if (changed) conversations.put(c).catch(() => {});
+  // the copy goes once the chat is saved with it, not before: closed in between, or with no room left, nothing had it
+  if (changed && deleted.has(c.id)) notSaved.add(c.id); // deleted while its messages were read: it came back
+  else (changed ? conversations.put(c) : Promise.resolve()).then(() => dropOldLive(c)).catch(() => {});
   // decision 486: pictures inside its messages (saved by an earlier version) go to the picture store, and the chat is
   // saved without them – a few at a time while it is in memory anyway, so they leave the page's memory for good
   if (hasInlinePics(c.messages)) externalizePics(c.messages).then((n) => n && !deleted.has(c.id) && conversations.put(c).catch(() => {}));
@@ -434,7 +500,7 @@ function afterLoad(c) {
  */
 export async function sweepAgentShots(now = Date.now()) {
   const ttl = shotTtl(pref('shotHours'));
-  if (!ttl) return { files: 0, pictures: 0 };
+  if (!ttl || roomLow()) return { files: 0, pictures: 0 }; // (it reads all files of all chats, and that alone can make Chromium tidy up: on a full phone, not now. Decision 751)
   const files = await sweepShots(ttl, now).catch(() => 0);
   let pictures = 0;
   for (const c of [...(state.convs || [])]) {
@@ -470,6 +536,15 @@ async function loadConvs() {
     toConvert.push(r);
     return r;
   });
+  // what did not fit on the phone: a new chat is not in the database yet; perhaps there is room now (decision 720)
+  for (const id of [...notSaved]) {
+    const c = open.get(id);
+    if (!c || deleted.has(id)) notSaved.delete(id);
+    else {
+      if (!state.convs.includes(c)) state.convs.unshift(c);
+      if (!chatsHeld()) persist(c);
+    }
+  }
   if (!loadedOnce) {
     const live = await liveReplies.all().catch(() => []);
     const ids = new Set(state.convs.map((c) => c.id));
@@ -477,6 +552,7 @@ async function loadConvs() {
       if (ids.has(r.id)) liveByChat.set(r.id, r);
       else liveReplies.remove(r.id).catch(() => {});
     }
+    phoneReviews.sweep(ids).catch(() => {});
     loadedOnce = true;
     for (const id of storedUnseen()) if (ids.has(id) && id !== state.current?.id) state.unseen.add(id);
   }
@@ -606,29 +682,95 @@ function swapModelFor(from, to) {
   updateModelUI();
 }
 
+let stray = null; // the roleplay being left whose character was deleted (decision 763): what was typed there stays with it
 function setMode(mode, { fresh = true } = {}) {
   const from = appMode;
   listScroll[from] = $('#conv-list').scrollTop;
+  if (state.current && sideOf(state.current) === from) noteOpen(); // with the model picked in it, before the other side's is
+  stray = fresh && mode !== from && strayed() ? state.current : null;
   setAppMode(mode === 'rp' ? 'rp' : 'chat');
-  swapModelFor(from, appMode);
-  if (pref('mode') !== appMode) setPref('mode', appMode);
+  // (with the model, so that all settings are written once for a switch, not twice)
+  const moved = pref('mode') !== appMode;
+  if (moved) state.settings.prefs = { ...state.settings.prefs, mode: appMode };
+  if (from !== appMode) swapModelFor(from, appMode);
+  else if (moved) saveSettings(state.settings);
   document.querySelectorAll('.mode-tab').forEach((t) => t.classList.toggle('active', t.dataset.mode === appMode));
   $('#drawer-new').textContent = appMode === 'rp' ? '+ New roleplay' : '+ New chat';
   document.body.classList.toggle('mode-rp', appMode === 'rp');
-  if (fresh && state.current && convIsRp(state.current) !== (appMode === 'rp')) newChat();
+  listHeld++; // drawn once, at the end
+  try {
+    if (fresh && state.current && (stray || sideOf(state.current) !== appMode)) backTo(appMode);
+    if (stray) notHere(from); // the words of a new one wait for the next
+  } finally {
+    stray = null;
+    listHeld--;
+  }
   if (from !== appMode) scrollBackTo = listScroll[appMode];
   renderConvList();
   hooks.renderQuickBar?.();
 }
 document.querySelectorAll('.mode-tab').forEach((t) => (t.onclick = () => setMode(t.dataset.mode)));
+const asked = new Map(); // the chat whose unlock is asked for → its answer (switched to and fro meanwhile: not asked twice)
+let missed = false; // a side was opened before the start had read which chats were open
+/**
+ * The chat that was open on this side is open again (decision 750), a new one when there was none or it is gone. One that
+ * must be unlocked or read first: an empty one stands in for it at once, so that nothing you type, attach or send in the
+ * meantime goes to the chat you left – it goes to the one you came for (engine.js: leaveChat, send).
+ */
+function backTo(side) {
+  const last = lastOf(side);
+  if (!last) {
+    missed = !sidesRead();
+    newChat({ own: true });
+    return notHere(side);
+  }
+  const { conv, model } = last;
+  if (!chatShut(conv) && messagesLoaded(conv)) return selectConv(conv.id, { model, later: true });
+  newChat({ own: true, waitFor: conv });
+  const mine = state.current;
+  const was = { tools: mine.tools, permMode: mine.permMode, model: state.settings.model };
+  const turn = tapped;
+  const wanted = () => state.current === mine && turn === tapped;
+  if (!asked.has(conv)) asked.set(conv, openShut(conv).catch(() => false).finally(() => asked.delete(conv)));
+  asked
+    .get(conv)
+    .then(async (ok) => {
+      if (ok && wanted()) await loadMessages(conv);
+      if (!wanted()) return void (ok && conv.locked && state.current !== conv && waitsFor(state.current) !== conv && shutOthers()); // you went on: to the other side, to another chat (not: to it again)
+      if (ok && messagesLoaded(conv) && !deleted.has(conv.id)) return selectConv(conv.id, { model: pickedFor(conv, mine, was) || model });
+      if (ok && !deleted.has(conv.id)) toast('Could not read this chat from storage');
+      // the unlock was cancelled: a new chat. The other one is still the open one of this side: it asks again the next time
+      waitedInVain(mine);
+      if (appMode !== 'rp') addGreeting(mine);
+      begun(mine, { own: true });
+      renderMessages();
+    });
+}
+/** What you picked while the chat was being opened is for that chat too, as your words are. → the model picked, or '' */
+function pickedFor(conv, mine, was) {
+  const its = ['tools', 'permMode'].filter((k) => mine[k] !== was[k]);
+  for (const k of its) conv[k] = mine[k];
+  const model = conv.acp ? '' : mine.modelPin || (state.settings.model !== was.model ? state.settings.model : '');
+  const pins = model && !!hooks.modelHere?.(conv)?.decides; // its preset or character picks another: for this chat only, as in the picker
+  if (pins) conv.modelPin = model;
+  if (its.length || pins) persist(conv);
+  return model;
+}
+/** The start has read which chats were open. */
+hooks.sidesReady = () => {
+  if (missed && isUntouched(state.current) && lastOf(appMode)) backTo(appMode);
+  missed = false;
+};
 
 // ---------- search across all chats ----------
 let convQuery = '';
+let hitsShown = 80; // of a search's chats; "Show more" makes it more, until you type (decision 749)
 let convSearchTimer;
 $('#conv-search').addEventListener('input', () => {
   clearTimeout(convSearchTimer);
   convSearchTimer = setTimeout(() => {
     convQuery = $('#conv-search').value.trim();
+    hitsShown = 80;
     renderConvList();
   }, 150);
 });
@@ -637,36 +779,26 @@ function snippetAround(text, i, len) {
   const b = Math.min(text.length, i + len + 60);
   return { pre: (a > 0 ? '…' : '') + text.slice(a, i).replace(/\s+/g, ' '), hit: text.slice(i, i + len), post: text.slice(i + len, b).replace(/\s+/g, ' ') + (b < text.length ? '…' : '') };
 }
-// each message's text in lower case, made once (and again when it changes): every search made it again for every message
-// of every chat, on each key (decision 258)
-const lowered = new WeakMap();
-function lowerOf(m) {
-  const text = typeof m.content === 'string' ? m.content : '';
-  const h = lowered.get(m);
-  if (h && h.src === text) return h.low;
-  const low = text.toLowerCase();
-  lowered.set(m, { src: text, low });
-  return low;
-}
+const textOf = (m) => (typeof m.content === 'string' ? wordsOf(m) : '');
 function renderConvSearch(list) {
   // a search goes over every chat: the ones not loaded yet are read first, then it is drawn again (decision 260)
   if (!allMessagesLoaded()) {
     const asked = convQuery;
     loadAllMessages().then(() => asked === convQuery && renderConvList());
   }
-  const q = convQuery.toLowerCase();
+  const rx = searchPattern(convQuery); // read in the text as it is: “cafe” finds “Café” (decision 744), and no copy in lower case is kept
   const results = [];
   for (const c of state.convs) {
     const shut = chatShut(c); // a locked chat is found by the name you gave it, not by what is in it (decision 610)
-    const tHit = chatTitle(c, '').toLowerCase().includes(q);
+    const tHit = !!findIn(chatTitle(c, ''), rx);
     let first = null;
     let n = 0;
     for (const [mi, m] of (shut ? [] : c.messages || []).entries()) {
-      const text = typeof m.content === 'string' ? m.content : '';
-      const i = lowerOf(m).indexOf(q);
-      if (i < 0) continue;
+      const text = textOf(m);
+      const at = findIn(text, rx);
+      if (!at) continue;
       n++;
-      if (!first) first = { mi, ...snippetAround(text, i, q.length) };
+      if (!first) first = { mi, ...snippetAround(text, at[0], at[1] - at[0]) };
     }
     if (tHit || n) results.push({ c, first, n, tHit });
   }
@@ -705,7 +837,7 @@ function renderConvSearch(list) {
   const box0 = list.querySelector('.meaning-hits');
   const put = (x) => (box0 ? list.insertBefore(x, box0) : list.append(x));
   put(el('div', 'conv-section', `${results.length} chat${results.length === 1 ? '' : 's'}`));
-  for (const r of results.slice(0, 80)) {
+  const hit = (r) => {
     const b = el('button', 'search-hit-item');
     const head = el('div', 'search-hit-head');
     head.append(chatShut(r.c) ? el('span', 'conv-lock', '🔒') : isGroup(r.c) ? groupAvatar(groupMembers(r.c), 20) : avatarEl(chatPersona(r.c).avatar, 20), el('b', null, chatTitle(r.c)), el('span', 'dim', `${convIsRp(r.c) ? '🎭' : '💬'}${r.n ? ` · ${r.n} match${r.n === 1 ? '' : 'es'}` : ''}${r.c.archived ? ' · archived' : ''}`));
@@ -723,8 +855,23 @@ function renderConvSearch(list) {
         setTimeout(openFind, 150);
       }
     };
-    put(b);
-  }
+    return b;
+  };
+  results.slice(0, hitsShown).forEach((r) => put(hit(r)));
+  // decision 749: the head says "100 chats", and 80 were listed; the others are built when you ask for them
+  if (results.length <= hitsShown) return;
+  const more = el('button', 'conv-all', `Show more (${results.length - hitsShown})`);
+  more.dataset.keep = 'more-hits';
+  more.onclick = () => {
+    const top = list.scrollTop;
+    const next = results.slice(hitsShown, (hitsShown *= 3)).map(hit);
+    more.before(...next);
+    if (results.length > hitsShown) more.textContent = `Show more (${results.length - hitsShown})`;
+    else more.remove();
+    list.scrollTop = top;
+    next[0].focus({ preventScroll: true });
+  };
+  put(more);
 }
 
 function renderConvList() {
@@ -734,14 +881,23 @@ function renderConvList() {
     scrollBackTo = null;
     drawConvList();
     $('#conv-list').scrollTop = top;
-    return;
+    return fillParts();
   }
   drawConvList();
 }
 function drawConvList() {
   listStale = false;
   const list = $('#conv-list');
+  const held = list.contains(document.activeElement) ? document.activeElement.dataset.keep : null; // (decision 749)
+  drawRows(list);
+  quietFrom = performance.now() + 600;
+  fillParts();
+  if (held) [...list.querySelectorAll('[data-keep]')].find((x) => x.dataset.keep === held)?.focus({ preventScroll: true });
+}
+function drawRows(list) {
   list.innerHTML = '';
+  // nobody looks at the list, or the last touch was in the chat beside it: the extra rows that are over go now
+  if (!listShown() || awayFromList) extraRows.clear();
   listDay = new Date().toDateString();
   const mine = state.convs.filter((c) => convIsRp(c) === (appMode === 'rp'));
   if (convQuery) return renderConvSearch(list);
@@ -765,7 +921,7 @@ function drawConvList() {
     const chats = active.filter((c) => !c.pinned && c.folderId === f.id);
     chats.forEach((c) => inFolder.add(c.id));
     list.append(folderHeader(f, chats));
-    if (!f.collapsed) chats.forEach((c) => list.append(convItem(c, true)));
+    if (!f.collapsed) list.append(groupRows(f.id, chats, f.name, list.lastChild));
   }
   const rest = active.filter((c) => !c.pinned && !inFolder.has(c.id));
   // each time group is its own box, so its sticky header leaves with it (the next one pushes it up, no overlap)
@@ -773,54 +929,183 @@ function drawConvList() {
     const box = el('div', 'conv-group');
     box.dataset.group = g.key;
     box.append(el('div', 'conv-section conv-when', g.label));
-    g.items.forEach((c) => box.append(convItem(c)));
+    // decision 757: the list is drawn anew at each start and after each reply, also while nobody looks: with 400 chats outside folders all of them each time
+    const parts = inParts(g.items, 15, 60);
+    box.classList.toggle('long', parts.length > 1);
+    box.append(...rowParts(parts));
     list.append(box);
   }
   if (!active.length) list.append(el('p', 'hint pad', 'No active chats.'));
   if (archived.length) {
     const t = el('button', 'archived-toggle', `${showArchived ? '▾' : '▸'} Archived (${archived.length})`);
+    t.dataset.keep = 'archived';
+    t.setAttribute('aria-expanded', String(showArchived));
+    if (!showArchived) t.append(...groupMark(archived));
     t.onclick = () => {
       showArchived = !showArchived;
+      if (!showArchived) for (const m of ['chat', 'rp']) startAtFive(`archived:${m}`, archived);
       renderConvList();
     };
     list.append(t);
-    if (showArchived) archived.sort((a, b) => convTime(b) - convTime(a)).forEach((c) => list.append(convItem(c)));
+    if (showArchived) list.append(groupRows(`archived:${appMode}`, archived, 'Archived', t, false));
   }
 }
+
+// ---------- an open folder (and Archived) starts with its newest 5 (decision 749) ----------
+const allShown = new Set(); // the groups "Show all" was tapped in, until they are shut or the app closes
+const extraRows = new Set(); // chats shown besides the 5 since the drawer opened: one that was read meanwhile stays under your finger
+let awayFromList = false; // the last touch was beside the list (a wide screen, where the drawer is never shut)
+for (const kind of ['pointerdown', 'keydown']) document.addEventListener(kind, (e) => { if (!e.target.closest?.('.sheet')) awayFromList = !e.target.closest?.('#drawer'); }, { capture: true, passive: true });
+const needsRow = (c) => state.current?.id === c.id || state.asking.has(c.id) || state.runs.has(c.id) || state.unseen.has(c.id);
+const extraOver = () => state.convs.some((c) => extraRows.has(c.id) && !needsRow(c));
+/** The group was shut, or "Show less": it starts with its 5 again, without the extra rows that are over. */
+function startAtFive(key, chats) {
+  allShown.delete(key);
+  for (const c of chats) extraRows.delete(c.id);
+}
+// the second tap of a double tap on "Show all", "Show less" or "Show more" would open the chat that came under the finger.
+// Told by its time and place: a phone's WebView may count each tap as a first one
+let lastAll = null;
+$('#conv-list').addEventListener('click', (e) => {
+  const again = !!lastAll && e.detail > 0 && e.timeStamp - lastAll.at < 350 && Math.hypot(e.clientX - lastAll.x, e.clientY - lastAll.y) < 30;
+  lastAll = again || (e.detail > 0 && e.target.closest('.conv-all')) ? { at: e.timeStamp, x: e.clientX, y: e.clientY } : null;
+  if (again) e.stopPropagation();
+}, true);
+/** The rows of these parts (inParts): only the first part's are built now, the others' when they come near the screen (fillParts). */
+const rowParts = (parts, nested = false) => parts.flatMap((part, i) => {
+  if (parts.length === 1) return part.map((c) => convItem(c, nested));
+  const p = el('div', 'conv-part');
+  p.style.setProperty('--rows', part.length);
+  p.fill = () => (p.replaceChildren(...part.map((c) => convItem(c, nested))), p.classList.add('built'));
+  if (!i) p.fill();
+  return p;
+});
+/** A group's rows and its "Show all (23)" / "Show less". `head` holds the group's name: the first button in it, or itself. */
+function groupRows(key, chats, name, head, nested = true) {
+  const box = el('div', 'conv-rows');
+  const list = [...chats].sort((a, b) => convTime(b) - convTime(a)); // as the groups by time below
+  box.classList.toggle('long', inParts(list).length > 1);
+  const draw = () => {
+    const { rows, button } = folderRows(list, { all: allShown.has(key), must: (c) => needsRow(c) || extraRows.has(c.id) });
+    if (button !== 'less') list.forEach((c, i) => i >= FIRST && needsRow(c) && extraRows.add(c.id));
+    box.replaceChildren(...rowParts(inParts(rows), nested));
+    if (!button) return;
+    const b = el('button', 'conv-all' + (nested ? ' in-folder' : ''), button === 'all' ? `Show all (${list.length})` : 'Show less');
+    b.dataset.keep = `all:${key}`;
+    b.setAttribute('aria-expanded', String(button === 'less'));
+    b.setAttribute('aria-label', `${b.textContent} – ${name}`);
+    b.onclick = () => {
+      const view = $('#conv-list');
+      const top = view.scrollTop;
+      if (button === 'all') {
+        const had = new Set(rows);
+        allShown.add(key);
+        draw();
+        view.scrollTop = top; // the rest comes in under the rows you were looking at
+        fillParts();
+        const next = list.findIndex((c) => !had.has(c));
+        box.querySelectorAll('.conv-title')[next]?.focus({ preventScroll: true });
+      } else {
+        startAtFive(key, list);
+        draw();
+        // back to the group's name, not to wherever the shorter list ends
+        const title = head.matches('button') ? head : head.querySelector('button');
+        const over = head.getBoundingClientRect().top - view.getBoundingClientRect().top;
+        if (over < 0 || over > view.clientHeight - head.offsetHeight) view.scrollTop += over;
+        title.focus({ preventScroll: true });
+      }
+    };
+    box.append(b);
+  };
+  draw();
+  return box;
+}
+let slidesOut = 0; // until then a drawer that was shut is still sliding away: drawn meanwhile (the chat you tapped was read first), its list was empty (decision 757)
+/** The parts of a long list that are near the screen are built; the others only keep their room. */
+function fillParts() {
+  const list = $('#conv-list');
+  let open = [...list.querySelectorAll('.conv-part:not(.built)')];
+  if (!open.length || (!listShown() && performance.now() > slidesOut)) return; // (shut: once it opens; measuring here laid out the whole page in the middle of a start)
+  const h = list.querySelector('.conv-part.built .conv-item').offsetHeight; // rows are one line each, as high as the text size makes them
+  if (h && list.style.getPropertyValue('--row') !== h + 'px') list.style.setProperty('--row', h + 'px');
+  const { top, bottom } = list.getBoundingClientRect();
+  // what you see now, and of the rest that is near one part in each frame: several at once made the list stop for a moment (decision 757)
+  const near = (px) => (p) => {
+    const r = p.getBoundingClientRect();
+    return r.bottom > top - px && r.top < bottom + px;
+  };
+  open = open.filter(near(1200));
+  const now = open.filter(near(100));
+  if (!now.length) now.push(...open.slice(0, 1));
+  for (const p of now) p.fill();
+  if (now.length < open.length) partsSoon();
+  restSoon();
+}
+// With the list open and nothing else to do, the rest of the time groups is built too, a part at a time: scrolling meets rows
+// that are there. (A folder with a thousand chats keeps to what is near the screen, decision 749.)
+// Drawn again and again (replies being written beside it, on a wide screen), it waits until that stops: built to its end each time, a redraw cost twice as much as before.
+let restAsked = false;
+let quietFrom = 0;
+function restSoon() {
+  if (restAsked) return;
+  restAsked = true;
+  const go = (left) => {
+    restAsked = false;
+    for (let n = 0; n < 4 && listShown(); n++) { // a few at once while there is time: each round is a frame of its own
+      if (performance.now() < quietFrom || (n && !(left?.timeRemaining?.() > 8))) break;
+      const p = $('#conv-list').querySelector('.conv-group > .conv-part:not(.built)');
+      if (!p) return;
+      p.fill();
+    }
+    if (listShown()) restSoon();
+  };
+  setTimeout(() => (globalThis.requestIdleCallback || ((f) => setTimeout(f, 60)))(go), Math.max(0, quietFrom - performance.now()));
+}
+let partsAsked = false;
+function partsSoon() {
+  if (partsAsked) return;
+  partsAsked = true;
+  requestAnimationFrame(() => ((partsAsked = false), fillParts()));
+}
+$('#conv-list').addEventListener('scroll', partsSoon, { passive: true });
+matchMedia('(min-width: 900px)').addEventListener?.('change', partsSoon); // turned to its side the list is there without the drawer being opened
 
 // ---------- folders ----------
 const folderMode = () => (appMode === 'rp' ? 'rp' : 'chat');
 const folderList = () => (state.settings.folders || []).filter((f) => (f.mode || 'chat') === folderMode());
 const folderById = (id) => (state.settings.folders || []).find((f) => f.id === id);
+/** The mark of a shut folder, and of a shut Archived (decision 749): what the most pressing chat in it has. */
+function groupMark(chats) {
+  if (chats.some((c) => state.asking.has(c.id))) return [el('i', 'ask-mark', '❓'), el('span', 'sr-only', 'a chat in it is waiting for your answer')];
+  if (chats.some((c) => state.runs.has(c.id))) return [el('i', 'run-spin', ''), el('span', 'sr-only', 'a chat in it is writing')];
+  if (chats.some((c) => state.unseen.has(c.id) && state.current?.id !== c.id)) return [el('i', 'unseen-dot', ''), el('span', 'sr-only', 'a chat in it has a new reply')];
+  return [];
+}
 function folderHeader(f, chats) {
   const count = chats.length;
   const row = el('div', 'folder-row');
   const t = el('button', 'folder-title');
+  t.dataset.keep = f.id;
+  t.setAttribute('aria-expanded', String(!f.collapsed));
   t.append(el('span', 'folder-caret', f.collapsed ? '▸' : '▾'), el('span', 'folder-name', `📁 ${f.name}`));
   // decision 545: a shut folder shows its chats' marks (a question, writing, a new reply), as an open one shows them on each chat
   const mark = el('span', 'folder-mark');
   const syncMark = () => {
-    mark.replaceChildren();
-    if (!f.collapsed) return;
-    if (chats.some((c) => state.asking.has(c.id))) mark.append(el('i', 'ask-mark', '❓'), el('span', 'sr-only', 'a chat in it is waiting for your answer'));
-    else if (chats.some((c) => state.runs.has(c.id))) mark.append(el('i', 'run-spin', ''), el('span', 'sr-only', 'a chat in it is writing'));
-    else if (chats.some((c) => state.unseen.has(c.id) && state.current?.id !== c.id)) mark.append(el('i', 'unseen-dot', ''), el('span', 'sr-only', 'a chat in it has a new reply'));
+    mark.replaceChildren(...(f.collapsed ? groupMark(chats) : []));
   };
   syncMark();
   t.append(mark, el('span', 'folder-count', String(count)));
   // only this folder's rows go or come: the whole list was drawn again for one folder (decision 258)
   t.onclick = () => {
     f.collapsed = !f.collapsed;
+    if (f.collapsed) startAtFive(f.id, chats);
     saveSettings(state.settings);
     if (!row.isConnected) return renderConvList();
     t.querySelector('.folder-caret').textContent = f.collapsed ? '▸' : '▾';
+    t.setAttribute('aria-expanded', String(!f.collapsed));
     syncMark();
-    if (f.collapsed) while (row.nextElementSibling?.classList.contains('in-folder')) row.nextElementSibling.remove();
-    else {
-      const frag = document.createDocumentFragment();
-      chats.forEach((c) => frag.append(convItem(c, true)));
-      row.after(frag);
-    }
+    if (row.nextElementSibling?.classList.contains('conv-rows')) row.nextElementSibling.remove();
+    if (!f.collapsed) row.after(groupRows(f.id, chats, f.name, row));
   };
   const more = el('button', 'conv-more', '⋮');
   more.setAttribute('aria-label', 'Folder options');
@@ -929,7 +1214,7 @@ $('#fm-delete').onclick = async () => {
   if (!confirm(`Delete the folder “${f.name}”? ${inside.length ? `Its ${inside.length} chat${inside.length === 1 ? '' : 's'} stay, just not in a folder.` : ''}`)) return;
   for (const c of inside) {
     delete c.folderId;
-    await conversations.put(JSON.parse(JSON.stringify(c)));
+    if (!deleted.has(c.id)) await conversations.putHead(c);
   }
   if (state.current?.folderId === f.id) delete state.current.folderId;
   state.settings.folders = state.settings.folders.filter((x) => x.id !== f.id);
@@ -986,7 +1271,7 @@ let lastAnchor = null;
 function openChatMenu(c, anchor = null, opts = {}) {
   if (!c) return;
   // the menu's actions (fork, export, auto-name, compact…) need the chat's messages: read first if not loaded (260)
-  if (!messagesLoaded(c)) return void loadMessages(c).then(() => messagesLoaded(c) && openChatMenu(c, anchor, opts));
+  if (!messagesLoaded(c)) return void loadMessages(c).then(() => (messagesLoaded(c) ? openChatMenu(c, anchor, opts) : toast('Could not read this chat from storage')));
   if (chatShut(c)) return void openShut(c, { menu: true }).then((ok) => ok && openChatMenu(c, anchor, opts)); // decision 610
   const { compact = false } = opts;
   // from the side menu only the chat-list actions (pin, rename, folder, fork, archive, delete); the chat's own ⋮ has everything
@@ -1059,8 +1344,9 @@ $('#cm-settings').onclick = goTo(() => hooks.openChatSheet?.());
 $('#cm-character').onclick = goTo(() => hooks.openPersonaEditor?.(chatPersona(state.current)?.id));
 $('#cm-memory').onclick = goTo(() => hooks.openMemory?.(chatPersona(state.current)?.id));
 const isSaved = (c) => state.convs.some((x) => x.id === c.id);
+/** After a change of the chat's record alone (its name, pin, folder, lock, workspace…) – a changed message needs persist. */
 async function saveConv(c) {
-  await conversations.put(JSON.parse(JSON.stringify(c)));
+  if (!deleted.has(c.id)) await conversations.putHead(c); // (deleted while a fingerprint or a name was waited for)
   renderConvList();
   if (state.current?.id === c.id) updateHeader();
 }
@@ -1117,7 +1403,7 @@ $('#cm-fork').onclick = async () => {
   if (!c || !c.messages?.some((m) => !m.greeting)) return toast('Nothing to fork yet');
   if (state.current?.id === c.id) await persist();
   openDrawer(false);
-  hooks.forkChat?.(c);
+  hooks.forkChat?.(c)?.catch((e) => toast(`Not forked: ${e.message}`, 6000));
 };
 $('#cm-pin').onclick = async () => {
   const c = menuConv;
@@ -1140,6 +1426,7 @@ $('#cm-lock').onclick = async () => {
   const c = menuConv;
   openSheet('#chat-menu', false);
   if (!(await toggleChatLock(c))) return;
+  noteOnlyHere();
   if (c.locked) {
     vectors.remove(c.id).catch(() => {}); // the search index holds pieces of it
     hooks.clearAskNotification?.(c.id); // and so does a notification that is still up
@@ -1150,9 +1437,12 @@ $('#cm-lock').onclick = async () => {
   toast(c.locked ? (state.current?.id === c.id ? 'Locked – it asks for your fingerprint the next time you open it' : 'Locked') : 'The lock is off');
 };
 hooks.lockChanged = () => {
+  hooks.drawUnsent?.(); // a chat's name and its files' names, above the message box
   if (menuConv && chatShut(menuConv)) openSheet('#chat-menu', false);
   hooks.filesLocked?.(); // Files on a locked chat, and its file on screen (decision 650)
   hooks.closeShutPreview?.();
+  hooks.schedLocked?.(); // its tasks on ⏰ Scheduled, its name on Export chats (decision 720)
+  hooks.pickLocked?.();
   convListChanged();
   updateShortcuts();
   hooks.syncWakePlan?.(); // what Android says when it could not run a task
@@ -1172,7 +1462,7 @@ $('#cm-export').onclick = () => {
 };
 function exportNames(c) {
   const userN = (state.settings.userPersonas.find((u) => u.id === c.userPersonaId) || state.settings.userPersonas.find((u) => u.id === state.settings.defaultUserPersonaId) || state.settings.userPersonas[0])?.name || 'User';
-  const nameOf = (m) => personaById(m.personaId)?.name || chatPersona(c).name;
+  const nameOf = (m) => saidBy(c, m);
   const character = isGroup(c) ? c.group.name || groupMembers(c).map((p) => p.name).join(', ') : chatPersona(c).name;
   return { user: userN, nameOf, character };
 }
@@ -1228,6 +1518,7 @@ $('#cm-export-json').onclick = () => exportChat('json');
 /** A chat as its Chronicle file (decision 516: Settings › Storage moving it out): { name, bytes }; it imports back. */
 export async function chatFile(c) {
   await loadMessages(c)?.catch?.(() => {});
+  if (!messagesLoaded(c)) throw new Error('its messages could not be read'); // Move wrote a file without them, and deleted the chat
   const n = exportNames(c);
   const base = (c.title || n.character || 'chat').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_').slice(0, 50) || 'chat';
   return { name: `${base}-${String(c.id).slice(0, 8)}.chronicle.json`, bytes: new TextEncoder().encode(JSON.stringify(await chronicleExport(c))) };
@@ -1247,7 +1538,11 @@ export async function importChronicleChat(text, { choices = {} } = {}) {
   const data = parseChatExport(text);
   const s = state.settings;
   const plan = planChatImport(data, { choices, personas: s.personas, userPersonas: s.userPersonas, lorebooks: (s.lorebooks ||= []), newId: uid, newPersonaId, newMemoryId: () => 'm_' + uid().replace(/-/g, '').slice(0, 10) });
-  for (const a of plan.art) await art.put(a.id, a.dataUrl).catch(() => {});
+  const was = new Map(plan.replacePersonas.map((p) => [p.id, s.personas.find((x) => x.id === p.id)])), wasArt = new Map();
+  for (const a of plan.art) {
+    if (was.has(a.id)) wasArt.set(a.id, (await art.get(a.id)) || (await art.read(a.id).catch(() => undefined))); // (undefined: not known, so it is not touched below)
+    await art.put(a.id, a.dataUrl).catch(() => {});
+  }
   s.personas.push(...plan.addPersonas);
   // you chose the file's version of a character that is here (decision 614): the text it had stays under its History
   for (const p of plan.replacePersonas) {
@@ -1257,8 +1552,19 @@ export async function importChronicleChat(text, { choices = {} } = {}) {
   s.userPersonas.push(...plan.addUserPersonas);
   s.lorebooks.push(...plan.addLorebooks);
   if (plan.memories.length) (s.memories ||= []).push(...plan.memories);
-  if (plan.replacePersonas.length || plan.addPersonas.length || plan.addUserPersonas.length || plan.addLorebooks.length || plan.memories.length) saveSettings(s);
-  await conversations.put(plan.conv);
+  const more = plan.replacePersonas.length || plan.addPersonas.length || plan.addUserPersonas.length || plan.addLorebooks.length || plan.memories.length;
+  if (more) saveSettings(s);
+  await conversations.put(plan.conv, 'new').catch(async (e) => {
+    // it did not fit, and the app says so: then its characters, memories and lorebooks did not come in either (the review of 755)
+    const but = (list, gone) => (list || []).filter((x) => !gone.includes(x));
+    s.personas = but(s.personas, plan.addPersonas).map((x) => was.get(x.id) || x);
+    s.userPersonas = but(s.userPersonas, plan.addUserPersonas);
+    s.lorebooks = but(s.lorebooks, plan.addLorebooks);
+    s.memories = but(s.memories, plan.memories);
+    for (const a of plan.art) if (!wasArt.has(a.id) || wasArt.get(a.id) !== undefined) await art.put(a.id, wasArt.get(a.id) || null).catch(() => {});
+    if (more) await saveSettings(s);
+    throw e;
+  });
   return { conv: plan.conv, made: [], added: plan.made };
 }
 async function importChatFile(file, forPersona = null) {
@@ -1269,7 +1575,7 @@ async function importChatFile(file, forPersona = null) {
     // from a character's page: the chat is this character's (a group chat keeps its members)
     if (forPersona && r.conv && !r.conv.group?.members?.length && r.conv.personaId !== forPersona.id) {
       r.conv.personaId = forPersona.id;
-      await conversations.put(r.conv);
+      await conversations.put(r.conv, 'new');
     }
     return r;
   }
@@ -1281,6 +1587,7 @@ async function importChatFile(file, forPersona = null) {
 async function importStChat(file, forPersona = null) {
   const c = parseStChat(await file.text());
   const made = [];
+  const fresh = [];
   const lower = (s) => String(s || '').trim().toLowerCase();
   const personaFor = (name) => {
     // from a character's page: the chat's character is that one, whatever the file calls it
@@ -1290,6 +1597,7 @@ async function importStChat(file, forPersona = null) {
       p = { id: newPersonaId(), name, avatar: { emoji: '🎭', bg: AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)] }, description: 'From a SillyTavern chat – import its card to give it a full character', prompt: `You are ${name}.`, rp: true };
       state.settings.personas.push(p);
       made.push(name);
+      fresh.push(p);
     }
     return p;
   };
@@ -1309,7 +1617,13 @@ async function importStChat(file, forPersona = null) {
   };
   if (members.length > 1) conv.group = { members: members.map((p) => p.id), mode: 'auto', name: '', scenario: '' };
   if (made.length) saveSettings(state.settings);
-  await conversations.put(conv);
+  await conversations.put(conv, 'new').catch(async (e) => {
+    if (made.length) {
+      state.settings.personas = state.settings.personas.filter((p) => !fresh.includes(p)); // (it is said not to be there)
+      await saveSettings(state.settings);
+    }
+    throw e;
+  });
   return { conv, made };
 }
 // ⤵ Import chat on a character's page: the chats picked next are that character's (Import chats… in Settings: nobody's)
@@ -1337,6 +1651,7 @@ $('#st-file').onchange = async (e) => {
       r.made.forEach((x) => made.add(x));
       (r.added || []).forEach((x) => added.add(x));
     } catch (err) {
+      await new Promise((r) => setTimeout(r, 30)); // (the general word about a full phone comes just now, and says that all is saved later: not this file)
       toast(`${f.name}: ${err.message}`, 5000);
     }
   }
@@ -1427,15 +1742,61 @@ $('#cm-workspace').onclick = () => {
 $('#cm-delete').onclick = async () => {
   const c = menuConv;
   const others = chatsIn(c.id, c.id).length;
-  if (!confirm(`Delete “${chatTitle(c, 'New chat')}”? ${others ? `Its files stay: ${others} other chat${others === 1 ? ' works' : 's work'} in them.` : 'This also deletes its files.'}${c.locked ? ' Its pictures in the Image Studio’s history go too.' : ''}`)) return;
+  if (!confirm(`Delete “${chatTitle(c, 'New chat')}”? ${others ? `Its files stay: ${others} other chat${others === 1 ? ' works' : 's work'} in them.` : wsKey(c.id) !== c.id ? 'The files it works in stay.' : 'This also deletes its files.'}${c.locked ? ' Its pictures in the Image Studio’s history go too.' : ''}`)) return;
   openSheet('#chat-menu', false);
-  await deleteChat(c);
+  try {
+    await deleteChat(c);
+  } catch (e) {
+    return toast(`The chat could not be deleted: ${e.message}`, 7000);
+  }
   toast('Chat deleted');
 };
-/** A chat and everything that is its own (also from Settings › Storage, decision 514). The caller asks first. */
+/**
+ * Chats being deleted that the database would not let go (a full phone ends that too, decision 720): they are ordinary
+ * ones again – marked as deleted, nothing written in them later was saved, without a word. Throws what to say.
+ */
+export async function removeOrKeep(remove, ids) {
+  const mine = [...ids].filter((id) => !deleted.has(id)); // (one deleted before stays deleted)
+  const was = new Map(mine.map((id) => [id, { waits: state.queues.get(id), halts: state.runs.has(id) || state.stopped.has(id) }]));
+  for (const id of ids) markDeleted(id);
+  try {
+    await remove();
+  } catch (e) {
+    if (!ids.some((id) => state.convs.some((x) => x.id === id))) return; // (a temporary one: nothing of it was in the database)
+    // all of them, also one that is open and not in the list yet: what is written there next was lost (the review of 720)
+    for (const id of mine) {
+      deleted.delete(id);
+      const { waits, halts } = was.get(id);
+      if (waits?.length) state.queues.set(id, [...waits, ...(state.queues.get(id) || [])]);
+      if (!halts) state.stopped.delete(id);
+      const c = state.current?.id === id ? state.current : state.convs.find((x) => x.id === id);
+      if (c) hooks.notDeleted?.(c);
+      if (c && notSaved.has(id)) persist(c); // its reply was stopped, and nothing else would save what it had said
+    }
+    const full = /quota|full|space/i.test(`${e?.name} ${e?.message}`);
+    throw new Error(full ? 'the phone’s storage is full. Make some space (Settings › Storage) and try again' : e?.message || 'the database refused it');
+  }
+  for (const id of ids) {
+    deleted.add(id); // (tapped twice, and one of the two was refused)
+    if (notSaved.delete(id)) noteOnlyHere();
+    phoneReviews.removeAll(id).catch(() => {}); // phone changes that waited for a review
+  }
+}
+/** A chat and everything that is its own (also from Settings › Storage, decision 514). The caller asks first. Throws when it could not be deleted. */
 export async function deleteChat(c, { reload = true } = {}) {
-  markDeleted(c.id);
-  if (c.locked) hooks.lockedGone?.(c); // its pictures in the picture history (decision 619)
+  let dropPics = null;
+  const remove = async () => {
+    if (c.locked) dropPics = await hooks.lockedPics?.(c); // found first: by its messages, which go
+    await conversations.remove(c.id);
+  };
+  await removeOrKeep(remove, [c.id]);
+  // it is gone; only now all that was its own (a chat that stayed had lost its draft, its session, its pictures)
+  state.convs = state.convs.filter((x) => x.id !== c.id);
+  forgetChat(c.id); // its draft goes too (it stayed on the phone, a locked chat's as well)
+  dropDeleted(); // and what was attached there (decision 750)
+  keepWaiting(c.id, []);
+  hooks.dropUnsent?.(c.id);
+  dropPics?.(); // a locked chat's pictures in the picture history (decision 619)
   hooks.clearAskNotification?.(c.id); // a notification with its text goes too (decision 596)
   // a Claude Code / PC agent chat: its session goes too (in Claude Code each one is a running process)
   if (c.acp?.sessionId) hooks.acpCloseSession?.(c.acp.agentId, c.acp.sessionId, c);
@@ -1443,8 +1804,8 @@ export async function deleteChat(c, { reload = true } = {}) {
   // decision 546: its workspace stays while other chats work in it (and so does Claude Code's folder for it)
   const shared = chatsIn(c.id, c.id).length > 0;
   if (!shared) hooks.forgetClaudeChats?.([c.id]);
-  await conversations.remove(c.id);
   vectors.remove(c.id).catch(() => {}); // its search index goes with it
+  releaseChatShells(c.id);
   forgetKeptChats(); // and what an on-device model kept of it
   if (!shared) {
     gitData.remove(c.id).catch(() => {}); // and its files' git history (decision 511: kept for good, and in exports)
@@ -1522,7 +1883,7 @@ async function autoTitle(conv, force = false) {
 /** A name for the chat from its first exchange, or null (no reply yet, no model that can be asked, an error). */
 function suggestTitle(conv) {
   const user = conv.messages.find((m) => m.role === 'user');
-  const reply = conv.messages.find((m) => m.role === 'assistant' && m.content);
+  const reply = conv.messages.find((m) => m.role === 'assistant' && wordsOf(m).trim());
   // a Claude Code chat names itself with Claude Code (decision 400)
   const model = hooks.ccJobModel?.(conv) || conv.model || state.settings.model;
   if (!user || !reply || !canCallModel(state.settings, state.models, model)) return Promise.resolve(null); // decision 391
@@ -1537,7 +1898,7 @@ function suggestTitle(conv) {
         temperature: 0.3,
         messages: [
           { role: 'system', content: P('title') },
-          { role: 'user', content: `USER: ${userText.slice(0, 2000)}\n\nASSISTANT: ${reply.content.slice(0, 1200)}\n\nTitle:` },
+          { role: 'user', content: `USER: ${userText.slice(0, 2000)}\n\nASSISTANT: ${wordsOf(reply).slice(0, 1200)}\n\nTitle:` },
         ],
       },
       {
@@ -1563,7 +1924,7 @@ export function dropChatPlaceholder() {
 // its files, its Claude Code session, its lorebook. If Android closes the app meanwhile, that happens at the next start.
 /** Leaving a chat: an ordinary one keeps its draft and its place, a temporary one ends here. */
 function leaving(c, next) {
-  if (!c?.temp) return hooks.leaveChat?.(c), next();
+  if (!c?.temp) return hooks.leaveChat?.(c, { park: !!c && (c === stray || sideOf(c) !== appMode) }), next();
   hooks.dropDraft?.();
   next();
   endTemp(c);
@@ -1571,20 +1932,30 @@ function leaving(c, next) {
 function endTemp(c) {
   setTempIds(tempIds().filter((x) => x !== c.id));
   if (deleted.has(c.id)) return; // it was deleted: that brought us here
-  deleteChat(c, { reload: false }).catch(() => {});
+  deleteChat(c, { reload: false }).then(noteTemps).catch(() => {});
 }
-setTimeout(() => {
-  const left = tempIds().filter((id) => id !== state.current?.id);
-  setTempIds(tempIds().filter((id) => !left.includes(id)));
-  for (const id of left) deleteChat({ id }, { reload: false }).catch(() => {});
+const tempsBefore = tempList.get(); // read before a new one is noted
+tempsBefore.catch(() => {});
+const noteTemps = () => tempList.put(tempIds()).catch(() => {});
+setTimeout(async () => {
+  // one in the database was kept: a temporary one is never written. The list reaches the disk seconds late, so with the app
+  // killed after “Keep it” the chat was still on it, and was deleted here (decision 745)
+  const [kept, before] = await Promise.all([conversations.ids(), tempsBefore]).catch(() => []);
+  if (!kept) return; // not known: at the next start
+  const left = [...new Set([...tempIds(), ...before])].filter((id) => id !== state.current?.id && !kept.includes(id));
+  setTempIds(tempIds().filter((id) => !left.includes(id) && !kept.includes(id)));
+  for (const id of left) await deleteChat({ id }, { reload: false }).catch(() => {});
+  if (before.length || left.length) noteTemps();
 }, 4000);
 /** Keep a temporary chat after all: from now on an ordinary one. Its memory stays off, as it was written. */
 export async function keepTemp(c = state.current) {
   if (!c?.temp) return;
   delete c.temp;
   keptTemp(c.id);
+  noteOpen(c);
   updateHeader();
   await persist(c);
+  noteTemps();
   if (c === state.current) renderMessages();
   toast(c.messages.some((m) => !m.greeting) ? 'Kept – it is in your chats now. Its memory stays off (This chat)' : 'An ordinary chat now');
 }
@@ -1602,10 +1973,17 @@ hooks.syncTemp = () => {
   if (line.dataset.says !== says) line.textContent = line.dataset.says = says; // not each time: its emoji is drawn as an icon
 };
 
+/**
+ * side: 'rp' or 'chat', where it belongs when that is known before (a character's shortcut). own: begun by the app, not by
+ * you. waitFor: it only stands in for this chat (backTo).
+ */
 function newChat(opts = {}) {
+  if (opts.side && opts.side !== appMode) setMode(opts.side, { fresh: false });
+  if (deleted.has(state.current?.id) && !state.convs.length) forgetDrafts(), forgetWaiting(); // all chats were deleted: every draft goes
   leaving(state.current, () => startChat(opts));
 }
-function startChat({ focus = false, temp = false, folder = null }) {
+function startChat({ focus = false, temp = false, folder = null, own = false, waitFor = null }) {
+  tapped++;
   hooks.stopForeground?.(state.current); // a reply that is still writing carries on in the background
   if (typeof setEditing === 'function') setEditing(null);
   $('#usage').textContent = '';
@@ -1613,7 +1991,7 @@ function startChat({ focus = false, temp = false, folder = null }) {
   // decision 614: in a folder it starts with what the folder has set up
   const start = folderStart(folder, { personas: state.settings.personas, models: state.models, workspaces: namedWorkspaces(), isRp: rpPersonaFlag });
   if (folder) Object.assign(state.current, { folderId: folder.id }, start);
-  if (temp) setTempIds([...tempIds(), state.current.id]);
+  if (temp) setTempIds([...tempIds(), state.current.id]), noteTemps();
   dropChatPlaceholder();
   // ⚡ Bypass for new chats (Settings › Tools & agent) – agent chats only: a roleplay has no tools to run unasked
   if (pref('bypassDefault') === true && appMode !== 'rp') state.current.permMode = 'bypass';
@@ -1621,7 +1999,8 @@ function startChat({ focus = false, temp = false, folder = null }) {
   hooks.syncRuns?.();
   openSheet('#settings-sheet', false);
   // roleplay: start on the character grid (like Chats); the greeting appears once you pick someone
-  if (appMode !== 'rp' || start.personaId) addGreeting(state.current);
+  if (!waitFor && (appMode !== 'rp' || start.personaId)) addGreeting(state.current);
+  begun(state.current, { own, waitFor });
   updateHeader();
   hooks.updateModelUI?.(); // a Claude Code chat before: the button shows what this one will use (decision 165)
   updateToolsChip();
@@ -1629,16 +2008,49 @@ function startChat({ focus = false, temp = false, folder = null }) {
   if (start.workspace) getWorkspace(state.current.id).catch(() => {}).then(updateFilesChip); // the folder's shared files
   renderMessages();
   renderConvList();
+  hooks.startedChat?.({ focus, temp });
   if (focus && appMode !== 'rp') $('#input').focus(); // a roleplay starts on the character grid
 }
 
-function selectConv(id) {
+/** Once what was just changed is on the screen (at the latest after half a second: the app may be in the background). */
+function afterPaint(fn) {
+  let done = false;
+  const go = () => done || ((done = true), fn());
+  requestAnimationFrame(() => setTimeout(go));
+  setTimeout(go, 500);
+}
+let toDraw = null; // the opening whose messages are still to be drawn (selectConv, later)
+let tapped = 0; // counts the chats opened: the last one tapped is the one that opens
+let coming = 0; // the one that is being unlocked or read
+/** You tapped a chat that is not there yet. */
+export const chatComing = () => coming > 0 && coming === tapped;
+/** It did not open: the one that was on its way before it does. */
+function notComing(turn) {
+  if (turn !== tapped) return;
+  coming = 0;
+  if (waitsFor(state.current)) backTo(appMode);
+}
+/**
+ * For a switch between the sides (decision 750): model: what was picked in it when you left it, else its last reply's is
+ * selected. later: the side and the list show first, the chat's messages are drawn right after that.
+ */
+function selectConv(id, { model = '', later = false } = {}) {
   hooks.closeWho?.(); // decision 523: who's who belongs to the chat it was opened in
-  const c0 = state.convs.find((x) => x.id === id);
+  const c0 = findChat(id); // (a new chat put by on its side is in no list)
   // a locked chat: the fingerprint first (decision 610) – every way to a chat goes through here
-  if (c0 && chatShut(c0)) return openShut(c0).then((ok) => (ok ? selectConv(id) : undefined));
-  // its messages first, if they are not loaded yet (decision 260)
-  if (c0 && !messagesLoaded(c0)) return loadMessages(c0).then(() => (messagesLoaded(c0) ? selectConv(id) : toast('Could not read this chat from storage')));
+  // – unless you opened another one meanwhile: it came up over what you were typing there (decision 750)
+  const turn = ++tapped;
+  if (c0 && chatShut(c0)) {
+    coming = turn;
+    return openShut(c0).then((ok) => {
+      if (ok && turn === tapped) return selectConv(id, { model, later });
+      if (ok && state.current !== c0 && waitsFor(state.current) !== c0) shutOthers();
+      notComing(turn);
+    });
+  }
+  // its messages first, if they are not loaded yet (decision 260) – unless you opened another chat meanwhile (decision 720)
+  coming = c0 && !messagesLoaded(c0) ? turn : 0;
+  if (coming) return loadMessages(c0).then(() => (turn !== tapped ? undefined : messagesLoaded(c0) ? selectConv(id, { model, later }) : (notComing(turn), toast('Could not read this chat from storage'))));
   // 🩺 switching chats is measured as its own trace (decision 246): it was reported under "While typing" before
   if (c0 && state.current?.id !== id && pref('perfTrace')) perfStart(`Opening “${logTitle(c0).replace(/\s+/g, ' ').slice(0, 40)}”`, { ms: 4000, extra: hooks.linuxTop });
   if (state.current && state.current.id !== id) {
@@ -1647,10 +2059,15 @@ function selectConv(id) {
       hooks.dropDraft?.(); // before the other chat puts its own draft into the box
       queueMicrotask(() => endTemp(left)); // once the other chat is open
     }
-    else hooks.leaveChat?.(left);
+    else {
+      const park = !!c0 && sideOf(left) !== sideOf(c0); // the other side keeps it as it is, words and all
+      if (park) noteOpen(left);
+      hooks.leaveChat?.(left, { park: park || left === stray });
+    }
     hooks.stopForeground?.(state.current); // a reply that is still writing carries on in the background
   }
-  setEditing(null);
+  if (c0 && state.current === c0) hooks.keepPlace?.(); // the open chat again: it stays where it is
+  if (state.current !== c0) setEditing(null); // (this chat again: its edit goes on – its words became a new message)
   const c = c0;
   if (!c) return;
   // a chat opened from a sheet over Settings (a persona's "Chat", a memory's chat): the chat, not Settings, shows
@@ -1662,7 +2079,7 @@ function selectConv(id) {
   listHeld++;
   try {
     hooks.syncRuns?.(); // the send button shows whether THIS chat is writing
-    if (convIsRp(c) !== (appMode === 'rp')) setMode(convIsRp(c) ? 'rp' : 'chat', { fresh: false });
+    if (sideOf(c) !== appMode) setMode(sideOf(c), { fresh: false });
   } finally {
     listHeld--;
   }
@@ -1671,25 +2088,35 @@ function selectConv(id) {
   getWorkspace(c.id).catch(() => {}).then(updateFilesChip);
   // the chat's last model becomes the selected one – unless the chat picks its own (its preset, its character, a
   // model picked for it), which is that chat's and not the app's (decision 303)
-  if (c.model && state.models.some((m) => m.id === c.model) && !hooks.modelHere?.(c)?.decides) {
+  const its = state.models.some((m) => m.id === model) ? model : c.model;
+  if (its && state.models.some((m) => m.id === its) && !hooks.modelHere?.(c)?.decides) {
     // written only when it changes: opening a chat saved every character and lorebook again (decision 561)
-    if (state.settings.model !== c.model) {
-      state.settings.model = c.model;
+    if (state.settings.model !== its) {
+      state.settings.model = its;
       saveSettings(state.settings);
     }
   }
   updateModelUI(); // also when nothing was selected: the button shows this chat's preset (or no longer the last chat's)
   perfMark('header and buttons');
-  renderMessages();
+  const draw = (toDraw = later ? {} : null);
+  if (later) clearMessages();
+  else renderMessages();
   perfMark(`messages drawn (${c.messages.length})`);
   renderConvList(); // once, after the steps above (they no longer draw it themselves, 258)
   perfMark('chat list drawn');
-  hooks.enterChat?.(c);
-  hooks.modChatOpen?.(c);
+  const place = hooks.enterChat?.(c, { later });
+  if (later)
+    afterPaint(() => {
+      if (state.current !== c || toDraw !== draw) return; // you switched on already
+      renderMessages();
+      place?.();
+    });
+  if (!isNew(c)) hooks.modChatOpen?.(c);
   perfMark('chat opened');
   requestAnimationFrame(() => perfMark('…and on screen'));
 }
 
+const notSaved = new Set(); // chats whose last save failed (a full phone): saved again when the list is read again, as after a delete
 const deleted = new Set(); // chats deleted in this session: a reply that was still running must not save them back
 const chatDeleted = (id) => deleted.has(id);
 /** A chat is being deleted: a reply (or a queued message) of it must not bring it back – stop it, and never save it again. */
@@ -1699,12 +2126,56 @@ function markDeleted(id) {
   state.stopped.add(id); // a recipe stops at this step
   hooks.readingGone?.(id); // it is not read aloud any further (decision 616)
   state.runs.get(id)?.cancel?.();
+  for (const j of jobsOf(id)) cancelJob(j); // helpers that work on in the background: they went on asking the model, and paying for it (decision 723)
 }
+// a full phone has room again: what is only on the screen is saved, without waiting for the next message (decision 751)
+onRoom(async () => {
+  const last = [...notSaved]; // (persist puts one that fails back)
+  for (const id of last) {
+    const c = state.current?.id === id ? state.current : state.convs.find((x) => x.id === id);
+    if (c && !deleted.has(id)) await persist(c);
+  }
+  for (const c of chatsRefused()) if (!last.includes(c.id) && !deleted.has(c.id)) await conversations.put(c).catch(() => {});
+});
+onChatStored((c, began) => {
+  if (c !== state.current && !state.convs.includes(c) && state.convs.some((x) => x.id === c.id)) return; // (an older copy of it)
+  if (notSaved.delete(c.id)) noteOnlyHere();
+  hooks.chatSaved?.(c, began);
+});
+const NEVER = 'ocm_onlyhere';
+let neverRead = false; // the last start's are read: until then they are not written over
+/** The chats that are on the screen only, and in no database: at the next start their words are not taken for those of a deleted chat (decision 755). */
+const noteOnlyHere = () => {
+  if (!neverRead) return;
+  const ids = [...notSaved].filter((id) => !chatStored(id) && !deleted.has(id) && !(state.current?.id === id ? state.current : state.convs.find((c) => c.id === id))?.locked); // (a locked one's words go into no other chat's box, 610)
+  writeWords(NEVER, ids.length ? JSON.stringify(ids) : null);
+};
+/** Those of the last start. */
+export function onlyHereBefore() {
+  let ids = [];
+  try {
+    ids = JSON.parse(readWords(NEVER) || '[]');
+  } catch {
+    /* damaged: as if there were none */
+  }
+  neverRead = true;
+  noteOnlyHere();
+  return Array.isArray(ids) ? ids.filter((id) => typeof id === 'string' && !state.convs.some((c) => c.id === id)) : [];
+}
+/** Chats with something that is not in the database. */
+export const unsavedChats = () => [...new Set([...notSaved, ...chatsRefused().map((c) => c.id)])].filter((id) => !deleted.has(id));
 async function persist(conv = state.current) {
   const c = conv;
   // a chat with only a greeting isn't saved yet; one whose messages are not loaded is (its record: a schedule, a pin…,
   // its stored messages untouched, decision 260)
-  if (!c || deleted.has(c.id) || (messagesLoaded(c) && !('tries' in c) && !c.messages.some((m) => !m.greeting))) return; // (tries: /best in a new chat, decision 615)
+  if (chatsHeld()) return false;
+  if (!c || (messagesLoaded(c) && !('tries' in c) && !c.messages.some((m) => !m.greeting))) return; // (tries: /best in a new chat, decision 615)
+  // being deleted, or deleted: it counts when that is refused after all
+  const goes = () => {
+    if (deleted.has(c.id) && !c.temp) notSaved.add(c.id);
+    return deleted.has(c.id);
+  };
+  if (goes()) return;
   c.updatedAt = Date.now();
   if (!c.title && messagesLoaded(c)) {
     const first = c.messages.find((m) => m.role === 'user');
@@ -1715,13 +2186,30 @@ async function persist(conv = state.current) {
   if (c.temp) return; // titled, and no more
   // decision 486: a picture just made in a reply goes to the picture store before the chat is saved (not into the chat)
   if (messagesLoaded(c) && hasInlinePics(c.messages)) await externalizePics(c.messages).catch(() => {});
+  if (goes()) return; // deleted meanwhile: it came back (the review of 720)
+  const live = liveSaved.get(c.id); // (a reply that went on while the chat was being saved is not in that save)
+  const withOld = liveOld.has(c.id); // (not a chat whose messages are read while its record is being saved)
   try {
     await conversations.put(c);
   } catch {
+    notSaved.add(c.id);
+    if (!chatStored(c.id)) noteOnlyHere();
+    // a new chat is in the list all the same: with the next chat you opened it was gone (decision 720)
+    if (!deleted.has(c.id) && !state.convs.some((x) => x.id === c.id)) {
+      state.convs.unshift(c);
+      renderConvList();
+    }
     return false; // said by the store (a toast); the chat stays in memory and the next save tries again (decision 256)
   }
-  if (liveSaved.has(c.id) && !state.runs.has(c.id)) {
+  if (withOld) dropOldLive(c);
+  if (live && state.runs.has(c.id) && messagesLoaded(c)) {
+    // an agent's steps are in a copy already: it goes before the chat on the next start, so it must not stay older than it
+    const at = c.messages.findLastIndex((m) => m.streaming);
+    if (c.messages[at]?.acpParts) hooks.saveLiveReply(c, at);
+  }
+  if (live && liveSaved.get(c.id) === live && !state.runs.has(c.id)) {
     liveSaved.delete(c.id);
+    liveRounds.delete(c.id);
     liveReplies.remove(c.id).catch(() => {});
   }
   const before = state.convs.map((x) => x.id).join();
@@ -1735,4 +2223,4 @@ async function persist(conv = state.current) {
   if (c === state.current) updateShortcuts();
 }
 
-export { messagesLoaded, loadMessages, newFolder, anchorPopover, placeAbove, placeBeside, anySheetOpen, closeSheetAsked, guardBack, guardForm, autoTitle, chatDeleted, convListChanged, loadConvs, markDeleted, newChat, openDrawer, openSheet, persist, refreshUsage, renderConvList, resetUsageAt, selectConv, setMode, usageAt };
+export { messagesLoaded, loadMessages, newFolder, anchorPopover, placeAbove, placeBeside, anySheetOpen, closeSheetAsked, guardBack, guardForm, sheetMayLeave, sheetUnsaved, unsavedForm, autoTitle, chatDeleted, convListChanged, loadConvs, newChat, openDrawer, openSheet, persist, refreshUsage, renderConvList, resetUsageAt, selectConv, setMode, usageAt };

@@ -33,7 +33,8 @@ export function stallNote(before, after, pageMs = 0) {
   const asleep = grew('asleepMs');
   if (frozen >= 10000)
     return `Your phone froze Chronicle for ${say(frozen)} while it was working in the background. In the phone's battery settings, let Chronicle run in the background${after?.batteryFree === false ? ' (or Settings › Notifications & background › Run without battery limits)' : ''}.`;
-  if (asleep >= 10000) return `The phone slept for ${say(asleep)} while Chronicle was working, so the work waited.`;
+  if (asleep >= 10000)
+    return `The phone slept for ${say(asleep)} while Chronicle was working, so the work waited.${after?.awakeLow ? ' It is not kept awake while the battery is at 15% or less.' : ''}`;
   if (pageMs >= 15000) return `Chronicle's page stood still for ${say(pageMs)} in the background, though the app itself was running.`;
   return '';
 }
@@ -47,7 +48,9 @@ export function backgroundRow(status, now = Date.now()) {
   };
   const last = status.lastStop ? `last stop: ${status.lastStop}${status.lastStopAt ? ` (${ago(status.lastStopAt)})` : ''}` : 'not used yet in this app run';
   const stood = [status.frozenMs ? `the phone froze the app for ${Math.round(status.frozenMs / 1000)} s in all while it worked` : '', status.asleepMs ? `the phone slept ${Math.round(status.asleepMs / 1000)} s meanwhile` : ''];
-  const extras = [...stood, status.notifications === false ? 'notifications are off (no "reply finished" or "paused" notice)' : '', status.batteryFree === false ? 'battery optimisation is on (Android may pause it sooner)' : ''].filter(Boolean);
+  // decision 666
+  const awake = status.awakeLow ? 'not kept awake now: the battery is at 15% or less' : status.awakeMs >= 1000 ? `the phone was kept awake for work ${Math.round(status.awakeMs / 1000)} s in all${status.awake ? ', also now' : ''}` : '';
+  const extras = [...stood, awake, status.notifications === false ? 'notifications are off (no "reply finished" or "paused" notice)' : '', status.batteryFree === false ? 'battery optimisation is on (Android may pause it sooner)' : ''].filter(Boolean);
   const state = status.running ? 'running' : /^refused/.test(status.lastStop || '') ? 'refused' : status.lastStop === 'time limit' ? 'paused' : 'idle';
   return { state, detail: [status.running ? 'a reply is protected now' : 'protects a reply while one runs', last, ...extras].join('; ') };
 }

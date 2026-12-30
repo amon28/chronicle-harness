@@ -33,6 +33,7 @@ test('a queued message can be removed, and stopping the reply keeps the queue fr
   await app.click('#send-btn');
   await expect(app.locator('#queue-bar .queue-item')).toHaveCount(1);
   await app.fill('#input', ''); // nothing typed: the button is Stop
+  await app.waitForTimeout(400); // a tap in the same moment as Send is not Stop (decision 709)
   await app.click('#send-btn');
   await idle(app);
   await app.waitForTimeout(1200);

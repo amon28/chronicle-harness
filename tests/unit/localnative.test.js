@@ -58,6 +58,13 @@ describe('the phone model', () => {
     const stopped = await run({ sessionId: 'c2', messages: [{ role: 'user', content: 'x' }], after: (h, c) => (h.cancel(), emit('done', { id: c.id, text: '', stopped: 'cancelled' })) });
     expect(stopped.r).toBe('cancelled');
   });
+  it('stopped before a word came – it waits, or the model loads –: over at once, and the next one is asked for (decision 722)', async () => {
+    let late;
+    const stopped = await run({ sessionId: 'c2', messages: [{ role: 'user', content: 'x' }], after: (h, c) => ((late = c), h.cancel()) });
+    expect(stopped.r).toBe('cancelled');
+    const p = run({ sessionId: 'c2', messages: [{ role: 'user', content: 'y' }], after: (h, c) => (emit('token', { id: late.id, text: 'old' }), emit('done', { id: late.id, text: 'old' }), emit('token', { id: c.id, text: 'new' }), emit('done', { id: c.id, text: 'new' })) });
+    expect(await p).toMatchObject({ r: 'stop', text: 'new' });
+  });
   it('an image being made keeps the text model from loading beside it', async () => {
     mod.setBeforeNative(() => {
       throw new Error('an image is being made on this phone');

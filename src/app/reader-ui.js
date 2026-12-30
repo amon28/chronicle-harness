@@ -11,7 +11,7 @@ import { asleep, isReadable, otherMessage, piecesOf, SLEEP, timeLeft } from '../
 import { byApp, isPaid, phoneVoice, prepareSpeech, speak, stopSpeaking } from '../speech.js';
 import { selectConv } from './chatlist.js';
 import { chooseOne, confirmSheet } from './choose.js';
-import { $, chatPersona, hooks, personaById, pref, state, toast, userName } from './core.js';
+import { $, hooks, pref, saidBy, state, toast, userName } from './core.js';
 import { setPref } from './extras.js';
 import { msgNode, reachMessage } from './render.js';
 
@@ -27,7 +27,7 @@ let releaseT = 0;
 // ElevenLabs or NeuTTS (decision 655): the app plays it, and it is the one that holds the phone's sound
 const online = (p) => !R?.phone && byApp(p.engine, p.voice);
 const rate = () => Number(pref('ttsRate')) || 1;
-const speakerOf = (conv, m) => (m.role === 'user' ? userName(conv) : (personaById(m.personaId) || chatPersona(conv))?.name || 'Assistant');
+const speakerOf = (conv, m) => (m.role === 'user' ? userName(conv) : saidBy(conv, m));
 
 /** Read these: pieces already made. list: { conv, pieces, chat } */
 function begin(list) {
@@ -199,9 +199,11 @@ $('#tts-what').onclick = async () => {
   const p = R?.pieces[Math.min(R.at, R.pieces.length - 1)];
   if (!p) return;
   const { conv } = R;
-  if (state.current?.id !== conv.id) await selectConv(conv.id);
+  const other = state.current?.id !== conv.id;
+  if (other) await selectConv(conv.id);
   const i = state.current.messages.indexOf(p.key);
   if (i < 0) return;
+  if (other) return hooks.goToMessage?.(state.current, i); // after the chat has gone to the place you were reading
   reachMessage(i);
   msgNode(i)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
 };

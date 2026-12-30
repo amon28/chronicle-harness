@@ -6,6 +6,7 @@
 //  - todoNote: the open to-do list / approved plan, put back in front of the model after a compaction and every
 //    TODO_EVERY tool rounds of a long run.
 // Pure functions; engine.js wires them in.
+import { errorLines } from './errorlines.js';
 
 export const COMPACT_STYLES = [
   ['summary', 'Summary (a model writes it)'],
@@ -33,7 +34,7 @@ const cleanPath = (p) => String(p || '').trim().replace(/^\/?workspace\//, '').r
 /** The one argument that says what a call was about (a path, a command, a URL, a query). */
 export function keyArg(name, raw) {
   const a = parse(raw);
-  if (name === 'shell') return a.command || '';
+  if (name === 'shell') return a.command || a.path || ''; // (path: an agent's own shell step)
   if (name === 'run_python') return (String(a.code || '').split('\n').find((l) => l.trim() && !/^(import|from)\s/.test(l)) || '').trim();
   if (name === 'web_search') return a.query || '';
   if (name === 'fetch_url') return (a.urls || (a.url ? [a.url] : [])).join(', ');
@@ -122,6 +123,8 @@ export const USER_CLIP = 1500; // a longer user message is clipped (the whole on
 const USERS_MAX = 14000; // all user messages together; beyond that the oldest are named, not quoted
 const STEPS_MAX = 5000;
 const REPLY_CLIP = 300;
+const PREV_MAX = 12000; // an earlier summary carried along
+const FILES_MAX = 12000; // the paths of a record made from the whole chat (some 300 files); beyond that the ones changed last
 export const RECORD_MAX = 40000; // the whole record; a smaller maxChars (a model that refused a long request) shrinks every part
 
 /**
@@ -129,21 +132,30 @@ export const RECORD_MAX = 40000; // the whole record; a smaller maxChars (a mode
  * Deterministic: the same messages and list give the same text. `prev` is an earlier summary (kept in front, clipped).
  */
 export function structuredRecord(messages, opts = {}) {
-  const max = Math.max(1500, Number(opts.maxChars) || RECORD_MAX);
+  const max = Math.min(RECORD_MAX, Math.max(1500, Number(opts.maxChars) || RECORD_MAX));
   let text = '';
   for (const k of [1, 0.5, 0.25, 0.12, 0.05]) {
-    text = buildRecord(messages, opts, { userClip: Math.max(200, Math.round(USER_CLIP * Math.sqrt(k))), users: USERS_MAX * k, steps: STEPS_MAX * k, reply: Math.max(80, Math.round(REPLY_CLIP * Math.sqrt(k))), prev: 12000 * k, list: Math.max(3, Math.round(30 * k)) });
+    text = buildRecord(messages, opts, { userClip: Math.max(200, Math.round(USER_CLIP * Math.sqrt(k))), users: USERS_MAX * k, steps: STEPS_MAX * k, reply: Math.max(80, Math.round(REPLY_CLIP * Math.sqrt(k))), prev: PREV_MAX * k, files: FILES_MAX * k, list: Math.max(3, Math.round(30 * k)) });
     if (text.length <= max) return text;
   }
   return `${text.slice(0, max - 120)}\n… [record cut to fit – read_chat with id "this" reads the messages themselves]`;
 }
 
-function buildRecord(messages, { from = 0, to = messages.length, todos = null, plan = null, goal = null, focus = '', prev = '', nameOf = null, steps: ofSteps = false }, L) {
+// a failed command's first line is only "exit code 1": what its output says went wrong goes with it
+const RUNS = new Set(['shell', 'shell_job', 'run_python', 'run_script', 'pc_shell', 'pc_job']);
+function whatFailed(c, res) {
+  const first = String(c.display?.error || res).replace(/^Error:\s*/i, '').split('\n').find((l) => l.trim()) || 'failed';
+  const more = RUNS.has(c.name) ? errorLines(res.trimStart().split('\n').slice(1).join('\n'), 2).filter((l) => !first.includes(l)) : [];
+  return [first, ...more].join(' | ');
+}
+
+function buildRecord(messages, { from = 0, to = messages.length, todos = null, plan = null, goal = null, focus = '', prev = '', nameOf = null, steps: ofSteps = false, whole = false }, L) {
   const users = [];
   const replies = [];
   const files = new Map(); // path → last op
+  const touched = new Map(); // path → true, the one changed last at the end
   const commands = [];
-  const errors = [];
+  const errors = []; // as functions: only the listed ones are worked out, a whole chat has many
   const urls = [];
   const searches = [];
   const steps = [];
@@ -163,28 +175,30 @@ function buildRecord(messages, { from = 0, to = messages.length, todos = null, p
     const said = String(m.content || '').trim();
     if (said) replies.push(`#${mi}${who ? ` ${who}` : ''}: ${oneLine(said, L.reply)}`);
     if (m.steer) users.push({ mi, line: `#${mi} (added while you worked): ${m.steer.length > L.userClip ? `${m.steer.slice(0, L.userClip)}… [${m.steer.length - L.userClip} more chars]` : m.steer}` });
-    if (m.error) errors.push(`#${mi} the reply stopped: ${oneLine(m.error, 200)}`);
+    if (m.error) errors.push(() => `#${mi} the reply stopped: ${oneLine(m.error, 200)}`);
     const parts = [];
     for (const r of m.rounds || [])
       for (const c of r.calls || []) {
         const ok = okOf(c);
-        const arg = oneLine(keyArg(c.name, c.arguments), 80);
-        parts.push(`${c.name}${arg ? ` ${arg}` : ''} ${c.status === 'cancelled' ? '(cancelled)' : ok ? '✓' : '✗'}`);
+        const a = parse(c.arguments);
+        const arg = oneLine(keyArg(c.name, a), 80);
+        parts.push(`${c.name}${arg ? ` ${arg}` : ''} ${c.unsure ? '(outcome unknown)' : c.status === 'cancelled' ? '(cancelled)' : ok ? '✓' : '✗'}`);
         for (const f of fileChanges(c)) {
           const was = files.get(f.path);
           // created then changed is still "created"; created then deleted is gone (deleted)
           files.set(f.path, was === 'create' && f.op === 'change' ? 'create' : f.op);
+          touched.delete(f.path);
+          touched.set(f.path, true);
         }
         const res = String(c.result || '');
         // what the user answered to a question is their word too (decision 628)
         if ((c.name === 'ask_user' || c.name === 'propose_plan') && ok && res.trim()) users.push({ mi, line: `#${mi} (${c.name === 'ask_user' ? 'asked' : 'about your plan'}): ${oneLine(res.replace(/\[surface=[^\]]*\]/g, ''), Math.min(700, L.userClip))}` });
         if (c.name === 'shell' || c.name === 'run_python') {
           const exit = /exit code (-?\d+)/.exec(res)?.[1];
-          const how = /^TIMED OUT/.test(res) ? 'timed out' : /\[still running after \d+ s - job /.test(res) ? 'started as a job' : exit != null ? `exit ${exit}${ok ? '' : ', failed'}` : ok ? 'ok' : 'failed';
-          commands.push(`#${mi} ${c.name === 'shell' ? '$' : 'python:'} ${oneLine(keyArg(c.name, c.arguments), 160)} → ${how}`);
+          const how = c.unsure ? 'outcome unknown, look whether it was done' : /^TIMED OUT/.test(res) ? 'timed out' : /\[still running after \d+ s - job /.test(res) ? 'started as a job' : exit != null ? `exit ${exit}${ok ? '' : ', failed'}` : ok ? 'ok' : 'failed';
+          commands.push(`#${mi} ${c.name === 'shell' ? '$' : 'python:'} ${oneLine(keyArg(c.name, a), 160)} → ${how}`);
         }
-        if (!ok && c.status !== 'cancelled') errors.push(`#${mi} ${c.name}${arg ? ` ${arg}` : ''}: ${oneLine(String(c.display?.error || res).replace(/^Error:\s*/i, '').split('\n').find((l) => l.trim()) || 'failed', 240)}`);
-        const a = parse(c.arguments);
+        if (!ok && c.status !== 'cancelled') errors.push(() => `#${mi} ${c.name}${arg ? ` ${arg}` : ''}: ${oneLine(whatFailed(c, res), 240)}`);
         if (c.name === 'fetch_url') for (const u of a.urls || (a.url ? [a.url] : [])) urls.push(`${oneLine(u, 200)}${ok ? '' : ' (failed)'}`);
         if (c.name === 'browser' && a.url && /^(open|navigate|goto)$/.test(String(a.action || ''))) urls.push(`${oneLine(a.url, 200)} (browser)${ok ? '' : ' (failed)'}`);
         if (c.name === 'web_search' && a.query) searches.push(oneLine(a.query, 120));
@@ -204,14 +218,23 @@ function buildRecord(messages, { from = 0, to = messages.length, todos = null, p
     // the first message usually says what the whole task is: it is always quoted, then the newest that fit
     const first = keepFrom > 0 ? users[0].line + '\n' : '';
     const left = users.slice(first ? 1 : 0, keepFrom);
-    out.push(`## What the user said (verbatim)\n${first}${left.length ? `[${left.length} earlier message${left.length === 1 ? '' : 's'} (#${left.map((u) => u.mi).join(', #')}) not quoted – read_chat with id "this" shows them]\n` : ''}${users.slice(keepFrom).map((u) => u.line).join('\n')}`);
+    out.push(`## What the user said (verbatim)\n${first}${left.length ? `[${left.length} earlier message${left.length === 1 ? '' : 's'} (${whole && left.length > 40 ? `between #${left[0].mi} and #${left.at(-1).mi}` : `#${left.map((u) => u.mi).join(', #')}`}) not quoted – read_chat with id "this" shows them]\n` : ''}${users.slice(keepFrom).map((u) => u.line).join('\n')}`);
   }
   if (files.size) {
-    const by = (op) => [...files].filter(([, o]) => o === op).map(([p]) => p);
-    out.push(['## Files', by('create').length && `created: ${by('create').join(', ')}`, by('change').length && `changed: ${by('change').join(', ')}`, by('delete').length && `deleted: ${by('delete').join(', ')}`].filter(Boolean).join('\n'));
+    // the whole chat's files can be thousands: those changed last are named, the rest is counted
+    const named = new Set(whole ? [] : files.keys());
+    let size = 0;
+    for (const p of whole ? [...touched.keys()].reverse() : []) {
+      size += p.length + 2;
+      if (named.size && size > L.files) break;
+      named.add(p);
+    }
+    const by = (op, there = true) => [...files].filter(([p, o]) => o === op && named.has(p) === there).map(([p]) => p);
+    const count = [['create', 'created'], ['change', 'changed'], ['delete', 'deleted']].map(([op, w]) => [by(op, false).length, w]).filter(([n]) => n).map(([n, w]) => `${n} ${w}`);
+    out.push(['## Files', by('create').length && `created: ${by('create').join(', ')}`, by('change').length && `changed: ${by('change').join(', ')}`, by('delete').length && `deleted: ${by('delete').join(', ')}`, count.length && `[${files.size - named.size} more files not named, last touched before these: ${count.join(', ')} – read_chat with id "this" shows the calls]`].filter(Boolean).join('\n'));
   }
   if (commands.length) out.push(`## Commands run\n${(commands.length > L.list ? [`[${commands.length - L.list} earlier commands not listed]`, ...commands.slice(-L.list)] : commands).join('\n')}`);
-  if (errors.length) out.push(`## Errors seen\n${(errors.length > L.list ? [`[${errors.length - L.list} earlier errors not listed]`, ...errors.slice(-L.list)] : errors).join('\n')}`);
+  if (errors.length) out.push(`## Errors seen\n${(errors.length > L.list ? [`[${errors.length - L.list} earlier errors not listed]`, ...errors.slice(-L.list).map((f) => f())] : errors.map((f) => f())).join('\n')}`);
   if (urls.length || searches.length) out.push(['## Read on the web', ...[...new Set(urls)].slice(-L.list), searches.length && `searched: ${[...new Set(searches)].slice(-15).join(' | ')}`].filter(Boolean).join('\n'));
   if (steps.length) {
     let size = 0;
@@ -223,6 +246,59 @@ function buildRecord(messages, { from = 0, to = messages.length, todos = null, p
   const note = todoNote(todos, plan);
   if (note) out.push(`## Open to-do list / plan\n${note}`);
   return out.join('\n\n');
+}
+
+const EARLIER = '## Earlier record\n';
+const LEAD = /^In short(?: \(up to #(\d+)\))?: ([\s\S]*?)\n\n(?=\[Structured record of messages #)/;
+const clipPrev = (t) => (t.length > PREV_MAX ? '… ' + t.slice(2 - PREV_MAX) : t);
+/** The short summary in front of a record (style "both"), '' when there is none. */
+export const shortOf = (summary) => LEAD.exec(summary?.text || '')?.[2] || '';
+
+const RECORD_PART = /(^|\n)## (Tool calls \(✓|What the assistant answered \(|What the user said \(verbatim\)|Commands run\n#|Files\n(created|changed|deleted): )/;
+const FOCUS = /^## The user asked to keep in particular\n(.+)/m;
+/** What a record's text has from a model's summary, found again in one stored before `carry` was kept next to it. */
+function carriedIn(text) {
+  if (!/^(In short: [\s\S]*?\n\n)?\[Structured record of messages #[1-9]/.test(text)) return ''; // made from the first message on
+  const mark = 'tool results included.]\n\n' + EARLIER;
+  const at = text.lastIndexOf(mark);
+  if (at < 0) return '';
+  const rest = text.slice(at + mark.length);
+  const end = rest.search(/\n\n## (Goal \(|The user asked to keep in particular\n|What the user said \(verbatim\)\n|Files\n(created|changed|deleted): |Commands run\n#|Tool calls \(✓)/);
+  const part = end < 0 ? rest : rest.slice(0, end);
+  // a record, or what was left of one: the messages say it again. A model's summary that was clipped is kept as it is
+  return part.includes('[Structured record of messages #') || (part.startsWith('… ') && RECORD_PART.test(part)) ? '' : part;
+}
+
+/** Is the message a record quotes first still where it was? Not in a chat file whose start was cut off by hand. */
+function stillThere(text, messages) {
+  const [, i, line] = /^## What the user said \(verbatim\)\n#(\d+): (.+)/m.exec(text) || [];
+  if (i == null) return true;
+  const said = String(messages[i]?.content || '').trim().split(/[\n\r\u2028\u2029]/)[0].slice(0, 80);
+  return messages[i]?.role === 'user' && line.startsWith(said);
+}
+
+/**
+ * The next record of a chat, for messages up to `end`: made from the messages, from the first one on, never from an older
+ * record, so nothing is worn down by repetition. → { text, carry, lead }
+ *  - carry: what no message says – a summary a model wrote alone, or the record of messages that are gone. It stands in
+ *    front ("Earlier record") and is kept next to the text (summary.carry), so that it is not worn down either;
+ *  - lead: the last short summary, to stand in front of the record when no new one is written.
+ */
+export function nextRecord(messages, summary, start, end, opts = {}) {
+  const old = summary?.text || '';
+  const kept = summary?.carry || '';
+  const record = summary?.style === 'structured' || summary?.style === 'both';
+  const bare = kept ? old.replace(EARLIER + kept, () => '') : old;
+  const own = record && stillThere(bare, messages);
+  const carry = own ? kept || carriedIn(old) : clipPrev(old);
+  const [, upto, short] = (own && LEAD.exec(old)) || [];
+  const lead = short ? `In short (up to #${upto ?? start - 1}): ${short.slice(0, opts.maxChars ? Math.min(2000, Math.floor(opts.maxChars / 4)) : 2000)}\n\n` : '';
+  // what was asked for with /compact is in no message: it goes from record to record, what is asked now in front
+  const asked = (own && FOCUS.exec(bare)?.[1]) || '';
+  const now = opts.focus?.trim() || '';
+  const focus = !now || !asked || asked.startsWith(now) ? now && asked ? asked : now || asked : `${now}; ${asked}`;
+  const maxChars = opts.maxChars ? Math.max(1, opts.maxChars - lead.length) : 0;
+  return { text: structuredRecord(messages, { ...opts, focus, maxChars, from: record ? 0 : start, to: end, prev: carry, whole: true }), carry, lead };
 }
 
 // ---------- a long reply, folded while it is being written (decision 628) ----------
@@ -241,7 +317,7 @@ export function keptGuides(rounds, to, maxChars = 20000) {
   const last = new Map();
   for (const r of rounds.slice(0, to))
     for (const c of r.calls || [])
-      if ((c.name === 'load_tools' || c.name === 'use_skill') && c.status !== 'error' && c.result) {
+      if ((c.name === 'load_tools' || c.name === 'use_skill') && c.status !== 'error' && c.result && !(c.name === 'load_tools' && /^Already loaded: /.test(c.result))) {
         const k = `${c.name} ${c.arguments || ''}`;
         last.delete(k);
         last.set(k, String(c.result).replace(/\n*\[surface=[^\]]*\]\s*$/, ''));

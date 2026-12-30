@@ -149,6 +149,9 @@ struct Request {
     // width × height floats, 1 where the picture is redrawn (the rest kept). No initPath: none.
     std::string initPath, encBin, maskPath;
     float change = 0.6f;
+    // the speed switch swap-one-piece: a new prompt lets go only as much of the drawing model as its reader needs room
+    // for, instead of all of it (only where the reader is not kept)
+    bool swapOne = false;
 };
 
 struct Result {
@@ -206,11 +209,25 @@ class Pipeline {
     std::string lastNeg_;
     std::vector<float> ctxNeg_;
     bool useSize(int w, int h, bool slots, const std::atomic<bool> &cancel, std::string *err);
+    // swap-one-piece: the LoRA slots of the pieces let go for the prompt reader, put back as those open again; and
+    // whether it went wrong once (the reader or a piece did not fit, or the drawing failed after it): then not tried again
+    // until the engine starts anew
+    std::vector<Port> aside_[4];
+    bool swapFailed_ = false;
+    bool swapped_ = false; // something open now stayed open while the prompt reader was in
+    /** Lets pieces go, the last first, until their files' sizes make up `need` bytes. */
+    void makeRoom(uint64_t need);
+    /** The whole drawing model goes, with its decoder. */
+    void dropDrawing();
+    /** Graph::load of <what>.bin in the model's folder, timed for the log line that sayOpened writes. */
+    bool openFile(Graph &g, const std::string &what, const std::string &graph, std::string *err);
+    void sayOpened();
+    std::string opened_;
     /** Decision 369: the slot inputs of every piece from the request's LoRAs (kept while the pieces stay open). */
     bool canMake(int w, int h, bool slots, std::string *err) const;
     bool fillSlots(const std::vector<LoraUse> &loras, const std::atomic<bool> &cancel, std::string *note, std::string *err);
     /** The prompt's context (ctx_), and with a negative also its own (ctxNeg_), in one load of the text model. */
-    bool encode(const std::string &prompt, const std::string *negative, Result *res);
+    bool encode(const std::string &prompt, const std::string *negative, bool swapOne, Result *res);
     bool decode(const std::vector<float> &lat, std::vector<uint8_t> *rgba, std::string *err);
     bool readGuide(const Request &req, int L, std::vector<float> *cemb, std::string *err);
     /** Decision 493: the start picture → its latent, through the encoder for this size (and the picture, for the end). */

@@ -1,0 +1,16 @@
+/* What is in a closed sheet is neither styled nor laid out until the sheet opens: some 90 of them (settings, editors,
+   pickers) cost a good part of the start. Off (a class on <html>, closed-sheets.js): laid out all the time, as before.
+   On the sheet, not on its card: a skipped box forgets its height and does not take a new scrollTop, and both are
+   asked of cards that are closed (a character's page goes back to its top before it opens).
+   The second transition keeps the contents until the card has slid out; opening shows them at once. A WebView without
+   allow-discrete (before 117) would drop them at the first frame of closing, so there everything stays as it was. */
+@supports (content-visibility: hidden) and (transition-behavior: allow-discrete) {
+  html:not(.sheets-laid-out) .sheet:not(.open) {
+    content-visibility: hidden;
+    transition: opacity 0.2s, content-visibility 0.25s allow-discrete;
+  }
+  /* a card that was never styled has no place to slide in from: this is it (style.css: a closed card's transform) */
+  @starting-style {
+    html:not(.sheets-laid-out) .sheet.open > .sheet-card { transform: translateY(30px); }
+  }
+}

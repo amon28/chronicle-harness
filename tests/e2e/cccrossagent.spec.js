@@ -98,6 +98,7 @@ test('Stop cancels a Claude Code task waiting on its question', async ({ app }) 
   await app.fill('#input', `DOCALLS ${JSON.stringify([['claude_code', { task: 'please edit main.py' }]])}`);
   await app.click('#send-btn');
   await expect(app.locator('#ask-sheet')).toContainText('wants to: Edit main.py', { timeout: 30000 });
+  await app.waitForTimeout(400); // a tap in the same moment as Send is not Stop (decision 709)
   await app.evaluate(() => document.getElementById('send-btn').click()); // Stop
   await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 30000 });
   await expect(app.locator('#ask-sheet')).not.toHaveClass(/open/);
@@ -139,7 +140,7 @@ test("Claude Code calls Chronicle's models: list_models and ask_model with the m
   await expect(reply).toContainText(/ask_model -> Started job_[a-z0-9]{6} on /, { timeout: 20000 });
   const id = /Started (job_[a-z0-9]{6})/.exec(await reply.innerText())[1];
   // the app's own message: a notice, not a user bubble – and Claude Code is told it is from the app (decision 181)
-  await expect(app.locator('.msg.app-note').last()).toContainText(`🔔 Chronicle → Claude Code: Your ask_model job ${id} is done.`, { timeout: 20000 });
+  await expect(app.locator('.msg.app-note').last()).toContainText(`Chronicle → Claude Code: Your ask_model job ${id} is done.`, { timeout: 20000 });
   await expect(app.locator('.msg.assistant').last()).toContainText(`PING [Message from the Chronicle app, not from the user] Your ask_model job ${id} is done.`, { timeout: 20000 });
   await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 20000 });
   await send(app, `mcp ask_model_status {"job_id":"${id}"}`);
@@ -224,6 +225,25 @@ test.describe('with the shell on', () => {
     await send(app, `mcp ask_model_status {"job_id":"${id}"}`);
     await expect(reply).toContainText(`ask_model_status -> ${id}: cancelled`, { timeout: 20000 });
     await expect(app.locator('#helpers-btn')).toHaveText('🤖 1 helper done');
+  });
+
+  test('a chat you delete: its helper in the background stops with it (decision 723)', async ({ app }) => {
+    await fakeLinux(app);
+    const reply = app.locator('.msg.assistant').last();
+    await app.click('#model-btn');
+    await expect(app.locator('#model-list .cc-model')).toHaveCount(2, { timeout: 20000 });
+    await app.click('#model-list .cc-model:has-text("Default – Opus 4.8")');
+    const task = 'write partial then sleep\nSUBCALLS [["shell",{"command":"echo partial > r5_gone.txt; sleep 90","timeout_s":20}]]';
+    await send(app, `mcp ask_model ${JSON.stringify({ task, tools: 'full', background: true, notify: false })}`);
+    await expect(reply).toContainText(/ask_model -> Started job_[a-z0-9]{6} on /, { timeout: 20000 });
+    await app.waitForFunction(() => (globalThis.__sleeping || []).length > 0, null, { timeout: 20000 }); // its step is running
+    await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 20000 });
+    app.on('dialog', (d) => d.accept());
+    await app.click('#chat-more-btn');
+    await app.evaluate(() => document.getElementById('cm-delete').click());
+    await expect(app.locator('#toast')).toContainText('Chat deleted', { timeout: 10000 });
+    await app.waitForFunction(() => /"state":"cancelled"/.test(localStorage.getItem('ocm.modeljobs') || ''), null, { timeout: 8000 });
+    expect(await app.evaluate(() => globalThis.__sleeping.length)).toBe(0); // its command was ended
   });
 
   test('two helper jobs run shell commands at the same time, each in a shell of its own (decision 186)', async ({ app }) => {

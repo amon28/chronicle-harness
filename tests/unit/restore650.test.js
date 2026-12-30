@@ -6,7 +6,7 @@ const db = vi.hoisted(() => {
     const m = new Map();
     return { m, failOn: null, all: async () => [...m.values()], get: async (id) => m.get(id) ?? null, put: async function (x) { if (this.failOn === x.id) throw new Error('QuotaExceededError'); m.set(x.id, structuredClone(x)); }, remove: async (id) => void m.delete(id), clear: async () => m.clear(), ids: async () => [...m.keys()], keys: async () => [...m.keys()] };
   };
-  return { conversations: table(), workspaces: table(), art: { ...table(), read: async () => null }, pics: { keys: async () => [], get: async () => null, put: async () => {} }, kvMove: { keys: async () => [], get: async () => null, put: async () => {} }, gitData: { remove: async () => {} }, vectors: { remove: async () => {} } };
+  return { liveReplies: { remove: async () => {}, all: async () => [] }, mergeMark: { put: async () => {} }, conversations: table(), workspaces: table(), art: { ...table(), read: async () => null }, pics: { keys: async () => [], get: async () => null, put: async () => {} }, kvMove: { keys: async () => [], get: async () => null, put: async () => {} }, gitData: { remove: async () => {} }, vectors: { remove: async () => {} } };
 });
 vi.mock('../../src/store.js', () => db);
 

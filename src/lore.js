@@ -4,7 +4,9 @@
 // - position: before the character definition, after it, or injected into the chat at a depth with a role
 // - insertion order (lower = earlier), scan depth, token budget, recursive scanning
 
+import { mergeForm } from './mergeform.js';
 import { runsAway } from './saferegex.js';
+import { UNSPACED, wordAt } from './wordedge.js';
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -23,6 +25,8 @@ function rxOf(source, flags) {
 // lower case as the regular expressions' "i" sees it for a–z (ſ is their only other letter that lower case leaves)
 const lower = (s) => s.toLowerCase().replace(/ſ/g, 's');
 let seen = { text: null };
+// (a word in Latin letters ends where Japanese, Chinese, Thai or Korean goes on: そこでAlexは, decision 718)
+const NO_WORD = new RegExp(`(?:[^\\p{L}\\p{N}_]|[${UNSPACED}\\p{sc=Hangul}])+`, 'u');
 /** The text in lower case, and its words (split before lowering: İ becomes two characters, one of them no letter). */
 function scanned(text) {
   if (seen.text !== text) seen = { text, low: lower(text), words: null };
@@ -30,7 +34,7 @@ function scanned(text) {
 }
 const wordsOf = (text) => {
   const s = scanned(text);
-  return (s.words ||= new Set(text.split(/[^\p{L}\p{N}_]+/u).map(lower)));
+  return (s.words ||= new Set(text.split(NO_WORD).map(lower)));
 };
 
 /** The keys typed in one line, separated by commas; a comma inside a /regex/ belongs to it (decision 650). */
@@ -54,16 +58,17 @@ function keyMatches(key, text, { caseSensitive = false, wholeWords = true } = {}
   if (plain && !scanned(text).low.includes(k.toLowerCase())) return false;
   const flags = caseSensitive ? 'u' : 'iu';
   if (!wholeWords || /\s/.test(k)) return rxOf(esc(k), flags).test(text);
-  return rxOf(`(^|[^\\p{L}\\p{N}_])${esc(k)}(?=$|[^\\p{L}\\p{N}_])`, flags).test(text);
+  return wordAt(text, rxOf(esc(k), 'g' + flags)) >= 0;
 }
 
-function entryActive(e, text) {
+function entryActive(e, text, names) {
   if (e.constant) return true;
   const opt = { caseSensitive: !!e.caseSensitive, wholeWords: e.wholeWords !== false };
-  if (!(e.keys || []).some((k) => keyMatches(k, text, opt))) return false;
+  const has = (k) => keyMatches(names && /\{\{|<(?:user|bot)>/i.test(k) ? names(String(k)) : k, text, opt);
+  if (!(e.keys || []).some(has)) return false;
   const sec = (e.secondaryKeys || []).filter((k) => String(k).trim());
   if (!e.selective || !sec.length) return true;
-  const hits = sec.map((k) => keyMatches(k, text, opt));
+  const hits = sec.map(has);
   switch (e.logic || 'and_any') {
     case 'and_all':
       return hits.every(Boolean);
@@ -123,10 +128,12 @@ export function pickNear(books, sims) {
  * books: lorebooks; scanText: recent messages (+ draft); opts.budgetTokens.
  * near: Map of the entries whose meaning fits the last messages (decision 571) → how much – they start as if a key was
  * there, and their hit says so (`near`).
+ * names: fills in the {{char}} and {{user}} of a key (decision 718: such an entry never started).
  * An entry's `group` (names, comma separated): of the entries of one group that start, one is picked, by weight.
- * Returns { before, after, depth: [{depth, role, content}], hits, text } — `text` = before+after (legacy).
+ * Returns { before, after, depth: [{depth, role, content}], hits, over, text } — `text` = before+after (legacy); `over`: the
+ * entries that started and were left out because their book's budget was used up (decision 744).
  */
-export function activeLore(books, scanText, { budgetTokens = 2048, turn = null, timers = {}, near = null } = {}) {
+export function activeLore(books, scanText, { budgetTokens = 2048, turn = null, timers = {}, near = null, names = null } = {}) {
   // timed effects (SillyTavern): delay = not before message N; sticky = stays on N messages after it fires;
   // cooldown = can't fire again for N messages after it ends. `timers` is the chat's memory: { [entryId]: { sticky, cooldown } }
   const timed = turn != null;
@@ -152,7 +159,7 @@ export function activeLore(books, scanText, { budgetTokens = 2048, turn = null, 
       if (delayed(h.entry)) continue;
       if (!stuck(h.entry)) {
         if (cooling(h.entry)) continue;
-        if (!entryActive(h.entry, scan)) {
+        if (!entryActive(h.entry, scan, names)) {
           if (step > 0 || !near?.has(h.entry.id)) continue;
           h.near = near.get(h.entry.id);
         }
@@ -181,10 +188,14 @@ export function activeLore(books, scanText, { budgetTokens = 2048, turn = null, 
   // 300-token character book cut a 4000-token world book to 300)
   const budget = (b) => (b.budgetTokens || budgetTokens) * 3.6;
   const kept = [];
+  const over = [];
   const used = new Map();
   for (const h of ordered) {
     const u = used.get(h.book) || 0;
-    if (u + h.entry.content.length > budget(h.book)) continue;
+    if (u + h.entry.content.length > budget(h.book)) {
+      over.push(h);
+      continue;
+    }
     used.set(h.book, u + h.entry.content.length);
     kept.push(h);
   }
@@ -193,7 +204,38 @@ export function activeLore(books, scanText, { budgetTokens = 2048, turn = null, 
   const before = fmt(kept.filter((h) => (h.entry.position || 'before') === 'before'));
   const after = fmt(kept.filter((h) => h.entry.position === 'after'));
   const depth = kept.filter((h) => h.entry.position === 'depth').map((h) => ({ depth: h.entry.depth ?? 4, role: h.entry.role || 'system', content: h.entry.content.trim() }));
-  return { before, after, depth, hits: kept, text: [before, after].filter(Boolean).join('\n'), timers: next };
+  return { before, after, depth, hits: kept, over, text: [before, after].filter(Boolean).join('\n'), timers: next };
+}
+
+/** What was left out over the budget, as lines to show, one for each book (activeLore's `over`): the entries with their size, and the budget. */
+export function overLines(over, budgetTokens = 2048) {
+  const n = (x) => Math.round(x).toLocaleString('en-US');
+  return [...new Set((over || []).map((h) => h.book))].map((b) => {
+    const list = over.filter((h) => h.book === b).map(({ entry: e }) => `“${String(e.name || e.keys?.[0] || 'an entry').slice(0, 60)}” (~${n(e.content.length / 3.6)} tokens)`);
+    return `Left out, over the budget: ${list.slice(0, 8).join(', ')}${list.length > 8 ? ` and ${list.length - 8} more` : ''}. The lorebook “${b.name || 'Lorebook'}” sends at most ${n(b.budgetTokens || budgetTokens)} tokens at once.`;
+  });
+}
+
+/**
+ * An entry that is in every request, whatever is said: always on, with nothing that can turn it off (chance, a group,
+ * the timers). Any other one comes and goes, also an "always on" one with a chance or a cooldown.
+ */
+export const steadyEntry = (e) => !!e.constant && (e.probability == null || Number(e.probability) >= 100) && !groupsOf(e).length && !(Number(e.sticky) > 0) && !(Number(e.cooldown) > 0) && !(Number(e.delay) > 0);
+/**
+ * The entries that got in (`hits`), for a request whose start should stay the same (research/bench/lore-after-chat).
+ * `x`: what is done to each text (the macros). For the places before and after the character: `was` = the block with all
+ * of its entries, `now` = with the steady ones only; `late` = all the others in their order, to stand after the chat.
+ * Entries at a depth are not in it: they have their own place.
+ */
+export function splitLore(hits, x = (t) => t) {
+  const block = (list) => (list.length ? `[World info]\n${list.map((h) => h.t).join('\n')}` : '');
+  const all = { before: [], after: [] };
+  for (const h of hits) all[h.entry.position || 'before']?.push({ steady: steadyEntry(h.entry), t: h.entry.content.trim() });
+  const place = (list) => {
+    for (const h of list) h.t = x(h.t);
+    return { was: block(list), now: block(list.filter((h) => h.steady)) };
+  };
+  return { before: () => place(all.before), after: () => place(all.after), late: () => block([...all.before, ...all.after].filter((h) => !h.steady)) };
 }
 
 export const newLorebook = (name = 'New lorebook') => ({ id: 'lb_' + Math.random().toString(36).slice(2, 10), name, entries: [], scanDepth: 4, budgetTokens: 2048, recursive: true });
@@ -208,6 +250,24 @@ export function discardEdits(book, was, touched) {
   const entries = [...was.entries.map((e) => (!e.id || touched.has(e.id) ? e : now.get(e.id))).filter(Boolean), ...book.entries.filter((e) => e.id && !had.has(e.id) && !touched.has(e.id))];
   for (const k of Object.keys(book)) delete book[k];
   return Object.assign(book, was, { entries });
+}
+/**
+ * The assistant's new entries for a book that is open in its editor (decision 760). open: the entries there now; was: when it was
+ * opened; touched: the ids of those you changed, added or deleted. What you typed in a field stays, field by field.
+ * → { entries, was: as it was opened, with what the assistant did: what Discard goes back to }
+ */
+export function withTyped(open, was, next, touched) {
+  const at = (list, id) => list.find((e) => e.id === id);
+  const entries = next.filter((e) => !touched.has(e.id) || at(open, e.id)).map((e) => {
+    const mine = touched.has(e.id) && at(open, e.id), old = mine && at(was, e.id);
+    return mine ? mergeForm(old || {}, old || {}, mine, e) : e;
+  });
+  const base = next.flatMap((e) => {
+    const old = at(was, e.id), mine = at(open, e.id);
+    if (!touched.has(e.id)) return [structuredClone(e)];
+    return old ? [mine ? mergeForm(old, mine, old, e) : old] : []; // (one you added is not in it)
+  });
+  return { entries: [...entries, ...open.filter((e) => touched.has(e.id) && !at(next, e.id))], was: [...base, ...was.filter((e) => touched.has(e.id) && !at(next, e.id))] };
 }
 export const newEntry = () => ({
   id: 'le_' + Math.random().toString(36).slice(2, 10),
@@ -236,6 +296,10 @@ const ST_POSITION = { 0: 'before', 1: 'after', 2: 'before', 3: 'after', 4: 'dept
 const ST_ROLE = { 0: 'system', 1: 'user', 2: 'assistant' };
 const ST_LOGIC = { 0: 'and_any', 1: 'not_all', 2: 'not_any', 3: 'and_all' };
 
+/** A text field of a card or an entry as text (decision 709): some tools write a list of lines, or a number (in an entry it cost the whole book, 718). */
+export const txt = (v) => (typeof v === 'string' ? v : Array.isArray(v) ? v.map(txt).filter(Boolean).join('\n') : typeof v === 'number' ? String(v) : '');
+const keyList = (v) => (Array.isArray(v) ? v.map(txt) : splitKeys(txt(v))).map((k) => k.trim()).filter(Boolean);
+
 /** One entry from a V2/V3 card character_book (incl. SillyTavern's extensions) or an ST World Info file. */
 export function importEntry(e, i, prefix) {
   const ext = e.extensions || {};
@@ -245,19 +309,18 @@ export function importEntry(e, i, prefix) {
   let position = 'before';
   if (typeof stPos === 'number') position = ST_POSITION[stPos] || 'before';
   else if (stPos === 'after_char') position = 'after';
-  const keys = e.keys || e.key || [];
-  const secondary = e.secondary_keys || e.keysecondary || [];
+  const secondary = keyList(e.secondary_keys || e.keysecondary);
   const useProb = ext.useProbability ?? e.useProbability;
   const prob = ext.probability ?? e.probability;
   return {
     ...newEntry(),
     id: `${prefix}_${i}`,
-    name: e.comment || e.name || '',
-    keys: (Array.isArray(keys) ? keys : splitKeys(keys)).map(String).map((k) => k.trim()).filter(Boolean),
-    secondaryKeys: (Array.isArray(secondary) ? secondary : splitKeys(secondary)).map(String).map((k) => k.trim()).filter(Boolean),
+    name: txt(e.comment) || txt(e.name),
+    keys: keyList(e.keys || e.key),
+    secondaryKeys: secondary,
     selective: !!(e.selective ?? ext.selective) && secondary.length > 0,
     logic: ST_LOGIC[ext.selectiveLogic ?? e.selectiveLogic] || 'and_any',
-    content: e.content || '',
+    content: txt(e.content),
     enabled: e.enabled !== false && !e.disable,
     constant: !!e.constant,
     order: e.insertion_order ?? e.order ?? 100,
@@ -317,13 +380,13 @@ export function worldInfoJson(book) {
 
 /** A lorebook from a card's character_book, an ST World Info JSON ({entries:{…}}), or a V2 book JSON. */
 export function importLorebook(json, fallbackName, id) {
-  const book = json.character_book || json.data?.character_book || json;
-  const raw = Array.isArray(book.entries) ? book.entries : Object.values(book.entries || {});
+  const book = json?.character_book || json?.data?.character_book || (json?.data?.entries ? json.data : json) || {}; // (data: a V3 lorebook file)
+  const raw = (Array.isArray(book.entries) ? book.entries : Object.values(book.entries || {})).filter((e) => e && typeof e === 'object');
   if (!raw.length) throw new Error('No lorebook entries found');
   const entries = raw.map((e, i) => importEntry(e, i, id)).filter((e) => e.content.trim());
   return {
     id,
-    name: book.name || json.name || fallbackName || 'Lorebook',
+    name: txt(book.name) || txt(json.name) || fallbackName || 'Lorebook',
     entries,
     scanDepth: book.scan_depth || book.scanDepth || 4,
     budgetTokens: book.token_budget || 2048,

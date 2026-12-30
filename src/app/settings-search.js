@@ -2,8 +2,9 @@
 // sheet itself (the menu's items and the labels, switches, headings and buttons on each page), so a setting added to
 // index.html is found without a list to keep up to date; src/settingsearch.js adds the words the labels do not use.
 import { searchSettings } from '../settingsearch.js';
+import { speedSwitches } from '../speedswitch.js';
 import { $, el } from './core.js';
-import { showSettingsPage } from './settings.js';
+import { showSettingsPage, showSpeed } from './settings.js';
 
 const textOf = (node, drop = '.dim, .t-hint, .badge, .info-btn, .info-text, select, input, textarea') => {
   const c = node.cloneNode(true);
@@ -42,7 +43,8 @@ function buildIndex() {
     const pid = page.dataset.page;
     let section = '';
     for (const node of page.querySelectorAll(ITEMS)) {
-      if (node.matches('h3.section')) section = textOf(node);
+      if (node.closest('#speed-list')) continue; // below
+      if (node.matches('h3.section, .own-section > summary')) section = textOf(node);
       const sw = shown(node, page) ? null : switchOf(node, page);
       if (!shown(node, page) && !sw) continue;
       if (node.matches('button') && node.closest('.toggle, summary')) continue;
@@ -56,6 +58,9 @@ function buildIndex() {
       out.push({ kind: 'setting', page: pid, label: label.slice(0, 90), hint, where: `${titles[pid] || pid}${section && section !== label ? ` › ${section}` : ''}`, node: sw || node, order: order++ });
     }
   }
+  // the speed switches stand in a closed box without its rows (decision 748): from their list. (A name longer than a row is found by its last words too)
+  const box = textOf($('#speed-box > summary'));
+  for (const s of speedSwitches()) out.push({ kind: 'setting', page: 'data', speed: s.id, label: s.name.slice(0, 90), hint: s.name.length > 90 ? `${s.name} ${s.hint}` : s.hint, where: `${titles.data} › ${box}`, node: null, order: order++ });
   // the sheets a Settings button opens (memory, usage, phone models, MCP) are searched too: their settings live there
   for (const [sheetSel, openSel] of SUB_SHEETS) {
     const sheet = $(sheetSel);
@@ -109,7 +114,9 @@ function render() {
 function go(e) {
   if (e.open) return e.open.click(); // a menu item with a sheet of its own (Image Studio, Mods…), not a page
   showSettingsPage(e.page);
-  let node = e.node;
+  let node = e.speed ? showSpeed(e.speed) : e.node;
+  // the page may have drawn its rows again as it opened: the row with the same words
+  if (!node?.isConnected && !e.opener) node = [...document.querySelectorAll(`#settings-sheet .set-page[data-page="${e.page}"] :is(${ITEMS})`)].find((n) => nameOf(n)?.slice(0, 90) === e.label);
   if (e.opener) {
     e.opener.click(); // a setting in a sheet Settings opens: open it over Settings first
     // the sheet may have drawn its rows again as it opened: the row with the same words

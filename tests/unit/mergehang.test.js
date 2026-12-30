@@ -1,0 +1,20 @@
+import { it, vi, expect } from 'vitest';
+import './helpers/fakeidb.js';
+const m = new Map();
+globalThis.localStorage = { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, String(v)), removeItem: (k) => void m.delete(k), key: (i) => [...m.keys()][i], get length() { return m.size; } };
+const H = vi.hoisted(() => ({ hooks: {}, els: {}, said: [], state: { settings: {} } }));
+vi.mock('../../src/app/core.js', () => ({ $: (q) => (H.els[q] ||= {}), hooks: H.hooks, state: H.state, toast: (t) => H.said.push(t) }));
+vi.mock('../../src/app/settings.js', () => ({ stopForRestore: async () => {} }));
+vi.mock('../../src/app/extras.js', () => ({ freeSpace: async () => 1e12 }));
+vi.mock('../../src/phonefolder.js', async (o) => ({ ...(await o()), canUsePhoneFolder: () => true, listFolder: () => new Promise(() => {}) }));
+it('Merge newest on a folder that never answers does not hold back a restore', async () => {
+  globalThis.document = { addEventListener() {}, hidden: false };
+  H.state.settings = { autoBackup: { folder: { name: 'Drive', uri: 'u' }, every: 'off' } };
+  await import('../../src/app/autobackup.js');
+  vi.useFakeTimers(); H.els['#ab-sync'].disabled = false;
+  H.els['#ab-sync'].onclick();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(H.hooks.mergeRuns()).toBe(true);
+  await vi.advanceTimersByTimeAsync(61e3);
+  expect(H.hooks.mergeRuns()).toBe(false);
+});

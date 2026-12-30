@@ -1,0 +1,58 @@
+Chronicle's own addition to upstream's three (stat-1 to stat-3): statx(2), which Node.js and newer programs use for every
+file, is made at the first stop too, with the same conditions as the other stat calls. Upstream does not have it.
+
+diff --git a/src/syscall/early_exit.c b/src/syscall/early_exit.c
+index 4b417df..1b734bf 100644
+--- a/src/syscall/early_exit.c
++++ b/src/syscall/early_exit.c
+@@ -263,6 +263,42 @@ static bool make_syscall_for(const Tracee *tracee, word_t *result)
+ 					 peek_reg(tracee, CURRENT, SYSARG_3), result);
+ 	}
+ 
++	case PR_statx: {
++		const int flags = peek_reg(tracee, CURRENT, SYSARG_3);
++		const int fd = peek_reg(tracee, CURRENT, SYSARG_1);
++		const unsigned int mask = peek_reg(tracee, CURRENT, SYSARG_4);
++		const word_t address = peek_reg(tracee, CURRENT, SYSARG_5);
++		uint64_t stats[256 / sizeof(uint64_t)];
++		bool empty = false;
++
++		/* 0x6000: AT_STATX_SYNC_TYPE, Node.js uses one of them.  */
++		if (   !is_unprivileged()
++		    || (flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH | AT_NO_AUTOMOUNT | 0x6000)) != 0)
++			return false;
++
++		/* An fstat(2) in disguise.  */
++		if (   (flags & AT_EMPTY_PATH) != 0
++		    && read_path(tracee, path, peek_reg(tracee, CURRENT, SYSARG_2)) == 1) {
++			if (fd < 0)
++				return false;
++			snprintf(path, sizeof(path), "/proc/%d/fd/%d", tracee->pid, fd);
++			empty = true;
++		}
++		else if (!get_translated_path(tracee, path, SYSARG_2))
++			return false;
++
++		if (syscall(SYS_statx, AT_FDCWD, path, empty ? flags & 0x6000 : flags, mask, stats) < 0) {
++			if (empty || (errno != ENOENT && errno != ENOTDIR))
++				return false;
++			*result = (word_t) -errno;
++			return true;
++		}
++		if (!write_result(tracee, address, stats, sizeof(stats)))
++			return false;
++		*result = 0;
++		return true;
++	}
++
+ 	case PR_readlink:
+ 		return is_unprivileged()
+ 			&& get_translated_path(tracee, path, SYSARG_1)
+@@ -342,6 +378,7 @@ bool finish_syscall_at_enter(Tracee *tracee, int status)
+ 	case PR_readlink:
+ 	case PR_readlinkat:
+ 	case PR_stat:
++	case PR_statx:
+ 	case PR_uname:
+ 		break;
+ 

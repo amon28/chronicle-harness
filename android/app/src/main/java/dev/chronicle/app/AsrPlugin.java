@@ -44,7 +44,9 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Speech to text on the phone (decision 421): an audio file (or a video's sound) → its text, with Qwen3-ASR through
@@ -93,7 +95,8 @@ public class AsrPlugin extends Plugin {
 
     private static boolean libLoaded = false;
     private static String libError = "";
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService worker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), new ThreadPoolExecutor.DiscardPolicy()); // asked for after the end: dropped (decision 722)
+    private volatile boolean closed = false; // the page is gone: what waited is not begun
     private final Set<String> cancelled = ConcurrentHashMap.newKeySet();
     private volatile String activeId = "";
     private final Object convLock = new Object();
@@ -306,7 +309,7 @@ public class AsrPlugin extends Plugin {
         if (left != null) for (File f : left) f.delete();
         File pcm = new File(getContext().getCacheDir(), "asr-" + Math.abs(id.hashCode()) + ".f32");
         try {
-            if (cancelled.remove(id)) {
+            if (cancelled.remove(id) || closed) {
                 call.resolve(new JSObject().put("cancelled", true));
                 return;
             }
@@ -962,6 +965,7 @@ public class AsrPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        closed = true;
         if (!activeId.isEmpty()) {
             cancelled.add(activeId);
             stopNow();

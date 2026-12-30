@@ -37,11 +37,15 @@ public class ShellPlugin extends Plugin {
     // the first one's files (decision 606)
     private static final Map<String, Sh> shells = new java.util.concurrent.ConcurrentHashMap<>(); // touched by bridge, reader and exec threads
     private static volatile boolean installing = false;
+    private Runnable names = () -> {};
     private static volatile ShellPlugin current; // the screen there is now: an install begun before it reports to it
 
     @Override
     public void load() {
         current = this;
+        // an install the app was closed in: its /root goes back, and what it had unpacked is deleted (decision 717)
+        if (!installing && !removing && LinuxSwap.mend(linuxDir())) new Thread(() -> LinuxSwap.clear(linuxDir()), "linux-leftovers").start();
+        names = NameServers.follow(getContext().getApplicationContext(), rootfs());
     }
 
     /**
@@ -52,6 +56,7 @@ public class ShellPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         if (current == this) current = null;
+        names.run();
         final List<Sh> mine = new ArrayList<>();
         synchronized (shells) {
             for (Map.Entry<String, Sh> e : shells.entrySet()) if (e.getValue().by == this && shells.remove(e.getKey(), e.getValue())) mine.add(e.getValue());
@@ -70,13 +75,14 @@ public class ShellPlugin extends Plugin {
         super.handleOnDestroy();
     }
 
-    private static class Sh {
+    static class Sh {
         ShellPlugin by; // the screen that started it
         Process p;
         OutputStream in;
         final StringBuilder buf = new StringBuilder();
         String marker;
         String skipUntil; // a command that timed out: drop its output up to its marker, it is not the next answer
+        boolean seccomp; // the way its proot was started (ProotMode)
         String mounts = ""; // the bind spec this shell was started with; a different one needs a new shell
         PluginCall pending;
         boolean given; // the pending command is with the shell: only then can something be typed into it
@@ -103,6 +109,11 @@ public class ShellPlugin extends Plugin {
      * self-test instead of only on the phone.
      */
     static ProcessBuilder proot(Context c, File tmp, List<String> tail) {
+        return proot(c, tmp, tail, ProotMode.of(c).use());
+    }
+
+    /** seccomp: proot's filter is used (ProotMode); without it every system call of every program stops twice. */
+    static ProcessBuilder proot(Context c, File tmp, List<String> tail, boolean seccomp) {
         tmp.mkdirs();
         List<String> cmd = new ArrayList<>();
         cmd.add(libOf(c, "libproot.so"));
@@ -121,7 +132,7 @@ public class ShellPlugin extends Plugin {
         env.clear();
         env.put("PROOT_LOADER", libOf(c, "libproot-loader.so"));
         env.put("PROOT_TMP_DIR", tmp.getPath());
-        env.put("PROOT_NO_SECCOMP", "1");
+        if (!seccomp) env.put("PROOT_NO_SECCOMP", "1"); // any value turns the filter off, "0" too
         env.put("LD_LIBRARY_PATH", c.getApplicationInfo().nativeLibraryDir);
         env.put("HOME", "/root");
         env.put("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
@@ -132,6 +143,10 @@ public class ShellPlugin extends Plugin {
         env.put("PYTHONDONTWRITEBYTECODE", "1");
         pb.redirectErrorStream(true);
         return pb;
+    }
+
+    private static boolean seccomp(ProcessBuilder pb) {
+        return !pb.environment().containsKey("PROOT_NO_SECCOMP");
     }
 
     private File linuxDir() {
@@ -152,7 +167,7 @@ public class ShellPlugin extends Plugin {
 
     private boolean hasRootfs() {
         if (removing) return false;
-        return new File(rootfs(), "bin/busybox").exists() || new File(rootfs(), "bin/sh").exists();
+        return LinuxSwap.whole(rootfs());
     }
 
     /** The installed Linux, from its /etc/os-release (ID=…). */
@@ -176,6 +191,28 @@ public class ShellPlugin extends Plugin {
         r.put("installing", installing);
         r.put("abi", Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "");
         r.put("distro", distro()); // "debian", "alpine" (an install from before decision 190) or ""
+        r.put("seccomp", ProotMode.of(getContext()).on());
+        call.resolve(r);
+    }
+
+    /**
+     * The speed switch for proot's filter: with `on` it is set. Resolves with { state, why, others } – others: how many
+     * shells and terminals still run the other way than one that starts now (each keeps the way it was started with).
+     */
+    @PluginMethod
+    public void prootMode(PluginCall call) {
+        ProotMode m = ProotMode.of(getContext());
+        Boolean on = call.getBoolean("on");
+        if (on != null) m.set(on);
+        String state = m.state();
+        int others = 0;
+        for (Sh s : shells.values()) if (s.seccomp != state.equals("new")) others++;
+        for (Pty p : ptys.values()) if (p.seccomp != state.equals("new")) others++;
+        JSObject r = new JSObject();
+        r.put("state", state);
+        r.put("why", m.why());
+        r.put("told", m.told());
+        r.put("others", others);
         call.resolve(r);
     }
 
@@ -214,7 +251,7 @@ public class ShellPlugin extends Plugin {
         installing = true;
         new Thread(() -> {
             File tgz = new File(getContext().getCacheDir(), "rootfs.tar.gz");
-            File keptHome = new File(linuxDir(), "home-kept");
+            File fresh = null;
             final String[] stage = {""};
             try {
                 linuxDir().mkdirs();
@@ -244,53 +281,30 @@ public class ShellPlugin extends Plugin {
                     for (byte x : md.digest()) hex.append(String.format("%02x", x));
                     if (!hex.toString().equalsIgnoreCase(sha)) throw new Exception("The download did not match its checksum");
                 }
-                // nothing runs in the old Linux while it is replaced
-                for (Sh sh : shells.values()) if (sh.p != null) sh.p.destroyForcibly();
-                shells.clear();
                 stage[0] = "unpacking";
                 progress("unpack", 0);
-                File root = rootfs();
-                File home = new File(root, "root");
-                // the home folder is never deleted here. One kept by an install that did not finish is the one to put
-                // back (the /root there now is a fresh image's, or the user's: then it is set aside too, never lost)
-                if (keptHome.isDirectory()) {
-                    if (home.isDirectory() && !home.renameTo(new File(linuxDir(), "home-kept-" + System.currentTimeMillis())))
-                        throw new Exception("Could not set the home folder /root aside");
-                } else if (home.isDirectory() && !home.renameTo(keptHome)) throw new Exception("Could not keep the home folder /root");
-                // unpacked into a new, empty folder – never on top of what an earlier Linux (or a failed install) left
-                File fresh = new File(linuxDir(), "rootfs-new");
-                Trees.delete(fresh);
-                if (Trees.there(fresh)) fresh = new File(linuxDir(), "rootfs-new-" + System.currentTimeMillis());
-                fresh.mkdirs();
+                fresh = LinuxSwap.fresh(linuxDir());
                 final long all = tgz.length();
                 RootfsTar.extract(tgz, fresh, (read) -> progress("unpack", all > 0 ? (int) Math.min(99, read * 100 / all) : 0));
                 if (!new File(fresh, "bin/sh").exists()) throw new Exception("Unpacking left no /bin/sh");
-                // the old one is moved aside (a rename always works, whatever is inside), then deleted as far as it goes
-                if (root.exists()) {
-                    File old = new File(linuxDir(), "rootfs-old-" + System.currentTimeMillis());
-                    if (!root.renameTo(old)) throw new Exception("Could not move the old Linux aside");
-                    Trees.delete(old);
-                }
-                if (!fresh.renameTo(root)) throw new Exception("Could not put the new Linux in place");
-                // leftovers of earlier tries (a folder that could not be deleted then): another go
-                File[] olds = linuxDir().listFiles((d, n) -> n.startsWith("rootfs-old-") || n.startsWith("rootfs-new"));
-                if (olds != null) for (File o : olds) Trees.delete(o);
-                if (keptHome.isDirectory()) {
-                    Trees.delete(home);
-                    if (!keptHome.renameTo(home)) throw new Exception("Could not put the home folder /root back");
-                }
                 stage[0] = "setting it up";
-                setUp(root);
+                setUp(fresh);
+                // nothing runs in the old Linux while it is replaced
+                for (Sh sh : shells.values()) if (sh.p != null) sh.p.destroyForcibly();
+                shells.clear();
+                LinuxSwap.put(linuxDir(), fresh);
                 progress("done", 100);
                 installing = false;
                 call.resolve();
             } catch (Throwable t) {
+                // a half unpacked system goes, and /root is where it was (or comes back with the next install, when there is no Linux)
+                tgz.delete();
+                if (fresh != null) Trees.delete(fresh);
+                if (LinuxSwap.mend(linuxDir())) LinuxSwap.clear(linuxDir());
                 installing = false;
-                // the home folder stays where it was kept (files/linux/home-kept) – the next install that finishes puts
-                // it back as /root. Nothing of it is deleted on the way.
                 // the kind of error too: java.nio's "file already exists" is only the path otherwise
                 String why = t.getClass().getSimpleName() + (t.getMessage() == null ? "" : ": " + t.getMessage());
-                call.reject("Install failed" + (stage[0].isEmpty() ? "" : " while " + stage[0]) + ": " + why + (keptHome.isDirectory() ? " – your /root folder is kept and comes back with the next install" : ""));
+                call.reject("Install failed" + (stage[0].isEmpty() ? "" : " while " + stage[0]) + ": " + why + (new File(linuxDir(), LinuxSwap.HOME).isDirectory() ? " – your /root folder is kept and comes back with the next install" : ""));
             } finally {
                 tgz.delete();
             }
@@ -429,43 +443,10 @@ public class ShellPlugin extends Plugin {
         return out;
     }
 
-    /**
-     * The name servers of the network the phone is on now, then public ones (decision 272): resolv.conf was written once
-     * at install as 1.1.1.1 / 8.8.8.8, so a router's names (nas.lan, homeassistant.local via the router, fritz.box)
-     * never resolved, and a network that blocks public DNS left the shell with none. Written at each shell start.
-     * A file the user replaced with their own (no "# chronicle" line) is left alone.
-     */
-    private void freshDns(File root) {
-        try {
-            File rc = new File(root, "etc/resolv.conf");
-            if (rc.exists() && !java.nio.file.Files.isSymbolicLink(rc.toPath())) {
-                String cur = new String(java.nio.file.Files.readAllBytes(rc.toPath()), StandardCharsets.UTF_8);
-                if (!cur.contains("# chronicle") && !cur.equals("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")) return;
-            }
-            StringBuilder sb = new StringBuilder("# chronicle: this network's name servers first, written at each shell start\n");
-            java.util.LinkedHashSet<String> ns = new java.util.LinkedHashSet<>();
-            String search = "";
-            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getContext().getSystemService(Context.CONNECTIVITY_SERVICE);
-            android.net.Network net = cm == null ? null : cm.getActiveNetwork();
-            android.net.LinkProperties lp = net == null ? null : cm.getLinkProperties(net);
-            if (lp != null) {
-                for (java.net.InetAddress a : lp.getDnsServers()) if (a instanceof java.net.Inet4Address) ns.add(a.getHostAddress());
-                if (lp.getDomains() != null) search = lp.getDomains().trim();
-            }
-            int n = 0;
-            for (String a : ns) if (n++ < 2) sb.append("nameserver ").append(a).append('\n');
-            for (String a : new String[] {"1.1.1.1", "8.8.8.8"}) if (n++ < 3 && !ns.contains(a)) sb.append("nameserver ").append(a).append('\n');
-            if (!search.isEmpty()) sb.append("search ").append(search.replaceAll("[^A-Za-z0-9. -]", "")).append('\n');
-            sb.append("options timeout:2 attempts:2\n");
-            writeFresh(rc, sb.toString());
-        } catch (Exception ignored) {
-        }
-    }
-
     private Sh spawn(String id, String mountsSpec) throws Exception {
         File tmp = new File(getContext().getCacheDir(), "proot");
         new File(rootfs(), "workspace").mkdirs(); // the app-side bridge mirrors this chat's workspace here
-        freshDns(rootfs());
+        NameServers.now(getContext(), rootfs());
         List<String> tail = new ArrayList<>();
         for (String b : parseMounts(mountsSpec)) {
             tail.add("-b");
@@ -484,6 +465,7 @@ public class ShellPlugin extends Plugin {
         final Sh s = new Sh();
         s.by = this;
         s.mounts = mountsSpec == null ? "" : mountsSpec;
+        s.seccomp = seccomp(pb);
         s.p = pb.start();
         s.in = s.p.getOutputStream();
         final String key = id;
@@ -498,6 +480,33 @@ public class ShellPlugin extends Plugin {
             onExit(key, s);
         }).start();
         return s;
+    }
+
+    /**
+     * Where the marker is after `added` new characters, or -1. Only the new ones are searched, and enough before them for
+     * a marker or an exit code (at most 3 digits and "__") cut in two: from the start each time, a long output was
+     * searched again with every piece. Asked after the buffer was cut to size: it counts from its end.
+     */
+    static int markerAt(StringBuilder buf, String marker, int added) {
+        return buf.indexOf(marker, Math.max(0, buf.length() - added - marker.length() - 16));
+    }
+
+    /**
+     * Another shell takes this one's place. It is let go, not ended: everything under a proot ends with it, so a server
+     * started in it with nohup would be gone because a folder was linked. Its input is closed; it ends by itself after its
+     * last process. Only a command that timed out and still runs is a reason to end it.
+     */
+    static void leave(Sh s) {
+        boolean runs;
+        synchronized (s) {
+            runs = s.skipUntil != null;
+        }
+        if (runs) s.p.destroyForcibly();
+        else
+            try {
+                s.in.close();
+            } catch (Exception ignored) {
+            }
     }
 
     private void onData(String id, Sh s, String text) {
@@ -528,7 +537,7 @@ public class ShellPlugin extends Plugin {
                 }
             }
             if (!quiet && s.marker != null) {
-                int i = s.buf.indexOf(s.marker);
+                int i = markerAt(s.buf, s.marker, text.length());
                 if (i >= 0) {
                     int end = s.buf.indexOf("__", i + s.marker.length());
                     if (end >= 0) {
@@ -655,6 +664,8 @@ public class ShellPlugin extends Plugin {
         final String mountsSpec = withStorage(call.getString("mounts", ""));
         new Thread(() -> {
             try {
+                // not under the lock below: the check can take seconds, and the screen's end waits for that lock
+                if (shells.get(id) == null) ProotMode.of(getContext()).ready();
                 Sh s;
                 synchronized (shells) {
                     s = shells.get(id);
@@ -664,7 +675,7 @@ public class ShellPlugin extends Plugin {
                             call.reject("The shell is busy with another command – try again when it finishes");
                             return;
                         }
-                        s.p.destroyForcibly();
+                        leave(s);
                         shells.remove(id);
                         s = null;
                     }
@@ -742,10 +753,12 @@ public class ShellPlugin extends Plugin {
     private static final class Pty {
         final ShellPlugin by; // the screen that started it
         final Process p;
+        final boolean seccomp;
         final InputQueue in;
 
-        Pty(ShellPlugin by, Process p) {
+        Pty(ShellPlugin by, Process p, boolean seccomp) {
             this.by = by;
+            this.seccomp = seccomp;
             this.p = p;
             in = new InputQueue(p.getOutputStream(), "pty-in");
         }
@@ -788,13 +801,14 @@ public class ShellPlugin extends Plugin {
                 + "if command -v apk >/dev/null 2>&1; then apk add --no-cache util-linux-misc >/tmp/ocm-pty-setup.log 2>&1 || apk add --no-cache util-linux >>/tmp/ocm-pty-setup.log 2>&1; "
                 + "else DEBIAN_FRONTEND=noninteractive apt-get install -y -q bsdutils >/tmp/ocm-pty-setup.log 2>&1; fi; }; "
                 + "command -v script >/dev/null 2>&1 || { echo 'The terminal program (script, from util-linux) could not be installed:'; tail -n 5 /tmp/ocm-pty-setup.log; exit 127; }; ";
+            NameServers.now(getContext(), rootfs()); // a terminal, or an agent in it, started with whatever the last chat shell had written
             tail.add(need + "exec script -q -c " + shq(inner) + " /dev/null");
             ProcessBuilder pb = proot(getContext(), tmp, tail);
             pb.environment().put("TERM", "xterm-256color");
             pb.environment().put("COLORTERM", "truecolor");
             pb.redirectErrorStream(true);
             final Process p = pb.start();
-            final Pty pty = new Pty(this, p);
+            final Pty pty = new Pty(this, p, seccomp(pb));
             ptys.put(id, pty);
             new Thread(() -> {
                 try (InputStream in = p.getInputStream()) {
@@ -870,8 +884,8 @@ public class ShellPlugin extends Plugin {
     }
 
     /**
-     * Stops this chat's shell (a running command is cut off). proot runs with --kill-on-exit, so destroying it kills
-     * everything under it – a `nohup … &` server started earlier too. With spare: true (the reaper has already
+     * Stops this chat's shell (a running command is cut off). The kernel ends everything under a proot that is killed
+     * (scripts/proot), so destroying it kills everything under it – a `nohup … &` server started earlier too. With spare: true (the reaper has already
      * stopped the command and the shell that ran it) the proot is only let go: its input is closed and it ends by
      * itself once its last process, such a server, ends. The chat's next command gets a new shell.
      */

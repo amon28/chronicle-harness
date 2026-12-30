@@ -161,6 +161,96 @@ describe('mod.state', () => {
   });
 });
 
+describe('a change of mod.state while a panel is being drawn', () => {
+  const slow = 'const slow = (ms = 60) => new Promise((r) => setTimeout(r, ms));\n';
+  const all = ['panel', 'commands', 'chat', 'storage'];
+  /** Every state.set as the app hears it: [value, the panels that are not drawn again for it]. */
+  const heard = async (code) => {
+    const seen = [];
+    const h = host([rec('p', slow + code, all)], { app: async (m, what, v, at, own) => (what === 'state.set' && seen.push([v, own]), v ?? null) });
+    await h.startAll();
+    return { h, seen };
+  };
+  const panel = `mod.panel({ name: 'A', render: async (about) => { await slow(); await mod.state.get(); await mod.state.set('drawing', about); return 'a'; }, onMessage: async (v) => { await slow(); await mod.state.set(v); } });`;
+
+  it('is only the drawing panel’s own when that drawing made it', async () => {
+    const { h, seen } = await heard(`${panel}
+      mod.command({ name: 'go', run: async () => { await slow(10); await mod.state.get(); await mod.state.set('command'); } });
+      mod.command({ name: 'late', run: () => { mod.state.get().then(() => mod.state.set('late')); } });
+      mod.on('afterReply', async (r, about) => { await mod.state.set('reply', about); });
+      let armed = 0; mod.command({ name: 'arm', run: () => { armed = 1; } }); mod.every(1, () => { if (armed) mod.state.set('timer'); armed = 0; });`);
+    const drawing = h.renderPanel('p', 'A', about);
+    await h.runCommand('go', '', {}, about);
+    await h.runCommand('late', '', {}, about);
+    await h.runHook('afterReply', { content: 'x' }, false, about);
+    await drawing;
+    expect(seen).toEqual([['command', []], ['late', []], ['reply', []], ['drawing', ['A']]]);
+    // a timer the mod started for itself
+    seen.length = 0;
+    await h.runCommand('arm', '', {}, about);
+    h.instance('p').pending.set('x', { kind: 'panel', name: 'A', round: 0, reject() {} });
+    for (let i = 0; i < 100 && !seen.length; i++) await tick();
+    expect(seen).toEqual([['timer', []]]);
+  });
+  it('a tap in a page: only that page knows of it; what a page or stateChanged does by itself: as a drawing', async () => {
+    const { h, seen } = await heard(`${panel}\n${panel.replace("'A'", "'B'")}
+      mod.on('stateChanged', async () => { await mod.state.set('told'); });`);
+    const drawing = h.renderPanel('p', 'B', about);
+    await h.panelMessage('p', 'A', 'tap', about, true);
+    await drawing;
+    expect(Object.fromEntries(seen).tap).toEqual(['A']); // B is drawn again: it may have read the value before the tap
+    expect(Object.fromEntries(seen).drawing).toContain('B');
+    seen.length = 0;
+    const both = [h.renderPanel('p', 'B', about), h.panelMessage('p', 'A', 'first', about, false)];
+    h.tell(h.instance('p'), 'stateChanged', 1, about);
+    await Promise.all(both);
+    const own = Object.fromEntries(seen);
+    expect(own.told.sort()).toEqual(['A', 'B']);
+    expect(own.first).toContain('A');
+    expect(own.drawing).toContain('B');
+  });
+  it('a page that is answering a tap is left out whoever made the change, and a panel’s service or event counts as a drawing', async () => {
+    const seen = {};
+    const h = host([rec('p', slow + `mod.panel({ name: 'A', render: async () => { await (await mod.use('keeper')).set('service'); await slow(150); return 'a'; }, onMessage: () => slow(200) });
+      mod.provide('keeper', { set: (v) => mod.state.set(v) });
+      mod.on('mod:ping', async () => { await mod.state.set('event'); });
+      mod.command({ name: 'go', run: () => mod.state.set('command') });`, [...all, 'share']), rec('q', `mod.command({ name: 'ping', run: () => mod.emit('ping') });`, ['commands', 'share'])], { app: async (m, what, v, at, own) => (what === 'state.set' && (seen[v] = own), null) });
+    await h.startAll();
+    const drawing = h.renderPanel('p', 'A', about);
+    await h.runCommand('ping', '', {}, about);
+    await new Promise((r) => setTimeout(r, 30));
+    await h.runCommand('go', '', {}, about);
+    await drawing;
+    expect(seen).toEqual({ service: ['A'], event: ['A'], command: [] });
+    const tap = h.panelMessage('p', 'A', 'x', about, true);
+    await h.runCommand('go', '', {}, about);
+    expect(seen.command).toEqual(['A']);
+    await tap;
+  });
+  it('a panel is drawn again only a few times in a row for changes that come while it is being drawn', async () => {
+    const { h, seen } = await heard(`mod.panel({ name: 'A', render: () => slow(100) }); mod.command({ name: 'go', run: (v) => mod.state.set(v) });`);
+    const round = async (n) => {
+      const drawing = h.renderPanel('p', 'A', about);
+      await h.runCommand('go', n, {}, about);
+      await h.runCommand('go', n, {}, about); // (two in one drawing count once)
+      await drawing;
+    };
+    for (let i = 0; i < 6; i++) await round(String(i));
+    expect(seen.map((x) => x[1].length)).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1]);
+    await h.renderPanel('p', 'A', about); // one that missed nothing: it starts anew
+    seen.length = 0;
+    await round('x');
+    expect(seen).toEqual([['x', []], ['x', []]]);
+  });
+  it('an about kept from an earlier call does not make a drawing look like that call', async () => {
+    const { h, seen } = await heard(`let kept; mod.on('afterReply', (r, about) => { kept = about; });
+      mod.panel({ name: 'A', render: async () => { await slow(); await mod.state.set('drawing', kept); return ''; } });`);
+    await h.runHook('afterReply', { content: 'x' }, false, about);
+    await h.renderPanel('p', 'A', about);
+    expect(seen).toEqual([['drawing', ['A']]]);
+  });
+});
+
 describe('for the one who writes the mod', () => {
   it('an error has the line of the code: in the log, when it does not start, and in a test', async () => {
     const h = host([rec('bad', `mod.command({ name: 'boom', run: () => {\n  const a = null;\n  return a.b;\n} });\nmod.command({ name: 'log', run: (t) => { mod.log('got ' + t); return { toast: t }; } });`, ['commands']), rec('dead', `const x = 1;\nmod.nothing();`)]);

@@ -1,3 +1,4 @@
+import { wordsOf } from './notices.js';
 // "Needs you" (decision 609): the chats that wait for you, in one list – a question or a permission first, then a reply
 // that failed or was cut off, then work that is done and you have not seen. Pure; app/needsyou.js has the chip.
 
@@ -24,7 +25,7 @@ export function needsList(convs, { asking, unseen, current, question = () => '' 
     const kind = asking.has(conv.id) ? 'ask' : unseen.has(conv.id) ? outcomeOf(conv.messages) : '';
     if (!kind) continue;
     const last = [...(conv.messages || [])].reverse().find((m) => m.role === 'assistant');
-    const more = plain(kind === 'ask' ? question(conv.id) : kind === 'failed' ? last.error : last?.content).slice(0, 110);
+    const more = plain(kind === 'ask' ? question(conv.id) : kind === 'failed' ? last.error : wordsOf(last)).slice(0, 110);
     out.push({ conv, kind, sub: more ? `${WORDS[kind]}: ${more}` : WORDS[kind] });
   }
   return out.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));

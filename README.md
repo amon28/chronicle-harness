@@ -22,11 +22,15 @@ The app can also *use* Claude:
 
 You don't need Claude at all: any OpenAI-compatible provider works, and the app started out around [OpenCode Go](https://opencode.ai).
 
+## What's new
+
+**30 December 2026:** a second copy of your chats that comes back by itself, a warning before the phone is too full, the Voice Studio, outfits in roleplay, your computer on the USB cable, and backups on your computer. [`CHANGELOG.md`](CHANGELOG.md) has this and every earlier version in plain words.
+
 ## What it does
 
 **Chat.** Any model from OpenCode Go/Zen, OpenRouter, DeepSeek, Anthropic, a local server or another OpenAI-compatible endpoint. Streaming replies, Markdown, code boxes, math and diagrams. Swipes and branches, editing, automatic summaries for long chats, a usage and cost view. Personas with their own prompt, picture, model and tools.
 
-**Roleplay.** Character cards (PNG/JSON/CHARX, V1–V3) and lorebooks, with SillyTavern-style prompt building: author's notes, world info at depth, chat variables, group chats, story memory and impersonation.
+**Roleplay.** Character cards (PNG/JSON/CHARX, V1–V3) and lorebooks, with SillyTavern-style prompt building: author's notes, world info at depth, chat variables, group chats, story memory and impersonation. Pictures in the story, with outfits that follow it, and as often as you like.
 
 **Agent.** Tools you switch on per chat or per persona:
 
@@ -35,7 +39,7 @@ You don't need Claude at all: any OpenAI-compatible provider works, and the app 
 - a Python sandbox, and a full Linux (Debian, via proot) with a shell and background jobs
 - MCP servers, including sign-in and a registry browser
 - a browser it drives like Playwright, which hands the page to you for sign-ins
-- files on your computer: folders you share with a small script (`scripts/pc-files.py`), read-only unless you allow saving
+- files on your computer: folders you share with a small script (`scripts/pc-files.py`), read-only unless you allow saving; over Wi-Fi or the USB cable, which can also give the computer the phone's internet
 - the phone's calendar, contacts, places and notifications, each asking first
 - helper agents on cheaper models
 - API keys and passwords it can use without seeing them, each only for the addresses you name
@@ -44,7 +48,7 @@ You don't need Claude at all: any OpenAI-compatible provider works, and the app 
 
 **Mods and stages.** Small sandboxed scripts add buttons, panels, commands and services to the app, and a stage gives a roleplay its own live screen. Agents can write them; you see the code and its permissions before anything is installed.
 
-**Voice.** Speech to text on the phone, hands-free conversations, voices from the phone, NeuTTS (made on the phone, also in a voice cloned from a recording) or ElevenLabs, and sound files with a playable waveform. Live captions of what the phone plays, translated if you like.
+**Voice.** Speech to text on the phone, hands-free conversations, voices from the phone, NeuTTS (made on the phone, also in a voice cloned from a recording) or ElevenLabs, and sound files with a playable waveform. Live captions of what the phone plays, translated if you like. The Voice Studio turns text into speech and, with your own ElevenLabs account, changes voices, dubs, cleans up recordings and makes sounds and music.
 
 **Models on the phone.** Chat models that run offline: any GGUF from Hugging Face on llama.cpp (on the CPU or the Adreno GPU) and LiteRT-LM models, with tools, thinking and a speed line under each reply.
 
@@ -54,7 +58,9 @@ You don't need Claude at all: any OpenAI-compatible provider works, and the app 
 - Anima Turbo (anime) on the app's own engine for the Snapdragon 8 Elite's NPU, with models you build on a PC (NovaAnime, JANIMA): CFG, ER-SDE and other samplers, a picture's layout to follow, and **LoRAs added on the phone** – up to four at once, at the strength you choose, with their trigger words read from the file. A ready-made NovaAnime build is [on Hugging Face](https://huggingface.co/Amon28/novaanime-v3-turbo-8elite-lora) and in the app's download list;
 - saved prompts, a picture history, settings pasted as text, and any chat model can ask for a picture.
 
-**Your data.** Everything stays on your phone. API keys are kept in the Android Keystore. Backup and restore make one zip, and "Export everything" also carries keys, git histories and the Linux home folder, so you can move to another phone.
+**Your data.** Everything stays on your phone. API keys are kept in the Android Keystore. Backup and restore make one zip, and "Export everything" also carries keys, git histories and the Linux home folder, so you can move to another phone. Automatic backups can also go to your computer, and “Check a backup” says whether one is complete. The app keeps a second copy of your chats and settings in case Android deletes them on a nearly full phone; keep at least 2 GB free all the same.
+
+**Not everything was tried on a phone.** Some parts were only tested on a computer, among them the Voice Studio, chats coming back after a real loss, and the warning about a full phone. The end of [`docs/FEATURES.md`](docs/FEATURES.md) lists them.
 
 The full feature list is in [`docs/FEATURES.md`](docs/FEATURES.md).
 
@@ -152,6 +158,7 @@ CI runs all three on every push. Things only a real phone can check (background 
 
 ## Docs
 
+- [`CHANGELOG.md`](CHANGELOG.md): what each version brought, in plain words
 - [`docs/FEATURES.md`](docs/FEATURES.md): everything the app does
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): how the pieces fit, and where things are in the code
 - [`docs/DECISIONS.md`](docs/DECISIONS.md): why things are the way they are

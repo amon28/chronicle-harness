@@ -2,10 +2,11 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { filesFromBase64 } from '../clip.js';
 import { skippedNote } from '../sharenote.js';
-import { newChat, openSheet, setMode } from './chatlist.js';
+import { newChat, openSheet } from './chatlist.js';
 import { $, el, hooks, state, toast } from './core.js';
 import { attachFiles } from './composer.js';
 import { openTalk, updateToolsChip } from './extras.js';
+import { waitsFor } from './sides.js';
 import { withShared } from '../talk.js';
 
 const isUrl = (t) => /^https?:\/\/\S+$/i.test(String(t || '').trim());
@@ -56,13 +57,13 @@ async function run(prompt, send, tools) {
   const here = $('#share-here').checked;
   openSheet('#share-sheet', false);
   if (!here || !state.current) {
-    if (document.body.classList.contains('mode-rp')) setMode('chat', { fresh: false });
-    newChat();
+    newChat({ side: 'chat' });
   }
   if (tools) {
     state.current.tools = true; // reading a page / taking screenshots needs the agent tools
     updateToolsChip();
   }
+  if (!here) hooks.putAside?.(); // what you had typed for a new chat of your own is not written over
   const input = $('#input');
   const body = [prompt, s.text].filter(Boolean).join(prompt && s.text && !isUrl(s.text) ? '\n\n' : ' ').trim();
   // into the open chat: what you had typed there stays, and is not sent along by itself (decision 650)
@@ -70,7 +71,9 @@ async function run(prompt, send, tools) {
   const words = prompt && isUrl(s.text) && prompt.includes(s.text) ? prompt : body;
   input.value = draft ? withShared(draft, words) : words;
   input.dispatchEvent(new Event('input', { bubbles: true }));
+  const conv = state.current;
   if (s.files.length) await attachFiles(s.files);
+  if (state.current !== conv && state.current !== waitsFor(conv)) return; // you went to another chat meanwhile: what is typed there is not to be sent (decision 750)
   if (send && !draft && input.value.trim()) $('#send-btn').click();
   else input.focus();
 }
@@ -92,13 +95,19 @@ async function shareTo(pid, s) {
 export async function handleShare(payload) {
   // a recording or a video (decision 421): its address only – it goes to 🎙 Transcribe audio
   const media = (payload.files || []).filter((f) => f.uri && !f.base64);
-  if (media.length && hooks.openTranscribe) return hooks.openTranscribe({ uri: media[0].uri, name: media[0].name, mime: media[0].mime });
   const sent = (payload.files || []).filter((f) => f.base64);
+  // one at a time, and not together with pictures or files: the others are named, not dropped (decision 720)
+  const left = (list) => list.map((f) => ({ name: f.name || 'A recording', why: 'share a recording or a video by itself' }));
+  if (media.length && !sent.length && hooks.openTranscribe) {
+    const rest = skippedNote([...(payload.skipped || []), ...left(media.slice(1))]);
+    if (rest) toast(rest, 6000);
+    return hooks.openTranscribe({ uri: media[0].uri, name: media[0].name, mime: media[0].mime });
+  }
   const files = filesFromBase64(sent.map((f) => ({ mime: f.mime, base64: f.base64 }))).map((f, i) => {
     const name = sent[i].name || f.name;
     return new File([f], name, { type: f.type });
   });
-  const skipped = skippedNote(payload.skipped);
+  const skipped = skippedNote([...(payload.skipped || []), ...left(media)]);
   if (!payload.text && !files.length) return toast(skipped || 'Nothing to share', skipped ? 6000 : undefined);
   const s = { text: (payload.text || '').trim(), subject: payload.subject || '', files, skipped };
   if (payload.to && (await shareTo(payload.to, s))) return;

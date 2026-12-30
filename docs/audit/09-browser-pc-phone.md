@@ -1,7 +1,7 @@
 # 09. Browser, PC and phone
-Tested: 24 December 2026, on the app as of decision 649 (the code lines named below are of that day). What stands under Findings was fixed in decision 650; “odd” rows are as they were, unless they say fixed.
+Tested: 24 December 2026, on the app as of decision 649 (the code lines named below are of that day). What stands under Findings was fixed in decision 650; “odd” rows are as they were, unless they say fixed. Again: 28 December 2026, decision 712: what changed since 650 (the PC over a cable, sharing the phone's internet, a PC's screen, pc-files.py); rows 58 on, F21 on.
 
-Files: src/browsercontrol.js, src/pagescript.js, src/previewpage.js, src/tools.js (preview_page, screenshot_page, fetch_url, web_search, api_request call site), src/websearch.js, src/webpics.js, src/webread.js, src/egress.js, src/lan.js, src/adblock.js, src/adblockstore.js, src/app/adblock-ui.js, src/chubbrowser.js, src/pcfiles.js, src/app/pcfiles-ui.js, scripts/pc-files.py, src/phonectl.js, src/phonetools.js, src/device.js, src/intents.js, src/private.js, src/privatechat.js, src/app/private-ui.js, src/triggers.js, src/permissions.js, src/planmode.js, src/app/plan-ui.js (🔓 list), src/app/engine.js (gateSends, gateToolCall, tool context), src/preview.js, src/app/extras.js (file preview), src/app/render.js (page preview), src/app/point-ui.js, src/app/imgzoom.js, src/app/share-ui.js, src/errorlog.js; read only: BrowserPlugin.java, NotifyListener.java, DevicePlugin.java, MessagesPlugin.java
+Files: src/browsercontrol.js, src/pagescript.js, src/previewpage.js, src/tools.js (preview_page, screenshot_page, fetch_url, web_search, api_request call site), src/websearch.js, src/webpics.js, src/webread.js, src/egress.js, src/lan.js, src/adblock.js, src/adblockstore.js, src/app/adblock-ui.js, src/chubbrowser.js, src/pcfiles.js, src/app/pcfiles-ui.js, src/pccable.js, src/app/cable-ui.js, src/browserrest.js, scripts/pc-files.py, src/phonectl.js, src/phonetools.js, src/device.js, src/intents.js, src/private.js, src/privatechat.js, src/app/private-ui.js, src/triggers.js, src/permissions.js, src/planmode.js, src/app/plan-ui.js (🔓 list), src/app/engine.js (gateSends, gateToolCall, tool context), src/preview.js, src/app/extras.js (file preview), src/app/render.js (page preview), src/app/point-ui.js, src/app/imgzoom.js, src/app/share-ui.js, src/errorlog.js; read only: CableRelay.java, CablePlugin.java, BrowserPlugin.java, NotifyListener.java, DevicePlugin.java, MessagesPlugin.java
 
 ## What each thing does
 | Control | Where | What it does |
@@ -26,6 +26,9 @@ Files: src/browsercontrol.js, src/pagescript.js, src/previewpage.js, src/tools.j
 | `priv-places`, `priv-ask-bg`, App info | 🔒 sheet | Place triggers; Android's location "all the time"; the app's info page |
 | `pcf-box` | Settings › Connections | The "Files on my PC" card |
 | `pcf-scan`, `pcf-pick`, `pcf-pick-input` | card | Pair by camera; by a picture of the QR code |
+| `pcf-share` | card | Share internet over the cable (693): off by default, this phone only |
+| `pcf-tile` | card | Adds the same switch to Quick Settings (701); only on a phone |
+| `pcf-limit` | card | Mobile data limit in MB while sharing (702): 500 unless you change it, 0 = none |
 | `pcf-name`, `pcf-url`, `pcf-secret`, `pcf-add`, `pcf-status` | card | By hand (or a pasted chronicle://pc link): checked with /health, then kept; what came of it |
 | `pcf-list` rows: 🩺 Test, ⏹ Pause / ▶ Turn on, ✏ Rename, 🗑 Remove | card | Check again; keep but do not use; other name; forget it (no question, no undo) |
 | `html-sheet`: `html-point`, `html-reload`, `html-copy`, Close | page preview | 🎯 Point on/off; start the page again; copy its code; close (the page is emptied) |
@@ -52,7 +55,7 @@ Files: src/browsercontrol.js, src/pagescript.js, src/previewpage.js, src/tools.j
 | `web_search`, `fetch_url` | tool | Search; read up to 5 pages (phone first, then r.jina.ai, then Exa) |
 | `local_network` | tool | Asks to reach an address on your network; asked, for this chat and this network only |
 | `pc_list`, `pc_search`, `pc_read`, `pc_import` | tool | Look at and copy files from the PC (no question) |
-| `pc_write`, `pc_edit` | tool | Save on the PC; asked in Review, refused in Read-only |
+| `pc_write`, `pc_edit` | tool | Save on the PC; asked in Review, refused in Read-only. `from_phone`: a file of any size straight from the phone folder (735) |
 | `pc_shell`, `pc_job` | tool | Commands on a full-control PC and the ones still running (wait, read, kill, list) |
 | `pc_screen` | tool | Screenshot, read as text (with OCR), click, drag, scroll, type, keys, wait, steps; asked once per chat in Review |
 | `phone_status`, `phone_control` | tool | Battery, storage, network, Wi-Fi; torch, volume, media, vibrate, clipboard set (once per chat) and clipboard read (asked every time) |
@@ -110,13 +113,13 @@ Files: src/browsercontrol.js, src/pagescript.js, src/previewpage.js, src/tools.j
 | 40 | One-time codes | 13 wordings and languages | BROKE for 9, fixed (F10); held for Google's "G-…", "One time password", "Bestätigungscode", Italian "codice" | tests `phone650.test.js` "F10"; the four tried here |
 | 41 | Notifications | Another app ticked after the chat's OK | BROKE, fixed (F14) | test `phone650.test.js` "F14" |
 | 42 | Notifications | Reply in Bypass, in a scheduled run, in a reply you did not ask for | held: asked in the app every time, refused in the other two | read `src/private.js:200-280`, test `notifreply.spec.js` |
-| 43 | Notifications | Bank apps are "never offered" | odd: `com.chase.sig.android` and others without "bank" in the name can be ticked | read `src/private.js:67` |
+| 43 | Notifications | Bank apps are "never offered" | fixed (709); was odd: `com.chase.sig.android` and others without "bank" in the name can be ticked | read `src/private.js:67` |
 | 44 | 🔒 sheet | ↻ tapped three times, notifications switched twice fast | held (one section, right state) | tried here |
 | 45 | 🔒 sheet | 360 px, XL text | held; odd: an app label of 80 letters without a space runs off the edge | tried here |
 | 46 | calendar add | Notes, other calendar, several days | BROKE, fixed (F12) | tests `phone650.test.js` "F12" |
 | 47 | calendar add | All-day event over two days | BROKE, fixed (F13) | test `phone650.test.js` "F13" |
 | 48 | android_intent | A long share or SMS text | fixed (650); was odd: the question shows 300 characters and does not say it is cut; email leaves the body out | read `src/intents.js` |
-| 49 | android_intent | A timer of 7,170 s | odd: asked as "1 h 60 min" | read `src/intents.js:125` |
+| 49 | android_intent | A timer of 7,170 s | fixed (709); was odd: asked as "1 h 60 min" | read `src/intents.js:125` |
 | 50 | android_intent | open/share a file with ".." or an apk | held (refused) | read `src/intents.js` fileIntent |
 | 51 | Clipboard, photo, USB, texts | Asked every time, refused with nobody there | held | read `src/phonectl.js`, `src/phonetools.js`, `src/private.js` |
 | 52 | Grants | Copied chat (fork), exported chat, Bypass in an imported file | held (dropped) | read `src/app/engine.js:7040`, `src/chatexport.js:26` |
@@ -125,6 +128,17 @@ Files: src/browsercontrol.js, src/pagescript.js, src/previewpage.js, src/tools.j
 | 55 | Page preview | The page sends itself a link to open | held (you are asked with the address) | tried here |
 | 56 | 🎯 Point | Tap, Bigger part, comment, Add | held (one chip) | tried here |
 | 57 | File preview | 95-letter name, 360 px, XL text; delete; file name with `<img onerror>`; Markdown with a script | held | tried here |
+| 58 | Internet over the cable | Another program restarts adb between two looks of pc-files | BROKE, fixed (F21) | test `pccable-review.test.js` "goes on after adb was restarted" |
+| 59 | A PC's screen | The phone leaves home between the look and the click | BROKE, fixed (F22) | test `pcscreen.test.js` "the phone left home" |
+| 60 | A PC's screen | The window changes between the look and a click by number | BROKE, fixed (F23) | test `pcscreen.test.js` "a number is one of the look" |
+| 61 | Files on my PC: Connect | Two taps while the PC is slow | BROKE, fixed (F24) | test `pcfiles.spec.js` "Connect tapped twice" |
+| 62 | Files on my PC: Connect | A pasted link, the PC does not answer | BROKE, fixed (F25) | test `pcfiles.spec.js` "stays in its field" |
+| 63 | pc_search | A pattern that takes very long, with a minified file in the folder | BROKE, fixed (F26) | test `pcfiles.test.js` "a pattern that hangs" |
+| 64 | pc-files.py | Names with emoji, Hebrew, a line break, bytes that are no text; an empty file; saving onto a folder; a command that leaves something running | held | tried here with the real program |
+| 65 | The PC over a cable | Cable pulled during a command; pc-files restarted; a session that ran out; an older pc-files.py; a paused or removed PC | held | read, and the tests there are |
+| 66 | pc_search | pc-files killed while a pattern hangs; a second Python that starts slowly, or not at all | BROKE in the first repair of F26, fixed | tests `pcfiles.test.js` "pc-files killed", "a second Python" |
+| 67 | A PC's screen | Stop during the look that finds a click by word | BROKE, fixed (F27) | test `pcscreen.test.js` "Stop during the look" |
+| 68 | A PC's screen | Does the OK hold only for the computer it was given for | BROKE, fixed (F28) | test `pcscreen.test.js` "the OK for a screen" |
 
 ## Findings
 ### F1. preview_page opens and uses any website, even with Browser control set to Never or switched off
@@ -347,10 +361,81 @@ Severity: low
 - Fix: a real text there.
 - Test: none. Suspected (read).
 
+### F21. The phone's internet stays off on the PC after adb was restarted
+**Fixed (decision 712).**
+
+Severity: medium
+- Actual: another program (Android Studio, scrcpy) restarts adb: the cable works again after seconds, the shared internet only after switching it off and on.
+- Cause: the forward to the phone went with adb; pc-files kept its proxy because the app named the same port. `scripts/pc-files.py`, `Cable.reach()`.
+- Fix: the proxy is built anew when the rule on the phone was gone. A PC needs the new pc-files.py.
+- Test: `pccable-review.test.js`. Confirmed.
+
+### F22. A look at the PC's screen is forgotten when the phone moves to the other address
+**Fixed (decision 712).**
+
+Severity: low
+- Actual: the next click says "There is no element 1 in the last read" or "Take a screenshot first".
+- Cause: the look was kept under the address in use.
+- Fix: kept under the PC itself. `src/pcfiles.js`, `pcScreen`.
+- Test: `pcscreen.test.js`. Confirmed.
+
+### F23. A click by number can hit something else on the PC's screen
+**Fixed (decision 712).**
+
+Severity: high
+- Actual: after a click by word, a number meant an element of a list the assistant never got: "Delete all" was clicked instead of "Edit".
+- Cause: every read of the window replaced the numbers.
+- Fix: only a list that was given to the assistant counts, and after "fits several" only the numbers that were said. `src/pcfiles.js`.
+- Test: `pcscreen.test.js`. Confirmed.
+
+### F24. Connect tapped twice adds the computer twice
+**Fixed (decision 712).**
+
+Severity: low
+- Actual: two rows for one computer, when it is slow to answer.
+- Cause: the list was looked at before the check, which takes up to 10 s.
+- Fix: Connect, Scan and the picture button are off while it checks. `src/app/pcfiles-ui.js`.
+- Test: `pcfiles.spec.js`. Confirmed.
+
+### F25. The pasted pairing link is gone when the PC does not answer
+**Fixed (decision 712).**
+
+Severity: low
+- Actual: the address and name fields are emptied after "did not answer".
+- Cause: the fields were emptied whatever came out of it.
+- Fix: emptied only when it is connected. `src/app/pcfiles-ui.js`.
+- Test: `pcfiles.spec.js`. Confirmed.
+
+### F26. One search can stop pc-files for minutes or hours
+**Fixed (decision 712).**
+
+Severity: high
+- Actual: with some patterns and a file of one very long line the search did not end, and the PC answered nothing else meanwhile.
+- Cause: Python cannot stop a pattern, and runs nothing else meanwhile.
+- Fix: a pattern that repeats something runs in a second Python program, ended after 5 s without a word (by itself after 8 s, should pc-files be gone); the file is named, the rest is searched. A PC needs pc-files.py version 12.
+- Test: `pcfiles.test.js`. Confirmed.
+
+### F27. A click on the PC's screen still goes out after Stop
+**Fixed (decision 712).**
+
+Severity: medium
+- Actual: Stop pressed during the look that finds "File name" by word: it was clicked and typed all the same.
+- Cause: Stop was looked at between the steps only.
+- Fix: looked at before each click and key. `src/pcfiles.js`, `pcScreen`.
+- Test: `pcscreen.test.js`. Confirmed.
+
+### F28. The OK for a PC's screen holds only for the PC it was given for
+**Fixed (decision 712).**
+
+Severity: medium
+- Fix: the OK is kept by the PC's own id, which 🔓 does not show; chats from before ask once more. `src/pcfiles.js`, `src/device.js`, `src/app/plan-ui.js`.
+- Test: `pcscreen.test.js`, `phone650.spec.js`. Confirmed.
+
 ## Not covered
+- Decision 712: a real phone, cable, adb and Windows (the proxy setting, its autostart); the Quick Settings tile, the data meter and the name server code in Java; the pc-files setup window. Everything from before 650 that did not change was not tried again.
 - The real Android side: WebView taps, handing over by hand, the page view on top of the app lock, notification reply, camera, USB, GPS. Java was only read, in parts (BrowserPlugin, NotifyListener, DevicePlugin, MessagesPlugin).
 - `phone_*` folder tools: read, not tried here. The existing tests were not run again.
-- pc-files.py: only skimmed; the real one was not started for this audit. A PC answer that is huge or late was not tried (time limits read).
+- A PC answer that is huge or late was not tried (time limits read).
 - Ad blocker: settings and downloads read; matching of rules on real pages not tried. Compiling very big lists not timed.
 - `web_search` engines, `screenshot_page`, Exa and r.jina.ai: only read (outside services).
 - SSH: there is no host list; the GitHub key and its host key (fixed in the app, checked strictly) belong to the GitHub area. A changed host key was not tried.

@@ -46,6 +46,26 @@ describe('creator tools', () => {
     expect(r.result).toContain('make her older');
     expect(ctx.calls.some((c) => c[0] === 'character')).toBe(false);
   });
+  it('is told when the card is there already, and the user is not asked (decision 746)', async () => {
+    const ctx = mkCtx();
+    ctx.creator.already = async (c) => (c.data.name === 'Mira' ? { id: 'p_1', name: 'Mira' } : null);
+    const r = await runCreatorTool('save_character', { card }, ctx);
+    expect(r.result).toMatch(/^Nothing was added: the user already has “Mira” \(p_1\)/);
+    expect(ctx.calls).toEqual([]);
+    ctx.creator.character = async () => ({ here: true, id: 'p_2', name: 'Bo' }); // made while the user was being asked
+    expect((await runCreatorTool('save_character', { card: { ...card, name: 'Bo' } }, ctx)).result).toContain('already has “Bo” (p_2)');
+  });
+  it('replacing a character names the words of yours that go (decision 746)', async () => {
+    const asked = async (lost) => {
+      const ctx = mkCtx();
+      Object.assign(ctx.creator, { find: () => ({ id: 'p_1', name: 'Mira', character: true }), ...(lost === undefined ? {} : { overwrites: async () => lost }) });
+      await runCreatorTool('save_character', { card, replace: 'Mira' }, ctx);
+      return ctx.calls.find((c) => c[0] === 'ask')[1];
+    };
+    expect(await asked(['first message', '1 lorebook entry of your own'])).toMatch(/^Replace the character “Mira” \(keeps its place in your list\)\?\n\nThis overwrites what was changed in it since it was imported: first message, 1 lorebook entry of your own\.\n\nA tall archivist/);
+    expect(await asked(null)).toContain('What you changed in it yourself is overwritten too.');
+    for (const none of [[], undefined]) expect(await asked(none)).toMatch(/^Replace the character “Mira” \(keeps its place in your list\)\?\n\nA tall archivist/);
+  });
   it('uses a picture the user sent when asked, and says so when there is none', async () => {
     const ctx = mkCtx();
     ctx.userImage = (n) => (n === 1 ? 'data:image/png;base64,AAAA' : null);

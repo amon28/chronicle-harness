@@ -1,10 +1,12 @@
 // Rendering the chat: message bubbles, character art, tool cards, lazy loading, in-chat search,
 // the context meter and the HTML preview.
+import { timeOf } from '../convgroups.js';
 import { clipArgs, foldedSteps } from '../foldcontext.js';
 import { pruneBoundary, trimResult } from '../context.js';
 import { bigParts, canShorten, toolGroups } from '../ctxparts.js';
 import { agentModelValue, agentOfModel } from '../phoneagents.js';
-import { isPicRef, picDataUrl, picSrc, releasePicUrls, setPicImg } from '../picstore.js';
+import { isPicRef, ownPicUrl, picDataUrl, releasePicUrls, setPicImg } from '../picstore.js';
+import { finishedUpTo } from '../streamcut.js';
 import { toolBlock } from '../localtools.js';
 import { mcpDestructive } from '../mcphints.js';
 import { fmtResume, sameResumer } from '../autoresume.js';
@@ -12,7 +14,7 @@ import { parseChoices, stripChoices } from '../choices.js';
 import { picStreamText as picText, withPicSlots } from '../rppics.js';
 import { voiceAsText, withVoiceSlots } from '../voicetag.js';
 import { fillVoice, voiceClip } from './voiceclip.js';
-import { fillPics, latestScene, showPortrait } from './rppics-ui.js';
+import { fillPics, latestScene, livePics, showPortrait } from './rppics-ui.js';
 import { unfenceHtml } from '../richhtml.js';
 import { art, saveSettings } from '../store.js';
 import { cleanPath } from '../sandbox.js';
@@ -21,18 +23,22 @@ import { liveByMsg, liveImageNode } from './imagelive.js';
 import { fileToPrompt } from '../files.js';
 import { renderUserText, previewDoc, hydrateRich, loadWebPic, richBlocks, showTapped } from '../markdown.js';
 import { cardPicKey } from '../cardpics.js';
+import { speedSwitch } from '../speedswitch.js';
 import { memoryBlock } from '../memory.js';
 import { groupBlock } from '../group.js';
-import { toolsSystemPrompt, TOOL_LABELS } from '../tools.js';
+import { toolLabel, toolsSystemPrompt, TOOL_LABELS } from '../tools.js';
+import { unsureCalls } from '../cutstep.js';
 import { starredBlock } from '../starred.js';
 import { expandMacros, onlyLooking, DEFAULT_MAIN, RP_GUIDE } from '../rp.js';
 import { avatarEl } from '../personas.js';
 import { openSheet, persist, selectConv } from './chatlist.js';
+import { waitsFor } from './sides.js'; // decision 750
 import { makeSortable } from './sortable.js';
 import { fileChip, openModels } from './composer.js';
 import { applyRegexScripts } from '../regexscripts.js';
 import { schedParts, whenWords } from '../schedmsg.js';
-import { $, appMode, cardFor, chatPersona, chatPrompt, convIsRp, copyText, el, fmtTokens, fmtUsage, groupMembers, hooks, iconOnly, isGroup, mdOpts, memoryOn, personaById, personas, pref, renderMarkdown, rpPersonaFlag, state, toast, toolsOn, userPersona } from './core.js';
+import { $, appMode, cardFor, chatPersona, chatPrompt, convIsRp, copyText, el, fmtTokens, fmtUsage, groupMembers, hooks, iconOnly, isGroup, mdOpts, memoryOn, personaById, personas, pref, renderMarkdown, rpPersonaFlag, saidBy, speakerIn, state, toast, toolsOn, userName, userPersona } from './core.js';
+import { firstToSee, personaLine, personaText } from '../readable.js';
 import { chatTitle } from './lock-ui.js';
 import { undoFileChanges, apiMessages, autoGrow, contextLimit, continueReply, undoMemory, openMsgMenu, editMessage, editReply, loreFor, nextSpeaker, pager, regenerate, rpCtx, storyOn, switchAlt, switchVersion } from './engine.js';
 import { openExternal, openImageViewer, openMemory, openWsFile, wsCacheSync } from './extras.js';
@@ -40,6 +46,9 @@ import { isCreditsOut } from '../anthropic.js';
 import { folderBlock } from '../folders.js';
 import { openChatSheet, openGroupEditor, openPersonaEditor } from './personas-ui.js';
 import { openSettings } from './settings.js';
+import { appMessageNotice, layoutOf, noticeOf, piecesFor, wordsOf } from '../notices.js';
+import { findIn, searchPattern } from '../foldtext.js';
+import { overLines } from '../lore.js';
 
 // ---------- messages ----------
 const messagesEl = $('#messages');
@@ -50,9 +59,12 @@ let stickToBottom = true;
 let touching = false;
 let ownScroll = 0; // scrollTop we set ourselves
 const distFromBottom = () => messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight;
+/** Does the view follow the end of the chat? (With the keyboard open or a finger on it, it can be away from the end.) */
+const following = () => stickToBottom;
 function setStick(v) {
   stickToBottom = v;
   $('#jump-btn').hidden = v || distFromBottom() < 40;
+  if (v) trimSoon();
 }
 messagesEl.addEventListener('scroll', () => {
   if (Math.abs(messagesEl.scrollTop - ownScroll) < 2 && !touching) return; // caused by scrollBottom()
@@ -69,7 +81,8 @@ const endTouch = (e) => {
   // allow for momentum scrolling; then catch up with what was added at the end meanwhile
   touchTimer = setTimeout(() => {
     touching = false;
-    if (stickToBottom && distFromBottom() > 2) scrollBottom();
+    if (stickToBottom && distFromBottom() > 2 && !messagesEl.querySelector(':scope > .empty')) scrollBottom(); // (a tap on the start screen threw it to its end, decision 757)
+    if (stickToBottom) trimSoon();
   }, 700);
 };
 messagesEl.addEventListener(
@@ -99,33 +112,39 @@ $('#jump-btn').onclick = () => {
   setStick(true);
   scrollBottom(true);
 };
+
+const toEnd = () => {
+  messagesEl.scrollTop = messagesEl.scrollHeight;
+  ownScroll = messagesEl.scrollTop;
+};
 const scrollBottom = (force) => {
   if (!force && (!stickToBottom || touching)) {
     if (!stickToBottom) $('#jump-btn').hidden = distFromBottom() < 40;
     return;
   }
-  if (force) stickToBottom = true; // a forced jump to the end means: stay there
-  messagesEl.scrollTop = messagesEl.scrollHeight;
-  ownScroll = messagesEl.scrollTop;
+  if (force) {
+    stickToBottom = true; // a forced jump to the end means: stay there
+    trimSoon();
+  }
+  toEnd();
   $('#jump-btn').hidden = true;
   // messages off screen are laid out with a guessed height (content-visibility); the ones that come into view at the
   // bottom then grow and push the end down. Follow the end for a few frames until it holds still.
   let n = 0;
+  const conv = state.current;
   const follow = () => {
-    if (!stickToBottom || touching || n++ > 12) return;
-    if (distFromBottom() > 2) {
-      messagesEl.scrollTop = messagesEl.scrollHeight;
-      ownScroll = messagesEl.scrollTop;
-    }
+    if (!stickToBottom || touching || n++ > 12 || state.current !== conv) return;
+    if (distFromBottom() > 2) toEnd();
     requestAnimationFrame(follow);
   };
-  if (messagesEl.querySelector('.msg')) requestAnimationFrame(follow); // not on the start screen: that one stays where it is
+  if (messagesEl.querySelector('.msg, .char-card')) requestAnimationFrame(follow); // (the characters' cards have a guessed height too, decision 757)
 };
 
 /** Another model on the start screen's line, or an agent picked where it asked for one: drawn again when its words differ (decision 644). */
 hooks.refreshStart = () => {
   const old = messagesEl.querySelector(':scope > .empty');
   if (!old || !state.current || state.current.messages?.length) return;
+  if (messagesEl.scrollTop) keepCardRoom();
   const now = emptyState();
   if (now.textContent !== old.textContent) old.replaceWith(now);
 };
@@ -134,7 +153,7 @@ function emptyState() {
   // decision 504: only when nothing else can answer either – your own endpoint, an on-device model or Claude Code works
   // without an OpenCode Go key
   if (!state.settings.apiKey && !state.models.some((m) => m.source && m.source !== 'claudecode' && m.source !== 'zen') && !hooks.ccModelCount?.() && !hooks.ccShown?.()) {
-    wrap.append(el('div', 'empty-logo', 'opencode'));
+    wrap.append(el('div', 'empty-logo', 'chronicle'));
     // decision 644: only Antigravity or Codex is set up – a new chat does not start on them by itself (589)
     const ready = (hooks.eachPhoneAgent?.() || []).filter((a) => a.canAnswer()).map((a) => a.name);
     if (ready.length) {
@@ -177,7 +196,7 @@ function emptyState() {
   wrap.append(avatarEl(p.avatar, 64, 'empty-avatar'));
   wrap.append(el('div', 'empty-name', p.name));
   const mName = hooks.shownModelName?.() || hooks.chatModel()?.name;
-  wrap.append(el('p', 'empty-sub', mName ? `${p.description || 'Custom persona'} · ${mName}` : 'Pick a model to start.'));
+  wrap.append(el('p', 'empty-sub', mName ? `${personaLine(p, { user: userName() }) || 'Custom persona'} · ${mName}` : 'Pick a model to start.'));
   if (!mName) {
     const b = el('button', 'primary-btn', 'Choose model');
     b.onclick = openModels;
@@ -241,8 +260,6 @@ const CHAR_SORTS = [
   ['added', 'Newest added'],
   ['chats', 'Most chats'],
 ];
-/** What a character card is found by: its name, blurb, tags and creator. */
-const charText = (x) => [x.name, x.description, x.card?.creator_notes, x.card?.creator, ...(x.card?.tags || [])].filter((t) => typeof t === 'string').join(' ').toLowerCase();
 /** Each character's chats: how many, and when the last one was used. */
 function chatStats() {
   const out = new Map();
@@ -274,9 +291,10 @@ function sortCharacters(cards, how) {
 /** Hide the cards that do not match the search (no redraw: typing keeps its place and the keyboard). */
 function filterCharacters(grid) {
   const q = charQuery.trim().toLowerCase();
+  const me = userName();
   let shown = 0;
   for (const b of grid.querySelectorAll('.persona-pick[data-pid]')) {
-    const hit = !q || q.split(/\s+/).every((w) => charText(personaById(b.dataset.pid) || {}).includes(w));
+    const hit = !q || q.split(/\s+/).every((w) => personaText(personaById(b.dataset.pid) || {}, me).includes(w));
     b.hidden = !hit;
     if (hit) shown++;
   }
@@ -286,6 +304,7 @@ function filterCharacters(grid) {
     none.textContent = `No character matches “${charQuery.trim()}”.`;
   } else none?.remove();
   grid.classList.toggle('no-drag', charSort !== 'own' || !!q);
+  showArt(grid.querySelectorAll('.char-card'));
 }
 /** The search field and the sort menu above the characters. */
 function charTools(grid, picks) {
@@ -328,19 +347,41 @@ function savePersonaOrder(ids) {
   saveSettings(state.settings);
 }
 
+// Decision 757: a card's picture is put in when the card comes near the screen (each one is unpacked and read twice by the
+// browser, which with 80 characters held the start of the app). One that was shown before is there at once: no blink when the page is drawn again.
+const artShown = new Set(); // ids
+const artNear = globalThis.IntersectionObserver && new IntersectionObserver((list) => {
+  for (const e of list) if (e.isIntersecting) artNear.unobserve(e.target), e.target.querySelector('.cc-art')._show?.();
+}, { root: messagesEl, rootMargin: '800px 0px' }); // the cards are watched, not their pictures: inside a card that is not laid out nothing is ever "near"
+/** The pictures of these cards, in the order they stand in: the first screens now, the others once they come near. */
+function showArt(cards) {
+  let n = 0;
+  for (const b of cards) {
+    const first = !b.hidden && n++ < 12; // of those the search found
+    const art = b.querySelector('.cc-art');
+    if (!art?._show) continue;
+    if (first || !artNear || artShown.has(b.dataset.pid)) art._show();
+    else artNear.observe(b);
+  }
+}
+/** Before the start page is drawn again far down: each card keeps the room it takes now until it is laid out, or what you look at moved (more with a big text size). */
+const cardRoom = new Map(); // id → height
+function keepCardRoom() {
+  for (const c of messagesEl.querySelectorAll('.char-card')) if (!c.hidden) cardRoom.set(c.dataset.pid, c.getBoundingClientRect().height);
+}
 /** A Chub-style card: name on top, art on the left, the character's blurb and tags beside it. */
 function charCard(x, active) {
   const b = el('button', 'persona-pick char-card' + (active ? ' active' : ''));
   b.append(el('div', 'cc-title', x.name));
   const body = el('div', 'cc-body');
   const art = el('div', 'cc-art');
-  if (x.avatar?.image) art.style.backgroundImage = `url("${x.avatar.image}")`;
+  if (x.avatar?.image) art._show = () => (artShown.add(x.id), (art.style.backgroundImage = `url("${x.avatar.image}")`), (art._show = null));
   else {
     art.style.background = x.avatar?.bg || 'var(--bg-3, #333)';
     art.textContent = x.avatar?.emoji || '🎭';
   }
   const side = el('div', 'cc-side');
-  const blurb = (x.description || x.card?.creator_notes || x.card?.description || x.prompt || '').replace(/[#*_`>[\]]+/g, '').replace(/\s+/g, ' ').trim();
+  const blurb = personaLine(x, { max: 200, user: userName() }); // decision 747: words, not the card's HTML
   side.append(el('div', 'cc-blurb', blurb || 'No description'));
   const tags = (x.card?.tags || []).filter((t) => typeof t === 'string').slice(0, 4);
   if (tags.length) {
@@ -350,11 +391,14 @@ function charCard(x, active) {
   }
   body.append(art, side);
   b.append(body);
+  b.setAttribute('aria-label', [x.name, blurb, ...tags].filter(Boolean).join(', ')); // off the screen its words are not laid out, and a screen reader found a button without a name (decision 757)
+  if (cardRoom.has(x.id)) b.style.containIntrinsicHeight = `auto ${cardRoom.get(x.id) - 18}px`; // (without its padding and border)
   return b;
 }
 
 function setChatPersona(id) {
   if (state.current.personaId !== id) {
+    hooks.learnPending?.(state.current);
     delete state.current.modelPin; // picked over the old persona's model (decision 303)
     delete state.current.cardOverride; // "customized in this chat" was the old character's card, not this one's
   }
@@ -401,11 +445,22 @@ function groupAvatar(members, size) {
 let artToken = 0;
 hooks.applyChatArt = () => applyChatArt();
 /** The art scaled down to about screen size once (full card art can be thousands of pixels; painting that behind
- * a scrolling chat made every send/scroll stall on phones). Cached per picture. */
-const screenArt = new Map();
-async function screenSized(key, url) {
-  if (screenArt.has(key)) return screenArt.get(key);
-  let out = url;
+ * a scrolling chat made every send/scroll stall on phones). Kept for the last few backgrounds, by picture. */
+const ART_KEPT = 12; // (small copies: with fewer, going round more characters than that made each one again)
+const screenArt = new Map(); // key → { url: what to show now, read, sized: promises }, the one used last at the end
+const artUrls = new Set(); // the object URLs made here: never shared with the chat's own pictures, which go with the chat
+/** What is on screen and what is kept stay; every other address is let go. */
+function tidyArt(shown) {
+  for (const k of screenArt.keys()) {
+    if (screenArt.size <= ART_KEPT) break;
+    screenArt.delete(k);
+  }
+  const used = new Set([shown, ...[...screenArt.values()].map((a) => a.url)]);
+  for (const u of artUrls) if (!used.has(u)) (URL.revokeObjectURL(u), artUrls.delete(u));
+}
+const ownArt = (u) => (u && artUrls.add(u), u);
+/** → a smaller copy's address, or the picture's own when it needs none */
+async function screenSized(url) {
   try {
     const img = new Image();
     img.src = url;
@@ -419,13 +474,12 @@ async function screenSized(key, url) {
       c.height = Math.round(img.naturalHeight * s);
       c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
       const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.85));
-      if (blob) out = URL.createObjectURL(blob);
+      if (blob) return URL.createObjectURL(blob);
     }
   } catch {
     /* use the original */
   }
-  screenArt.set(key, out);
-  return out;
+  return url;
 }
 function applyChatArt() {
   const m = document.getElementById('messages');
@@ -444,21 +498,28 @@ function applyChatArt() {
       bg.style.setProperty('--bg-url', `url("${url}")`);
       bg.style.setProperty('--bg-dim', String(Number(pref('bgDim')) / 100));
     }
+    tidyArt(url);
   };
   const set = async (url, key = p?.id) => {
     if (!url) return t === artToken && show(null);
-    const k = `${key}:${url.length}:${url.slice(-32)}`;
+    // a picture kept apart (decision 486) by its reference: its address is another one each time it is read
+    const ref = isPicRef(url);
+    const k = ref ? url : `${key}:${url.length}:${url.slice(-32)}`;
+    const a = screenArt.get(k) || { url: ref ? '' : url };
+    screenArt.delete(k);
+    screenArt.set(k, a);
+    if (!a.url) await (a.read ||= ownPicUrl(url).then((u) => (a.url = ownArt(u))));
+    if (!a.url && screenArt.get(k) === a) screenArt.delete(k); // gone: looked for again next time
     // this chat's picture goes up at once (as it is, until the screen-sized copy is ready): the last chat's must
     // never stay behind while a big picture is being resized
-    if (t === artToken) show(screenArt.get(k) || url);
-    if (screenArt.has(k)) return;
-    const small = await screenSized(k, url);
-    if (t === artToken) show(small);
+    if (t === artToken) show(a.url || null);
+    if (!a.url) return;
+    await (a.sized ||= screenSized(a.url).then((u) => (a.url = u === a.url ? u : ownArt(u))));
+    if (t === artToken) show(a.url);
   };
   // "Scene" (decision 414): the newest place drawn in the story; before the first, the character's art
   const scene = kind === 'scene' && state.current ? latestScene(state.current) : null;
-  // (decision 486: a picture kept apart, read first – the key stays its reference, so a resized copy is found again)
-  if (scene) return isPicRef(scene) ? picSrc(scene).then((u) => t === artToken && set(u || null, 'scene:' + state.current?.id)) : set(scene, 'scene:' + state.current.id);
+  if (scene) return set(scene, 'scene:' + state.current.id);
   if (!p) return kind === 'image' && state.settings.bgImage ? set(state.settings.bgImage, 'photo') : set(null);
   // "Character avatar": the picture you gave the character; "Character art": its full card picture if it has one
   if ((kind === 'card' || kind === 'scene') && p.hasArt) {
@@ -482,8 +543,8 @@ async function openArt(p) {
   }
   const cap = el('div', 'art-cap', p.name);
   // the full blurb (the stored short description is clipped), scrollable
-  const full = [p.card?.creator_notes, p.card?.description, p.description].map((t) => String(t || '').trim()).find((t) => t.length > 0) || '';
-  const desc = (full.length >= (p.description || '').length ? full : p.description).replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  const full = firstToSee([p.card?.creator_notes, p.card?.description, p.description]);
+  const desc = (full.length >= (p.description || '').length || p.cardMode ? full : p.description).replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
   box.append(cap);
   if (desc) {
     const d = el('div', 'art-desc md');
@@ -626,6 +687,31 @@ function iconAct(icon, label, onclick, extra = '') {
   return b;
 }
 
+/** A note of the app itself in the chat (decision 694): one quiet line in the middle, all of it after a tap. Nobody's words. */
+function noticeRow({ icon, line, more }, key) {
+  const d = el('details', 'app-notice');
+  d.dataset.k = `notice-${key}`; // opened, it stays open when the message is drawn again
+  const s = el('summary');
+  s.setAttribute('aria-label', `Note from the app: ${line}`);
+  s.append(el('span', 'app-notice-icon', icon), el('span', 'app-notice-line', line));
+  d.append(s, el('div', 'app-notice-more', more));
+  return d;
+}
+/** A finished reply's words, or a piece of them, drawn into `body`. */
+function drawWords(body, msg, text) {
+  // a picture tag (decision 413) becomes a card: the picture, or its Draw button
+  const nonce = Math.random().toString(36).slice(2, 8);
+  const voices = withVoiceSlots(rxShow(stripChoices(text), 'ai', msg.personaId), nonce); // decision 568
+  const slots = withPicSlots(voices.text, nonce);
+  if (msg.findings && hooks.findingsCard) body.append(hooks.findingsCard(msg)); // a /review: its findings as cards (decision 611)
+  else body.innerHTML = renderMarkdown(slots.text);
+  markWsPaths(body);
+  hooks.markNames?.(body); // decision 523: the story's people, tappable
+  if (slots.tags.length) fillPics(body, msg, slots.tags, nonce);
+  if (voices.clips.length) fillVoice(body, voices.clips, nonce, { personaId: msg.personaId });
+}
+const notices = (list, key) => list.map((n, i) => noticeRow(noticeOf(n), `${key}.${i}`));
+
 /** reuse: the node this one replaces – while a reply streams, its finished part is moved over instead of drawn again. */
 function messageNode(msg, index, reuse = null) {
   const node = el('div', `msg ${msg.role}${msg.streaming ? ' streaming-msg' : ''}${msg.hidden ? ' ai-hidden' : ''}${msg.star ? ' starred' : ''}`);
@@ -634,7 +720,7 @@ function messageNode(msg, index, reuse = null) {
   if (msg.role === 'user' && msg.fromApp) {
     node.className = 'msg app-note';
     const agent = state.current?.acp ? (hooks.phoneAgentName?.(state.current) || 'the agent') : 'the assistant';
-    node.append(el('div', 'app-note-text', `🔔 Chronicle → ${agent}: ${String(msg.content || '').replace(/^\[Message from the Chronicle app, not from the user\]\s*/, '')}`));
+    node.append(noticeRow(appMessageNotice(msg.content, agent), 'app'));
     return node;
   }
   // decision 521: a scheduled task, check or trigger is a small card – what it is, how often, the first lines of its
@@ -704,28 +790,38 @@ function messageNode(msg, index, reuse = null) {
     actions.append(copy, edit);
     hooks.modButtons?.(actions, msg);
     actions.append(more);
-    if (msg.at) actions.append(timeEl(msg.at));
+    if (timeOf(msg.at)) actions.append(timeEl(timeOf(msg.at)));
     node.append(actions);
   } else {
-    const p = personaById(msg.personaId) || chatPersona();
+    const p = speakerIn(state.current, msg);
     const av = avatarEl(p.avatar, 32, 'msg-avatar');
-    av.classList.add('tappable');
-    av.onclick = () => openArt(p);
+    if (p.id) {
+      av.classList.add('tappable');
+      av.onclick = () => openArt(p);
+    }
+    const said = wordsOf(msg);
+    const notes = layoutOf(msg); // the app's own notes in it: shown as notices, not as this one's words (decision 694)
+    if (notes?.start.length) {
+      node.classList.add('has-divider'); // above the picture and the name, in the message's own node, as the dividers are
+      node.append(...notices(notes.start, 's'));
+      // nothing but "stopped before it was sent": nobody spoke, so there is no picture and no name either
+      if (notes.only && !msg.streaming && !msg.reasoning) node.classList.add('only-notice');
+    }
     node.append(av);
     const col = el('div', 'msg-col');
     node.append(col);
     const who = el('div', 'msg-model');
     who.append(el('b', null, p.name));
     if (msg.model) who.append(document.createTextNode(' · ' + modelName(msg.model) + (msg.fallbackFrom ? ` (instead of ${modelName(msg.fallbackFrom)})` : '') + (msg.backFrom ? ` (back from the ${msg.backFrom} fallback)` : '')));
-    if (msg.at && !msg.streaming) who.append(timeEl(msg.at));
+    if (timeOf(msg.at) && !msg.streaming) who.append(timeEl(timeOf(msg.at)));
     col.append(who);
     // the portrait for the reply's mood (decision 414), once it is written
-    if (!msg.streaming && msg.content && state.current && convIsRp(state.current)) showPortrait(p, msg.content, av, who, msg);
+    if (!msg.streaming && said && state.current && convIsRp(state.current)) showPortrait(p, said, av, who, msg);
     const thinking = pref('thinking');
     if (msg.reasoning && thinking !== 'hidden') {
       const det = el('details', 'reasoning');
-      if (thinking === 'stream' && msg.streaming && !msg.content) det.open = true;
-      det.append(el('summary', null, msg.streaming && !msg.content ? 'Thinking…' : 'Thought process'));
+      if (thinking === 'stream' && msg.streaming && !said) det.open = true;
+      det.append(el('summary', null, msg.streaming && !said ? 'Thinking…' : 'Thought process'));
       const rb = el('div', 'reasoning-body', msg.reasoning);
       rb._text = msg.reasoning;
       det.append(rb);
@@ -738,12 +834,16 @@ function messageNode(msg, index, reuse = null) {
       col.append(...toolRun(run, cache));
       run = [];
     };
+    const held = msg.streaming && state.current ? livePics(state.current, msg) : null; // decision 754: a picture before its turn does not show
     const folded = foldedSteps(msg.rounds);
     (msg.rounds || []).forEach((r, ri) => {
-      if (r.content?.trim()) {
+      let pieces = notes?.rounds[ri] || [{ s: r.content || '' }];
+      if (held) pieces = pieces.map((x) => (x.note ? x : { ...x, s: held(x.s) }));
+      pieces.forEach((x, k) => {
+        if (!x.note && !x.s.trim()) return;
         flush();
-        col.append(roundText(r, cache, ri));
-      }
+        col.append(...(x.note ? notices([x.note], `r${ri}.${k}`) : [roundText(x.s, cache, `r${ri}.${k}`)]));
+      });
       r.calls.forEach((c, ci) => run.push({ c, k: `${ri}.${ci}` }));
       if (r.auto === 'goal' || r.steer) {
         flush();
@@ -775,26 +875,30 @@ function messageNode(msg, index, reuse = null) {
     });
     (msg.live || []).forEach((c, li) => run.push({ c: { ...c, status: 'writing' }, k: `live.${li}` }));
     flush();
-    const mySide = msg.streaming ? msg.content : (hooks.shownText?.(msg) ?? msg.content); // decision 613: your language, when it is translated
-    const body = el('div', 'md');
-    if (msg.streaming) streamInto(body, msg, reuse);
-    else {
-      // a picture tag (decision 413) becomes a card: the picture, or its Draw button
-      const nonce = Math.random().toString(36).slice(2, 8);
-      const voices = withVoiceSlots(rxShow(stripChoices(mySide), 'ai', msg.personaId), nonce); // decision 568
-      const slots = withPicSlots(voices.text, nonce);
-      if (msg.findings && hooks.findingsCard) body.append(hooks.findingsCard(msg)); // a /review: its findings as cards (decision 611)
-      else body.innerHTML = renderMarkdown(slots.text);
-      markWsPaths(body);
-      hooks.markNames?.(body); // decision 523: the story's people, tappable
-      if (slots.tags.length) fillPics(body, msg, slots.tags, nonce);
-      if (voices.clips.length) fillVoice(body, voices.clips, nonce, { personaId: msg.personaId });
+    const mySide = msg.streaming ? said : (hooks.shownText?.(msg) ?? said); // decision 613: your language, when it is translated
+    // notes in the middle of it (a stopped reply that went on) cut the words in pieces; the last piece is the body
+    const cut = notes?.body && (mySide === said ? notes.body : piecesFor(mySide, notes.body));
+    const lastSaid = cut ? cut.findLastIndex((x) => !x.note) : -1;
+    for (const [k, x] of (cut || []).slice(0, Math.max(0, lastSaid)).entries()) {
+      if (x.note) col.append(...notices([x.note], `b${k}`));
+      else {
+        const piece = el('div', 'md md-piece');
+        if (msg.streaming) piece.innerHTML = renderMarkdown(picStreamText(stripChoices(held ? held(x.s.trim()) : x.s.trim())), false);
+        else drawWords(piece, msg, x.s.trim());
+        col.append(piece);
+      }
     }
+    const bodyText = cut ? cut[lastSaid]?.s || '' : mySide;
+    const body = el('div', 'md');
+    const coming = msg.streaming ? (held ? held(cut ? bodyText.trimStart() : said) : cut ? bodyText.trimStart() : said) : '';
+    if (msg.streaming) streamInto(body, msg, reuse, coming);
+    else drawWords(body, msg, cut ? bodyText.trim() : bodyText);
     const busyTool = (msg.rounds || []).some((r) => r.calls.some((c) => c.status === 'running')) || msg.live?.length;
-    if (msg.streaming && !msg.content && !busyTool && (!msg.reasoning || thinking === 'hidden'))
+    if (msg.streaming && (!said || (held && !coming.trim())) && !busyTool && (!msg.reasoning || thinking === 'hidden'))
       body.innerHTML = `<span class="dots"><i></i><i></i><i></i></span>${msg.reasoning ? '<span class="dots-label">thinking</span>' : ''}`;
     if (msg.council && hooks.councilNode) col.append(hooks.councilNode(msg)); // /council: each model's own answer (decision 616)
     col.append(body);
+    if (cut) for (const [k, x] of cut.slice(lastSaid + 1).entries()) col.append(...notices([x.note], `e${k}`));
     const trRow = hooks.trRow?.(msg);
     if (trRow) col.append(trRow);
     // pictures the assistant showed you (show_image, decision 225): under the reply, not folded into the tool steps
@@ -826,7 +930,7 @@ function messageNode(msg, index, reuse = null) {
       liveNodes.set(msg, n);
       col.append(n);
     } else liveNodes.delete(msg);
-    const choices = !msg.streaming && index === state.current.messages.length - 1 ? parseChoices(msg.content) : [];
+    const choices = !msg.streaming && index === state.current.messages.length - 1 ? parseChoices(said) : [];
     if (choices.length) {
       const row = el('div', 'choice-chips');
       const said = parseChoices(mySide); // the same options in your language, when all of them came back
@@ -839,7 +943,11 @@ function messageNode(msg, index, reuse = null) {
       col.append(row);
     }
     if (msg.proactive && !msg.streaming) col.append(el('div', 'msg-note proactive-note', '💬 Wrote first, while you were away'));
-    if (msg.note && msg.streaming) col.append(el('div', 'msg-note', msg.note));
+    if (msg.note && msg.streaming) {
+      const now = el('div', 'msg-note app-progress', `⏳ ${msg.note}`); // what the app is doing: as quiet as a notice, gone when the reply starts
+      now.setAttribute('role', 'status');
+      col.append(now);
+    }
     if (msg.error) col.append(el('div', 'msg-error', msg.error));
     // out of Anthropic credits (decision 227): top up in the browser, or send it again with another model
     if (msg.error && !msg.streaming && isCreditsOut(msg.error)) {
@@ -897,8 +1005,13 @@ function messageNode(msg, index, reuse = null) {
       const note = el('div', 'msg-cut');
       const lim = msg.cut.maxTokens ? ` (${msg.cut.maxTokens} tokens)` : '';
       if (msg.cut.reason === 'length')
-        note.append(el('b', null, msg.content?.trim() ? `✂ Cut off – this reply hit its length limit${lim}.` : `✂ No reply – the model used up its length limit${lim} before writing anything.`), el('span', 'dim', ' Raise “Max reply length” in the character’s or this chat’s sampler settings, in Settings › Roleplay presets › samplers, or the endpoint’s max tokens.'));
-      else if (msg.cut.reason === 'closed') note.append(el('b', null, '⚠ The app was closed (or Android stopped it) before this reply was finished.'));
+        note.append(el('b', null, said.trim() ? `✂ Cut off – this reply hit its length limit${lim}.` : `✂ No reply – the model used up its length limit${lim} before writing anything.`), el('span', 'dim', ' Raise “Max reply length” in the character’s or this chat’s sampler settings, in Settings › Roleplay presets › samplers, or the endpoint’s max tokens.'));
+      else if (msg.cut.reason === 'closed') {
+        note.append(el('b', null, '⚠ The app was closed (or Android stopped it) before this reply was finished.'));
+        const q = unsureCalls(msg.rounds, !!msg.acpParts);
+        // decision 666: said to you as to the model
+        if (q.length) note.append(el('span', 'dim', ` Not known whether ${q.length === 1 ? 'this was' : 'these were'} done: ${q.map((c) => [toolLabel(c.name), (toolSubject(c) || callArgs(c).command || '').replace(/\s+/g, ' ').slice(0, 80)].filter(Boolean).join(': ')).join('; ')}.`));
+      }
       else if (msg.cut.reason === 'repeat') note.append(el('b', null, '🔁 Stopped: the model kept writing the same words over and over. One copy is kept – Retry, or try another model.'));
       else note.append(el('b', null, '⚠ The connection ended before the reply was finished.'));
       // text was being written when it stopped: Continue finishes the text; stopped between tool steps: Resume
@@ -927,7 +1040,7 @@ function messageNode(msg, index, reuse = null) {
     }
     if (!msg.streaming) {
       const actions = el('div', 'msg-actions');
-      actions.append(iconAct('copy', 'Copy', () => copyText(mySide || '')));
+      if (!node.classList.contains('only-notice')) actions.append(iconAct('copy', 'Copy', () => copyText(mySide || '')));
       const here = () => state.current.messages.indexOf(msg); // by message, not by the position it had when drawn
       actions.append(iconAct('edit', 'Edit', () => editReply(here(), node)));
       if (index === state.current.messages.length - 1 && msg.content && !msg.error && msg.reviewOf == null && !msg.overview && !msg.recap) actions.append(iconAct('next', 'Continue', continueReply)); // an agent's reply goes on in its session (decision 396)
@@ -938,7 +1051,7 @@ function messageNode(msg, index, reuse = null) {
       }
       if (msg.alts?.length > 1) actions.append(pager(msg.altIndex, msg.alts.length, () => switchAlt(here(), -1), () => switchAlt(here(), 1), !msg.greeting, () => hooks.showVersions?.(here())));
       if (!msg.greeting) actions.append(iconAct('retry', 'Retry', () => (state.stream ? toast('Wait for the reply to finish') : regenerate({ index: here() }))));
-      if (hooks.speak && msg.content?.trim()) actions.append(iconAct('speak', 'Read aloud', () => hooks.speak(msg)));
+      if (hooks.speak && said.trim()) actions.append(iconAct('speak', 'Read aloud', () => hooks.speak(msg)));
       hooks.modButtons?.(actions, msg);
       const more = el('button', 'act act-more', '⋯');
       more.setAttribute('aria-label', 'More');
@@ -957,7 +1070,7 @@ function messageNode(msg, index, reuse = null) {
       }
       if (msg.memoryNotes?.length) {
         const det = el('details', 'mem-note');
-        det.append(el('summary', null, `🧠 ${(personaById(msg.personaId) || chatPersona()).name} remembered (${msg.memoryNotes.length})`));
+        det.append(el('summary', null, `🧠 ${saidBy(state.current, msg)} remembered (${msg.memoryNotes.length})`));
         const ul = el('ul');
         msg.memoryNotes.forEach((n) => ul.append(el('li', null, n)));
         const manage = el('button', 'act', 'Manage memory');
@@ -1000,6 +1113,7 @@ function messageNode(msg, index, reuse = null) {
     node.classList.add('has-divider');
     node.prepend(summaryDivider());
   }
+  if (msg.role === 'assistant') hooks.keepEdit?.(msg, node);
   return node;
 }
 
@@ -1039,6 +1153,7 @@ function callArgs(c) {
 }
 function toolSubject(c) {
   const a = callArgs(c);
+  if (c.name === 'pc_write' && a.from_phone) return `${a.from_phone} → ${a.path || ''}`; // which file of the phone leaves it (decision 735)
   if (c.name === 'web_search') return a.query || '';
   if (c.name === 'places' || c.name === 'phone_status' || c.name === 'phone_control' || c.name === 'take_photo' || c.name === 'usb_storage' || c.name === 'notifications' || c.name === 'messages') return c.display?.path || a.category || a.name || a.action || a.what || '';
   if (c.name === 'save_tool') return 'tool_' + (a.name || '');
@@ -1142,24 +1257,48 @@ const displayKey = (d) => {
   return k.length === 1 && k[0] === 'output' ? d.output : k.length ? d : null;
 };
 const liveCache = (msg) => {
-  if (!msg.streaming) return null;
+  if (!msg.streaming) return (builtOnce.delete(msg), streamMd.delete(msg), null); // finished: they were kept as long as the chat was
   let c = builtOnce.get(msg);
   if (!c) builtOnce.set(msg, (c = new Map()));
   return c;
 };
-function roundText(r, cache, ri) {
-  return cachedNode(cache, 'r' + ri, [r.content], () => {
+function roundText(text, cache, key) {
+  return cachedNode(cache, key, [text], () => {
     const t = el('div', 'md round-text');
-    t.innerHTML = renderMarkdown(r.content);
+    t.innerHTML = renderMarkdown(text);
     return t;
   });
 }
 const FINISHED = new Set(['done', 'error', 'cancelled']);
+// The cards of a finished reply's closed "N steps" box are built when it is opened, and what is in one of them (coloured
+// code, output) when that card is: all of it at once made an agent chat many times the elements it showed. Opened by a
+// tap it is there before the box opens (the click listener below), opened by code a moment later (its toggle event);
+// a message drawn again fills what was in use first (fillUsed).
+const unfilled = new WeakMap(); // the box or card → builds what is in it
+function fillFold(det) {
+  const build = unfilled.get(det);
+  if (!build) return;
+  unfilled.delete(det);
+  build();
+}
+/** The step boxes and cards of a redrawn message that were open, or have something open inside, are filled before the two are compared. */
+function fillUsed(old, node) {
+  if (!old || node.classList.contains('streaming-msg')) return; // a reply being written has everything built
+  const was = new Map([...old.querySelectorAll('.tool-group, .tool-card')].map((d) => [d.dataset.k, d]));
+  const loose = old.querySelector('.msg-col > .tool-card[data-touched]'); // it can be in one of the boxes now
+  // the boxes first: that puts the cards there
+  for (const kind of ['.tool-group', '.tool-card'])
+    for (const nd of node.querySelectorAll(kind)) {
+      const od = was.get(nd.dataset.k);
+      if (od ? od.open || od.querySelector('[data-touched], .code-wrap.expanded, [data-wrap-touched]') : loose) fillFold(nd);
+    }
+}
 function toolRun(run, cache = null) {
   if (!run.length) return [];
+  const later = !cache && run.length >= GROUP_AT;
   const card = ({ c, k }) => {
     const build = () => {
-      const d = toolCard(c);
+      const d = toolCard(c, later);
       d.dataset.k = 'c' + k;
       return d;
     };
@@ -1176,6 +1315,7 @@ function toolRun(run, cache = null) {
   const calls = run.map((x) => x.c);
   const busy = calls.filter((c) => c.status === 'running' || c.status === 'writing');
   const failed = calls.filter((c) => c.status === 'error').length;
+  const stopped = calls.filter((c) => c.status === 'cancelled').length;
   const counts = new Map();
   for (const c of calls) counts.set(toolName(c), (counts.get(toolName(c)) || 0) + 1);
   const det = el('details', `tool-group${busy.length ? ' running' : ''}${failed ? ' has-error' : ''}`);
@@ -1187,7 +1327,7 @@ function toolRun(run, cache = null) {
   sum.append(
     busy.length
       ? el('span', 'tool-status spin', 'working…')
-      : el('span', 'tool-status', (failed ? `✗ ${failed} failed · ` : '✓') + (ms ? ` ${(ms / 1000).toFixed(1)}s` : '')),
+      : el('span', 'tool-status', ([failed && `✗ ${failed} failed · `, stopped && `– ${stopped} not finished · `].filter(Boolean).join('') || '✓') + (ms ? ` ${(ms / 1000).toFixed(1)}s` : '')),
   );
   // what it is doing right now, so the folded box still shows progress
   const now = busy[busy.length - 1];
@@ -1199,7 +1339,9 @@ function toolRun(run, cache = null) {
   }
   det.append(sum);
   const body = el('div', 'tool-group-body');
-  for (const x of run) body.append(card(x));
+  const fill = () => body.append(...run.map(card));
+  if (later) unfilled.set(det, fill);
+  else fill();
   det.append(body);
   // while the reply streams: the box is told apart by its cards' build numbers – not by reading back its HTML (all its
   // cards) on every update to see whether it changed (258)
@@ -1208,7 +1350,8 @@ function toolRun(run, cache = null) {
   return [det, ...pics];
 }
 
-function toolCard(c) {
+/** later: what is in the card is built when it is opened (fillFold). */
+function toolCard(c, later = false) {
   const mcpName = c.name.startsWith('mcp_') && c.name !== 'mcp';
   const [icon, label] =
     TOOL_LABELS[c.name] ||
@@ -1222,6 +1365,21 @@ function toolCard(c) {
   sum.append(st);
   det.append(sum);
   const body = el('div', 'tool-body');
+  if (later) unfilled.set(det, () => fillCard(body, c));
+  else fillCard(body, c);
+  det.append(body);
+  // a failed step stays folded (an opened code box per failure buries the chat); its reason is one line under the title
+  if (c.status === 'error') {
+    const why = shortError(c);
+    if (why) {
+      det.classList.add('has-err');
+      sum.append(el('span', 'tool-errmsg', why));
+    }
+  }
+  return det;
+}
+
+function fillCard(body, c) {
   const d = c.display || {};
   const args = callArgs(c);
   if (c.name === 'save_tool') {
@@ -1301,16 +1459,6 @@ function toolCard(c) {
     d.files.forEach((f) => files.append(wsFileChip(f)));
     body.append(files);
   }
-  det.append(body);
-  // a failed step stays folded (an opened code box per failure buries the chat); its reason is one line under the title
-  if (c.status === 'error') {
-    const why = shortError(c);
-    if (why) {
-      det.classList.add('has-err');
-      sum.append(el('span', 'tool-errmsg', why));
-    }
-  }
-  return det;
 }
 
 const IMG_EXT = /\.(png|jpe?g|gif|webp|svg)$/i;
@@ -1423,7 +1571,7 @@ function summaryDivider() {
   undo.onclick = () => {
     delete state.current.summary;
     persist();
-    renderMessages();
+    hooks.redrawChat();
   };
   d.append(body, undo);
   return d;
@@ -1453,6 +1601,7 @@ function renderOlder(all = false, upto = null) {
   const sentinel = messagesEl.querySelector(':scope > .older-msgs');
   if (!sentinel || !state.current) return;
   olderObserver.unobserve(sentinel);
+  clearTimeout(trimTimer); // drawn to be looked at (trimOld)
   const from = all ? 0 : upto ?? Math.max(0, renderedFrom - RENDER_CHUNK);
   const frag = document.createDocumentFragment();
   for (let i = from; i < renderedFrom; i++) frag.append(messageNode(state.current.messages[i], i));
@@ -1466,7 +1615,53 @@ function renderOlder(all = false, upto = null) {
 }
 
 /** Draw the messages back to this one, when it is further up than what is drawn (decision 596). */
-const reachMessage = (i) => i < renderedFrom && renderOlder(false, Math.max(0, i - 4));
+const reachMessage = (i) => {
+  clearTimeout(trimTimer); // it is about to be shown
+  if (i < renderedFrom) renderOlder(false, Math.max(0, i - 4));
+};
+
+// Back at the end of a chat you scrolled far up in, the older messages are taken off the page again: drawn, they were
+// kept until another chat was opened. The ones you used stay, with all that follow them.
+const trimTop = speedSwitch({ id: 'trim-top', group: 'chats', name: 'Take old messages off the page when you are back at the end of a chat', hint: 'When more than 48 are drawn, all but the newest 24. The chat keeps them, and scrolling up shows them again. Off: they stay in memory until you open another chat.' });
+var trimTimer = 0;
+function trimSoon() {
+  clearTimeout(trimTimer);
+  if ((state.current?.messages?.length || 0) - renderedFrom > 2 * RENDER_CHUNK) trimTimer = setTimeout(trimOld, 300);
+}
+// what in a message can be opened, turned, filled in or played: its state is only on the page, so the message is noted
+const USES = 'button, summary, input, textarea, select, audio, video, canvas, .code-wrap, .voice-clip';
+const noteUse = (e) => {
+  const n = e.target.closest?.(USES) && !e.target.closest('.msg-actions') && e.target.closest('.msg[data-mi]');
+  if (n) n._used = true;
+};
+for (const ev of ['click', 'input', 'play']) messagesEl.addEventListener(ev, noteUse, true);
+messagesEl.addEventListener('pointerdown', (e) => e.target.closest?.('.map-view') && noteUse(e), { capture: true, passive: true }); // a map is dragged, not tapped
+function trimOld() {
+  const msgs = state.current?.messages;
+  if (!trimTop() || !msgs || renderedConv !== state.current || !stickToBottom || touching || !$('#find-bar').hidden) return;
+  const sel = getSelection();
+  const marked = sel?.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null;
+  // a page in a frame (a mod's, an MCP server's) would start anew, and whether it was used cannot be seen from here
+  const inUse = (n) => n._used || msgs[n.dataset.mi]?.streaming || liveByMsg.has(msgs[n.dataset.mi]) || marked?.intersectsNode(n) || n.querySelector('iframe, .edit-box');
+  const nodes = [...messagesEl.querySelectorAll(':scope > .msg[data-mi]')];
+  let k = 0;
+  while (k < nodes.length - RENDER_CHUNK && !inUse(nodes[k])) k++;
+  // what stays reaches further up than where older messages are drawn by themselves (olderObserver)
+  const vt = messagesEl.getBoundingClientRect().top;
+  while (k > 0 && nodes[k].getBoundingClientRect().top > vt - 700) k--;
+  if (k < RENDER_CHUNK) return; // not worth it
+  const dist = distFromBottom();
+  const sentinel = messagesEl.querySelector(':scope > .older-msgs');
+  if (sentinel) {
+    olderObserver.unobserve(sentinel);
+    sentinel.remove();
+  }
+  for (const n of nodes.slice(0, k)) n.remove();
+  renderedFrom = Number(nodes[k].dataset.mi);
+  messagesEl.prepend(olderSentinel());
+  messagesEl.scrollTop = messagesEl.scrollHeight - messagesEl.clientHeight - dist; // what you see stays where it is
+  ownScroll = messagesEl.scrollTop;
+}
 
 // While streaming, finished paragraphs are rendered once and cached; only the unfinished tail is
 // re-rendered each frame (long replies used to be fully re-parsed and re-highlighted per frame).
@@ -1476,8 +1671,8 @@ const streamMd = new WeakMap();
  * A streaming reply drawn as two parts: the finished paragraphs (.md-done, the same element frame after frame while
  * they do not change, so they are not parsed, styled and laid out again) and the unfinished tail (.md-tail).
  */
-function streamInto(body, msg, reuse) {
-  const p = streamingParts(msg);
+function streamInto(body, msg, reuse, text) {
+  const p = streamingParts(msg, text);
   const prev = reuse?.querySelector('.md > .md-done');
   const done = el('div', 'md-done');
   done.dataset.n = String(p.parts.length);
@@ -1512,20 +1707,11 @@ function streamingHtml(msg) {
  * A streaming reply in finished parts (each rendered once, when it was finished) and the unfinished tail.
  * → { parts: [html], ends: [length of the text each part ends at], key: finished length, tail: html }
  */
-function streamingParts(msg) {
-  const text = msg.content || '';
+function streamingParts(msg, text = wordsOf(msg)) {
   let c = streamMd.get(msg);
   if (!c || !text.startsWith(c.prefix)) c = { prefix: '', parts: [], ends: [] };
-  // newest blank line that's outside a code fence / display math → everything before it is final (the finished part
-  // is balanced, so only the text after it needs counting)
-  let cut = c.prefix.length;
-  for (let i = text.lastIndexOf('\n\n'); i > c.prefix.length; i = text.lastIndexOf('\n\n', i - 1)) {
-    const head = text.slice(c.prefix.length, i);
-    if ((head.match(/^\s*(```|~~~)/gm) || []).length % 2 === 0 && (head.match(/\$\$/g) || []).length % 2 === 0) {
-      cut = i + 2;
-      break;
-    }
-  }
+  // up to the newest blank line that's outside a code fence / display math everything is final
+  const cut = finishedUpTo(text, c.prefix.length);
   if (cut > c.prefix.length + 400 || (cut > c.prefix.length && !c.prefix)) {
     const seg = text.slice(c.prefix.length, cut);
     c = { prefix: text.slice(0, cut), parts: [...c.parts, renderMarkdown(picStreamText(stripChoices(seg)), false)], ends: [...c.ends, cut] };
@@ -1535,11 +1721,29 @@ function streamingParts(msg) {
 }
 
 // the device self-test (src/perfsim.js) times these on the phone
-globalThis.__ocmRenderTest = { messageNode, streamingHtml, patchStreaming };
+globalThis.__ocmRenderTest = {
+  // with every step box and card filled: it looks at what is in them
+  messageNode: (...a) => {
+    const node = messageNode(...a);
+    for (const kind of ['.tool-group', '.tool-card']) node.querySelectorAll(kind).forEach(fillFold);
+    return node;
+  },
+  streamingHtml,
+  patchStreaming,
+};
 
 let renderedConv = null;
+/** Another chat is open: the last one's messages go at once, its own are drawn a moment later (renderMessages). */
+function clearMessages() {
+  hooks.parkApps?.(messagesEl);
+  messagesEl.innerHTML = '';
+}
 function renderMessages({ all = false } = {}) {
-  if (findHits.length || !$('#find-bar').hidden) setTimeout(() => !$('#find-bar').hidden && runFind(), 0);
+  // the search bar is open: another chat is searched anew; in the same one you stay where you are
+  if (!$('#find-bar').hidden) {
+    const same = renderedConv === state.current && findHits.length > 0;
+    setTimeout(() => !$('#find-bar').hidden && (same ? findAgain() : runFind()), 0);
+  }
   // the same chat drawn again: code boxes you opened stay open
   const before = new Map();
   if (renderedConv === state.current) messagesEl.querySelectorAll('.code-wrap.expanded, .code-wrap[data-wrap-touched]').forEach((b) => {
@@ -1550,10 +1754,12 @@ function renderMessages({ all = false } = {}) {
   if (renderedConv !== state.current) releasePicUrls();
   const opening = renderedConv !== state.current;
   const startAt = messagesEl.querySelector(':scope > .empty') && state.current && !state.current.messages?.length ? messagesEl.scrollTop : 0; // the start screen drawn again (another character picked): it stays where you were (decision 586)
+  if (startAt) keepCardRoom();
   hooks.stageSync?.(); // decision 572: this chat's stage, or none
   hooks.ambientSync?.(); // decision 613: this chat's background sound, or none
   hooks.modSync?.(); // decision 583: the mods for this kind of chat
   renderedConv = state.current;
+  const typing = document.activeElement?.closest?.('#messages .edit-box') ? document.activeElement : null;
   hooks.parkApps?.(messagesEl);
   messagesEl.innerHTML = '';
   messagesEl.classList.toggle('rp-on', !!(pref('rpColors') && state.current && convIsRp(state.current)));
@@ -1566,17 +1772,23 @@ function renderMessages({ all = false } = {}) {
     }
   }
   const msgs = state.current?.messages || [];
-  if (!msgs.length) messagesEl.append(emptyState());
+  if (!msgs.length) messagesEl.append(waitsFor(state.current) ? el('div', 'side-wait', 'Opening…') : emptyState()); // (decision 750: the chat you left open on this side comes)
   // long chats: render only the newest messages; older ones load when you scroll up
   renderedFrom = all ? 0 : Math.max(0, msgs.length - (opening ? RENDER_FIRST : RENDER_CHUNK));
   if (renderedFrom > 0) messagesEl.append(olderSentinel());
   for (let i = renderedFrom; i < msgs.length; i++) {
     const node = messageNode(msgs[i], i);
     const old = before.get(String(i));
-    if (old) keepCodeBoxes(old, node);
+    if (old) {
+      fillUsed(old, node);
+      keepCodeBoxes(old, node);
+      node._used = true;
+    }
     messagesEl.append(node);
   }
-  scrollBottom(true);
+  if (msgs.length) scrollBottom(true);
+  else (stickToBottom = true), trimSoon(), ($('#jump-btn').hidden = true); // (the start screen's own place is set below: going to its end first laid out all of it, decision 757)
+  if (typing?.isConnected) typing.focus({ preventScroll: true }); // the keyboard stays for the reply you are editing
   if (opening && !all && renderedFrom > 0) {
     const conv = state.current;
     const upto = Math.max(0, msgs.length - RENDER_CHUNK);
@@ -1623,34 +1835,66 @@ function closeFind() {
   document.querySelectorAll('.msg.find-cur').forEach((n) => n.classList.remove('find-cur'));
   $('#find-count').textContent = '';
 }
-function runFind() {
-  const q = $('#find-input').value.trim().toLowerCase();
-  if (q && renderedFrom > 0) renderOlder(true);
+const plainSpaces = (t) => t.replace(/\s/g, ' ');
+const FIND_BLOCK = 'p, li, td, th, h1, h2, h3, h4, h5, h6, blockquote, dd, dt, summary, pre, div';
+/** The text of a message in blocks, each as one string: bold, a link or the colours of code cut a line into many nodes. */
+function findBlocks(root) {
+  const blocks = new Map(); // block → { text, nodes: [{ n, at }] }
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, (n) =>
+    n.nodeType === 3 || n.localName === 'br' ? NodeFilter.FILTER_ACCEPT : n.matches('button, .code-bar, .katex-mathml, style, script') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP,
+  );
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    const box = n.parentElement.closest(FIND_BLOCK);
+    let b = blocks.get(box);
+    if (!b) blocks.set(box, (b = { text: '', nodes: [] }));
+    if (n.nodeType === 3) b.nodes.push({ n, at: b.text.length });
+    b.text += n.nodeType === 3 ? n.data : '\n';
+  }
+  return blocks.values();
+}
+/** Every place where the words stand, in the chat as it is drawn now (skips buttons, thinking and tool output). */
+function findAll(q) {
+  const rx = searchPattern(q); // “cafe” finds “Café” (decision 744)
   findHits = [];
+  if (hlOk) CSS.highlights.delete('find');
+  if (!rx) return;
+  if (renderedFrom > 0) renderOlder(true);
+  for (const node of messagesEl.querySelectorAll('.msg')) {
+    const roots = node.querySelectorAll(':scope .bubble, :scope .msg-col > .md, :scope .round-text');
+    for (const root of roots)
+      for (const { text, nodes } of findBlocks(root)) {
+        const s = plainSpaces(text);
+        const at = (i) => nodes.findLast((x) => x.at <= i);
+        for (let h = findIn(s, rx); h; h = findIn(s, rx, h[1])) {
+          const [a, b] = [at(h[0]), at(h[1] - 1)];
+          const range = document.createRange();
+          range.setStart(a.n, h[0] - a.at);
+          range.setEnd(b.n, h[1] - b.at);
+          findHits.push({ range, node });
+        }
+      }
+  }
+  if (hlOk) CSS.highlights.set('find', new Highlight(...findHits.map((h) => h.range)));
+}
+const findWords = () => plainSpaces($('#find-input').value.trim());
+/** The messages were drawn again (a reply went on, one was hidden): the same match, in what is there now. */
+function findAgain() {
+  findAll(findWords());
+  findPos = Math.min(findPos, findHits.length - 1);
+  document.querySelectorAll('.msg.find-cur').forEach((n) => n.classList.remove('find-cur'));
+  findHits[findPos]?.node.classList.add('find-cur');
+  if (hlOk) findPos < 0 ? CSS.highlights.delete('find-cur') : CSS.highlights.set('find-cur', new Highlight(findHits[findPos].range));
+  $('#find-count').textContent = findHits.length ? `${findPos + 1}/${findHits.length}` : '0';
+}
+function runFind() {
+  const q = findWords();
   findPos = -1;
   document.querySelectorAll('.msg.find-cur').forEach((n) => n.classList.remove('find-cur'));
-  if (hlOk) CSS.highlights.delete('find');
+  findAll(q);
   if (!q) {
     $('#find-count').textContent = '';
     return;
   }
-  // text ranges inside rendered messages (skips buttons, thinking and tool output)
-  for (const node of messagesEl.querySelectorAll('.msg')) {
-    const roots = node.querySelectorAll(':scope .bubble, :scope .msg-col > .md, :scope .round-text');
-    for (const root of roots) {
-      const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-      for (let t = walk.nextNode(); t; t = walk.nextNode()) {
-        const text = t.data.toLowerCase();
-        for (let i = text.indexOf(q); i >= 0; i = text.indexOf(q, i + q.length)) {
-          const r = document.createRange();
-          r.setStart(t, i);
-          r.setEnd(t, i + q.length);
-          findHits.push({ range: r, node });
-        }
-      }
-    }
-  }
-  if (hlOk) CSS.highlights.set('find', new Highlight(...findHits.map((h) => h.range)));
   if (!findHits.length) {
     $('#find-count').textContent = '0';
     return;
@@ -1659,6 +1903,7 @@ function runFind() {
   stepFind(-1);
 }
 function stepFind(dir) {
+  if (findHits.some((h) => !h.node.isConnected || h.range.collapsed)) findAgain(); // a reply was drawn anew: its matches were gone, and the chat jumped to nowhere
   if (!findHits.length) return;
   findPos = (findPos + dir + findHits.length) % findHits.length;
   const h = findHits[findPos];
@@ -1750,7 +1995,7 @@ function contextBreakdown(conv = state.current) {
   for (const k of ['messages', 'files', 'images', 'toolResults']) parts[k] = Math.max(0, parts[k]);
   const pending = state.pending.reduce((n, a) => n + (a.kind === 'image' ? IMAGE_TOKENS : estTokens(a.text)), 0) + estTokens($('#input').value);
   const total = Object.values(parts).reduce((a, b) => a + b, 0);
-  return { parts, total, pending, persona, full, off, near: lb.hits.filter((h) => h.near) };
+  return { parts, total, pending, persona, full, off, near: lb.hits.filter((h) => h.near), over: overLines(lb.over) };
 }
 
 /** Current context: the real count from the last reply if it used this model, else an estimate. */
@@ -1883,7 +2128,7 @@ function drawBig(conv) {
   for (const p of list.slice(0, bigAll ? 40 : BIG_FIRST)) {
     const m = conv.messages[p.mi];
     const row = el('div', 'ctx-row ctx-item');
-    const said = String(m.content || '').replace(/\s+/g, ' ').trim().slice(0, 70);
+    const said = wordsOf(m).replace(/\s+/g, ' ').trim().slice(0, 70);
     const n = p.kind === 'user' ? (m.files?.length || 0) + (m.images?.length || 0) : 0;
     // a long path by its end: the file's name is what tells them apart
     const about = p.call ? toolSubject(p.call).replace(/^\S{12,}\/(?=[^\s/]+$)/, '…/') : '';
@@ -1956,6 +2201,8 @@ function openAgentContextSheet(ag) {
     row.append(el('span', 'ctx-label', label), el('span', 'ctx-num', num));
     rows.append(row);
   }
+  // (only a roleplay's lorebooks go to the agent)
+  if (hooks.phoneAgentName?.(state.current) && hooks.isRpConv?.(state.current) && !state.current.ctxOff?.includes('lore')) for (const t of overLines(loreFor(state.current, chatPersona(state.current)).over)) rows.append(el('p', 'hint ctx-near', t));
   const can = ag.name === 'Claude Code' || ag.name === 'Codex'; // both have /compact; Antigravity only does it by itself
   $('#ctx-tips').textContent = pct > 0.7 ? `${ag.name} compacts its context by itself when it is nearly full.${can ? ` To do it now, use Compact below (${ag.name}’s /compact).` : ''}` : '';
   const compact = $('#ctx-compact');
@@ -1977,7 +2224,7 @@ function openContextSheet() {
   const lim = contextLimit(state.current);
   const max = lim.tokens || 0;
   const { tokens, exact, breakdown } = contextNow();
-  const { parts, pending, persona, full, off, near } = breakdown;
+  const { parts, pending, persona, full, off, near, over } = breakdown;
   $('#ctx-model').textContent = `${m?.name || 'Model'} · context window ${fmtTokens(lim.max)} tokens${lim.windowed ? ` · 🪟 this chat is limited to ${fmtTokens(max)} (oldest messages slide out)` : ''}${m?.limit?.output ? ` · max reply ${fmtTokens(m.limit.output)}` : ''}`;
   $('#ctx-total').textContent = `${exact ? '' : '~'}${tokens.toLocaleString()} tokens used · ${max ? Math.round((tokens / max) * 1000) / 10 : 0}%`;
   $('#ctx-source').textContent = exact
@@ -2017,6 +2264,8 @@ function openContextSheet() {
     // which lorebook entries came by their meaning, and how alike they are (decision 612)
     if (k === 'lore' && near.length && !off.has(k)) rows.append(el('p', 'hint ctx-near', `Found by meaning: ${near.map((h) => `${h.entry.name || h.entry.keys?.[0] || 'an entry'} (${Math.round(h.near * 100)} % alike)`).join(', ')}`));
   }
+  // the entries that started and did not fit (decision 744: nothing said so)
+  if (!off.has('lore')) for (const t of over) rows.append(el('p', 'hint ctx-near', t));
   {
     if (full.examples) {
       const row = el('div', `ctx-row${off.has('examples') ? ' off' : ''}`);
@@ -2033,7 +2282,7 @@ function openContextSheet() {
     b.onclick = () => {
       state.current.messages.forEach((x) => delete x.hidden);
       persist();
-      renderMessages();
+      hooks.redrawChat();
       updateContextChip();
       openContextSheet();
     };
@@ -2159,11 +2408,23 @@ function repaintMessage(i) {
   paintMessage(i); // keeps what you are looking at in place when you are not at the end
   if (stickToBottom) scrollBottom();
 }
+/** The code boxes of a message by their tool card and place in it: a step box that has no cards yet moves no other box's place. */
+function codeBoxes(root) {
+  const out = new Map();
+  const seen = new Map();
+  for (const b of root.querySelectorAll('.code-wrap')) {
+    const card = b.closest('.tool-card')?.dataset.k || '';
+    const n = seen.get(card) || 0;
+    seen.set(card, n + 1);
+    out.set(`${card}#${n}`, b);
+  }
+  return out;
+}
 /** A redrawn message keeps the code boxes you opened (Show all) or switched to wrap, box by box. */
 function keepCodeBoxes(old, node) {
-  const was = [...old.querySelectorAll('.code-wrap')];
-  [...node.querySelectorAll('.code-wrap')].forEach((nb, k) => {
-    const ob = was[k];
+  const was = codeBoxes(old);
+  codeBoxes(node).forEach((nb, k) => {
+    const ob = was.get(k);
     if (!ob) return;
     if (ob.classList.contains('expanded') && nb.classList.contains('collapsible')) {
       nb.classList.add('expanded');
@@ -2290,32 +2551,47 @@ function morph(o, n) {
   }
 }
 
-/** The scrollable output boxes of a message that are on view (not inside a folded card), keyed by their card and place. */
+/** The scrollable output boxes of a message, keyed by their card and place; shut: inside a folded card or box. */
 function scrollBoxes(root) {
   const out = [];
   const seen = new Map();
-  for (const x of root.querySelectorAll('.tool-body pre, .tool-out')) {
-    if (x.closest('details:not([open])')) continue;
+  for (const x of root.querySelectorAll(OUTPUT)) {
     const card = x.closest('[data-k]')?.dataset.k || '';
     const n = seen.get(card) || 0;
     seen.set(card, n + 1);
-    out.push([`${card}#${n}`, x]);
+    out.push({ key: `${card}#${n}`, x, shut: !!x.closest('details:not([open])') });
   }
   return out;
 }
+const OUTPUT = '.tool-body pre, .tool-out';
+// where you scrolled each is noted as you do it. One that a new step folded into a box gets its place back when that is
+// opened: in a folded box it can be neither read nor set (decision 703)
+messagesEl.addEventListener('scroll', (e) => e.target.matches?.(OUTPUT) && (e.target._at = [e.target.scrollTop, e.target.scrollLeft]), { capture: true, passive: true });
+messagesEl.addEventListener(
+  'toggle',
+  (e) => {
+    if (e.target.open) for (const { x, shut } of scrollBoxes(e.target)) if (x._at && !shut) [x.scrollTop, x.scrollLeft] = x._at;
+  },
+  true,
+);
 
 function paintMessage(i) {
   const msgs = state.current.messages;
   const old = msgNode(i);
+  if (old && hooks.editingIn?.(msgs[i], old)) return; // you are editing it: a note that came under it shows after Save or Cancel
   const node = messageNode(msgs[i], i, old);
   // the message is redrawn on every token while it streams: keep every box you opened or closed (thinking, tool
   // cards) as it was, and keep the scroll position inside boxes that scroll
+  fillUsed(old, node);
   const oldDets = old ? [...old.querySelectorAll('details')] : [];
   const newDets = [...node.querySelectorAll('details')];
   // tool cards and step boxes carry a key (cards move into a box when a run gets long); the rest match by position
+  // among themselves (a step box without its cards would move them)
   const byKey = new Map(oldDets.filter((d) => d.dataset.k).map((d) => [d.dataset.k, d]));
-  newDets.forEach((nd, k) => {
-    const od = nd.dataset.k ? byKey.get(nd.dataset.k) : oldDets[k];
+  const oldRest = oldDets.filter((d) => !d.dataset.k);
+  let k = 0;
+  newDets.forEach((nd) => {
+    const od = nd.dataset.k ? byKey.get(nd.dataset.k) : oldRest[k++];
     if (od && od.className.split(' ')[0] === nd.className.split(' ')[0] && od.dataset.touched) {
       nd.open = od.open;
       nd.dataset.touched = '1';
@@ -2331,10 +2607,14 @@ function paintMessage(i) {
     // card makes the browser lay out its hidden output – a Claude Code turn of 70+ cards froze the screen for seconds on
     // every update (decision 258)
     const oldBoxes = new Map();
-    for (const [key, x] of scrollBoxes(old)) if (x.scrollTop || x.scrollLeft) oldBoxes.set(key, [x.scrollTop, x.scrollLeft]);
+    for (const { key, x, shut } of scrollBoxes(old)) {
+      const at = shut ? x._at : [x.scrollTop, x.scrollLeft];
+      if (at?.[0] || at?.[1]) oldBoxes.set(key, at);
+    }
     // a streaming reply is updated in place when it can be; otherwise the node is replaced
     const patched = patchStreaming(old, node);
     if (!patched) {
+      node._used = old._used; // (trimOld)
       keepCodeBoxes(old, node);
       // replacing the node takes away the element the browser's own scroll anchoring holds on to, and a finished
       // reply changes shape (its steps fold into one box, it becomes content-visibility:auto). If you are not at the
@@ -2356,9 +2636,11 @@ function paintMessage(i) {
     const nb = root.querySelector('.reasoning-body');
     if (ob && nb && (nb !== ob || atEnd)) nb.scrollTop = atEnd ? nb.scrollHeight : top;
     if (oldBoxes.size)
-      for (const [key, x] of scrollBoxes(root)) {
+      for (const { key, x, shut } of scrollBoxes(root)) {
         const at = oldBoxes.get(key);
-        if (at) [x.scrollTop, x.scrollLeft] = at;
+        if (!at) continue;
+        x._at = at;
+        if (!shut) [x.scrollTop, x.scrollLeft] = at;
       }
     return;
   }
@@ -2382,7 +2664,7 @@ new MutationObserver(() => {
 let swipe0 = null;
 messagesEl.addEventListener('touchstart', (e) => {
   const node = e.target.closest('.msg');
-  if (!node || e.target.closest('pre, .code-wrap, .tool-card, table')) return (swipe0 = null);
+  if (!node || e.target.closest('pre, .code-wrap, .tool-card, table, textarea, input, .math-block')) return (swipe0 = null);
   swipe0 = { node, x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() };
 }, { passive: true });
 messagesEl.addEventListener('touchend', (e) => {
@@ -2402,6 +2684,7 @@ messagesEl.addEventListener(
   'toggle',
   (e) => {
     if (!e.target.matches?.('details')) return;
+    if (e.target.open) fillFold(e.target); // opened by code, not by a tap
     e.target.dataset.touched = '1';
   },
   true,
@@ -2430,7 +2713,9 @@ messagesEl.addEventListener('click', (e) => {
 // the toggle event arrives a moment after the tap; a redraw in between (while a reply streams) must still know you opened it
 messagesEl.addEventListener('click', (e) => {
   const d = e.target.closest?.('summary')?.parentElement;
-  if (d?.tagName === 'DETAILS') d.dataset.touched = '1';
+  if (d?.tagName !== 'DETAILS') return;
+  fillFold(d); // what is in it is there when it opens
+  d.dataset.touched = '1';
 }, true);
 // code boxes: expand/collapse long code, toggle line wrapping (also works in sheets)
 function codeBoxClick(e) {
@@ -2567,4 +2852,4 @@ $('#html-sheet').addEventListener('transitionend', () => {
   if (!$('#html-sheet').classList.contains('open')) $('#html-frame').srcdoc = '';
 });
 
-export { changesCard, repaintMessage, updateLive, IMG_EXT, addGreeting, applyChatArt, closeArt, closeFind, contextNow, groupAvatar, messageNode, messagesEl, mimeOf, modelName, msgNode, openArt, openContextSheet, openFind, openHtmlPreview, appendMessage, reachMessage, renderMessages, rerenderLast, scrollBottom, setChatPersona, setStick, toolSubject, updateContextChip, updateHeader, wsBlobUrl, lazySrc };
+export { changesCard, repaintMessage, updateLive, IMG_EXT, addGreeting, applyChatArt, closeArt, closeFind, clearMessages, contextNow, groupAvatar, messageNode, messagesEl, mimeOf, modelName, msgNode, openArt, openContextSheet, openFind, openHtmlPreview, appendMessage, reachMessage, renderMessages, rerenderLast, scrollBottom, setChatPersona, following, setStick, toolSubject, updateContextChip, updateHeader, wsBlobUrl, lazySrc };

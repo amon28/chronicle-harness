@@ -2,16 +2,25 @@
 // - a warm engine (memory kept, cut or rolled back to a checkpoint) answers exactly as a cold one does (greedy);
 // - with the MTP head drafting, the greedy answer is the same as without it;
 // - a new message reads only that message; an edited one reads from the change; Stop stops, and the next turn works.
+#include "gemma_table.h"
 #include "llama_engine.h"
 #include "ggml.h"
 #include "gguf.h"
+#include "watch.h"
 
 #include <fcntl.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+#include <signal.h>
+#include <sys/resource.h>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
@@ -67,9 +76,849 @@ static std::string tiny_gguf(const char *name, bool ple, bool output) {
     return path;
 }
 
+// Gemma 4's per-layer table on the GPU and the NPU: copied into memory as before, or read from the file when asked. The
+// devices are stand-ins (gemma_table.h) that, as the real ones, take no mapped files. Last: they stay in the list
+static void table_checks() {
+#ifdef __GLIBC__
+    mallopt(M_MMAP_THRESHOLD, 1 << 20); // what is let go goes back at once, so a load's own memory can be told
+#endif
+    const double GB = 1073741824.0;
+    const auto near = [&](double bytes, double gb) { return std::abs(bytes / GB - gb) < 0.05; };
+    const size_t e2b = (size_t) (1.41 * GB), e2b_table = (size_t) (1.79 * GB), e4b = (size_t) (2.7 * GB), e4b_table = (size_t) (2.2 * GB);
+    CHECK(near(phone_need_bytes(e2b, 0, false), 2.12) && near(phone_need_bytes(e2b, e2b_table, false), 3.91), "an E2B on the GPU: 2.1 GB free with its table in the file, 3.9 GB with it copied");
+    CHECK(near(phone_need_bytes(e2b, 0, true), 3.82) && near(phone_need_bytes(e2b, e2b_table, true), 3.91), "on the NPU 3.8 and 3.9: that sum was measured with the copy");
+    CHECK(near(phone_need_bytes(e4b, 0, true), 6.4) && near(phone_need_bytes(e4b, e4b_table, true), 6.4), "an E4B on the NPU: 6.4 GB either way");
+    CHECK(phone_need_bytes(e2b, 0, false) == device_need_bytes(e2b, false), "a model without such a table needs what it did");
+    CHECK(near(phone_need_bytes(e2b, 0, true, e2b_table), 2.62) && near(phone_need_bytes(e4b, 0, true, e4b_table), 4.7), "on the NPU with the table in the file: 2.6 GB for an E2B (it asked for 3.8, and went to the CPU with 3.1 free), 4.7 for an E4B");
+    CHECK(phone_need_bytes(e2b, 0, true, 1) <= device_need_bytes(e2b, true), "never more than with the copy");
+
+    const char *dir = getenv("TMPDIR");
+    const std::string at = std::string(dir && *dir ? dir : "/tmp") + "/table-", with = at + "gemma.gguf", without = at + "plain.gguf";
+    CHECK(fake::write_gemma(with, 16384, 8, 256) && fake::write_gemma(without, 4096, 4, 0), "(two made-up Gemma 4 files)");
+    const double table_mb = 8.0 * 210 * 16384 / 1048576; // 26 MB
+    fake::add("Fake", "FakeGPU");
+    fake::add("HTP", "HTP0");
+    std::string chat;
+    for (int i = 0; i < 300; i++) chat += std::string(1, (char) ('a' + i * 7 % 26)) + (char) ('a' + i * 11 % 26) + (char) ('a' + i * 5 % 26) + " ";
+
+    struct Got { std::string info, text; double anon = 0; };
+    const auto run = [&](const std::string &path, bool npu, bool lazy, bool cpu = false) {
+        LoadOpts o;
+        o.gpu = !npu && !cpu;
+        o.npu = npu && !cpu;
+        o.lazy_table = lazy;
+        o.draft = 0;
+        o.n_ctx = 2048;
+        o.n_threads = 1; // the model is tiny: more threads only wait for each other
+        std::string err;
+        Got g;
+        malloc_trim(0); // what earlier checks let go but this process still holds would be used again, and not be seen
+        const double before = fake::rss_mb("RssAnon");
+        Engine *e = load(path, o, err);
+        if (!e) { printf("  %s\n", err.c_str()); return g; }
+        g.anon = fake::rss_mb("RssAnon") - before;
+        g.text = ask(e, {{"user", chat}}, 24).text;
+        g.info = info(e);
+        free_engine(e);
+        return g;
+    };
+    const auto in_file = [](const Got &g) { return g.info.find("\"tableInFile\":true") != std::string::npos; };
+    const auto on = [](const Got &g, const char *dev) { return g.info.find(std::string("\"backend\":\"") + dev + " (") != std::string::npos; };
+    run(with, false, false); // (what a first load leaves behind is not counted below)
+    for (bool npu : {false, true}) {
+        const char *dev = npu ? "npu" : "gpu";
+        const Got copied = run(with, npu, false), file = run(with, npu, true);
+        CHECK(on(copied, dev) && !in_file(copied), "%s, not asked: the table is copied, as before", dev);
+        CHECK(on(file, dev) && in_file(file) && file.info.find("word table read from the file") != std::string::npos, "%s, asked: the table stays in the file, and the engine says so", dev);
+        CHECK(copied.anon - file.anon > table_mb * 0.8, "%s: that much less memory of its own (%.0f MB copied, %.0f MB not; the table is %.0f MB)", dev, copied.anon, file.anon, table_mb);
+        CHECK(!file.text.empty() && file.text == copied.text, "%s: the same reply [%.40s]", dev, file.text.c_str());
+        // the device refuses the first buffer: once more, with the table copied
+        fake::fail_allocs = 1;
+        const Got again = run(with, npu, true);
+        CHECK(fake::fail_allocs == 0 && on(again, dev) && !in_file(again) && again.text == copied.text, "%s: a load that fails with it in the file is tried once more with it copied", dev);
+        fake::fail_allocs = 100;
+        CHECK(run(with, npu, true).info.find("\"backend\":\"cpu (") != std::string::npos, "%s: refused both ways, the CPU", dev);
+        fake::fail_allocs = 0;
+        const Got p0 = run(without, npu, false), p1 = run(without, npu, true);
+        CHECK(on(p1, dev) && !in_file(p1) && p1.text == p0.text && std::abs(p1.anon - p0.anon) < 4, "%s: a Gemma without such a table loads the same either way (%.0f and %.0f MB)", dev, p0.anon, p1.anon);
+    }
+    {
+        // decision 685: another thread count on the NPU, which reads with the reply's (decision 428)
+        LoadOpts o;
+        o.npu = true;
+        o.draft = 0;
+        o.n_ctx = 2048;
+        o.n_threads = 2;
+        o.n_threads_batch = 4;
+        std::string err;
+        Engine *e = load(with, o, err);
+        set_threads(e, 1, 4);
+        watch::threads.clear();
+        ask(e, {{"user", chat}}, 4);
+        const std::set<std::vector<int>> one = {{0, 1, 1}};
+        CHECK(info(e).find("\"backend\":\"npu (") != std::string::npos && watch::threads == one, "npu: another thread count without loading again, for reading too");
+        free_engine(e);
+    }
+    const Got c0 = run(with, false, false, true), c1 = run(with, false, true, true);
+    CHECK(c0.info == c1.info && c0.text == c1.text, "on the CPU nothing changes");
+    // the phone's memory, on the NPU: enough with the table in the file, too little with it copied
+    const std::string big = at + "big.gguf";
+    CHECK(fake::write_gemma(big, 16384, 8, 6144, true), "(a made-up Gemma 4 with a table of 0.6 GB)");
+    const size_t table = cpu_kept_bytes(big), there = (size_t) model_bytes(big) - table;
+    const double with_copy = phone_need_bytes(there, 0, true), left = phone_need_bytes(there, 0, true, table);
+    mem_available_said = (size_t) ((with_copy + left) / 2);
+    const std::string c = run(big, true, false).info, f = run(big, true, true).info;
+    CHECK(left < with_copy && c.find("too big for the NPU") != std::string::npos, "%.2f GB free, the table copied: too big for the NPU, it needs %.2f", mem_available_said / GB, with_copy / GB);
+    CHECK(f.find("\"backend\":\"npu (") != std::string::npos && f.find("\"tableInFile\":true") != std::string::npos, "the same memory, the table in the file: on the NPU, it needs %.2f", left / GB);
+    mem_available_said = (size_t) (left * 0.95);
+    CHECK(run(big, true, true).info.find("too big for the NPU") != std::string::npos, "less than that: the CPU, saying why");
+    mem_available_said = 0;
+    remove(big.c_str());
+    fake::mem_free = 1 << 20;
+    CHECK(run(with, false, true).info.find("too big for the GPU") != std::string::npos, "a device with too little memory: the CPU, saying why");
+    remove(with.c_str());
+    remove(without.c_str());
+}
+
+// The head is run as often as a request asks for guesses, not as often as it was loaded for (4, as the app does), and
+// the words and the guesses taken are those of before (draft_exact off). helper: a helper model, or "" for its own head
+static void count_checks(const std::string &path, const std::string &helper) {
+    LoadOpts o;
+    o.n_ctx = 1024;
+    o.n_threads = getenv("THREADS") ? atoi(getenv("THREADS")) : 2;
+    o.draft = 4;
+    o.draft_path = helper;
+    o.ngram = 16;
+    std::string err;
+    Engine *e = load(path, o, err);
+    CHECK(e && info(e).find("\"mtp\":true") != std::string::npos, "a model that guesses ahead, loaded for 4 %s", err.c_str());
+    if (!e) return;
+    struct Said { std::string text, figures; long runs = 0, set_ups = 0, drafted = 0, accepted = 0; };
+    const auto say = [&](bool exact, int n, const std::vector<ChatMsg> &c, int out, float temp = 0, int ngram = 0, bool side = false) {
+        GenOpts g;
+        g.draft = n;
+        g.draft_exact = exact;
+        g.temp = temp;
+        g.ngram = ngram;
+        g.max_out = out;
+        g.side = side;
+        g.seed = 7;
+        watch::head_runs = watch::set_ups = 0;
+        Said s;
+        s.figures = generate(e, c, g, [&](const std::string &x) { s.text += x; });
+        s.runs = watch::head_runs, s.set_ups = watch::set_ups, s.drafted = num(s.figures, "drafted"), s.accepted = num(s.figures, "accepted");
+        return s;
+    };
+    const auto same = [](const Said &a, const Said &b) { return !a.text.empty() && a.text == b.text && a.drafted == b.drafted && a.accepted == b.accepted; };
+    const std::vector<ChatMsg> talk = {{"user", "Explain in detail how a refrigerator works."}}, other = {{"user", "Name three rivers."}};
+    const std::vector<ChatMsg> copy = {{"user", "Repeat this exactly, but change the lighthouse to a windmill: The old lighthouse stood at the edge of the cliff, its white paint peeling in long strips after decades of salt wind."}};
+    for (int n = 1; n <= 4; n++) {
+        for (int kind = 0; kind < 3; kind++) { // the likeliest words, drawn words, and guesses from the chat as well
+            Said k[2];
+            for (int x = 0; x < 2; x++) say(x, n, other, 2), k[x] = say(x, n, kind == 2 ? copy : talk, 24, kind == 1 ? 0.8f : 0, kind == 2 ? 16 : 0);
+            const char *what = kind == 0 ? "the likeliest words" : kind == 1 ? "drawn words" : "a rewrite, with n-grams";
+            CHECK(same(k[0], k[1]), "%d ahead, %s: the same reply and guesses (%ld of %ld taken) as before", n, what, k[1].accepted, k[1].drafted);
+            CHECK(k[0].runs > 0 && k[1].runs * 4 == k[0].runs * n, "%d ahead, %s: the head ran %ld times, %ld before", n, what, k[1].runs, k[0].runs);
+        }
+    }
+    // the count changes from turn to turn, a side request comes between: the head goes on where it was
+    Said turns[2][5];
+    for (int x = 0; x < 2; x++) {
+        say(x, 4, other, 2);
+        std::vector<ChatMsg> c = talk;
+        const int counts[] = {4, 2, 1, 0, 3};
+        for (int t = 0; t < 5; t++) {
+            turns[x][t] = say(x, counts[t], c, 12, 0, t % 2 ? 16 : 0);
+            c.push_back({"assistant", turns[x][t].text});
+            c.push_back({"user", "Go on."});
+            if (t == 1) say(x, 1, other, 4, 0, 0, true);
+        }
+    }
+    // (not the same guesses: the n-gram map starts again with the count, so it may find others than one that remembers)
+    for (int t = 0; t < 5; t++) {
+        const Said &a = turns[0][t], &b = turns[1][t];
+        CHECK(!a.text.empty() && a.text == b.text && num(a.figures, "reused") == num(b.figures, "reused"), "a chat whose count changes, turn %d: the same reply, %ld tokens reused (%ld of %ld guesses taken, %ld of %ld before; the head ran %ld times, %ld before)", t + 1, num(b.figures, "reused"), b.accepted, b.drafted, a.accepted, a.drafted, b.runs, a.runs);
+        CHECK(b.runs <= a.runs, "and the head ran no more often");
+    }
+    CHECK(turns[1][3].runs == 0 && turns[1][3].set_ups == 0, "0 ahead: the head is not run, and not set up again");
+    // set up again only for another count
+    say(true, 2, talk, 4);
+    CHECK(say(true, 2, talk, 4).set_ups == 0 && say(true, 3, talk, 4).set_ups == 1 && say(true, 9, talk, 4).set_ups == 1 && say(true, 4, talk, 4).set_ups == 0, "set up again when the count changes, never for more than it was loaded for");
+    CHECK(say(false, 2, talk, 4).set_ups == 0, "switched off: never set up again");
+    // a set-up that fails: as it was before; that failing too, no guesses – the words stay the same
+    const Said good = say(true, 4, talk, 16);
+    say(true, 4, other, 2);
+    watch::fail_set_ups = 1;
+    const Said once = say(true, 2, talk, 16);
+    CHECK(once.text == good.text && once.set_ups == 2 && once.drafted > 0, "a set-up that fails: guessing goes on as it was [%ld guesses]", once.drafted);
+    say(true, 4, other, 2);
+    watch::fail_set_ups = 2;
+    const Said none = say(true, 2, talk, 16);
+    CHECK(none.text == good.text && none.drafted == 0 && watch::fail_set_ups == 0, "failing twice: the same reply without guesses");
+    CHECK(say(true, 3, talk, 16).text == good.text && info(e).find("\"mtp\":false") != std::string::npos, "and the next one too: the head is let go");
+    free_engine(e);
+}
+
+static std::string slurp(const std::string &p) {
+    std::string d;
+    if (FILE *f = fopen(p.c_str(), "rb")) {
+        char buf[65536];
+        for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;) d.append(buf, n);
+        fclose(f);
+    }
+    return d;
+}
+static bool spit(const std::string &p, const std::string &s) {
+    FILE *f = fopen(p.c_str(), "wb");
+    if (!f) return false;
+    const bool ok = fwrite(s.data(), 1, s.size(), f) == s.size();
+    return fclose(f) == 0 && ok;
+}
+
+// What goes wrong in the middle of things: a Stop, a failure or an exception at every single step, the app letting the
+// model go while it writes, a chat of exactly the model's length, a disk that fills up at any byte of a kept chat, kept
+// chats and models cut or damaged anywhere. After each: words said, no half files, and the next reply is the right one.
+// argv: model trouble folder [part…]: stop fail length switch unload disk broken lasting headless models (all of them)
+static void trouble_checks(const std::string &path, const std::string &dir, const std::vector<std::string> &parts) {
+    const auto want = [&](const char *p) {
+        const bool yes = parts.empty() || std::find(parts.begin(), parts.end(), p) != parts.end();
+        if (yes) printf("== %s\n", p);
+        return yes;
+    };
+    LoadOpts o;
+    o.n_ctx = 2048;
+    o.n_batch = 64; // many steps to stop at while a chat is read
+    o.n_threads = getenv("THREADS") ? atoi(getenv("THREADS")) : 2;
+    o.draft = 4;
+    std::string err;
+    const char *w[] = {"river", "stone", "walked", "slowly", "under", "the", "old", "bridge", "and", "found", "seven", "lanterns", "near", "a", "quiet", "door"};
+    const auto story = [&](unsigned r, int n) {
+        std::string t;
+        for (int i = 0; i < n; i++) r = r * 1103515245 + 12345, t += w[(r >> 16) & 15], t += i % 13 == 12 ? ". " : " ";
+        return t;
+    };
+    const auto has = [](const Turn &t, const char *what) { return t.figures.find(what) != std::string::npos; };
+    const auto names = [&](const std::string &d) {
+        std::string s;
+        if (FILE *p = popen(("ls '" + d + "' 2>/dev/null").c_str(), "r")) {
+            char b[256];
+            while (fgets(b, sizeof b, p)) s += b;
+            pclose(p);
+        }
+        return s;
+    };
+    const auto count = [&](const std::string &d) { const std::string n = names(d); return (int) std::count(n.begin(), n.end(), '\n'); };
+    const auto clear = [&](const std::string &d) { return system(("rm -rf '" + d + "'").c_str()) == 0; };
+    const auto open = [&](const LoadOpts &with) {
+        Engine *e = load(path, with, err);
+        if (!e) printf("load failed: %s\n", err.c_str()), exit(1);
+        return e;
+    };
+    const std::vector<ChatMsg> talk = {{"user", story(3, 150) + "\nContinue this story."}}, other = {{"user", "Name three rivers."}};
+    const bool slow = model_bytes(path) > 200000000; // fewer places are tried: a chat read again takes seconds
+    watch::room = 8ll << 30; // (as in "keep": not for this computer's disk to decide)
+
+    const bool stops = want("stop"), fails = want("fail");
+    if (stops || fails) {
+        Engine *e = open(o);
+        const bool head = info(e).find("\"mtp\":true") != std::string::npos;
+        const Turn right = ask(e, talk, 8);
+        ask(e, other, 1);
+        int all = 0, first = 0, read = 0; // read: the steps before the first guess or word
+        watch::on_run = [&](bool) {
+            if (watch::guessing && !read) read = all;
+            return all++, 0;
+        };
+        const std::string once = generate(e, talk, [] { GenOpts g; g.temp = 0; g.seed = 7; g.max_out = 8; g.draft = draft_for_test; return g; }(), [&](const std::string &) { if (!first) first = all; });
+        watch::on_run = nullptr;
+        if (!read) read = first - 1;
+        CHECK(first > 3 && all > first + 2 && !right.text.empty(), "(a reply in %d steps of the model%s, the first word after %d)", all, head ? " and its head" : "", first);
+        // what to do at step k, and what may come of it
+        // (ran: once the step was worked out, so that the model's memory is ahead of what the engine noted)
+        const auto each = [&](const char *what, bool ran, const std::function<int(bool)> &at, const std::function<bool(const Turn &, bool head, bool reading)> &fine) {
+            int bad = 0, next = 0, tried = 0;
+            for (int k = 0; k < all; k += slow ? 5 : 1, tried++) {
+                ask(e, other, 1); // (so that the chat is read again)
+                int n = 0;
+                bool hit = false, on_head = false;
+                (ran ? watch::on_ran : watch::on_run) = [&](bool h) { return n++ == k ? hit = true, on_head = h, at(h) : 0; };
+                const Turn t = ask(e, talk, 8);
+                watch::on_run = watch::on_ran = nullptr;
+                if (!hit) continue;
+                if (!fine(t, on_head, k < read) || right.text.compare(0, t.text.size(), t.text) != 0) {
+                    if (bad++ < 3) printf("  at step %d%s: [%s] %s\n", k, on_head ? " (the head)" : "", t.text.c_str(), t.figures.c_str());
+                }
+                const Turn a = ask(e, talk, 8);
+                if (a.text != right.text || has(a, "\"error\"") || num(a.figures, "generated") != num(right.figures, "generated")) {
+                    if (next++ < 3) printf("  after step %d%s: [%s], not [%s] %s\n", k, on_head ? " (the head)" : "", a.text.c_str(), right.text.c_str(), a.figures.c_str());
+                }
+            }
+            CHECK(bad == 0, "%s at %d of %d steps: said as it is, and nothing wrong written (%d wrong)", what, tried, all, bad);
+            CHECK(next == 0, "%s at %d of %d steps: the next reply is the right one (%d wrong)", what, tried, all, next);
+        };
+        if (stops) each("a Stop", false, [&](bool) { return cancel(e), 0; }, [&](const Turn &t, bool, bool) {
+            // (one that comes with the last step may find the reply finished)
+            return !has(t, "\"error\"") && (has(t, "\"stopped\":\"cancelled\"") || t.text == right.text);
+        });
+        if (fails) {
+            for (int rc : {1, -3}) {
+                const std::string what = rc == 1 ? "no room (1)" : "a step that fails once worked out (-3)";
+                each(what.c_str(), rc != 1, [&](bool) { return rc; }, [&](const Turn &t, bool on_head, bool reading) {
+                    if (reading) return has(t, "\"error\"") && t.text.empty();
+                    // the head that cannot guess costs nothing; one that cannot read along ends the reply, saying so
+                    if (on_head) return t.text == right.text || has(t, "the MTP head failed");
+                    return has(t, rc == 1 ? "ran out of room" : "could not work out the next word");
+                });
+            }
+            // an exception (no memory left) in another chat or in a request beside this one: its words, and the chat goes on
+            int bad = 0;
+            for (int i = 0; i < 10; i++) {
+                const int k = std::vector<int>{0, 1, first - 1, first, first + 1}[(size_t) i / 2];
+                ask(e, talk, 8);
+                GenOpts g;
+                g.temp = 0;
+                g.max_out = 8;
+                g.side = i % 2 == 0;
+                int n = 0;
+                watch::on_ran = [&](bool) { if (n++ == k) throw std::bad_alloc(); return 0; };
+                const std::string f = generate(e, {{"user", story(77, 90) + "\nGive it a title."}}, g, [](const std::string &) {});
+                watch::on_ran = nullptr;
+                watch::guessing = watch::reading_along = false;
+                const Turn a = ask(e, talk, 8);
+                if (f.find("\"error\":\"") == std::string::npos || a.text != right.text) bad++, printf("  thrown at step %d: %s, then [%s] %s\n", k, f.c_str(), a.text.c_str(), a.figures.c_str());
+            }
+            CHECK(bad == 0, "no memory left in the middle of another request: said, and the chat's next reply is right (%d wrong)", bad);
+        }
+        free_engine(e);
+    }
+
+    if (want("length")) {
+        LoadOpts s = o;
+        s.n_ctx = 256;
+        Engine *e = open(s);
+        const std::vector<ChatMsg> c = {{"user", story(4, 60) + "\nNow count from 1 to 200, one number after another: 1, 2, 3"}};
+        const long p = num(ask(e, c, 1).figures, "prompt"), room = 256 - p;
+        CHECK(p > 60 && room > 40, "(a chat of %ld tokens in a model that holds 256)", p);
+        for (int d : {0, 1, 4}) {
+            GenOpts g;
+            g.temp = 0;
+            g.draft = d;
+            g.max_out = (int) room;
+            std::string text;
+            long most = 0;
+            const std::string f = generate(e, c, g, [&](const std::string &x) { text += x; });
+            most = num(f, "generated");
+            CHECK(f.find("\"error\"") == std::string::npos && f.find("\"stopped\":\"length\"") != std::string::npos && most >= room - 1, "%d ahead: the chat and its reply fill the model to the last place (%ld and %ld words) %s", d, p, most, f.c_str());
+            g.max_out = (int) room + 1;
+            const std::string far = generate(e, c, g, [](const std::string &) {});
+            CHECK(far.find("\"tooLong\":true") != std::string::npos, "%d ahead: one more is refused as too long", d);
+            CHECK(ask(e, other, 6).text == [&] { Engine *n = open(s); const Turn t = ask(n, other, 6); free_engine(n); return t.text; }(), "%d ahead: and the next chat is answered as by a fresh engine", d);
+        }
+        free_engine(e);
+    }
+
+    if (want("switch")) {
+        // guess-count switched between two replies, each time with another count, a Stop and a side request in between
+        Engine *e = open(o), *still = open(o);
+        std::vector<ChatMsg> c = talk;
+        const int counts[] = {4, 2, 3, 1, 0, 4};
+        for (int t = 0; t < 6; t++) {
+            GenOpts g;
+            g.temp = 0;
+            g.max_out = 10;
+            g.draft = counts[t];
+            g.draft_exact = t % 2;
+            std::string a, b, stopped;
+            int n = 0;
+            generate(e, c, g, [&](const std::string &x) { stopped += x; if (++n == 3) cancel(e); }); // stopped, then asked again
+            g.draft_exact = !g.draft_exact;
+            GenOpts s = g;
+            s.side = true;
+            s.draft = 1 + t % 4;
+            generate(e, other, s, [](const std::string &) {});
+            const std::string f = generate(e, c, g, [&](const std::string &x) { a += x; });
+            g.draft = 0;
+            generate(still, c, g, [&](const std::string &x) { b += x; });
+            CHECK(!a.empty() && a == b && b.compare(0, stopped.size(), stopped) == 0 && f.find("\"error\"") == std::string::npos, "the switch flipped, reply %d (%d ahead): as without guesses [%s] [%s]", t + 1, counts[t], a.c_str(), b.c_str());
+            c.push_back({"assistant", b});
+            c.push_back({"user", "Go on."});
+        }
+        free_engine(e), free_engine(still);
+    }
+
+    const std::vector<ChatMsg> A = {{"user", story(21, 470) + "\nContinue this story."}}, B = {{"user", story(22, 60) + "\nName one thing in it."}};
+    if (want("unload")) {
+        CHECK(clear(dir), "(an empty folder)");
+        Engine *e = open(o);
+        const Turn a = ask(e, A, 8), b = ask(e, B, 4);
+        ask(e, A, 8);
+        keep_in(e, dir);
+        // a Stop while the chat before is being written to the disk: the new request stops, what is written is whole
+        watch::on_save = [&] { cancel(e); };
+        const Turn cut = ask(e, B, 4);
+        watch::on_save = nullptr;
+        CHECK(has(cut, "\"stopped\":\"cancelled\"") && cut.text.empty() && count(dir) == 2, "a Stop while a chat is kept: the reply does not begin, the chat is kept (%d files)", count(dir));
+        CHECK(ask(e, B, 4).text == b.text, "and the next reply is right");
+        Turn back = ask(e, A, 8);
+        CHECK(has(back, "broughtBack") && back.text == a.text, "and the kept chat comes back whole [%s] [%s]", back.text.c_str(), a.text.c_str());
+        // the app closed while the model writes: LlamaPlugin.java's order (Stop from another thread, then keep and free where
+        // the reply ran), at several moments; and somebody keeps pressing Stop until the model is gone
+        std::vector<ChatMsg> A2 = A;
+        A2.push_back({"assistant", a.text});
+        A2.push_back({"user", story(23, 150) + "\nAnd then?"});
+        const Turn right = ask(e, A2, 8);
+        free_engine(e);
+        int bad = 0;
+        for (int ms : {0, 30, 120, 400, 900}) {
+            clear(dir);
+            Engine *x = open(o);
+            keep_in(x, dir);
+            ask(x, A, 4);
+            std::atomic<bool> going{false}, gone{false};
+            std::thread writer([&] {
+                going = true;
+                ask(x, A2, 400);
+                keep(x); // release(): a Stop may still come while it writes
+                gone = true;
+            });
+            while (!going) std::this_thread::yield();
+            std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+            const auto t0 = std::chrono::steady_clock::now();
+            while (!gone) cancel(x), std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            const double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            writer.join();
+            free_engine(x);
+            const int n = count(dir);
+            x = open(o);
+            keep_in(x, dir);
+            const Turn t = ask(x, A2, 8);
+            if (n != 2 || t.text != right.text || !has(t, "broughtBack") || waited > 20) bad++, printf("  after %d ms: %d files, %.1f s to stop, [%s] not [%s] %s\n", ms, n, waited, t.text.c_str(), right.text.c_str(), t.figures.c_str());
+            free_engine(x);
+        }
+        CHECK(bad == 0, "the model let go while it reads or writes: the chat is kept, comes back, and goes on right (%d of 5 wrong)", bad);
+    }
+
+    if (want("disk")) {
+        CHECK(clear(dir), "(an empty folder)");
+        Engine *e = open(o);
+        keep_in(e, dir);
+        ask(e, A, 4);
+        CHECK(keep(e) && count(dir) == 2, "a chat is kept");
+        const std::string before = names(dir), chat = before.substr(0, before.find('\n'));
+        const std::string copy = slurp(dir + "/" + chat);
+        std::vector<ChatMsg> A2 = A;
+        A2.push_back({"assistant", "Yes."});
+        A2.push_back({"user", story(24, 60) + "\nAnd then?"});
+        const Turn right = ask(e, A2, 8);
+        const long long mem = (long long) watch::saved, small = (long long) copy.size();
+        int bad = 0, tries = 0;
+        const auto full = [&](const char *where, long long at) {
+            tries++;
+            const bool said = keep(e);
+            watch::disk_left = watch::after_memory = -1;
+            watch::fail_flushes = 0;
+            if (said || names(dir) != before || slurp(dir + "/" + chat) != copy) bad++, printf("  full %lld bytes into %s: %s, the folder has %s", at, where, said ? "said to be kept" : "not kept", names(dir).c_str());
+        };
+        for (long long at : {0ll, 4ll, 100ll, 5000ll, mem / 2, mem - 1}) watch::disk_left = at, full("the memory's file", at);
+        for (long long at : {0ll, 7ll, 8ll, 100ll, small / 3, small / 2, small - 1}) watch::after_memory = at, full("the chat's file", at);
+        watch::fail_flushes = 1, full("the chat's file, seen at its end only", 0);
+        CHECK(bad == 0, "the disk full at %d places of a save: not said to be kept, no half file, the copy from before untouched (%d wrong)", tries, bad);
+        CHECK(ask(e, A2, 8).text == right.text, "the chat in memory goes on");
+        CHECK(keep(e) && count(dir) == 2 && names(dir) != before, "and with room again it is kept, in place of the one before");
+        free_engine(e);
+        e = open(o);
+        keep_in(e, dir);
+        const Turn t = ask(e, A2, 8);
+        CHECK(has(t, "broughtBack") && t.text == right.text, "and comes back");
+        free_engine(e);
+    }
+
+    if (want("broken")) {
+        o.n_batch = 512; // (read again some fifty times)
+        CHECK(clear(dir), "(an empty folder)");
+        Engine *e = open(o);
+        const Turn right = ask(e, A, 4);
+        keep_in(e, dir);
+        CHECK(keep(e) && count(dir) == 2, "a chat is kept");
+        const std::string all = names(dir), base = dir + "/" + all.substr(0, all.find('.'));
+        const std::string chat = slurp(base + ".chat"), mem = slurp(base + ".mem");
+        keep_in(e, "");
+        const auto put = [&](const std::string &c, const std::string &m) { return clear(dir) && system(("mkdir -p '" + dir + "'").c_str()) == 0 && spit(base + ".chat", c) && spit(base + ".mem", m); };
+        const auto tried = [&](const std::string &what, const std::string &c, const std::string &m, bool never) {
+            keep_in(e, "");
+            ask(e, other, 1);
+            if (!put(c, m)) return printf("  (could not be written)\n"), 1;
+            keep_in(e, dir);
+            const Turn t = ask(e, A, 4);
+            const bool back = has(t, "broughtBack");
+            // (with another word in its list it is another chat: left alone, not thrown away)
+            // whatever is brought back gives the right words: other bytes are told by the checksums, and so is a cut (decision 690)
+            if (has(t, "\"error\"") || num(t.figures, "generated") < 1 || (never && (back || count(dir) != 0)) || (what != "whole" && back) || t.text != right.text) return printf("  %s: [%s] %s, %d files left\n", what.c_str(), t.text.c_str(), t.figures.c_str(), count(dir)), 1;
+            return 0;
+        };
+        CHECK(put(chat, mem) && tried("whole", chat, mem, false) == 0 && count(dir) == 2, "whole: read");
+        {
+            std::string m = mem;
+            std::fill(m.begin() + (long) (m.size() / 2 / 4096 * 4096), m.begin() + (long) (m.size() / 2 / 4096 * 4096 + 65536), '\0');
+            CHECK(tried("no checksums", chat.substr(0, chat.size() - 16), mem, true) + tried("no checksums, and a hole", chat.substr(0, chat.size() - 16), m, true) == 0, "without its checksums: cut off, thrown away");
+        }
+        int bad = 0, n = 0;
+        // what a power cut leaves: the right size, pages of it never written
+        for (int i = 0; i < 8; i++) {
+            std::string m = mem;
+            const size_t from = m.size() * (size_t) (2 * i + 1) / 16 / 4096 * 4096;
+            std::fill(m.begin() + (long) from, m.begin() + (long) std::min(from + (i % 2 ? 4096 : 65536), m.size()), '\0');
+            n++, bad += tried("a hole in the memory's file at " + std::to_string(from), chat, m, true);
+        }
+        CHECK(bad == 0, "%d kept chats of the right size with a hole: each thrown away, and the chat read again (%d wrong)", n, bad);
+        bad = n = 0;
+        std::vector<size_t> cuts = {0, 7, 8, 12, 16, chat.size() - 1};
+        for (int i = 1, m = slow ? 2 : 8; i < m; i++) cuts.push_back(chat.size() * (size_t) i / (size_t) m);
+        for (size_t at : cuts) n++, bad += tried("the chat's file cut at " + std::to_string(at), chat.substr(0, at), mem, true);
+        for (size_t at : {(size_t) 0, (size_t) 3, (size_t) 12, mem.size() / 2, mem.size() - 1}) n++, bad += tried("the memory's file cut at " + std::to_string(at), chat, mem.substr(0, at), true);
+        n += 2, bad += tried("the memory's file never written out", chat, std::string(mem.size(), '\0'), true) + tried("the chat's file never written out", std::string(chat.size(), '\0'), mem, true);
+        CHECK(bad == 0, "%d cut kept chats: each thrown away, and the chat read again (%d wrong)", n, bad);
+        // changed bytes: no length or count in them is believed
+        unsigned r = 372;
+        const auto rnd = [&](size_t m) { return r = r * 1103515245 + 12345, (size_t) (r >> 8) % m; };
+        bad = 0, n = slow ? 6 : 24;
+        const size_t lists = 8 + 8 + *(const uint64_t *) (chat.data() + 8); // past the key: the lists, their lengths first
+        for (int i = 0; i < n; i++) {
+            std::string c = chat, m = mem;
+            std::string &s = i % 3 == 2 ? m : c;
+            const size_t from = i % 3 == 0 ? lists : 0, until = i % 3 == 2 ? (i % 2 ? (size_t) 3000 : (size_t) 64) : s.size();
+            const size_t at = from + rnd(std::min(until, s.size()) - from);
+            if (i % 2) s[at] = (char) (s[at] ^ (1 << rnd(8)));
+            else for (size_t k = at; k < at + 8 && k < s.size(); k++) s[k] = (char) 0xff;
+            bad += tried(std::string(i % 3 == 2 ? "the memory's" : "the chat's") + " file changed at " + std::to_string(at), c, m, false);
+        }
+        // the lengths themselves: of its key, its vision file's name, its words and its checkpoints
+        const size_t words = lists + 8 + *(const uint64_t *) (chat.data() + lists);
+        for (size_t at : {(size_t) 8, lists, words, words + 8 + 4 * *(const uint64_t *) (chat.data() + words)}) {
+            std::string c = chat;
+            c.replace(at, 8, std::string(8, (char) 0xff));
+            n++, bad += tried("a length of the chat's file, at " + std::to_string(at), c, mem, true);
+        }
+        // what only the chat file's own checksum tells: where the memory begins, a figure no list or length depends on
+        {
+            std::string c = chat;
+            const size_t points = words + 8 + 4 * *(const uint64_t *) (chat.data() + words), begins = points + 8 + 8 * *(const uint64_t *) (chat.data() + points);
+            c[begins] = (char) (c[begins] ^ 1);
+            CHECK(tried("where the memory begins", c, mem, true) == 0, "another figure in the chat's file: thrown away");
+        }
+        CHECK(bad == 0, "%d damaged kept chats: read again, never used, never an error (%d wrong)", n, bad);
+        free_engine(e);
+    }
+
+    if (want("lasting")) {
+        // decision 690. The order a power cut or a crash of the phone cannot undo, two engines in one process, an older copy
+        // behind a broken one, and what an app that ended in the middle left behind
+        o.n_batch = 512;
+        const auto at = [&](const std::string &dir, const char *end) { // the newest file with this ending, or "-"
+            const std::string all = names(dir), e = std::string(end) + "\n";
+            const size_t i = all.rfind(e);
+            if (i == std::string::npos) return std::string("-");
+            const size_t from = all.rfind('\n', i);
+            return all.substr(from == std::string::npos ? 0 : from + 1, i - (from == std::string::npos ? 0 : from + 1));
+        };
+        std::vector<ChatMsg> A2 = A, A3;
+        A2.push_back({"assistant", "Yes."});
+        A2.push_back({"user", story(24, 60) + "\nAnd then?"});
+        A3 = A2;
+        A3.push_back({"assistant", "No."});
+        A3.push_back({"user", "The end?"});
+        CHECK(clear(dir), "(an empty folder)");
+        Engine *e = open(o);
+        const Turn right = ask(e, A3, 4);
+        ask(e, other, 1);
+        keep_in(e, dir);
+        ask(e, A, 1);
+        CHECK(keep(e) && count(dir) == 2, "a chat is kept");
+        const std::string old = at(dir, ".chat");
+        ask(e, A2, 1);
+        // each of the three waits for the storage fails once: the copy from before stays, nothing else does
+        const std::string before = names(dir);
+        int bad = 0, syncs = 0;
+        for (int k = 1; k <= 3; k++) {
+            watch::steps.clear();
+            watch::fail_sync = k;
+            const bool said = keep(e);
+            if (said || watch::fail_sync || names(dir) != before) bad++, printf("  the %d. fsync fails: said %d, left %s\n", k, said, names(dir).c_str());
+            watch::fail_sync = 0;
+        }
+        CHECK(bad == 0, "the storage does not take it: not kept, and the copy from before is untouched (%d of 3 wrong)", bad);
+        // the memory's file gone just as the new name is there ("Clear cache")
+        watch::on_step = [&](const std::string &s) { if (s.rfind("name ", 0) == 0) remove((dir + "/" + s.substr(5, s.find('.') - 5) + ".mem").c_str()); };
+        CHECK(!keep(e) && names(dir) == before, "half of the new copy is gone: the one from before stays");
+        watch::on_step = nullptr;
+        // no memory left in the middle of it
+        watch::on_step = [&](const std::string &s) { if (s.rfind("write ", 0) == 0) watch::on_step = nullptr, throw std::bad_alloc(); };
+        CHECK(!keep(e) && !watch::on_step && names(dir) == before, "an exception in a save: nothing new stays, the one from before does");
+        watch::on_step = nullptr;
+        watch::steps.clear();
+        CHECK(keep(e) && count(dir) == 2, "then it is kept");
+        const std::string now = at(dir, ".chat"), folder = dir.substr(dir.rfind('/') + 1);
+        const std::vector<std::string> order = {"write " + now + ".mem", "sync " + now + ".mem", "sync " + now + ".part", "name " + now + ".chat", "sync " + folder, "drop " + old + ".chat", "drop " + old + ".mem"};
+        for (auto &s : watch::steps) syncs += s.rfind("sync ", 0) == 0, printf("  %s\n", s.c_str());
+        CHECK(watch::steps == order, "both files and the folder are on the storage before the old copy goes (%d waits)", syncs);
+        free_engine(e);
+
+        // two engines (the screen made anew): the new one looks for a copy while the old one saves, at every step of it
+        bad = 0;
+        const char *moments[] = {"write", "sync", "name"};
+        for (const char *moment : moments) {
+            clear(dir);
+            Engine *a = open(o), *b = open(o);
+            keep_in(a, dir), keep_in(b, dir);
+            ask(a, A, 1), keep(a), ask(a, A2, 1);
+            std::thread other_one;
+            Turn t;
+            std::atomic<bool> done{false}, early{false};
+            watch::on_step = [&](const std::string &s) {
+                if (s.rfind(moment, 0) != 0) return;
+                watch::on_step = nullptr;
+                other_one = std::thread([&] { t = ask(b, A3, 4); done = true; });
+                for (int i = 0; i < 100 && !done; i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                early = done.load();
+            };
+            const bool said = keep(a);
+            watch::on_step = nullptr;
+            if (other_one.joinable()) other_one.join();
+            if (!said || early || count(dir) != 2 || !has(t, "broughtBack") || t.text != right.text || num(t.figures, "prompt") - num(t.figures, "reused") > 60)
+                bad++, printf("  at \"%s\": said kept %d, left %s  the other: [%s] %s\n", moment, said, names(dir).c_str(), t.text.c_str(), t.figures.c_str());
+            free_engine(a), free_engine(b);
+        }
+        CHECK(bad == 0, "another engine looks while one saves: it waits, and goes on from the new copy (%d of 3 wrong)", bad);
+        {
+            Engine *a = open(o);
+            keep_in(a, dir);
+            ask(a, A, 1);
+            std::thread t;
+            watch::on_step = [&](const std::string &s) {
+                if (s.rfind("sync", 0) != 0) return;
+                watch::on_step = nullptr;
+                t = std::thread([&] { forget_kept(dir); });
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            };
+            keep(a);
+            watch::on_step = nullptr;
+            if (t.joinable()) t.join();
+            CHECK(count(dir) == 0, "a chat deleted while another engine saves: nothing is left of it (%d files)", count(dir));
+            // the same just before it writes: without the lock nothing was there to delete yet
+            ask(a, B, 1), ask(a, A2, 1);
+            CHECK(clear(dir) && system(("mkdir -p '" + dir + "'").c_str()) == 0 && spit(dir + "/1.part", "half"), "(a save about to begin)");
+            watch::on_step = [&](const std::string &s) {
+                if (s != "drop 1.part") return;
+                watch::on_step = nullptr;
+                t = std::thread([&] { forget_kept(dir); });
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            };
+            const bool said = keep(a), asked = !watch::on_step;
+            watch::on_step = nullptr;
+            if (t.joinable()) t.join();
+            CHECK(said && asked && count(dir) == 0, "and as it begins: nothing either (%d files)", count(dir));
+            free_engine(a);
+        }
+
+        // letting the model go: the files are written, the model goes, and only then the storage is waited for
+        {
+            clear(dir);
+            Engine *a = open(o);
+            keep_in(a, dir);
+            ask(a, A, 1), keep(a);
+            const std::string was = at(dir, ".chat"), end = dir + "-ended";
+            ask(a, A2, 1);
+            Engine *b = open(o); // (another screen's)
+            keep_in(b, dir);
+            watch::steps.clear();
+            Keeping *k = keep_begin(a);
+            const auto half = watch::steps;
+            free_engine(a);
+            CHECK(k && half.size() == 1 && half[0].rfind("write ", 0) == 0 && count(dir) == 4 && names(dir).find(was + ".chat") != std::string::npos, "the half that needs the model waits for no storage, and the copy from before is there");
+            CHECK(clear(end) && system(("cp -a '" + dir + "' '" + end + "'").c_str()) == 0, "(the app ends here)");
+            Turn t;
+            std::atomic<bool> done{false};
+            std::thread look([&] { t = ask(b, A3, 4); done = true; });
+            std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+            const bool early = done;
+            const bool said = keep_end(k);
+            look.join();
+            CHECK(said && !early && count(dir) == 2 && names(dir).find(was) == std::string::npos, "the other half: kept, in place of the one before");
+            CHECK(has(t, "broughtBack") && t.text == right.text && num(t.figures, "prompt") - num(t.figures, "reused") <= 60, "another engine waited for it, and goes on from it");
+            free_engine(b);
+            b = open(o);
+            keep_in(b, end);
+            CHECK(count(end) == 2 && names(end).find(was + ".chat") != std::string::npos, "ended between the halves: the next start has the copy from before and nothing else");
+            t = ask(b, A3, 4);
+            CHECK(has(t, "broughtBack") && t.text == right.text, "and goes on from it");
+            free_engine(b);
+            clear(end);
+        }
+
+        // the newest copy is broken, an older one of the same chat is whole (ended between the new name and the old one's end)
+        clear(dir);
+        e = open(o);
+        keep_in(e, dir);
+        ask(e, A, 1), keep(e);
+        const std::string first = dir + "/" + at(dir, ".chat"), c1 = slurp(first + ".chat"), m1 = slurp(first + ".mem");
+        ask(e, A2, 1), keep(e);
+        free_engine(e);
+        const std::string second = dir + "/" + at(dir, ".chat"), c2 = slurp(second + ".chat"), m2 = slurp(second + ".mem");
+        CHECK(second != first && spit(second + ".mem", std::string(slurp(second + ".mem").size(), '\0')) && spit(first + ".chat", c1) && spit(first + ".mem", m1), "(the newest broken, an older one beside it)");
+        e = open(o);
+        keep_in(e, dir);
+        const Turn t = ask(e, A3, 4);
+        CHECK(has(t, "broughtBack") && num(t.figures, "reused") > 200 && t.text == right.text && count(dir) == 2, "the older one is used in the same turn (%ld of %ld not read again)", num(t.figures, "reused"), num(t.figures, "prompt"));
+        free_engine(e);
+
+        // two whole copies, and what is not their fault: too many files open, or llama.cpp cannot take the memory now
+        clear(dir);
+        CHECK(system(("mkdir -p '" + dir + "'").c_str()) == 0 && spit(first + ".chat", c1) && spit(first + ".mem", m1) && spit(second + ".chat", c2) && spit(second + ".mem", m2), "(two whole copies)");
+        const std::string both = names(dir);
+        const auto fresh = [&] {
+            Engine *x = open(o);
+            keep_in(x, dir);
+            const Turn t = ask(x, A3, 4);
+            free_engine(x);
+            return t;
+        };
+        for (const std::string &what : {std::string(".chat"), second.substr(second.rfind('/')) + ".chat", std::string(".mem")}) {
+            watch::fail_open = what;
+            const Turn t = fresh();
+            watch::fail_open.clear();
+            CHECK(t.text == right.text && names(dir) == both, "%s cannot be opened now: nothing is thrown away", what.c_str());
+        }
+        watch::fail_loads = 9, watch::loads = 0;
+        const Turn cannot = fresh();
+        watch::fail_loads = 0;
+        CHECK(cannot.text == right.text && watch::loads == 1 && names(dir) == both, "llama.cpp cannot take a whole copy: no other is tried (%d), and nothing thrown away", watch::loads);
+        CHECK(has(fresh(), "broughtBack"), "and the next time it can");
+
+        // left behind: seen at the first load, not at the next long chat. (a folder no engine of this process had yet)
+        const std::string d2 = dir + "-left", link = d2 + "-model.gguf";
+        clear(d2), remove(link.c_str());
+        CHECK(symlink(path.c_str(), link.c_str()) == 0, "(another model)");
+        e = load(link, o, err);
+        keep_in(e, dir);
+        clear(dir);
+        ask(e, B, 1), ask(e, A, 1), keep(e);
+        free_engine(e);
+        remove(link.c_str()); // deleted
+        const std::string gone = at(dir, ".chat");
+        CHECK(system(("mkdir -p '" + d2 + "' && mv '" + dir + "/" + gone + "'.* '" + d2 + "'").c_str()) == 0, "(its chat)");
+        e = open(o);
+        keep_in(e, dir);
+        ask(e, A, 1), keep(e);
+        free_engine(e);
+        const std::string good = at(dir, ".chat");
+        CHECK(good != gone && system(("mv '" + dir + "/" + good + "'.* '" + d2 + "'").c_str()) == 0 && spit(d2 + "/1700000000000000.mem", "half") && spit(d2 + "/1700000000000001.part", "half") && spit(d2 + "/note", "x"), "(and half files, a whole chat, a file that is not its own)");
+        e = open(o);
+        keep_in(e, d2);
+        CHECK(names(d2) == good + ".chat\n" + good + ".mem\nnote\n", "after the first load only what is of use is there: %s", names(d2).c_str());
+        CHECK(has(ask(e, A2, 1), "broughtBack"), "and it still is");
+        spit(d2 + "/1700000000000000.mem", "half");
+        keep_in(e, d2);
+        CHECK(count(d2) == 4, "looked at once in a process");
+        free_engine(e);
+        clear(d2);
+    }
+
+    if (want("headless")) {
+        // the head is let go when it cannot be set up again: the chat kept then has nothing of the head's, and is read by
+        // an engine that has one
+        CHECK(clear(dir), "(an empty folder)");
+        Engine *e = open(o);
+        if (info(e).find("\"mtp\":true") == std::string::npos) {
+            printf("  (a model without a head: nothing to check)\n");
+        } else {
+            const Turn right = ask(e, A, 24);
+            free_engine(e);
+            e = open(o);
+            keep_in(e, dir);
+            GenOpts g;
+            g.temp = 0;
+            g.draft = 2;
+            g.max_out = 4;
+            watch::fail_set_ups = 2;
+            generate(e, A, g, [](const std::string &) {});
+            CHECK(info(e).find("\"mtp\":false") != std::string::npos && keep(e), "kept by an engine whose head was let go");
+            free_engine(e);
+            e = open(o);
+            keep_in(e, dir);
+            const Turn t = ask(e, A, 24);
+            CHECK(t.text == right.text && !has(t, "\"error\"") && !has(t, "failed"), "read by one with its head: the same reply, no error [%s] [%s] %s", t.text.c_str(), right.text.c_str(), t.figures.c_str());
+            printf("  guesses taken: %ld of %ld, %ld of %ld when the head read the chat itself\n", num(t.figures, "accepted"), num(t.figures, "drafted"), num(right.figures, "accepted"), num(right.figures, "drafted"));
+        }
+        free_engine(e);
+    }
+
+    if (want("models")) {
+        // a model file that is cut off (a download that stopped, a full disk): refused with a reason, whatever is missing
+        CHECK(clear(dir) && system(("mkdir -p '" + dir + "'").c_str()) == 0, "(an empty folder)");
+        const std::string p = dir + "/cut.gguf";
+        CHECK(fake::write_gemma(p, 1024, 2, 128), "(a made-up Gemma 4)");
+        const std::string whole = slurp(p);
+        LoadOpts s = o;
+        s.n_ctx = 256;
+        s.draft = 0;
+        Engine *e = load(p, s, err);
+        CHECK(e != nullptr, "whole: it loads %s", err.c_str());
+        free_engine(e);
+        int bad = 0, n = 0;
+        std::vector<size_t> cuts = {0, 3, 4, 8, 16, 24, 100, whole.size() - 1, whole.size() - 40, whole.size() - 5000};
+        for (int i = 1; i < 24; i++) cuts.push_back(whole.size() * (size_t) i / 24);
+        for (size_t at : cuts) {
+            n++;
+            err.clear();
+            if (!spit(p, whole.substr(0, at))) bad++;
+            if (Engine *x = load(p, s, err)) bad++, printf("  cut at %zu of %zu: loaded\n", at, whole.size()), free_engine(x);
+            else if (err.empty()) bad++, printf("  cut at %zu: no reason given\n", at);
+        }
+        CHECK(bad == 0, "%d cut models: each refused, with a reason (%d wrong)", n, bad);
+    }
+    clear(dir);
+}
+
+// Another thread count in the model's settings, set on the model in memory (decision 685): then every run of the model and
+// of its head has the threads it has after a load with that count, the words are the same, and the chat is not read again
+static void thread_checks(const std::string &path, const LoadOpts &o) {
+    LoadOpts few = o, many = o;
+    few.n_threads = 1, few.n_threads_batch = 2;
+    many.n_threads = 3, many.n_threads_batch = 4;
+    std::string err;
+    std::vector<ChatMsg> c = {{"user", "Name three rivers, and say one thing about each of them."}};
+    const auto counts = [&](Engine *x, Turn &t) {
+        watch::threads.clear();
+        t = ask(x, c, 8);
+        return watch::threads;
+    };
+    Engine *x = load(path, few, err), *y = load(path, many, err);
+    if (!x || !y) { CHECK(false, "load: %s", err.c_str()); return; }
+    Turn a, b, a2, b2;
+    const auto before = counts(x, a), fresh = counts(y, b);
+    c.push_back({"assistant", a.text});
+    c.push_back({"user", "And one more?"});
+    set_threads(x, 3, 4);
+    const auto after = counts(x, a2);
+    counts(y, b2);
+    const auto has = [](const std::set<std::vector<int>> &s, int head, int w, int r) { return s.count({head, w, r}) > 0; };
+    CHECK(has(before, 0, 1, 2) && has(before, 0, 1, 1) && !has(before, 0, 3, 4), "the model reads and writes with the threads it was loaded with");
+    CHECK(has(after, 0, 3, 4) && has(after, 0, 3, 3) && after == fresh, "another thread count without loading again: every run as after a load with it (its head's too: %s)", has(after, 1, 3, 3) ? "yes" : "it has none");
+    CHECK(a.text == b.text && a2.text == b2.text && !a2.text.empty(), "the same words as after a load [%.40s]", a2.text.c_str());
+    CHECK(num(a2.figures, "reused") > 10 && num(a2.figures, "reused") == num(b2.figures, "reused"), "the chat is not read again (%ld of %ld)", num(a2.figures, "reused"), num(a2.figures, "prompt"));
+    free_engine(x);
+    free_engine(y);
+}
+
 int main(int argc, char **argv) {
-    if (argc < 2) { fprintf(stderr, "usage: engine_test model.gguf\n"); return 2; }
+    if (argc < 2) { fprintf(stderr, "usage: engine_test model.gguf | --table\n"); return 2; }
+    setvbuf(stdout, nullptr, _IOLBF, 0); // each line as it comes, also into a file
     init_backends("");
+    if (std::string(argv[1]) == "--table") { // these need no model
+        table_checks();
+        printf(failures ? "\n%d FAILED\n" : "\nALL PASSED\n", failures);
+        return failures ? 1 : 0;
+    }
     const std::string path = argv[1];
     {
         // decision 428: a model is split across NPU sessions of about 2.5 GB of weights each, never more than there are
@@ -116,14 +965,86 @@ int main(int argc, char **argv) {
         remove(gemma.c_str());
         remove(own.c_str());
     }
+    if (argc > 2 && std::string(argv[2]) == "count") { // argv: model count [helper]
+        count_checks(path, argc > 3 ? argv[3] : "");
+        printf(failures ? "\n%d FAILED\n" : "\nALL PASSED\n", failures);
+        return failures ? 1 : 0;
+    }
+    if (argc > 2 && std::string(argv[2]) == "live-threads") {
+        LoadOpts o;
+        o.n_ctx = 1024;
+        o.draft = 4;
+        thread_checks(path, o);
+        table_checks();
+        printf(failures ? "\n%d FAILED\n" : "\nALL PASSED\n", failures);
+        return failures ? 1 : 0;
+    }
+    if (argc > 3 && std::string(argv[2]) == "trouble") { // argv: model trouble folder [part…]
+        trouble_checks(path, argv[3], std::vector<std::string>(argv + 4, argv + argc));
+        printf(failures ? "\n%d FAILED\n" : "\nALL PASSED\n", failures);
+        return failures ? 1 : 0;
+    }
+    if (argc > 2 && std::string(argv[2]) == "count-time") {
+        // argv: model count-time [rounds] [helper]: writing speed, old and new in turns; 4 ahead does the same work both
+        // ways, so what it differs by is the noise. Better on a busy computer: the processor's time for each token after
+        // the first, with THREADS=1 (more of them wait for each other, and that waiting counts as work). Every run is
+        // printed, to put several turns together. COUNTS: which numbers of guesses (0: no guessing); TEMP; OUT: tokens
+        LoadOpts o;
+        o.n_ctx = 1024;
+        o.n_threads = getenv("THREADS") ? atoi(getenv("THREADS")) : 2;
+        o.draft = 4;
+        if (argc > 4) o.draft_path = argv[4];
+        std::string err;
+        Engine *e = load(path, o, err);
+        if (!e) { printf("load failed: %s\n", err.c_str()); return 1; }
+        struct Way { int n; bool exact; std::vector<double> tps, share, cpu; };
+        std::vector<Way> ways;
+        for (const char *c = getenv("COUNTS") ? getenv("COUNTS") : "24"; *c; c++) {
+            if (*c != '0') ways.push_back({*c - '0', false, {}, {}, {}});
+            ways.push_back({*c - '0', true, {}, {}, {}});
+        }
+        const int rounds = argc > 3 ? atoi(argv[3]) : 5;
+        const auto t0 = std::chrono::steady_clock::now(); // nothing is begun after 40 s: others wait for this computer
+        const auto late = [&] { return std::chrono::steady_clock::now() - t0 > std::chrono::seconds(40); };
+        for (int r = 0; r < rounds && !late(); r++)
+            for (size_t i = 0; i < ways.size() && !late(); i++) {
+                Way &w = ways[r % 2 ? ways.size() - 1 - i : i];
+                GenOpts g;
+                g.temp = getenv("TEMP") ? (float) atof(getenv("TEMP")) : 0;
+                g.seed = 7;
+                g.draft = w.n;
+                g.draft_exact = w.exact;
+                g.max_out = 2; // the set-up falls in this one
+                generate(e, {{"user", "Name three rivers."}}, g, [](const std::string &) {});
+                g.max_out = getenv("OUT") ? atoi(getenv("OUT")) : 16;
+                watch::guess_ms = 0;
+                double first = 0; // the reading before it is not counted
+                const std::string f = generate(e, {{"user", "Explain in detail how a refrigerator works."}}, g, [&](const std::string &) { if (first == 0) first = watch::cpu_ms(); });
+                const double wrote = watch::cpu_ms() - first;
+                w.tps.push_back(dbl(f, "decodeTps"));
+                w.cpu.push_back(wrote / (double) (num(f, "generated") - 1));
+                w.share.push_back(watch::guess_ms / wrote * 100);
+            }
+        const auto mid = [](std::vector<double> &v) { return std::sort(v.begin(), v.end()), v[v.size() / 2]; };
+        for (auto &w : ways) {
+            if (w.tps.empty()) continue;
+            printf("%d ahead, %s: processor ms a token", w.n, w.exact ? "new" : "old");
+            for (const double c : w.cpu) printf(" %.1f", c);
+            const double c = mid(w.cpu), t = mid(w.tps), s = mid(w.share);
+            printf(" | median %.1f, %.1f %% of it guessing; %.1f tok/s (%.1f to %.1f)\n", c, s, t, w.tps.front(), w.tps.back());
+        }
+        free_engine(e);
+        return 0;
+    }
     if (argc > 3 && std::string(argv[2]) == "keep") {
         // decision 562: argv: model keep folder. Another chat, or the model let go: the first chat's memory comes back
         LoadOpts b;
         b.n_ctx = 4096;
-        b.n_threads = 4;
+        b.n_threads = getenv("THREADS") ? atoi(getenv("THREADS")) : 4; // (fewer on a busy computer)
         b.draft = 3;
         std::string err;
         const std::string dir = argv[3];
+        watch::room = 8ll << 30; // (nothing is kept with less than 2 GB free: not for this computer's disk to decide)
         const char *w[] = {"river", "stone", "walked", "slowly", "under", "the", "old", "bridge", "and", "found", "seven", "lanterns", "near", "a", "quiet", "door"};
         auto story = [&](unsigned r, int n) {
             std::string t;
@@ -224,6 +1145,36 @@ int main(int argc, char **argv) {
             CHECK(keep(x) && count() == 2, "and the new one takes its place (%d files)", count());
             ask(x, B, 4);
             CHECK(keep(x) && count() == 4, "another chat has its own (%d files)", count());
+            // the chat goes on, and its next save is cut short: the copy from before is still there, and is used
+            std::vector<ChatMsg> B2 = B;
+            B2.push_back({"assistant", "A bridge."});
+            B2.push_back({"user", story(98, 60) + "\nAnd one thing here?"});
+            ask(x, B2, 4);
+            watch::fail_saves = 1;
+            CHECK(!keep(x) && watch::fail_saves == 0 && count() == 4, "a save cut short: the copy from before stays (%d files)", count());
+            {
+                // the storage full within the last bytes: llama.cpp says all of it was written, the file is short
+                rlimit was{};
+                getrlimit(RLIMIT_FSIZE, &was);
+                const auto sig = signal(SIGXFSZ, SIG_IGN); // the write fails instead of ending the program
+                rlimit low = was;
+                low.rlim_cur = watch::saved - 1;
+                setrlimit(RLIMIT_FSIZE, &low);
+                watch::saved = 0;
+                const bool kept = keep(x);
+                setrlimit(RLIMIT_FSIZE, &was);
+                signal(SIGXFSZ, sig);
+                CHECK(!kept && watch::saved == low.rlim_cur + 1 && count() == 4, "one byte short, and llama.cpp says %zu were written: it stays (%d files)", watch::saved, count());
+            }
+            watch::room = 1ll << 30;
+            CHECK(!keep(x) && count() == 4, "no room for a new one: it stays too (%d files)", count());
+            watch::room = 8ll << 30;
+            free_engine(x);
+            x = load(path, b, err);
+            keep_in(x, d2);
+            Turn again = ask(x, B2, 4);
+            CHECK(again.figures.find("broughtBack") != std::string::npos && num(again.figures, "reused") > 500, "and is brought back (%ld of %ld tokens not read again)", num(again.figures, "reused"), num(again.figures, "prompt"));
+            CHECK(keep(x) && count() == 4, "a save that works takes its place (%d files)", count());
             free_engine(x);
         }
         // a sliding-window model (Gemma): after a side request and a longer chat, going far back reads what is gone again
@@ -759,6 +1710,7 @@ int main(int argc, char **argv) {
         CHECK(num(y.figures, "accepted") > 0, "the MTP head's guesses are taken (%ld of %ld)", num(y.figures, "accepted"), num(y.figures, "drafted"));
         printf("  decode: %.1f tok/s plain, %.1f tok/s with MTP\n", dbl(x.figures, "decodeTps"), dbl(y.figures, "decodeTps"));
         free_engine(p);
+        count_checks(path, "");
     }
 
     // Stop: during the reply, then the next turn still works and is right
@@ -942,6 +1894,8 @@ int main(int argc, char **argv) {
 
     free_engine(e);
 
+    thread_checks(path, o);
+
     // the GPU asked for where there is none (decision 309): the CPU, saying why, and it still answers
     LoadOpts g = o;
     g.gpu = true;
@@ -966,6 +1920,7 @@ int main(int argc, char **argv) {
         CHECK(!gt.text.empty(), "and answers there");
         free_engine(ge);
     }
+    table_checks();
     printf(failures ? "\n%d FAILED\n" : "\nALL PASSED\n", failures);
     return failures ? 1 : 0;
 }

@@ -96,8 +96,9 @@ export function partOfPage(html, selector, parse = (h) => new DOMParser().parseF
 /**
  * The command as it is run: the whole answer is compared, not only the part that comes back (a long output is cut in its
  * middle on the way) – a checksum of all of it stands at the end of a long one. In a subshell: an `exit` in it is its own.
+ * tmp: a name of the chat's own – all chats share one /tmp, and two that looked at once read each other's answer (decision 768).
  */
-export const watchScript = (cmd, tmp = '/tmp/chronicle-watch') => `( ${cmd}\n) > ${tmp} 2>&1; __we=$?; head -c 9000 ${tmp}; [ "$(wc -c < ${tmp})" -gt 9000 ] && printf '\\n[cut here; checksum of the whole output: %s]\\n' "$(cksum < ${tmp})"; ( exit $__we )`;
+export const watchScript = (cmd, tmp = '/tmp/chronicle-watch') => `( ${cmd}\n) > ${tmp} 2>&1; __we=$?; head -c 9000 ${tmp}; [ "$(wc -c < ${tmp})" -gt 9000 ] && printf '\\n[cut here; checksum of the whole output: %s]\\n' "$(cksum < ${tmp})"; rm -f ${tmp}; ( exit $__we )`;
 
 /**
  * One look. deps: { page(url, { html }) → { ok, text, why }, command(cmd) → { exit, output }, file(path) → text or null }

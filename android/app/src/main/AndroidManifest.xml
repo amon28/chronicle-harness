@@ -33,6 +33,12 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="chronicle" android:host="run" />
             </intent-filter>
+            <!-- chronicle://pc?cable=… from pc-files.py through adb (decision 693): newer Androids deliver only what a filter names.
+                 No category: a web page or another app's plain link does not find it. The app asks before anything is connected -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <data android:scheme="chronicle" android:host="pc" />
+            </intent-filter>
             <!-- MCP sign-in (OAuth): the browser comes back to dev.chronicle.app://oauth/callback -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -87,8 +93,12 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
             </intent-filter>
         </receiver>
+
+        <!-- a text model that stayed in memory in the background goes after 10 minutes, also from a frozen app (decision 684) -->
+        <receiver android:name=".KeepLoadedReceiver" android:exported="false" />
 
         <!-- Settings › Tools › 🔒 Sensitive phone access: other apps' notifications (the user grants notification access
              in Android's settings; does nothing while the in-app switch is off) -->
@@ -173,6 +183,20 @@
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
+        </service>
+        <!-- "Share internet over the cable" as a quick-settings tile (decision 701) -->
+        <service
+            android:name=".CableTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_cable"
+            android:label="@string/tile_cable"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
         </service>
         <activity
             android:name=".CaptionStartActivity"

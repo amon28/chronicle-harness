@@ -1,5 +1,7 @@
 # Decisions
 
+Notes that name a file under `research/` mean measurements and test benches that are not part of this repository.
+
 Short records of choices that shaped the app, newest areas last. Each: what, why, what it costs.
 
 1. **Rename to Chronicle, keep OpenCode Go support.** The app is now chat + roleplay + agent, not just OpenCode. Only the name and icon (a fantasy book) changed.
@@ -6374,7 +6376,7 @@ code box, with the card's own colour from the rule after its @import, and nothin
 
 ## 420. A custom endpoint's model always goes to its endpoint, never to OpenCode Go
 
-**Asked:** the owner's screenshots: an endpoint on their PC ("local-pc", `http://192.168.31.104:8002/v1`). A message
+**Asked:** the owner's screenshots: an endpoint on their PC ("local-pc", `http://192.168.1.20:8002/v1`). A message
 failed with "HTTP 400 – Model pvd9d002:local-pc isn't included in OpenCode Go". With a model name typed in, the first
 step of a reply worked (it thought and ran the shell), and the next step failed the same way.
 
@@ -13280,3 +13282,2068 @@ Also from the "odd" rows: a question before sharing, a text message, an email or
 **To know:** it is “source available”, not open source. A larger product that has Chronicle in it as one part may still be sold (the clause's own FAQ); a copy of it may not. Copies taken under it keep it, also if the licence changes later.
 
 **How it was checked:** the Apache text against the one Debian ships: the same, byte for byte.
+
+## 664. The Voice Studio
+
+**Asked:** “the on device studio. Add Voice Studio. Voice cloning should be in there then a textbox to read texts using the voice. We can export that read line. Do we have similar functions to eleven labs like expressing emotions? for the voices?”
+
+**Found:** the parts were there – cloning (656), tuning (657), acting out (658), words that go up (661) –, but nothing said one's own words and kept the sound. NeuTTS has no switch for a feeling. What there is: another recording of the same person in that manner, and factors for melody, pace and pauses, which until now only the words themselves chose.
+
+**Changed:**
+- A page under Settings › On-device studio (also from Settings › Voice): the voice, cloned ones first; Clone a voice, which picks the new voice on return; that voice's tuning and its words that go up, the same two folds as in Settings › Voice; the text; the lines made, with play, export (save, save as, share) and delete.
+- Marks in the text (`src/voicestudio.js`): happy, excited, surprised, calm, sad, angry, scared, soft, slow, fast, pause, normal, and names ElevenLabs users know. A mark holds until the next one or `[normal]`; a part without one is acted out by its words, as in reading aloud. `^` in the text raises that word once. Other brackets are words. Sounds such as `[laughs]` are left out, and the page says so.
+- *How strong* raises the factors to a power (0.5 to 3, at first 1.5: acted a little more than when reading aloud). Soft parts are also quieter.
+- *Best quality*: 4 takes and twice the steps for each part. Off at first.
+- Each part is made by itself (`clip` with `keep: false`), so the page can count them and stop between two; the pauses are put in when they are joined. `take` makes the same words sound different.
+- The lines are in the app's database, listed one by one in Storage. Not in backups: a minute is 2.9 MB.
+
+**Not done:** laughing and sighing (the model has no such sounds); several speakers in one text; MP3 or M4A; a part that is being made is finished before Stop takes effect in the engine (the page stops at once).
+
+**How it was checked:** 10 new unit tests (marks, pauses, what the engine is told), 6 new browser tests with a stand-in for the engine (making, another try, export and its length, stop, an error, missing files, tuning, 320 px with large text), the browser files about voices, storage and transcribing, all unit tests, lint, the NeuTTS JVM tests, the release build. Not the full browser suite.
+
+**Not tested on a phone:** all of it. Nobody has listened to how the marks and the strength sound with the real model: the model's files are not here.
+
+## 665. ElevenLabs in the Voice Studio
+
+**Asked:** “make eleven labs support voice studio if that is possible. Put all what eleven studio can do in there.”
+
+**Found:** what ElevenLabs offers in its own studio is mostly there for one's own API key too, each tool at its own address: speech, several speakers in one request, the voice changer, sound effects, music, the voice isolator, cloning, voices made from a description, the voice library, dubbing, transcription, the history. Its Studio *projects* are not: “only available upon request … contact sales” (their documentation, read 2026-12-25). So the app cannot open or write the projects of the website; the tools are built here instead, and what the website does with a timeline is done on the phone.
+
+**Changed:**
+- *Made by* at the top of the page: NeuTTS or ElevenLabs. With ElevenLabs a row of tools appears; each says what leaves the phone. `src/elevenstudio.js` has the requests and what a script becomes for a model, `src/app/elevenstudio-ui.js` the pages.
+- **Say.** v3 and v4 get the marks in brackets, any of them; the older models know only pauses, so the rest is left out and named on the page. A pause above 3 s is real silence put in afterwards. People: one request to `text-to-dialogue` on v3 and v4 (at most 1,900 letters and 10 voices each), one for each turn on the others. Only settings that were changed are sent. Parts that were paid are kept until the line is complete: Stop, or an error in the middle, costs nothing twice.
+- **Credits** are shown before, from the price the account's own model list gives; above 5,000 it asks. For music, dubbing, the voice changer and writing down their documentation names no figure, so the page says only that minutes are counted.
+- **Stop** in the other tools stops the waiting. What ElevenLabs finishes all the same lands in *Your lines*, for it was paid. A dub is remembered and can be fetched later.
+- **Cloning** needs the tick that the speaker allowed it, for each voice, as on the phone (656).
+- For both engines: a voice for each person, words said another way (done in the app, so the text stays and every model does it), text from a file, a web address or a chapter of an EPUB (`src/epub.js`), feelings put in by the chat model – its answer is taken only when every word is still the same –, and the mix (`src/voicemix.js`: after, together, under; loudness; music fades in and out).
+- Lines have a kind now (MP3, WAV, FLAC): played, named and saved as what they are. A dub's subtitles can be saved.
+- `elevenAsk` sends files as a form, also through Capacitor's HTTP client. A finished dub is fetched without the key: its address is not ElevenLabs' own.
+- The microphone of the cloning page takes a length (`seconds`, at most 300): 20 s for a NeuTTS voice as before, 2 minutes for an ElevenLabs clone, 3 for the other tools.
+
+**Not done:** Studio projects and share links (no public address for them), video and captions in it (the page makes sound), comments, professional clones, pronunciation dictionaries kept at ElevenLabs (words said another way do that here), a composition plan for music. Files above 25 MB: they pass to the phone's network client as text in one piece; for a longer video Dub takes an address.
+
+**How it was checked:** 18 new unit tests (marks for each model, people, pieces, costs, books, the mix, what the phone's HTTP client is given), 11 new browser tests with a stand-in for the service (every tool, an error in the middle, Stop, asking before much text, both engines), the browser files about voices, cloning, storage, transcribing, overview, icons and search, pictures at 360 px, all unit tests, lint, the Android sources compiled. Not the full browser suite.
+
+**Not tested:** against the real service – there is no key here, so every address and field is as their documentation has it –, and on a phone: recording, large files and long waits above all.
+
+## 666. The phone stays awake for work, and Resume knows the step that was cut
+
+**Asked:** “Run 50 agents in parallel, each with a different personality and background … Then have them vote”, on what to build next. The wake lock won (30 of 50 first votes); the best argument of the losing side was Resume. Then “sure” to building both.
+
+**Found:**
+- `GenerationService` keeps Android from closing the app, not the processor from sleeping with the screen off. Downloads and reading aloud had a wake lock, a reply or a build did not. The app even had the message for it (“The phone slept for …”). No log shows that this caused a stall seen so far.
+- A step has several calls. When the app was closed in it, Resume dropped the whole step, also a `git push` that had gone through, and the model was not told. If you wrote a new message instead, the model read “Cancelled.” for a call that may well have been done. In a first step nothing was left to resume, so the reply started over.
+
+**Changed, awake:**
+- `src/awake.js` says whether there is work: a reply that does not wait for your answer, a shell job or an agent's background task that started or said something in the last hour, a helper model, a picture, a transcription, a sound file. Not a Claude Code chat that is only open: the service runs for that one too, so the lock cannot simply follow the service.
+- The page says so once a minute (`KeepAlive.awake`), `WorkLock.java` takes the lock for 4 minutes each time. A page that is gone cannot hold it. Not at 15% battery or less, unless plugged in.
+- A switch, on at first: Settings › Notifications & background › *Keep the phone awake while an agent works*. `doctor` says how long the phone was kept awake.
+- A helper model that outlives its reply now holds the background protection too.
+
+**Changed, Resume:**
+- Before a call that may change something runs, the step is saved, and again with its result, when the files it wrote are saved. Only the steps since the last periodic save are written (`livestep:` in the database), not the whole reply.
+- On the next start `settleCut` (`src/cutstep.js`) puts the last step in order: what ended keeps its result; a call that ran reads “Outcome unknown … look first whether it took effect”; one that never started reads “Not run”. The same goes to the model whether you tap Resume, Continue or write something else. A step in which nothing ended and nothing could change is left out, as before.
+- If the very call that was cut off is the first thing the model asks for after Resume, it is held back once: look first. Asked for again, it runs. File edits in the chat's files are not held back: doing them twice does no harm.
+- The note under the reply names the calls nobody saw the end of.
+
+**Not done:** asking you before such a repeat (the ballot had it; in Bypass and in runs without you there is nobody to ask, and the hold costs you nothing); a lock for Wi-Fi; a run of the emulator test with the screen off. The lock does nothing against a phone maker's battery manager that freezes or closes the app.
+
+**How it was checked:** 8 new unit tests, 4 new browser tests that all fail on the code before, 2 new JVM tests, all unit tests, lint, the release Java compiled, and the 106 browser files that use the tool loop (529 passed). One test there failed twice while others ran beside it and passed alone and in three runs with other Claude Code files: `ccresume.spec.js:119`, which the audit has as unsteady (04, F1). It fails now and then on 665 too, with the same files run beside it. Not the full browser suite.
+
+**Not tested on a phone:** both. To see whether sleep was the cause at all: start a long job, lock the phone for 10 minutes, then ask for `doctor`.
+
+## 667. The speed work comes in, with an off switch for each change; folder saves and Replace repaired
+
+**Asked:** find what makes the app slow, hot or heavy, repair it, and try to break each change. Then a fresh review of the last fixes, a full test, a build, and a try on the phone.
+
+**What it is:** all of that speed work in one (413 commits). What each change does, its numbers, and which are only simulated: `research/SUMMARY.md`. Each has a switch under Settings › Data › *Speed switches*; nine are off at first.
+
+**The repairs, which need no switch:**
+- A save into a phone folder that fails or is cut off puts the old file back. A change belongs to the folder it was made in, and what is not known to be saved is kept when another folder is linked.
+- What changed on the phone meanwhile is not saved over, also for files over 32 MB. Undo no longer deletes a big file that was there before.
+- Restore › Replace keeps the git history in Linux folders. A backup file that goes away half-way, or a job that ends just after, no longer empties chats.
+
+**Left open:** the rare cases in `research/bench/folder-safety/README.md`. And `ccresume.spec:119` (since 545): the app closed in the moment a Claude Code reply ends, then Retry, starts a new session with the chat as context.
+
+**How it was checked:** on `fa2683a`, which has the same code as the merge: lint 0 errors, 3,947 unit, 1,429 browser and 401 Java tests, and the engine checks with a memory and a thread checker; no failure.
+
+**On the phone (chronicle-516828 to 517045):** Linux and Gemma's word table faster or lighter as measured, queued words and *Back up now* right, a linked folder keeps your own edit. **Not tried yet:** Restore › Replace, and the rest of the list in SUMMARY section 6.
+
+## 668. The app's proot is pinned, and what it runs ends when it is killed
+
+**Asked:** “proot: does 517045 include upstream f19f447? If not, update to a version that does. Pin the version and SHA-256 in fetch-proot.sh. Test a nohup server when proot is killed, with Faster Linux on and off”, and “Fix the ‘not yet tried on a phone’ label”.
+
+**Found:** chronicle-517045 has Termux's 5.1.107.104, without it. No release has it: 5.1.107.105 is the newest and is older than the commit. With .105 on the PC, a killed proot left the server, its worker, a `setsid` program and one with threads behind: with Faster Linux off it still answered, on it kept its port and answered nothing. Termux deletes old packages, so a pinned download would have failed after the next release.
+
+**Changed:**
+- `scripts/fetch-proot.sh` builds proot from the tag v5.1.107.105 with `scripts/proot/chronicle.patch` (upstream's commit, a missing include, and an awk script that gave a wrong number without GNU awk). The source, the two Termux libraries (kept in `scripts/proot/`) and all four results are checked by SHA-256. Files that are not these are built anew; before, any file that was there stayed.
+- Not taken: upstream's master, with 40 more commits since then that no release has.
+- The switch is called “Faster Linux”, and says what was measured on the phone. The hint under “Function not implemented” no longer blames a killed proot.
+
+**What changes for you:** when Android ends Linux, a server left running with nohup ends too, also with Faster Linux off. Before it went on there without its folders. There is no switch for this. The app itself no longer ends a shell when its folders change (a phone folder linked, Auto or Review): the old one is let go, and its servers live on.
+
+**How it was checked:** `research/bench/proot-seccomp/killed.sh`, both ways, fails with .105 and passes with the patch; `phone.sh` both ways; the build twice, with the same files; without the patch the recipe gives Termux's own loader byte for byte. **On the phone** (chronicle-517794, Faster Linux on): after a force stop the nohup server was gone, not hanging. With Faster Linux off: PC only.
+
+## 669. Calls asked for in one step keep their order where it matters
+
+**Asked:** “call-order: a read must not overtake a cd, nor a helper the write before it.”
+
+**Found, each with a browser test:** `cat config.json` and `cd /root/b && ls` in one step: the cat read the file of folder b, or one of the two ran in another shell. Two helpers behind a `write_file` ran before it: “File not found”.
+
+**Changed (`src/app/engine.js`):** the shell's looks of one step run one after another; other reads still run beside them. A helper stands in its place: it waits for a write before it, and neighbours still work together. One that writes in a copy does not pass a read either. What a helper may do is asked again when its turn comes, as the step may have written its agent file: without that, two that write ran at once in the same files (found in review).
+
+**Switch:** Settings › Data › Speed switches, “Keep the order of the steps an assistant asks for at once” (`call-order`), on at first. **Cost:** helpers with another call between them, also a to-do update, no longer run at once.
+
+**How it was checked:** 9 new browser tests, 6 of them fail without the change; one fresh review with a must-fix, repaired; 66 affected browser tests after that. **Not tested:** on a phone, or with a real model that asks for such steps.
+
+## 670. A chat shortened many times still knows the task and every changed file
+
+**Asked:** “record-from-start: long chats keep the task and all changed files.”
+
+**Found:** each record was made from the record before it, clipped every time. After 8 shortenings the task was gone, and 60 of 96 changed files.
+
+**Changed (`src/foldcontext.js`, `engine.js`):** the record is made from the messages themselves, from the first one on. What no message says – a summary a model wrote – is kept beside it (`summary.carry`) and not clipped again. After 8 shortenings: the task and 96 of 96 files. A wish given with `/compact` goes along too. The record takes a third of the room at most: on a model with a small context the chat was shortened again at every message (found in review).
+
+**Also:** a step nobody saw the end of (decision 666) is written as “outcome unknown” in the record. It said “failed” or “cancelled”, and a model may have done it again.
+
+**Switch:** `record-from-start`, on at first.
+
+**How it was checked:** two fresh reviews; what they found is repaired, each with a test that fails without it. **Not tested:** on a phone with a real long chat.
+
+## 671. A cut-off reply of Claude Code or Codex keeps its steps
+
+**Asked:** “cut-agent-steps: a cut-off Claude Code or Codex reply keeps its steps.”
+
+**Found:** the app closed in an agent's reply: the steps since the last save (every 8 seconds; none in the first 8) were gone, and the open step looked as if it still ran.
+
+**Changed (`src/cutstep.js`, `chatlist.js`, `acp-ui.js`):** each step is saved when it begins and when it ends, only what is new. The open one says that its outcome is not known, to you and to the next model.
+
+**Found in review, an old loss:** when a normal model went on with an agent's reply (Continue, Resume) and the app was closed again, what that model had added was thrown away. It also never saw its own new steps and did them again. Now the agent's part stands in front as text, and what is added belongs to the reply.
+
+**Switch:** `agent-steps`, on at first; off, the steps are saved every few seconds as before. The words “outcome unknown” have no switch.
+
+**Cost:** about 22 MB written for 300 steps in 20 minutes, beside the 213 MB of the saves that were there. With one step open all the time, about 296 MB.
+
+**How it was checked:** two fresh reviews; 144 affected browser tests. **On the phone:** the steps of a Claude Code task were kept after the app was swiped away. **Not tested there:** Codex.
+
+## 672. A chat opens where you stopped reading
+
+**Asked:** “reading-place: a chat opens where I stopped reading.”
+
+**Found:** the place was kept, but only the newest 8 messages are drawn when a chat opens. A place further up was not found, and the chat opened at its end. Closing the app kept no place at all.
+
+**Changed (`engine.js`, `chatstate.js`):** the messages up to the place are drawn first, up to 48 from the end; further up it would open too slowly (380 messages up: 5.6 s on a slowed PC, 48: 0.9 s against 0.7 s at the end). The place is also kept when the app goes to the background. Inside a long reply it opens as far down as you were. The story map's jump reaches older messages.
+
+**Found in review, repaired:** a chat opened from a notification at a cold start jumped to its end a moment later; read to the end with the keyboard open, it opened too far up; a tap on the open chat went back to an old place; “Go to it in the chat” of a picture went to your place instead.
+
+**Switch:** `reading-place`, on at first. The repair of the jump at a cold start works for both.
+
+**To know:** a chat with a new reply opens at your old place with the ↓ button, also from the notification “reply ready”.
+
+**How it was checked:** 17 browser tests, 14 of them fail without the change or its repairs; one fresh review; 229 affected browser tests, 3,974 unit tests. **On the phone:** the reading place was kept.
+
+## 673. A search for tools loads the best five, not all
+
+**Asked:** “load-tools-limit: one search can't load 44 tools at once.”
+
+**Found:** a search loaded every match: “app” 18 tools, “a” all of them, and each goes with every later request of the chat (“app”: 52,802 characters more each time).
+
+**Changed (`src/deferred.js`, `engine.js`):** a search loads the best 5 and names the others, which the assistant can load by name. A tool's name counts first, then the first line of its description; where names fit, tools that only mention the word are named only. “app” now costs about 6,000 characters.
+
+**Found in review, repaired:** the same search again loaded the next five each time; a tool already loaded was said to be “not found”.
+
+**Switch:** `load-tools-limit`, on at first.
+
+**To know:** the limit counts tools, not their size: “character” still loads 25,000 characters, because its tools are long.
+
+**How it was checked:** tests that fail without it; one fresh review; 52 affected browser tests, then 38 again after the repairs.
+
+## 674. stat under proot: an experiment, not in the app
+
+**Asked:** “Can stat be made faster under proot? Smallest experiment only.”
+
+**Answer:** yes. Three changes from upstream's master (after 5.1.107.105, in no release) make proot answer a stat at its first stop, and 40 lines of ours do the same for the call Node uses. On the PC the stops of 10,000 stats go from 40,100 to 20,100, `git status` in 1,000 files from 253 to 69 ms, with the same answers.
+
+**Not in the app:** the proot of 668 has not run on a phone yet. When it has, this is the next step for “Faster Linux”. Numbers, patch and script: `research/bench/proot-seccomp/`.
+
+## 675. The story memory of a long roleplay reads the whole chat
+
+**Asked:** the next best ideas from `research/ideas.md` (`story-in-parts`).
+
+**Found:** “Rebuild from whole chat” sent only the last 60,000 characters. Of 400 messages it read 78, replaced the old memory and said “Covers the first 400 messages”. On a phone model an ordinary update could lose the memory there was.
+
+**Changed (`src/storyparts.js`, `engine.js`):** the chat is read in parts of about 50,000 characters, each with the memory written so far; the sheet shows “part 2 of 7”. An update keeps every finished part, and by itself it makes at most 8 requests after a reply. A rebuild replaces the old memory only when all of it was read. On a phone model a part leaves room for the memory, counted with that model's own ⚙ settings; a memory too long for the model is kept, and it says so.
+
+**Cost:** a rebuild of 400 messages takes 7 requests instead of 1; on a phone model with a 4K chat length many more.
+
+**Switch:** `story-in-parts`, on at first.
+
+**How it was checked:** two fresh reviews found 2 must-fix and 4 smaller faults, repaired; 15 tests, 11 of them fail without the change or its repairs. **On the phone:** after a rebuild the story memory of a long roleplay knows the beginning.
+
+## 676. Roleplays with one character remember in batches
+
+**Asked:** the same (`rp-learn-batch`).
+
+**Found:** a roleplay made one request about you after every reply; ordinary chats make one for three of your messages.
+
+**Changed (`engine.js`):** roleplays with one character follow Settings › Memory › Learn about me too: 8 requests instead of 24 in 24 replies. “Remember…”, “forget…” and “my name…” still run at once. Groups and guests stay as they were.
+
+**Old faults found and repaired, for all chats:** after a message was deleted, what you said next was never learned, not even “remember…”; what you said while learning was off was learned later; after a change of character, words went into the memory of the wrong one. Now what waits is learned first, by the one it was said to.
+
+**Switch:** `rp-learn-batch`, on at first. The repairs have no switch.
+
+**How it was checked:** two fresh reviews; 5 browser tests, 4 of them fail without it. **Not tested:** on a phone.
+
+## 677. A log of when local models load and unload, and why
+
+**Asked:** “Log why and when local models load and unload. Logging only.”
+
+**Changed (`src/modellog.js`):** the newest 200 loads and let-goes of the models on the phone (text, pictures, speech, voice, Smart memory), with the reason, how long the load took and how long the model stayed. ☰ › Settings › Data › 🧾 Error log › “Local models”, with Copy, Export and Clear. Nothing of a chat is in it: no words, titles or characters.
+
+**Loading itself is not changed.** So no switch.
+
+**Found in review, repaired:** when Android had let a model go and the app noticed later, the log gave the app's reason; a model that cannot load filled the log.
+
+**Seen in the code, to be checked with the log, not changed:** a change of the thread count alone loads a model again; Android's “in the background” signal lets a model go although memory is not short; deleting any model lets the one in memory go; a note or title on another phone model swaps the chat's model out and back; opening the Image Studio starts the picture engine.
+
+**How it was checked:** 18 unit tests and a browser test, one fresh review. **Not tested:** on a phone; there is no Java test for the new fields.
+
+## 678. What you type in This chat and in a memory list is kept
+
+**Asked:** “take the next best ideas” (`this-chat-kept`, called `forms-kept`).
+
+**Found:** 3,000 letters in this chat's prompt or in the character's definitions were gone after a tap outside, without a question. Save of one of the two forms threw away what was typed in the other. A new scene sheet or story goal was written over the words being typed. A pin on another row closed an open memory edit.
+
+**Changed:** both forms ask “Discard your changes?” on Back, ✕, a tap outside, Manage, another persona, a fork or the story map, as other editors do (604). Save keeps the other form; with something else not saved, the sheet stays open and says so. Scene sheet, story goal, its steps and story memory are never written over while you are in them; left unchanged, they show what came in. Open memory edits stay through a redraw (`src/app/memedit.js`) and ask too; they take 300 letters (900 for notes), so Save cuts nothing off.
+
+**Old fault found in review, repaired:** a notification or link tapped while you typed in This chat saved the words into the chat that opened. Now a sheet that closes leaves its box first.
+
+**Also repaired:** steps of a story goal written before the goal were wiped; the goal's box did not show a step that was reached (`hooks.questChanged`; another part had taken `goalChanged`).
+
+**Switch:** none, these are repairs.
+
+**How it was checked:** one fresh review (six findings, all repaired); 16 browser tests: 7 of the first 10 fail without the change, 5 of the 6 written after the review without the repairs. **Not tested:** on a phone.
+
+## 679. The background protection stays while the app still learns from a reply
+
+**Asked:** the same (`after-reply-hold`, `hold-again`).
+
+**Found:** the service that keeps the app alive ended 1.2 s after a reply. Memory, story memory and title are asked for after it, and take longer; with the app away Android may cut them. A start that Android refused was never asked for again.
+
+**Changed (`engine.js` `holdAfter`, `afterReply`):** what follows a reply (memory, notes, story, scene, goal, lorebook, title, translation, commit, an agent's files) keeps the service that is there until it is done, 3 minutes at most for each. It never starts one from the background. The notification says “Remembering what was said”. When the app is opened with work going on and no service (refused, or ended at Android's time limit), it is started again, once per opening.
+
+**Switch:** `after-reply-hold`, on at first; off is as before.
+
+**Cost:** the service stays about 2 s after every reply instead of 1.2 s.
+
+**Found in review, repaired:** after a refused start the hold kept the next reply from asking for one.
+
+**How it was checked:** one fresh review; 19 browser tests with a stand-in for Android's service: 12 of the first 16 fail without the change, the 3 written after the review without the repairs. **Not tested:** on a phone. That Android really cuts such requests is from its documents, not seen here.
+
+## 680. Send tapped before the chats are read
+
+**Found:** by the full test run after 679, not asked for: the page can be typed in a moment before the chats are read. A tap on Send then threw an error, and nothing was sent. 517045 had it too.
+
+**Changed (`engine.js` `sendWhenUp`):** the message is sent once as soon as there is a chat, if the words in the box are still the same.
+
+**How it was checked:** a browser test with a slow database; it fails without the change. **Not tested:** on a phone.
+
+## 681. stat stops a program once instead of twice
+
+**Asked:** “Go ahead with upstream's three patches + statx.patch, tests, and an APK.”
+
+**Changed:** `scripts/fetch-proot.sh` also applies upstream's 8445136, 6d19f1f and 0d19bc1 (unchanged; after 5.1.107.105, in no release yet) and Chronicle's own `stat-4-statx.patch`, all in `scripts/proot/`. proot makes a stat or readlink for the program at its first stop. Where the answer could be another one (`/proc`, wrong arguments, a program watched by a debugger, root), the program makes it itself, as before.
+
+**What changes for you:** only with Faster Linux on: `git status`, searches and Node are faster in folders of many files. As the proot file is new, the app checks the filter once more before it uses it.
+
+**How it was checked:** see `research/bench/proot-seccomp/README.md`: the same 336 answers on and off, with the proot before and without proot; upstream's own test; `killed.sh` and `phone.sh` both ways; the arm64 file built twice, the same. One fresh review found no fault in the patches.
+
+**Found in the review, older than this (the first is repaired in 682):** a program that uses `splice` from a silent socket or terminal into a pipe can freeze all of a shell's Linux (reproduced, with the proot before too, both ways; upstream's 334e520 repairs it, BusyBox `cat | cat` is said to be enough). With Faster Linux off, on Android versions that block `statx` (probably 10 and older), its answers are wrong; upstream's a6d79ec. **On the phone** (chronicle-518556, Faster Linux on): `phone.sh` ALL-OK, 18 checks, `no-freeze` among them; stat 55.29 µs, node-stat 48.19 µs, git-status 66.89 ms, grep-r 298.98 ms, npm 135.56 ms.
+
+## 682. One waiting program no longer freezes everything in the same Linux
+
+**Asked:** “carry on with the freeze fix (334e520)”.
+
+**Found:** proot keeps an end of each new pipe for up to a second and looks at it. While a program waits with `splice` or `sendfile` for a silent socket or terminal, the kernel locks that pipe: proot slept in the kernel, and with it every program under it. If the one to end the wait was among them, it never ended, and proot could not even be killed. On the PC `busybox cat | busybox cat` was enough, with Faster Linux on and off; Alpine uses that `cat`.
+
+**Changed (`scripts/proot/freeze-334e520.patch`):** proot lets go of the pipe before such a call. Upstream's commit, but for its filter: that builds on a larger change which 5.1.107.105 lacks (cd5e896), and I did not take it. So every `splice` and `sendfile` now stops once, not only those that may wait: about 40 µs more a call on the PC.
+
+**How it was checked:** `research/bench/proot-seccomp/freeze.sh`, both ways: the proot before froze, this one does not. `same.sh`, `killed.sh`, the app's start check with it, and `phone.sh`, which has a check for it now. One fresh review found no fault in it.
+
+**Left:** a program that writes to a pipe whose reader used `splice` to a socket and is gone gets “Broken pipe” again, as without proot. A file in the phone's shared storage counts as always ready, so a slow one can still make the others wait until it answers. **Seen, not changed:** 5.1.107.105 lacks upstream's 1c151a7; with the filter, on kernels before 4.8, proot is said to end at the first fork. The app's start check forks, so it should keep the old way there (read, not tried). **On the phone** (chronicle-518556, Faster Linux on): `phone.sh` ALL-OK, 18 checks, `no-freeze` among them.
+
+## 683. Faster Linux is on at first
+
+**Asked:** “Turn Faster Linux on by default, keep the switch.”
+
+**Changed (`shell.js`, `ProotMode.java`):** the switch is on until somebody turns it off, in the page and in the copy Android keeps for shells that start before the page. Who turned it off before keeps it off. As before, a short check comes before the first use, and again after an update of the app or of Android; where it fails, the old way stays and `doctor` says why.
+
+**On what grounds:** the owner's phone (chronicle-518556): `phone.sh` ALL-OK with it on, and after a force stop the nohup server was gone (chronicle-517794). With it off, the ending of a nohup server is tested on the PC only.
+
+## 684. A text model stays loaded for a while after you leave the app
+
+**Asked:** “Keep a model loaded in the background when memory is fine. Unload it at once when memory is low, or after 10 minutes.”
+
+**Found:** since Android 14 the signal “you are in the background” comes each time the app is put away, short of memory or not, and the model was let go each time. It fits the phone's numbers (2.7 GB free, let go, back about a minute later), but those do not prove it.
+
+**Changed (`KeepLoaded.java`, `KeepLoadedReceiver.java`, both text engines):** the model stays when enough memory is free as Android puts the app away: 1.5 GB above Android's own limit, more for a big model. Later only a real shortage counts: looked at every 5 seconds while a notification of ours keeps the app running. Between the steps of one piece of work it waits 30 seconds before our own limit counts, and 5 when Android itself says memory is low. It goes after 10 minutes, by an alarm that also reaches a frozen app, or after your own shorter time. The model log says when it was kept and why it went, with the figures.
+
+**What changes for you:** come back within 10 minutes and a text model is usually still loaded. **Whether that is really faster is not proven:** Android may squeeze a frozen app's memory, and unpacking takes time too. Android freezes an app about 10 seconds after putting it away. From then on Chronicle cannot let go when memory runs short, so Android may close the whole app more often than before. Switch: Settings › Data › Speed switches › “Keep a text model loaded for up to 10 minutes after you leave the app”, on at first.
+
+**Found in review, repaired:** coming back could itself let the model go when memory had become tighter; work in several steps loaded it again for each step; a reply that ended just before the freeze had no alarm.
+
+**How it was checked:** 25 Java tests with a pretend phone and clock, unit and browser tests; the first ones fail on the old rule, each repair has one that fails without it. One fresh review. **Not tested:** on a phone: the real signal, freeze and alarm, how much is free then, whether coming back is faster, whether Android closes the app more often.
+
+## 685. A phone model is not loaded again without need
+
+**Asked:** “Fix the needless reloads you listed in decision 677: thread count change, deleting another model, a title on another phone model.” All three were reproduced.
+
+**Changed:**
+- Another thread count is set on the loaded model; the chat is not read again. (`LlamaPlugin.newThreads`, `llama_engine.cpp` `set_threads`)
+- Deleting a model lets go of the one in memory only if it is that one, or if the engine does not say clearly that it is another. (`localllm.js` `unloadFile`)
+- Titles, memories, story notes, the tracker, the living lorebook, the goal check and “who speaks next” are written by the phone model that writes this same chat, if the engine says it is still in memory. It may answer as long as the model you chose could. If it does not fit, is cut short or fails, the model you chose writes it. (`localllm.js` `standIn`)
+
+**What changes for you:** if you chose another phone model for memories, the chat's model writes them while it is loaded. Switch for the third point: “Titles and notes use the phone model that is already loaded”, on at first. The first two have none: the words of a reply stay the same.
+
+**Found in review, repaired:** a note could be cut short and saved as whole; the engine was not asked if the model was still there; another chat's model could be used.
+
+**How it was checked:** the real engine on a PC: the same words after a change of threads, the chat not read again; unit, Java and browser tests that fail without each part. One fresh review. **Not tested:** on a phone, GPU or NPU; how good the notes of the other model are. **Seen, not changed:** deleting any picture model still stops the picture engine.
+
+## 686. A watch finishes its look while the screen is off
+
+**Asked:** “watch-awake, the checker's small version.”
+
+**Found:** at Android's alarm the app said “I am awake” first and then looked, with nothing that kept the phone awake. The next times went to Android 2 seconds later. A page that Android had frozen lost the next alarm of a repeating task.
+
+**Changed (`engine.js`, `wakeplan.js`, `WakeReceiver.java`):** the app asks Android to keep it running and awake, sends the next times at once, and only then answers the alarm. This protection ends with the look, after 3 minutes at most. Android also sets the next time of a repeating task by itself, and counts a task that is to run “3 times”.
+
+**What changes for you:** a short notification “Looking at what you watch” during a look. The phone itself is kept awake only if “Keep the phone awake while an agent works” is on. Switch: “Let ⏰ watches finish looking while the screen is off”, on at first. Off is as before, except that Android still sets the next alarm itself.
+
+**Found in review, repaired:** pausing the only watch left its alarm waking the phone for good; two watches in one chat ended each other's protection; Stop did not end the look.
+
+**How it was checked:** browser tests with a stand-in for Android, Java and unit tests that fail without it. One fresh review. **Not tested:** a real phone: whether it fell asleep before, whether Android always allows the start, what it costs in battery. Ending a watch's shell command with Stop has no test of its own.
+
+## 687. A helper on a phone model is not started for work that needs tools
+
+**Asked:** “phone-helper-tools.”
+
+**Found:** a helper on a model of the phone was told about tools but never got any. It answered as if it had read the file.
+
+**Changed (`delegate.js`, `autonomy.js`, `engine.js`):** such a helper is not started. The assistant is told to do the job itself, or to use a helper without tools; another model only if you asked for one. `ralph_loop` stops at once and says why. `/review` with a phone model gets the changes and no tools. No switch: nothing that worked is gone.
+
+**Found in review, repaired:** the first text led the assistant to a cloud model you had not chosen; `ralph_loop` tried again and again.
+
+**How it was checked:** browser and unit tests that fail on the old code. One fresh review. **Not tested:** a real phone model, and `ask_model` from Claude Code with one.
+
+## 688. Old messages leave the page when you are back at the end
+
+**Asked:** “trim-top”, from the list of ideas to make the app lighter.
+
+**Found:** every message you scrolled past stayed drawn until you opened another chat. A chat of 600 messages took about 133 MB of page memory instead of 79.
+
+**Changed (`render.js`):** back at the end, all but the newest 24 messages are taken off the page, when more than 48 are drawn. The chat keeps them all; scroll up and they are drawn again. Nothing moves under your eyes. Anything you opened, edit, selected or play stays, and so do the messages after it.
+
+**What changes for you:** less memory after reading far up: 83 MB instead of 133 in that chat on a PC. Switch: “Take old messages off the page when you are back at the end of a chat”, on at first.
+
+**Found in review, repaired:** with “Open a chat where you stopped reading” off, a tap in the story map did nothing for a message that was taken off.
+
+**How it was checked:** page memory, 3 runs each way; 16 browser tests, 12 of the first 15 fail on the old code. One fresh review. **Not tested:** a phone: the memory there, a real finger fling. A chat with many pages of mods in it saves little: those are never taken off.
+
+## 689. A made picture is kept smaller in the chat
+
+**Asked:** “png-as-jpeg, commit 1 only.”
+
+**Found:** a picture the assistant made, or one from “Picture this”, was kept in full twice: as a file of the chat and once more under the reply.
+
+**Changed (`rppics-ui.js` `chatPic`, `tools.js`, `engine.js`):** the one under the reply is a JPEG, about a fifth of the size. The exact PNG is in the chat's files (`images/`). See-through pictures, and ones a JPEG would not make smaller, stay exact. Pictures you already have are not changed.
+
+**What changes for you:** a chat with new pictures takes less space, also in backups. Save, Share and Copy from the reply give the .jpg; the exact one is under 📁. If you delete or undo that file, only the smaller copy is left, unless the picture history has it; the switch says so. Switch: “Keep a smaller copy of a made picture in the chat”, on at first. Roleplay pictures, made smaller before already, now keep see-through ones exact too, also with the switch off.
+
+**How it was checked:** 6 browser tests, 2 of them fail on the old code; the file compared byte for byte. One fresh review. **Not tested:** a picture of the real image engine on a phone, and how long making the copy takes there.
+
+## 690. A phone model's saved chat survives a power cut
+
+**Asked:** “keep-chats-safe: a cut-off save must not lose the old copy.”
+
+**Found:** closing the app in the middle was already safe (repaired in 40a8c7c, now checked with 315 kills). Four things were not:
+- After a power cut the new copy could have holes and was still used, which could give another answer.
+- When Android rebuilt the screen, two engines could delete each other's half-written files.
+- When the newest copy was broken, a good older one was not used in that turn.
+- Half files and the chats of deleted models stayed until the next long chat.
+
+**Changed (`llama_engine.cpp`, `LlamaPlugin.java`):** the new copy is written fully to storage before the old one goes, and checked again when it is used. If that fails, the old one stays. Only one engine at a time works in the folder. A broken copy is never used: an older one is, if there still is one, else the chat is read again. Leftovers go when a model is first loaded. When Android wants the memory back, the model goes first and the waiting for the storage comes after.
+
+**What changes for you:** nothing to do. After a crash or an empty battery the model has a good copy to go on from, or it reads the chat again. Saving takes a little longer: about 10 ms for a small chat on a PC. No switch: a repair.
+
+**Found in review, repaired:** a copy cut off at its end was used unchecked; a file that could not be opened for a moment was thrown away; the model stayed in memory while the phone finished writing.
+
+**How it was checked:** a real engine on a PC, killed at 58 points of a save, 12 of them after the model was gone: a usable copy each time. New checks fail on the old code. They now run in CI too. Two fresh reviews. **Not tested:** a real power cut, and how long the saving takes on a phone. **Seen, not changed:** deleting any chat, also an online one, forgets the saved copies of all chats; they are only read again.
+
+## 691. Restore › Replace: the app's own git is named, and nothing of the phone's old chats stays
+
+**Asked:** “Test Restore > Replace on an Android emulator if you can run one: real backup, chats with git projects, and the app killed halfway.”
+
+**Found while preparing that test:**
+- Commits made in Files › Git after the backup were replaced by the backup's older history. The question named only the git projects in Linux.
+- The history and the search index of a chat that is not in the backup stayed on the phone, and went into the next “Export everything”.
+- If Android ended the app at a certain moment, a half-written reply of the phone could be put at the end of the restored chat.
+- On a full phone, a delete that the database gives up could leave a Replace waiting for ever.
+
+**Changed (`backup.js`, `sandbox.js`, `store.js`, `settings.js`):** the question also says whose history in Files › Git becomes the backup's, and whose is deleted. Histories and indexes go with their chats, also at the next start if the app was ended in between. A chat and its half-written reply change in one write. A delete that fails is reported as failed.
+
+**What changes for you:** one or two more lines in the question, only if there is such a history. No switch: nothing else behaves differently.
+
+**Found in review, repaired:** in the first version the reply could still be mixed in within the time of one write; the question named a history as older when only a file had been touched; a history whose chat was gone long ago was named as deleted but stayed.
+
+**Checked on an emulator (Android 15, a debug build, 27 December):** a backup made by the app itself, 38 chats, four git projects in Linux. Replace once without a kill, then the app killed (SIGKILL) in 20 runs: at 12 chosen writes or deletes, three of them killed again during the next start, and 0.4, 60, 150, 200 and 240 seconds after the tap. No fault of the app was found.
+- Every chat was whole after every kill: the backup's or the phone's. The two known exceptions, both while the app says that the restore did not get to its end: one chat can be between its files and its messages, and a chat with over 32 MB of changed files can have the backup's messages with the phone's files.
+- Killed before all chats were written: the app says so, nothing in Linux is touched. Killed after it, before the settings are in: all chats are the backup's, the app asks for the backup again. Killed after that: the next start finishes it and says so.
+- The same backup restored again after a kill (mark, chats, gone, written) ends exactly as without one.
+- Commits, branches, stashes, installs and a file over 32 MB in Linux were the same byte for byte each time.
+- 0.4 s was before the restore began, 240 s after it had ended: these two prove little.
+
+**Not tested:** the owner's own backup, a real phone, a loss of power, a full phone, Android's file picker, pictures, keys, shared, named or locked chats, Linux running meanwhile, sync after it. The database kills were made by stopping the database at that write; `gonehalf` by deleting half of the folder from outside after the kill. The clean-up of the Linux folders in a real phone's time.
+
+## 692. The owner's own pc-files.py is the base
+
+**Asked:** the owner sent the file as it runs on their computer (a setup window, more checks, later repairs).
+
+**Changed:** `scripts/pc-files.py` is that file, unchanged. One test followed it: its clean-up now removes only its own old job files (`j….out`, `.err`), which is safer than before.
+
+## 693. The USB cable to a computer
+
+**Asked:** “plug the phone into a computer by USB and Chronicle connects to pc-files by itself, with no Wi-Fi, tethering or QR code after the first pairing”, several computers, the first pairing over the cable, USB tethering as the way without USB debugging, and an optional internet share.
+
+**How the computer does it (`scripts/pc-files.py`, version 11):** `--cable` looks for adb in PATH, the Android SDK, next to itself and in the folder given with `--adb`. It never downloads it, and says where Google has it. It talks to adb's own server, sees every 2 s which phones are there, and sets `adb reverse` on the first free port of 8766–8773 on the phone; a rule of another computer is never replaced. After a replug, an adb restart or sleep the rule is gone, so it is set again. Each state (no phone, not allowed yet, several phones, Wi-Fi debugging only, no rights on Linux) is said once, in plain words. `--phone` picks one of several. Kept for `--autostart`; the setup window has it too. `--cable-check` says what is missing.
+
+**Who is it? (`src/pccable.js`):** any app on the phone can listen on or reach 127.0.0.1, and the next computer may sit on the same port. So the phone asks `/hello` with a random word, and the computer answers with a proof (HMAC-SHA256) made with its secret. The proof names the port adb holds for it, so an app that sits at another port and passes everything on is not used and cannot read along. Only then a request goes out, signed with the secret, with a number that works once; the answer is signed too. The secret itself is never sent. Version 11 does the same over Wi-Fi and Tailscale; once a computer has proved itself, the older, weaker way is not used for it any more. Older copies work as before, but not over the cable. Secrets under 16 characters (typed by hand) are not used over the cable, as they could be guessed from a proof; the ones pc-files makes are longer.
+
+**Which way (`src/pcfiles.js`):** the cable, then USB tethering, then the home network, then Tailscale. Android tells the app when the cable goes in or out. A request that was under way when it was pulled goes on at the other addresses, or waits up to 12 s for the cable to come back. A command has its job number and a save, click or key now has a number too, so nothing is done twice; after a restart of pc-files a command from before is refused, not run again. If nothing else answers, the assistant is told which job may still be running.
+
+**First pairing:** the computer opens Chronicle on the phone through adb with a key that works once, for 5 minutes. The key goes beside the link, as Android may write links to its log. Chronicle asks, and only while a cable is in. After the yes it fetches the pairing link, hidden with that key. The secret is never on an adb command line. It asks by itself only for phones it does not know, in the first 10 minutes; later `--pair-cable`. A link with the address of a computer you have, but another secret, asks before it takes its place. The manifest names `chronicle://pc` now, without a category: newer Androids deliver only links that a filter names.
+
+**USB tethering (`CableNet.java`):** only on an `rndis`/`usb`/`ncm` network of the phone's own (at most 254 addresses), only the ports of paired computers, and each must prove itself.
+
+**Internet over the cable (`CableRelay.java`):** off by default; the switch belongs to this phone and is not in backups. It listens on 127.0.0.1, on a port of its own, and only while a paired computer is on the cable; the computer reaches it with `adb forward`. Both sides prove themselves for each connection, so no other app can use it. http and CONNECT only. Android looks the name up once, the address found is checked (private, loopback, link-local, carrier, multicast, the phone's own and the like are refused) and that same address is used. Five errors in a row while accepting end it, with growing pauses; its log keeps 60 lines and no site names. On the computer: `--cable-internet` opens a proxy at 127.0.0.1:8768. `--windows-proxy` also enters it in Windows. The old values are written to a file first, and put back when the share ends, on unplug, on stop, and at the next start after a crash; a setting made by somebody else meanwhile is left alone, and so is that of another copy of pc-files that still runs.
+
+**The log** of pc-files starts anew at 1 MB (one old copy is kept).
+
+**Found in two fresh reviews, all repaired, each with a test that failed before:** an app holding the relay's old port could keep pc-files from stopping and Windows on a dead proxy; `--pair-cable` sent the secret to whatever listened at the saved address; the pairing question could come without a cable and replace a computer; an app in the middle could read along; a proof could be passed on to a restarted relay; slow letters could fill the relay's places. A command ran twice when pc-files was restarted while it ran; the assistant was not told that a command may still run after the cable was pulled; without any cable, a computer that needed over 5 s failed with a wrong message; failed questions to adb and hard kills used up the phone's ports; sharing did not come back after an adb restart; a stopping copy took away another copy's proxy; tethering to another computer slowed each request by 3 s; adb that cannot start was not said; `--autostart --cable --write` lost `--write`; a paused computer could go on using the phone's internet.
+
+**Found by the first try on a real Android (emulator, Google's adb):** the app's own network code puts line ends after an answer (two after a good one, one after an error), so no signed answer matched its proof and nothing could be connected. The tests used Node's fetch, which adds none; their phone does the same as the real one now, and 18 of 31 failed before the repair.
+
+**How it was checked:** the real `pc-files.py` with a stand-in for adb (replug, unauthorized, two devices, adb restarted, killed copies, Windows' settings in a file) and the app's own code, 44 tests; the relay in Java, also together with `pc-files.py`; the settings page in the browser. Then on Android 15 in an emulator with Google's adb (`research/bench/cable/`): first pairing, connected by cable, the relay's refusals, adb ended and back after 4 s, pulled and plugged in, nothing left behind after the stop.
+
+**Passed on a real phone and PC (the owner, 28 December 2026; Windows, chronicle-519172, `pc-files.py` 11 with `--autostart --cable`):** the first pairing over the cable; the cable chosen while Wi-Fi was on; working with Wi-Fi off and Tailscale unreachable; the cable pulled during a 60 s command: it went on over Wi-Fi, and the command ran once.
+
+**Passed on the same phone and another computer (the owner, 28 December 2026, Windows 11, `pc-files.py` 11 with `--autostart --windows-proxy`):**
+- Internet over the cable with the computer's Wi-Fi off, the phone on Wi-Fi and then on mobile data only (about 36 Mbps, measured on one file of 3 MB).
+- Windows used the proxy by itself; the cable pulled with sharing still on: the old setting (no proxy) was back, and pages loaded over Wi-Fi.
+- A second computer paired with the same phone: each was found by itself on the cable.
+- Found there: sharing stayed off after a restart of pc-files (696, repaired: passed with chronicle-520414).
+- pc-files ended with `--stop`: the old proxy setting was back.
+
+**Not tested yet:** the proxy setting after pc-files is killed in Task Manager or its window is closed, sleep of the computer, auto start after a restart of the PC, two phones, USB tethering (also Windows' firewall there). Also not: charge-only cables, other makers' Androids, the setup window, adb from the Android SDK on Windows.
+
+## 694. The app's own notes are notices, not the character's words
+
+**Asked:** “(A new Claude Code session: … It was given the chat so far as context.)” stood in italics under the character's picture and name, as part of the reply.
+
+**Changed (`src/notices.js`, new):** a chat is saved as before: the notes are parts with `app: true` and also stand in the text, because that text is how a session knows its chat again and what a model is sent. The module takes them out when a reply is shown, spoken, copied or remembered. So old chats have the new look and nothing in them is rewritten. Replies of Claude Code, Antigravity and Codex have the parts; in replies of other models the app's three own notes (paused at the limit for one reply, stopped after N steps, the review was stopped) are known by their exact words.
+
+**How it looks:** a small centred row with an icon, muted, smaller, no picture, name or bubble; one line, the reason after a tap (a folded box, so TalkBack and a keyboard work: “Note from the app: …”). At the start of a reply it stands above the picture and name, inside the message's own node, so the rows stay in line with `conv.messages`. In the middle and at the end it stays in its place. A reply that is only a note has no picture and no name. The line says when something is lost: “chat restored” has the details of what the new session cannot know, a very long chat says “only the newest part of the chat restored”, the PC says “earlier turns not remembered”.
+
+**Which:** new session (restarted, setup changed, other reasons), new session on the PC, session copied with a new setup, model not offered, “went on by itself”, every “stopped” one, the three above. “sent, with the 144 earlier messages as context …” has the same quiet style and goes when the reply starts. Messages from the app to the model (`fromApp`) were a dashed box with all of their text, not a bubble of yours; now they are the same one line.
+
+**Left out of:** reading aloud, Copy, translation, chat titles, search, notifications, the widget, memories, learning, the story tools, exports as a page or for SillyTavern, the edit box (the note stays after an edit). The backup and the export of a chat as JSON have everything. **Not changed:** what a chat's own model is sent. A translation made before, with a note in it, counts as out of date and is offered again. Your own words sent while an agent works (`.steer-note`) are yours and look as before.
+
+**Tests:** `tests/unit/notices.test.js`, `tests/e2e/notices694.spec.js` (chats as an older version saved them, in `noticechats.js`; a session lost while Claude Code answers). **Passed on a real phone (the owner, 28 December 2026, chronicle-520414):** an old Claude Code chat has the new look; “New setup · conversation kept” opened with a tap. **Not tested:** TalkBack itself.
+
+## 695. pc-files: a job sent again is “asked again”
+
+**Asked:** when the phone sends a job again, pc-files logged a second “run in …”, as if it ran twice. **Changed:** only that line: “run in …” is written when a job really starts, a job it knows says “asked again, not run again, in …”. Still version 11: nothing else is different. The test counts both lines for a job sent twice.
+
+## 696. A computer that was restarted is told again that the phone shares
+
+**Reported (a real phone and a Windows computer):** cable in, “Share internet over the cable” on, pc-files started again: the app said “Ready. The computer does not use it”, pc-files waited for the switch. Off and on again helped.
+
+**Why:** the app says `/cable` (its port and its relay) when it finds a computer. A new run of pc-files is at the same port of the phone, so for the app nothing was found. The new run refuses the old session, but the request behind it asked `/hello` anew by itself and nobody was told; and with no request at all there was nothing to refuse.
+
+**Changed (the app only, `pc-files.py` 11 stays):**
+- A computer that has to be asked anew who it is, because its session was refused or got old, is told `/cable` again after that request.
+- While sharing is on and a cable is in, `/cable` is said every 10 s (not when it is switched off or the computer is paused). It does not go through `pcCall`: a computer that is slow for a moment keeps the cable and its open connections. No answer: the ports of the phone are looked through, for a new run at another one; the same every 30 s when the app had lost the computer.
+- Also at once when the app comes to the front, and when its page in the settings is opened.
+- What a computer is told goes one after the other, so “off” is always the last word.
+
+**Tests, failing before:** `tests/unit/pccable.test.js` with the real `pc-files.py --windows-proxy` ended and started again; `tests/e2e/cable693.spec.js`: nothing asked meanwhile, gone for a while and back at another port, lost by a request in between. **Passed on the phone and that computer (the owner, 28 December 2026, chronicle-520414):** pc-files started again with nothing asked of it: sharing and Windows' proxy were back by themselves 6 s after it was up. **Not tested:** the phone's screen off for ten minutes before (Android may stretch the 10 s to a minute).
+
+## 697. The browser says why a page did not load
+
+**Reported (a public Wi-Fi):** opening wikipedia.org while names were not found ended after 25 s with “The page moved to an address that is not allowed (not a web page)”.
+
+**Why:** Android's page view had not come back after 25 s, without an error. The tab was still on `about:blank`, and the check of where a page has moved to took that for a move to a page that is not a web page. Found on the way, and worse: with a page open already, the **old** page was given back as if it were the new one.
+
+**Changed:** when nothing came, the answer is “the page did not load” and the reason as the phone sees it (`BrowserPlugin.netWhy`): no connection · a Wi-Fi login page is waiting · the network's name servers did not answer (or not in time) · the name was not found · no internet behind this network · the name was found, but nothing came. The tab is closed, so the next try starts anew. A download, and a jump inside the same page, go on as before.
+
+**Tests:** `tests/unit/browsernothing.test.js` (6 of the first 8 failed before); the same in a real Chromium whose site never answers. **Not tested:** a real Wi-Fi login page.
+
+## 698. The name servers of the app's Linux follow the phone's network
+
+**Reported:** on a public Wi-Fi names took 4 to 10 s in the app's Linux or were not found, while direct connections took under 0.1 s.
+
+**Looked at:** `/etc/resolv.conf` was written when a shell command started, but not for a terminal, Claude Code, Antigravity or Codex, and never after a change of network. With the servers of the network before in it, a program in a network of its own needed 4.0 s for each name, or failed. When the file is replaced while the program runs, Python, Node and a Claude Code 2.1.358 that was running already use the new servers at the next lookup. Node's `dns.resolve` (seldom used) keeps the old ones; that cannot be helped from outside.
+
+**Changed (`NameServers.java`):** the file is written when the phone's network changes, and at the start of a terminal or an agent too; in one step, only when something is different, and never over a file of your own.
+
+**Not all of it:** the app's own browser does not use this file, and it found no names there either. So that network's name servers most likely failed as well. Each one that is silent costs 2 s before the public ones (1.1.1.1, 8.8.8.8) are asked: 4 s with two. That stays.
+
+**Tests:** `NameServersTest` (Java). **Passed on a real phone (the owner, 28 December 2026, chronicle-520535):** other name servers in an open Terminal after a change from Wi-Fi to mobile data, and back.
+
+## 699. The assistant is told which tool groups are off
+
+**Reported:** 🎯 was off for a persona, and the assistant found out why `start_chat` was missing only by reading the source.
+
+**Why:** 270's line names 13 groups, not 🎯, skills, pictures, mods, MCP or the agents' task tools, and always says “Settings”, also when it was the persona. Claude Code, Antigravity and Codex got no such line.
+
+**Changed:** one line: “Tool groups that are off: goals, schedules, scripts, old chats, start_chat (Personas › Lia › 🛠 Tools). Only the user can turn these on: say so when one is needed.” For Chronicle's own models only the persona's groups are in it (270's line has the rest); for the agents also those from Settings that Chronicle would give them. Nothing off: no line. Not in roleplay, not for helpers.
+**Cost:** 46 tokens for the example, 62 with a second group from Settings, 156 with all 22 off (length / 3.6).
+**An agent's session is not started anew because of the line:** it is left out of what a session is compared by. The list of tools is compared on its own, so a group switched on or off is still noticed.
+
+**Safer now:** an assistant cannot give the persona of the very chat it runs in more tools, nor delete it (`edit_persona`, `save_persona`, `save_character`). Refused before you are asked: groups, single tools and tool kits that would switch something on. Taking tools away, every other change, and other personas work as before. `app_settings` never could.
+
+**Tests:** `tests/unit/toolsoff.test.js`, `tests/e2e/toolsoff699.spec.js`. **Passed on a real phone (the owner, 28 December 2026, chronicle-520535):** with 🎯 off, a new chat says that the group is off and where to turn it on.
+
+## 700. A “reply ready” notification opens the chat at the start of the new reply
+
+The notification names the reply (`&reply=`). The chat opens at its first line, also when the chat was open already or had a kept reading place; when that reply was tried again meanwhile, at the newest one. Other notifications keep the reading place (672). **Tests:** `tests/e2e/openreply.spec.js`, all three fail before. **Passed on a real phone (the owner, 28 December 2026, chronicle-520535):** the notification opened the start of a long reply.
+
+## 701. Quick Settings tile “Share internet over the cable”
+
+**Asked:** sharing in one tap: on, off, and “no computer on the cable”, the same as the switch in Connections.
+
+**Changed (`CableTile`, `CableTileService`, `CablePlugin`, `cable-ui.js`):** the tile gives its word to the page, which does what the switch does. On, off, limit and the notification's Stop go through one queue; the newest word stays. Add it with a button under the switch (Android 13+), or by hand.
+- **Protection first.** An app in the background is frozen soon, and the computer would be left with a way that leads nowhere. So the tap asks Android for the foreground notification first, and shares when it is there. When Android refuses, or the app is not running, the tap opens the app, and it is switched on there.
+- **No link can do it.** `chronicle://` links and the app's activity are open to other apps and web pages. The waiting tap is kept in the app's own process, once, for 60 s.
+
+**Review, repaired:** off took 15 to 35 s when the computer did not answer (now at most 4 s) · opening the panel could start sharing without the protection · it could cut a request under way · “no computer” could be old and could not be tapped · a late “on” could win over a later “off”.
+**Also new because of it:** the cable plugged in again while the app is in the background, with sharing on: when Android refuses the protection, nothing is shared until the app is opened or the tile is tapped. pc-files gone for a moment with the cable still in: the protection stays (“Waiting for the computer on the cable”), so 696 works as before.
+**Known:** with App lock on, the tile needs the phone unlocked, not Chronicle.
+**Tests:** `CableDataTest` (Java), `tests/e2e/cable693.spec.js`. **Passed on a real phone (the owner, 28 December 2026, chronicle-520535):** added from the button, on, off and “No computer on the cable”, with a Windows computer.
+
+## 702. Mobile data limit while sharing over the cable
+
+**Asked:** the MB used in the notification; a limit (500 MB per session, 0 = none); told at 80%; at the limit a clean stop, so that Windows gets its own proxy setting back. Wi-Fi does not count.
+
+**Changed:** the relay counts what goes over mobile data, both ways, for each connection (`CableMeter`, `CableWay`). The connection's own address says on which network it is; one through a VPN is looked at again every 2 s. A session goes from switching on until switching off, also when the cable is pulled or the app is started again. At the limit the computer is told first (as with the switch), then the relay ends; a page that does nothing for 20 s: the relay ends by itself, pc-files sees that and puts the setting back. 1 MB = 1,000,000 bytes. Your carrier may count a little more (the wrapping of each packet).
+
+**Review, repaired:** after the app was ended the count went on from an older number (now kept natively, each MB) · nothing was counted through a VPN that does not say what it runs over (all on Android 8 and 9) · the word at the limit was said once only, also when nobody heard it · a notification that was swiped away came back every 10 s · with a Claude Code chat open, the notification did not say the MB · two wrong texts.
+**Tests:** `CableDataTest`, `tests/e2e/cable693.spec.js`. **Passed on a real phone (the owner, 28 December 2026, chronicle-520535):** limit 10 on mobile data with a Windows computer: told at 8 MB, stopped at 10, Windows' own setting back.
+
+## 703. The output of a step stays where you scrolled it, also when the steps fold into a box
+
+**Noted in STATUS.md, not looked into then:** a step's output box you opened and scrolled may jump back to its top when the reply ends.
+
+**Looked at:** not at the end as such: with one, two or four steps, built at once or when opened, the place stayed. It is real in one case. Two steps are cards of their own; the third puts all three into a closed “3 steps” box, with the card you were reading in it. Opened again, that card was open, but at the top. The place of an output is kept only for boxes on view (258: reading a folded one makes the browser lay it out), so it was dropped when the box came.
+
+**Changed (`render.js`):** where you scroll an output is noted as you do it, so a folded one need not be read. It gets its place back when the box or card is opened.
+
+**Tests:** `tests/e2e/stepscroll.spec.js`: the two with the third step fail before; the test that folded steps are not touched while a reply streams (`perf.spec.js`) still passes.
+
+## 704. Name servers that say nothing go behind the others
+
+**Asked:** 698 left it that each silent name server costs 2 s before the public ones are asked. Can that be shorter without breaking slow networks, or names only the local network knows?
+
+**Measured (glibc, made-up name servers, `research/bench/name-servers/`):** one silent 2.0 s for each name, both 3.0 s (not 4). With a wait of 1 s: 1.0 and 2.0 s, but a name that only a slow local server (1.5 s) knows is **not found** any more: the next one asked is a public one, and it says that there is no such name. So the wait stays at 2 s.
+
+**Changed (`NameServerCheck`, `NameServers`):** the app asks each name server of a network itself, in the background, when the phone joins it and when a shell starts more than a minute later. Those that say nothing within 3 s (three tries) go behind the others. Then 0.00 s for each name. A slow one, or one that answers only for its own network, is not silent and stays first. A silent one is asked again after 30 s, then more and more seldom (8 min at most), and gets its place back when it answers. When nobody answers, not even the public ones, it is the connection, and nothing changes. The public ones are asked only when all of the network's are silent.
+
+**Found in review, repaired:** a moment in which nobody answered (the phone asleep, Wi-Fi gone for 5 s) put the silent one first again and ended the asking for good; joining a network that the app may not use yet did the same; a public one that is silent stayed first; a server that answers only for the network's own domain counted as silent (that domain is asked for now); a new screen before the old one ended stopped it; with a file of your own it asked for nothing.
+
+**Cost:** a few small packets for each network. The first 3 s on a network are as before.
+**Tests:** `NameServersTest` with real servers on this machine: silent, slow, only its own names, awake later, no way out for a moment. **Not tested:** a real network with a silent name server.
+
+## 710. What an agent's steps drew before is let go while it works
+
+**Asked:** a long run that looks for anything that keeps growing.
+
+**Found (desktop browser, `research/bench/long-run/`):** the page held 19,000 elements at the start and 401,000 after one minute of ordinary use. Every step that changes a file can take comments on its lines (611), and each drawing of it is remembered for that. Drawings no longer on the screen were let go only after 3 seconds without a new one. A busy agent never gave them, and the whole old reply stayed in memory with each.
+
+**Changed (`linenotes-ui.js`):** they are let go every 3 seconds, whatever comes in. After the same minute: 24,600 elements, of which 600 are settings pages opened for the first time.
+
+A second one, smaller: the cards of a reply that is still arriving are kept as built, to be copied at each update, and so is the finished part of its text. They stayed as long as the chat did (80 elements for each reply with steps). They go when the reply is finished.
+
+**Processes** (read in the code; the emulator has no Linux): every chat that used Linux kept its shell, two processes, until the app was closed, a deleted chat too; every chat with a Python file written had a second one for the syntax check. Android ends an app's oldest processes past 32, which can be the Claude Code bridge. Now:
+- a deleted chat's shells are let go (a server left with nohup ends in its own time);
+- the syntax check and the look at a picture outside /workspace use one shell each for all chats: they keep nothing;
+- past eight chat shells, those not used for half an hour with nothing running are let go, the longest unused first. The next command there is told that cd and variables are reset. Up to eight nothing changes.
+
+**Again after these repairs, 25 minutes on the desktop (151 rounds, 11 chats):** elements 22,555 → 22,553 and listeners 1,503 → 1,503 from round 40 on. Memory still rose by 40 KB a round:
+- messages drawn once are kept as HTML, 400 of them whatever their size: 20 MB with long answers. Now also at most 4 million characters together (`src/textcache.js`, with a unit test);
+- the text of the chats themselves;
+- an object of Chromium's own style engine for every drawing of a table with a header row (`<th>`), about 160 bytes; an empty page without the app does the same. A thousand replies with tables make some 8 MB, gone when the page is loaded again. Left.
+
+**Killed while it writes:** the desktop browser with a real profile on disk, 60 times with SIGKILL in the middle of a reply: no chat gone, no message that was in the database lost, every checksum of the files right (`killweb.mjs`, `ldbcheck.py`).
+
+**On the emulator** (the app as an APK, a stand-in for the model, no Linux there): ten rounds of long chats, switching, background and back, app killed and opened again. Memory about 120 MB, some 250 open files, 61 to 62 threads, one process: nothing grew in 88 minutes. **It ended badly, once:** after the second kill, which followed a reply that hung, Chromium wrote "Unknown corruption" and deleted the chat database: every chat of that test app was gone. (Chromium does that by itself, before the app can read anything.) That did not come back: 38 more kills in the middle of writing, 26 of them while the database joined its tables, with every checksum of the files looked at afterwards: none damaged, every chat there. The emulator runs without the processor's help and is known to miscalculate, so I took the one loss for its fault. **That was wrong: the cause is found and repaired in 738.** **Not tried:** a real phone for hours, and the notice after a lost database (717) on the emulator.
+
+**Test:** `stepsweep.spec.js`; both tests fail on the old code (111 kept drawings, growing by 12 a second; the built cards). `shellgone710.spec.js`, `shell.test.js`.
+
+## 711. trim-top, watch-awake, png-as-jpeg, phone-helper-tools: built before, one half dropped
+
+**Asked:** these four from the list of ideas, measured before and after.
+
+**Found:** all four are decisions 686 to 689 of round 3 and are in the app since 520414; only the list in `research/STATUS.md` was old. Measured again for 688: a chat of 400 messages read up to its top and back keeps 24 messages on the page (20,700 elements) instead of 400 (50,900).
+
+**Dropped:** the second half of png-as-jpeg, sending a big PNG you attach to the model as a JPEG. It helps only for made pictures you attach again (screenshots of the app stay under the limit, and Claude Code reads the file itself), and the app would no longer send exactly what you attached.
+
+## 708. A model still loading, or a reply that waits, stops with the app
+
+**Asked:** a known weak spot: `LlamaPlugin.handleOnDestroy` did not cancel a reply whose model still loads.
+
+**Reproduced** with stand-ins for the engine: the app closed while a model loads → the load ended, the reply began and wrote for nobody; a second reply that waited came after it. The same in `LocalLlmPlugin` (LiteRT).
+
+**Now** the end of the plugin takes every reply back that was asked for and has not begun, and stops the one being written. Only putting the app away (Home) cancels nothing, as before. A request that Capacitor still hands over after the end is dropped. In `LlamaPlugin` that was an error of the thread pool, which Capacitor throws on: it would have ended the app with a crash as it closed (read in the code, not seen on a phone).
+
+**Tests:** `ClosedWhileLoadingTest`. **Not tried:** a phone.
+
+## 709. The "odd" rows left over from 650
+
+**Asked:** fix the ones a user would notice, list the others.
+
+**Found:** 81 rows marked "odd" in `docs/audit`. 14 were repaired since. 32 are repaired now, each reproduced first; the pages name them ("fixed (709)").
+- **Deleted without a question:** MCP servers, PCs, the OpenCode PC, PC agents, automation apps, and also snippets, single memories, scripts and hooks, flashcards, unsent line comments. Now each asks, with the app's own question sheet; Cancel keeps all.
+- **Words that were not true:** what goes with a deleted chat, model or moved chat (Storage and the chat's menu); "all banks" are blocked; "1 h 60 min"; the update check.
+- **Lost or wrong:** a second tap right after Send stopped the reply (now ignored for 0.3 s); a picture drawn while you swiped went to the wrong version; goal steps, scene sheet and living lorebook written after you changed or switched them off; a cancelled GitHub sign-in signed in; a link the translator dropped.
+
+**Found in review:** with two chats that share files both ticked in Storage, the question said "its files stay" and they went. The words now count only chats that are not ticked, and the order of ticking no longer matters.
+
+**Left, 35 rows:** on purpose (02-18, 02-39, 04-28, 05-23, 06-3, 06-28, 11-26, 12-47); already said on the page (03-3, 03-7); harmless, rare or easily put right by hand (02-26, 03-22, 03-23, 05-20, 06-5, 06-11, 06-15, 07-27, 07-35, 08-3, 08-14, 08-15, 08-20, 08-48, 09-10, 09-16, 09-45, 10-13, 10-15, 11-16, 11-21, 11 line 304, 12-15, 12-28); 12-43 would change how things look at 320 px.
+
+**Test:** `odd709.spec.js`, `odd709-delete.spec.js`, `odd709-agents.spec.js`, `odd709.test.js`.
+
+## 707. A kept chat is already forced to disk
+
+**Asked:** `keep()` in `llama_engine.cpp` "does not force its files to disk".
+
+**Found:** it does, since 690: the files, then the name, then the folder, and only then does the old copy go. The note in STATUS was older than that. 18 kinds of damage were tried with today's engine (zeros, halves, missing or mixed files, an interrupted rename): the damaged copy was never used, no wrong reply, no crash; the chat is only read again. It costs 74 ms of 220 ms for a kept chat of 162 MB on the PC; not measured on a phone. Nothing changed.
+
+## 712. Area 09 gone through again: browser, PC, phone
+
+**Asked:** a bug hunt through the audit's areas; only what can be reproduced.
+
+**Repaired** (findings F21 to F28 on `docs/audit/09-browser-pc-phone.md`):
+- The shared internet stayed off on the PC after another program restarted adb.
+- **The PC's screen:** the last look was forgotten when the phone went to the PC's other address. A number could mean a list the assistant never got, and clicked something else ("Delete all" in the test). Stop during a look still let the click or typing go out. The OK for a screen goes by the PC's own id now, not by its name, and chats that had an OK ask once more.
+- **Search:** a pattern such as `.*word.*` on one long line (a minified file) held up the whole of pc-files, for good. Patterns that repeat something run in a second small Python program, which is ended after 5 s without a word and ends itself if pc-files goes. 231 searches compared with the old way: the same results.
+- **Connect:** tapped twice it listed the computer twice; it emptied the pasted link although the PC did not answer.
+
+**pc-files.py is version 12:** the search and the adb repair need the new copy on the PC. The app does not say that a copy is old.
+
+**Tried on real Windows** (29 December 2026, version 12 on two computers): the settings were kept, the search that hung is stopped after 5 s, files were copied both ways on one of them. **Not tried:** the cable's internet after a real adb was restarted.
+
+## 714. Area 08 gone through again: agent tools and git
+
+**Repaired** (findings F20 to F27 on `docs/audit/08-agent-tools-and-git.md`):
+- **Phone changes that wait for your review** were lost when the app closed, although the card said "the user will review". They are kept in the database, one record per file, and offered when the chat is opened again. Nothing is written without your tap. The sheet compares with what the phone has at that moment: it says when the file was made, changed or deleted since, and Undo brings yours back. A file that cannot be read is not written over. After ▶ Continue the review waits for the reply.
+- **Undo** left out phone files saved before a Resume, and there was none for a reply the app was closed in. The undo point is now noted after each step that changed files: at once below 200 KB, else 10 s apart, 60 s above 4 MB. So above 4 MB it can be a minute old.
+- **run_python** stayed broken in a chat after a first start without network, and a load that hung blocked all chats.
+- A `!` command that writes to the phone folder in Review mode said "staged for review", and no review came.
+- A change you accepted that the phone could not save was told to the assistant as "accepted nothing".
+
+**Not tried:** a real phone folder, real Pyodide.
+
+## 724. An install that ended while it was being looked at was called failed
+
+The app asks Linux every few seconds how the install of Claude Code, Antigravity or Codex goes. The question read the log first and looked for the end of the job after that. Ended in between, the log had no last line yet but the exit code was 0: a good install was called **failed**. Ended a moment later, it was "none", as if there had been no install. A slow phone makes the gap wider.
+
+**Now** the end is looked at first, then the log, and once more when the job is no longer alive (`INSTALL_STATE` in `src/claudecode.js`, used by all three).
+
+**Found by** a unit test that failed about once in ten full runs and was thought to be shaky. **Test:** `installpoll.test.js` ends the job exactly in the gap; all six fail on the old code. The other jobs of this kind (packing the chats' folders, the home folder) already looked in the right order.
+
+## 723. MCP servers and the other agents, gone through again (area 05)
+
+Thirteen groups of faults, each shown first. What you would have noticed:
+- **"Allow for this chat" on a server's tool** is tied more closely to that server. The OK now belongs to the server at its whole address and to the tool's own name there, and it is looked at again right before the call. A new key keeps it; another path or `?project=` asks once more. The same for the servers' documents (`mcp_resource`), for helpers and for a server's own pages, and "Trust its read-only labels" goes when the address changes.
+- **A server that redirects** (`/mcp` → `/mcp/`) gave "unexpected response" on Android, which does not follow a POST. It is followed on its own host only (or from http to https there); another host never gets the key, and the new address is said.
+- **Stop did nothing** while the servers were being connected.
+- **Sign-in or renewal** during a change of address: each address keeps its own token and key now.
+- **A server switched off or deleted** was still called by the reply that ran. Servers in Linux: new tools were not seen for 10 minutes, and an edited command kept its old program after the app was reopened.
+- Test during a connection, one odd tool, or an answer in an unusual shape cost the tools of all servers. An old-style (SSE) server that shares an event between two messages lost answers.
+- A server added in Settings while the assistant's own change waited for your OK was lost. An install of Codex or Antigravity "stopped" when one look got no answer. Helpers of a deleted chat worked on, and cost money. A changed key header did not reach a running agent chat.
+
+Two reviews found nine more in the repairs (one of them a hole in the permission itself); all repaired. On the way: a phone set to Turkish lost the session of some servers.
+
+**Tests:** `mcp723.test.js`, `mcpgone723.test.js`, `mcpask.test.js`, `mcpstdio.test.js`, `mcpmanage.test.js`, `agents723.spec.js`, `cccrossagent.spec.js`, `GoStreamRedirectTest`. **No test of their own:** the last look before a helper's call and before a page's call. **Not tried:** real servers with redirects on a phone; real Codex and Antigravity.
+
+## 722. Models on the phone, pictures and speech, gone through again (area 11)
+
+- **Stop did nothing while the phone's model was still loading or busy with another chat**: the chat stayed "writing" until its turn came. It ends at once now, the model of the other chat stays in memory (it was thrown out for the reply nobody wanted any more), and the Models sheet names the model that is really there. For this, a request for another model waits in the app's own line until the first one's replies are done.
+- **"Read only quoted speech" and the voices by character** got the quotation marks of other languages wrong: „…“, »…« and 「…」 were read whole, or the narration was read instead of the speech. One walk over the text now does it, also with an inch mark or a number inside, and in 15 ms at most for 100,000 characters.
+- **The app closed while something was still to be read or written down**: a call that came late could end with an error that closes the app (the fault of 708, here for NeuTTS and transcribing).
+- **Reading aloud stopped before Android's voice had started** was read all the same, with no bar to stop it.
+- **The app closed while a picture is drawn**: the engine drew on for nobody and held its memory. It ends with the app.
+
+Two reviews: the first repair of the line would have let a second big model load beside a picture (the app keeps them apart, as the phone ends the app otherwise); what writes and what waits now goes first, then the picture.
+
+**Tests:** `media722.spec.js`, `stopwaits722.test.js`, `localnative.test.js`, `speech.test.js`, `speakers.test.js`, and in Java `AfterTheEndTest`, `SpeechStopTest`, `ClosedWhileDrawingTest`. **Not tried:** real models, voices and pictures on a phone. **Known:** a second paragraph that opens with » is not read.
+
+## 721. Claude Code in the app, gone through again (area 04)
+
+- **Stop during a step**, or Claude Code ended by Android in the middle of one: the step showed "running" for good. It ends with the reply.
+- **Its to-do list disappeared** from under the reply within 15 seconds while it wrote on.
+- **Claude Code ended in the middle of a reply, then Retry**: the whole chat was sent again in a new session. It goes back into the session, copied up to that message.
+- **After a refused connection the next answer came three times.**
+- **What Claude Code says by itself while your `!command` or `/review` runs** was never shown. It is kept and shown when that ends, before a message of yours goes out.
+- **A message you hid** while a reply was being written, or while your message was on its way, stayed with Claude Code and nothing noticed. The next message now starts from a chat without it (one new session). The same for a hidden message that never went and for the lines and output of a `!command`: they are not told any more.
+- **"Your answer did not reach …"** was shown though nobody had answered.
+- **A second tap on Stop** acted as ▶▶ (carry on) and set the chat going again.
+- **The bridge could be started twice** at once, and an install that Linux was too busy to report was called failed.
+- **Picking up a long session**: the two minutes now count from the last piece of history that came, there is one load at a time for a session, and a message sent meanwhile waits for it. Its answer was dropped as history before.
+
+Two reviews; the first found that three repairs dropped or doubled something elsewhere, the second only small things. All are repaired.
+
+**Cost to know:** a saved chat that holds a hidden `!command` output Claude Code was already told of starts one new session, once.
+
+**Tests:** `cc721.spec.js`, `acpload721.test.js`. **Not tried:** the real Claude Code, and a phone. **Known:** a chat deleted while its session is being picked up leaves that session open in Linux until the next start.
+
+## 720. The chat list and your data, gone through again (area 02)
+
+Eight faults found by trying to break it, each shown first:
+- **A chat the database refused to delete** (a full phone) was marked as deleted all the same: nothing written in it later was saved, without a word. Now the database goes first and everything that belongs to the chat (draft, waiting messages, search index, git history, a locked chat's pictures, its Claude Code session) only after it; a refusal is said with its real reason, and the chat stays as it was. The same for Delete all chats and for the copies of /best.
+- **A deleted chat could come back** when it was deleted while a picture of its reply was put away or while its messages were read.
+- **A new chat that did not fit on the phone** vanished from the list when you looked into another one.
+- **A long chat opened over the one you tapped after it.** The last tap counts now.
+- **A chat file with an impossible time** ended the chat list at that place.
+- **Export and Fork during a Retry or Continue** left out replies: a version that was being written over, or the place of the one being continued.
+- **A daily 02:30 task ran at 03:30 for good** after the night the clocks go forward (Europe, America). The time you asked for is kept.
+- **A picture shared together with a video was dropped**, and a chat that was locked meanwhile stayed readable on sheets already open.
+
+Two reviews found twelve more in the repairs themselves; the last ones: a locked chat with a damaged message could not be deleted, a daily 00:00 was not remembered, and Delete all pulled you out of a chat begun during its clean-up.
+
+**Tests:** `data720.spec.js`, `refused720.spec.js`, `data720.test.js`. **Known:** a cut reply without older versions is still left out of a copy made during Continue. Words typed in a chat whose deletion takes seconds and is then refused are lost if you open another chat before the refusal. The guard for "deleted while its messages are read" has no test of its own. **Not tried:** a phone that is really full.
+
+## 719. Area 01 gone through again: the chat screen
+
+**Repaired** (F11 to F18 on `docs/audit/01-chat-screen.md`):
+- **Retry with a note**, tapped after another reply had begun by itself (an answer from a notification), took a message and its running reply out of the chat, and two replies ran at once. It says "Wait for the reply to finish"; the note stays.
+- **The chat jumped to its end** while you were reading further up: after hiding, deleting or correcting a message, undoing file changes, summing up, a picture that was ready, Save in Settings, a quiet scheduled check. You stay where you are.
+- **Dragging a wide formula** sideways, or a finger in the box where you edit a reply, changed the version, and at the newest one began a new, paid reply.
+- **Rewind** wrote over what you were typing. Yours stays, below the text that comes back.
+- **/best** went on with its paid attempts after its chat was deleted.
+- **Find in the chat** missed words across coloured code, bold and links, marked the wrong letters after an "İ", and lost its place when a reply was drawn anew.
+- Edit and ‹ › said nothing during a reply; Back closed the search bar hidden under a menu.
+
+**Left:** "cafe" does not find "Café" here. Rewind puts back the text, not its pictures and files.
+
+## 733. A daily 08:00 task stays at 08:00 when you travel
+
+Asked for by the owner on 29 December. A task that repeats every so many whole days (daily, weekly) kept its moment: 08:00 in Manila became 01:00 in Berlin. Now it belongs to a **day and a time on the clock** (`t.wall`, `keepLocal` in `src/autonomy.js`), and its moment is worked out again when the phone is in another time zone.
+
+- **Each date has one run.** To the west after it ran: that date is done, the next run is the next date's 08:00 (Manila to Los Angeles on the 30th: it ran on the 30th in Manila, so next on the 31st, even though an 08:00 of the 30th comes a second time there: 40 hours between the two; Auckland to Honolulu 47). To the east past its time: it runs once on arrival.
+- **Not two within a few hours.** So far to the east that its date is over (Honolulu to Auckland): the new day's 08:00 is the run, not one at 06:00 and one at 08:00 – when that is at most a day and a half after the run before. Otherwise the missed one is made up on arrival, and today's comes at its own time, as after a day with the app closed.
+- **App closed or frozen:** Android's own plan has the day and time too (`LocalTimes.java`); Android tells the app of a new time zone (`TIMEZONE_CHANGED`), and the alarm moves without the page. Its own repeats go by the calendar now, not 24 hours after the alarm. The home-screen widget shows the time there. The flashcards reminder: once a date, also after a journey.
+- **Unchanged:** repeats of minutes or hours, a one-off reminder ("tomorrow at 9" stays that moment), triggers. A new time given by you counts in the zone you are in.
+- A task from before this update takes the zone the phone is in when the new version first looks at it.
+
+**Tests:** `timezone733` (unit: journeys west, east, over the date line, a border, 40 random ones also over the change to summer time; browser: the zone changes while the app is open), `LocalTimesTest` (Java). **Not tried:** a phone.
+
+Reviewed: two must fix, both repaired. A late task (23:30) lost its run by one hour to the east at 23:10, or by a neighbour country's zone for five minutes at a border. And a phone that was off at the task's time no longer said "Did not run" after its start. Also repaired: the flashcards reminder came twice to the west and not at all to the east; an alarm that rings before Android tells of the new zone (`review733`, `Review733Test`). A second look at the repairs found two more, repaired: Android's alarm took a task that was already overdue for one in another time zone and could leave it out; and the reminder came again after Android had shown it by itself, also without a journey on the day the clocks change (`review733b`).
+
+**Known, left:** an open ⏰ Scheduled list shows the old times until it is opened again. A notice "tap to run it now" from before a journey stays, though the task may have moved to its time there. **The owner decided (29 December):** flying west, the same date comes twice; the task still runs once for that date, not on both mornings.
+
+**On the phone (29 December):** the time zone check of DEVICE-TESTS 8g passed.
+
+## 734. A big phone file in a Claude Code chat ended where Claude Code could not reach it
+
+**Asked:** `phone_import` of a file over 32 MB said "In the shell now, ready for shell commands" at `/phone`, but Claude Code's Linux has no such folder: the 3 GB copy could be neither used nor deleted from there. Make it reachable, or make no copy and say so.
+
+**Found.** `/phone` is only in the shell of the chat itself. Claude Code, Codex and Antigravity run in shells of their own, which have the chats' folders at `/chats`. So all three had the fault. `phone_write` with `from_shell` had the other half of it: it refused the path the agent knows a file by (`/chats/<chat>/…`).
+
+**Changed**, in chats of these three:
+- The file goes into the chat's own folder and the answer names the path the agent has, for example `/chats/<chat>/Camera/video.mp4`, with its size, and says to delete it when done. It is the agent's working folder: `ls`, `ffmpeg` and `rm` work there.
+- **No copy at all** when the agent's Linux really sees the phone's storage (All files access, folder in the phone's own memory, not on an SD card): the answer names the file at `/sdcard/…` and says that it is the user's own file, not a copy. That is looked up in the running agent first; access allowed after the agent was started counts only after its next start.
+- **One copy.** A second import uses the one that is there. The copy an older version left at `/phone` is moved, not copied again. A file the agent changed is not written over.
+- **Not enough room** (the file, and 200 MB that stay free) is said before anything is copied, in ordinary chats too. If the agent cannot reach the chat's folder, no copy is made and the answer says so. A stopped import leaves nothing behind once Android has ended it.
+- `phone_write` `from_shell` takes `/chats/<chat>/…`.
+- Ordinary chats get their file at `/phone` as before, or are told where the copy in `/workspace` is.
+
+**The 3 GB copy that is already on the phone:** Settings › Storage did not show it, as it lists only what deleted chats left. It has a group now, **📥 Copies of phone files in Linux**: tick it and delete; the file in the phone folder stays. Or import the same file once more in that chat: the copy is moved to where Claude Code can delete it. Deleting the chat takes it along too. A copy that was changed is not listed there.
+
+**What the review found**, all repaired:
+- **Storage and an import could delete a file the shell had made in `/phone`**, one you had answered "Not now" for, so the only one there was. Chronicle marks what it copied itself; only that is listed, moved or deleted. A copy from before the mark counts when the phone's side is known for the same path and size: the 3 GB one is still listed.
+- **A file the agent wrote under the name while the copy ran was written over**, and two copies at once wrote the same half. Each copy has a name of its own until it is whole, and the target is looked at again before it is put there. If the name was taken meanwhile, the copy becomes `video-2.mp4` and the answer says so.
+- After **Stop**, "go on" waited for the stopped copy and got its error. It gets the file now. Another file to the same name at the same time is refused.
+- **Half copies** (the app was closed in the middle) could get into the chat's files or the phone folder. They never do; Storage lists them, and the next import in that chat clears those in its folder.
+- **When the phone folder no longer has the original**, Storage says that this is the only copy, before you delete it.
+- `phone_import` of `docs/README` to `x/README` made `x/README/README` in ordinary chats too: as before again.
+- A folder that tells no dates: a changed file of the same size was taken for the same one.
+- The answers say to delete only the copy in the chat's folder, never the file at `/sdcard`.
+- **Older than this decision:** an ordinary `phone_import`, and also the copying before a shell command, wrote over or removed a file the shell had made in `/phone` when the phone folder got a big file of the same name. The shell's stays; the answer asks for another name.
+
+**A second look** found no more of that weight, and eight smaller ones, all repaired:
+- A big file you had answered "Not now" for was still written over when the phone folder got a **small** file of that name, and removed when the phone's original was deleted. It stays in both cases. While the phone has another file of that name, neither goes over the other, and the agent is told to give its own another name; when the phone's is gone you are not asked again about the same file, and Auto mode does not save it.
+- A file of a chat whose own name ends in `.chronicle-copy` was taken for a half copy: dropped from the chat's files and deleted at the next import. Only names Chronicle makes itself count now.
+- Storage waits 5 seconds at most for a phone folder that does not answer, once for all copies. A folder that gives no size is not said to have "another version".
+- An old copy at `/phone` that could not be moved was no longer listed. A record of the first version of this decision could delete a file called `true`.
+
+**Tests:** `chatcopy.test.js`, `review734.test.js`, `phoneimport734.spec.js` (all three agents, with stand-ins), `review734.spec.js`, four in `FolderSafetyTest`. The look into the running agent was tried with a stand-in for proot. **Not tried:** a phone, the real proot, a real 3 GB file. **Known:** Stop during a copy ends the wait, but Android copies on to the end before the file is taken away again. With a folder that tells no dates every import copies anew. A half copy in `/phone` stays until it is deleted in Storage or another phone folder is linked; one from before this version (`<name>.chronicle-copy`) looks like any other file there. A small change turned down in the review is still replaced when the phone has a newer version of that file. When a big file you answered "Not now" for gets onto the phone some other way, the agent is still told to give its own another name, though it is the same file; nothing is lost.
+
+**On the phone (29 December):** a video over 32 MB imported in a Claude Code chat, its copy deleted, and the old 3 GB copy deleted in Settings › Storage: passed.
+
+## 735. A big file from the phone folder straight to the PC (pc-files.py 13)
+
+**Asked:** pc_write should send a big file from the linked phone folder to the computer, without a second copy on the phone, and compare it at the end.
+
+- **`pc_write` with `from_phone`**: Android reads the file once and sends it in pieces of 1 to 8 MB, smaller on a very slow line. Nothing of it passes through the page, and nothing is copied on the phone. The step in the chat says "sending film.mp4 to Desk: 42 % of 3.22 GB…", then "comparing on Desk…", also on the card in a Claude Code, Codex or Antigravity chat.
+- **On the computer** the pieces go into a temporary file beside the place (`film.mp4.pc-files-….part`). At the end the computer reads it back from its disk. Only when size and SHA-256 are the same as on the phone does it get its name, in one step. A file that was there stays as it was until then, and stays as .bak after it; the .bak of before goes only when the new file is in its place. A drive without second names (FAT) gets a copy as .bak, or, when there is no room, the old file itself moves there.
+- **When something goes wrong** (Stop, also while it is compared; a full disk; the file changes or grows on the phone; the connection is gone for a minute; the app is closed) nothing is saved and the temporary file goes: at once, or when nothing came for 10 minutes. If pc-files itself was killed, or the drive was pulled out, that happens at its next start, or when the drive is back, by a note it kept of that one file. A short cut is bridged: the piece is sent again.
+- **The connection ends just while the computer compares**: then nobody on the phone knows how it ended, and it says so. The same call again asks the computer first (it knows for 10 minutes), and when the same file is there already nothing is touched, .bak included. If that file was changed, replaced or deleted there since, it is sent anew.
+- **The file on the computer changed meanwhile**, after you were asked or while it was sent: it is not replaced. A write-protected one is refused before anything is sent. So is a file that has another size on the phone than in the question.
+- **Permissions as before**: Read-only refuses, Review asks (with the file's name on the phone and its size), the computer needs `--write`, the same path checks. A piece with a wrong secret, a wrong place or a wrong size is refused before its bytes are read.
+- **An older pc-files.py**: a file over 8 MB, or one whose size the folder does not say, is not sent, and it says that version 13 is needed. Smaller ones go as before.
+- **On Windows** names it cannot have (NUL, COM1, `a:b`, a dot at the end) are refused, for every save; a path that would get too long is refused before anything is sent.
+
+Why pieces and not one stream: each request stays signed by its content as before, and a cable pulled out in the middle costs one piece, not all.
+
+**The review found** three that had to be repaired: "nothing was replaced" was said when only the last answer was lost, and a second try then replaced the .bak as well; the same after Stop during a long comparison; on Windows a write-protected file was refused only after gigabytes, and its temporary file stayed. And eight smaller ones: the .bak lost when the new file could not be placed or had no room, a change during the copying of the .bak, a pulled drive, the question without the phone file's name, a size nobody gave called compared, `workspace/film.mp4` sending another file, and an untouched file on a FAT drive called changed.
+
+**A second look found** that no old file was lost in 156 kills, but: the temporary second name of the old file is the same file, and making it deletable changed the user's rights on it (755 became 600); "is on Desk already" was said when another file had that name since; a .bak whose rights cannot be set was never replaced and left one more old version each time; a computer that fell asleep was tried for four times two minutes. Repaired. A silent computer is noticed after the two minutes of one piece and then waited for one more.
+
+**A third look found** that an old version waiting beside a .bak that could not be replaced (another program has it open) could still be deleted, because the .bak looked changed or an older one came first. The rule is now simple: **if in doubt, the old version stays.** It waits as `film.mp4.pc-files-….old`. It becomes the .bak only when there is no .bak, or exactly the one (size and time) that was there then; of several the newest. It is deleted only after pc-files itself has kept a newer old version as the .bak, also by a small save. In every other case it stays, and so does the .bak: one you changed or made yourself is not touched. The cost: while the .bak cannot be replaced, each replaced version stays there and takes its room; and on a FAT drive that shows other times after it was plugged in again it stays until the next replacing.
+
+**Measured** with a file of 3 GB (before the review's repairs): Python at most 41 MB (32 before it began), Android's part in a Java with 32 MB in all.
+
+**Tests:** `pcput735.test.js`, `review735.test.js`, `review735b.test.js`, `review735c.test.js`, `review735fat.test.js` (the real script; what only Windows or FAT does is played), `FileSenderTest.java`, `Review735Test.java`, `pcsend735.spec.js`; `research/bench/pc-kill` ends pc-files before and after every file operation of a replace. **Not tried:** a phone, a real Windows, a real FAT drive, a file over 4 GB, an SD card or a cloud folder as the source.
+
+**Known:** a Claude Code, Codex or Antigravity chat waits 30 minutes at most for one step; asked again, it joins the sending under way. When the phone's folder does not say a file's size, one that its app ended too early cannot be noticed, and the answer says that. Between the last look at the old file and its replacing lies a moment in which a program could save it. A write-protected file is refused here also on Linux and Mac, where a small one is still replaced. The file goes over the network unencrypted, as all of Files on my PC does.
+
+**On the phone and a real Windows PC (29 December):** a video of 40.6 MB arrived and compared equal.
+
+## 736. DISABLE_TELEMETRY made Claude Code's model list shorter
+
+**Asked:** with `DISABLE_TELEMETRY=1` in Claude Code's settings, the model list in Chronicle broke. It should still work, or say why it does not.
+
+**Found.** Claude Code itself: with this setting it no longer fetches the switches that tell it which newer and older models to show (its docs; public issues #108726 and #105923 say that Fable or Mythos and the previous models vanish from `/model`). The models can still be used when they are asked for by name. The same goes for `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DO_NOT_TRACK`, `CLAUDE_CODE_DISABLE_FEATURE_FLAGS` and `DISABLE_GROWTHBOOK`. Chronicle made more of it: it threw its longer list away for the shorter one, a chat on a model that was missing was answered by the default model, hidden jobs were refused, and nothing said why.
+
+**Tried with the real programs** (Claude Code 2.1.358, its adapter 0.120.1, an empty home folder, a made-up API server, no sign-in): the list was the same with and without each of these settings, because without a sign-in the longer list never comes. So the shorter list itself was not seen here. What was seen: under `DISABLE_TELEMETRY=1` a model asked for by name is accepted when the API has it, refused with "not found" when not, and a usage limit is a different error.
+
+**Changed:**
+- Models the list had before stay in the picker, marked "Not in Claude Code's own list now – asked for by name". One line says which setting makes the list shorter and where it is set (settings.json, or the variables you ticked for the agents). The setting is never changed. Without such a setting a shorter list is taken as it is.
+- A chat on such a model asks for it by name, and so do hidden jobs. When Claude Code does not have it, the reply says so and which model answers (as before), it goes from the list, and it is not asked again in that session. ↻ tries it again. A usage limit in that moment is shown as that; no other model answers.
+
+**Known:** effort cannot be chosen for a model run by name: Claude Code offers none. The longer list a phone had was already written over by the older versions of Chronicle: models you used before or marked as favourites come back; others only when Claude Code lists them once more, for example after one ↻ without the setting.
+
+**What the review found**, repaired: a settings.json that could not be read counted as "no such setting", and the kept models were thrown away; and a model that was refused once and ran again later was not asked for by name any more in that session.
+
+**Tests:** `ccmodels736.spec.js`; `review736.test.js`; new ones in `ccmodels`, `cctask` and `ccfaststart` (unit). **Not tried:** a signed-in Claude Code, a phone, the owner's versions.
+
+**On the phone:** not tried.
+
+## 737. The automatic backup, also on a computer
+
+**Asked:** an automatic backup can also be copied to a paired computer when it can be reached. Off by default; compared before it counts; the newest 3 stay there; only files this feature made are ever deleted.
+
+- **Settings › Data › Automatic backup › "Also copy it to a computer"**: which computer and which folder (`Chronicle backups` in the first one it shares). With one paired computer that one is taken; with more it says "Choose a computer", and nothing is copied before that. **Switching it on, or choosing, sends nothing by itself**: the first copy goes with the next backup, or with "Copy now". If the computer is read-only or its pc-files.py too old, that is said at once. The switch says that the copy is not encrypted, on its way over the Wi-Fi and on the computer, and what is in it: all chats (locked ones too), files, characters and memories, no API keys and no sign-ins. What is in an automatic backup has not changed.
+- **It is sent** as in 735, after a backup was made and found whole. If the computer is not there, the backup waits: only the newest one, tried again when you open the app, when the network changes while you look at it, or when the computer is on the cable; at most every 10 minutes, with no alarm. A copy that breaks off 5 times waits for the next backup or for "Copy now". Never over mobile data or a metered Wi-Fi (the rule of the downloads); the USB cable always works. A backup made while another is copied goes when that ends.
+- **Done** only when size and SHA-256 on the computer are the same. The line under the switch says when, where, or why not, and when pictures were missing in the backup. After 3 backups in a row that did not get there, the app says once since when it has not worked; not again until one did.
+- **Deleting**: pc-files.py keeps a note of each backup it received itself: path, size, SHA-256 and which phone. It deletes a file only if it has such a note from this phone, the phone names it with the same size and SHA-256, the file on the disk still has exactly that content, and the 3 newest are there and whole. The same content counts once. The number 3 is fixed in the script. Changed, renamed, replaced by a link, or put there by you: it stays. The phone only asks after a new copy passed.
+- **A 4th file** stays when pictures are missing in all of the newest 3: the last backup that has them all. It goes when a complete one is among the 3 again.
+- **Never over another file**: if the name is taken, the copy gets `-2`.
+- **Two phones**: each has a word of its own (not the secret), so neither can delete the other's. The switch and that word are not in a backup or a move: on a second phone it is off.
+
+**The review found**, all repaired: off and on again sent the same backup as `-2` and `-3`, and the older good ones were deleted for it; with two computers, switching it on sent all chats to the first one at once; three backups with pictures missing pushed out the last complete one; a folder that was not shared for a moment made the phone forget its copies, so they stayed for ever; the notification said "Saving a backup" while it was copied, and one ending took the protection of the other.
+
+**A disk that shows other times after it was plugged in again** (FAT, also at the change to summer time): each copy whose time differs is read once, at most a few files, and the note then has the new time. The phone waits 10 minutes for that. If it takes longer, the computer goes on by itself, and at the next backup it is quick.
+
+**An answer that was lost** counts only when the file on the computer is still that backup; changed or deleted since, the backup is sent anew. Until it is known, the phone keeps it as a "maybe": never said to be copied, but named to the computer at the next tidying, so that it does not stay for ever.
+
+**A second look found** that the deleting is right (110 random runs against a model), and four smaller things, repaired: a copy whose last answer was lost stayed for ever once a newer backup was made; Stop, or a restore that begins, while the older ones were tidied did not hold back the next copy; the notice after 3 misses could give the day of a copy to another computer; "Copy now" was hidden after the copy was deleted on the computer or another folder was chosen. It is always there now: the computer looks, and when the backup is there already the app says so and sends nothing.
+
+**Tests:** `pcbackup737.test.js`, `review737.test.js` and `review737b.test.js` (the real script; the last one also a random run), `pcbackup737.spec.js`, `review737.spec.js`. **Not tried:** a phone, a real Windows, a FAT disk. **Known:** after the app is installed again, or a computer is removed and connected anew, the older copies are not known any more and stay until you delete them.
+
+**On the phone and a real Windows PC (29 December):** a backup of 3 GB was copied and compared equal; all files in it are undamaged.
+
+## 738. Why the chat database was lost: closed while two saves were open
+
+**Asked:** the cause of the lost chat database of 710, in two hours at most.
+
+**Found: a fault of Chromium that Chronicle's way of saving sets off. No file was damaged.** Real phones have it too.
+- Android's browser part keeps a note on the disk for each save that has begun and not ended. When the app is closed hard (by Android, by a crash, by "Force stop") while **two saves of different things are open at the same moment**, both notes name the same database. At the next start Chromium takes the second one for damage ("Unknown corruption") and deletes everything: all chats, settings, characters and files of chats.
+- Chronicle did that: a chat, the saved copy of a running reply and the chat's files were saved side by side. It needs a kill in the few milliseconds in which two of them overlap, so it is rare on a fast phone and likelier on a slow or busy one. In the emulator everything takes far longer.
+- It happened **twice** on 28 December, not once: also at 15:36, after "Force stop". That one was put down to the emulator's switching off.
+
+**Proof** (`research/bench/lost-db/`, desktop Chromium 158, no emulator):
+- `twotx.mjs`: a small database, two saves open, killed: everything gone, with the same two messages as in the emulator. With one save open: nothing lost.
+- `killstore.mjs`, Chronicle's own `store.js` saving all the time: before **27 of 60** kills lost everything, after **0 of 60**.
+- `twodb.mjs`: two saves open in two databases of the same page (the chats, and the map's tiles): nothing lost, so those need no change.
+- The emulator's log has only those two lines. By the source of its WebView (124.0.6367.219) damaged files give their name or write a line more; only the check of these notes stays silent. The exact inner reason was not logged there, so for the emulator itself this is a conclusion, not a recording. Chromium's newest source still has the fault. Its newer SQLite store does not (15 kills, old code, nothing lost), but a database that exists stays in the old store.
+
+**Changed (`store.js`):** every save now has one store in common, so Chromium ends one before it begins the next. It costs nothing you notice: a small read during the saving of a 3 MB chat took 0.5 ms instead of 0.4, at most 25 ms instead of 21. In the app itself, three short replies with files written, two such saves were open together for 22 ms of 4.2 s; now never. No switch: a repair.
+
+**What real damage does** (`damage.mjs`, first start, then second):
+
+| Damaged on purpose | What Chromium does | What it says |
+|---|---|---|
+| nothing; LOCK missing | all there | – |
+| log: end cut off | the last write is gone | – |
+| log: empty or missing | the last writes are gone (84 of 900 records, and the 30 newest) | – |
+| log: zeros at the end or in the middle | **deletes everything** | checksum mismatch |
+| MANIFEST: end cut off | 206 of 900 records gone, at the second start **everything** | checksum mismatch |
+| MANIFEST: zeros at its end | **deletes everything** | checksum mismatch |
+| MANIFEST: empty | **deletes everything** | no meta-nextfile entry |
+| MANIFEST: missing | does not open, deletes nothing | internal error |
+| CURRENT: empty | **deletes everything** | CURRENT file does not end with newline |
+| CURRENT: missing | begins an empty one | – |
+| a table: missing | **deletes everything** | missing files |
+| a table: empty or cut off | does not open, at the second start **everything gone** | read error |
+| a table: 4 KB of zeros in it | part cannot be read, at the second start **everything gone** | read error |
+| the folder of large values: missing | those cannot be read, the rest stays | – |
+| **nothing damaged, two saves open** | **deletes everything** | **Unknown corruption** |
+
+**Ruled out:** a damaged, cut or missing file (the table, and the list of names in Chromium's source); Chronicle's own Android code (read: nothing opens, copies or deletes the WebView's files, backup and Move go through the page); a version change of the database, large records, missing files of large values (table); SQLite (not in WebView 124). The emulator's wrong arithmetic is not needed to explain it.
+
+**Still possible:** a power cut or a broken storage chip can leave zeros in a file, and then everything is deleted too. The app says so at the next start and offers the newest automatic backup (717). These are off until you turn them on (daily or weekly), so up to a day or a week can be missing. A second copy of the last chats outside the database would close that gap: about two days of work, each finished reply written twice, and locked chats need their own encryption. I would not build it: a daily backup, also on the PC, does the same.
+
+**Test:** `onewriter738.spec.js` (fails on the old code). **Not tried:** a real phone, the emulator again.
+
+## 743. A Claude Code chat from before an app update kept the old description of a tool
+
+**Asked:** why such a chat still showed the old text of `pc_write`, without `from_phone`, though it worked; refresh it if that is on our side.
+
+**Found: Claude Code keeps it, not the app.** Tried with the real bridge, the real adapter (0.120.1) and Claude Code 2.1.355, an empty home folder, no sign-in and a made-up server that writes down each request:
+- After the update everything is new and Claude Code asks the app for its tools again. It gets the new text, and still sends the old one with every request.
+- The old text is in the session's own file: when a tool is loaded for the first time, Claude Code writes its description down there and uses that from then on. Calls go to the app as it is now, so `from_phone` worked.
+- **These change nothing** for a tool that is loaded: a notice to Claude Code that the tools changed, a new process, a copy of the session, loading the tool again. Only `/compact` or a new chat does. Tools that were not loaded yet come with the new text.
+- **Codex** (0.180.0) has the same symptom by another road: the text stands in the conversation. If it looks for the tool again, it has both. **Antigravity**: not tried, it needs a sign-in.
+
+**Changed:** the app cannot replace that text, so it tells Claude Code. If the description of one of the app's tools changed, and this chat had loaded or called that tool, the next message carries one note with the new description and parameters. You don't see it in the chat. It comes once; after Retry, or a copy from before that message, again. Not in the middle of a reply, not with a slash command, and not in a new session. `/compact` takes the new text by itself.
+- **Cost:** nothing when nothing changed. Else the size of the tool's description, once: about 360 tokens for `pc_write`, at most about 2,200 for many tools; the rest waits for the next message. The tools and the messages before stay the same, letter by letter, so the prompt cache holds (looked at in the requests).
+- It also tells when a second computer was connected, which adds a parameter to the `pc_` tools.
+
+The same for a Codex chat, for the tools it called. Not for Antigravity.
+
+**Left:** a chat from before this change has no note of what it was given, so it is not told about `pc_write`: `/compact` there brings the new text.
+
+**Review:** the note was lost after an earlier message was edited, after a swipe back to an older version of a reply, after a `/compact` that was stopped, and for a tool whose group was off for one message: repaired. `make_image` does not count its list of models and LoRAs, which is read seconds after the start and changes with the Image Studio. Each tool's text is in quotes (JSON), so a name in it cannot end the note and go on as your words.
+
+**Tests:** `toolnews743.test.js`, `toolnews743.spec.js`. **Not tried:** a real account, the phone, the note as reviewed against the real Claude Code.
+
+## 744. Four old questions, decided
+
+- **Search finds letters without their marks**: "cafe" finds "Café", "zoe" finds "Zoë", and "café" finds "cafe" too. In the chat list, in this chat, and when the assistant looks through your chats. The marking is on the right letters, also for a letter and its accent stored apart. ø, ł, đ and ı count as o, l, d and i; й and и stay two letters, a stress mark (за́мок) does not count. Only the first 100 characters you type are looked for. What you typed is turned into a pattern and the texts are left as they are, so there is no index to build again. For 10 MB of chats the list's search took 20–88 ms at first and 6–15 ms after that; now 2–22 ms, without the second copy of all texts in memory. The assistant's: 10–32 ms before, 1–44 ms now (a desktop).
+- **The skill editor keeps what you typed**: Close, Back, a tap outside, or the app closed. The file says "not saved", the skill "You typed something here that is not saved yet", and opened again your text is there, with "Throw it away". The same for the description and the instructions. If the file changed meanwhile, that is said and Save asks first; if it was deleted, your text is still offered. The old question at Close is gone. It is kept on this phone only, not in a backup.
+- **Forking a temporary chat** asks first when messages wait in its queue: it names the first and says how many are dropped. With an empty queue nothing is asked. While the question is open nothing of the queue goes out, also when the reply ends; Cancel lets it go on.
+- **A lorebook entry left out for its budget** is named in the context sheet (tap the token count), below the world info, with its size, the lorebook and its budget. Only entries that had started count. For a roleplay with an agent in the phone's Linux too.
+
+**Tests:** `foldtext744.test.js`, `lore.test.js`, `decided744.spec.js`, `skilldraft744.spec.js`; changed: the test of the old question in `personas716.spec.js`, and one line in `skills.spec.js` (a changed file name is kept at Close as well).
+
+## 739. Lines in Settings that kept an old value while the page was open
+
+**Asked:** after "Back up now" the lower "Last backup" line kept the old time until the page was opened again; repair it, and look for others like it.
+
+**Found.** Settings writes many lines when it is opened (`fillSettingsForm`). Most of them only change through that page itself or are drawn again by the code that changes them. Every line with a status, count, note or summary was checked for who writes it; four were wrong:
+- **"Last backup" under Backup:** the automatic backup draws its own line, not this one. Now both are drawn together. A backup of your own that was just exported still says "Backed up … chats", until something newer is there. After a cancelled export it stayed at "⏳ …": now it says the last backup again. After choosing another folder it named the new folder for a backup that lies in the old one: now "the folder you had before", as the upper line does.
+- **"Run without battery limits" and "Allow exact timing"** (Notifications): the button sends you to Android's settings with the words "then come back", and the hint was still there after you allowed it. Now it is looked at again when you come back.
+- **App lock**, "This phone has no screen lock": the same, after you set one in Android's settings.
+- **The OpenCode Go card**, "No key yet": stayed with a key typed in the field below it.
+
+Not touched: lines that belong to something you just pressed ("Testing …", "Downloading …"). Tests: `lines739.spec.js`.
+
+## 750. Chat and Roleplay each come back to the chat that was open there
+
+**Asked:** "Switching between Chat and Roleplay loses the chat I had open. It should come back to where I was."
+
+**Found:** `setMode()` began a new, empty chat on every switch. Words typed in a new chat went along to the other side, and with them what was attached.
+
+**Changed** (`src/app/sides.js`, `backTo` in `chatlist.js`):
+- Each side remembers its open chat. A tap on the side opens it again: at the same place, with its words, what is attached, and the model picked in it. A reply being written goes on.
+- **A new chat with nothing sent yet** is remembered as it is: character, model, tools, permissions, workspace, words, files. It comes back as that chat. A new empty one is shown only when there was none, or the chat is gone. "+ New" always begins one.
+- **At a new start** (closed, killed, or ended by Android in the background) the app always shows a new chat, never the last one, whichever side it starts on: the owner decided this. Coming back to the app while it still runs shows the chat that was open. After a start the first switch to a side then opens what was open there (for the side it started on: when you come back to it). (Only a new chat you were typing in is shown at once, as its words were before.) Up to now a restart lost what was attached; now it is stored too, for every chat, up to 30 MB in one and 60 MB in all, beyond that you are told what to attach again.
+- **A chat that is not read yet, or locked:** "Opening…" stands in at once. What you type or attach meanwhile goes to the chat you came for, and Send waits for it. Unlock cancelled: a new chat; the next time it asks again.
+- **A temporary chat** ends when you leave its side, as before, and is remembered nowhere. Coming back shows the chat before it.
+- **An archived chat** comes back only when it was opened from the archive; the one you archive while it is open does not.
+- **Opened from outside** (notification, share, shortcut, link, automation): it is the open chat of its own side; the other side keeps its own. A character's shortcut or link now also goes to the character's side. When a new chat with your words loses its place that way, the words wait for your next new chat, and the app says so.
+
+**Where it is kept:** one record, "ocm_sides", written in the same moment as the drafts (`queuestore.js`): in the database at once, as localStorage reaches the disk seconds late. A mark that is wrong leads to a new chat. The settings are written once for a switch; it was twice.
+
+**Speed** (quiet desktop, a chat of 2,000 long messages on each side, median of the taps; `research/bench/two-sides/bench.mjs`). Before 750 a tap showed an empty chat:
+
+| | side shown | chat there | longest time the page is held |
+|---|---|---|---|
+| before 750, normal speed | 27 ms | (empty) | 24–26 ms |
+| now, normal speed | 14–15 ms | 46–49 ms | 22 ms |
+| before 750, slowed 6 times | 158 ms | (empty) | 153–155 ms |
+| now, slowed 6 times | 91 ms | 333 ms | 146 ms |
+
+Until the third look the longest was 224 ms (35 ms at normal speed): half of it was looking for hidden `<choices>` and `<stage>` blocks in all 2,000 messages. A text without a "<" is passed over now; every message sent in a long chat gains the same. The rest is building and laying out the last 8 messages, the other 16 follow. So the page of the chat you left is not kept aside: it would save about 30 ms and hold a second chat in memory.
+Files that wait (28 MB) are written once for each file you attach, never while you type; one write holds the page 44 ms (10 MB) to 98 ms (28 MB).
+
+**Speed when it was built** (desktop, processor slowed 6 times, before → now; `research/bench/two-sides`): the side and its list show after 124–185 ms → 98–125 ms, whatever the chat. The chat itself, which was not shown before, is there after 0.3 s (40 messages) and 0.4 s (2,000 long ones).
+
+**To know:** the attached files are stored unencrypted, as the chats are. In a locked chat, too. A message still being got ready when you switch is not sent: it waits in the box of its chat (713).
+
+**Found in a second look, repaired** (each has a test that failed before):
+- What was still on its way when you switched went to the chat you switched to: a file being read, dictated words. With a file shared to "Summarize it", Send was even tapped there, with that chat's half-written words. All of it now keeps to the chat it was begun in (`comes()` in `sides.js`), and a share sends nothing once another chat is open.
+- A picture waiting in the box was gone after a restart when a later message had any other picture; and a file you had sent could be offered again. It is now looked up by what it is, in the messages sent after it was stored.
+- When the start began with words of yours in the box (typed at once, or kept for the next new chat), what was attached in the chat that had been open was thrown away before it was read.
+- What was attached in a chat you left for another one on the same side was gone after a restart: only the open chat of each side was stored. It goes when it is sent, taken out, or the chat is deleted.
+- A damaged record of the open chats left both sides dead at every start; a damaged entry is now passed over.
+- Files attached in a chat you then deleted stayed on the disk until the next change; they go with the chat.
+- A message sent before a long chat was drawn left you at the old place, not at your message. The first half of a message, stored while you typed, came back as a draft after the app was closed right after Send.
+
+**Found in a third look, repaired** (`sides750b.spec.js`; 200 random sequences in `research/bench/two-sides/random.spec.js`):
+- A locked chat came up by itself over the other side: switched to it, away and to it again before the fingerprint was given, it was shut again, asked a second time and opened over the chat you were typing in by then. The words after that went into the locked chat. Now it is asked once, and an unlock that comes late opens nothing.
+- Hands-free: what you said was **sent** to the chat a notification had opened meanwhile. Now it is the draft of the chat you spoke in, and voice mode ends, as it does during a reply.
+- Files picked on the phone were dropped without a word when you switched while Android copied them. A photo, or a file still being read, went to the chat on the screen. They go to the chat you began in. If that was a new chat and another one has its place now, they go where its words went: the next new chat, or the chat you took them along to. A temporary chat's go with it.
+- Files put aside "for your next new chat" were gone after a restart. They are stored with their words.
+- A chat with too much to store counted as if it were stored: then no other chat's file was stored either, however small. Only what is stored counts now, and room that becomes free is used.
+- With a full phone, a file you had taken out again could be asked for ("Attach again") after a restart.
+- The tools switch, the permissions and a model picked while "Opening…" stands there are now for the chat that opens.
+
+**Which files go first when there is no room:** none that are stored. The chat attached to last is kept by its files' names, and you are told when you open it after a restart, not before.
+
+**Left as it is:** words or files you put into a brand-new chat while the chat you tapped in the list is still being read go along to that chat (110); go on from a new chat to a 👻 temporary one and they go along too, and end with it (596).
+
+**Tests:** `sides750.spec.js` (34; 18 of the first 19 fail with the code from before), `sides.test.js`. `concurrent.spec.js` was changed: a chat that finished while you were on the other side is open when you come back, so its dot is gone; the test now leaves from another chat. **Not tried:** a phone.
+
+## 748. Settings: what you use first, the speed switches in one closed box at the end
+
+**Asked:** Settings › Data had about 50 speed switches open above “Automatic backup”. Backup first; the switches at the end in a closed box with groups, a search and “Back to defaults”; Settings search still finds each; a list of switches that could go; the other pages looked at for the same.
+
+**Order of the Data page now:** Export backup (with its two ticks and “Last backup”), Automatic backup, Restore and the chat files, Move to another app or phone, App lock, Storage, Usage, App updates, Danger zone, Speed switches (advanced). “Automatic backup” began 4,057 px down (412 px wide), now 203.
+
+**The box (`#speed-box`, `settings.js`, `speedswitch.js`):**
+- Closed when Settings opens; it stays as you leave it while Settings is open. Its line says “All 45 are at their default” or “2 of 45 are not at their default”; those carry a mark “changed”.
+- Its rows are built when it opens, not with the page. The search of Settings takes the switches from their list, not from the rows, opens the box and goes to the one you tap.
+- Each `speedSwitch()` has a `group` (chats, files, models, voice, agents); a unit test fails for one without.
+- “Back to defaults” asks with the number and the names, removes only the entries of switches that are not at their default, and tells each (`change`). One you set by hand to what it is anyway stays yours, also if a later version has another default.
+
+**The other pages** (looked at with seven computers, seven agents, a backup folder and the lock on): on Voice the two buttons that start something, Talk translator and Live captions, stood below all voice settings, 1,285 px down, further with a cloned voice: now they are first. Left as they are: Account, Connections and the rare options of Tools are folded already, Prompts has tabs and a search, Chats, Shortcuts, Memory, Notifications and Appearance are about one screen, Roleplay and Roleplay presets are long but hold no list and nothing for every day.
+
+**Switches that could go:** `research/retire-switches.md`, 20 of the 40 that are on by default. **For new changes:** a switch only when something can really go wrong on the phone in a way the tests cannot show (written in `speedswitch.js` and HANDOFF.md; docs/PLAYBOOK.md is the guide the app gives its own assistant, so not there).
+
+**Speed:** 24 starts each way in turns, processor slowed 6 times, median until drawn: Settings opens in 307 → 261 ms, the Data page 203 → 164 ms the first time and 113 → 88 ms after that, Settings opened again 123 → 129 ms (the same, inside the spread). Opening the box: 126 ms.
+
+**Tests:** `tests/e2e/data748.spec.js` (order, box, both searches, back to defaults), `tests/unit/speedswitch.test.js`; the specs that tapped a switch open the box first. **Not tested:** a phone.
+
+**Found in a second look, repaired:** a switch whose own change failed would have stopped “Back to defaults” half-way, with rows that no longer said what is stored: now the others go on. For a switch with small print TalkBack did not read “changed”. A name longer than 90 letters was not found by its last words in Settings search. In the list, `picker-short-list` moved to those that stay (its phone test decides which of the two ways goes), and eight lines say more plainly what was not tried or what it costs.
+## 749. An open folder shows its newest 5 chats
+
+**Asked:** "Chat list: opening a folder shows all its chats at once, which makes the drawer very long. Show the newest 5, and below them a row "Show all (23)"."
+
+**How it works** (`src/folderrows.js` says which rows, `groupRows` in `chatlist.js` draws them; Chats and Roleplay):
+- **5 and the button.** The newest 5 by the time on the row, then "Show all (23)": the number is the whole folder. The rest comes in right there, "Show less" stands at the end and goes back to the folder's name. A button never stands for one chat: with 5 or 6 (or when only one would be hidden) all are shown.
+- **Besides the 5:** the chat that is open, and chats that write, wait for an answer or have a new reply. They keep their place in the order, so nothing jumps when a reply ends. One that is over (read, or its reply ended) stays while you look at the list; it goes when the drawer is opened the next time, the folder is shut, or on a wide screen once you work in the chat.
+- **"Show all" lasts** until the folder is shut or the app is closed; opening a chat or the other tab does not end it.
+- **Archived** works the same, 5 first; shut, it now has the mark a shut folder has (a question, writing, a new reply). Left whole: Pinned (you chose those) and Today, Yesterday, 7 Days…: they are the list itself.
+- **Only what is seen is built.** Of a list of more than 150 rows also "Show all" builds only the parts near the screen; the others keep their room, so the scroll bar and your place stay right.
+- **Selecting:** the chat list has no way to select several chats. The one place that has is Export / Import chats, which lists every chat whatever folder is shut; it lists 300 at most, and its button now says "Select all 320" and that the ones not listed are ticked too.
+- **Search** looks in all chats, but said "100 chats" and listed 80. "Show more (20)" at the end brings the others; typing builds 80 as before.
+- A second tap in the same place within a third of a second after "Show all", "Show less" or "Show more" does nothing: it opened the chat that came under the finger. Told by time and place, not by the tap count, which a phone may not give.
+- The assistant's chat tool and backups read the chats, not the screen: nothing changes for them. No switch: it is a small change of what is drawn.
+
+**Measured** (412 px, processor slowed 6 times, before → after): opening a folder with 100 chats 67 → 17 ms, with 1,000 chats 1,023 → 11 ms; the whole list drawn again with the folder open 108 → 34 ms and 1,359 → 37 ms (with "Show all" 106 and 75 ms); in 9 s of a reply being written the rows made 244 → 54 and 2,044 → 54. The work of those 9 s, measured before and after in turns (middle of 8 runs with 100 chats, 4 with 1,000; the computer was busy with other work, so single runs differ a lot): all tasks 4,977 → 4,105 ms and 10,029 → 4,981 ms, long tasks 1,442 → 775 ms and 8,228 → 1,814 ms. So not slower while a reply streams.
+
+**Tests:** `folderrows.test.js`, `folders749.spec.js` (5, 6, 100 and 1,000 chats, extra rows, moving, pinning, archiving, deleting, roleplay, Archived, wide screen, double tap). **Not tested on a phone:** TalkBack, and how a very fast fling through 1,000 chats looks.
+## 740. Lighter backups: what is unchanged is not made, sent or written through the app again
+
+**Asked:** a backup of 3 GB with about 400 chats takes about 5 minutes. Save only what changed, on the phone and on the PC; every backup must still restore completely, also when an older one is deleted or damaged; the app must not freeze.
+
+**Every backup stays a whole, ordinary zip of its own.** None needs another one. Older versions of the app and other programs open it as before.
+
+- **On the phone:** the worker still reads everything from the database and counts the SHA-256 of each file and each chat. What was in the last backup is not compressed again and does not go through the page: Android copies its bytes from the old zip and, while copying, unpacks them and compares their SHA-256 with that of what is on the phone now. Dates and sizes are never believed, and nothing the old zip says is. So the first backup with this version is lighter already: any older backup in the folder will do.
+- **Chats** are one file in the zip (`backup.json`). Each is now compressed by itself, which makes one ordinary file all the same, and a small extra file (`pieces.json`) says where each one is. A restore takes no notice of it.
+- **If something in the old one is not right** (damaged, changed, gone, a cloud folder that gives a file only from its start on), the half file goes and the backup is made anew, whole, in the same run. That old one is not used again and does not count as one of those you keep before it was read; if it is damaged, it does not count at all.
+- **Read back to its end:** Android then unpacks every file of the new zip and compares its checksum. Only then the backup counts, older ones go for it, and it is copied to a computer. If the app is closed before that, it is read at the next one. This needs no free space (it was copied into the app's storage before, or only its last bytes were looked at).
+- **On the computer (pc-files.py 14):** the phone sends the end of the new zip first (its list). The computer compares it with its own newest backup of this phone, and names the long stretches that may be the same. For each one the phone counts the SHA-256 of what it has; only when the computer's bytes have the same one are they taken from there. The old one is only read. In the end the whole new file is compared by size and SHA-256, as in 735. An older pc-files.py, no earlier backup there, or two wrong guesses: all of the rest is sent.
+- The line under the switches says how much was new, and how much had to be sent.
+- **Two backups in one minute:** the second could get the name of one that was just deleted and count as older than it was. Its name is now always after the others.
+
+- **Only in the phone's own storage and on its cards.** In a cloud folder a backup is made as before this: Android would have to fetch gigabytes from there first.
+
+**A review found**, all repaired:
+- In a folder whose app gives files through a pipe (some cloud folders), Android says such a file has 0 bytes. Every new backup was called broken, and after one failed backup (a full phone) all of these good ones were deleted.
+- A backup that could not be read back (an error of the card) counted as whole because its size was right; after three of them the older good ones were gone. Now it is neither whole nor broken: it stays, no older one is deleted for it, it does not go to a computer, and the line under the switches says so. It is read again when older ones are to go.
+- A last backup whose list is damaged still counted as one of those you keep, and a good one went for it.
+- A made-up file in the folder, or a wrong phone at pc-files.py, could make the app or the computer unpack gigabytes into memory; and padding in a made-up zip would have been copied into every later backup.
+- Between the writing and the reading back Android could stop an app in the background.
+
+**Measured** (`research/bench/backup-time/`, a made-up database of 269 MB in Chromium on a shared computer; Java apart): most of the time was compressing text (50 to 66 ms for each MB), then JSON (9), reading the database (7 to 9), checksums (4, now 1.5), and base64 to Android (3). The page's side of a backup took 8.5 to 14.5 s before (the review's runs, before and now in turns, three each); now 3.5 to 4.3 s when nothing changed, 3.8 to 5.3 s after a day's work, and 8 to 11 s for the very first one (9 to 12 before). Taking a picture from the old backup costs Android 1.2 ms for each MB, reading the new one back 0.4. The longest time the page did not answer was 6 to 41 ms, and 16 to 41 ms before: no freeze either way (78 ms once in an earlier run). With a video of 400 MB and a chat of 50 MB the browser's memory at its highest was the same as before. To the computer, 2 MB of 302 went over the network after one picture had changed. **Not measured: a phone.** Reading the whole database stays, and is most of what is left.
+
+**Left out:** the browser's own compression (quicker for one big text, three times slower for many small files); a list of dates to skip reading what looks unchanged (that is exactly what could lose a change).
+
+**Tests:** `lighter740.test.js` (150 rounds of random changes with old backups that are damaged, cut, swapped or gone; each newest one read by the app's two readers and Python's zipfile and compared byte for byte; closed at every write; with `REAL_JAVA=1` the same with the app's own Java, killed 60 times while it copies), `lighter740app.test.js` (the real autobackup.js), `pclighter740.test.js` (the real script; 40 random rounds, killed, a full disk, the version before), `BackupPartsTest.java`, `FileSenderTest.java`, `lighter740.spec.js`. The review's own random tests are in `research/bench/backup-random/`: 1,100 rounds with the real app, database, worker and Java (230 kills, 327 damaged older backups, 66 of them while they were read), and 380 with the real pc-files.py; the version of the app before this read 106 of those backups, byte for byte. Two zips of 4.2 GB with 66,013 files, the second made from the first, were read by unzip, Java, Python and the app. **Not tried:** a phone, an SD card, a cloud folder, Windows.
+
+## 741. Check a backup: is it complete, and what is in it?
+
+**Asked:** read a backup on the phone or the PC and say whether it is complete and what is in it, without restoring or changing anything.
+
+- **Settings › Data › "Check a backup…"**, by Restore and by the automatic backup. It offers the backups in the backup folder, those in the backup folder of each paired computer, and any file on the phone.
+- **What it reads:** all of it. Every file is unpacked and its checksum compared; `backup.json` is read chat by chat; the list of the chats' files must agree with the files; the list of chats too, where there is one (740).
+- **What it says:** Complete, Not complete, or Complete with a note; what is wrong, by name; when it was made and by which build (noted in backups from now on; older ones do not say); its size; how many chats, messages, files, pictures, characters and memories; and whether it holds keys. Never a chat's title or content, and for a locked chat not even the name of a file.
+- **Pictures that could not be read** when a backup was made are noted in it from now on (`left-out.json`) and named here. For older backups it says which pictures shown in chats are not in it; those may also have been deleted before.
+- **It changes nothing:** no import, no settings, no notes about backups, no write in the folder, no copy in the app's storage. The page asks Android only for the bytes it needs.
+- **3 GB:** one chat at a time is in memory, on the phone in a worker. It shows how far it is, and Stop ends it.
+- **On a computer** pc-files.py (14) reads its own copy, in a thread of its own; only the report goes over the network. Only in shared folders; it works read-only too. Two at a time at most; it ends when nobody asks for a minute. Lists that lie, zip bombs and damaged ones get an answer, not the memory.
+- A cloud's file that can only be read from its start on is said: copy it to the phone first.
+
+- **After its review** (the real restore into an empty app was the judge: 2,600 random rounds with the finished code, and what seven older versions of the app wrote): files with a line break in their name ("Icon\r" of a Mac) were left out by a restore without a word: they come back. More than 512 MB of chats could be backed up but not restored (one text cannot be longer): backup.json is read a chat at a time from 64 MB on. `pieces.json` (740) is only a help for the next backup: wrong or damaged it gives a note, never "Not complete". The Image Studio's pictures come back by `history.json`: without it "Not complete". A chat of more than 256 million characters is not looked into on a computer, and it says that this says nothing about the backup. The phone and the computer agree on damage that only the zip's own numbers have. When `backup.json` is damaged nothing is said about keys or numbers. Each answer ends with what to do.
+- **After its second review** (the restore itself): 80,000 random texts (cut anywhere, half of them damaged) and 12,000 zips give the same a chat at a time as in one text. In Chromium 78, 155 and 575 MB of chats (one chat of 50 and one of 260 MB) came back equal, every chat, file and picture; before, 575 MB could not be restored. With a processor 6 times slower and 78 MB the page stood still for 2.9 s at the longest, before 19.4 s; the memory at its highest is about the same (all chats are in it either way). Repaired: a `backup.json` over 64 MB with an editor's mark at its start, or with a byte that is no letter, was refused though it came back before. A restore now names what a list in the backup has and the zip has not, pictures of the Image Studio that are not on their list, and a damaged list; it left them out without a word. The lower "Last backup" line says the same as the upper one when nobody knows whether that backup is whole.
+- **On a disk with no byte left** Chromium itself throws the whole database away, in a restore as at any other time and with the version before this too; the app says that it is empty (738). Since 751 the app stops before that wherever it can.
+- **What it cannot know:** in a backup without `pieces.json` (Export backup, and all from before 740) a file that is missing with its line in the zip's list; damage does not do that, only another program.
+
+**Tests:** `checkbackup741.test.js` (the phone's and the computer's reading of the same files say the same, also of 95 damaged ones), `BackupPartsTest.java`, `check741.spec.js`. On this computer pc-files.py read 667 MB in 1.6 s with 29 MB of memory. **Not tried:** a phone, a real 3 GB backup.
+## 742. Updating pc-files.py from the app
+
+**Asked:** show when a computer has an older version; one tap, asked first, installs the app's own version with the same settings, keeps a backup, and goes back by itself if the new one does not answer. Only for a paired computer with full control.
+
+- **In the app:** Settings › Connections › Files on my PC. The app carries `scripts/pc-files.py` (the one source file, put into the bundle when it is built: 251 KB, about 80 KB in the APK, read only when that card is opened). When the card is opened, the computers in use that proved themselves before (version 11 and up) are asked once, without a word if one does not answer; any other only with 🩺. One with an older version says "pc-files.py: version 13, this app has 14" and has the button **Update it**; without `--full`, with a version below 11, or with a secret under 16 characters it says why not and what to do by hand. Nothing about it anywhere else. A newer one on the computer is never touched.
+- **The question** names the computer and both versions, and says that the computer takes no work for about 20 seconds and that the old one goes on when the new one does not answer.
+- **While something runs there** (a command, a file on its way) nothing is changed, and it says what is running. It neither ends a command nor waits for one: a command may run for hours.
+- **On the computer (`/update`, version 14):** the new file is written beside the old one, compared by SHA-256, must compile with the same Python, and must answer `--version` with the version it is said to be. Then the running copy stops listening and starts the new one as its child, with the same Python, the same window (or none) and every setting, in one line of its standard input: folders, rights, port, secret, cable, proxy, log. It asks the new one's `/hello` and `/health` on the computer itself: the version, the proof of the secret, the same rights and folders. The new one has 60 s to begin with that and must keep it up for 12 s. Until then it takes no work.
+- **Only then the file is changed:** the old one becomes `pc-files.py.before-update` (one, replaced the next time), the new one gets its name in one step. Before that the file on the disk is the old one all the time, so a power cut in the middle needs no repair. If the new one fails, it is ended and the old copy, which never went away, listens again and says why in `/health`; the app shows it.
+- **After it** the old copy stays as a small parent that only waits (30 to 50 MB until the next log-in). So a window stays that window, systemd, launchd and the log-in task keep the program they know, and `--stop` or closing the window ends both: the new one holds a connection to its parent and ends when that breaks.
+- **The first time, over version 11 to 13:** they have no `/update`. With `--full` they can save a file and run a command, so the app saves the new file beside the installed one and starts it; the new file then does the same steps itself. Only for the copy that `--autostart` (or the setup window) made: one started by hand has a secret that nobody else knows, and systemd and launchd would start the old one again or end the new one with it. There it says: by hand, this once.
+
+**What it refuses, each in plain words, before anything changes:** a script that is not byte for byte one that Chronicle had in that version (`KNOWN` in `src/pcupdate.js`; Windows line ends count as the same); one that runs from a git checkout; a write-protected file; a file or folder the user may not write; a full disk; a second update at the same time.
+
+**With administrator rights on Windows: no.** Who may change a file that an administrator runs is in its access list, and Python alone cannot carry that over to a new file for sure; a file that anybody could change and an administrator runs would be a hole. It says so, and that the usual copy can be updated after signing in. A file only an administrator can write stays as it is.
+
+**Security**
+- *No new power.* With `--full` the same signed sender can already write any file and run any command, this script included. `/update` can do less: only a higher version, only over an unchanged script of ours, only when it works. It is refused without `--full`.
+- *Signed only.* The hash of the whole request (the script is in it) is inside the signature, with the path, a session that ends with the program and after 10 minutes, and a number that works once. A request in the older form (before version 11), or with a short secret, is refused also when the secret is right.
+- *An old request sent again:* the number is known, after a restart the session is not, and the version must go up.
+- *Another computer that plays this one* cannot prove the secret; nothing is sent to it. The app takes "it has version 14" and "the old one is back" only from signed answers.
+- *Who can start it:* a finger on this screen. The click has to be a real one (`isTrusted`), the yes counts for that one computer, once, for a minute, and lives in a variable that no tool, mod, link or other app reaches (mods run in closed frames). No tool knows `/update`. The assistant with `pc_shell` could always replace the script as any other file; that is asked as before.
+- *Nothing comes from the internet*, and the secret is never on a command line, in the environment, or in a request.
+
+**Tests:** `pcupdate742.test.js` and `pcupdate742cable.test.js` (the real script, also the real version 13 out of git, against new versions that end at once, end later, hang, take the port and are silent, stop answering, have other rights or another secret; another program on the port; a lost answer; every refusal), `pcupdate742.spec.js` (the screen, clicks from a script), `research/bench/pc-update-kill`: 136 kills before and after every step, of either copy, alone or with everything else; no script lost, none that does not start.
+
+**The first security review found**, and repaired, each with a test that failed before:
+- With its window or ssh session gone the old copy could not print, and died on that before it listened again: alive, and deaf for good. Nothing it says can stop the way back now, nor leave an update "under way" for ever.
+- The new copy took commands and files while it was only being tried; when it had to go, nobody knew them any more. It refuses until it may stay.
+- Another program on the computer could sit on the line between the two copies and keep it unreachable for minutes: 2 s for all of it now.
+- The first time, over version 11 to 13: when the way pc-files starts at log-in did nothing (Windows Script Host can be switched off), or another program had its port for half a minute, nothing served until the next log-in. It is started directly then, and again, for ten minutes.
+- In the app: opening the card asks only computers that have proved themselves; a request that came twice was called "not updated" while it was under way; the computer's words are cut at 400 characters.
+
+**The second security review found**, and repaired, each with a test that failed before:
+- The first time, over version 11 to 13: to find out how pc-files.py runs there, the app asks for its command line. The computer now gives only the line of the copy that `--autostart` made, and none with `--secret`.
+- A click into a Windows console window holds everything that prints until a key is pressed. In the 20 seconds of an update that kept the new copy refusing all work, or the old one from listening again. Nothing the update says is waited for longer than 2 s now.
+- After a first update that failed, `--stop` said that nothing was running while the old copy was still being started again (up to ten minutes, when another program had its port), and it came back after all. `--stop` ends that too now; a copy that served and was stopped is not started a second time.
+- A copy of version 11 to 13 started by hand: the app now says what to do there, step by step.
+- A backup being checked (741) counts as work: there is a test for it.
+
+**Windows, read against the documentation:** a port closed a moment ago can be taken again (only SO_EXCLUSIVEADDRUSE, not used here, has to wait), and a program of the same user can listen at 127.0.0.1 beside us: then the new one cannot prove itself and the old one goes on. Python from the Microsoft Store keeps %APPDATA% in a private copy; whatever does not fit there is refused before anything changes.
+
+**Tried on a real Windows PC** (30 December): from 13 to 14 and from 14 to 15. **Not tried:** a Mac, systemd and launchd. **Known:** a version that passes and fails only later (after 12 s, or at the next log-in) does not go back by itself; the old file is beside it. If the first update over version 13 is killed in its middle, nothing serves until the next log-in, and its temporary file stays until the next update. The two extras of the setup window (`boot.ps1`, `pc-screen.ps1`) are not renewed by it. An access list you set on the script itself is not carried over.
+## 746. A character imported twice
+
+**Asked:** one tap in the Chub browser sometimes gives the same character twice. One tap, one import; ask when a card is there already; offer to remove copies.
+
+**Found.** Played with a made-up page, its own scripts, and the app (no phone, no real site):
+| Path | Before |
+|---|---|
+| Download button: the page fetches the card, makes a file of it and saves that | two ways: the request (caught while "armed", 6 s) and the `blob:` download. Both files are the same card: **two characters, two lorebooks** |
+| the page asks for the card picture again within 6 s (a second fetch, a picture that loads) | one more download each time (read in the code) |
+| another character's page opened within 6 s of a Download | its picture was imported too (read in the code) |
+| a plain link to the PNG | one way |
+| "Import this page" tapped twice | **two characters** |
+| BotBooru, Character Archive: link with `download`, `click()`, file-saver, `window.open` | one file for one tap; two taps, two characters |
+| a lorebook file twice | two lorebooks |
+
+"Sometimes": the page's note "a Download button was tapped" went through a thread of its own. When the request was faster than the note, only the `blob:` file came in.
+
+**What is the same card.** Its words, not its bytes: name, description, personality, scenario, first message, examples and the two prompts, without line ends, spaces and the way an accent is stored (`samecard.js`). Tags, notes and creator do not count: sites add to them. Each import now notes on the character what it came from (`imported`: that fingerprint, one for each field and lorebook entry, the time, which download), so one you edited or renamed is known again and the app can say which words are yours. A character from before has no such note: same name and at least 60 % of the shorter text, in runs of three words. Two known pages are two cards, unless nearly every word is the same.
+
+**Now.**
+- **One tap, one import.** On the phone (`CardTaps.java`) a tap lets one picture through, that of the character on whose page it was tapped; an address on its way is not fetched a second time; if it fails, the other way still counts. Each file is handed over with the time of the tap it belongs to: the newest tap on that character's page (the card names its page), a slow file up to ten minutes later too. In the app, imports run one after the other. A file whose tap was before the first card had come in, or within 5 seconds after (a double tap), is that same import (if it has a lorebook or more greetings, they are added). **A tap after that is on purpose, and you are asked.** No tap known (the page began by itself, BotBooru, Character Archive): files that come within 15 seconds are one. Different cards all come in.
+- **Nothing lost, nothing doubled when the app is closed in between.** A download lies in a folder of the app (`CardInbox.java`) until the character is stored; the next start takes it from there, up to three times. Each has a number that is noted on its character, so it is not imported again.
+- **"You already have Avery":** open it, update it, keep both. "Update it" uses the update that was there (with Undo) and says before which of your words it overwrites; when that is not known (imported before today) it says that. Chats, memories, voice, look, settings stay, your own lorebook entries too (the update used to drop those), and a lorebook you attached yourself is not touched. Closing it imports nothing. Many cards: one question. In a site's screen the question would be behind it, so the bar there says it and you are asked when you close the site.
+- **An assistant** (`save_character`) is told that the card is there, before you are asked anything.
+- **Copies you have already:** a line above the characters, only while there are any. It lists them with chats, memories, lorebook, date and what is not a copy about them. Ticked beforehand is only what has none of these, and one always stays. **What a removed one had goes to the one you keep**: its chats (also what it said in groups and as a guest), memories, place in folders and rules, being the default, and its lorebook when the other has none. The question says it ("3 chats, 1 memory move to the one you keep") and names what is lost: another picture, a voice, your line. The chats are saved first, while both characters are there: closed in the middle, or no room on the phone, nothing is lost and no copy removed. All copies ticked: the chats go on with the default character, and it says so. Locked chats move too; the sheet says that of any copy, and does not count them. There is no undo, as with any deleted character. A copy's lorebook goes with it when the same one stays and nothing else uses it. A second one you chose to keep, or made with Copy, is not offered.
+
+**Not done:** the picture is not compared: a card with the same words and another picture counts as the same card, and "Update it" asks which picture you want.
+
+**Reviewed** (fresh eyes), repaired:
+- "Update it" said nothing about your own short line, tags, notes, a lorebook entry's place or "Always": your line stays now, the others are named. It no longer writes into a lorebook that another character uses too (a character made with Copy shares it). The ⟳ button on a character's page names your words too.
+- The same card on purpose 90 seconds later was only noted in the bar. The second review made it follow the taps (above); "You got Avery a moment ago – not imported again" is now only for a slow second file of one tap.
+- A download that ended while a question was open waited for the next start. A file was given up after three looks at the folder, though nobody had tried it; now after three tries. A card with a long Japanese name could not be kept (a file's name has room for 255 bytes). A failed download was not said when another card had come since.
+- Undo after an update that took the new picture showed the new one still. It shows the old one, small: the big one was written over, and the question says so.
+
+Tests: `CardTapsTest`, `samecard746.test.js`, `movepersona746.test.js`, `onecard746.spec.js`. **Not tried on a phone. Known:** a backup from before, merged, brings removed copies back.
+
+**Second review.** `research/bench/import-746/kills.mjs` ends a real Chromium (SIGKILL, profile on the disk) at any moment: 24 times while two copies with 100 chats (groups with both, locked, scheduled) and 60 memories went to the third, 28 times in "Update it", 16 in "Keep both", 32 in the start that takes the downloads. No chat, message or memory was lost or doubled, no chat pointed at a character that is gone, and a second try finished what was left. Repaired:
+- What was said with the copy while its chats were being saved (a scheduled task, a reply) kept the name of a character that was gone. The chats are looked through until nothing is left to move; one deleted meanwhile does not come back.
+- Closed just after "Update it": you were asked again, and a second "Update it" would have written over the text Undo keeps. The download is noted in the same save as the text.
+- Settings that could not be saved (a full phone): it still said "Removed". The chats are moved then, and the copy is there again at the next start.
+- `save_character` with `replace`: its question now names what was changed since the import, your own lorebook entries and your line about it. An assistant's replacement still writes those over.
+- A group told its members the first 80 characters of a card from before 747: code. They are told the words now; a line without code is sent as it was.
+
+## 747. Raw HTML on the character tile
+
+**Asked:** the tile shows `<div style=… <style>:root{--theme-…`. Readable text there, in a new chat's header, the character page, search and the pickers; the card stays as it is.
+
+**Found.** The app keeps a short line for each character, the first 80 characters of its notes, code included, and everything showed that line. The search looked through the raw notes, so "style" found half of the characters.
+
+**Now.** One function (`readable.js`) turns a card's text into words: no tags, comments, pictures or Markdown marks, nothing from inside `<style>`, `<script>` and the like, entities decoded (a page written with `&lt;` too), a text cut off inside a tag ends there. "a < b" and "<3" stay. It only works on the string, so nothing is run or loaded; it goes through once and stops when it has enough: 1 MB of open tags takes well under a second. (The review found a text of 200 KB that took 7 seconds, and that a page beginning with many indents, <br>s or pictures had no words: repaired.) No words left: the next field (your own line, notes, description, personality, scenario, first message). For characters you have, the line is made anew from the card, so they need no new import. It is used for the tile, the header of a new chat, the lists and pickers, group members, the panel about a person, the editor's line about the maker, and the search.
+
+The character page still shows the notes as their maker designed them; only notes with nothing to see in them (just a `<style>`) now give way to the description.
+
+500 characters with designed pages, on a processor six times slower: the list opens in 0.2 s, a search takes 0.1 s.
+
+Tests: `readable747.test.js`, `readable747.spec.js`.
+
+## 745. What a closed app lost: files, undo, git, a kept temporary chat, one-time checks
+
+**Asked:** ways to lose data when the app is killed, in the parts 738 did not cover; repair only what can be reproduced.
+
+**How:** the built app in a desktop Chromium with its data on the disk; every process of it ended (SIGKILL) at a chosen moment; opened again and compared. Scripts: `research/bench/kills-745/`.
+
+**Reproduced and repaired** (lost, of the kills made):
+
+| What | Before | Now |
+|---|---|---|
+| A reply wrote a file and you type on. The file waited for a pause in your typing, up to 15 s | 3 of 3 | 0 of 5 |
+| A file you attached and sent, and you type on: the chat names it, the file is gone | 3 of 3 | 0 of 5 |
+| ↩ Undo and ⏪ Rewind: the chat says the files went back, they did not, and the way to undo is gone | 6 of 6 | 0 of 6 |
+| Git › Restore says "Restored": the files are the old ones, the history the new one. Pull, merge, clone and automatic commits go the same way | 3 of 3 | 0 of 3 |
+| "Keep it" on a 👻 temporary chat: the next start **deleted the whole chat** | 5 of 5 | 0 of 5 |
+| A one-time quiet check, killed while the model answers: gone, without a word | 5 of 5 | 0 of 5 |
+
+**Changed:**
+- `sandbox.js`: files are saved 0.3 s after the change, also while you type. Only a big save (over 4 MB or 2,000 files) still waits for a pause. Once the app is out of sight every save that waits begins at once. `saveWorkspaceNow` does it on request; Undo, Rewind and Git wait for it before they write that it was done.
+- `chatlist.js`: the start only deletes a temporary chat's leftovers when that chat is not in the database. If the database cannot say, nothing is deleted until the next start.
+- `engine.js`: a one-time check, or a trigger's event, that began is kept in the chat's record (`schedGoing`) until it is over. Closed in it, it runs once more at the next start. Closed in it a second time, a one-time check is only noted ("the app was closed while it ran, twice"). A copy or an export of the chat leaves it out.
+
+**Cost** of not waiting while you type: a save holds the screen for 2 ms at 1 MB, 8 ms at 5 MB and 30 ms at 20 MB; with a processor six times slower 15, 55 and 189 ms. Hence the 4 MB.
+
+**What reaches the disk.** The app does not ask IndexedDB for "strict", so a save is "complete" once Android has it, not once the chip has it. That holds when the app is killed: 24 of 24 saves (small and 5 MB), killed as soon as they were complete, were there. It is not a promise for a power cut; that was not tested. localStorage is much later: a value written just after the start was not there after 45 s, and there after 60 s (24 kills). So nothing there may decide what is deleted.
+
+**Tried, nothing lost:** a memory added by hand with 3 MB of settings (5 kills); two messages waiting in the queue (6; at one moment the words are in the chat and in the draft, but never sent twice); fork (8); a backup merged (8) or replacing everything (6): no half chat, and restoring again is complete; a script writing a file every 100 ms.
+
+**Known, left as it is:**
+- A recipe task the app was closed in does not start again: its first steps would be done twice.
+- A trigger's event the app was closed in twice is dropped without a note.
+
+- A big save (over 4 MB or 2,000 files) still waits up to 15 s for a pause, and nothing on the screen says so.
+- By reading only: a backup made while a one-time check runs brings that check back when it is restored, as with any overdue one-time task. An older app version ignores the new records (`schedGoing`, `temps`): there a check cut off is gone, as before.
+
+**After a review**, each with a test that failed before:
+- A temporary chat killed 0.5 s or 2 s after its reply left its files for good (2 of 4 kills). Its id is now in the database too (`temps`), not only in localStorage: 0 of 5.
+- Files written one after another without a pause of 0.3 s were not saved until the last one. Now every 3 s; a big save at most every 15 s.
+- Undo, Rewind and Git waited until nobody wrote in the workspace any more (up to 20 s, on a slow phone with another reply in it). Now only for the files as they were when asked.
+- On a full phone Undo, Rewind and Git went on as if the files were saved. Now the chat (or the history) is not saved as undone either, a rewind keeps the messages, and the files are tried again when the app goes out of sight.
+- A message sent while a rewind saved the files was not told apart from the rewound ones. Now the messages stay, and it is said why.
+- A check that runs once more is told what it had already called (a message sent, a value saved), and the same call is held back once, as in decision 666.
+- A merge closed in the middle left the chats without the backup's characters and memories, and nothing said so. A mark in the database (`merging`) is set before the first chat and removed when the settings are saved. The next start says it once and asks to merge again; that completes it (8 kills).
+- A chat deleted while its automatic commit was being made: the git history was written after the deletion and stayed for good.
+- An answer on a notification was forgotten by Android when the app asked for it, or was told of it, before the chat had it. It now waits in `NotifAnswers.java` until the page says it is in the chat, or in its queue, on the disk (`actionKept`). The message carries the answer's time (`notifAt`), so one that comes twice is sent once.
+
+**Killed in the review, nothing lost:** a .zip of 300 files attached and sent (6 kills); a character with picture and lorebook (6); a skill and a lorebook, closed as soon as they are shown (4); a workspace of your own renamed or deleted (8); words waiting behind a Codex reply (5, with the stand-in agent). The Linux folder's sync was only simulated: cut at each of its steps, the next sync brings both sides together again. Saving every 3 s costs no more with 1,900 files than with 20 (longest stop 121 ms with a processor six times slower).
+
+**Tests:** `kills745.spec.js` (six; all six fail on the old code), `kills745b.spec.js` (six) and `notif745.spec.js` (two) of the review, `saves745.test.js`, `NotifAnswersTest.java`. **Not tried:** a phone, a power cut, pictures of a cast.
+
+## 752. Twenty speed switches retired
+
+**Asked:** “Retire the ones marked ‘retire’ in research/retire-switches.md, except helper-loop, record-from-start and call-order. Those three stay until they were tried for real. Keep any switch I changed myself and tell me which. Also remove short-follow, join-pieces and two-threads, unless I switched them on: they never showed a gain.”
+
+**17 where only the new way stays:** `fast-diff`, `diff-far-edits`, `fast-base64`, `save-head`, `stream-cut`, `keep-code`, `quiet-stream`, `lazy-steps`, `cachecheck-pictures`, `cache-files-line`, `procs-one-look`, `grep-limit`, `agent-gather`, `agent-steps`, `reading-place`, `story-in-parts`, `load-tools-limit`. The app does what it did with each of them at its default.
+**3 where the new way goes too:** `short-follow`, `join-pieces` (with `PieceJoiner.java`), `two-threads`. They were off at first, so here too nothing changes for who left them alone.
+**28 stay**, among them `helper-loop`, `record-from-start` and `call-order`.
+
+**Ways back that stay, because the phone needs them and not a switch:** the plain loop where the WebView has no fast base64; one look for each process where grep has no `-z`; a search on the page where there is no worker, or for a pattern that repeats nothing. `acp-bridge.py` still knows `ACP_BRIDGE_GATHER` (0: every piece at once), for a measurement by hand; the app does not set it.
+
+**What a retired switch left in the storage** is not read, not shown and not counted, and it is **not deleted**: it is the only note of your choice, and a switch that comes back finds it again. “Back to defaults” leaves it alone too.
+
+**A guard:** a unit test fails when a new switch takes the name of a retired one, since an old entry would set it.
+
+**Tests:** the tests of the old ways are gone or test the way that stays; the scripts in `research/bench` say in their README that they compare no more. **Not tested:** a phone.
+## 757. App start with 80 characters and 400 chats
+
+**Asked:** measure the start, opening a long chat and scrolling the chat list with about 400 chats; repair the slowest part if the gain is clear.
+
+**Measured** in Chromium with the processor slowed down 4 times (`research/bench/start-400`): the slowest part was the **start on the Roleplay side**, about 1.1 s more than on the Chats side. Opening a chat of 1,500 or 2,000 messages and scrolling the list had no single slow part.
+- The start page built every character's card with its picture and then went to its own end and back to its top. That laid out all 80 cards.
+- The chat list outside folders was built whole (200 rows) at every start and after every reply, with the drawer shut.
+
+**Now:**
+- A card that is off the screen is not laid out (`content-visibility`). Its picture is put in when the card comes near; the first 12 at once. A picture that was shown before is there at once when the page is drawn again. The search, the sort menu and dragging see all cards as before.
+- The start page does not go to its end first.
+- A time group (Today, Last week, …) of more than 60 chats is built in parts of 15, as long folders are since decision 749. With the drawer shut only the first part is built. While you scroll, one part is built in each frame, and what is on the screen always at once. Once the list is open and the app has nothing else to do, the rest is built too: without that, the first fast scroll was rougher than before.
+
+**Gain**, medians of 3 starts, old and new in turns, machine load 3 to 7:
+
+| | before | now |
+|---|---|---|
+| Roleplay side, ready after | 2.6, 3.6 and 2.7 s | 1.8, 1.8 and 2.3 s |
+| Roleplay side, longest block | 0.9, 1.2 and 0.8 s | 0.4, 0.4 and 0.5 s |
+| Roleplay side, processor time of a start | 3.4 s | 2.6 s |
+| Chats side, ready after | 2.1 s | 2.1 s |
+| List scrolled fast, longest frame | 55 and 47 ms | 46 and 74 ms |
+
+So the gain is on the Roleplay side; the Chats side stays as it was.
+
+**Found by the review, repaired** (each with a test in `start757.spec.js`):
+- The cards' heights were guessed. With the largest text the ↓ button stopped 246 px before the end, and the page drawn again far down (another character, another model) moved. ↓ now follows the end, and each card keeps the room it had.
+- After a search the found cards came first without their pictures. The first 12 found or sorted cards get them at once.
+- A screen reader found buttons without a name for the cards off the screen. The name, description and tags are now the button's label.
+- A chat far down whose messages had to be read first: the list was empty while the drawer slid away.
+- On a wide screen, the list drawn again every 0.3 s (replies being written) cost up to twice the processor time of before, as it was built to its end each time. It now waits until that stops: about half of before. Drawn every 2.5 s it still takes about one and a half times as much in all, in idle moments; its longest frame is half as long (76 → 38 ms).
+- Older than this decision: the first tap on the start page (also beside a card) moved it to its end after 0.7 s.
+
+**Left:** rows in a time group of more than 60 chats are 44 px high instead of 42 at the normal text size. Turning the phone and back can move the start page by one row of cards.
+
+**Not changed:** opening a long chat (0.2 s without the slowdown). **No speed switch:** nothing here depends on the phone. **Not tested:** a phone.
+## 751. A full phone could cost the whole database
+
+**Asked:** a restore that fills the phone can lose everything; look first whether it fits, stop in time, and see whether a normal save can do the same.
+
+**Reproduced** (`research/bench/kills-745/full751.mjs` and `fullraw751.mjs`: a desktop Chromium 158 whose profile is on a small disk of its own, filled up to so much free):
+
+| What | Free | Everything gone, before | Now |
+|---|---|---|---|
+| Merge, a backup of 13 MB with 300 small chats | 14 MB | 3 of 3 | 0 of 2 (it does not begin) |
+| Replace, the same | 14 MB | 3 of 3 | 0 of 2 (it does not begin) |
+| both, the same | 5 and 9 MB | 0 of 12 (it ended before the moment below) | – |
+| the same with few, big files | 12 to 25 MB | 0 (a big file that does not fit is refused, no more) | – |
+| **messages you send, in new chats** | 4 MB | **1 of 3** | 0 of 3 |
+| the same | 6, 9 and 14 MB | 0 of 9 | 0 of 5 (30 MB: all 40 saved) |
+| a bare page that writes records of 50 KB until it is refused | 5 and 8 MB | 10 of 10 | – |
+
+- **Why:** the database tidies up its small records now and then: it writes them once more into new files. When the disk has no byte left in just that moment, Chromium takes the unfinished file for damage and deletes everything. Big values are files of their own; one that does not fit is only refused.
+- (It said here that Chromium itself does not look at the free space. It does: 756, “Reviewed”.)
+
+**Built:**
+- **Before a restore changes anything** (`restoreroom.js`), Merge and Replace, from a file or from the folder: Android's free number for the app's own storage against what the backup would write, from the zip's list. It surely does not fit: it says so with both numbers and what to do, and nothing is changed. It may not fit: a question. A small backup on a nearly full phone goes in; a merge counts only the chats and pictures that are new. A number that is not known never stops anything.
+- **Before the big copy into the app** (`FolderPlugin.roomToRead`): the picker had no look at all, "Merge newest" one with a poor message. When the app has no chats yet, the room for the second copy is asked for at once. Otherwise the second question comes after the copy: before it only the file's size is known.
+- **While it runs:** before each chat, picture and git history. It ends when less than 64 MB would be left (on a nearly full phone half of what was free, at least 48 MB; for Replace up to as much more as it may have to take back), in the way a restore that breaks ends: Replace puts this phone's chats back, Merge says that some chats may be merged. Android is asked every 8 MB or 2 seconds, not for each chat; too little is looked at again for 2 seconds, since tidying up takes room only for a moment. Measured (with 24 MB as the least, before the review), ended in the middle on purpose: Merge with 38 and 40 MB free (5 times), Replace with 40 and 50 (6): nothing lost, after Replace all ten old chats as they were, never less than 8 MB free.
+- **Every save of the database** (`freeroom.js`): with less than 48 MB free nothing is written any more, and the app says "Phone storage is full – your last changes could not be saved yet". Deleting always works. No save waits for Android: the number is at most a few seconds old. The app asks by itself every 2 to 10 seconds while it is on the screen, and when it comes back to it. When others fill the phone fast, it stops 5 seconds' worth earlier.
+- **What could not be saved is saved by itself** once there is room: files, then chats, then settings, git histories and phone changes that wait for you. The app says so once. The warning comes again after 3 minutes at the soonest.
+- **64 MB of the app's own** (`ModelStorePlugin.spare`, a file in the app's storage, made with more than 400 MB free): given back when less than 56 MB are free, also at the start, before the database is opened. While another program still writes it waits until that one is refused, or that one would take these too; a thread looks up to ten times a second then.
+
+**How much room a restore needs** (measured; the copy of the backup in the app's storage is there until the end):
+
+| Way | On the phone at the same time |
+|---|---|
+| Android's picker, "Merge newest backup from folder", a zip of "Export everything" on a new app | the backup itself (if it is on the phone) + its copy + what is written |
+| a file in a browser | no copy |
+| Merge | written: new and newer chats, their files and pictures |
+| Replace | written: all chats, and the files that differ. The new ones take the place of the old at once; the old ones of more than 32 MB together are put aside until the end |
+
+Measured: 30 files of 0.6 MB merged: 1.1 times their size (19.6 MB for 17.7). The same 30 replaced by others: 4.6 MB for a moment. Chats of random letters: 1.0 to 1.8 bytes a letter, the last with 300 small ones; chats of words with an emoji in each message 0.6 (60 of 400 KB) and 0.8 (400 of 50 KB), as Chromium packs them. The app counts 1.5, and a tenth more (at most 200 MB) in reserve.
+
+So 3 GB into an empty app need about 6 GB besides the backup file itself; Merge of a backup whose chats are here already needs the 3 GB of the copy and little more.
+
+**Reviewed.** The first version still lost everything, in two ways:
+
+| A desktop Chromium on a small disk, the real app | Everything gone, before | Now |
+|---|---|---|
+| another program writes 100 MB/s until the disk is full; the app is open and does nothing (100 MB of small files in its database) | 6 of 6; with 48 MB as the least but without the 64 MB: 6 of 6 | 0 of 6 |
+| the same, while you go on sending (250 MB of small files, a tidying up is due) | 6 of 6 | **2 of 18** |
+| another program stops with a little room left; you go on sending (250 MB of small files) | 2 of 3 (it stopped saving at 24 MB) | 0 of 3 |
+
+- **Why:** Chromium also tidies up some seconds after it was only read, or by itself: no look before a save helps then. And 24 MB were too few: with 120 to 450 MB of small records tidying up took up to 37 MB for a moment (`big751.mjs`), not 14.
+- No byte left at all was taken for "not known", so nothing stopped just then. The number could be hours old after a quiet time. Git histories, undo points and big files saved together counted as nothing. Map tiles had no look.
+- What was refused stayed on the screen only, until you wrote again in that very chat. A line of the Voice Studio could not be deleted on a full phone. The warning would have come every 10 seconds.
+- **The question before a restore:** with the room it named it asked again (it wanted more when there was more). This phone's own backup counted files and git histories that are here already. When pictures did not fit, it waited 3 seconds for each one.
+- A stopped Merge, killed or not, is completed when it is repeated (10 of 10, `stop751.mjs`). A Replace killed while it puts the old chats back leaves a mixture, and the next start says so, as with any Replace that is cut off (738).
+
+What it says, a backup of 3 GB (about 400 chats), counted with its real proportions. The free room is before the copy:
+
+| | 4 GB free | 8 GB | 20 GB |
+|---|---|---|---|
+| Merge or Replace on the same phone, also with 40 chats changed since | nothing, it goes on | nothing | nothing |
+| on an empty phone | does not fit: about 5.8 GB needed | nothing | nothing |
+
+**Together with 750 (after the merge):** files that are attached and not sent are stored too. On a full phone they were refused and not tried again, and the short note that a file was taken out was refused as well, so it could come back after a restart. Now they are stored once there is room, and the note is written down to 8 MB free. “Your last changes are saved” came before the chats were saved; now it comes last. Tests: `sides750b.spec.js` “a full phone (751)”, `room751.test.js`; both fail without this.
+
+**Tests:** `room751.test.js`, `room751.spec.js`, one each in `FolderSafetyTest.java` and `StorageSizeTest.java`. **Not tried:** a phone, a real 3 GB backup, an old WebView. **Known:**
+- The copy could be saved: "Check a backup" (741) reads a backup where it is. A restore that did the same would need half. Not built here.
+- When Chromium is in the middle of tidying up a big database in the very half second in which another program takes the last byte, everything can still be lost (the 2 of 18). In these runs the 64 MB were played by the bench with the same rule, not by Android.
+- A program that goes on writing into every byte that becomes free takes the 64 MB too: then everything can still be lost. So can a phone that never had 400 MB free. With less than 48 MB free, what you write is on the screen only: it is lost when the app is closed, and it says so.
+- After Chromium closed the database on a full disk, saving works again only after the app was started again.
+- The note of unsent words is written down to 8 MB free; below that it is kept as it was before 738 (localStorage).
+
+## 755. Where the parts of round 7 meet: a full phone, the two open chats, a kill, an import
+
+**Asked:** hunt for bugs where 745, 746, 750 and 751 meet; show each with a failing test before it is repaired.
+
+**How:** the built app in a desktop Chromium, really killed (`research/bench/kills-745/meet755.mjs`, `settings755.mjs`); the free number is made up, as Android would say it. `tests/e2e/meets755.spec.js`: 9 of its first 11 tests fail on the code before, and so do the three added later for the rows marked *.
+
+**Reproduced and repaired** (lost, of the runs made):
+
+| What | Before | Now |
+|---|---|---|
+| You send a message on a full phone, the app is closed: the words were in no chat, no box and no draft | 4 of 4 | 0 of 4 |
+| The same in a new chat: also what you typed next in its box, and what was attached | 4 of 4 | 0 of 4 |
+| The same, and you went to the other side before | 4 of 4 | 0 of 4 |
+| A card imported on a full phone: the character is saved, its picture never, also with room again | 4 of 4 | 0 of 4 |
+| A Merge while a chat is only on the screen: it starts the app again, and that chat is gone | 4 of 4 | 0 of 4 |
+| * With room for characters but not for chats (20 to 48 MB): the picture of a card stayed refused | not saved at 40 MB, 2 of 2 | saved |
+| * A file that is attached and not sent, on a full phone, and you begin another new chat (or its chat was never saved): it went along on the screen, its old record was deleted, the new one refused | 3 of 3 | 0 |
+| A chat file that a full phone refused ("could not…") came in later by itself; imported again it was there twice | 4 of 4 | 0 of 4 |
+
+**Changed:**
+- **Words that are sent** stay noted until their chat is saved (`keepSaid`, `ocm_queues`), with the files that went with them. After a start they are in that chat's box again, those of a chat that was never saved in the next new chat's. Not those of a chat you deleted.
+- **A picture that was refused** is tried again once there is room, like chats and files.
+- **Settings and characters** are saved down to 20 MB free (`FEW`), chats still to 48 MB. Measured on a disk of its own with 250 MB of small records and 400 saves of 3 MB: with 25 MB free the database was there 6 of 6 times (225 to 309 saves went in, the rest was refused), with 32 MB all were in. So 20 is where the app stops, not where the phone may end.
+- **Files that go along to another chat** (`sides.js`, `ocm_moved`): the old record stays until they are stored in the new one, sent or taken out. Before, it was deleted first, 0.6 s before the new one was written, also on a phone with room.
+- **A character whose big picture is missing** (closed at that moment, or refused by an earlier version): importing the same card again puts it back. Nothing else is changed, and not when you chose another picture since. Before, the app only said that you have the character already.
+- **A chat file or a fork** that did not fit is not there, as the app says.
+- **Merge** saves the chats that are only on the screen first. When it cannot, it does not begin and says why; nothing is changed.
+
+**Known, left as it is:**
+- Words sent in a locked chat that was never saved are dropped: they must not turn up in another chat's box (610).
+- A backup made on a full phone reads the chats from the database: one that is only on the screen is not in it, and nothing says so. By reading only.
+
+**Reviewed by somebody else** (`tests/e2e/keeps756b.spec.js`: each of these failed before):
+- On a full phone: a message rewound was gone from the chat and never reached the box. Its words are in the box now, once.
+- A file that was stored before the phone was full was written over by its bare name when another one did not fit, or one was taken out. The stored record stays now, with a small note beside it (`ocm_boxnote`): which files of it still count, and which to attach again.
+- A message sent on a full phone and then deleted or edited came back after a start, with its files; also one that had waited for a reply. A quote sent with it was lost: it comes back as words.
+- A chat file (also of SillyTavern) or a fork refused between 20 and 48 MB left its characters, memories, lorebooks and files behind, and importing it again made them twice. Now nothing of it stays. A /btw side chat or a replay that did not fit said nothing.
+- With less than 20 MB free, "c.json: …" was covered at once by "they are saved by themselves then", which is not so for that file. The file's own message comes last now.
+- Killed 0 to 1,500 ms after sending (`sent756.mjs`, 20 kills, with room and full, old and new chat): nothing lost or doubled, before and now. 24 random sequences of files put in, taken out and carried from chat to chat and side to side (33 kills): the same, and 5 files that had no room were named.
+
+**Still so:** killed within about 0.6 s after a file went along to another chat, it can be in both. Taking one away by itself could lose the only one.
+
+- **After the merge** (the full tests, `wordskept.spec.js`): Restore › Replace takes the old chats out while the app still runs, and words typed in one of them counted as those of a chat that was never saved: they were in the next new chat's box. `chatStored` now also knows the chats that were stored until they were taken out.
+
+## 756. A phone without a byte left could still cost everything; and what was typed in an editor
+
+**Asked:** other ways to lose chats, drafts, attachments or characters when the app is killed, the phone is full, or a restore is cut off.
+
+**Reproduced** with the app on a small disk that another program fills to the last byte (`closed756.mjs`), where Android's number comes too late:
+
+| What | Before | Now |
+|---|---|---|
+| Small database; room again; the app closed and opened twice | whole database gone 4 of 5 | nothing lost, 0 of 8 |
+| The same with 97 chats | whole database gone 2 of 2, with the settings | nothing lost, 0 of 3 (Chromium threw it away while the app ran; what the page had went into the new one) |
+| Closed while no byte is free, after the app had seen less than 400 MB | something lost 5 of 5, the whole database 3 of 5 | 0 of 5; the message sent in that moment is lost 5 of 5, since nothing can be written anywhere |
+
+- **Why:** a small save that finds no room ends half written at the end of the database's log. Chromium closes the database under the app, and every save until the next start is refused. At that start it reads the log up to the torn place and writes on behind it. At the start after that it takes the torn place for damage and deletes everything.
+- **Now** (`store.js`, `freeroom.js`): the database is opened again as soon as there is room, and before anything else is written 4.5 MB go in and out of it (`freshLog`): Chromium begins a new log after 4 MB, the torn one is let go. Until it is done nothing else is written.
+- **It needs room itself:** 5 to 23 MB for a moment, no more than the saving of a chat can. So it needs what a chat needs, 48 MB (see “Reviewed”: with 8 MB it was 20 to 55, and it waited for 80).
+- **At a start** the same is done when the last run ended with less than 400 MB free (`ocm_logtorn`, noted in the database too: localStorage reaches the disk seconds later, 745). The same at a start with less than 400 MB free now. With less than 48 MB at that start it is done as soon as there is room, and nothing is saved before it.
+- **Is the database thrown away while the app runs,** what the page still has goes into the new one: settings, all chats that are loaded, open files, character pictures. The app starts again, says what is gone, and offers the newest automatic backup.
+
+**What was typed in an editor** – a character's, a persona's of yours, a lorebook's – and not saved was gone when Android closed the app. Now it is there again when that editor is opened, with a note that it is not saved yet (`formdrafts.js`; the skill editor has had this since 744). Closed by you, saved or not, it goes. A field that was changed otherwise meanwhile stays as it is. Only text fields: not the look words, choices or a chosen picture.
+
+**Random mix** (`random756.mjs`: messages, drafts, files, sides, chats, forks, renames, deletes, cards, chat files, merges, a phone that is full now and then, real kills; after every start each word, file and character is looked for): the code before lost something in 12 of 20 sequences (72 kills): words that were sent, characters, their pictures, a file, a chat file that came in twice. Now 0 of 30 (114 kills), the first 20 the same sequences. It found three of the faults above.
+
+**Tried, nothing lost** (`edge756.mjs`): Replace killed 0 to 540 ms after it began, with words in four boxes and a file in one: 10 kills, the old chats whole with their words, and the app says that the restore was cut off. A chat deleted and the app killed 0 to 275 ms later: 12 kills, always gone whole or there whole, the others as they were.
+
+**Known, left as it is:**
+- After a save that met the end nothing is saved until 48 MB are free, not even small things (the app says that the storage is full; what you do stays on the screen).
+- **Still possible, everything lost:** (1) the phone falls from more than 400 MB to nothing within seconds, the app is killed before any room comes back, and at the next start there is plenty: nothing tells it that the log is torn (4 of 4 on the bench). (2) The phone has no byte left, the 64 MB of 751 are used up or were never made (they are made with more than 400 MB free only), the app is killed, and two starts follow before 48 MB are free. Opening it twice is enough then, the app writes nothing (4 of the 40 random sequences of the review). (3) Android's number is wrong while no byte is free.
+- Chromium can throw the database away while the app runs (see “Reviewed”). Then only what the page has can be saved.
+- When Android does not say how much is free, a closed database stays closed until the next start, as before.
+- (It said here that only "Merge newest backup from folder" brings the files of chats that are already back. It did so only when you said yes to the app's own question; since the review of 758 every next merge does.)
+- A reply that is being edited in its place, look words, and what is taken out of a lorebook are not kept over a kill.
+
+**The editors reviewed by somebody else** (`keeps756b.spec.js`, `editor756.mjs`; each failed before):
+- Saved with less than 20 MB free, the draft went at once and the settings were refused: killed 20 to 400 ms later the character was lost 6 of 6 times, now 0 of 6. The draft stays until the settings are in the database.
+- A new character you were writing turned up under "New assistant", and was thrown away there. They have drafts of their own now, and so has a chat persona made of a character.
+- A character being turned into a card came back with the card's fields hidden. They are shown.
+- A lorebook entry that was changed elsewhere meanwhile was written over. Yours is put beside it now, once.
+- The note said that everything was back. It names what is not: the look, a picture, choices, a text that was changed since.
+- A long text costs no more than before: 500,000 letters, processor six times slower, 10 to 11 ms a key in the character editor (10 to 14 before).
+
+**Still so:** a typed text whose field was changed elsewhere is not put back (it is said now). A lorebook that was begun and never saved stands in the list as "New lorebook" with no entries until you open it.
+
+**Reviewed** (each with a test that failed, `newlog756.test.js` unless named):
+- **Nothing at all was saved between 48 and 84 MB free** after a full phone, and 64 MB is just where the app's own reserve leaves it. 4.5 MB instead of 8 are enough for a new log and take 9 (3 MB of small records), 21 (20 MB) and 24 to 32 MB (250 and 400 MB) for a moment, about as an ordinary save there. Log torn on purpose: 0 of 8 databases lost with 35 and 50 MB free (`newlog756.mjs`); without a new log each one was.
+- The mark in the database came back after each new log: closed soon after, every later start made one again, for ever, also with plenty of room.
+- A save asked for while the database was being opened slipped in before the new log; so did the app's own mark.
+- A start with less than 80 MB free after a nearly full phone saved small things behind the torn end, and made no new log when room came. Such a start now waits. Deleting goes on, and a restore does not begin.
+- On a phone without a byte left no mark reaches the disk: a start with less than 400 MB free makes a new log always.
+- Android did not say for once how much is free while the database waited: it was not asked again, and all was refused until the app was left and opened.
+- A write begun just as Chromium closes the database gets “error” and neither “abort” nor “complete”: the app waited for ever.
+- The database closed just before the settings were read, then opened again: the empty settings of that page went over yours.
+- Closed halfway through saving again after a lost database: the next start said that all could be saved, and the merge put the empty settings over the backup's (`linux717.spec.js`).
+- **Start:** 400 chats on a slowed desktop: 1390 ms before 756 and 1434 now with 5 GB free, 1427 and 1503 with 300 MB (8 starts each, they differ by 300 ms and more among themselves; on a memory disk, a phone's was not measured).
+
+**Chromium deletes everything by itself on a nearly full phone with much data in the app.** Older than this decision, and not repaired. Its source (124 to today) wants 2 GB free, or a tenth of the storage if that is less. Is there less, and is the app's data at least half of what is missing, it deletes the whole database, also while it is open: at a failed write, some minutes after a start, and every 30 minutes. On a small disk (1 GB, it wants 102 MB): 200 MB of data with 40 MB free were gone after 304 s, 60 MB with nothing free after 4 s; 20 MB stayed (`evict756.mjs`). So the losses “with 60 MB and more” on the small bench disks (751, 756) were this. Worked out for a phone of 20 GB and more: with 1 GB free, from 0.5 GB of data; with nothing free, from 1 GB. `navigator.storage.persist()` did not help (gone after 304 s all the same), and a WebView refuses it. The mark written into Chromium's own list while it is closed did (200 of 200 left, twice), but that is a change to Chromium's own file, never tried on a phone. **Not tried on a real phone at all.** Until then: keep 2 GB free when the app has much data.
+
+**Random mix of the review** (`wall756.mjs`: the free room jumps between 0 and 400 MB, messages, characters, kills, also in the first second of a start; after it three starts with a message each). Final code: 40 sequences, 355 kills, something lost in 5. Four are (2) of “Still possible”; in the fifth Chromium threw the database away while the app ran, and the app was killed before it had saved again what it had. Each came after the phone had no byte left; nothing was lost where it had some all the time. Lost with the same seeds, before 756 / 756 before the review / now: 5 of 8 / 2 of 10 / 1 of 10 (seeds 100 on), 1 / 2 / 1 of 6 (120 on). The mix from before (`random756.mjs`, seeds 300 to 313): 43 kills, 2 with a loss, both with 25 or 40 MB free: a character that did not fit any more, and words typed half a second before the kill.
+- **The price:** after a start with less than 48 MB free not even the words you type go into the database. They are in localStorage, which reaches the disk seconds later: a kill in those seconds loses them.
+- **Not tried:** a smaller reserve (or one made with less than 400 MB free: a phone that never had so much has none); the new log with 25 to 48 MB free, where it mostly fits.
+## 753. Outfits for pictures in roleplay
+
+The owner: a character's look and each cast member have one set of appearance words, so the same clothes go into every picture.
+
+**Saved:** `look.outfits` and a cast row's `outfits`: `[{ name, words, when? }]`, at most 12, the first is the default. `look.words` is body, hair and face. For a character, each of its cast and your persona (🎨 Look in pictures › 👗 Outfits). Nobody here with outfits: the request to the image model is the same as before, letter for letter.
+
+**Which clothes a picture gets** (`src/outfits.js`, `src/worn.js`, `picRequest`), person by person, the first that is true:
+1. set by hand after that reply was written;
+2. `{ }` behind the name in the picture's description: an outfit's name (case, spaces, “her …”, one wrong letter forgiven; never one garment or colour for another) brings its words, anything else is worn as written;
+3. clothes said there without braces (“Mari in a red dress”, “both in uniform”): the saved ones stay out, unless it is the name of a saved outfit, which brings its words. A hat, glasses, a smile or her usual clothes are none; nor is what nobody here wears: a dress shop, a coat on a hook or in her hands, a man in a suit behind her, “Ren's coat” that Mari holds. This is a word list, mostly English. A description that names nobody is about whoever its caption names, and clothes only the caption tells of are added (the image model never sees it);
+4. what they wear now: the newest braces, or clothes said without them where the words can be taken out safely (“red dress”), backwards from that picture through the versions of the replies on screen, or a hand choice made after them;
+5. the default.
+
+It is worked out from the messages each time, so a swipe, a retry, an edit or a deleted reply cannot upset it, and an old picture drawn again gets what was worn then. Braces and outfit names do not reach the image model. The description may be longer by as many letters as the clothes have, so the scene's words are not cut off for them.
+
+**By hand:** `conv.wear` (`[{ who, cast?, outfit | words | story, since, at }]`), in who's who (👗 Wears) and in the chat's settings (👗 Outfits). It holds until a later reply's braces. It goes along with a fork (up to its last reply), a backup and a shared chat (ids changed with the characters').
+
+**Told to the chat's model:** one line after the chat (prompt “Clothes in pictures”, `rp_outfits`), only with pictures on and only for those with outfits who are in the scene: the chat's characters, you, and cast named in the last 6 messages; at most 8. “Pictures in replies” (`rp_pictures`) is unchanged. Three outfits each, letters / 4: 1 person 80 tokens, 3: 126, 8: 241; a card with 100 in its cast, 2 of them in the scene: 104. The descriptions of the character tools grew by about 310 tokens (of 11,070). A /btw question goes without the line: nothing is drawn there.
+
+**✂ Move the clothes into an outfit…** is there when there are appearance words and no outfits. A model only answers with the numbers of the comma parts that are clothes; the app moves those parts, shows both sides to edit, and does nothing before Yes. More than 300 letters of clothes: the rest stays in the appearance.
+
+**Also:** test pictures and expression portraits wear the default; “Draw them” and “Picture this” (one line, only with outfits) what is worn now. A card with outfits writes its look into .png and .json too (before: only .charx), without pictures and voices.
+
+**Known:**
+- Clothes without braces that cannot be told apart (“twirling her skirt”, “she in a kimono, he in a suit” after both names) count for that picture only; the next one is back to what was worn before.
+- A clock set back by hand, and then a retry of the reply at which something was set by hand: that choice holds until the clock has caught up or you change it.
+- A cast member renamed later: braces and a hand choice under the old name are not found any more (an alias with the old name finds the braces). A character or your persona keeps its hand choice: that goes by id.
+- An older app drops the outfits when it saves that character, and sends braces to the image model as they are.
+- Not tried: how well real models use the braces, and what a real image model makes of the words.
+
+**Second review, with 754** (each with a test that failed):
+- **What stood in `{ }` stayed on for the rest of the story, also when it was no clothes**: `{smiling}`, `{black hair, blue eyes}`, `{none}`, `{her usual outfit}`, `{same, but soaked}`; the saved clothes were gone from every later picture. A face, a pose, hair, a place, what is held are for that one picture now, beside what they wear; so are bare feet, a hat, glasses. Of `{swimsuit, holding an umbrella}` only the swimsuit stays on. An English word list again: `{lächelnd}` still counts as clothes, until the next braces or your own choice in 👗 Wears.
+- `{torn school uniform}` and `{swimsuit with a towel}` bring that outfit's words, and the rest. "In uniform" is the only uniform saved, "armour" is "Armor"; "dress" and "shirt" alone stay what was written.
+- `{Mari: red dress}`, `{Mari: a, Ren: b}`, `{Mari} in a red dress`: she was not found at all, so her hair was missing too. "Both {uniform}", "Mari and Ren {swimsuits}" are for both; "she in {a}, he in {b}" goes by the order of the names, when there are as many braces as people.
+- Without braces: clothes of "a boy in a school uniform" she hugs, "in front of a suit of armor", "torn clothes" and a lone "gown swirling" stayed on. "Holding her skirt down" took off the uniform it belongs to. "Mari in Casual" and "Mari (Casual)" are found by the outfit's name.
+- A translated chat: a description with brackets in it (`beach (sunny), selfie`) was cut at the first one, and the picture was missing under the translation.
+
+**Tests:** `picsboth753.test.js`, `picstory.spec.js` (one long story with a cast, a swipe, a choice by hand, an edit, a delete, a fork and a restart, each picture compared with what was written down by hand; a group; Claude Code; a translated chat; fork, file and backup with both settings), `outfits753.test.js`, `outfitsreview753.test.js`, `outfits753.spec.js` (also Export everything with Merge and Replace, .png, “Update it”, your persona's editor, “Picture this”, /btw).
+## 754. How often a roleplay draws pictures
+
+**Asked:** a setting next to "Pictures in replies": when the model finds it fitting (as before), every reply, about every 3, 5 or 10, or only when I ask; also for one chat. The app must count, not only the prompt. Swipes, new tries and deleted replies must not upset it. A picture or photo you ask for always comes.
+
+**Built** (`src/picturn.js`, pure; the wiring in `rppics-ui.js`):
+- **Settings › Roleplay › How often pictures come** (`rpPicEvery`: `fit`, `1`, `3`, `5`, `10`, `ask`), hidden while pictures are off. One chat has its own in its settings (`conv.picEvery`, no value: as in Settings); it goes with a fork, an export and a backup. Not part of a roleplay preset, as "Pictures in replies" is not.
+- **"When it fits the story" is exactly as before**: nothing is counted, taken out or said to the model.
+- **The count is never kept.** It is worked out from the messages before the reply: back to the last reply with a picture. Every 3: due when two in a row had none, and it stays due until one came. So a new try, a swipe, a delete or an edit needs no bookkeeping. A greeting, a failed or empty reply and what the app itself writes (command output, review, recap, `/usage`) are no replies; each member of a group and each guest is one. Scenes do not count.
+- **Told with each message, after the chat**, so the start of the request and the provider's cache stay as they are: `[A picture is due: put one into this reply, as told above.]` (59 letters, about 15 tokens) or `[No picture in this reply, unless Alex asks for one or for a photo now, or still waits for one; then begin its caption with "asked:".]` (134, about 34). With the scene background "(scene pictures aside)" is added. Both can be changed in Settings › Prompts (`rp_pic_due`, `rp_pic_wait`). Claude Code, Codex and Antigravity get them with every message.
+- **Your own "Pictures in replies" prompt goes as it is.** Only the default loses "and not in every reply" when every reply is chosen.
+- **The app holds to it:** a picture tag before its turn is taken out when the reply ends, with the gap around it, and does not show while the reply is written. When one is due the first stays, a second goes. Also for a reply the closed app cut in half, the council, and a mod's change.
+- **Asked for** is: the model's "asked:" (taken off before anyone sees it), or words for a picture in your last message, `/guide` or "Retry with guidance" (about 25 languages; rather one too many, for they only let through what the model wrote). Once a reply to it brought one, it is answered.
+- **Asked and not yet sent** (after the review): a photo promised ("give me a minute") may come up to three of your messages later. "One more!" right after a picture asks again. In a group each member may send theirs, in their first reply. The model's "asked:" counts only while it can be true: not in ▶ or ⏵ Auto once your last words were answered with a picture, nor where you said nothing at all.
+- **What is in a reply when it goes on (Continue, Resume) stays**, and so does what you write into one. Old chats are not touched. "Picture this", Draw, Redraw and the assistant's picture tool have nothing to do with it.
+- A reply that was nothing but a picture before its turn keeps the picture's caption as words. (Planned was to keep the picture then; that would have been one before its turn. Empty, the reply counts as failed.)
+
+**Known:** Changing to or from "In every reply" changes the prompt of a chat on Claude Code, so its next message copies the session once; an agent that cannot copy begins a new one. The agent's own session still holds the tag that was taken out of the chat. A model can write "asked:" though nobody asked: the picture then comes. "Send a photo" said in words the app does not know depends on that mark.
+
+**Review found and repaired** (each with a test that failed): a picture made in the Image Studio and added to the chat counted as a reply; no picture for "show the harbour", "dibújame", "plaatje", "namaluj", Persian, Bengali, Tamil…, and for a request at the end of a very long message; 映画, 計画, 그림자, สภาพ, "hình như", "a deep breath" passed for a request; Continue after a swipe used what had been asked for another version (`picAsk` and `picOk` belong to a version now); a second picture was asked for after a tool step that had brought one; "asked:" stayed in a caption when the setting was changed to "When it fits" while the reply was written; `****`, `()` or an empty code box was left where a tag had stood, and `*She smiles. *` lost its italics; a tag cut off inside its caption stayed.
+
+**Second review:** ordinary sentences passed for a request, and let pictures through for three of your messages ("I draw a card", "Let me see…", "picturesque", "the old painting", "show me the way", "Ich zeige auf…"); "let me have a look", "I wanna see you!", "video call?", "Déjame verte" were not heard. "Asked:" is also taken as `**asked:**`, `(asked)`, `asked - `, before the description, or on the line before the picture: such a photo was thrown out. A photo or picture you only tell of ("a photo of his wife on the desk") still counts as a request; it draws nothing by itself.
+
+**Older, found on the way:** ⤵ Import chat on a character's page saved the Settings form though Settings was closed. Not opened since the start, that form is empty: the API key was gone and every setting there went back to its default. A change in it counts only while Settings is open.
+
+**Tests:** `picturn754.test.js` (the count against a simple one over 300 random chats with swipes, edits and deletes; asked or not; taking a tag out, also letter by letter), `picturn754.spec.js` (a model that always, never or when told writes one; retry, swipe, delete, edit, Continue, one chat with its own setting, app closed in the middle, scenes, group, Claude Code, own prompt; export, import with nonsense in it, backup and Restore; stopped by hand; the setting changed in the middle). "When it fits": 9 requests to an API model, 4 of a group and 6 to Claude Code (one of them a group) are the same letter for letter as before 754. **Not tried:** a phone, a real model, Codex and Antigravity (the same way as Claude Code).
+
+**Together with the outfits (753):** the line about the clothes goes along only when a picture can come: the model may choose, one is due, or you asked. With “about every 10 replies” that saves about 80 to 240 tokens in nine of ten messages. (An agent such as Claude Code gets that line only when it changed.) A picture that was held back changes no clothes. Tests: `tests/e2e/picsboth.spec.js`.
+
+**The settings and “⤵ Import chat”:** a chat imported on a character's page saved the Settings form although Settings was closed; never opened since the start, that form is empty, so the API key was gone. Shown on the code of round 7 (`tests/e2e/importkeepskey.spec.js`), repaired here only.
+
+## 758. A second copy of the chats: Chromium deletes the database by itself on a nearly full phone
+
+**Asked:** when exactly does it delete, and can the chats be protected without you doing anything?
+
+**The rule** (`evictrule.js`; read in Chromium's source, 124.0.6367.219 and main 162, the same in both; every line of the table below as the rule says):
+- It wants 2 GB free, or a tenth of the phone's storage if that is less. *Missing* is what is not free of that. Is the app's data **at least half of what is missing**, it deletes all of the database. Is it less, it deletes nothing, because that would not help. (Also when the app's data is more than 56% of the whole storage.)
+- **So the danger is just below the border, not on the fullest phone.** 100 MB of data: gone at 1.9 GB free, safe at 1 GB free. With 1 GB of data or more there is no safe lower end.
+- **When:** 5 minutes after the start, every 30 minutes, and at a write that failed for lack of room (at most every 15 minutes).
+- "Persistent storage", which would keep it safe, is always refused in Android's WebView (`AwPermissionManager`). localStorage is not deleted with it.
+
+| Disk of 500 MB, it wants 50 (`evictline758.mjs`) | data | free | |
+|---|---|---|---|
+| | 8 MB | 30 MB | stays |
+| | 12 MB | 30 MB | deleted |
+| | 8 MB | 40 MB | deleted |
+| | 8 MB | 55 MB | stays |
+| | 30 MB | 52 MB | stays |
+| | 30 MB | 3 MB | deleted |
+
+**Not known for a phone:** Google can change this rule in WebView from afar (`StorageQuotaSettings`); the WebView of your phone was not looked at; the table is from desktop Chromium.
+
+**Ways compared:**
+| | Protects | Costs | |
+|---|---|---|---|
+| (a) A second copy in files of the app's own | words, settings, characters | 13 to 19 MB for 400 chats (with made-up small pictures; the owner's phone: about 89 MB, see 761) | **built** |
+| (a+) The same with the chats' pictures and files | everything | as much as they take: hundreds of MB to GB | not built: over 500 MB for many, and it takes the room whose lack is the danger. It would have to be given up again just where it is needed |
+| (b) Mark the database as "persistent" in Chromium's own list before the WebView starts | everything, also pictures | 0 MB, about 40 lines of Java | **not built** (you decided, 30 December: first the second copy has to run well on the phone). In 756 200 of 200 records stayed twice. The mark is still there after two starts, and a damaged, emptied or missing list costs no data (50 of 50 records each time). But it writes into a file that is Chromium's, and was never tried on a phone |
+| (c) Pictures and files out of the database, into files | nearly everything, by taking the cause away | 0 MB more | a large rebuild of how pictures are stored |
+
+**What is built** (`secondcopy.js`, `copyrule.js`, `secondcopy.worker.js`, `CopyFiles.java`, `SecondCopyPlugin.java`):
+- One packed file for each chat, one for the settings (characters, personas, lorebooks, memories), one for each character's picture and each transcript, in the app's folder that Android puts in no backup.
+- **Each change leaves a mark in the database, in the same write as the change.** The mark is in the file's name. So after any kill it is known what the copy does not have yet. What is in the copy, not in the database, and was not deleted by you, was lost, and comes back.
+- **At the next start by itself,** before the app reads anything ("Bringing your chats back… 120 of 400"), or while the app runs when the database goes just then. One message says what came back and what did not, and offers the newest automatic backup for the pictures and files. That backup is not made anew until you answered: one without pictures would push a good one out.
+- **What you delete is gone from the copy first,** then from the database. The same with "Delete all" and Replace. A temporary chat never goes in. A locked chat is as readable there as it is in the database, and comes back locked. On a phone without the Keystore the API keys are left out.
+- A new file is written beside the old one, brought to the disk, then renamed. The database does not get smaller or slower for it: it is read by a worker, 15 s after the last change (45 s for the settings), and at once when you leave the app.
+- **It makes no shortage worse:** no file is written when less than 96 MB would be free after it, never more than 300 MB in all. The characters' pictures go when they alone would make Chromium delete. The chats' words stay, also when they are a few MB of it.
+- **Is the phone still too full** at that start, the chats stay in the copy, it is said, and they come as soon as there is room, over further starts and a second loss too.
+
+**Not in it:** pictures and files in chats (but for photos you attached, which are inside the messages: up to 4 MB of them a chat, while the copy is under 64 MB; else a grey square is in their place; since 761 in files of their own), a chat's workspace files and its git history, files attached and not sent yet, search vectors. They come from the automatic backup, if there is one.
+
+**Measured** (400 chats, 33 MB of messages, 80 characters; desktop, nobody else on it, `copycost758.mjs`):
+- **Space:** 13.2 MB; 18.9 MB with 40 pictures of characters. 150 MB of pictures in chats add nothing.
+- **First copy:** 401 files in 10.5 s, bit by bit; 4.3 s of processor, 1.1 s of it on the screen's thread.
+- **One more message:** 6 KB written in a middle chat, 473 KB in one with 2,000 messages, once for messages that follow each other closely (15 s apart, 5 minutes at most). Processor about 50 to 280 ms.
+- **An hour of talking in the chat with 2,000 messages** (one every 40 s, the real waits, `talkcopy758.mjs`): 42 MB, 474 KB each time. In a middle chat: 1 MB, 7 KB each time. The app in sight with nothing to do: nothing is written.
+- **2,000 chats:** the first copy 29 s, all back 5.4 s. A phone may take four times as long, with “Bringing your chats back…” on the screen.
+- **One chat of 50 MB of words:** the page's process holds 273 MB with it open, 761 MB for a moment while it is copied, 933 MB when it comes back. With little memory Android may end the page there. Chats packed to over 8 MB therefore come after the settings, when the app can start.
+- **Start:** no difference to be seen: middle of 7 starts 1464 and 1162 ms before, 997 and 1432 ms now (other work ran on the computer). The copy does nothing in the first 20 s. The one that brings 400 chats back: 4.7 to 5.2 s instead of 1.0 to 1.1 s, measured with nothing else running.
+- **Battery, worked out and not measured:** a phone's processor taken as 4 times slower, at 1 W, with a battery of 19 Wh. The first copy is then about 0.03% of a charge, once. 100 messages a day are 0.03 to 0.2% a day. The phone's memory chip gets 0.6 to 47 MB a day more; it is made for tens of thousands of GB.
+
+**Tried:**
+- **The whole way** (`evictcopy758.mjs`: the real app, 400 chats, 150 MB of pictures, a disk of 1 GB with 60 MB free): Chromium deleted the database after about 4 minutes. Killed at that moment and started again: 400 of 400 chats back word for word, 80 of 80 characters. Left running instead: all 400 back 13 s after it was gone, and the app says so.
+- **Kills** (`killcopy758.mjs`): 24 rounds with 60 chats and 80 characters, each with three real kills: while the copy is written, while a chat is deleted, while everything comes back. No chat lost, half or changed, no deleted one back, all characters there, and it was said each time. (Before: nothing was said in 8 of 75 rounds. Since it is noted in the database until you were told: 0 of 71.)
+- 17 unit tests of the rules, 26 of the database's side, six Java tests of the files (killed between writing and renaming, a full phone, a damaged name), twelve browser tests. The unit test for an older backup fails without its repair.
+
+**Known, left as it is:**
+- The last 15 seconds before a loss are not in the copy, unless you left the app (a very large chat, or one you go on in: later, 5 minutes at most).
+- The settings are written 45 s after their last change, at most 5 minutes after the first. So for that long a character you deleted can still come back after a loss, without its picture.
+- Is the settings' file damaged too, they begin anew. The chats come.
+- A copy of a chat with very many long messages is written whole each time (473 KB for 2,000).
+- One chat packed to more than 24 MB (some 60 MB of words) is not copied again: the older file of it stays, and the copy is not called up to date.
+- Does a newer chat from the copy take the place of an older one in the database (a backup's, or after the battery died), and had it more than 4 MB of attached photos, those that the older one does not have are grey squares.
+
+**Reviewed as a phone would treat it; found and repaired:**
+- **Photos you attach were in the copy**, against what is said above. A chat with 100 of them made a file of 29 MB, written whole again after each message, took 600 MB of memory for a moment, and as one text of 38 MB over the bridge it came near what ends the app (decision 35). Now 0.1 MB. A chat that came back without its photos counts as a moment older, so that “Merge newest backup” brings it with them when that backup has it as it was (read in the code, not tried).
+- **Android gives no answer:** the start waited for ever on an empty page when the settings were gone. It waits 15 s, says “Looking for your chats…”, tries once more for 5 s, and starts. One lost answer also stopped all copying until the next start.
+- **A folder that cannot be read** counted as “no copy”.
+- **On a full phone** a failed read while unpacking could count as a damaged file, which is then deleted. Unpacking no longer goes through what Chromium may keep on the disk.
+- **Nothing written for months for lack of room** was said nowhere. The warning of 759 keeps its old words then, and Settings › Storage says that the copy is not up to date.
+- The phone's clock put back by a month: the copy's timer ran without end.
+- Smaller: the page looked every 5 minutes in the background too; with 2,000 chats 3 s of the page's time went into sorting (now 0.4).
+
+**Tests of the review:** `copyphone758.test.js`, `copyphone758.spec.js`, three more in `CopyFilesTest`; `killback758.mjs` (the first copy cut off twice, then two to four kills in a row while all comes back): 13 rounds, 26 kills in the first copy, 45 while all came back: nothing lost, changed or left unsaid.
+
+**Reviewed: can it bring back what you deleted, or put an old thing over a new one?** It could, in these ways. Each has a test that failed before (`secondcopy758.test.js`, `secondcopy758.spec.js`, named “review: …”):
+- **An older version of the app in between** (it leaves no marks): a chat deleted there came back here, and one continued there stayed old in the copy. Now the database notes when Android installed the app last. Is that another time, whatever is missing in the database was deleted there, and everything is compared with the copy once more (about 4 s of processor for 400 chats, as for the first copy; only what differs is written). Chats that still wait in the copy for room are not touched by it.
+- **Android could not delete a file:** the note that you deleted the chat was thrown away all the same, and the chat was back at the start after the next.
+- **"Delete all" while chats were being brought back:** one or two came after it.
+- **A restore while chats were being brought back:** Merge could put the backup's older chat over the one that had just come, Replace could leave it there. Nothing comes in between now, only at the start after the restore.
+- **A chat waited in the copy for room and an older one of it came from a backup:** closed soon after, the older one took its place in the copy. At each start until all is back, the newer of the two is taken now. The app then starts again by itself, because the page has the older one.
+- **The phone went off (battery) before the last save was on the disk:** the copy had it, and the older one was written over it. The newer one comes back now.
+- **The clock was set back:** a later mark could be smaller than an earlier one. Never now.
+- **Android gave the list, or only the settings, not at that start:** empty settings took the place of yours in the copy 45 s later. Now they are kept beside, as in 760 (`settings:new`), and never go into the copy. The app asks again in the same run, and starts again once yours are there; else the next start asks. What you added meanwhile goes into yours.
+- **Android gave no answer at all:** the app did not start. It goes on after 15 s for the first question and 5 s for each after it.
+- **The two reviews together:** a chat full of photos is in the copy without them. When its newer words came back over an older record, grey squares took the place of the photos there. They stay now.
+- **A character's picture that waited in the copy for room** was thrown away there to make some.
+- **"Not now" to the backup's question, and merged later:** the files of the chats that were back did not come, though it was said so.
+
+**With 760:** settings that are in the database and cannot be read are not touched by the copy, and the new ones beside them do not go into it. Is the database thrown away then, yours come from the copy; what was added beside them is lost.
+
+**In the copy, as in the database:** an automation's token and a password in the proxy's address, on a phone with a Keystore too, and a key typed into the command or the address of an MCP server (762). All other keys are in neither. Without a Keystore none of them is in the copy (tested with one of each kind).
+
+**Left:**
+- The older version was installed, and Chromium deleted the database under it: chats deleted in that time come back, and the settings that version began anew stay.
+- The older version changed only something of the same length, a flag for example: the copy has the old one until the next change.
+
+**Not tried:** a real phone: Android's own files, their speed, the battery, and whether its WebView has the same rule.
+## 759. A warning before the phone gets so full that the database may be deleted
+
+**Asked:** "If there is no warning yet, warn me clearly before free space gets that low, and show what I can delete in the app to make room."
+
+**Before:** no early warning. The app said something only when it was too late or about something else:
+- "Phone storage is full – your last changes could not be saved yet" with less than 48 MB free (751), far below the 2 GB of 758;
+- a model's download: "needs X free – this phone has Y", only when it does not fit at all;
+- a restore: a question when the backup may not fit (751);
+- Settings › Storage showed the free room and could delete, in groups by kind, without saying how much is too little.
+
+**Now:**
+- **When:** `roomwarn.js`, from the rule of 758 (`evictrule.js`): "soon" below one and a half times what Android's browser part wants free (3 GB on a phone of 20 GB or more, 1.5 GB on one of 10 GB), "now" when the database can be deleted at any moment.
+- **The notice** (`room-ui.js`), a card like that of an update: how much is free, what can happen, how much room to make, **Make room** and **Not now**. While it stands there it shows the number of now, and goes by itself when there is room.
+- **What it says goes with the second copy (758):** has that everything, it says that the chats' words, characters and settings come back by themselves and most pictures and files in chats do not. Without a copy that is up to date: that all can go. So it waits until the copy was looked at, 20 s after the start. The same on the Storage page and before a download.
+- **Not a nuisance:** after "Not now" quiet for 7 days ("now": 3). At once again when it became dangerous, or when less than half of what was free then is left. Not answered (the app was closed): after a day. The time is kept in localStorage, `ocm_roomSaid`; forgotten with twice the wanted room free.
+- **It waits** for: the first 8 seconds after the start, a reply in any chat, the keyboard, a sheet, the chat list, a picture, conversation mode, the terminal, the notice of an update. No chats, or Android does not say how much is free: nothing.
+- **Costs nothing while there is room:** the number is the one `freeroom.js` asks for every 2 to 10 seconds anyway while the app is on the screen. How much data there is (`navigator.storage.estimate()`) is asked for only below 2 GB, at most every 5 minutes, never while a reply is written.
+- **Make room** opens Settings › Storage with the same rows and the same delete code in two lists, the biggest first: what can be downloaded or made again (models of the app's lists, LoRAs found on Civitai, caches, half downloads, copies of phone files whose original is there) and what is yours (Linux with everything in it, chats, files, pictures, imported models…). What the app cannot say for sure counts as yours. Nothing is ticked. The line on top says how much is still missing, asked of Android anew after each delete; "enough" beside the ticked size. The usual page has the same line when there is too little room, with **What can go?**.
+- **Before a big download** (a model, its NPU build, a LoRA; 100 MB or more): when less than that line would be left after it, a question says how much, with what other downloads still bring counted in.
+- `ModelStore.free` also gives the size of the storage (`totalBytes`).
+
+**Found by the review, repaired:**
+- An image model you converted or unpacked yourself, and a picture encoder added from your file, stood under "Can be downloaded or made again"; so did a LoRA whose name Civitai once knew with another file, one with trigger words you typed (they go with it), and any other file in the LoRA folder. All of these are under "Yours" now.
+- A row says where a model comes from (Hugging Face, Civitai), that your chats use it now, and that its NPU build goes too (that row goes with it).
+- After deleted chats or pictures the line still asked for as much room, as if nothing had been deleted. It now says that their room can come back a little later, and follows Android's number for ten minutes.
+- "📤" moves; only on an SD card does that make room: said.
+- A half download in four ranges counted as the whole file, though only what came in is given back (`ModelStorePlugin.sizeOf`).
+- One question Android did not answer took the notice away for a day. It is hidden until the next answer now.
+- With big letters on a phone held sideways the two buttons were below the screen. The text scrolls now, the buttons stay.
+- The question before a zip named the size of the zip and its contents together as the download. A LoRA's question did not count the downloads that run.
+- The notice also waits while the microphone listens; that "soon" became "now" is read out.
+
+**Tests:** `roomwarn759.test.js`, `room759.spec.js`.
+
+**Not tried on a phone:** the notice, the free number falling under it for real, TalkBack.
+
+**Known:**
+- What you delete from the database (chats, pictures) is given back by Android's browser part a little later: the line on top can lag behind then. Models and caches count at once.
+- It looks only while the app is on the screen. A download that goes on in the background is asked about before it starts; no Android notification comes.
+- Restores, big phone files copied into Linux, installing Linux itself, a model added from a phone file or converted, and what the assistant installs are not asked about; the notice comes after them.
+- Whether a file on Hugging Face or Civitai is still there is not checked before you delete it.
+- 758 also knows a danger with plenty of room free (the database holds more than 56% of the whole storage): not said.
+## 760. A form saves only what you changed in it
+
+"⤵ Import chat" had saved a Settings form that was never filled (754). The other ways a form that is empty, old or half filled went over your settings, each shown with a test that failed on the app of round 7 too:
+
+**Settings.** Every change there saved all of its about 150 fields. So one switch also (a) set back what a list does not offer: a reading speed of 0.75×, 1.75× or 2× picked in the bar while it reads became 1×; a value from a newer version became blank; (b) put the old "summarise at" of one model on another, when the model had changed while Settings was open (the model list came in and the old model was gone from it); (c) switched the ad blocker's lists on again that were not yet shown. Now the form remembers what each field showed when it was filled and saves only the fields that show something else since (`readSettingsForm`, `formShows` in `src/app/settings.js`). A form that was never filled saves nothing. The same for the preset being edited: its fields, samplers, model and effort. Settings no longer writes the default of every field into your settings either. The assistant's `app_settings` saved twice and compared; it does not need that any more. Before the page is filled anew under you, what you changed in the last third of a second is saved.
+
+**A character's editor.** Save wrote the whole character as it was when the editor opened. What the assistant changed in it meanwhile (you said yes to its question over the editor) got its old value back. Now a field you did not touch keeps what is stored (`src/mergeform.js`), in the card and the look field by field; nothing changed meanwhile: as before.
+
+**Settings that could not be read at the start.** The app then has empty settings, and saved those at once: your key and everything else were gone after one failed read. Now the read is tried again for about 1.5 s; and before the first save the app looks again, for about 6 s: when yours can be read by then, nothing is saved over them, and the app starts again by itself, once; after that it says so. They are there but still cannot be read: what this start makes is kept beside them (`settings:new`, its keys under a name of their own), never over them, and the app says so. The first start that can read yours has them back, with the personas, lorebooks, memories… added meanwhile, and says that too (`src/unread.js`). A backup you restore with Replace is always saved; one you merge goes beside them.
+
+**Looked at and left:** an endpoint's editor and "Me" also write a copy, but nothing else changes those while they are open. Unread settings: a switch you change in the start that looks new is not carried over to yours, only what you added to a list is.
+
+**Reviewed:** a test now changes every field of every Settings page by machine, looks that only its own setting is saved, starts again, and sets each back (`fields760.spec.js`). What it and reading found, each with a test that failed before: (a) a change followed at once by Back, or by leaving the app, was lost when the app was closed within a third of a second; (b) the default roleplay prompt put in by its button was kept only with Done; (c) a sampler typed with a comma ("0,8") became 8, so the highest it can be; (d) a lorebook that the assistant changed while its editor was open: what you typed was lost, now it stays, field by field, beside what the assistant wrote, also after the app was closed, and Discard takes back only yours (`withTyped` in `src/lore.js`); (e) in a character's cast and outfits, a row of yours and a row of the assistant are both kept.
+
+**Tests:** `form760.spec.js`, `fields760.spec.js`, `unread760.test.js`, `unreadkeys760.test.js`, `mergeform760.test.js`, `withtyped760.test.js`.
+
+## 761. What fills the second copy, and what goes when it is full
+
+**Asked:** the owner's phone shows 152.8 MB for "Second copy … and a reserve of 64 MB": the copy is about 89 MB, not 13 to 19 MB as decision 758 said. What fills it, is anything in it twice or old, and what happens at 300 MB?
+
+**The number in 758 was wrong for a real phone:** its bench had characters' pictures of 140 KB and no photos in messages.
+
+**What fills it** (`research/bench/kills-745/fillcopy758.mjs`: the real app, about 400 chats, 320 MB as the Storage page counts them, 60 characters with pictures of 0.3 to 1.8 MB): of 133 MB, 59 were characters' pictures (kept as they were added, up to 12 MB each) and 47 photos inside messages. The words of all chats were 27. What it is on the owner's phone only the phone can say: the Storage page now shows it by kind.
+
+**Twice:** a message that was edited has its photos again in each earlier version. 25 of the 47 MB of photos were such a double. **Old:** no. Each write deletes the file before it, and the list at the start deletes one left over by a kill.
+
+**Found, and repaired:**
+- Over 64 MB the photos went out of every chat that was written, so the chats used **last** lost theirs (grey squares after a restore), and old ones kept them.
+- Close to 300 MB the oldest chats' words were left out while photos stayed.
+- The Storage page said "too little room, or Android gives no answer" for it: not that the copy is full, and not how many chats are missing.
+- Each start read and packed all the chats again for which there was no place.
+
+**Now:**
+- A chat's photos are in a file of their own beside its words (`p.<chat>.<which they are>`), each photo once, the newest 4 MB of them. It is written only when the photos change: going on in a chat writes its words.
+- All photos together: 64 MB, the chats used last first. Photos that found no place, or that Android did not write, go in later: at each start and every 5 minutes it is looked whether there is place.
+- A chat that gets a new picture at each step: its photos are written again at most once a minute or so (as before, by their size), its words do not wait for them. When you leave the app, all of it.
+- The limit of 300 MB: first photos go, the oldest chat's first, then characters' pictures, then the oldest chats' words. Settings never.
+- The Storage page: "The copy: words of the chats … MB, photos in them … MB, characters' pictures … MB", and when it is full, how many of the chats used longest ago are not in it. Is it being written just then, it says that.
+- With less than 256 KB left for them, older chats are not read again at each start. A big chat for which there is no place does not keep smaller, older ones out.
+
+The same bench afterwards: words 27 MB, photos 64 MB (49 of 50 chats with photos have them, before 31), pictures 59 MB. The copy is not smaller, there is more in it.
+
+**Files of the version before** are read as they are; after the update everything is packed anew by itself (758), over more than one start if you close the app meanwhile. An older version that is installed over this one, and loses the database, brings the chats back with their words but with broken pictures in the place of the photos.
+
+**Reviewed; found and repaired** (each with a test in `copyfill761.test.js`, “review of 761”):
+- **A chat could be lost from the copy** (in 758 where photos were left out: a copy over 64 MB, a chat with over 4 MB of them; here in any): a message that begins with a picture's address of more than 4,000 characters and has a quote after it (HTML pasted in) was cut there. The file could not be read, and at the return the whole chat was thrown away as damaged. With a line end after the address the words came back changed; with no room for photos they were a grey square. Only a whole address is a photo now.
+- **One big chat kept all older ones out:** was there no place for it, the smaller ones used before it were not tried, although up to 24 MB were free.
+- **Photos once left out stayed out** until the chat changed: for want of place, dropped on a nearly full phone, or not written by Android.
+- **Closed in the first seconds after an update,** the look at all chats was never finished: the rest stayed as the version before had packed it, and what an older version had changed stayed old in the copy.
+- **A character's picture** found no place when the copy was full of photos, though photos should go first.
+- **The photos of a chat too big for the copy** were written at each start, and thrown away at the next.
+- **Each new picture** wrote all the photos of the chat again (up to 3 MB) every 15 s.
+- **The Storage page** said nothing when Android gave no answer, and while the copy was first written or packed anew it said “too little room, or Android gives no answer”.
+- Photos that Android could not read once came back as grey squares; it is asked twice now, as for the words. Photos that could not be written made the whole copy “not up to date” after 15 minutes, and the warning of 759 said that all chats can be lost.
+
+**Tried in the review:** the real app killed 24 times while the copy is written, a chat is deleted and all comes back (`killcopy758.mjs`, 60 chats, 20 of them with photos), and 28 times in the first copy and on the way back (`killback758.mjs`): no chat and no photo lost or changed. 26 runs of random changes, failed writes and kills against a copy made small, so that it is always full (not kept as a test): no words lost, no photo left out with place for it, nothing written again at a start that has nothing new.
+
+**Known:** for a chat with 50 MB of photos the worker needs up to 20 MB more memory while it packs (all photos are held, the newest 4 MB kept). A file that Android refuses to delete can put the copy a little over 300 MB.
+
+**Tests:** `copyfill761.test.js` (the real worker), `copyphone758.test.js`.
+
+**Not tried:** a real phone.
+## 763. Roleplay and the two sides of the app, where the parts of rounds 5 to 9 meet
+
+A bug hunt, no new features. Each bug has a test that failed before its repair (`rpsides763.spec.js`, `rpsides763.test.js`).
+
+**Found and repaired:**
+1. **Retry while a reply's picture is being drawn threw the finished picture away.** A picture takes minutes on a phone. It was put under the reply's shown version, looked up when it was done; Retry had made another one by then. Now the version and its list of pictures are fixed when the drawing begins (`rppics-ui.js`, `run`). A picture that still waits is given up at Retry, as before.
+2. **↻ on a picture, then a swipe before its turn, then a failure: the old picture was gone**, only the error was left. The same repair.
+3. **Unsent words in a new roleplay were lost** when you went to Chat and deleted that character there: nothing could open that roleplay any more. Now the words and files wait for your next new chat, and the app says so (`sides.js`, `notHere`), as for every new chat that is put away.
+4. **An expression portrait finished while another character was open in the editor was noted at that other one**: it got a mood without a picture, and the right one never showed its portrait. The editor's drawing now belongs to the character it was opened for.
+5. **Portraits the assistant draws were not kept when you saved that character meanwhile**: Save puts a new object in its place, and the drawing wrote into the old one. It is looked up again after each picture.
+6. **Lore suggestions asked for again before the first answer came:** both lists were shown, and only what you ticked in the second was added. Only the last one is shown now.
+7. **A group chat from a file lost its main character and its scenario card** when the phone knows the characters under other ids (imported there by themselves). Their ids are translated like the members' (`chatexport.js`).
+
+**Tried, and it held:** 19 random sequences of sending, Retry, swipes, Continue, edits, ↻, forks, deletes and side switches while pictures are drawn (each picture under the version it was drawn for, none lost); 18 random sequences of typing, switching sides, new roleplays, deleting characters and restarts (no word lost); an outfit set by hand while one picture is drawn and one waits; a fork, a delete, a side switch and "Keep it" of a temporary chat while a picture is drawn; pictures in a greeting, swiped, kept after the first message and after a restart; ⏵ Auto in a group while you are on the other side.
+
+**Found in the review, repaired:**
+8. **The character of the roleplay on the screen was deleted, then Chat tapped: that roleplay stood there** in place of the chat you had open (750 says each side comes back to its own). It still goes over to the Chat side, as the question says, but only into the list: Chat opens its own chat. What was typed in the roleplay stays its draft; in a new roleplay it waits for your next new chat (`strayed` in `sides.js`).
+9. **The editor closed and opened again while a portrait is drawn:** one more drawn there, or Save after it, dropped the first from the character's list. Each editor now notes only what it drew or removed itself, and Save takes the portraits as they are kept.
+
+**Seen and left:** a character made on the Chat side while its chat is empty: that empty chat becomes a roleplay with them, and so the one that is open in Roleplay; the one before is in the list, and unsent words of a new one wait for the next new chat. Leaving a temporary roleplay for the other side ends it (588), but when its character was deleted there it stays on the screen in Chat until you leave it. A drawing that fails after Retry leaves only its Draw button at the older version, no reason. A reply whose drawing was given up can keep an empty list of pictures; nothing takes that for a picture.
+
+**Only on a computer:** the picture engine and the models are stand-ins; not tried on a phone.
+## 762. The user's data, where the rounds 5 to 9 meet: what a bug hunt found
+
+Random runs of the real app (send, delete, import, export, Merge, Replace, killed in the middle, database lost, phone full), each step compared with what must be there. Found, each with a test that failed before:
+
+**After a lost database, a merge did not bring all files.** The second copy (758) brings the chats without their files; the next merge of a backup is to bring those (756). It left out (a) the files of a deleted chat's workspace that another chat still works in, and (b) all old files of a chat that had got one new file meanwhile ("Not now", then you went on). After that merge they were not looked for again; and (c) merging a backup made since the loss, such as the automatic one of the next night, ended the looking too, though it has none of them. Now the app keeps when the files were lost, and only a merge of a backup from before that, or a Replace, ends it. The files come beside what is there; of two with one name the newer stays. A merge with nothing lost does as before: files you deleted do not come back.
+
+**A backup without keys could still hold the key of an MCP server.** Token fields were taken out (273), a key typed as part of a server's command or address was not: also not from the automatic backup, and not from the second copy on a phone that cannot lock its keys away. They are taken out now; do not share a backup made before this. 765 found the same; **one way of the two stayed** (`withoutKeysIn` and `withKeysOf` in `src/secretsout.js`; `mcpKeyless` of 765 is gone):
+- **A `…` stands where a key was** (as 765 had it), the rest of the line stays. A key is told by the name before it (762: `--api-key`, `Authorization:`, `?token=`, `-k`, `Bearer`), or, without one, by its looks (765: a long piece of letters and digits in an address, after an option, or as a word of its own).
+- **Not taken for keys:** `--auth none`, `--max-tokens 4096`, `"$MY_KEY"`, `$(cat …)`, the path of a key file, `git@`, the name and version of the program that is started, a commit in an address of GitHub.
+- **Replace on the same phone** keeps the phone's own line. Was that changed since the backup, its keys go into the backup's line by the names before them (762), and only when both go to the same hosts (765: the key of one address is not sent to another). Merge leaves a server that is here as it is.
+- **“Check a backup” (741) sees such keys** in the app, also in the backups made before this, which all have them. On the computer pc-files.py sees them too since version 15, by the name before the key (`MCP_KEY`); one that is told only by its looks it does not see.
+- **Not told:** a short key with no name before it, and one inside a word that has other signs in it. `MONKEY=…` ends in “key” and counts as one. Neither breaks a server on this phone, unless you deleted it since the backup.
+
+**Merge brought a mod without what it had saved** (`modData`, `modPrefs`): a tracker came empty. Now it comes with a mod that is new here; one that is here keeps its own.
+
+**Looked at and left:** Replace leaves the portraits of characters that are gone in the database. They only take room, and Settings › Storage lists them as pictures no character uses.
+
+**Reviewed together with 761; found and repaired** (each with a test in `data762.test.js`):
+- **Keys that still stayed in:** each of the two first ways missed some forms in which a key can be written. They are known now.
+- **Commands damaged by it:** (762) `A_KEY=…;npx x` and `A_KEY=…&&npx x` lost the next command too, `git+ssh://git@…` its user, and `--auth none`, `"$MY_KEY"` or the path of a key file counted as keys. (765) also each other header, a commit after `#`, and a program whose name has digits in it.
+- **A server changed since the backup lost its keys with Replace:** the backup's line came, with nothing where the key was, and the key was nowhere else.
+- **A long line** with many dots took 1 s for 60,000 characters and four times that for twice as many; now under 15 ms.
+- **“Not now” after a loss, and later merges of backups made since:** a file you had deleted on purpose came back at each of them. Such a backup now gives files only to a chat that has none at all. The time of the last loss is kept beside that of the first: what was made between two losses comes from a backup made between them.
+- **Closed within a minute after the loss was noted** (you tapped “Not now” and swiped the app away): the note was in localStorage only, which reaches the disk up to a minute late, and the files were never looked for. In the real app with kills this was so in 2 of 3 runs. It is in the database too now (`lossMark`), and that one counts.
+- **Photos stayed grey squares for good** when you went on in a chat that had come back without them (over 64 MB, or not written): it was newer than the one in the backup. Merge now puts the backup's photos in their places, and the words stay yours. The other way round, a newer chat with grey squares does not take away photos that are here.
+
+**Known:** Replace with a backup that has grey squares brings these.
+
+**Tried in the review:** the real app in random order (photos, words, files, backups, losses, kills, Merge, Replace, a copy that takes no photos at times), each step compared with what must be there: 29 runs of words and files, 16 with photos in the messages, 12 with the app killed in most of the merges, and then no file, chat or photo missing. The second copy with the real worker, made so small that it is always full (75 runs of 40 steps with losses, failed writes and closings): no words lost, no photo left out with place for it, nothing written again at a start with nothing new. 4,000 made-up commands: no key left, each back as it was; 700 of them given to a shell, which finds as many words in them as before.
+
+**Tests:** `data762.test.js`.
+## 764. What a new person meets, and the update from an older version
+
+The app was gone through with nothing set up: no data, no key, no computer, no Linux, no model on the phone. In a browser and with stand-ins for the Android parts, light and dark, 412 and 360 px wide, normal and largest text.
+
+**What was wrong:**
+
+- The model picker said "Loading models…" for ever: with no key and no endpoint, without a connection at the first start, with a wrong key, and with an own endpoint that did not answer or had an empty list. It now says which of these it is, with a button that goes on (Open settings, or Try again). With only an OpenCode Go key a list that did not come was never asked for again; it is now, after 10, 30 and 90 seconds, as with other providers. (From the review: the same for the free models without a connection, and for a list that comes with nothing in it. When only the list of the free models did not come, they were gone from the picker, and one you had picked was exchanged for another: they stay now, as the others' do. Asking again drew the start screen anew each time, also when nothing came, and the search there lost its keyboard: now only when a list came.)
+- The start screen with nothing set up was titled "opencode". It says "chronicle".
+- Three fields in Settings › Account & models stuck out of their card by 13 px, one of them on the first screen a new person sees.
+- With large text on a small phone "Browse Chub" and "Browse BotBooru" ran over their buttons and off the screen, and "BALANCED" out of its box in On-device models.
+- Three buttons did nothing at all when there was nothing to work on: "Share all as .zip", "Delete the memories shown" and the portraits' "Remove them". They say so now.
+- Claude Code's Install, where there is no Linux, could be tapped and ended in an error of the program's own. It is off there, as Codex's and Antigravity's are.
+
+Tests: tests/e2e/fresh764.spec.js.
+
+**The update from an older version, with the data kept:** `research/tools/update-test.sh <checkout of the older version>`. It builds both versions in a temporary folder, fills the older one as a person would (chats of every kind, versions of replies, files, characters, lorebooks, memories, endpoints, keys, a plan, settings changed from their default, words not sent yet), opens the present version on the same data, and compares every record and every control in Settings, twice. Then it uses the app, takes the database away (the second copy must bring it back), restores a backup made by the older version (Replace, Merge, and Merge into the same data), and kills the first start at twelve moments. About 3 minutes; it ends with an error when something is missing, changed or there twice. It runs in a browser: the Android side (the Keystore, the plan's alarms, files outside the page) is not in it.
+## 767. The Android side, gone through once more
+
+The Java side read against the public version of 25 December, above all what is new since. Each fault below has a test that fails on the code before:
+
+- **All saved keys could be lost after one bad moment.** Your API keys and sign-ins are encrypted with a key in Android's key store. Since Android 12 that store says "there is no such key" also when it only failed to answer (AOSP `AndroidKeyStoreSpi.getKeyMetadata`: every error but "not found" is logged, and the answer is still none). Reading then made a new key, which takes the old one's place: nothing saved before could ever be read again. Now only saving makes a key, and both ask three times within a third of a second before they believe it. **Away for longer than that, nothing is lost either** (found in the review: the page has no keys at such a start, and its next save, often made by the app itself, put its empty list in the place of yours, also when the key store was long back). What could not be read stays beside the new text; the next start that can read both puts them together (a key you typed meanwhile counts), saves that, and only then the old text goes. A new key gets a name of its own when something is saved already, so it never takes the old one's place. On another phone, where the old key never comes, one save makes all work again, and a few KB nobody can read stay. The message now says to close and open the app first, and to enter the keys again only if they are still missing.
+- **Keys and settings that cannot be read, one after the other** (second review; the first three were so in 760 already). Keys typed while the settings could not be read are saved under a name of their own. They were lost when the settings came back at a start that (a) could not read those keys: the name was emptied all the same; now what could not be read waits beside the others; (b) could not read only the old keys: the typed ones were taken for saved, and were not; (c) was closed by Android before all of that was saved: the endpoint was there, its key not. Also: a save under a name the page never asked for keeps what is there; a restore that did not fit puts back the older keys too; and one refusal while saving is tried again (keys that cannot be encrypted are put into the settings as they are until the next start).
+- **A key you delete while an older text of it waits unread** comes back once, when that text can be read: you see it in Settings, and deleted then it stays away. (Android made the same key come and go twice, with two texts: once for each.) The same for one deleted while the key store refuses to save, as before 767. In all other cases a deleted key does not come back. A backup with keys merged at a start that could not read yours: its main keys (OpenCode, GitHub, Exa …) count as typed, so an older one takes the place of yours; the keys of endpoints and MCP servers come back as they were. A start in peace writes nothing to the key store, makes no second key, and the text keeps the form of the version before.
+- **Many photos attached at once could close the app.** The picker takes 20. Each up to 10 MB came as text inside one message: up to 270 MB, and Android gives an app 256 to 512 MB. Past 4 MB together they come as files in the cache now, read one after another and deleted then. "Not enough memory" while a file is brought in is an error message; it is no `Exception` in Java, so it closed the app.
+- **A big file you attach, or import into Linux, could fill the phone to its last byte,** the state in which the whole database can go (751). Its size is looked at first, with the backup's rule and words (`roomToRead`). A file whose app does not say how big it is, or says too little, stops on the way when less than 48 MB are free (a picked backup too). Photos waiting in the cache are not swept as older than 15 minutes while a slow cloud still sends the last ones.
+- **The app's own update too.** It is not begun when it would leave less than 64 MB, and stops on the way below 48 MB (GitHub says how big it is; another server may not); the app closed and opened again while it downloads does not begin a second one into the same file; a download that broke off does not stay (it had no use, there is no resuming); and the file of an update that was installed goes at the next start instead of staying in the cache.
+- **A long name in Japanese, Hindi, … could not be attached.** It was cut at 120 letters, and Android counts 255 bytes, up to four a letter. Now 240 bytes, never through the middle of a letter, and never so that it begins with a dot (it would be hidden).
+
+**Read and left:** a place trigger stays silent when you arrive within two minutes of the app's start (150: the first answer only says where you are, and each start sets the places anew). Switching the old Alpine to Debian ends the chats' shells, not a terminal that is open.
+
+**Tests:** `SecureStoreTest`, `FolderSafetyTest`, `UpdaterTest` (Java), `pickphotos767`, `keptkeys767`, `keysmodel767` (unit; random starts, saves and kills with the key store and the settings there or not: 3,000 runs, no key lost). **Not tried:** a phone: the real key store, 20 real photos, a real update.
+
+## 765. The PC and the agents, gone through again (round 10)
+
+**pc-files.py is version 15** (`KNOWN[14]` = `956f780d…`, the only version 14 that was ever in an APK). A computer with version 14 is offered it; it is put there only by your tap, as before.
+
+What was wrong, and is not any more:
+
+1. *Windows, a name such as José or Łukasz in the path.* The file in the Startup folder was written in whatever encoding Python uses. Windows Script Host reads such a file in the old code page of the PC. With Python 3.15 (it writes UTF-8), or with PYTHONUTF8 set, `C:\Users\José` became another folder: nothing was started, then or at log-in. A name that the code page does not have ended `--autostart` with an error. Such a path is written as UTF-16 with its mark now, which Windows Script Host knows. A path in plain letters gets the same plain file as from version 14.
+2. *“Reachable before sign-in” (--setup).* The same for `boot.ps1`, which Windows PowerShell reads as UTF-8 only with the mark; a `'` in the name (O'Neil, also with a typographic ’, which PowerShell takes for the same) ended the text in it, and `&` made the task's file no XML. And `whoami` answers in the code page of the console: a letter such as ü could make its answer unreadable, and then the task had no user. The token of the screen helper is closed for other users in that case too now. A “no” at the Administrator prompt was taken for a yes (“You're set up”, without the two extras), and on a Windows in German its message could leave the window waiting for ever: it says now that the extras were not changed.
+3. *Linux: a space in the path of Python or of the settings.* The systemd unit and the .desktop file had the paths without quotes: it was not started. They are in quotes now, and `%`, `$`, a backslash and a quote are written the way each of the two wants it (tried with systemd's own check and GLib's reader). On a Mac an `&` in the path left a file that launchd cannot read.
+4. *A virus scanner that holds the copy of the old file for a moment.* It was waited for with the new file, not with the copy of the old one: a good update went back (“could not be put in the place of the old one”). Both are waited for now, 10 seconds each. Nothing was lost by it: the old version went on. (An update is done by the version that is there, so this counts from version 15 on, and for the first update over 11 to 13; from 14 to 15 it is still as it was: try again.)
+5. *Update of version 11 to 13 on Windows, right after it was started.* The first PowerShell can take over 20 seconds. No answer yet was taken for “started by hand”, with the advice to do it by hand. It is waited for up to a minute longer; if it says nothing then, that is what you are told, and the question is ended there, so that it does not stand in the way of the next try. The new file, too, may need more than 16 seconds until its first word: that was called “not updated. The new pc-files.py does not run there”, and then it went through after all. The app looks for another half minute now before it says anything, and says the computer's own reason if there is one.
+6. *A backup “without API keys” could have one.* A server's key that was typed as part of its command or its address stayed in the backup: in the automatic one too, and in its copy on a computer. Now the key is `…` there; other settings (`REGION=eu`) stay. Restored on this phone, a server that is the same but for the key keeps the one here. On another phone you type it again (✏ on the server). 762 found the same and had another way for it; one stayed, a mix of both, described there. “Check a backup” finds such a key, also in an older backup, in the app and on the computer. Backups made before this one still have it.
+
+1 to 3 change what `--autostart` and `--setup` write. An update from the phone does not write those again; on a computer where the start works already nothing has to be done.
+
+Tests: `pcwin765.test.js` (the single functions, with what Windows would read; 9 of 13 fail with version 14), `mcpkey765.test.js`, and in `pcupdate742.test.js` the slow PowerShell and the update from the real versions 11, 12 and 14 out of git. `research/bench/pc-update-kill` with the real versions 11, 13 and 14 as the old one: 200 kills, no script lost, none that does not start. Not tried: a real Windows PC. How PowerShell reads its file is from Microsoft's documentation. That Windows Script Host takes UTF-16 with the mark is not in there, only in reports of others (Wine's): one more reason why a path in plain letters keeps the file it had.
+
+## 768. The assistant's tools and the agents on the phone, tried out again (round 10)
+
+Tried with the real modules, the stand-ins of the browser tests and random sequences. Each fault below was shown by a test that failed before its repair (`tools768.test.js`, `FolderSafetyTest`).
+
+**Files could be damaged.** `apply_patch` changed the first place that looked like the one meant, not the one its header names (`@@ class B`, `@@ -40,3`); it now takes the named place (also when the name is written short, or stands behind a wrong line number), or the one clearly nearest to the line number. Where the same lines stand in several places and nothing says which, nothing is changed and the answer says so. Lines only added (`git diff -U0`) go where the diff says. A removed line that begins with `-- ` (SQL) is not read as a new file. A file with Windows line ends keeps them, the mark at its start stays, a moved script stays executable. A text that is not UTF-8 is refused with a way to do it, not saved with every ö gone; reading it still works. `move_file` of a folder onto the one it is in lost files.
+
+**Results that replaced or missed something.** A second `send_audio` with the same name replaced the sound of an earlier reply; a second `deep_research` report replaced the first one, and names in other scripts all became the same one: both get a name of their own. Addresses with brackets (`…_(planet)`) are read whole. `ralph_loop` ended at once on the "STATUS: DONE" of an earlier job, or on a checklist that mentions it: only a line of its own counts, and an old file is said. Watches of two chats that looked at the same moment got each other's answer. `mcp_resource` showed a server that is down as one with nothing in it.
+
+**The safety questions are asked in more cases.** (a) The shell guard also looks into commands that are handed on to another command. (b) `pc_shell` asks about a delete in more of the ways Windows writes it. (c) `screenshot_page` counts as reading and as sending, like `fetch_url` (629). (d) A helper's call is read the same way by the question before sending (629) and by the tool that runs it (602 had left this one out). (e) A home address is not handed to Exa.
+
+**Your GitHub token** is hidden in every tool's result now, like your saved keys (597), also in base64.
+
+A file that holds a saved key or the token is shown to the model with `[key …]` in its place. When the model saves, edits or patches that file, the real value stays in it (workspace and `pc_edit`); it goes into no file that did not hold it. Where the words stand for more than one thing in that file (the key also in base64, or a text that says "[GitHub token]" itself), each line left as it was keeps its own, and a changed one is refused with the reason.
+
+**A phone folder whose app does not answer** (a cloud's, offline) looks empty to Android's helper, and Android deletes a folder with everything in it. So `phone_delete` could have taken a full folder for an empty one. The app now deletes a folder only when its app says that nothing is in it, and does not take a folder whose kind is not said for a file; `phone_list` and `phone_import` say when the list is not whole.
+
+**Tried, and it held:** 36 random runs of Claude Code, Codex and Antigravity (stand-ins) with two chats each: send, queue, steer, stop, Retry, edit, the app closed, Linux started again, the agent killed, the bridge gone, sessions lost, tools called – every message once, in its own chat, and known to its session; and random file changes with Stop, a closed app and ↩ Undo. Patches of 1500 random files against GNU diff.
+
+**A second look (`tools768b.test.js`) repaired what the first repairs had broken or missed:** a diff of several files failed when a new or deleted file had no `@@`, or an empty line stood before it; a file that git only renames was left out without a word; an empty context line without its space failed; an empty file got a needless empty line. The new questions also came for ordinary work: `{ del …` or `.Delete(` in quotes (a commit message, a search, awk, docker's format), and a script that removes its own `mktemp` folder. They come for a few more ways to write a delete, which were missed. `✅ STATUS: DONE` ends `ralph_loop` too. A renewed GitHub token: the one before stays hidden.
+
+**A third look at patches and keys (`tools768c.test.js`).** 160,000 made-up patches (exact, and wrong the way models write them) were put through the code before 768 and the one now.
+- A header with other parameters (`@@ function two(x)`), only a name (`two()`, `B.two`, `class B: def two(self)`) or half a number (`@@ line 8 @@`) was refused where the lines stand in several places; it finds its place now, only where something of that name begins. Line numbers that are all wrong by the same are read that way. Lines only added under a name that stands in several places went after the first; now that is refused, and with `*** End of File` they go to the end.
+- "Patch applied" was said, and nothing done, for a diff without any `@@`, for an empty file that git adds or deletes, and for a section whose `---`/`+++` lines were left out. A section that changes nothing is called that.
+- A bare `@@` whose lines stand in several places stays refused in the first hunk: in the made-up patches the old way (the first place) was wrong about four times for each time it was right. In a later hunk the next place after the hunk before is still taken, as models mean it mostly; the answer now says that there were others, with their lines.
+- A saved file lost its key without a word where the key stood in two forms, had been renamed, or the token renewed since the model read it; a patch of a file with the words and the key failed.
+- `read_file` with an offset, and long lines cut in a read, a search, `repo_map` or a diff: a key is hidden before the cut now, so that no part of it is shown. The question of `pc_edit` (also in a notification) hides the file's saved key too.
+
+**Left:** a sound sent from the chat's own files is played from that file: when the assistant writes a new one over it, the earlier reply plays the new one. A whole-file `pc_write` or `phone_write`, and a file written by a shell command or Python, still get `[key …]` as it stands. Hiding is not isolation (597): it does not stop a model that is set on finding a key out. A diff's file modes are not taken over. The shell guard and the PC guard are a seat belt, not a wall: there are ways to write a delete that they do not see.
+
+## 766. The chat, models, mods and the look, gone through again after rounds 5 to 9
+
+**Asked:** One round of bug testing over the whole app. This part: the chat itself, models and providers, pictures and speech, mods, settings and look.
+
+**Found and repaired** (each with a test in `tests/e2e/chat766.spec.js` that failed before):
+- **The Context sheet hid its two buttons.** When its content was higher than the screen (large text, a small phone, or many lines), “Compact now” and “Inspect the prompt” stood in a second column to the right of the screen, and the sheet cannot be moved sideways. A repair of decision 650 let the row around five buttons wrap; here the “row” was the whole sheet. (`src/style.css`)
+- **⏪ Rewind put your words into the wrong box.** They were written there only after the chat was saved: in a chat opened in that moment they went into its box, and they were not stored until then. With an edit of a message further up open, they were mixed into that edit, and sending would have replaced the wrong message; they wait behind the edit now. Rewinding to the message you are editing put it in the box twice; it is an ordinary message in the box then, no edit any more, with what was in the box before the edit below it (found in the review: as an edit of a message that is gone its words were stored nowhere, and lost when you left the chat or the app was closed). With translation on, your own words come back, as with ✎. (`rewindTo` in `src/app/engine.js`)
+- **A tapped “reply ready” notification, the “New chat” shortcut and a character's shortcut threw away what was typed in an open editor** (a character, a group, a lorebook, a snippet …). They ask “Discard your changes?” now, as Back does; “Keep editing” leaves you where you are. (`closeSheets` in `src/app/extras.js`)
+- **A second tap on ✎ of the message you are editing** put the old text back over your changes. It only goes to the box now. (`editMessage`)
+- **The line of “On-device models” in the model list ran off its card** (36 px at 412 px wide with normal text), and a model with a long name ran out of the box of the prompt creator. (`src/style.css`)
+
+**How it was looked for:** random sequences in the real app with a stand-in provider that is slow, refuses, says 429, breaks off or ends too early; after every few steps the screen, the database and the state must agree. About 145 sequences of chat actions (45 of them with tool calls that fail, are cut off or do not exist), 55 with compaction, attachments and “context too long”, about 85 with words and files against restarts and side changes, 16 on the chat list, about 120 runs of random taps through Settings, the mods, the studios and the on-device pages (320 px with the largest text, light and dark).
+
+**Known, left:** Rewind puts back only the words, left so on the owner's word. ✎ on another message while an edit is open still ends the first edit without asking. A file attached to an edit is not kept when the app is killed before you change its words. A run started from outside by automation (Tasker) closes open editors without asking: nobody may be there to answer. Something shared to a character while an editor asks: “Keep editing” shows the usual share sheet over it, so it is not lost; when two things are shared that way one after the other, “Discard” to the second closes the first one's sheet. A drawn portrait can count as a change of its editor, so that a link asks although you typed nothing. ✎ tapped again while the edit is being sent (translated) leaves the old words in the box.
+
+**Not tested:** a phone; real providers, models, engines, microphone and speaker.
+
+## 729. What tonight's changes do together: sending, stopping and storing at the same moment
+
+Tried with several things under way in one chat at once.
+
+- **Two replies at the same time**: a Retry, a planned try or a task began a reply while your message was still being translated or read by a mod. Your message went in below it and both were answered at once, by a model that had not seen the other reply. It waits its turn in the queue now, word for word as you wrote it. The same after a chat was shortened and took long to save (for 20 seconds at most, and Stop works).
+- **A message waiting in the queue never went out** after Stop and then Retry or Continue. It goes out after that reply. (Before: only when you tapped it.)
+- **A copy of a chat made while its reply was being continued** did not have that reply, in agent chats either.
+- **An answer typed on a notification** of a chat that could not be read was gone. It is that chat's draft, with "Unsent message" above the box, and its ⋮ says that the chat could not be read (it did nothing).
+- **A one-time task that came due while a message was being translated** was lost when the app was closed before that reply ended.
+- **A planned try after a usage limit** was announced and never made in a temporary chat; and when the app was closed in the first seconds of it, your message was left with no reply, no error and no plan. A try that cannot begin leaves the failed reply where it was.
+- **A picture went into another chat's files** when you opened that chat while the files were being read (found by the review, in the repair).
+
+Reviewed: one must fix (the first repair lost the message when you typed over it) and five smaller ones, all repaired.
+
+**Tests:** `together729.spec.js` and one in `cc721.spec.js`; the older specs around sending. **Not tried:** a phone. **Known:** a mod's reading, and a translation, are asked for a second time for a message that had to wait. Forking a temporary chat ends it, and what waits in its queue goes with it, without a word.
+
+## 730. Places tonight's areas left out: tasks that meet, notifications, groups, saved keys
+
+- **Several scheduled tasks due at once**: one you cancelled or paused while the first ran, ran all the same (a deleted recipe came back). The same for watches, and for a chat deleted meanwhile. **▶ Run now** on two tasks of one chat ran only one. A project's own recipe said "No recipe" when its chat was not open. A trigger that woke the app was lost while the app was starting.
+- **An answer typed on a notification while the app was closed** was lost when the chats took more than 2.5 seconds to load. It waits for them now, several in the order you typed them.
+- **"🔧 Fix it"** on a failed GitHub run could be about the other repository of the chat. It is about the one the notification names.
+- **A group member you deleted**: their old words stood under the first member's name and picture, and models were told so too. They read "Someone" now. In a group with nobody left, ▶ Next and ⏵ Auto say so.
+- **A saved key you deleted or changed** stays hidden from the model and the log until the app is started again, as a program may still hold it.
+- **A locked chat deleted while its picture is drawn**: the picture landed, visible, in the picture history.
+- **Smaller**: a slow search in the MCP registry replaced the results of the newer one; a key for a registry server is sent in the form the server asks for ("Bearer …"); a copy from a computer that falls asleep says how many files had come.
+
+Reviewed: six smaller faults, all repaired.
+
+**Tests:** `due730`, `notif730`, `group730`, `registry730` (browser), `keysgone730`, `registry730`, `pcimport730` (unit), one more in `groupcc622` and in `pictures-wait`. **Not tried:** a phone, a real registry server.
+
+**Known, left:** a daily task keeps its moment when the phone's time zone changes (08:00 in Manila is 01:00 in Berlin): answered and built in 733. A deleted member's old words are still read aloud in the first member's voice. A value of six letters or more that is also an ordinary word, saved as a key by mistake, stays hidden in all texts until the next start.
+
+## 731. Codex, Antigravity and Claude Code: where areas 04 and 05 had not looked
+
+- **Two Codex (or two Antigravity) chats that sent while the agent had to be started again**: the second start ended the first one's reply. It is started once.
+- **A Codex or Antigravity reply did not say which of its models wrote it.** It does, as Claude Code's do.
+- **The app closed in an Antigravity or Codex reply, then Retry or an edit**: the session was copied with the old answer still in it, and nothing said so.
+- **A quiet check that found nothing** stayed in the chat when the app had put a note of its own in front of the answer.
+- **/compact, /context, /usage, /cost, /clear and /status after a `!command` or a stopped message** went as a plain message with that text in front, so /compact compacted nothing. They go alone now; what waits is told with the message after it. A skill and /review still get what waits, as they need it (found by the review: the first repair kept it from them).
+- **The app closed while Claude Code went on by itself**: the next message started a new session with the whole chat. It goes on in the same one, also when the page was loaded anew in the middle of a reply (found by the review).
+- A stopped /compact is no longer sent later as "a message of mine that did not reach you".
+
+Reviewed: no must fix, four smaller ones; three repaired.
+
+**Tests:** `agents731.spec.js`, `quietschedule.test.js`. **Not tried:** the real agents, a phone.
+
+**Known, left** (its repair was larger than the fault): going back to before a message that had taken a `!command`'s output or an unsent message along. Retry on the /compact before it can start a new session with the whole chat, or leave the agent without that output. The words stay in the chat. A model changed between tapping Send and the agent's start: the reply is labelled with the old one.
+
+## 732. Council, /best, pull requests, GitHub sign-in, living lorebook: slow answers and a closed app
+
+- **Pull requests**: the list stayed at "Asking GitHub…" after opening a page from it. **A comment could be posted twice** when the page was closed and opened again while it was on its way; a new pull request could be created twice the same way. Words typed meanwhile were lost, and "Ask the assistant" took what was ticked on another page. When GitHub took a comment but its answer never came, the app says that it may be posted, and to look first.
+- **A new pull request half written** was gone after a tap outside its page.
+- **GitHub sign-in**: one moment without a connection ended it, before or after you had approved. It asks again; when GitHub says "too often", slower. A pasted token ends the wait for a code, and is not written over by a renewal that was on its way; neither does that renewal sign you back in.
+- **/council cut off with the app**: "Try again" replaced the finished answers by one model's reply. Two finished answers are merged from their own button; when they were only half written, "Try again" is offered.
+- **/best**: an attempt you stopped read "✓ done" and could be taken; Compare tapped twice showed each attempt twice.
+- **Living lorebook**: a message deleted, or hidden from the AI, while the helper read it still became an entry. In a group where everyone replies, a reply still being written was counted as read and never looked at. The Update button said "Nothing new" when in truth the chat had changed meanwhile.
+- A computer renamed while on the cable kept its old name in the cable's lines.
+
+Reviewed: one must fix (the comment posted twice, in a rarer order) and eight smaller ones, all repaired.
+
+**Tests:** `risk732`, `pulls732`, `lore732`, `github` (browser), `review732`, `github`, `cutreply611` (unit). **Not tried:** the real GitHub, a phone. **Known, left:** deleting an old message that the lorebook helper had not been sent also throws its answer away; it is asked again after the next reply.
+
+## 728. A task that was due in a chat that could not be read was lost
+
+The database can fail to read a chat's messages once (seen on a full or busy phone). Such a chat opens only after another try, and until then nothing can be added to it. A scheduled task that was due in it ran into an error: the task counted as done, nothing was said, and the tasks of the chats after it waited for the next round. Now the chat is read once more at each round (30 s) and its task waits until that works; the other chats' tasks run at once.
+
+**Test:** `unread728.spec.js`; fails on the old code.
+
+## 727. After a usage limit: the phone was woken every minute for a try that was no longer there
+
+When an OpenCode Go, Claude Code, Antigravity or Codex reply fails on a limit, the time of the reset is kept with the chat, the reply is tried again then, and Android is told to wake the app for it. Three faults:
+- **The time stayed when nothing was left to try again**: the failed reply was deleted, or you swiped to a good version of it. The plan for Android never holds a time in the past, so an old one became "a minute from now", again and again: the phone was woken every minute while the app was in the background, and with the app closed it told of a message that waits to be sent. The time now goes with the reply, and one that is past with nothing to do is dropped.
+- **A message sent, or Retry, while the usage was still being read** (an OpenCode Go model) got the plan of the reply before it. The other agents were guarded against that since 608; now this one is too.
+
+**Test:** three in `autoresume.spec.js`; all fail on the old code. **Not tried:** the battery on a phone.
+
+## 726. Storage › Move could lose the reply that was being written
+
+Move copies a chat into a folder you pick, then deletes it here. It did not look whether the chat was being answered: the file was made without the reply, the reply was stopped and the chat deleted. The same when a reply began while a big chat was being copied (a scheduled task, an answer from a notification). Now such a chat, and files that a chat is working in, stay here and why is said; so does a chat that changed while it was copied.
+
+**Test:** two in `linux717.spec.js` (a reply already running, one that begins meanwhile); both fail on the old code. Delete is as it was: there you say that the chat goes.
+
+## 725. A fork's memories stayed tied to the chat it came from
+
+Found by the second review of 718, both older than it.
+- **Retry in a fork wrote into the original.** What a reply had learned and dropped is noted under the reply, so that a retry or a swipe can undo it. In a fork those notes still named the original chat when the memory was no longer in the list. A retry in the fork put a dropped memory back into the original's list; swiping back put the other one there. Now every memory noted in any version of a reply gets the fork's own id and chat (`memoriesNoted` in `src/memory.js`). The same for an imported chat file.
+- **A living-lorebook look that failed lost its news for good:** the messages counted as read although the model had answered with an error or nothing. They are read at the next look now, after the usual number of replies. "Update now" says that it failed, not "Nothing new".
+
+**Test:** two in `roleplay718.spec.js` ("725"); both fail on the old code.
+
+## 718. Area 07 gone through again: roleplay
+
+**Repaired** (G1 to G11 on `docs/audit/07-roleplay.md`):
+- **Lorebook keys in Japanese and Chinese, and Korean ones with a particle, never started an entry:** a key had to stand between spaces. The same for who's who, picture words and recall by name. One rule now, `src/wordedge.js`.
+- **Scan depth** was one message short, because the empty reply being written counted; with depth 1 no key was ever found. Hidden messages started entries.
+- **A lorebook entry you changed or deleted** while the living lorebook was being updated was written over or came back. It stays yours. Two people whose names differ in one vowel sign were one entry.
+- **A fork from an earlier message** knew what came later: scene sheet, lorebook, memories. They go back to what they were at that message.
+- **The scene sheet** missed a reply that ended while it was being written, in a group nearly every round.
+- **A member taken out of a group** still answered in that round.
+- **One odd entry cost a card its whole lorebook**; a V3 lorebook file was refused.
+- `$` signs in a name or prompt, `{{char}}` left as it is, runaway patterns that froze the app.
+
+**Reviewed twice.** The first review found one bad fault in the repair itself: with an emoji against a letter the new word search never ended, and the app froze. Repaired, and 1,500 made-up texts run through it in a test. It also found: nobody answered when a group ended while the app chose who speaks, and the sheet was paid for twice.
+
+**Left:** an entry longer than its book's token budget is never sent and nothing says so; a group member's scenario is cut at 2,500 characters without a word. A book made on purpose to slow the search can still make it take seconds.
+
+## 717. Area 10 gone through again: storage, Linux and logs
+
+**Repaired** (F9 to F15 on `docs/audit/10-linux-storage-logs.md`):
+- **A damaged chat database.** Android's browser part throws one away and begins an empty one; the app only said "No chats yet." A small mark outside the database now tells it from a new phone. The app says what happened and offers the newest automatic backup that has chats. Until it is merged, you say no, or there are chats, no automatic backup of the empty app is made, and that is said. What a fresh start sets by itself gives way to the backup.
+- **A Linux install that was cut off** left an empty /root and half a system. It now unpacks beside the old one, only renames are between the two, and the next start ends what was cut off (`LinuxSwap.java`).
+- **Storage › Move** could write one file over another whose name looks the same on the card, then delete both; and wrote an empty file for a chat it could not read, then deleted the chat.
+- **Import Linux home** goes on when only the page starts anew, and its end is said. "Packing…" no longer stays for ever when Android ended Linux. After an install that was cut off, the app finishes it before the next.
+- Storage no longer says "Deleted" for what is still there.
+
+**Reviewed twice.** The first review found that the app's own cleaning ended an import half-way; the second that a backup of the empty app could be the one offered. Both repaired, each with a test that fails before. The second one cut the swap off at every file operation, 11,318 runs from 14 starting states: no /root lost, no working Linux lost.
+
+**Left:** after a loss, changes made to built-in characters before the merge give way to the backup's. Restore › Replace would bring back more settings than Merge; Merge is used because it deletes nothing. **Not tried:** a real phone; proot's `/proc`.
+
+## 716. Area 06 gone through again: personas, memory and skills
+
+**Repaired** (findings on `docs/audit/06-personas-memory-skills.md`):
+- **Your words written over:** a memory you corrected while the app was learning from a reply got the model's old idea of it, and the same between two chats. The model is asked once more, with the list as it is now; after that yours stays. A memory you deleted stays deleted. Also: a skill's text when another skill was switched, ✂ Shorten, a half-typed memory in This chat, Save of a persona or skill the assistant had deleted meanwhile.
+- **Merge of a backup** doubled the app's own skills in every request. One that is the same is left out; one you edited is kept: in the place of an untouched one, else as `name-2`.
+- **Other languages:** facts in Hindi and most in Korean never fitted a conversation, "cafe" did not find "café", "writes C#" was dropped as the same as "writes C++".
+- **The memory tool in a roleplay:** what a character noted for itself was never sent there, and the list showed notes from other roleplays. Now only what that roleplay may know (567).
+- A SKILL.md written on Windows lost its name and description.
+
+**Left:** in a roleplay the memory tool still saves for everyone unless told otherwise, as `#` does. A pack in two versions on two phones gives `name-2` for its skills after a merge.
+
+## 715. Area 03 gone through again: models, providers and the small jobs beside a chat
+
+**Repaired** (findings on `docs/audit/03-*.md`), checked twice by a fresh reviewer:
+- **An answer cut off in the middle was taken as whole** by the jobs beside a chat: a story memory lost its last part (where the story stands, the goal), /compact, translations, a stage, a card's field, the scene sheet likewise. Now a cut answer changes nothing and says why. These jobs may answer longer than your "Max reply", as far as the model and its context allow (`src/wholejobs.js`), never less.
+- **It must not cost without end:** a story memory too long for the model is asked for three times, each time shorter and later; then the new whole lines are added *under* the old memory (at most 4000 characters), it is said once, and it is not asked again by itself. **A cut answer never replaces a memory.** Lost connections do not count.
+- **Pictures:** a model that nobody knows about gets them. Only when it says plainly that it reads none, the message goes once more with a note in their place, remembered for a week; 👁 or the model's list always win. A refusal of *one* picture (too big, animated, wrong kind) is shown and learned by nobody.
+- An endpoint that never says how an answer ended is taken as whole, for these jobs only. Gemini 3 as the fallback in the middle of a turn refused the calls of the other model. The key no longer shows in an error of the model list.
+
+**Not tried:** real providers and a phone.
+
+
+## 705. The app closed as a Claude Code reply ended: Retry goes on in the same session
+
+Real (it was the one failure of 28 December, ccresume.spec): closed between the last word and the moment the app wrote down where in the session that reply ended, the next Retry began a new session, without the context.
+- The chat's last Claude Code reply without such a mark: the session is loaded instead of only resumed, which tells where each reply ended. Then Retry copies the session up to the right point, as always. Editing or deleting that reply still begins a new session.
+- Tried once per reply that was cut off: a session that cannot be loaded goes the old way. Only for Claude Code. A connection that is closed answers at once instead of never.
+
+## 706. A draft was doubled when you came back to a chat whose queued command still works
+
+Real. The message being got ready, your draft and what is attached were kept in several places. Now the app remembers at the tap on Send, once, the chat, the box, the files and the edit (`sendBusy`, `draining` in engine.js). **What you write, attach or open after that is yours**, in that chat, whatever comes back. Where the border cannot be known (Thai, or words typed straight on), words come twice rather than get lost.
+
+## 713. Area 12 gone through again: settings and mods; and Send
+
+- The search in ⚙ finds the speed switches and goes to them. A mod installed or switched off during a reply shows on older messages too. The button of a mod that works is not pressed twice. Closing a mod's code with changes asks first.
+- **A mod's command or hook at work:** what you typed meanwhile was overwritten, also in another chat. A command from the queue lost its picture, made a new message of an edit, or ran again and again.
+- **Send and Stop were dead** for as long as ▶▶, `/guide`, `!cmd` or `/review` ran, also in other chats.
+- **A message behind a queued command that starts no reply** (`/plan`, `# …`, `/compact`) stayed in the queue.
+- **Send while the model writes your line** (✍, `/impersonate`) sent the half-written line; now it stops the writing.
+- Enter twice on an empty box began a reply and stopped it at once. A second tap within 0.3 s on an empty box does nothing.
+
+Reviewed twice, each round with a list of repairs; 48 tests in `sendkeeps.spec.js`.
+
+**Left:** Send says nothing while another message is still being got ready. What a mod's command made is lost if the app closes before it is sent.

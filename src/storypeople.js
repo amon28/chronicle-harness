@@ -4,6 +4,8 @@
 // three letters or more – as whole words in any case. The longest name wins where two overlap ("Midori Aoyama" over
 // "Midori").
 
+import { nextAt, standsAlone } from './wordedge.js';
+
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 
@@ -31,15 +33,26 @@ export function mentionMatcher(people) {
     }
   if (!owner.size) return { find: () => [] };
   const alts = [...owner.keys()].sort((a, b) => b.length - a.length).map(esc);
-  const re = new RegExp(`(?<![\\p{L}\\p{N}_])(?:${alts.join('|')})(?![\\p{L}\\p{N}_])`, 'giu');
+  const re = new RegExp(alts.join('|'), 'giu');
+  let each = null; // one by one, longest first: the longest may be only the beginning of another word, and a shorter one stand there
+  const at = (t, i) => {
+    each ||= alts.map((a) => new RegExp(a, 'iuy'));
+    for (const r of each) {
+      r.lastIndex = i;
+      const m = r.exec(t);
+      if (m && standsAlone(t, i, i + m[0].length)) return m[0];
+    }
+    return '';
+  };
   return {
     find(text) {
       const out = [];
       const t = String(text || '');
       re.lastIndex = 0;
       for (let m; (m = re.exec(t)); ) {
-        out.push({ start: m.index, end: m.index + m[0].length, key: owner.get(m[0].toLowerCase()), text: m[0] });
-        if (m[0].length === 0) re.lastIndex++;
+        const said = standsAlone(t, m.index, m.index + m[0].length) ? m[0] : at(t, m.index);
+        re.lastIndex = said ? m.index + said.length : nextAt(t, m.index);
+        if (said) out.push({ start: m.index, end: m.index + said.length, key: owner.get(said.toLowerCase()), text: said });
       }
       return out;
     },

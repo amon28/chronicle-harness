@@ -256,7 +256,7 @@ async function make() {
     $('#cl-name').value = '';
     $('#cl-ok').checked = false; // asked for each voice
     paintList();
-    hooks.neuVoicesChanged?.();
+    hooks.neuVoicesChanged?.(main?.name || name);
     if ($('#clone-sheet').classList.contains('open')) say(neuClones().flatMap((v) => [v, ...v.manners]).find((v) => v.name === name));
     else toast(`The voice “${label}” is ready`);
   } catch (e) {

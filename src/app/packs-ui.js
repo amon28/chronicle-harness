@@ -325,14 +325,18 @@ $('#pk-make').onclick = async () => {
 $('#settings-packs').onclick = openPacks;
 
 // ---------- the MCP registry ----------
+let regTurn = 0; // the search shown: an earlier one that answers later does not take its place (decision 730)
 async function searchReg() {
+  const turn = ++regTurn;
   const box = $('#mcp-reg-list');
   box.innerHTML = '';
   box.append(el('p', 'hint pad', 'Searching…'));
   let hits;
   try {
     hits = await searchRegistry($('#mcp-reg-q').value.trim(), { http: (url, h) => httpGet(url, h, 20000) });
+    if (turn !== regTurn) return;
   } catch (e) {
+    if (turn !== regTurn) return;
     box.innerHTML = '';
     return box.append(el('p', 'hint pad', '✗ ' + e.message));
   }

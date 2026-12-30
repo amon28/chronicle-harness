@@ -4,14 +4,14 @@ import { gitData, splitSecrets } from '../store.js';
 import { keepOut, secretValues } from '../chatzip.js';
 import { bytesRequest } from '../api.js';
 import { repo, httpClient } from '../git.js';
-import { bytesToText, looksText, sandbox, saveWorkspace, sessionChanges } from '../sandbox.js';
+import { bytesToText, looksText, sandbox, saveWorkspace, saveWorkspaceNow, sessionChanges } from '../sandbox.js';
 import { freshGithub } from '../github.js';
 import { repoOf } from '../ciwatch.js';
 import { wsKey } from '../shellfs.js';
 import { changeList } from '../planmode.js';
 import { lineDiff, collapseDiff } from '../diff.js';
 import { changesCard } from './render.js';
-import { openSheet, persist } from './chatlist.js';
+import { chatDeleted, chatsIn, openSheet, persist } from './chatlist.js';
 import { loadWs } from './extras.js';
 import { askText, chooseOne, confirmSheet } from './choose.js';
 import { canUseShell, chatGitLog } from '../shell.js';
@@ -23,7 +23,14 @@ async function storeFor(chatId) {
   if (!stores.has(id)) stores.set(id, (await gitData.get(id)) || { git: {} });
   return stores.get(id);
 }
-const saveStore = (chatId) => gitData.put(wsKey(chatId), stores.get(wsKey(chatId))).catch((e) => toast(`Couldn’t save the git history: ${e.message}`));
+// the files first (decision 745): killed in between, the history had the new files and the chat the old ones, and the next
+// commit took back what was pulled, restored or written
+const saveStore = async (chatId) => {
+  const id = wsKey(chatId);
+  if (!(await saveWorkspaceNow(id))) return toast('The files could not be saved, so the git history was not saved either. Is the phone full?', 6000);
+  if (chatDeleted(id) && !chatsIn(id).length) return; // deleted while the commit was made: the history, with all its files, stayed for good
+  await gitData.put(id, stores.get(id)).catch((e) => toast(`Couldn’t save the git history: ${e.message}`));
+};
 const http = httpClient(bytesRequest);
 // the GitHub sign-in (Settings › Connections › GitHub); the older update-check token still works on its own
 const token = () => (state.settings.githubToken || state.settings.ghToken || '').trim();

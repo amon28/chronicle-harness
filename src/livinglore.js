@@ -29,7 +29,14 @@ const short = (s, n) => {
   return end > n / 2 ? cut.slice(0, end + 1) : cut;
 };
 
-const norm = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+/**
+ * A name or a fact without its case and punctuation, to compare it. \p{M}: the vowel signs of Hindi, Thai… – without them
+ * मीना and मोना were one person, and what was new about one was written over the other (decision 718). One of signs alone (🐉) is itself.
+ */
+export const norm = (s) => {
+  const t = String(s || '').normalize('NFC').toLowerCase().replace(/[\ufe00-\ufe0f]/g, '');
+  return t.replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim() || t.trim();
+};
 
 export function buildLivingRequest({ recent, own = [], elsewhere = [], story = '', charName, userName }) {
   const mine = own.length ? own.map((e) => `- ${e.name} [keys: ${(e.keys || []).join(', ')}]: ${String(e.content || '').replace(/\s+/g, ' ').slice(0, 700)}`).join('\n') : '(none yet)';
@@ -71,6 +78,11 @@ export function parseLivingChanges(text, { own = [], elsewhere = [], main = [] }
   }
   return out;
 }
+
+/** What the entries say, by name: to see which ones changed while a model read them. */
+export const asListed = (entries) => new Map(entries.map((e) => [norm(e.name), JSON.stringify([e.keys || [], e.content])]));
+/** The changes whose entry is as it was read: not one you changed, added or deleted since (decision 718). */
+export const untouched = (changes, read, now) => changes.filter((c) => read.get(norm(c.name)) === now.get(norm(c.name)));
 
 /** The chat's own lorebook: found by its chat id, or made (and put on the chat). → { book, made } */
 export function chatBook(lorebooks, conv, title) {
@@ -143,7 +155,7 @@ export function hideLivingChanges(book, done) {
       if (c.entry && facts(e) !== facts(c.entry)) continue; // yours now, or a later reply's
       book.entries.splice(i, 1);
       changed = true;
-    } else if (c.before && (!c.after || norm(e.content) === norm(c.after.content))) {
+    } else if (c.before && (!c.after || (e.content === c.after.content && JSON.stringify(e.keys || []) === JSON.stringify(c.after.keys)))) {
       Object.assign(e, { content: c.before.content, keys: [...c.before.keys] });
       changed = true;
     }
@@ -162,7 +174,7 @@ export function showLivingChanges(book, done) {
         book.entries.push(JSON.parse(JSON.stringify(c.entry)));
         changed = true;
       }
-    } else if (e && c.after && c.before && norm(e.content) === norm(c.before.content)) {
+    } else if (e && c.after && c.before && e.content === c.before.content) {
       Object.assign(e, { content: c.after.content, keys: [...c.after.keys] });
       changed = true;
     }

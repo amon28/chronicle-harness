@@ -2,7 +2,8 @@
 import { $, chatPersona, convIsRp, el, hooks, iconOnly, state, toast, uid, userName } from './core.js';
 import { guardBack, guardForm, openSheet, persist } from './chatlist.js';
 import { saveSettings } from '../store.js';
-import { streamChat } from '../api.js';
+import { streamJob } from '../wholejobs.js';
+import { cutOff, cutWords } from '../transient.js';
 import { parseTracker } from '../tracker.js';
 import { READY_STAGES, STAGE_RULES, STAGE_WRITER, keepStage, stageData, stageDocument, stageFromAnswer, stageStep, stripStage } from '../stages.js';
 import { stripChoices } from '../choices.js';
@@ -358,7 +359,7 @@ $('#stage-e-write').onclick = async () => {
     const model = hooks.chatModelForJobs?.(state.current) || state.current.model || state.settings.model;
     const text = await new Promise((resolve, reject) => {
       let out = '';
-      streamChat(state.settings, { model, sessionId: uid() + '-stage', temperature: 0.4, messages: [{ role: 'system', content: STAGE_WRITER }, { role: 'user', content: now ? `The page now:\n\`\`\`html\n${now}\n\`\`\`\n\nChange it: ${wish}\n\nAnswer with the whole page.` : `Write this stage: ${wish}` }] }, { onContent: (t) => (out += t), onReasoning: () => {}, onDone: () => resolve(out), onError: reject });
+      streamJob(state.settings, state.models, { model, sessionId: uid() + '-stage', temperature: 0.4, messages: [{ role: 'system', content: STAGE_WRITER }, { role: 'user', content: now ? `The page now:\n\`\`\`html\n${now}\n\`\`\`\n\nChange it: ${wish}\n\nAnswer with the whole page.` : `Write this stage: ${wish}` }] }, { onContent: (t) => (out += t), onReasoning: () => {}, onDone: (why) => (cutOff(why) ? reject(new Error(cutWords(why))) : resolve(out)), onError: reject });
     });
     const html = stageFromAnswer(text);
     if (editing !== mine) return;

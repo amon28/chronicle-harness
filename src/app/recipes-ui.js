@@ -5,12 +5,12 @@ import { saveSettings } from '../store.js';
 import { httpGet } from '../api.js';
 import { parseRecipe, parseArgs, plan, revealHidden } from '../recipes.js';
 import { projectRecipeFiles } from '../projectfiles.js';
-import { firstRun } from '../autonomy.js';
+import { askedClock, firstRun } from '../autonomy.js';
 import { looksText, bytesToText } from '../sandbox.js';
 import { guardBack, guardForm, openDrawer, openSheet, persist } from './chatlist.js';
 import { renderMessages } from './render.js';
 import { runCompletion } from './engine.js';
-import { wsMem } from './extras.js';
+import { loadWs, wsMem } from './extras.js';
 import { askText } from './choose.js';
 
 const wsFiles = (id) => wsMem.get(id)?.files;
@@ -47,6 +47,8 @@ const lookupIn = (conv) => (n) => recipesFor(conv).find((x) => x.name === n && x
 /** Run a recipe in a chat: each step as a message, sent when the reply before has finished. Stops on an error or Stop. */
 export async function runRecipe(conv, name, argText = '', args = null) {
   await hooks.loadMessages?.(conv); // a chat whose messages are not loaded yet (decision 260)
+  // nor its files: a scheduled recipe of the project itself was "No recipe" in a chat that was not open (decision 730)
+  if (!wsMem.has(conv.id)) await loadWs(conv.id).catch(() => {});
   const r = lookupIn(conv)(name);
   if (!r) throw new Error(`No recipe "${name}"`);
   if (state.runs.has(conv.id)) throw new Error('Wait for the reply to finish, then run the recipe');
@@ -76,7 +78,7 @@ function scheduleRecipe(conv, rec, argText) {
   const args = parseArgs(argText, rec.recipe.params);
   plan(rec.recipe, args, lookupIn(conv)); // check the parameters now, not at 8 in the morning
   const next = sch.at ? firstRun({ at: sch.at }) : Date.now() + sch.every * 60000;
-  const t = { id: 'st_' + uid().slice(0, 6), prompt: `Recipe ${rec.name}${argText ? ' ' + argText : ''}`, next, every: sch.every, recipe: { name: rec.name, args }, created: Date.now() };
+  const t = { id: 'st_' + uid().slice(0, 6), prompt: `Recipe ${rec.name}${argText ? ' ' + argText : ''}`, next, clock: askedClock(sch.at, next), every: sch.every, recipe: { name: rec.name, args }, created: Date.now() };
   hooks.schedulesFor?.(conv).add(t);
   toast(`🧪 ${rec.name} scheduled in this chat – first run ${new Date(next).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`, 4000);
 }

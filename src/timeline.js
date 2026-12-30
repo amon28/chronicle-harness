@@ -1,6 +1,7 @@
 // The run timeline (decision 593): a reply's steps with their time, tokens and cost, and what a replay from one of
 // them needs – the reply cut there and the files as they were. Pure; the screen: app/timeline-ui.js.
 import { modelPrice, tokenValue } from './usage.js';
+import { roundWords, wordsOf } from './notices.js';
 
 /** What changed between two file maps: [{ path, before }] (files are replaced, never edited in place). */
 export function changesSince(before, now) {
@@ -19,7 +20,7 @@ const cost = (models, t) => {
  * ms: the model's own time; null where nothing was recorded (an older reply, an agent of its own). The last one is the answer.
  */
 export function timelineOf(msg, models = []) {
-  const list = [...(msg.rounds || []).map((r) => ({ ...r })), ...(msg.content || msg.t ? [{ content: msg.content, t: msg.t, calls: [], last: true }] : [])];
+  const list = [...(msg.rounds || []).map((r, i) => ({ ...r, content: roundWords(msg, i) })), ...(msg.content || msg.t ? [{ content: wordsOf(msg), t: msg.t, calls: [], last: true }] : [])];
   return list.map((r, i) => {
     const calls = (r.calls || []).map((c) => ({ name: c.name, arguments: c.arguments, status: c.status, at: c.at || 0, ms: c.ms ?? null }));
     const t = r.t;

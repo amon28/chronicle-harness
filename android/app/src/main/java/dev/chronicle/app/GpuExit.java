@@ -14,8 +14,16 @@ final class GpuExit {
     static final int UNKNOWN = 0, EXIT_SELF = 1, SIGNALED = 2, LOW_MEMORY = 3, CRASH = 4, CRASH_NATIVE = 5, ANR = 6,
             INITIALIZATION_FAILURE = 7, PERMISSION_CHANGE = 8, EXCESSIVE_RESOURCE_USAGE = 9, USER_REQUESTED = 10,
             USER_STOPPED = 11, DEPENDENCY_DIED = 12, OTHER = 13, FREEZER = 14, PACKAGE_STATE_CHANGE = 15,
-            PACKAGE_UPDATED = 16;
+            PACKAGE_UPDATED = 16, MEMORY_LIMITER = 17; // 17: over Android 17's limit for one app, named so since its QPR2
     static final int SIGKILL = 9;
+
+    /**
+     * Android's reason, with a kill by the memory limiter named as one on the first Android 17 too (37.0 and 37.1 say
+     * OTHER, and only the description tells it apart).
+     */
+    static int reasonOf(int reason, String description) {
+        return reason == OTHER && description != null && description.contains("MemoryLimiter") ? MEMORY_LIMITER : reason;
+    }
 
     /**
      * Is an end of the app for this reason (with its status: the signal, for SIGNALED) one the GPU may have caused?
@@ -46,6 +54,7 @@ final class GpuExit {
             case SIGNALED: return status == SIGKILL ? "killed" : "a fatal signal (" + status + ")";
             case ANR: return "it stopped responding";
             case LOW_MEMORY: return "out of memory";
+            case MEMORY_LIMITER: return "over Android's memory limit for one app";
             case USER_REQUESTED: case USER_STOPPED: return "closed by you";
             case CRASH: return "a crash in the app";
             case EXCESSIVE_RESOURCE_USAGE: return "too much CPU or memory";

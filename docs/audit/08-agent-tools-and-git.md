@@ -1,5 +1,5 @@
 # 08. The assistant's tools, files and Git
-Tested: 24 December 2026, on the app as of decision 649 (the code lines named below are of that day). What stands under Findings was fixed in decision 650; “odd” rows are as they were, unless they say fixed.
+Tested: 24 December 2026, on the app as of decision 649 (the code lines named below are of that day). What stands under Findings was fixed in decision 650; “odd” rows are as they were, unless they say fixed. What changed since then was tried again on 28 December 2026 (decision 714): rows 59 to 80, findings F20 to F27.
 
 Files: src/tools.js, src/toolargs.js, src/argcheck.js, src/permissions.js, src/shellguard.js, src/planmode.js, src/egress.js, src/hooks.js, src/deferred.js, src/autonomy.js, src/triggers.js, src/watches.js, src/schedmsg.js, src/sandbox.js, src/helpercopies.js, src/merge3.js, src/subagent.js, src/recipes.js, src/tries.js, src/sidequestion.js, src/git.js, src/gitfs.js, src/pulls.js, src/ciwatch.js, src/codereview.js, src/appctl.js, src/phonefolder.js, src/app/engine.js, src/app/plan-ui.js, src/app/review-ui.js, src/app/git-ui.js, src/app/pulls-ui.js, src/app/ci-ui.js, src/app/codereview-ui.js, src/app/helpers-ui.js, src/app/helpercopy.js, src/app/recipes-ui.js, src/app/rules-ui.js, src/app/wsmanager.js, src/app/extras.js, src/app/automation.js, src/app/appctl-ui.js, src/app/jobs-ui.js, src/app/tries-ui.js
 
@@ -344,6 +344,28 @@ Date of this audit: 2026-12-24. Tests: `tests/unit/tools650.test.js`, `tests/e2e
 | 56 | Automation link | wrong token, no prompt, default Bypass | held | read `src/app/automation.js` |
 | 57 | Recipes | run, schedule, stop between steps | held | `recipes.spec.js:26` |
 | 58 | Settings switches | is each of the switches read somewhere outside Settings | held: all are | searched here |
+| 59 | run_python | asked for the first time in a chat without network, then again with it | BROKE, fixed (F20) | `tools714.spec.js`, `pystart714.test.js` |
+| 60 | run_python | Stop, or the chat deleted, while Python is still loading and the network hangs; then Python in another chat | BROKE, fixed (F20) | `tools714.spec.js`, `pystart714.test.js` |
+| 61 | Review phone changes | app closed while the sheet waits, and in the middle of the reply | BROKE, fixed (F21) | `tools714.spec.js` |
+| 62 | Review phone changes | rejected, then the app opened again: not asked twice | held | `tools714.spec.js` |
+| 63 | Review phone changes | Apply, and the phone does not take the file | BROKE, fixed (F25) | `tools714.spec.js` |
+| 64 | ▶ Resume, ↩ Undo | Auto mode, a phone file written over, an error, Resume, Undo | BROKE, fixed (F22) | `tools714.spec.js` |
+| 65 | ↩ Undo | app closed in the middle of a reply that wrote files; the same after Resume | BROKE, fixed (F23) | `tools714.spec.js` |
+| 66 | `!` command | writes to the phone folder in Review mode | BROKE, fixed (F24) | `tools714.spec.js` |
+| 67 | Tool groups switched off (699) | load_tools, a tool called by name, a script, save_persona and edit_persona on a persona with more groups | held | read `src/deferred.js`, `src/creatortools.js`, `src/app/core.js`; `toolsoff699.spec.js` |
+| 68 | Order of calls (669) | helpers that write between reads, a helper whose rights changed before its turn | held | read `src/app/engine.js` |
+| 69 | Chat shells (710) | a chat deleted, more than 8 shells, keys changed after a shell was let go | held | read `src/shell.js`; `shellgone710.spec.js` |
+| 70 | grep_files with its time limit | long lines, several files that hang, Stop | held | read `src/greplimit.js` |
+| 71 | Comparing files (`src/diff.js`) | 20,000 random pairs of texts by line and by word, and 20 long ones by line: both versions come out of the diff again | held | script, not kept |
+| 72 | Closed in a step (666) | write_file ended, the app closed within 1.5 s | held: it is said to be not known until its file is saved | tried in the browser, no test kept |
+| 73 | Steps box (703), old messages taken off the page (688) | a card opened, scrolled, folded into a box, the chat drawn again | held | read `src/app/render.js`; `lazysteps.spec.js` |
+| 74 | Why a page did not load (697) | empty tab, the page from before, a download, an address with # | held | read `src/browsercontrol.js` |
+| 75 | Review phone changes | a file of your own made, changed or deleted on the phone while the review waited | BROKE, fixed (F26) | `tools714.spec.js`, `review714.test.js` |
+| 76 | ▶ Continue after the app was closed | with changes that wait for a review; also by itself, with the review open | BROKE, fixed (F27) | `tools714.spec.js` |
+| 77 | Review phone changes | 10 files of 200 KB, one after the other | BROKE, fixed (F21): 11 MB written, now 2 MB | `tools714.spec.js` |
+| 78 | Review phone changes | the chat gone (Replace, or the app closed in between), the folder unlinked | BROKE, fixed (F21): the files stayed in the database | `tools714.spec.js`, `replace-keeps-git.test.js` |
+| 79 | ↩ Undo | 9 steps with a file of 1.5 MB in the undo point | BROKE, fixed (F23): saved 10 times, now 3 at most | `tools714.spec.js` |
+| 80 | Review phone changes | the phone did not take one of two; the chat opened again | BROKE, fixed (F25) | `tools714.spec.js` |
 
 ## Findings
 ### F1. In 📋 Plan and 🛡 Ask first the assistant can write git settings, and through them run any command, without a question
@@ -523,6 +545,74 @@ Test: `tools650.test.js` “a quiet check that says NOTHING_NEW in code marks…
 
 Severity: low. Suspected, from reading `runQuietTask` in `src/app/engine.js`; a one-time task is gone then. No test.
 
+### F20. Python that could not start stays broken; a load that hangs blocks Python in every chat
+**Fixed (decision 714).**
+
+Severity: high. Confirmed.
+Steps: the first run_python of a chat without network; then with it. Or Stop while “Loading Python…” hangs, then Python in another chat.
+Expected: it starts. Actual: “Failed to fetch” every time in that chat until the app is started again; in the second case every chat waits for the load.
+Cause: `PySandbox.ensure`, `src/sandbox.js`, kept the worker whose start had failed, and nothing ended the wait for a load.
+Fix: a start that failed, was stopped or lost its chat is given up; the next run starts Python anew.
+Test: `pystart714.test.js`, `tools714.spec.js` “Python asked for without network…”, “Stop while Python is still loading…”.
+
+### F21. Phone changes that wait for your review are gone when the app is closed
+**Fixed (decision 714).**
+
+Severity: high. Confirmed.
+Steps: Review mode, phone_write, close the app while the review sheet is open (or in the middle of the reply); open it.
+Expected: you are asked. Actual: the card says “Saved to phone ✓” and “the user will review”, nothing is on the phone, nothing is asked.
+Cause: the staged files were in memory only.
+Fix: kept in the database, a record for each file (`phoneReviews`, `src/store.js`), until you decide; offered when the chat is opened. Not for temporary chats; when the folder was unlinked or changed they are removed. They go with their chat, also in Restore › Replace; at the start those of chats that are gone are swept.
+Test: `tools714.spec.js`, five tests; `replace-keeps-git.test.js`; `review714.test.js`.
+
+### F22. ↩ Undo after Resume leaves out what the first part saved to the phone
+**Fixed (decision 714).**
+
+Severity: medium. Confirmed.
+Steps: Auto mode, a phone file is written over, the reply ends with an error, Resume. Expected: Undo puts the file back. Actual: no Undo, the old file is gone.
+Cause: `foldCheckpoint` dropped the first undo point with its phone part.
+Test: `tools714.spec.js` “↩ Undo after Resume also takes back…”.
+
+### F23. No ↩ Undo for what a reply did before the app was closed
+**Fixed (decision 714).**
+
+Severity: high. Confirmed.
+Steps: the assistant writes over a file and works on; Android closes the app. Expected: Undo, also after Resume (decision 199). Actual: none; the old version is nowhere.
+Cause: the undo point was made when the reply ended.
+Fix: noted after each step that changed files, and when the reply ends. They are saved all together, so the wait grows with their size (`undoWait`, `src/sandbox.js`): after each step under 200 KB, else 10 seconds apart, and a minute apart above 4 MB. When Android closes the app, the undo point can be that old: above 4 MB up to 60 seconds, and what the reply did after it is not in Undo.
+Test: `tools714.spec.js`, three tests; `review714.test.js`.
+
+### F24. A `!` command that writes to the phone folder in Review mode: “staged for review”, and no review
+**Fixed (decision 714).**
+
+Severity: medium. Confirmed.
+Cause: `runBang` gave the shell a list nobody looked at. Fix: the same sheet as for the assistant's changes.
+Test: `tools714.spec.js` “! a command of your own…”.
+
+### F25. A change you accepted but the phone did not take: the assistant is told you accepted nothing
+**Fixed (decision 714).**
+
+Severity: low. Confirmed.
+Fix: it is told which. That file (only that one) stays, and is offered again when the chat is opened.
+Test: `tools714.spec.js` “a change you accepted that the phone did not take…”, “a file the phone did not take is offered again…”.
+
+### F26. A review that waited writes over a file you made meanwhile, says NEW, and Undo deletes it
+**Fixed (decision 714).**
+
+Severity: high. Confirmed.
+Steps: Review mode, phone_write a.txt, close the app at the sheet, put your own a.txt in the folder, open, Apply, Undo. Expected: your file is back. Actual: gone.
+Cause: the review took the kind “new” from when the change was staged, and never looked.
+Fix: it looks at the phone when it is shown and again at Apply (`againstPhone`, `src/phonetools.js`); a line says when the file was made, changed (by its hash; over 5 MB by its size) or deleted there since. When the phone does not say, nothing is written and it is offered again.
+Test: `tools714.spec.js`, two tests; `review714.test.js`.
+
+### F27. ▶ Continue opens the kept review over the running reply; Undo of what you accept is lost
+**Fixed (decision 714).**
+
+Severity: high. Confirmed.
+Cause: opening the chat asked at once, and the reply that went on noted its undo point without what you accepted.
+Fix: the review waits until the reply ends. One accepted while the reply goes on (▶ by itself, with the review open) is in that reply's Undo, and does not remove a newer change of the same file.
+Test: `tools714.spec.js`, two tests.
+
 ## Not covered
 - Real models, real GitHub, a real phone, real Linux: all with stand-ins. F1 was seen with git on this machine, not in the app's Linux.
 - Whether Android wakes the app for a task (native, read only); two devices with the same chat.
@@ -531,3 +621,4 @@ Severity: low. Suspected, from reading `runQuietTask` in `src/app/engine.js`; a 
 - Restore buttons of F2 changing the other chat's files, files you attach during a reply in F7, Pull and Push in F6: from reading only.
 - Mods' tool checks and MCP trust: touched only where they meet the permission gate.
 - The routine sheet (persona's day) is not part of this area.
+- Decision 714: real Pyodide and a real phone folder (stand-ins); ↩ Undo of a Claude Code reply the app was closed in; the history of Git and pull requests (their files did not change since 650).

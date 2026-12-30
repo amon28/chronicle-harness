@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { spillText, oldSpills, trimResult, roundsToTrim, pruneBoundary, searchChats, chatTranscript, SPILL_AT, SPILL_FILES, toolTurnsRefused, flatToolsFor, FLAT_TOOLS_MS, flattenToolTurns, textToolCalls, reasoningEchoRefused, reasoningBackRefused, withoutReasoning } from '../../src/context.js';
+import { errorLines } from '../../src/errorlines.js';
+import { ccSpillHint } from '../../src/cctools.js';
+import { savedNote, spillText, oldSpills, trimResult, roundsToTrim, trimsItself, pruneBoundary, searchChats, chatTranscript, SPILL_AT, SPILL_FILES, toolTurnsRefused, flatToolsFor, FLAT_TOOLS_MS, flattenToolTurns, textToolCalls, reasoningEchoRefused, reasoningBackRefused, withoutReasoning } from '../../src/context.js';
 
 describe('spilling a huge tool result', () => {
   it('keeps the start and the end and says where the rest is', () => {
@@ -30,8 +32,55 @@ describe('pruning old tool results', () => {
     expect(t).toMatch(/\[surface=linux-shell ok=1/);
     expect(trimResult('small')).toBe('small');
   });
+  const filler = (n, more = {}) => Array.from({ length: n }, (_, i) => more[i] ?? `[${i}] compiling module number ${i} of the project`).join('\n');
+  it('says where the full output was saved, once the result is old', () => {
+    const { text } = spillText(filler(900), '.out/shell-1225-101010-abc.txt');
+    expect(trimResult(text)).toContain('the full output is in .out/shell-1225-101010-abc.txt, if it is still there');
+    expect(trimResult(ccSpillHint(text, true))).toContain('is in .out/shell-1225-101010-abc.txt,');
+    // the same words at the end of a finished job's output (shell.js)
+    expect(trimResult(`job_a DONE exit=0 after 40 s\n${filler(100)}\n\n[${savedNote(150000, '.out/shell_job-1.txt')}]`)).toContain('is in .out/shell_job-1.txt,');
+    // nothing was saved, or a path only stands in the output: the old advice
+    for (const s of [filler(100), filler(100, { 50: '.out/shell-1.txt' }), filler(100, { 50: 'grep: The full output (5 chars) is saved in .out/x.txt – read' }), spillText(filler(900), null).text]) {
+      expect(trimResult(s)).toContain('call the tool again (or read the file) if you need the details');
+      expect(trimResult(s)).not.toContain('the full output is in');
+    }
+  });
+  it('finds the line that says what failed, whatever the program calls it', () => {
+    const lines = ['TypeError: qzx is undefined', 'E   AssertionError: assert 1 == 2', 'ModuleNotFoundError: No module named x', 'Exception in thread "main" java.lang.NullPointerException', ' FAIL  tests/a.test.js', 'npm ERR! code ELIFECYCLE', 'npm error code E404', 'fatal: not a git repository', "thread 'main' panicked at src/main.rs:4", 'Segmentation fault (core dumped)', 'a.o: undefined reference to `foo`', 'cat: x: No such file or directory', 'src/a.c:42:3: error: undeclared x', 'error[E0425]: cannot find value', 'src/a.ts(3,1): error TS2304: Cannot find name', 'BUILD FAILED in 3s', 'worker 0 failed', 'sh: foo: command not found', 'error: 0 is not a port'];
+    for (const l of lines) expect(trimResult(filler(100, { 50: l })), l).toContain(`\n${l.trim()}\n`);
+  });
+  it('"0 failed" is no failure, and a file named after an error does not push the real one out', () => {
+    for (const l of ['Tests: 0 failed, 12 passed', 'ok. 12 passed; 0 failed; 0 ignored', 'Failed: 0, Passed: 3', '0 failed', 'done with 0 failed']) expect(errorLines(l), l).toEqual([]);
+    expect(errorLines('1 failed, 0 errors')).toEqual(['1 failed, 0 errors']);
+    expect(errorLines('10 failed, 3 passed')).toHaveLength(1);
+    const noisy = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [i + 20, `src/error/not-found-${i}.js built`]));
+    expect(trimResult(filler(100, { ...noisy, 70: 'RangeError: too deep' }))).toContain('RangeError: too deep');
+  });
+  it('of many failures the first two and the last stay, each once, in their order', () => {
+    expect(errorLines('error: a\nerror: a\nerror: b\nerror: c\nerror: d\nfine')).toEqual(['error: a', 'error: b', 'error: d']);
+    expect(errorLines('x failed\nerror: a\ny failed\nz failed')).toEqual(['x failed', 'error: a', 'z failed']);
+    expect(errorLines('')).toEqual([]);
+    expect(errorLines(null)).toEqual([]);
+  });
+  it('tests that passed and names in harmless lines do not push the real failure out', () => {
+    const passes = ['  ✓ parse throws SyntaxError (1 ms)', '  ✓ parse throws RangeError', '  ✓ login rejects with AuthError', '  ✓ get rejects with NotFoundError'];
+    expect(errorLines([...passes, '  ✕ login failed after a retry'].join('\n'))).toEqual(['✕ login failed after a retry']);
+    for (const l of ['ok 3 - throws TypeError', 'tests/a.py::test_raises[ValueError] PASSED [ 10%]', 'test a::error ... ok', '[       OK ] Parse.error (0 ms)', '--- PASS: TestX/fatal (0.00s)', ' PASS  src/error.test.js', '# Subtest: parse throws SyntaxError', '=== RUN   TestX/fatal']) expect(errorLines(l), l).toEqual([]);
+    for (const l of ['✕ adds numbers', 'not ok 4 - adds', '× adds numbers 5ms', '✓ 12 passed, 1 failed', '--- FAIL: TestX (0.00s)', 'PASSED 3, FAILED 1 failed']) expect(errorLines(l), l).toEqual([l]);
+    const checks = ['gmp.h', 'mpfr.h', 'mpc.h', 'isl.h'].map((h) => `checking for ${h}... no such file or directory, using the bundled one`);
+    expect(errorLines([...checks, "  42:7  error  'qzx' is not defined  no-undef"].join('\n')).at(-1)).toMatch(/^42:7 {2}error/);
+    // no name at all: one place is kept for it, and a file name does not take it
+    expect(errorLines([...checks, 'src/error/a.js built', 'error.js built', 'the login failed'].join('\n'))).toEqual([checks[0], checks[3], 'the login failed']);
+  });
   it('trims the current reply ten rounds at a time, after the newest eight', () => {
     expect([5, 8, 17, 18, 27, 28, 40].map(roundsToTrim)).toEqual([0, 0, 0, 10, 10, 20, 30]);
+  });
+  it('a finished reply keeps its old results short, unless that is switched off', () => {
+    const rounds = [{ calls: [] }];
+    expect(trimsItself({ rounds, streaming: true }, false)).toBe(true);
+    expect(trimsItself({ rounds, streaming: false }, true)).toBe(true);
+    expect(trimsItself({ rounds, streaming: false }, false)).toBe(false); // the old way
+    expect(trimsItself({ content: 'hi' }, true)).toBe(false);
   });
   it('keeps full results from at least the last two user turns; the line moves three turns at a time', () => {
     const turns = (n) => Array.from({ length: n }, () => [{ role: 'user' }, { role: 'assistant' }]).flat();

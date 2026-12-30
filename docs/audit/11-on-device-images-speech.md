@@ -23,6 +23,18 @@ Tests: `tests/e2e/media650.spec.js` (10, all fail now), `tests/e2e/media650b.spe
 | `vs-tune`, `vs-tune-fine`, `vs-tune-best`, `vs-tune-reset` | Voice | NeuTTS: liveliness, rhythm, likeness, pace, pauses of the voice picked; finer sound; the best of up to 4 takes; back to as it was made |
 | `vs-lift`, `vs-lift-words`, `vs-lift-mark`, `vs-lift-hear`, `vs-lift-up`, `vs-lift-last` | Voice | NeuTTS: words that go up in this voice, the ^ at the cursor, hearing them (the last eight lines), how high, the last important word of each sentence |
 | `vs-act` | Voice | NeuTTS: acts out the words (says a lively and a sad text when switched) |
+| `open-voice-studio`, `vs-neu-studio` | settings menu, Voice | open the Voice Studio (`voice-studio`) |
+| `vst-page`, `vst-pick` | Voice Studio | the page and the picker for the model files, while they are missing |
+| `vst-voice`, `vst-clone` | Voice Studio | who says it, cloned voices first; opens Clone a voice, and picks the new one. Below them the folds `vs-tune` and `vs-lift` of that voice, borrowed from the Voice page |
+| `vst-text`, `vst-marks` | Voice Studio | the words, with marks for how they are said; the buttons put a mark at the cursor or around what is selected |
+| `vst-make` | Voice Studio | makes the line; stops it while it is made |
+| `vst-strong`, `vst-best` | Voice Studio | how much a feeling changes the sound; 4 takes and finer sound for each part |
+| `vst-by`, `ves-need`, `ves-key`, `ves-used`, `vs-eleven-studio` | Voice Studio, Voice | who makes it: NeuTTS on the phone or ElevenLabs; its key (the same as `vs-eleven-key`), credits used; the button in Settings › Voice opens it with ElevenLabs |
+| `vst-tools` | Voice Studio | Say, Mix; with ElevenLabs also Change a voice, Sound effect, Music, Clean up, Voices, Dub, Write down, Made before. All but Say are drawn into `ves-page` by `elevenstudio-ui.js` |
+| `ves-model`, `ves-stability`, `ves-similarity`, `ves-style`, `ves-speed`, `ves-boost`, `ves-lang`, `ves-format`, `ves-reset` | Voice Studio, ElevenLabs | how the voice sounds; only what was changed is sent |
+| `vst-file`, `vst-feel`, `vst-unfeel` | Voice Studio | text from a file, web page or chapter; marks put in by the chat model, and taken back |
+| `vst-people`, `vst-cast`, `vst-saidas` | Voice Studio | a voice for each name lines begin with; words said another way |
+| `vst-list` | Voice Studio | the lines made: play, back into the box, export (save, save as, share), delete (asks first) |
 | `cl-for` | Clone a voice | a new voice, or another manner of one that is there |
 | `cl-mood` | Clone a voice | the manner, and its text to read: lively, calm, sad, angry, soft |
 | `cl-page`, `cl-pick` | Clone a voice | the page and the picker for the third file |
@@ -174,7 +186,7 @@ Tests: `tests/e2e/media650.spec.js` (10, all fail now), `tests/e2e/media650b.spe
 | 14 | Transcribe | Stop before the engine has the job | held (native keeps the id) | read `AsrPlugin.java:226-326` |
 | 15 | Transcribe | New file after a finished one | BROKE, fixed (F10) | tried here F10 |
 | 16 | Transcribe | Open another transcript during translation: Stop button and translate status | odd (they stay and belong to the other one; its own text is not mixed) | read `src/app/transcribe-ui.js:159-169,377-445` |
-| 17 | Transcribe | More than 30 transcripts | odd (older ones cannot be opened or deleted here) | read `src/app/transcribe-ui.js:178` |
+| 17 | Transcribe | More than 30 transcripts | fixed (709); was odd (older ones cannot be opened or deleted here) | read `src/app/transcribe-ui.js:178` |
 | 18 | Studio Generate | While a chat model draws | BROKE, fixed (F8) | tried here F8 |
 | 19 | Saved prompts | Delete during a search, 8 to 7 | BROKE, fixed (F9) | tried here F9 |
 | 20 | Read aloud | Leave a temporary chat while it is read | held | tried here `media650b.spec.js` |
@@ -315,3 +327,31 @@ Two reviewers read the code (the pages; Android's side), each finding was then c
 - A word in the middle of a Chinese text cannot be marked. A marked phrase in a sentence of over 300 letters can be cut apart.
 - A year or an amount is said in other words: only as the last word does it go up, the last of what is said.
 - Not covered: the real model, a phone, calls and headphones; how it sounds.
+
+## Once more, after decisions 650 to 721 (decision 722, 28 December 2026)
+Read: `src/localllm.js`, `src/speech.js`, `speakers.js`, `neutts.js`, `elevenlabs.js`, the pages for voice mode, captions, transcribing, the translator, reading aloud, Voice Studio and cloning, picture making in `models-ui.js`, and the plugins Llama, LocalLlm, LocalDream, ModelStore, Speech, NeuVoice, Asr, Caption. Tests: `tests/e2e/media722.spec.js`, `tests/unit/speech.test.js`, `speakers.test.js`, `localnative.test.js`, `SpeechStopTest`, `AfterTheEndTest`, `ClosedWhileDrawingTest`. Engines were stand-ins.
+
+### What was tried
+| Try | What happened |
+|---|---|
+| Stop in a chat that waits for the phone model behind another chat; Stop while the model loads; ask again at once | broke (W1), fixed |
+| “Read only quoted speech” with „…“, „…”, »…«, 「…」; a voice for each character with »…« | broke (W2), fixed |
+| Stop reading aloud before Android's voice has started | broke (W3), fixed |
+| The app closed while words are to be said or a recording written down | broke (W4), fixed |
+| The app closed while a picture is drawn | broke (W5), fixed |
+| Downloads: broken off, resumed, no space, wrong size or checksum, two of one file, the app closed, the file deleted | held (read) |
+| A model deleted while it writes, draws or is loaded; pictures of a chat and the Studio at the same time; a deleted chat's picture | held (read, `pictures-wait.spec.js`) |
+| Translator: Stop, other language, correct, close while it translates | held (read) |
+| Voice Studio and cloning: close, stop, a full phone, two things at once | held (read) |
+| Cloned voices, Voice Studio lines and keys in a backup | held: not in it (read) |
+| Captions: Stop while loading, pause, rotation, the page closed | held (read); odd: Stop drops the sentence that is just being said |
+
+### Findings, all fixed in 722
+- **W1. Medium.** Stop did nothing in a chat whose reply waited for the phone model, or whose model was loading: it went on “writing” until the other chat's reply, or the load, was over.
+- **W2. Medium.** With German, Polish or Japanese quotation marks everything was read, or the narration instead of the speech.
+- **W3. Low.** What was stopped in the first second was read out after all, with no bar to stop it.
+- **W4. Low.** A call that came just after the app's end closed it with an error (NeuTTS, transcribing), as 708 found for the chat models; a recording that waited was still written down for nobody.
+- **W5. Medium.** The image engine went on until the picture was done: gigabytes of memory, and its port, which the engine of the app opened again needs.
+- **After the review.** A reply stopped while it waited still threw the other chat's model out of memory at its turn, and the Models sheet named the model it had not loaded; two models of one engine now wait for each other as two engines do. A call that came while the app closed took the image engine's Stop back. An inch mark (27") ended a quote in „…“. Tests: `tests/unit/stopwaits722.test.js`, `ClosedWhileDrawingTest`, `speech.test.js`.
+
+Not looked at again: the ElevenLabs tools page (`elevenstudio-ui.js`), most of `loras-ui.js`, the picture history, lending to another phone, the C++ side; real models, voices and a phone.

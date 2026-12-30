@@ -23,7 +23,7 @@ it('new replies, not of the chat on screen', () => {
 it('a character’s last line, plain, from their latest chat that is not private', () => {
   expect(chatOf(convs, 'p').id).toBe('d');
   const d = widgetData([{ kind: 'char', id: 'p' }, { kind: 'char', id: 'gone' }], o);
-  expect(d).toEqual({ chars: { p: { name: 'Mira', line: 'She smiles. Hello, you', conv: 'd' } } });
+  expect(d).toEqual({ chars: { p: { name: 'Mira', line: 'She smiles. Hello, you', conv: 'd' }, gone: { line: 'This character was deleted', conv: '' } } });
   expect(lastLine({ messages: [say('x'.repeat(500))] })).toHaveLength(220);
   expect(lastLine(null)).toBe('');
 });

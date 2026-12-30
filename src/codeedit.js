@@ -44,13 +44,16 @@ const count = (hay, needle) => {
 export function applyEdits(original, edits, path = 'the file', { loose = false } = {}) {
   if (!Array.isArray(edits) || !edits.length) throw new Error('edits is empty – give at least one { old_text, new_text }');
   const crlf = original.includes('\r\n');
-  const eol = (s) => (crlf ? String(s).replace(/\r?\n/g, '\r\n') : String(s));
   let text = original;
   let replaced = 0;
   const notes = [];
   edits.forEach((e, k) => {
     const label = edits.length > 1 ? `edit #${k + 1}` : 'the edit';
-    const oldText = eol(e?.old_text ?? e?.old ?? '');
+    const asked = String(e?.old_text ?? e?.old ?? '');
+    // (a file with both kinds: lines that stand in it just as they were given are changed as they are, decision 768)
+    const asIs = !crlf || (/(^|[^\r])\n/.test(asked) && text.includes(asked));
+    const eol = (s) => (asIs ? String(s) : String(s).replace(/\r?\n/g, '\r\n'));
+    const oldText = eol(asked);
     const newText = eol(e?.new_text ?? e?.new ?? '');
     if (!oldText) throw new Error(`${label}: old_text is empty. To add text, include a nearby line in old_text and repeat it in new_text; to write a whole new file use write_file.`);
     if (oldText === newText) throw new Error(`${label}: old_text and new_text are the same – nothing would change.`);
@@ -138,12 +141,12 @@ const MAX_LINES = 2000;
 const MAX_LINE = 2000;
 const MAX_RANGE = 40000;
 /** read_file by lines: 1-based, inclusive, at most 2000 lines / ~40K characters. → { text, total, from, to } */
-export function sliceLines(text, start, end) {
+export function sliceLines(text, start, end, hide = (x) => x) {
   const lines = text.split('\n');
   const s = Math.max(1, Number(start) || 1);
   let e = Math.min(lines.length, Number(end) || s + 199, s + MAX_LINES - 1);
   // long lines (minified code, data on one line) are clipped; the range stops at ~40K characters
-  const clip = (l) => (l.length > MAX_LINE ? l.slice(0, MAX_LINE) + ` … [line cut: ${l.length} characters – use offset/max_chars to read it]` : l);
+  const clip = (l) => (l.length > MAX_LINE ? hide(l).slice(0, MAX_LINE) + ` … [line cut: ${l.length} characters – use offset/max_chars to read it]` : l);
   const out = [];
   let size = 0;
   for (let i = s - 1; i < e; i++) {
@@ -192,20 +195,26 @@ export function globFiles(files, glob) {
   return files.filter((f) => rx.test(f.path)).sort((a, b) => (b.mtime || 0) - (a.mtime || 0) || a.path.localeCompare(b.path));
 }
 
+export const MAX_GREP_FILE = 4 * 1024 * 1024;
+export function grepRegex({ pattern, literal, ignoreCase }) {
+  if (!pattern) throw new Error('pattern is required');
+  try {
+    return new RegExp(literal ? String(pattern).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : String(pattern), ignoreCase ? 'i' : '');
+  } catch (e) {
+    throw new Error(`Bad regular expression (${e.message}). Pass literal: true to search for the text as it is.`);
+  }
+}
+/** The files to search, in order. */
+export const grepPool = (files, glob) => (glob ? globFiles(files, glob) : [...files].sort((a, b) => a.path.localeCompare(b.path)));
+
 /**
  * grep over text files: { pattern, regex?, ignore_case?, context? } → { hits: [{ path, line, text, context }], files, truncated }
  * read(path) returns the text or null for binary files.
  */
-export function grepFiles(files, read, { pattern, literal = false, ignoreCase = false, context = 0, max = 100, glob = '', mode = 'lines' } = {}) {
+export function grepFiles(files, read, { pattern, literal = false, ignoreCase = false, context = 0, max = 100, glob = '', mode = 'lines', sorted = false } = {}) {
   if (mode !== 'files' && mode !== 'count') mode = 'lines';
-  if (!pattern) throw new Error('pattern is required');
-  let rx;
-  try {
-    rx = new RegExp(literal ? String(pattern).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : String(pattern), ignoreCase ? 'i' : '');
-  } catch (e) {
-    throw new Error(`Bad regular expression (${e.message}). Pass literal: true to search for the text as it is.`);
-  }
-  const pool = glob ? globFiles(files, glob) : [...files].sort((a, b) => a.path.localeCompare(b.path));
+  const rx = grepRegex({ pattern, literal, ignoreCase });
+  const pool = sorted ? files : grepPool(files, glob); // sorted: they come in the order to search (greplimit.js)
   const hits = [];
   const inFiles = new Set();
   let truncated = false;
@@ -214,7 +223,7 @@ export function grepFiles(files, read, { pattern, literal = false, ignoreCase = 
   let binary = 0;
   const counts = []; // files and count modes: every match is counted, no limit
   for (const f of pool) {
-    if (f.size > 4 * 1024 * 1024) {
+    if (f.size > MAX_GREP_FILE) {
       tooBig.push(f.path);
       continue;
     }
@@ -244,9 +253,12 @@ export function grepFiles(files, read, { pattern, literal = false, ignoreCase = 
   return { hits, mode, counts, files: mode === 'lines' ? inFiles.size : counts.length, truncated, searched: pool.length - tooBig.length - binary, tooBig, binary };
 }
 
-export function formatGrep(r, pattern, mode = r.mode || 'lines') {
+export function formatGrep(r, pattern, mode = r.mode || 'lines', hide = (x) => x) {
   // a file that was not opened is said, or "no match" reads as "it is not there"
-  const big = r.tooBig?.length && !r.truncated ? `\n(not searched: ${r.tooBig.slice(0, 3).join(', ')}${r.tooBig.length > 3 ? ` and ${r.tooBig.length - 3} more` : ''} – over 4 MB; search ${r.tooBig.length === 1 ? 'it' : 'them'} with grep in the shell or with run_python)` : '';
+  const some = (l) => l.slice(0, 3).join(', ') + (l.length > 3 ? ` and ${l.length - 3} more` : '');
+  const big =
+    (r.tooBig?.length && !r.truncated ? `\n(not searched: ${some(r.tooBig)} – over 4 MB; search ${r.tooBig.length === 1 ? 'it' : 'them'} with grep in the shell or with run_python)` : '') +
+    (r.slow?.length ? `\n(not searched: ${some(r.slow)} – this pattern takes too long on ${r.slow.length === 1 ? 'its' : 'their'} long lines; search ${r.slow.length === 1 ? 'it' : 'them'} with fewer .* or with literal: true)` : '');
   const none = mode === 'lines' ? !r.hits.length : !r.counts?.length;
   if (none) return `No match for ${JSON.stringify(pattern)} in ${r.searched} file${r.searched === 1 ? '' : 's'}.${big}`;
   if (mode === 'files' || mode === 'count') {
@@ -262,9 +274,9 @@ export function formatGrep(r, pattern, mode = r.mode || 'lines') {
   for (const h of r.hits) {
     if (h.path !== last) out.push(`${out.length ? '\n' : ''}${h.path}`);
     last = h.path;
-    h.before.forEach((t, k) => out.push(`  ${h.line - h.before.length + k}- ${t.slice(0, 300)}`));
+    h.before.forEach((t, k) => out.push(`  ${h.line - h.before.length + k}- ${hide(t).slice(0, 300)}`));
     out.push(`  ${h.line}: ${h.text}`);
-    h.after.forEach((t, k) => out.push(`  ${h.line + k + 1}- ${t.slice(0, 300)}`));
+    h.after.forEach((t, k) => out.push(`  ${h.line + k + 1}- ${hide(t).slice(0, 300)}`));
   }
   out.push(`\n${r.hits.length} match${r.hits.length === 1 ? '' : 'es'} in ${r.files} file${r.files === 1 ? '' : 's'}${r.truncated ? ' – stopped at the limit; narrow the pattern or the glob' : ''}.${big}`);
   return out.join('\n');
@@ -282,10 +294,12 @@ const seenMap = (w) => {
   if (!m) seenBy.set(w, (m = new Map()));
   return m;
 };
-/** The assistant read or wrote this version of the file. */
-export function markSeen(w, path) {
-  const f = w?.files?.[path];
-  if (f) seenMap(w).set(path, quickHash(f.data));
+/** The whole list, for the same workspace read again from the database (sandbox.js). */
+export const seenList = (w) => seenBy.get(w);
+export const setSeenList = (w, list) => void (list && seenBy.set(w, list));
+/** The assistant read or wrote this version of the file (data: the version it saw, when it may have changed since). */
+export function markSeen(w, path, data = w?.files?.[path]?.data) {
+  if (data) seenMap(w).set(path, quickHash(data));
 }
 /** 'unseen' (never read or written by the assistant), 'same', or 'changed' (by the shell, Python or you since). */
 export function seenState(w, path) {

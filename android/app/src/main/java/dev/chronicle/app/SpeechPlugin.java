@@ -34,6 +34,7 @@ public class SpeechPlugin extends Plugin {
     private boolean ttsReady = false;
     private final List<Runnable> waiting = new ArrayList<>();
     private int session = 0;
+    private volatile int asked = 0; // raised by speak and stop: words stopped while the engine still starts are not read (decision 722)
     private String engine = null; // null = the phone's default TTS engine
 
     /** Run r once a TTS engine is ready; switching engine (e.g. a voice-cloning app) restarts it. */
@@ -87,9 +88,15 @@ public class SpeechPlugin extends Plugin {
         float pitch = call.getFloat("pitch", 1f);
         String id = call.getString("id", String.valueOf(++session));
         String voiceName = call.getString("voice");
+        final int mine = ++asked;
         withTts(call.getString("engine"), () -> {
             if (!ttsReady) {
                 call.reject("Text-to-speech isn't available on this phone");
+                return;
+            }
+            if (mine != asked) {
+                call.resolve(new JSObject().put("id", id));
+                notifyDone(id, "stopped");
                 return;
             }
             tts.stop();
@@ -272,6 +279,7 @@ public class SpeechPlugin extends Plugin {
 
     @PluginMethod
     public void stop(PluginCall call) {
+        asked++;
         if (tts != null) tts.stop();
         call.resolve();
     }

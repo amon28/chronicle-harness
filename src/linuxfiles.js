@@ -15,6 +15,7 @@ import { killShell, runShell, canUseShell, shellStatus } from './shell.js';
 import { scrubToken } from './github.js';
 import { isAgentPrivate, hasClaudeToken } from './claudesecrets.js';
 import { homeStatusCmd, parseHomeStatus } from './movedata.js';
+import { b64FromBytes } from './bytes64.js';
 
 /** The GitHub token and the SSH key live here (github.js): never listed, never opened, never copied. */
 export const HIDDEN = '/root/.config/chronicle';
@@ -60,12 +61,7 @@ export const joinPath = (dir, name) => (dir === '/' ? '/' + name : dir + '/' + n
 
 // ---------- the commands ----------
 const enc = new TextEncoder();
-const b64 = (s) => {
-  const bytes = typeof s === 'string' ? enc.encode(s) : s;
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
-};
+const b64 = (s) => b64FromBytes(typeof s === 'string' ? enc.encode(s) : s);
 const unB64 = (s) => {
   const bin = atob(String(s || '').replace(/\s+/g, ''));
   const out = new Uint8Array(bin.length);

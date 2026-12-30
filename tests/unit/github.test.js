@@ -68,6 +68,22 @@ describe('the shell gets the GitHub sign-in', () => {
     }
   });
 
+  it('a moment without a connection while you approve in the browser does not end the sign-in (decision 732)', async () => {
+    globalThis.__ocmGithubBase = { web: 'http://gh.test', api: 'http://api.gh.test' };
+    const realFetch = globalThis.fetch;
+    const answers = [() => Promise.reject(new TypeError('Failed to fetch')), () => new Response('<html>Bad gateway</html>', { status: 502 }), () => new Response(JSON.stringify({ access_token: 'tok' }), { status: 200 })];
+    globalThis.fetch = async () => answers.shift()();
+    const poll = () => devicePoll('cid', { device_code: 'd', interval: 5, expires_in: 900 }, { sleep: async () => {} });
+    try {
+      expect((await poll()).token).toBe('tok');
+      answers.push(() => new Response('{}', { status: 404 })); // GitHub itself says no: said at once
+      await expect(poll()).rejects.toThrow(/answered 404/);
+    } finally {
+      globalThis.fetch = realFetch;
+      delete globalThis.__ocmGithubBase;
+    }
+  });
+
   it('a GitHub App sign-in: kept with its refresh token and renewed before it runs out, without a client secret', async () => {
     globalThis.__ocmGithubBase = { web: 'http://gh.test', api: 'http://api.gh.test' };
     const realFetch = globalThis.fetch;

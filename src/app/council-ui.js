@@ -8,7 +8,7 @@ import { onlyLooking } from '../rp.js';
 import { btwMessages } from '../sidequestion.js';
 import { autoTitle, openSheet, persist } from './chatlist.js';
 import { chooseOne } from './choose.js';
-import { $, chatPersona, convIsRp, copyText, el, fmtTokens, hooks, pref, renderMarkdown, state, toast } from './core.js';
+import { $, chatPersona, convIsRp, copyText, el, fmtTokens, hooks, picturesUnsure, pref, renderMarkdown, state, toast } from './core.js';
 import { apiMessages, autoGrow } from './engine.js';
 import { setPref } from './extras.js';
 import { modelName, renderMessages, rerenderLast } from './render.js';
@@ -20,7 +20,7 @@ let picks = [];
 let asked = null; // { conv, history }: the chat the sheet was opened for
 
 /** The chat as the next reply would see it, without tools; or nothing of it. */
-const historyOf = (conv) => (conv.messages.length ? onlyLooking(conv, state.settings, () => apiMessages(conv, { agent: false, wsCount: 0, modelId: hooks.modelHere(conv)?.model })) : []);
+const historyOf = (conv) => (conv.messages.length ? onlyLooking(conv, state.settings, () => apiMessages(conv, { agent: false, modelId: hooks.modelHere(conv)?.model })) : []);
 /** What each is sent: the chat and the question (btwMessages writes tool steps out as text), or the question alone. */
 function requestFor(question) {
   if (!$('#council-ctx').checked || !asked.history.length) return [{ role: 'user', content: question }];
@@ -127,7 +127,7 @@ function ask() {
 export function requestText(conv, { model, messages, tag }, stops, onText) {
   return new Promise((resolve) => {
     let text = '';
-    const h = streamChat(state.settings, { model, messages, sessionId: `${conv.id}-${tag}`, kind: 'helper' }, {
+    const h = streamChat(state.settings, { model, messages, sessionId: `${conv.id}-${tag}`, kind: 'helper', notePictures: picturesUnsure }, {
       onContent: (t) => onText((text += t)),
       onReasoning: () => {},
       onDone: () => resolve({ text }),
@@ -194,12 +194,13 @@ async function merge(conv, msg, stops, run) {
 function finish(conv, msg, run) {
   delete msg.council.merging;
   msg.council.done = true;
+  hooks.holdPics?.(conv, msg);
   msg.streaming = false;
   hooks.endRun(conv, run, { finished: true });
   if (state.current === conv) rerenderLast();
   hooks.updateContextChip?.();
   persist(conv).then(() => {
-    if (msg.content && !msg.error && pref('autoTitle') && !conv.titleSource) autoTitle(conv);
+    if (msg.content && !msg.error && pref('autoTitle') && !conv.titleSource) hooks.afterReply?.(autoTitle(conv), false);
   });
 }
 /** Merge again: the merging failed, was stopped, or the app was closed meanwhile. The answers are not asked for again. */

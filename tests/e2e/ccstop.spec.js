@@ -48,6 +48,7 @@ test('Stop while Claude Code is still starting: nothing is sent to it, the chat 
   await app.waitForFunction(() => document.body.classList.contains('streaming'));
   // not just dots: the reply says what it is waiting for (decision 226)
   await expect(app.locator('.msg.assistant').last().locator('.msg-note')).toContainText('starting Claude Code…');
+  await app.waitForTimeout(400); // a tap in the same moment as Send is not Stop (decision 709)
   await app.click('#send-btn'); // the send button is Stop while a reply is writing
   await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 5000 });
   await app.evaluate(() => globalThis.__releaseStart());
@@ -68,6 +69,7 @@ test('Stop while Claude Code answers ends the reply even when the agent never sa
   await app.fill('#input', 'please edit main.py');
   await app.click('#send-btn');
   await expect(reply(app)).toContainText('I will edit it.', { timeout: 15000 });
+  await app.waitForTimeout(400); // a tap in the same moment as Send is not Stop (decision 709)
   await app.evaluate(() => document.getElementById('send-btn').click()); // Stop (the question sheet stays open)
   await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 15000 });
 });

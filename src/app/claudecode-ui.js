@@ -8,7 +8,7 @@ import { saveSettings } from '../store.js';
 import { openSheet } from './chatlist.js';
 import { canPty, canUseShell, LOGIN_SHELL, plain, runShell, shellStatus } from '../shell.js';
 import { MEM_SCRIPT, memText, parseMem } from '../memreport.js';
-import { AGENT_ID, DIR, NODE_MIN, agentEntry, autoMemoryCmd, parseCcSetting, authLabel, bridgeHealthy, bridgeState, ccExec, diagnoseBridge, cleanCwd, pollInstall, readStatus, setChatsMount, startBridge, startInstall, stopBridge } from '../claudecode.js';
+import { AGENT_ID, DIR, NODE_MIN, agentEntry, autoMemoryCmd, parseCcSetting, authLabel, bridgeHealthy, bridgeState, ccExec, diagnoseBridge, cleanCwd, fastStart, pollInstall, readStatus, setChatsMount, startBridge, startInstall, stopBridge } from '../claudecode.js';
 import { AGENTS_SKILLS_DIR, SKILLS_DIR, ccSkills, syncCcSkills } from '../ccskills.js';
 import { hostPath } from '../shellfs.js';
 import { cache } from '../store.js';
@@ -64,7 +64,7 @@ function render() {
   const installed = !!st?.installed;
   show('#cc-stop', run.running || !!st?.running);
   show('#cc-chat', run.running);
-  $('#cc-install').disabled = !!st?.installing || !!polling;
+  $('#cc-install').disabled = (!!st?.unavailable && !installed) || !!st?.installing || !!polling; // no Linux: nothing to install it in, as for Codex (decision 764)
   const upd = updateInfo();
   $('#cc-install').textContent = installed ? (upd ? `Update to ${upd.latest}` : 'Update') : 'Install';
   $('#cc-start').disabled = !installed || !!starting;
@@ -162,11 +162,13 @@ async function refresh() {
   else if (!s.installed) st = { unavailable: 'Install Linux first: Settings › Connections › Linux terminal › Install.' };
   else {
     try {
-      st = await readStatus();
+      const now = await readStatus();
+      if (!now.answered) throw new Error('it may be busy – try Check again in a moment');
+      st = now;
     } catch (e) {
-      st = { unavailable: 'Linux did not answer: ' + (e.message || e) };
+      st = { ...st, unavailable: 'Linux did not answer: ' + (e.message || e) }; // what was known stays
     }
-    if (st.installing && !polling) follow();
+    if (st.installing && !st.unavailable && !polling) follow();
     hooks.ccStatusSeen?.(st);
   }
   render();
@@ -176,8 +178,14 @@ async function refresh() {
 function follow() {
   if (polling) return;
   polling = (async () => {
-    for (;;) {
-      const r = await pollInstall().catch((e) => ({ state: 'failed', log: String(e?.message || e) }));
+    for (let silent = 0; ; ) {
+      const r = await pollInstall().catch((e) => ({ state: 'failed', answered: false, log: String(e?.message || e) }));
+      // Linux busy (that is when an install runs): one look without an answer does not mean it stopped (decisions 721, 723)
+      if (!(r.answered ?? r.state !== 'none') && ++silent < 8) {
+        await new Promise((res) => setTimeout(res, 1500));
+        continue;
+      }
+      silent = 0;
       log(r.log);
       if (r.state !== 'running') {
         if (r.state === 'done') toast(`Installed: Claude Code ${r.versions.claude || ''}`.trim());
@@ -200,6 +208,8 @@ function follow() {
 
 async function install() {
   $('#cc-install').disabled = true;
+  // until the status is read again: should the app close halfway, the next start looks first
+  if (cache('ccReady')) cache('ccReady', { ...cache('ccReady'), unsure: true });
   log('Starting the install…');
   try {
     await startInstall();
@@ -288,7 +298,41 @@ hooks.ccWarm = (conv) => {
     });
 };
 
+/** Installed and signed in when last looked at, and nothing done to it since: it can be started without asking again. */
+const seenReady = () => {
+  const r = cache('ccReady');
+  return !!r?.installed && r.auth !== 'no' && !r.unsure;
+};
+/**
+ * The status that a start did not wait for is read later (two starts of claude, in the shell that a message needs too):
+ * once a message was sent, when no reply has been written for a while. Not if the card or the picker read it meanwhile.
+ */
+let owed = 0; // since when
+let lateTimer = 0;
+function readLater(calm = false) {
+  clearTimeout(lateTimer);
+  lateTimer = setTimeout(async () => {
+    if ((cache('ccReady')?.at || 0) > owed) owed = 0;
+    if (!owed) return;
+    if (state.runs?.size) return readLater();
+    if (document.hidden) return document.addEventListener('visibilitychange', () => readLater(), { once: true });
+    if (!calm) return readLater(true);
+    const now = await readStatus().catch(() => null);
+    if (!now?.answered) return; // Linux is busy: after the next message
+    owed = 0;
+    st = now;
+    hooks.ccStatusSeen?.(st);
+    if (st.installing) follow();
+    else if (!st.installed) toast('Claude Code is not installed in Linux any more – Settings › Account & models › Claude Code', 6000);
+    render();
+  }, globalThis.__ocmCcLateMs || 15000);
+}
+
 hooks.claudeCodeEnsure = async () => {
+  await ensure();
+  if (owed && state.runs?.size) readLater(); // a message, not the warm-up
+};
+async function ensure() {
   if (bridgeState().running) {
     // a phone that just woke up (the app came back from the background) can be slow to answer for a few seconds: asked
     // again before Claude Code is restarted – a restart ends every open session, and the next message would have to
@@ -308,15 +352,32 @@ hooks.claudeCodeEnsure = async () => {
       const others = [...(state.runs?.keys?.() || [])].some((id) => chatById(id)?.acp?.agentId === AGENT_ID);
       if (others) throw new Error(`Claude Code is running but too busy to answer right now (${d.why || 'Linux is busy'}) – try again when the other chat's reply is done`);
     }
+    // Linux took long to say so, and another chat's message has started it meanwhile (decision 721): its reply was ended
+    if (await bridgeHealthy()) return;
     logError('claudecode', `Claude Code did not answer${d.alive ? ' for about 15 s' : ''} – starting it again (open sessions are reopened from disk when it can)${d.why ? `: ${d.why}` : ''}`);
   }
-  if (!st?.installed) st = await readStatus().catch(() => st);
+  const at = () => phoneAgent()?.cwd || cc().cwd || '/root';
+  let failed = null;
+  if (fastStart() && (st?.installed || seenReady())) {
+    try {
+      await start(at());
+      if (!st?.installed) owed ||= Date.now();
+      return;
+    } catch (e) {
+      failed = e; // the status says why, or that all is there: then this is the error
+    }
+  }
+  const now = failed || !st?.installed ? await readStatus().catch(() => st) : st;
+  // the check ran to its end (parseStatus sets answered): an empty answer is a busy Linux, not a missing install, and
+  // changes nothing that is remembered
+  if (now && !now.answered) throw new Error(`The app's Linux did not answer the Claude Code check – it may still be starting; try again in a moment`);
+  if (failed && !now) throw failed; // the check itself failed, and nothing was known: not "not installed"
+  st = now;
   hooks.ccStatusSeen?.(st);
-  // the check ran to its end (parseStatus sets answered): an empty answer is a busy Linux, not a missing install
-  if (st && !st.answered) throw new Error(`The app's Linux did not answer the Claude Code check – it may still be starting; try again in a moment`);
   if (!st?.installed) throw new Error('Claude Code is not installed in Linux yet – Settings › Account & models › Claude Code');
-  await start(phoneAgent()?.cwd || cc().cwd || '/root');
-};
+  if (failed) throw failed;
+  await start(at());
+}
 
 $('#cc-install').onclick = install;
 $('#cc-recheck').onclick = () => refresh();
@@ -349,6 +410,7 @@ $('#cc-terminal').onclick = async () => {
   toast('Signing in needs the full terminal (Settings › Connections › Linux terminal › 🖥 Full terminal) – the command box cannot show Claude Code');
 };
 $('#cc-start').onclick = async () => {
+  if (!((await hooks.mayRestartAgent?.(AGENT_ID, 'Claude Code')) ?? true)) return;
   try {
     await start(($('#cc-cwd').value || '/root').trim());
     toast('Claude Code is running – pick one of its models in the model picker, or New chat');

@@ -13,6 +13,12 @@ const kept = (path, text, cut) => {
   if (t.length > MAX_FILE) cut?.push(`${path} (the first ${MAX_FILE.toLocaleString('en-US')} of ${t.length.toLocaleString('en-US')} characters were kept)`);
   return t.slice(0, MAX_FILE);
 };
+const MAX_DESC = 600;
+const keptDesc = (text, cut) => {
+  const t = String(text).trim();
+  if (t.length > MAX_DESC) cut?.push(`the description (the first ${MAX_DESC} of ${t.length.toLocaleString('en-US')} characters were kept)`);
+  return t.slice(0, MAX_DESC);
+};
 /** Those as a sentence, '' when nothing was cut. */
 export const cutNote = (cut) => (cut.length ? `Too long, so cut: ${cut.join(', ')}.` : '');
 const fn = (name, description, properties, required = []) => ({
@@ -38,6 +44,13 @@ const oldShipped = (k) => OLD_SHIPPED.has(textHash(String(k?.instructions || '')
  * counts as untouched when it was never saved since it was made.
  */
 const asShipped = (k) => oldShipped(k) || (k.builtinHash ? [k.instructions, k.instructions + '\n'].some((t) => textHash(t) === k.builtinHash) : Math.abs((k.updatedAt || 0) - (k.createdAt || 0)) < 1000);
+
+/** One of the app's own with nothing of yours in it: no other text, description or file (Merge: decision 716). */
+export function untouchedBuiltin(k) {
+  if (k?.source !== 'builtin' || !asShipped(k) || Object.keys(k.files || {}).length) return false;
+  const b = BUILTIN_SKILLS.find((x) => x.name === k.name);
+  return !b || k.builtinHash !== textHash(b.instructions) || k.description === b.description; // (an older app's had another description)
+}
 
 /** The app's current text for a built-in skill whose copy was edited and is of an older app; null when there is nothing newer. */
 export function newerBuiltin(k) {
@@ -89,14 +102,26 @@ export const slugName = (s) =>
   String(s || '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 49);
+    .replace(/^-+/, '')
+    .slice(0, 49)
+    .replace(/-+$/, '');
 
+/** A YAML value as text. Not one that only begins and ends with a quoted word: `"notes" or "minutes"` (decision 716). */
+const unquoted = (v) => {
+  const d = /^"((?:[^"\\]|\\.)*)"$/.exec(v);
+  if (d) return d[1].replace(/\\(["\\/])/g, '$1');
+  const s = /^'((?:[^']|'')*)'$/.exec(v);
+  if (s) return s[1].replace(/''/g, "'");
+  // quotes inside that YAML would not allow ("Use "strict" mode", 'Don't …'): the outer ones go too, unless the first word's end there
+  const q = /^(["'])(.*)\1$/.exec(v);
+  return q && !(q[1] === '"' ? /^[^"]*[^\s"]"(?![\p{L}\p{N}]).*(?<![\p{L}\p{N}])"\S/u : /^[^']*[^\s']'(?![\p{L}\p{N}]).*(?<![\p{L}\p{N}])'\S/u).test(q[2]) ? q[2] : v;
+};
 /** "---\nname: x\ndescription: y\n---\nbody" → { name, description, body } */
-export function parseSkillMd(text) {
-  const m = String(text || '').replace(/^﻿/, '').match(/^---\s*\n([\s\S]*?)\n---\s*\n?([\s\S]*)$/);
+export function parseSkillMd(source) {
+  const text = String(source || '').replace(/\r\n?/g, '\n'); // written on Windows, it lost its name and description (decision 716)
+  const m = text.replace(/^﻿/, '').match(/^---\s*\n([\s\S]*?)\n---\s*\n?([\s\S]*)$/);
   const meta = {};
-  let body = String(text || '');
+  let body = text;
   if (m) {
     body = m[2];
     let key = null;
@@ -106,7 +131,7 @@ export function parseSkillMd(text) {
         key = kv[1].toLowerCase();
         // a YAML block (`description: >-` or `|`): its text is on the lines below (decision 512 – the marker was kept
         // as the start of the description)
-        meta[key] = /^[>|][+-]?\d?\s*$/.test(kv[2].trim()) ? '' : kv[2].trim().replace(/^(["'])(.*)\1$/, '$2').trim();
+        meta[key] = /^[>|][+-]?\d?\s*$/.test(kv[2].trim()) ? '' : unquoted(kv[2].trim()).trim();
       } else if (key && /^\s+\S/.test(line)) meta[key] += (meta[key] ? ' ' : '') + line.trim(); // folded continuation
     }
   }
@@ -131,12 +156,13 @@ export function upsertSkill(list, { name, description, instructions, files }, so
     if (p && typeof f.content === 'string' && p.toLowerCase() !== 'skill.md') fileMap[p] = kept(p, f.content, cut);
   }
   const existing = list.find((k) => k.name === n);
+  const about = keptDesc(description, cut);
   if (existing) {
-    Object.assign(existing, { description: String(description).trim().slice(0, 600), instructions: String(instructions).trim(), updatedAt: Date.now() });
+    Object.assign(existing, { description: about, instructions: String(instructions).trim(), updatedAt: Date.now() });
     if (Object.keys(fileMap).length) existing.files = { ...(existing.files || {}), ...fileMap };
     return { skill: existing, created: false };
   }
-  const skill = newSkill({ name: n, description: String(description).trim().slice(0, 600), instructions: String(instructions).trim(), files: fileMap, source });
+  const skill = newSkill({ name: n, description: about, instructions: String(instructions).trim(), files: fileMap, source });
   list.push(skill);
   return { skill, created: true };
 }
@@ -162,7 +188,7 @@ export function editSkill(list, args, cut = null) {
     changed.push(`renamed to ${n}`);
   }
   if (args.description != null) {
-    next.description = String(args.description).trim().slice(0, 600);
+    next.description = keptDesc(args.description, cut);
     changed.push('description');
   }
   if (args.instructions != null) {

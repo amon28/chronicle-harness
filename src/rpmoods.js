@@ -2,6 +2,7 @@
 // with the same seed; a reply shows the one that fits it. The mood is read from the reply's own words (what the
 // character does and says) – no extra model call. Pure.
 
+import { dressed } from './outfits.js';
 import { cueLang, MOOD_CUES, MOOD_NOT, NO_SPACES } from './moodcues.js';
 
 /** The moods a portrait can be drawn for, with what the image model is asked for each. */
@@ -162,7 +163,7 @@ export function moodPrompt(look, mood) {
   const all = moodsOf(look);
   const how = (all.find((m) => m[0] === mood) || all[0])[1];
   return {
-    prompt: [look?.style, look?.words, 'upper body portrait, looking at viewer', how, 'simple background'].filter(Boolean).join(', '),
+    prompt: [look?.style, dressed(look), 'upper body portrait, looking at viewer', how, 'simple background'].filter(Boolean).join(', '),
     negative: ['blurry, text, watermark, extra fingers, deformed', look?.negative].filter(Boolean).join(', '),
   };
 }

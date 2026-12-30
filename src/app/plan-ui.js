@@ -5,9 +5,9 @@ import { chatShut, chatTitle, openShut } from './lock-ui.js';
 import { persist } from './chatlist.js';
 import { acceptEvent, testEvent, PER_HOUR } from '../triggers.js';
 import { netName } from '../lan.js';
-import { forgetChatOks } from '../device.js';
+import { forgetChatOks, okName } from '../device.js';
 import { toolLabel } from '../tools.js';
-import { changeTask, pauseTask, resumeTask } from '../autonomy.js';
+import { askedClock, changeTask, pauseTask, resumeTask } from '../autonomy.js';
 import { describeWatch, parseWatch } from '../watches.js';
 import { whenWords } from '../schedmsg.js';
 import { modelRows } from '../memory.js';
@@ -176,7 +176,7 @@ function taskForm(c, t, close) {
       if (n && n < 5) return toast('Every 5 minutes is the shortest');
       if ((kind?.value || pull) && !n) return toast('Something to watch repeats: fill in “Repeat every”');
       // the field has no seconds: a time you did not touch stays as it was
-      if (!t || fieldTime(t.next) !== next.value) ch.next = at;
+      if (!t || fieldTime(t.next) !== next.value) Object.assign(ch, { next: at, clock: askedClock(next.value, at) });
       ch.every = n;
       if (quiet) ch.quiet = quiet.checked;
     }
@@ -220,10 +220,31 @@ function taskForm(c, t, close) {
   f.append(acts);
   return f;
 }
+/** A locked chat (decision 610): that it has tasks, not what they are. → its rows */
+function shutTasks(c) {
+  const n = c.schedules?.length || 0;
+  const row = el('div', 'sched-row');
+  const b = el('button', 'ghost-btn small', 'Unlock to see them');
+  b.onclick = async () => (await openShut(c, { menu: true })) && openScheduled();
+  row.append(el('div', 'hint', n ? `${n} scheduled` : 'Its tasks have run'), b);
+  return [el('h3', 'section', chatTitle(c)), row];
+}
+/** Locked again while the sheet is open: its rows only, a form open for another chat stays (decision 720). */
+hooks.schedLocked = () => {
+  for (const [c, head] of schedShown) {
+    if (!chatShut(c)) continue;
+    schedShown.delete(c);
+    while (head.nextElementSibling && !head.nextElementSibling.matches('h3')) head.nextElementSibling.remove();
+    head.replaceWith(...shutTasks(c));
+  }
+};
+const schedShown = new Map(); // the chats whose tasks are on the sheet → their heading
 /** Every chat's scheduled tasks: when next, how often, quiet or not, the last runs – run one now, cancel it, open its chat. */
 function openScheduled() {
+  hooks.tasksLocal?.();
   const box = $('#sched-list');
   box.innerHTML = '';
+  schedShown.clear();
   const soon = (c) => (c.schedules?.length ? Math.min(...c.schedules.map((t) => t.next ?? Infinity)) : Infinity);
   const chats = openChats().filter((c) => c.schedules?.length || c.schedDone?.length).sort((a, b) => (b === state.current) - (a === state.current) || soon(a) - soon(b));
   // a chat with no message yet is not kept, and neither would its task be
@@ -234,17 +255,13 @@ function openScheduled() {
   }
   if (!chats.length) box.append(el('p', 'hint pad', 'Nothing is scheduled. Ask the assistant to "check this every hour" or "remind me tomorrow at 9" – it sets it up.'));
   for (const c of chats) {
-    box.append(el('h3', 'section', chatTitle(c)));
     if (chatShut(c)) {
-      // a locked chat (decision 610): that it has tasks, not what they are
-      const n = c.schedules?.length || 0;
-      const row = el('div', 'sched-row');
-      const b = el('button', 'ghost-btn small', 'Unlock to see them');
-      b.onclick = async () => (await openShut(c, { menu: true })) && openScheduled();
-      row.append(el('div', 'hint', n ? `${n} scheduled` : 'Its tasks have run'), b);
-      box.append(row);
+      box.append(...shutTasks(c));
       continue;
     }
+    const head = el('h3', 'section', chatTitle(c));
+    schedShown.set(c, head);
+    box.append(head);
     for (const t of [...(c.schedules || [])].sort((a, b) => (a.next ?? Infinity) - (b.next ?? Infinity))) {
       const row = el('div', 'sched-row' + (t.paused ? ' paused' : ''));
       row.append(el('div', 'sched-prompt', t.prompt));
@@ -338,7 +355,10 @@ function grantsOf(c) {
     const k = (state.settings.agentKeys || []).find((x) => x.id === id);
     if (k) out.push({ key: 'akey:' + id, text: `🔑 Use your key ${k.name}` });
   }
-  for (const w of c?.deviceOks || []) out.push({ key: 'dev:' + w, text: DEVICE_OK[w] || w });
+  for (const w of c?.deviceOks || []) {
+    if (/^screen of /.test(w) && okName(w) === w) continue; // from before decision 712, by the PC's name: it counts no more
+    out.push({ key: 'dev:' + w, text: DEVICE_OK[w] || okName(w) });
+  }
   for (const h of c?.sendOks || []) out.push({ key: 'send:' + h, text: `🌐 Send data to ${h.startsWith('mcp_') ? toolLabel(h) : h}` });
   for (const k of c?.guardOks || []) {
     const i = k.indexOf(':');

@@ -1,6 +1,7 @@
 // What the home-screen widget with content is given (decision 616). Pure; app/widgets-ui.js hands it to Android.
 import { isPrivateChat } from './privatechat.js';
 import { speechText } from './speech.js';
+import { wordsOf } from './notices.js';
 
 const cut = (t, n) => {
   const s = String(t || '').replace(/\s+/g, ' ').trim();
@@ -13,8 +14,8 @@ export const chatOf = (convs, id) => (convs || []).filter((c) => c.personaId ===
 
 /** Their last line in it, without markup; '' when they have said nothing yet. */
 export function lastLine(conv) {
-  const m = [...(conv?.messages || [])].reverse().find((x) => x.role === 'assistant' && !x.streaming && !x.error && String(x.content || '').trim());
-  return m ? cut(speechText(m.content), 220) : '';
+  const m = [...(conv?.messages || [])].reverse().find((x) => x.role === 'assistant' && !x.streaming && !x.error && wordsOf(x).trim());
+  return m ? cut(speechText(wordsOf(m)), 220) : '';
 }
 
 /**
@@ -27,15 +28,19 @@ export function widgetData(shown, { convs = [], unseen = new Set(), current = nu
   const out = {};
   if (has('task'))
     out.tasks = open
-      .flatMap((c) => (c.schedules || []).filter((t) => t.next > now).map((t) => ({ at: t.next, title: titleOf(c), what: cut(t.prompt, 160), conv: c.id })))
+      .flatMap((c) => (c.schedules || []).filter((t) => t.next > now).map((t) => ({ at: t.next, ...(t.wall ? { wall: t.wall.time } : {}), title: titleOf(c), what: cut(t.prompt, 160), conv: c.id })))
       .sort((a, b) => a.at - b.at)
       .slice(0, 6); // a few: the first ones pass while the app is closed
   if (has('unread')) out.unread = open.filter((c) => unseen.has(c.id) && c.id !== current).map((c) => ({ title: titleOf(c), conv: c.id })).slice(0, 30);
   if (has('char')) {
     out.chars = {};
     for (const { kind, id } of shown) {
-      const p = kind === 'char' && personas.find((x) => x.id === id);
-      if (!p) continue;
+      if (kind !== 'char') continue;
+      const p = personas.find((x) => x.id === id);
+      if (!p) {
+        out.chars[id] = { line: 'This character was deleted', conv: '' }; // not "Open Chronicle once to fill this" (decision 709)
+        continue;
+      }
       const c = chatOf(convs, id);
       out.chars[id] = { name: cut(p.name, 40), line: lastLine(c), conv: c?.id || '' };
     }

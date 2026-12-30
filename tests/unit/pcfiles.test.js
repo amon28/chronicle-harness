@@ -1,7 +1,7 @@
 // Files on my PC (decision 223): the real scripts/pc-files.py on a temporary folder, driven by the app's pc_* tools.
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, existsSync, statSync, chmodSync, lstatSync, readdirSync, utimesSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, existsSync, statSync, chmodSync, lstatSync, readdirSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,10 +24,12 @@ const { runPcTool, pcHealth, pcDefs, pcPrompt, parsePairing, pcCall, onPcMoved, 
 const SCRIPT = fileURLToPath(new URL('../../scripts/pc-files.py', import.meta.url));
 const SECRET = 'test-secret-123';
 const procs = [];
-async function start(args, env = {}) {
+/** second: a program in place of the Python that pc-files starts for its search patterns. */
+async function start(args, env = {}, second = '') {
   const dir = mkdtempSync(join(tmpdir(), 'pcf-'));
   const portFile = join(dir, 'port');
-  const p = spawn('python3', [SCRIPT, '--host', '127.0.0.1', '--port', '0', '--port-file', portFile, '--secret-stdin', ...args], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...env } });
+  const script = second ? ['-c', `import runpy, sys; sys.executable = ${JSON.stringify(second)}; del sys.argv[0]; runpy.run_path(sys.argv[0], run_name='__main__')`, SCRIPT] : [SCRIPT];
+  const p = spawn('python3', [...script, '--host', '127.0.0.1', '--port', '0', '--port-file', portFile, '--secret-stdin', ...args], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...env } });
   p.stdin.end(SECRET + '\n');
   let out = '';
   p.stdout.on('data', (d) => (out += d));
@@ -36,7 +38,7 @@ async function start(args, env = {}) {
   for (let i = 0; i < 100 && !existsSync(portFile); i++) await new Promise((r) => setTimeout(r, 50));
   if (!existsSync(portFile)) throw new Error('pc-files.py did not start: ' + out);
   for (let i = 0; i < 40 && !/Address:/.test(out); i++) await new Promise((r) => setTimeout(r, 50));
-  return { url: `http://127.0.0.1:${readFileSync(portFile, 'utf8').trim()}`, out: () => out };
+  return { url: `http://127.0.0.1:${readFileSync(portFile, 'utf8').trim()}`, out: () => out, proc: p };
 }
 
 let root;
@@ -282,7 +284,7 @@ describe("the agent's report: jobs, depth, line numbers, append, and what a kill
   let dir;
   beforeAll(async () => {
     const f = await start(['--full', '--no-qr']);
-    box = { id: 'b', name: 'Box', url: f.url, secret: SECRET, full: true, os: 'Linux' };
+    box = { id: 'b', name: 'Box', url: f.url, secret: SECRET, full: true, os: 'Linux', out: f.out };
     dir = mkdtempSync(join(tmpdir(), 'pcf-agent-'));
     mkdirSync(join(dir, 'a', 'b', 'c'), { recursive: true });
     writeFileSync(join(dir, 'a', 'b', 'c', 'deep.txt'), 'deep');
@@ -319,11 +321,16 @@ describe("the agent's report: jobs, depth, line numbers, append, and what a kill
     expect(w.result).toMatch(new RegExp(`^Stopped: job ${job} ran past the 1 s timeout and was ended`));
     expect(w.result).toMatch(/bigger timeout_s/);
     // a request sent again (its answer was lost on the way) is the same job – the command ran once
-    const body = { command: `echo once >> ${join(dir, 'once.txt')}`, cwd: dir, timeout: 60, wait: 2, job: 'jabcdef0123' };
+    const JOB = 'j' + Date.now().toString(16); // a new one: what an id wrote is kept for a day, and the id is not used again
+    const body = { command: `echo once >> ${join(dir, 'once.txt')}`, cwd: dir, timeout: 60, wait: 2, job: JOB };
     const a = await pcCall(box, '/exec', body);
     const b = await pcCall(box, '/exec', body);
-    expect([a.job, b.job, b.again]).toEqual(['jabcdef0123', 'jabcdef0123', true]);
+    expect([a.job, b.job, b.again]).toEqual([JOB, JOB, true]);
     expect(readFileSync(join(dir, 'once.txt'), 'utf8')).toBe('once\n');
+    // …and the log says so: one "run in" line, the second time "asked again" (decision 695)
+    const lines = () => box.out().split('\n').filter((x) => x.includes('once.txt'));
+    await vi.waitFor(() => expect(lines()).toHaveLength(2));
+    expect(lines()).toEqual([`run in ${dir}: ${body.command}`, `asked again, not run again, in ${dir}: ${body.command}`]);
     await expect(pcCall(box, '/exec', { ...body, command: 'echo other' })).rejects.toThrow(/already used by another command/);
   }, 30000);
   it('an answer that never came names the job, and says not to run it again', async () => {
@@ -605,6 +612,23 @@ describe('pc_edit: exact-text edits on the PC (decision 274)', () => {
     await expect(run('pc_edit', { path: 'code/latin.txt', old_text: 'Gr', new_text: 'gr' }, ctx(pc))).rejects.toThrow(/not UTF-8/);
     await expect(run('pc_edit', { path: 'code/missing.txt', old_text: 'a', new_text: 'b' }, ctx(pc))).rejects.toThrow(/pc_write makes a new file/);
   });
+  it('the question and a long line’s diff do not show a saved key the file holds (decision 768)', async () => {
+    const { setAgentKeys } = await import('../../src/agentkeys.js');
+    const value = 'made-up-key-0123456789';
+    setAgentKeys([{ id: '1', name: 'shop', kind: 'env', value }]);
+    try {
+      writeFileSync(join(share, 'env.txt'), `KEY=${value}\nPORT=1\n`);
+      const asked = [];
+      const r = await run('pc_edit', { path: 'code/env.txt', old_text: 'KEY=[key shop]\nPORT=1', new_text: 'KEY=[key shop]\nPORT=2' }, ctx(pc, 'ask', { ask: async (q, o) => (asked.push(q), o[0]) }));
+      expect(r.ok).toBe(true);
+      expect(asked[0]).toContain(' KEY=[key shop]\n-PORT=1');
+      expect(asked[0]).not.toContain(value);
+      expect(readFileSync(join(share, 'env.txt'), 'utf8')).toBe(`KEY=${value}\nPORT=2\n`);
+      expect(shortDiff(`${'x'.repeat(230)}${value}`, 'y', 'f')).not.toContain(value.slice(0, 8));
+    } finally {
+      setAgentKeys([]);
+    }
+  });
   it('the diff stays short around the change in a long file', () => {
     const a = Array.from({ length: 5000 }, (_, i) => `line ${i}`).join('\n');
     const b = a.replace('line 2500', 'LINE 2500');
@@ -652,6 +676,72 @@ describe('pc_search and pc_import with a real repo: node_modules, big files, wha
     expect(none.result).toBe('Nothing found in 1 file.');
     await expect(run('pc_search', { text: '([', regex: true }, ctx(pc))).rejects.toThrow(/not a valid regular expression/);
   }, 30000);
+  it('a pattern that hangs on a file of one very long line: that file is named, the rest is searched, and the computer answers meanwhile (decision 712)', async () => {
+    const dir = join(repo, 'public');
+    mkdirSync(dir);
+    const line = 'var a=b(c);'.repeat(60000); // 660 KB: .*word.* on it takes a quarter of an hour
+    writeFileSync(join(dir, 'a.js'), 'on(handleClick, 1)\r\nfunction handleClick() { }\nGröße handleClick\n');
+    writeFileSync(join(dir, 'm.min.js'), 'x.handleClick()\n' + line + '\n');
+    writeFileSync(join(dir, 'z.js'), 'z(handleClick)');
+    let slowest = 0;
+    let going = true;
+    const others = (async () => {
+      while (going) {
+        const t = Date.now();
+        await pcHealth(pc);
+        slowest = Math.max(slowest, Date.now() - t);
+        await new Promise((ok) => setTimeout(ok, 100));
+      }
+    })();
+    const r = await run('pc_search', { text: '.*handleClick.*', regex: true, path: 'repo/public' }, ctx(pc));
+    going = false;
+    await others;
+    expect(r.result.split('\n').slice(0, 5)).toEqual(['repo/public/a.js:1: on(handleClick, 1)', 'repo/public/a.js:2: function handleClick() { }', 'repo/public/a.js:3: Größe handleClick', 'repo/public/m.min.js:1: x.handleClick()', 'repo/public/z.js:1: z(handleClick)']);
+    expect(r.result).toMatch(/not searched: repo\/public\/m\.min\.js – the pattern took too long on one of its lines/);
+    expect(slowest).toBeLessThan(3000);
+    const n = await run('pc_search', { text: 'handle\\w+', regex: true, count_only: true, path: 'repo/public' }, ctx(pc));
+    expect(n.result).toBe('repo/public/a.js: 3\nrepo/public/m.min.js: 1\nrepo/public/z.js: 1\n5 matching lines in 3 files');
+    const two = await run('pc_search', { text: 'handle\\w+', regex: true, max: 2, path: 'repo/public' }, ctx(pc));
+    expect(two.result).toMatch(/a\.js:1: .*\n.*a\.js:2: .*\n… \(more matches/);
+    rmSync(dir, { recursive: true });
+  }, 60000);
+  it('pc-files killed while a pattern hangs: the program that looks for it ends by itself (decision 712)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pcf-hang-'));
+    writeFileSync(join(dir, 'm.min.js'), 'var a=b(c);'.repeat(60000));
+    const s = await start([`hang=${dir}`]);
+    const search = run('pc_search', { text: '.*handleClick.*', regex: true }, ctx({ id: 'h', name: 'Laptop', url: s.url, secret: SECRET })).catch(() => null);
+    const state = (pid) => (existsSync(`/proc/${pid}/stat`) ? readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1][0] : 'gone');
+    let pid = '';
+    await vi.waitFor(() => {
+      pid = readFileSync(`/proc/${s.proc.pid}/task/${s.proc.pid}/children`, 'utf8').trim() || readdirSync(`/proc/${s.proc.pid}/task`).map((t) => readFileSync(`/proc/${s.proc.pid}/task/${t}/children`, 'utf8').trim()).join('');
+      expect(pid).toMatch(/^\d+$/);
+    }, 5000);
+    await new Promise((ok) => setTimeout(ok, 1500)); // at work on the line
+    expect(state(pid)).toMatch(/[RS]/);
+    s.proc.kill('SIGKILL');
+    try {
+      await vi.waitFor(() => expect(state(pid)).toMatch(/gone|Z/), 15000);
+    } finally {
+      if (!/gone|Z/.test(state(pid))) process.kill(Number(pid), 'SIGKILL');
+    }
+    await search;
+  }, 40000);
+  it('a second Python that starts slowly is waited for; one that does not start is done without (decision 712)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pcf-slow-'));
+    mkdirSync(join(dir, 'src'));
+    for (let i = 0; i < 6; i++) writeFileSync(join(dir, 'src', `f${i}.js`), 'x\nhandleClick()\n');
+    const all = Array.from({ length: 6 }, (_, i) => `s/f${i}.js:2: handleClick()`);
+    for (const [name, code, atMost] of [['slow', 'sleep 6\nexec python3 "$@"', 15000], ['none', 'exit 1', 4000]]) {
+      const second = join(dir, name);
+      writeFileSync(second, `#!/bin/sh\n${code}\n`);
+      chmodSync(second, 0o755);
+      const s = await start([`s=${join(dir, 'src')}`], {}, second);
+      const from = Date.now();
+      const r = await run('pc_search', { text: 'handle\\w+', regex: true }, ctx({ id: name, name: 'Laptop', url: s.url, secret: SECRET }));
+      expect(r.result.split('\n')).toEqual(all);
+      expect(Date.now() - from).toBeLessThan(atMost);
+    }
+  }, 60000);
   it('an older pc-files.py (no skipped field) is named as one to update', async () => {
     const was = globalThis.__ocmPcHttp;
     globalThis.__ocmPcHttp = async () => ({ status: 200, headers: {}, body: JSON.stringify({ matches: [], cut: false }) });
@@ -706,10 +796,11 @@ describe('decision 602', () => {
     const conf = mkdtempSync(join(tmpdir(), 'pcf-conf-'));
     const jobs = join(conf, 'chronicle-pc', 'jobs');
     mkdirSync(jobs, { recursive: true });
-    for (const n of ['old.out', 'old.err', 'old.txt', 'new.out']) writeFileSync(join(jobs, n), 'x');
-    const old = Date.now() / 1000 - 8 * 3600;
-    for (const n of ['old.out', 'old.err', 'old.txt']) utimesSync(join(jobs, n), old, old);
+    // only files with a job's name, and only after a day (version 11: the user's own repair)
+    for (const n of ['j0a1b2c.out', 'j0a1b2c.err', 'old.txt', 'jaabbcc.out']) writeFileSync(join(jobs, n), 'x');
+    const old = Date.now() / 1000 - 25 * 3600;
+    for (const n of ['j0a1b2c.out', 'j0a1b2c.err', 'old.txt']) utimesSync(join(jobs, n), old, old);
     await start([join(root, 'game')], { XDG_CONFIG_HOME: conf });
-    expect(readdirSync(jobs).sort()).toEqual(['new.out', 'old.txt']);
+    expect(readdirSync(jobs).sort()).toEqual(['jaabbcc.out', 'old.txt']);
   });
 });

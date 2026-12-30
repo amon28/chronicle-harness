@@ -16,7 +16,7 @@ export function parseTracker(text) {
   const out = [];
   for (const raw of String(text || '').split('\n')) {
     const line = raw.replace(/^\s*[-*•]\s*/, '').replace(/\*\*/g, '').trim();
-    const m = /^([^:]{1,60}):\s*(.*)$/.exec(line);
+    const m = /^([^:：]{1,60})[:：]\s*(.*)$/.exec(line); // ：in Chinese and Japanese (decision 718)
     if (m && m[2] !== undefined) out.push([m[1].trim(), m[2].trim()]);
   }
   return out;
@@ -37,7 +37,8 @@ export function cleanTracker(answer, fields) {
 export function trackerToVars(text, vars) {
   for (const [k, v] of parseTracker(text)) {
     vars[k] = v;
-    vars[k.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')] = v;
+    const short = k.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+    if (short) vars[short] = v;
   }
   return vars;
 }

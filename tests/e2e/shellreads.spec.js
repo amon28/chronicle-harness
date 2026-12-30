@@ -100,6 +100,75 @@ test.describe('reads side by side', () => {
   });
 });
 
+// the looks of one step run in the order asked: the shell keeps the folder a cd went to (switch call-order)
+test.describe('shell looks in the order asked', () => {
+  test.use({ appSettings: { prefs: { tools: true, toolShell: true } } });
+  test.beforeEach(async ({ app }) => {
+    await app.addInitScript(() => {
+      globalThis.__cmds = [];
+      const at = {}; // each shell's own folder
+      globalThis.__ocmShell = {
+        status: async () => ({ available: true, installed: true, abi: 'arm64-v8a' }),
+        exec: async ({ cmd, id }) => {
+          globalThis.__cmds.push(cmd);
+          if (cmd.includes('@@PWD')) await new Promise((r) => setTimeout(r, 300)); // where is the shell? asked for some commands only
+          if (cmd.includes('slow-look')) await new Promise((r) => (globalThis.__release = r));
+          const to = /cd (\/root\/\w+)/.exec(cmd);
+          if (to) at[id] = to[1];
+          const cwd = at[id] || '/root';
+          if (cmd.includes('@@PWD')) return { output: `@@PWD ${cwd}\n`, exit: 0 };
+          if (cmd.includes('cat config.json')) return { output: `the settings of ${cwd}\n`, exit: 0 };
+          return { output: '', exit: 0 };
+        },
+        kill: async () => {},
+        addListener: async () => ({ remove() {} }),
+      };
+    });
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+  });
+
+  test('a file is read before the cd that stands behind it', async ({ app, request }) => {
+    await app.fill('#input', 'DOCALLS [["shell",{"command":"cd /root/a && ls"}]]');
+    await app.click('#send-btn');
+    await finished(app);
+    await app.fill('#input', 'DOCALLS [["shell",{"command":"cat config.json"}],["shell",{"command":"cd /root/b && ls"}]]');
+    await app.click('#send-btn');
+    await finished(app);
+    const res = await toolResults(request);
+    expect(res.at(-2)).toContain('the settings of /root/a');
+    // and the second look is in the same shell, not in a fresh one beside it
+    expect(await ran(app, 'cd /root/b')).toBe(true);
+    expect(res.at(-1)).not.toContain('fresh shell');
+  });
+
+  test('switched off, the cd overtakes the file as before', async ({ app, request }) => {
+    await app.evaluate(() => localStorage.setItem('speed:call-order', '0'));
+    await app.fill('#input', 'DOCALLS [["shell",{"command":"cd /root/a && ls"}]]');
+    await app.click('#send-btn');
+    await finished(app);
+    await app.fill('#input', 'DOCALLS [["shell",{"command":"cat config.json"}],["shell",{"command":"cd /root/b && ls"}]]');
+    await app.click('#send-btn');
+    await finished(app);
+    expect((await toolResults(request)).at(-2)).not.toContain('the settings of /root/a');
+  });
+
+  test('Stop: a look that waits for the one before it does not run', async ({ app }) => {
+    await app.fill('#input', 'DOCALLS [["shell",{"command":"ls slow-look"}],["shell",{"command":"ls second-look"}]]');
+    await app.click('#send-btn');
+    await app.waitForFunction(() => !!globalThis.__release);
+    await app.waitForTimeout(400); // a tap in the same moment as Send is not Stop (decision 709)
+    await app.click('#send-btn');
+    await finished(app);
+    await app.evaluate(() => globalThis.__release());
+    await app.waitForTimeout(500);
+    expect(await ran(app, 'second-look')).toBe(false);
+    const chats = await app.evaluate(() => new Promise((res) => (globalThis.__ocmChatsReq().onsuccess = (e) => res(e.target.result))));
+    const calls = chats.flatMap((c) => c.messages).flatMap((m) => m.rounds || []).flatMap((r) => r.calls);
+    expect(calls.map((c) => c.status)).toEqual(['cancelled', 'cancelled']);
+  });
+});
+
 // a clone outside /workspace (decision 402): what the shell changes in it reaches the done check and the card under the
 // reply, though it is not mirrored into the app
 test.describe('clones outside /workspace', () => {

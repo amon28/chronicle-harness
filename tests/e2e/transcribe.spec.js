@@ -34,6 +34,7 @@ const fakeAsr = () => {
         [28.5, 55, ''],
         [55, 75, 'Let us start with the budget.'],
       ];
+      if (me.steady) for (let i = 0; i < 40; i++) said[i] = [i * 2, i * 2 + 2, `Piece ${i + 1}.`];
       for (const [i, [start, end, text]] of said.entries()) {
         await wait(me.slowMs || (me.slow ? 400 : 30));
         if (me.cancelled === o.id) return { pieces: i, seconds: 75, ms: 500, cancelled: true };
@@ -108,6 +109,29 @@ test.describe('with the speech model on the phone', () => {
     await expect(app.locator('#asr-out')).toContainText('[0:55] Let us start with the budget.');
   });
 
+  // pieces that kept coming put the saving off for ever: closed by Android, a recording heard for minutes left nothing
+  test('is kept while pieces keep coming: the first at once, then every few seconds', async ({ app }) => {
+    await app.addInitScript(fakeAsr);
+    /** Starts one, and the app is gone after this many pieces → how many of them are in the newest transcript then. */
+    const cutAfter = async (n) => {
+      await app.reload();
+      await app.waitForSelector('body[data-ready="1"]');
+      await app.evaluate(() => Object.assign(globalThis.__ocmAsr, { steady: true, slowMs: 1200 }));
+      await open(app);
+      await app.click('#asr-pick');
+      await app.click('#asr-start');
+      await expect(app.locator('#asr-out')).toContainText(`Piece ${n}.`, { timeout: 20000 });
+      await app.waitForTimeout(300);
+      await app.reload();
+      await app.waitForSelector('body[data-ready="1"]');
+      await open(app);
+      await app.locator('#asr-hist .asr-hist-item .menu-item').first().click();
+      return ((await app.locator('#asr-out').textContent()).match(/Piece/g) || []).length;
+    };
+    expect(await cutAfter(1)).toBe(1);
+    expect(await cutAfter(7)).toBeGreaterThanOrEqual(5);
+  });
+
   test('translated by the chosen model, its time marks kept – into subtitles too', async ({ app, request }) => {
     await app.addInitScript(fakeAsr);
     await app.reload();
@@ -134,6 +158,21 @@ test.describe('with the speech model on the phone', () => {
     await app.waitForSelector('body[data-ready="1"]');
     await open(app);
     await expect(app.locator('#asr-hist .asr-hist-item')).toContainText('→ Filipino');
+  });
+
+  test('a translation the connection cut off is not called whole (decision 715)', async ({ app }) => {
+    await app.addInitScript(fakeAsr);
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    await app.route('**/chat/completions', (route) => (route.request().method() === 'POST' ? route.fulfill({ status: 200, headers: { 'access-control-allow-origin': '*', 'content-type': 'text/event-stream' }, body: 'data: {"choices":[{"delta":{"content":"[0:00] Magandang um"}}]}\n\n' }) : route.continue()));
+    await open(app);
+    await app.click('#asr-pick');
+    await app.click('#asr-start');
+    await expect(app.locator('#asr-status')).toContainText('Done', { timeout: 5000 });
+    await app.fill('#asr-to', 'Filipino');
+    await app.click('#asr-tr-go');
+    await expect(app.locator('#asr-tr-status')).toContainText('cut');
+    await expect(app.locator('#asr-tr-status')).toContainText('Part 1');
   });
 
   test('Stop keeps what was transcribed; a shared recording opens the page with it', async ({ app }) => {

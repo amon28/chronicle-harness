@@ -3,14 +3,16 @@ import { test, expect, send, timing } from './helpers.js';
 // Decision 239: the app stays responsive while a reply streams – fewer redraws, tool cards kept, no colouring of a code
 // box still being written, the chat list left alone while the drawer is shut, the composer's code check quiet.
 
+/** Its text has begun – seen at once: expect() looks only once a second by then, and the made-up reply lasts 1.6 s. */
+const begun = (app) => app.waitForFunction(() => [...document.querySelectorAll('.msg.assistant')].pop()?.textContent.includes('Answer paragraph 2'), null, { timeout: 20000 });
+
 test.describe('while a reply streams', () => {
   test.use({ appSettings: { prefs: { tools: true } } });
 
   test('tool cards stay the same elements and the reply is redrawn at most ~10 times a second', async ({ app }) => {
     await app.fill('#input', 'STEPSTHENTEXT please');
     await app.click('#send-btn');
-    const last = app.locator('.msg.assistant').last();
-    await expect(last).toContainText('Answer paragraph 2', { timeout: 20000 });
+    await begun(app);
     // mark the steps box, and count how often the reply text changes for one second
     await app.evaluate(() => {
       const m = [...document.querySelectorAll('.msg.assistant')].pop();
@@ -97,10 +99,10 @@ test.describe('while a reply streams', () => {
     });
     await app.reload();
     await app.waitForSelector('body[data-ready="1"]');
-    await app.fill('#input', 'STEPSTHENTEXT please');
+    await app.fill('#input', 'STEPSTHENSLOW please');
     await app.click('#send-btn');
     const last = app.locator('.msg.assistant').last();
-    await expect(last).toContainText('Answer paragraph 2', { timeout: 20000 });
+    await begun(app);
     await expect(last.locator('.tool-group:not([open]) .tool-out, .tool-group:not([open]) .tool-body pre').first()).toBeAttached();
     await app.evaluate(() => {
       globalThis.__hidden = 0;

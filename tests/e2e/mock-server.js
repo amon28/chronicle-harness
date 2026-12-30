@@ -62,6 +62,7 @@ http
       return res.end();
     }
     let body = '';
+    req.setEncoding('utf8'); // a letter of several bytes can be cut between two pieces
     req.on('data', (d) => (body += d));
     req.on('end', async () => {
       const json = (code, obj) => {
@@ -508,6 +509,24 @@ http
         }
         return say(`Finished after ${results} result.`);
       }
+      // a scripted reply of many steps: "ONEBYONE [["tool",{args}],…]" in your newest message makes one of those calls per
+      // step; "LINES n" as an argument is a text of n numbered lines (it would fill your message otherwise); "THINK" before
+      // it: each step comes with some thinking
+      {
+        const own = msgs.filter((x) => x.role === 'user' && !/^\[/.test(String(x.content))).at(-1);
+        const list = /ONEBYONE (\[.*\])\s*$/m.exec(typeof own?.content === 'string' ? own.content : '');
+        if (list && (jb.tools || []).length) {
+          const n = msgs.slice(msgs.indexOf(own)).filter((x) => x.role === 'tool').length;
+          const next = JSON.parse(list[1])[n];
+          if (!next) return say(`ONEBYONE done after ${n}.`);
+          const lines = (v) => Array.from({ length: Number(/^LINES (\d+)$/.exec(v)[1]) }, (_, i) => `row ${i + 1} of the list, a line of about sixty letters in all`).join('\n');
+          const args = Object.fromEntries(Object.entries(next[1] || {}).map(([k, v]) => [k, /^LINES \d+$/.test(v) ? lines(v) : v]));
+          if (own.content.startsWith('THINK')) send({ choices: [{ delta: { reasoning_content: `Step ${n + 1}: ${'what this part says matters for the next one. '.repeat(10)}` } }] });
+          send({ choices: [{ delta: { tool_calls: [{ index: 0, id: `call_o${msgs.length}`, type: 'function', function: { name: next[0], arguments: JSON.stringify(args) } }] } }] });
+          send({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
+          return done();
+        }
+      }
       // decision 628: a long reply – BIGSTEPS n: that many files of about 6000 characters, each step counting itself
       const big = msgs.map((x) => /BIGSTEPS (\d+)/.exec(x.role === 'user' ? JSON.stringify(x.content || '') : '')?.[1]).find(Boolean);
       if (big && offered(jb, 'write_file') && !msgs.some((x) => x.role === 'user' && /DOCALLS/.test(JSON.stringify(x.content || '')))) {
@@ -566,10 +585,14 @@ http
           const results = msgs.slice(msgs.indexOf(lu)).filter((x) => x.role === 'tool');
           if (!results.length) {
             const list = JSON.parse(mm[1]);
-            send({ choices: [{ delta: { reasoning_content: 'Which calls? These.' } }] });
-            send({ choices: [{ delta: { tool_calls: list.map((c, i) => ({ index: i, id: 'call_dc' + i, type: 'function', function: { name: c[0], arguments: typeof c[1] === 'string' ? c[1] : JSON.stringify(c[1] || {}) } })) } }] });
-            send({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
-            return done();
+            const go = () => {
+              send({ choices: [{ delta: { reasoning_content: 'Which calls? These.' } }] });
+              send({ choices: [{ delta: { tool_calls: list.map((c, i) => ({ index: i, id: 'call_dc' + i, type: 'function', function: { name: c[0], arguments: typeof c[1] === 'string' ? c[1] : JSON.stringify(c[1] || {}) } })) } }] });
+              send({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
+              return done();
+            };
+            // PAIRED: the first answer takes a moment, so that one beside it has surely asked too
+            return /PAIRED/.test(lu.content) ? void setTimeout(go, 1500) : go();
           }
           return say('RESULTS: ' + results.map((t) => String(t.content).split('\n')[0]).join(' | '));
         }

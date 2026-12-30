@@ -50,6 +50,17 @@ describe('wake plan', () => {
   });
 });
 
+describe('a task that runs a number of times', () => {
+  it('Android is told how many are left (idea watch-awake); not for a watch, whose looks do not count', () => {
+    const now = 1_700_000_000_000;
+    const plan = (more) => wakePlan([{ id: 'c', title: 'Build', schedules: [{ id: 'st_1', prompt: 'look', next: now + 3600000, every: 15, ...more }] }], { now });
+    expect(plan({ left: 3 })[0].left).toBe(3);
+    expect(plan({})[0]).not.toHaveProperty('left');
+    expect(plan({ left: 3, watch: { kind: 'file', path: 'a.txt' } })[0]).not.toHaveProperty('left');
+    expect(planKey(plan({ left: 3 }))).not.toBe(planKey(plan({ left: 2 })));
+  });
+});
+
 describe('a task set to not vibrate (decision 408)', () => {
   it("its notice when the app could not run it is a quiet one, and switching it changes the plan's key", () => {
     const now = 1_700_000_000_000;

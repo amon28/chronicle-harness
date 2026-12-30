@@ -1,7 +1,7 @@
 // doctor: what this machine is, surface by surface, in one call. The app-side companion of the
 // shell's doctor script. Each surface is exercised rather than advertised - a probe that only reads
 // a flag is the kind of check that reports ok without touching the path.
-import { canUseShell, ensureShellToolkit, runShell, shellStatus } from './shell.js';
+import { canUseShell, ensureShellToolkit, prootMode, runShell, shellStatus } from './shell.js';
 import { sandbox, getWorkspace } from './sandbox.js';
 import { listFolder, folderLocalPath } from './phonefolder.js';
 import { canControlBrowser } from './browsercontrol.js';
@@ -31,6 +31,27 @@ export const doctorDefs = () => [
 
 const line = (name, state, detail) => name.padEnd(12) + ' ' + state.toUpperCase().padEnd(11) + ' ' + detail;
 
+/** proot's faster way (a speed switch): whether it is used, and why not. Nothing while it is off and nothing runs with it. */
+async function prootRow() {
+  const m = await prootMode();
+  if (!m || (m.state === 'off' && !m.others)) return [];
+  const old = 'the way before is used: ';
+  const nohup = 'If Android ends proot, a nohup server under it ends too: start it again';
+  const [state, text] = {
+    off: ['off', 'the faster way is switched off'],
+    new: m.why
+      ? ['no gain', m.why]
+      : m.told === false
+        ? ['not known', 'the faster way is used and passed its check, but this kernel does not tell whether the filter is on. ' + nohup]
+        : ['fast', 'its filter is on: programs stop only at the system calls proot has to change. ' + nohup],
+    failed: ['old way', old + 'the check of the faster way failed on this phone (' + m.why + '). Turning the switch off and on under Settings › Data › Speed switches checks it again'],
+    checking: ['old way', old + 'the faster way is being checked'],
+    unchecked: ['old way', old + 'the faster way could not be checked yet' + (m.why ? ' (' + m.why + ')' : '')],
+  }[m.state] || [m.state, ''];
+  const rest = m.others ? `; ${m.others} running ${m.others === 1 ? 'shell' : 'shells'} started the other way until Linux is restarted` : '';
+  return [line('proot', state, text + rest)];
+}
+
 async function shellProbe(ctx) {
   const st = await shellStatus();
   if (!canUseShell()) return { rows: [line('shell', 'n/a', 'only in the Android app')], ok: true };
@@ -46,7 +67,7 @@ async function shellProbe(ctx) {
     return await runShell('doctor 2>&1', { id: id + ':doctor', timeoutMs: 60000, mounts }).catch(() => ({ output: 'doctor failed: ' + (e.message || e), exit: 1 }));
   });
   const body = String(out.output || '').trim().split('\n');
-  return { rows: [line('shell', out.exit === 0 ? 'ok' : 'error', (st.distro || st.abi || 'linux') + ', ' + id), ...body.map((l) => '  ' + l)], ok: out.exit === 0, raw: body.join('\n') };
+  return { rows: [line('shell', out.exit === 0 ? 'ok' : 'error', (st.distro || st.abi || 'linux') + ', ' + id), ...body.map((l) => '  ' + l), ...(await prootRow())], ok: out.exit === 0, raw: body.join('\n') };
 }
 
 async function pythonProbe(ctx, deep) {

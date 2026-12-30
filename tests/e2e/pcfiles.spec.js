@@ -109,25 +109,13 @@ test('a link with the Tailscale address: away from home the Tailscale one answer
   await expect(app.locator('#pcf-list .pcf-item')).toContainText('http://100.101.102.103:8766 (in use) · also http://192.168.1.5:8766');
 });
 
-test('a picture of the QR code from the gallery pairs the PC – a whole-screen screenshot of a dark terminal too (decision 409)', async ({ app }) => {
+const qrShot = async (app, link) => {
   const { execFileSync } = await import('node:child_process');
   const { fileURLToPath } = await import('node:url');
   const script = fileURLToPath(new URL('../../scripts/pc-files.py', import.meta.url));
-  const link = 'chronicle://pc?u=http%3A%2F%2F192.168.1.5%3A8766&s=k3y&n=DESK&t=100.101.102.103';
   const rows = execFileSync('python3', [script, '--qr-matrix', link], { encoding: 'utf8' }).trim().split('\n');
-  await app.addInitScript(() => {
-    globalThis.__ocmPcHttp = async (url, o) => {
-      if (o.headers.Authorization !== 'Bearer k3y') return { status: 401, body: '{"error":"wrong secret"}' };
-      if (url.endsWith('/health')) return { status: 200, body: JSON.stringify({ app: 'pc-files', version: 6, write: false, host: 'desk', folders: [{ name: 'Desktop' }] }) };
-      return { status: 404, body: '{}' };
-    };
-  });
-  await app.reload();
-  await app.waitForSelector('body[data-ready="1"]');
-  await openCard(app);
-  await expect(app.locator('#pcf-pick')).toBeVisible();
   // like a screenshot of the whole PC screen: 2400×1350, dark, the terminal's QR small in a corner, light on dark
-  const png = await app.evaluate((rows) => {
+  return app.evaluate((rows) => {
     const c = document.createElement('canvas');
     c.width = 2400;
     c.height = 1350;
@@ -147,6 +135,22 @@ test('a picture of the QR code from the gallery pairs the PC – a whole-screen 
     g.fillRect(x0 + n * s, y0, 4 * s, n * s);
     return c.toDataURL('image/png').split(',')[1];
   }, rows);
+};
+
+test('a picture of the QR code from the gallery pairs the PC – a whole-screen screenshot of a dark terminal too (decision 409)', async ({ app }) => {
+  const link = 'chronicle://pc?u=http%3A%2F%2F192.168.1.5%3A8766&s=k3y&n=DESK&t=100.101.102.103';
+  await app.addInitScript(() => {
+    globalThis.__ocmPcHttp = async (url, o) => {
+      if (o.headers.Authorization !== 'Bearer k3y') return { status: 401, body: '{"error":"wrong secret"}' };
+      if (url.endsWith('/health')) return { status: 200, body: JSON.stringify({ app: 'pc-files', version: 6, write: false, host: 'desk', folders: [{ name: 'Desktop' }] }) };
+      return { status: 404, body: '{}' };
+    };
+  });
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openCard(app);
+  await expect(app.locator('#pcf-pick')).toBeVisible();
+  const png = await qrShot(app, link);
   await app.setInputFiles('#pcf-pick-input', { name: 'Screenshot.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
   await expect(app.locator('#pcf-status')).toContainText('✓ DESK (desk) shares Desktop');
   await expect(app.locator('#pcf-list .pcf-item')).toContainText('also');
@@ -186,4 +190,66 @@ test('a connected PC shows its whole address and can be renamed', async ({ app }
   await app.waitForSelector('body[data-ready="1"]');
   await openCard(app);
   await expect(app.locator('#pcf-list .pcf-item .persona-title')).toHaveText('Gaming PC');
+});
+
+// decision 712: the check takes seconds on a slow network
+for (const [how, url, secret] of [['a pasted link', 'chronicle://pc?u=http%3A%2F%2F192.168.1.20%3A8766&s=s3cret&n=DESK', ''], ['address and secret', 'http://192.168.1.20:8766', 's3cret']])
+  test(`Connect tapped twice while the computer is slow to answer: one computer, not two (${how})`, async ({ app }) => {
+    await app.addInitScript(fakePc);
+    await app.addInitScript(() => {
+      const now = globalThis.__ocmPcHttp;
+      globalThis.__ocmPcHttp = async (...a) => (await new Promise((ok) => setTimeout(ok, 800)), now(...a));
+    });
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    await openCard(app);
+    await app.fill('#pcf-url', url);
+    await app.fill('#pcf-secret', secret);
+    await app.click('#pcf-add');
+    for (const id of ['#pcf-add', '#pcf-pick', '#pcf-scan']) expect(await app.locator(id).isDisabled()).toBe(true); // it is checking
+    await app.locator('#pcf-add').evaluate((b) => b.click());
+    await expect(app.locator('#pcf-status')).toContainText('✓');
+    await app.waitForTimeout(1500);
+    await expect(app.locator('#pcf-list .pcf-item')).toHaveCount(1);
+    await expect(app.locator('#pcf-add')).toBeEnabled();
+  });
+
+test('a picture of the QR code picked twice while the computer is slow to answer: one computer (decision 712)', async ({ app }) => {
+  await app.addInitScript(fakePc);
+  await app.addInitScript(() => {
+    const now = globalThis.__ocmPcHttp;
+    globalThis.__ocmPcHttp = async (...a) => (await new Promise((ok) => setTimeout(ok, 3000)), now(...a));
+  });
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openCard(app);
+  const shot = { name: 'Screenshot.png', mimeType: 'image/png', buffer: Buffer.from(await qrShot(app, 'chronicle://pc?u=http%3A%2F%2F192.168.1.20%3A8766&s=s3cret&n=DESK'), 'base64') };
+  await app.setInputFiles('#pcf-pick-input', shot);
+  await app.setInputFiles('#pcf-pick-input', shot);
+  await expect(app.locator('#pcf-status')).toContainText('✓', { timeout: 15000 });
+  await app.waitForTimeout(4000);
+  await expect(app.locator('#pcf-list .pcf-item')).toHaveCount(1);
+  await expect(app.locator('#pcf-pick')).toBeEnabled();
+});
+
+test('a pasted link whose computer does not answer stays in its field, with the name, for the next try (decision 712)', async ({ app }) => {
+  await app.addInitScript(fakePc);
+  await app.addInitScript(() => {
+    const now = globalThis.__ocmPcHttp;
+    globalThis.__ocmPcHttp = async (...a) => { if (!globalThis.__pcOn) throw new Error('Network error'); return now(...a); };
+  });
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openCard(app);
+  const link = 'chronicle://pc?u=http%3A%2F%2F192.168.1.20%3A8766&s=s3cret&n=DESK';
+  await app.fill('#pcf-name', 'My laptop');
+  await app.fill('#pcf-url', link);
+  await app.click('#pcf-add');
+  await expect(app.locator('#pcf-status')).toContainText('did not answer');
+  await expect(app.locator('#pcf-url')).toHaveValue(link);
+  await expect(app.locator('#pcf-name')).toHaveValue('My laptop');
+  await app.evaluate(() => (globalThis.__pcOn = true));
+  await app.click('#pcf-add');
+  await expect(app.locator('#pcf-list .pcf-item')).toContainText('My laptop');
+  await expect(app.locator('#pcf-url')).toHaveValue('');
 });

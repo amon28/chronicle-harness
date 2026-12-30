@@ -1,7 +1,7 @@
 # 07. Roleplay
-Tested: 24 December 2026, on the app as of decision 649 (the code lines named below are of that day). What stands under Findings was fixed in decision 650; “odd” rows are as they were, unless they say fixed.
+Tested: 24 December 2026, on the app as of decision 649 (the code lines named below are of that day), and again on 28 December: what changed since, other languages, odd cards, forks, and changes made while a helper works (rows 44 to 72, findings G1 to G11, decision 718). What stands under Findings was fixed in decision 650, G1 to G11 in 718; “odd” rows are as they were, unless they say fixed.
 
-Files: src/app/engine.js, src/app/personas-ui.js, src/app/rppresets-ui.js, src/rppresets.js, src/rpsamplers.js, src/lore.js, src/livinglore.js, src/lorehelp.js, src/tracker.js, src/quest.js, src/rp.js, src/rpmarks.js, src/rpturn.js, src/rpmoods.js, src/group.js, src/regexscripts.js, src/app/rules-ui.js, src/stages.js, src/app/stages-ui.js, src/app/rppics-ui.js, src/rppics.js, src/app/translate-ui.js, src/translate.js, src/proactive.js, src/app/prompttest-ui.js, src/app/storymap-ui.js, src/app/whopanel.js, index.html, src/ambient.js, src/app/ambient-ui.js
+Files: src/app/engine.js, src/app/personas-ui.js, src/app/rppresets-ui.js, src/rppresets.js, src/rpsamplers.js, src/lore.js, src/livinglore.js, src/lorehelp.js, src/tracker.js, src/quest.js, src/rp.js, src/rpmarks.js, src/rpturn.js, src/rpmoods.js, src/group.js, src/regexscripts.js, src/app/rules-ui.js, src/stages.js, src/app/stages-ui.js, src/app/rppics-ui.js, src/rppics.js, src/app/translate-ui.js, src/translate.js, src/proactive.js, src/app/prompttest-ui.js, src/app/storymap-ui.js, src/app/whopanel.js, index.html, src/ambient.js, src/app/ambient-ui.js, src/wordedge.js, src/saferegex.js, src/storyparts.js, src/storypeople.js, src/storymap.js, src/cards.js, src/charx.js, src/cardpics.js, src/versions.js, src/reimport.js, src/chatindex.js (recall by name)
 
 ## What each thing does
 | Control | Where | What it does |
@@ -19,6 +19,7 @@ Files: src/app/engine.js, src/app/personas-ui.js, src/app/rppresets-ui.js, src/r
 | `pref-auto-turns` | Settings › Roleplay | replies of a group's ⏵ Auto |
 | `pref-rp-noemoji`, `pref-rp-fixmarks`, `pref-rp-trim` | Settings › Roleplay | clean-up of finished replies |
 | `pref-rp-pics`, ⓘ | Settings › Roleplay | pictures inside replies: Draw button / by themselves / off |
+| `pref-rp-pic-every`, ⓘ; `chat-pic-every`, ⓘ | Settings › Roleplay; This chat | how often pictures come: when it fits / every reply / about every 3, 5, 10 / only when I ask; one chat can have its own (754) |
 | `pref-rp-portraits`, ⓘ | Settings › Roleplay | mood portrait as avatar / big / off |
 | `pref-web-pics` | Settings › Roleplay | web pictures shown / tap to load |
 | `pref-rp-colors`, `pref-rp-action`, `pref-rp-quote`, `rp-colors-reset` | Settings › Roleplay | colours of *actions* and "dialogue"; reset |
@@ -78,8 +79,8 @@ Files: src/app/engine.js, src/app/personas-ui.js, src/app/rppresets-ui.js, src/r
 | 8 | story memory | delete or retry the turn that updated it | held | test `story.spec.js:32`, `:44` |
 | 9 | story memory | "Update now"/Rebuild while the automatic update runs | odd: returns with no message | read `engine.js:5927` |
 | 10 | living lore | retry, swipe, fork, late answer after retry | held | test `livinglore.spec.js:45,108,122,146` |
-| 11 | living lore | "Update now" while one already runs | odd: says "Nothing to read yet" | read `engine.js:5824`, `personas-ui.js:468` |
-| 12 | living lore | switched off while it runs | odd: the result is still written | read `engine.js:5854` |
+| 11 | living lore | "Update now" while one already runs | fixed (709); was odd: says "Nothing to read yet" | read `engine.js:5824`, `personas-ui.js:468` |
+| 12 | living lore | switched off while it runs | fixed (709); was odd: the result is still written | read `engine.js:5854` |
 | 13 | living lore | temporary chat left while it runs | held (deleted check) | read `engine.js:5854`, `chatlist.js:1570` |
 | 14 | lorebook | retry with an entry that has a cooldown | BROKE, fixed (F4) | tried here F4 |
 | 15 | lorebook | `/x{1,3}/` key typed in the editor | BROKE, fixed (F6); `/x+/` works | tried here F6 |
@@ -91,16 +92,16 @@ Files: src/app/engine.js, src/app/personas-ui.js, src/app/rppresets-ui.js, src/r
 | 21 | lore suggestions | suggest, pick, add | held | test `lorehelp.spec.js:6` |
 | 22 | presets | delete the preset a chat picked, with a default set | BROKE, fixed (F5) | tried here F5 |
 | 23 | presets | preset file with a number as a prompt | BROKE, fixed (F8) | tried here F8 |
-| 24 | presets | SillyTavern import: switched-off jailbreak prompt | odd: imported anyway (`prompt_order` not read) | read `src/rppresets.js:101` |
+| 24 | presets | SillyTavern import: switched-off jailbreak prompt | fixed (709); was odd: imported anyway (`prompt_order` not read) | read `src/rppresets.js:101` |
 | 25 | presets | own model, effort, field left to Standard | held | test `roleplay.spec.js:148`, `rppresetfollow.spec.js:7`, `stress-grouppreset.spec.js:17,45` |
-| 26 | story goal | goal cleared or changed while "Break into steps" runs | odd: cleared → a JavaScript error in a toast; changed → old steps on the new goal | read `personas-ui.js:513-515` |
+| 26 | story goal | goal cleared or changed while "Break into steps" runs | fixed (709); was odd: cleared → a JavaScript error in a toast; changed → old steps on the new goal | read `personas-ui.js:513-515` |
 | 27 | story goal | a step ticked because of a reply you then retry | odd: stays ticked | read `engine.js:5797` |
-| 28 | pictures in replies | swipe while a picture is being drawn | odd: saved on the version now shown, the first one loses it | read `rppics-ui.js:97` |
+| 28 | pictures in replies | swipe while a picture is being drawn | fixed (709); was odd: saved on the version now shown, the first one loses it | read `rppics-ui.js:97` |
 | 29 | mood portraits | text changed while the mood is compared | held | read `rppics-ui.js:834` |
 | 30 | stages | retry/delete, state and "tell" follow the reply; no network | held | test `roleplayideas.spec.js:102,156` |
 | 31 | stages | card stage asks first | held | test `roleplay613.spec.js:76` |
 | 32 | translation | switch chat while your message is translated; failure | held (not sent, said) | read `engine.js:5408-5420` |
-| 33 | translation | the model drops the mark of a link you typed | odd: the link is left out (only code and pictures are re-added) | read `src/translate.js:36` |
+| 33 | translation | the model drops the mark of a link you typed | fixed (709); was odd: the link is left out (only code and pictures are re-added) | read `src/translate.js:36` |
 | 34 | group | a member deleted; all members deleted with "Everyone, in turn" | fixed (650); was odd: all gone = your message gets no reply and no notice | read `core.js:217`, `engine.js:6362` |
 | 35 | group | two members with one name | odd: "natural" mode can only pick the first; @name calls both | read `src/group.js:96,9` |
 | 36 | group | Stop during a run; Auto ends on typing, Stop, error | held | read `engine.js:1668,6286`; test `roleplayideas.spec.js:76` |
@@ -111,6 +112,37 @@ Files: src/app/engine.js, src/app/personas-ui.js, src/app/rppresets-ui.js, src/r
 | 41 | proactive, story map, prompt test, ambient, rp colours, backgrounds | existing tests read, not extended | held | test `proactive.spec.js:5`, `storymap.spec.js:3`, `prompttest.spec.js:3`, `roleplay613.spec.js:152`, `rpcolors647.spec.js:13`, `rpbg.spec.js:10` |
 | 42 | voices per character, picture generation | | not tried (needs a phone; voices: area 11) | |
 | 43 | agent roleplay | | not tried (area 04 has Claude Code; only shared paths read) | |
+| 44 | lorebook | keys in Japanese, Chinese, Korean, Hindi; a Latin name next to them | BROKE, fixed (G1) | tried here `roleplay718.test.js` |
+| 45 | lorebook | scan depth 1; a hidden message; `{{user}}` as a key | BROKE, fixed (G2) | tried here `roleplay718.spec.js` |
+| 46 | lorebook | an entry longer than its book's token budget | odd: never sent, and nothing says so (as in SillyTavern) | read `src/lore.js` |
+| 47 | who's who, picture words, recall by name | names in the same languages | BROKE, fixed (G1) | tried here |
+| 48 | living lore, suggestions | two names that differ in one vowel sign; a name of one emoji | BROKE, fixed (G3) | tried here |
+| 49 | living lore | an entry changed or deleted by you while the helper reads | BROKE, fixed (G4) | tried here |
+| 50 | living lore | messages deleted, then the story goes on | BROKE, fixed (G4) | tried here |
+| 51 | scene sheet | two replies close together (a group); retry of a reply that began while the sheet was written | BROKE, fixed (G5) | tried here |
+| 52 | scene sheet | a sheet written with “：” | BROKE, fixed (G5) | tried here |
+| 53 | fork | from an earlier message, with sheet, lorebook, memories and story of later ones | BROKE, fixed (G6) | tried here |
+| 54 | fork | of the whole chat; swipe in the fork | held | test `fork.spec.js`, `stress-fork.spec.js`, `livinglore.spec.js` (ran) |
+| 55 | group | a member taken out, or the group ended, while another one answers | BROKE, fixed (G7) | tried here |
+| 56 | cards | a lorebook with an empty entry, a number as a key, a list as text; a V3 lorebook file | BROKE, fixed (G8) | tried here |
+| 57 | cards | export into a PNG that has an iTXt card | BROKE, fixed (G8) | tried here |
+| 58 | cards | compressed text chunks (zTXt, compressed iTXt) | odd: “no card found” | read `src/cards.js` |
+| 59 | cards | V1, V2, V3, CharX, damaged files | held | test `cards.test.js`, `cardround604.test.js`, `charx.test.js` (ran) |
+| 60 | macros | `$` in a name or a prompt; `{{description}}` with `{{char}}` in it; the short line in the lists; a group's others | BROKE, fixed (G9, G10) | tried here |
+| 61 | macros | `{{char}}` in a regex script's replacement or written by the model | odd: stays as it is | read |
+| 62 | regex keys | patterns that take very long; the same as a key for picture words | BROKE, fixed (G11) | tried here |
+| 63 | story in parts, batches of learning, holds after a reply | retry, edit, delete meanwhile | held | read; test `storyinparts.spec.js`, `story619.spec.js` (ran) |
+| 64 | group | the scenario card for the other members | odd: cut at 2,500 characters without a word | read `src/app/engine.js` |
+| 65 | group | @name with a Korean particle, or a name two members share | odd: not called; both called | read `src/group.js` |
+| 66 | cards | a damaged file | odd: the message is JavaScript's own | read |
+| 67 | lore suggestions | two runs at once | not tried | |
+| 68 | scene sheet, story memory | the length limits | not looked at: decision 715 | |
+| 69 | keys and names | emoji, fancy letters, Chinese and Hindi right against letters and digits | held after a repair in the same round (a search never ended) | tried here (1,500 made-up texts) |
+| 70 | group | ended, or the only one chosen taken out, while the app chooses who speaks | held after a repair in the same round (nobody answered) | tried here |
+| 71 | scene sheet | Retry while it is being written | held after a repair in the same round (asked for twice more) | tried here |
+| 72 | fork | a memory added and dropped again after its end; an ordinary chat | held after a repair in the same round | tried here |
+| 73 | pictures by count (754) | a model that always writes one: retry, delete, edit, Continue, two in one reply, a reply cut by closing the app, a group, Claude Code | held after a repair in the same round (a lone "!" flashed while it was written) | tried here |
+| 74 | pictures by count (754), reviewed | a photo promised and sent later, each member of a group, ⏵ Auto with a model that always writes "asked:", Continue after a swipe, the setting changed in the middle, import and Restore | held after repairs in the same round | tried here |
 
 ## Findings
 ### F1. A retried, swiped or deleted reply stays in the scene sheet.
@@ -201,6 +233,22 @@ Severity: low
 Cause: `src/app/personas-ui.js:2542` puts the book in the list before anything is saved; Back does not take it out.
 Fix: remove it on Back when still untouched.
 Repro: `roleplay650.spec.js` F10. Confirmed.
+
+### Found again, 28 December (all fixed in decision 718, each with a test that failed first: `tests/unit/roleplay718.test.js`, `tests/e2e/roleplay718.spec.js`)
+- **G1. Lorebook keys in Japanese and Chinese, and Korean ones with a particle, never started an entry** (high for those who write in them): a key had to stand between spaces. A Hindi key started inside a longer word. The same for who's who, picture words and recall by name. One rule now, `src/wordedge.js`.
+- **G2. With scan depth 1 no key was ever found, and every other depth looked at one message less** (medium): the empty reply being written counted. Messages hidden from the AI started entries, and `{{user}}` or `{{char}}` as a key did nothing.
+- **G3. Two people whose names differ in a vowel sign were one entry of the living lorebook** (medium), so one's facts were written over the other's.
+- **G4. A lorebook entry you changed or deleted while the living lorebook was being updated was written over or came back** (medium). It stays yours. After messages were deleted, the next ones were not read (medium).
+- **G5. The scene sheet missed a reply that ended while it was being written** (medium; in a group nearly every round), and a retry of the next reply took the earlier one's facts away. Hidden messages were sent to the helper. A sheet with “：” counted as empty.
+- **G6. A fork from an earlier message knew what came later** (medium): scene sheet, living lorebook and the chat's memories. They go back to what they were at that message; the original keeps all.
+- **G7. A member taken out of a group still answered in the round that was going on** (low); so did the others after “Back to one persona”.
+- **G8. One odd entry cost a card its whole lorebook** (medium). A lorebook file of format V3 was refused. A card exported into a PNG that had one as iTXt kept the old one beside it.
+- **G9. `$$`, `$&` or `$'` in a name or in your main prompt changed the prompt** (low).
+- **G10. `{{char}}` was sent or shown as it is** (low): inside `{{description}}`, `{{persona}}` and the like, and in the line under a character's name. In a group, another member's “{{char}} is a miller” was said of the one who answers.
+- **G11. More patterns that take very long are caught now, also where a key is matched to picture words** (low): they can no longer freeze the app.
+
+## Added since
+- Decision 753 (29 December): outfits for pictures, `tests/unit/outfits753.test.js`, `tests/e2e/outfits753.spec.js`. Not covered: a real chat model writing the braces, a real image model, clothes words in languages other than English beyond a few.
 
 ## Not covered
 - Real models, real image drawing, voices per character, expression portraits on a phone.

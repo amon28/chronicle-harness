@@ -50,3 +50,66 @@ test.describe('a helper as one of your personas', () => {
     expect(names).not.toContain('read_file'); // its files group is off
   });
 });
+
+// several helpers in one step: each sees what the calls before it wrote (switch call-order)
+test.describe('helpers in the order asked', () => {
+  const reader = (name, path = 'new.txt') => ['delegate', { tools: 'read', task: `${name} SUBCALLS ${JSON.stringify([['read_file', { path }]])}` }];
+  const write = (content) => ['write_file', { path: 'new.txt', content }];
+  const say = async (app, calls) => {
+    await app.fill('#input', `DOCALLS ${JSON.stringify(calls)}`);
+    await app.click('#send-btn');
+    await app.waitForFunction(() => !document.body.classList.contains('streaming') && document.querySelector('.msg.assistant .msg-actions'), null, { timeout: 30000 });
+  };
+  const requests = async (request) => (await (await request.get(MOCK + '/__requests')).json()).filter((r) => r.messages);
+  // what each helper's read_file gave it, by the helper's name
+  const saw = async (request, name) => {
+    const r = (await requests(request)).find((q) => q.messages.some((m) => m.role === 'user' && String(m.content).startsWith(name)) && q.messages.at(-1).role === 'tool');
+    return String(r?.messages.at(-1).content);
+  };
+
+  test('they read a file after the write in front of them; neighbours work together', async ({ app, request }) => {
+    await say(app, [write('fresh words\n'), reader('HELPER-A'), reader('HELPER-B')]);
+    expect(await saw(request, 'HELPER-A')).toContain('fresh words');
+    expect(await saw(request, 'HELPER-B')).toContain('fresh words');
+    // both had begun before one had its file
+    const theirs = (await requests(request)).filter((q) => q.messages.some((m) => m.role === 'user' && /^HELPER-/.test(String(m.content))));
+    expect(theirs.map((q) => q.messages.at(-1).role)).toEqual(['user', 'user', 'tool', 'tool']);
+  });
+
+  test('a write between two helpers: the first sees the old file, the second the new one', async ({ app, request }) => {
+    await say(app, [write('old words\n'), reader('HELPER-A'), write('new words\n'), reader('HELPER-B')]);
+    expect(await saw(request, 'HELPER-A')).toContain('old words');
+    expect(await saw(request, 'HELPER-B')).toContain('new words');
+  });
+
+  test('an agent file written in the same step makes them writers: then one after another', async ({ app, request }) => {
+    const fixer = (name) => ['delegate', { agent: 'fixer', task: `${name} SUBCALLS ${JSON.stringify([['write_file', { path: 'x.txt', content: name }]])}` }];
+    await say(app, [['write_file', { path: '.chronicle/agents/fixer.md', content: '---\ndescription: repairs\ntools: full\n---\nRepair it.' }], fixer('HELPER-A'), fixer('HELPER-B')]);
+    const theirs = (await requests(request)).filter((q) => q.messages.some((m) => m.role === 'user' && /HELPER-[AB]/.test(String(m.content))) && !q.messages.some((m) => /DOCALLS/.test(String(m.content))));
+    expect(theirs.map((q) => q.messages.at(-1).role)).toEqual(['user', 'tool', 'user', 'tool']);
+  });
+
+  test('switched off, the helpers go first as before', async ({ app, request }) => {
+    await app.evaluate(() => localStorage.setItem('speed:call-order', '0'));
+    await say(app, [write('fresh words\n'), reader('HELPER-A'), reader('HELPER-B')]);
+    expect(await saw(request, 'HELPER-A')).toContain('File not found');
+  });
+
+  test.describe('beside helpers that write in copies', () => {
+    test.use({ appSettings: { prefs: { tools: true, helperCopies: true } } });
+    const writer = (path, how = '') => ['delegate', { tools: 'full', task: `WRITER-${path} ${how}SUBCALLS ${JSON.stringify([['write_file', { path, content: 'made by a helper\n' }]])}` }];
+    test('one that writes does not go past a read', async ({ app, request }) => {
+      await say(app, [write('before\n'), reader('HELPER-A'), ['read_file', { path: 'new.txt' }], writer('new.txt'), writer('two.txt')]);
+      const last = (await requests(request)).findLast((q) => q.messages.some((m) => /DOCALLS/.test(String(m.content))));
+      const read = last.messages.filter((m) => m.role === 'tool')[2];
+      expect(String(read.content)).toContain('before');
+    });
+
+    test('one that reads waits for those that write before it', async ({ app, request }) => {
+      await say(app, [writer('one.txt', 'PAIRED '), writer('two.txt', 'PAIRED '), reader('HELPER-A', 'two.txt')]);
+      expect(await saw(request, 'HELPER-A')).toContain('made by a helper');
+      const theirs = (await requests(request)).filter((q) => q.messages.some((m) => m.role === 'user' && /^WRITER-/.test(String(m.content))));
+      expect(theirs.map((q) => q.messages.at(-1).role)).toEqual(['user', 'user', 'tool', 'tool']); // they still work together
+    });
+  });
+});

@@ -98,11 +98,11 @@ const SMALL = new Set(
 /**
  * Which words of a text go up: [{ word, nth, of, near, at, wide, up }], nth: which one of the same words it is, of how many;
  * near: where in the text's letters it is, 0 to 1 – what is said can have the word more often ("$5" is "five dollars").
- * set: { marks, up, last }; last: also the last word of each sentence that means something.
+ * set: { marks, up, last }; last: also the last word of each sentence that means something. own: from inlineLifts().
  */
-export function liftsIn(text, set, lang = 'en') {
+export function liftsIn(text, set, lang = 'en', own = []) {
   const { marks, up = LIFT_UP.start, last } = cleanLift(set);
-  if (!marks && !last) return [];
+  if (!marks && !last && !own.length) return [];
   const raw = rawOf(text);
   const words = raw.map(plain);
   const within = raw.map(inside);
@@ -117,6 +117,9 @@ export function liftsIn(text, set, lang = 'en') {
       }
     }
   }
+  // a ^ in the text itself counts for that one word, whatever is written down for it
+  for (const { i } of own) for (const [k, h] of hit) if (h.i === i) hit.delete(k);
+  for (const { i, at, wide } of own) hit.set(`${i}/${at}`, { i, at, wide });
   if (last && lang !== 'zh') {
     let from = 0;
     for (const s of sentences(text)) {
@@ -132,6 +135,20 @@ export function liftsIn(text, set, lang = 'en') {
   for (const w of words) upTo.push(upTo.at(-1) + w.length);
   const same = (i, to) => words.slice(0, to).filter((w) => w === words[i]).length;
   return [...hit.values()].sort((a, b) => a.i - b.i || a.at - b.at).map(({ i, at, wide }) => ({ word: words[i], nth: same(i, i), of: same(i), near: round((upTo[i] + upTo[i + 1]) / 2 / upTo.at(-1)), at, wide, up }));
+}
+const CARET = /(?<=\p{L}\p{M}*)[\^ˆ＾](?![\p{N}\s]*\p{N})/gu; // not "x^2"
+/** The text without the ^ a word in it has, and where they were: { text, own: [{ i: the word's index, at, wide }] } (decision 664) */
+export function inlineLifts(text, lang = 'en') {
+  const own = [];
+  let i = 0;
+  const bare = String(text).replace(/[\p{L}\p{M}\p{N}'’^ˆ＾]+/gu, (raw) => {
+    const word = raw.replace(CARET, '');
+    let cut = 0;
+    for (const m of raw.matchAll(CARET)) own.push({ i, ...syllable(word, m.index - cut++, lang) });
+    if (plain(word)) i++;
+    return word;
+  });
+  return { text: bare, own };
 }
 /** How many words and phrases are written down. */
 export const liftCount = (marks, lang) => linesOf(marks, lang).length;

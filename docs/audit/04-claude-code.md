@@ -1,5 +1,6 @@
 # 04. Claude Code in the phone's Linux
 Tested: 24 December 2026, on the app as of decision 649 (the code lines named below are of that day). What stands under Findings was fixed in decision 650; “odd” rows are as they were, unless they say fixed.
+Looked at again: 28 December 2026 (decision 721), what changed since 650 and what was not tried then: rows 29–53, findings F13–F25 (F22–F25 and rows 43–53 after a review of the first repairs).
 
 Files: src/app/acp-ui.js, src/app/claudecode-ui.js, src/app/ccmodels-ui.js, src/app/helpers-ui.js, src/app/plan-ui.js, src/acp.js, src/claudecode.js, src/cctask.js, src/ccbg.js, src/ccidle.js, src/cctools.js, src/ccskills.js, src/ccmodels.js, src/ccupdate.js, src/bridge.js, src/claudeplugin.js
 
@@ -37,7 +38,7 @@ Date of this audit: 2026-12-24. Tests: `tests/e2e/claudecode650.spec.js` (15 tes
 | Any normal model | Model picker | Takes the chat off Claude Code and closes the session; refused while it writes |
 | `effort-btn` 🧠 | Under the message box | Effort level, from the levels the model says it has |
 | 🪟 context chip | Under the message box | How full Claude Code's own context is |
-| `send-btn` | Message box | Sends; while a reply is written it is Stop (cancel is sent; after 6 s the chat goes on without an answer) |
+| `send-btn` | Message box | Sends; while a reply is written it is Stop (cancel is sent; after 6 s the chat goes on without an answer). A second tap within 0.3 s with an empty box does nothing |
 | Message typed while it writes | Message box | Waits in the queue and goes out after the turn |
 | Retry | Under a reply | Copies the session up to before your message and asks again |
 | Continue | Under a reply | Carries on in the same session |
@@ -106,9 +107,44 @@ Date of this audit: 2026-12-24. Tests: `tests/e2e/claudecode650.spec.js` (15 tes
 | 23 | Retry + Stop | Stop 30 ms after Retry with a slow close | held | tried here |
 | 24 | Own turn | App closed after a turn it took by itself, next message | held: resumed, one message sent | tried here |
 | 25 | Error | First message fails with "overloaded", second message | held: same session | tried here |
-| 26 | Send | Send tapped twice at once in a new chat | odd: the second tap is Stop, the message stays in the chat unsent | tried here |
+| 26 | Send | Send tapped twice at once in a new chat | fixed (709); was odd: the second tap is Stop, the message stays in the chat unsent | tried here |
 | 27 | Temporary chat | Error in a temporary chat, then searched localStorage and the database for its words | held: nothing found | tried here |
 | 28 | Fork of a chat | What the copy starts with | odd: whole chat to a new session, on purpose | read `src/app/engine.js:7042` |
+| 29 | Stop | Stop while a step runs | BROKE, fixed (F13) | test `cc721.spec.js` |
+| 30 | Dead process | Claude Code killed while a step runs | BROKE, fixed (F13) | test `cc721.spec.js` |
+| 31 | To-do list | It writes on after its list | BROKE, fixed (F14) | test `cc721.spec.js` |
+| 32 | Dead process + Retry | Killed in a reply with the app open, next message, Retry on that | BROKE, fixed (F15) | test `cc721.spec.js` |
+| 33 | Connection | The first requests to the bridge are refused, then three messages | BROKE, fixed (F16) | test `cc721.spec.js` |
+| 34 | Own turn | It goes on by itself while a `!command` runs | BROKE, fixed (F17) | test `cc721.spec.js` |
+| 35 | Hide | A message hidden from the AI while a reply is written | BROKE, fixed (F18) | test `cc721.spec.js` |
+| 36 | Questions | Linux ends with a question open | BROKE, fixed (F19) | test `cc721.spec.js` |
+| 37 | Questions + Stop | Stop tapped twice, 0.1 s apart, while a question waits; then a message | BROKE, fixed (F20) | test `cc721.spec.js` |
+| 38 | Two chats | Both send while the bridge is gone and Linux is slow | BROKE, fixed (F21) | test `cc721.spec.js` |
+| 39 | Questions | Two in one chat at once, the first refused, the second "always" | held | test `cc721.spec.js` |
+| 40 | Questions | Chat deleted while one waits | held: the question goes, nothing is allowed, the chat stays deleted | test `cc721.spec.js` |
+| 41 | Resume | The sessions are gone on disk; next message, one more, Retry | held: the chat goes along once | test `cc721.spec.js` |
+| 42 | Updates | Unknown kinds, empty and binary content, 2–3 million characters, a file of 100,000 lines, a step never announced | held | test `cc721.spec.js` |
+| 43 | Resume | Stop while a session is loaded, then a message | BROKE, fixed (F22) | test `cc721.spec.js` |
+| 44 | Resume | A load that takes longer than its two minutes, with nothing coming | BROKE, fixed (F22) | test `cc721.spec.js` |
+| 45 | Resume | A long history that still comes in after two minutes | BROKE, fixed (F22) | test `cc721.spec.js` |
+| 46 | Own turn | A message sent the moment the `!command` ends | BROKE, fixed (F17) | test `cc721.spec.js` |
+| 47 | Hide | A message hidden while another is on its way; next message, or Retry | BROKE, fixed (F18) | test `cc721.spec.js` |
+| 48 | Hide | Hidden during a reply, shown again after it | BROKE by the first repair, fixed (F18) | test `cc721.spec.js` |
+| 49 | Hide | Hidden while a quiet scheduled check runs | BROKE, fixed (F18) | test `cc721.spec.js` |
+| 50 | Hide | A message that never went, or a `!command`’s output, hidden; next message | BROKE, fixed (F23) | test `cc721.spec.js` |
+| 51 | Stop | Two taps 0.13 s apart on a page busy for 0.7 s | BROKE, fixed (F20) | test `cc721.spec.js` |
+| 52 | Connection | One let go of while Linux is asked about it | BROKE, fixed (F24) | test `acpclose.test.js` |
+| 53 | Install | One look at a running install gets no answer | BROKE, fixed (F25) | test `claudecode.spec.js` |
+| 54 | Slash commands | `/compact` after a `!command`, and after a message stopped before it went | BROKE, fixed (F26) | test `agents731.spec.js` |
+| 55 | Its own turn | App closed while it goes on by itself, words or a step | BROKE, fixed (F27) | test `agents731.spec.js` |
+| 56 | Quiet check | Nothing new, and a new session had to be started for it | BROKE, fixed (F28) | test `agents731.spec.js`, `quietschedule.test.js` |
+| 57 | Slash commands | `/compact` stopped; the app closed during it, then a message and Retry | held | tried here (stand-ins) |
+| 58 | Plan mode | Approve, refuse, words of your own, the app closed while the question is open | held | tried here (stand-ins) |
+| 59 | Steering, thinking | Into a step, into an open question, with one waiting; thinking level changed and put back | held | tried here (stand-ins) |
+| 60 | Steps | A helper in a helper that ends out of order; 400 edited files in one reply | held | tried here (stand-ins) |
+| 61 | Always allow | The answer goes to Claude Code as it is; if it asks again, so does the app | held | tried here (stand-ins) |
+| 62 | Its own turn | It asks something: answered; a message sent into it (the question is cancelled) | held | tried here (stand-ins) |
+| 63 | Groups | Closed in the second member's turn, typed answer, `/compact`, quiet check, swipe back | held | tried here (stand-ins) |
 
 ## Findings
 
@@ -245,12 +281,153 @@ Date of this audit: 2026-12-24. Tests: `tests/e2e/claudecode650.spec.js` (15 tes
 - Fix idea: while the stopped prompt has not answered, drop its updates.
 - Test: "F12 words of a stopped turn …". Confirmed (fake agent).
 
+### F13. A step that was open when the reply ended says "running" for good
+**Fixed (decision 721).**
+
+- Severity: medium
+- Steps: Stop, or Claude Code killed, while a command runs.
+- Expected: The step ends with the reply.
+- Actual: It spins on in the chat, also after the reply is over.
+- Cause: only the app's restart ended open steps (`endOpenParts`, src/cutstep.js).
+- Test: `cc721.spec.js`. Confirmed (fake agent).
+
+### F14. The to-do list is gone within 15 s
+**Fixed (decision 721).**
+
+- Severity: medium
+- Steps: Claude Code makes a list and writes on.
+- Expected: The list stays under the reply until it ends.
+- Actual: It goes at the next look of the 15-second timer.
+- Cause: the timer that takes "no answer yet" away cleared the same line.
+- Test: `cc721.spec.js`. Confirmed (fake agent).
+
+### F15. Killed in a reply with the app open: Retry on the next reply sends the whole chat
+**Fixed (decision 721).**
+
+- Severity: high
+- Steps: Linux or Claude Code ends in a reply; send a message; Retry on its reply.
+- Expected: The session goes back one message.
+- Actual: A new session with the whole chat as text (what 705 mended for a closed app).
+- Cause: `session/resume` gives the first message no cursor; `session/load`, which does, was chosen only after the app was closed.
+- Test: `cc721.spec.js`. Confirmed (fake agent).
+
+### F16. A refused connection lives on: each word comes two or three times
+**Fixed (decision 721).**
+
+- Severity: high
+- Steps: The bridge refuses `initialize` once or twice (a busy phone); send again.
+- Expected: One answer.
+- Actual: The answer stands two or three times in one reply. By the code each permission question would be handled as often too (not tried).
+- Cause: the failed client was taken out of the list but went on reading.
+- Test: `cc721.spec.js`. Confirmed (fake agent).
+
+### F17. What it says by itself while a !command runs is lost
+**Fixed (decision 721).**
+
+- Severity: medium
+- Steps: A background task ends while a `!command` or `/review` runs in the chat.
+- Expected: Its words are shown.
+- Actual: They are in its session only.
+- Cause: `onUpdate` drops everything while any run of the chat is open.
+- Test: `cc721.spec.js`. Confirmed (fake agent).
+
+### F18. A message hidden while a reply is written stays with Claude Code
+**Fixed (decision 721).**
+
+- Severity: high
+- Steps: While it writes, hide an earlier message from the AI; send the next one.
+- Expected: Claude Code no longer has the hidden words.
+- Actual: The old session goes on, with them in it, and nothing says so.
+- Cause: `seen` was made from the chat as it was after the reply, with the change in it.
+- Test: `cc721.spec.js`. Confirmed (fake agent).
+
+### F19. "Your answer did not reach Claude Code" when nobody answered
+**Fixed (decision 721).**
+
+- Severity: low
+- Steps: Linux ends with a question open.
+- Expected: Only the reply says that it ended.
+- Actual: A message about an answer and a line in the error log.
+- Cause: the question that is called off counted as an undelivered answer.
+- Test: `cc721.spec.js`. Confirmed (fake agent).
+
+### F20. Two quick taps on Stop start the reply again
+**Fixed (decision 721).**
+
+- Severity: medium
+- Steps: Tap Stop twice within 0.3 s.
+- Expected: It stops.
+- Actual: The second tap is ▶▶ and the reply goes on.
+- Cause: the guard against a double tap (709) did not count the tap that stops.
+- Test: `cc721.spec.js`. Confirmed (fake agent).
+
+### F21. Two chats start the bridge twice
+**Fixed (decision 721).**
+
+- Severity: medium
+- Steps: The bridge is gone, two chats send, and the look at Linux takes seconds.
+- Expected: It is started once.
+- Actual: The second start ends the first chat's reply.
+- Cause: `ensure` (src/app/claudecode-ui.js) did not look again after the slow answer.
+- Test: `cc721.spec.js`. Confirmed (fake agent).
+
+### F22. A message sent while its session is still being loaded gets no answer
+**Fixed (decision 721).**
+
+- Severity: high
+- Steps: The next message loads the session (F15); Stop, or two minutes go by; the message goes over `session/resume`.
+- Expected: Its answer.
+- Actual: An empty reply, no error.
+- Cause: what comes during a `session/load` is dropped as history, and the load still ran beside the resume. One load runs at a time, resume waits for it, and the two minutes count from the last piece of history that came.
+- Test: `cc721.spec.js`. Confirmed (stand-ins).
+
+### F23. Hidden, and told all the same
+**Fixed (decision 721).**
+
+- Severity: medium
+- Steps: A message is stopped before it goes, or a `!command` ends; hide it; send another one.
+- Expected: It is not told.
+- Actual: It goes along with the next message.
+- Cause: what goes along did not look at `hidden`.
+- Test: `cc721.spec.js`. Confirmed (stand-ins).
+
+### F24. A connection let go of ends the tasks of the one after it
+**Fixed (decision 721).**
+
+- Severity: low
+- Steps: The bridge does not answer, Linux is asked why, meanwhile it is started again.
+- Expected: The new connection's tasks go on.
+- Actual: The old one's end comes late and ends them. Seen in the client alone, not in the app.
+- Cause: `fail` (src/acp.js) spoke for a closed client; `onClose` did not look whose end it was.
+- Test: `acpclose.test.js`. Confirmed (stand-ins).
+
+### F25. An install counts as ended after one look without an answer
+**Fixed (decision 721).**
+
+- Severity: medium
+- Steps: Linux is busy during an install, one look gets nothing.
+- Expected: It is followed on.
+- Actual: The card says "Not installed yet." while the install runs.
+- Cause: `follow` (src/app/claudecode-ui.js); as Codex and Antigravity in decision 723.
+- Test: `claudecode.spec.js`. Confirmed (stand-ins).
+
+### F26. /compact after a !command compacts nothing
+**Fixed (decision 731).** Severity: medium. The command's output (or a message that was stopped before it went) was put in front of it, so it was a plain message. It goes alone now; what waits to be told goes with the message after it.
+
+### F27. After the app was closed while Claude Code went on by itself, the next message sends the whole chat again
+**Fixed (decision 731).** Severity: medium (it costs the whole chat). As F1, for a turn it took by itself.
+
+### F28. A quiet check that found nothing stays in the chat and notifies
+**Fixed (decision 731).** Severity: low. Only when the app had put its own note ("a new session: …") in front of the answer. Codex and Antigravity too.
+
 ## Not covered
+- A session that sends nothing at all for four minutes while it is loaded: after that a new one gets the whole chat, as before.
+- Decision 721 left out: chat files against Linux files, the continue-later timer after a usage limit, a changed clock, and “Undo file changes” (Claude Code replies have none, whether the app was closed or not).
 - The real Claude Code, its adapter and a phone. The fake agent does what the code and the older tests say the adapter does.
 - Install, update and sign-in, and the memory report: read only.
 - A slow or lost connection to the bridge (requests that hang), and a full disk in Linux.
 - A closed session left in the list when closing is slow (`closeSession` in src/acp.js, about l.318): read, looks possible, my try did not hit it.
-- Groups on Claude Code, background jobs and the `claude_code` task: read only, no new tries.
+- Background jobs and the `claude_code` task: read only, no new tries. A background result in a locked chat, and renamed or linked files: read only or not looked at (decision 731).
 - Permission questions in a temporary chat, or answered from the notification: the older `ccnotify.spec.js` is there, no new tries.
 - The older cc*.spec.js files were not all run again; only `ccresume.spec.js:119` was (5 of 5 passed).
 - src/ccskills.js, src/claudeplugin.js and src/bridge.js were looked at only in part, with no tries.

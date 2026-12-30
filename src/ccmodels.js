@@ -37,11 +37,30 @@ export function readConfig(configOptions) {
   };
 }
 
-/** The model list kept between app runs: what the last session offered, and which effort levels each model had. */
-export function mergeModelCache(cache, configOptions, { own = true } = {}) {
+/** "claude-opus-5-5" → "Opus 5.5", "mythos" → "Mythos": a name for a model that Claude Code itself gave none. */
+export function ccNameOf(value) {
+  const v = String(value || '');
+  const m = /^(?:claude-)?([a-z]+)(?:-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?)?(\[1m\])?$/.exec(v);
+  return m ? m[1][0].toUpperCase() + m[1].slice(1) + (m[2] ? ` ${m[2]}${m[3] ? '.' + m[3] : ''}` : '') + (m[4] ? ' (1M)' : '') : v;
+}
+/** Decision 736: a chat's model asked for by name is listed under its bare id, as long as it runs. */
+const bare = (m) => m.name === m.value && m.value !== 'default';
+
+/**
+ * The model list kept between app runs: what the last session offered, and which effort levels each model had.
+ * keep (Claude Code): what it offered before and does not now stays in `lost` (keptModels says when that is shown).
+ */
+export function mergeModelCache(cache, configOptions, { own = true, keep = false } = {}) {
   const cfg = readConfig(configOptions);
   const out = { models: cache?.models || [], effort: { ...(cache?.effort || {}) }, at: cache?.at || 0 };
   if (cfg.models.length) out.models = cfg.models;
+  if (keep) {
+    const before = [...(cache?.models || []), ...(cache?.lost || [])];
+    out.models = out.models.map((m) => (bare(m) ? before.find((b) => b.value === m.value && !bare(b)) || { ...m, name: ccNameOf(m.value) } : m));
+    const lost = before.filter((b, i) => b.value !== 'default' && !out.models.some((m) => m.value === b.value) && before.findIndex((x) => x.value === b.value) === i);
+    if (lost.length) out.lost = lost.slice(0, 20);
+    if (cache?.refused?.length) out.refused = cache.refused;
+  }
   if (cfg.model) {
     out.effort[cfg.model] = cfg.effort ? cfg.effort.levels : [];
   }
@@ -50,6 +69,31 @@ export function mergeModelCache(cache, configOptions, { own = true } = {}) {
   if (current) out.current = current;
   if (cfg.models.length || cfg.model) out.at = Date.now();
   return out;
+}
+
+/**
+ * Settings with which Claude Code fetches no feature flags, and then lists only the models built into it, not the ones
+ * Anthropic's list has for your plan (decision 736). The first two count with any value, also "0" (Claude Code's own
+ * documentation); the others only when they say yes. env: { name: value } → the name of the first one set, or ''.
+ */
+export const QUIET = { DISABLE_TELEMETRY: 1, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: 1, DO_NOT_TRACK: 0, CLAUDE_CODE_DISABLE_FEATURE_FLAGS: 0, DISABLE_GROWTHBOOK: 0 };
+export const quietIn = (env) => Object.keys(QUIET).find((k) => (QUIET[k] ? String(env?.[k] ?? '') : /^(1|true|yes|on)$/i.test(env?.[k] ?? ''))) || '';
+/**
+ * The models Claude Code offered here before and leaves out now: shown only while such a setting is why (`quiet`); without
+ * one, its list is right as it is. more: values known in other ways (favourites). Not the ones it refused by name, nor
+ * one it lists under another value.
+ */
+export function keptModels(cache, more = []) {
+  const listed = cache?.models || [];
+  if (!listed.length) return [];
+  const seen = new Map((cache.lost || []).map((m) => [m.value, m]));
+  for (const v of [...Object.keys(cache.effort || {}), ...more]) if (v !== 'default' && !seen.has(v)) seen.set(v, { value: v, name: ccNameOf(v) });
+  return [...seen.values()].filter((m) => !cache.refused?.includes(m.value) && !listed.some((x) => x.value === m.value || x.name === m.name));
+}
+/** Why the list is shorter, for the picker. quiet: { name, where: 'settings' | 'app' | 'env' }; kept: how many are still shown. */
+export function quietText(quiet, kept = 0) {
+  const where = { settings: 'in Claude Code’s settings.json', app: 'in your saved variables' }[quiet.where] || 'in Linux';
+  return `${quiet.name} is set ${where}, so Claude Code lists only the models built into it. ${kept ? 'The ones it leaves out are still here and are asked for by name.' : 'Others of your plan may be missing.'}`;
 }
 
 /** The picker's entries: Chronicle model objects (not in state.models – helpers and fallbacks never pick them). */
@@ -64,6 +108,7 @@ export function ccModelEntries(cache) {
       source: 'claudecode',
       ...(o.description ? { description: o.description } : {}),
       ...(o.placeholder ? { placeholder: true } : {}),
+      ...(o.kept ? { kept: true } : {}),
       capabilities: { reasoning: { supported: levels.length > 0, effort: levels } },
     };
   });
@@ -91,12 +136,20 @@ export function mapEffort(want, effort) {
   return best || (effort.hasDefault ? 'default' : null);
 }
 
-/** What to send so the session runs `model`: [configId, value] or null (already, or not offered). */
-export function modelStep(configOptions, model) {
+/**
+ * What to send so the session runs `model`: [configId, value] or null (already, or not offered).
+ * byName: also one that is not in the list – Claude Code runs models it does not list, and says no itself (decision 736).
+ */
+export function modelStep(configOptions, model, { byName = false } = {}) {
   if (!model) return null;
   const cfg = readConfig(configOptions);
   if (!cfg.models.length || cfg.model === model) return null;
-  return cfg.models.some((o) => o.value === model) ? ['model', model] : null;
+  return (byName && model !== 'default') || cfg.models.some((o) => o.value === model) ? ['model', model] : null;
+}
+/** Does the session run `model`, maybe under another value ("claude-fable-5-2" is listed as "fable", named Fable 5.2)? */
+export function runsModel(configOptions, model, name = ccNameOf(model)) {
+  const cfg = readConfig(configOptions);
+  return cfg.model === model || (cfg.model !== 'default' && cfg.models.find((o) => o.value === cfg.model)?.name === name);
 }
 /** …and the effort step after it (checked against the options as the model step left them). */
 export function effortStep(configOptions, want) {

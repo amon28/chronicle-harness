@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const db = vi.hoisted(() => ({ m: new Map() }));
 vi.mock('../../src/store.js', () => ({
+  chatsHeld: () => false,
   pics: {
     keys: async () => [...db.m.keys()],
     get: async (id) => db.m.get(id) || null,
@@ -11,7 +12,7 @@ vi.mock('../../src/store.js', () => ({
     remove: async (id) => void db.m.delete(id),
   },
 }));
-const { externalizePics, hasInlinePics, isPicRef, picDataUrl, picRefsIn, picSlots, storePic, sweepPics, withPicData, MIN_SIZE, picIdOk } = await import('../../src/picstore.js');
+const { externalizePics, hasInlinePics, isPicRef, picSrc, releasePicUrls, picDataUrl, picRefsIn, picSlots, storePic, sweepPics, withPicData, MIN_SIZE, picIdOk } = await import('../../src/picstore.js');
 
 // a picture as the image engine gives it: a JPEG data URL of some size
 const pic = (seed, n = 6000) => `data:image/jpeg;base64,${btoa(String.fromCharCode(...Array.from({ length: n }, (_, i) => (i * seed) % 256)))}`;
@@ -74,5 +75,49 @@ describe('pictures kept apart from their chat', () => {
   });
   it('a reference whose picture is gone reads as nothing', async () => {
     expect(await picDataUrl('ocmpic:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.jpg')).toBe('');
+  });
+
+  // counted: addresses made minus addresses let go (a picture stays in memory until its address is let go)
+  describe('the addresses of the pictures on screen', () => {
+    const live = new Set();
+    let made = 0;
+    beforeEach(() => {
+      releasePicUrls();
+      live.clear();
+      made = 0;
+      vi.spyOn(URL, 'createObjectURL').mockImplementation(() => (live.add('blob:' + ++made), 'blob:' + made));
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation((u) => void live.delete(u));
+      return () => vi.restoreAllMocks();
+    });
+    it('two askers at once share one address; chat after chat nothing piles up', async () => {
+      const ref = await storePic(pic(21));
+      for (let i = 0; i < 10; i++) {
+        const [a, b] = await Promise.all([picSrc(ref), picSrc(ref)]);
+        expect(a).toBe(b);
+        expect(await picSrc(ref)).toBe(a);
+        expect(live.size).toBe(1);
+        releasePicUrls();
+        expect(live.size).toBe(0);
+      }
+      expect(made).toBe(10);
+    });
+    it('still being read when the chat changes: the address works, and goes with the next chat', async () => {
+      const ref = await storePic(pic(22));
+      const p = picSrc(ref); // the new chat asks first, then the old one's are let go
+      releasePicUrls();
+      const u = await p;
+      expect(live.has(u)).toBe(true);
+      expect(await picSrc(ref)).toBe(u);
+      releasePicUrls();
+      expect(live.size).toBe(0);
+    });
+    it('a missing picture is looked for again the next time', async () => {
+      const ref = await storePic(pic(23));
+      const blob = db.m.get(ref.slice(7));
+      db.m.clear();
+      expect(await Promise.all([picSrc(ref), picSrc(ref)])).toEqual(['', '']);
+      db.m.set(ref.slice(7), blob);
+      expect(await picSrc(ref)).toMatch(/^blob:/);
+    });
   });
 });

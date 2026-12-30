@@ -99,6 +99,7 @@ test.describe('skill upkeep', () => {
     await expect(app.locator('.skill-away > summary')).toContainText('Put away – 1');
     await expect(app.locator('#askill-count')).toContainText('1 put away');
     await app.reload();
+    await app.waitForSelector('body[data-ready="1"]'); // a tap on Send before that does nothing (the words stay in the box)
     await send(app, 'hello');
     await waitIdle(app);
     expect(JSON.stringify((await lastRequest(request)).messages)).not.toContain('meeting-notes');

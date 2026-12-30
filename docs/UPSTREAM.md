@@ -3,7 +3,7 @@
 Checked 2026-12-04 by `node scripts/upstream.mjs --write` (decision 327). Each pin is read from the file in the last
 column. A newer version is not taken by itself: it needs its own hash, the gate and a phone test.
 
-**3** newer version · **1** new files · **1** check by hand · **6** takes the newest · **82** up to date
+**3** newer version · **1** new files · **1** check by hand · **5** takes the newest · **83** up to date
 
 ## Engines and native code
 
@@ -11,7 +11,7 @@ column. A newer version is not taken by itself: it needs its own hash, the gate 
 |---|---|---|---|---|---|
 | [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) | GGUF text engine (CPU, Adreno OpenCL) | b12973 | b12977 | newer version – 2 newer | scripts/fetch-llama.sh |
 | [Qualcomm AI Runtime (QNN headers)](https://softwarecenter.qualcomm.com/catalog/item/Qualcomm_AI_Runtime_Community) | building the Anima Turbo engine | 2.51.0.260929 |  | check by hand – Qualcomm has no public version list; it must match the runtime local-dream ships | scripts/fetch-qnn.sh |
-| [proot, libtalloc, libandroid-shmem (Termux)](https://github.com/termux/termux-packages) | the Linux shell (Claude Code, Python) | not pinned | 5.1.107.104 / 2.5.0 / 0.7 | takes the newest – each build fetches the newest | scripts/fetch-proot.sh |
+| [proot, libtalloc, libandroid-shmem (Termux)](https://github.com/termux/termux-packages) | the Linux shell (Claude Code, Python) | 5.1.107.105 / 2.6.0 / 0.7 | 5.1.107.105 / 2.6.0 / 0.7 | up to date – with a patch (scripts/proot): if the newer one has upstream f19f447, take that part out | scripts/fetch-proot.sh |
 | [com.google.ai.edge.litertlm:litertlm-android](https://github.com/google-ai-edge/LiteRT-LM/releases) | LiteRT-LM text engine | 0.20.1 | 0.20.1 | up to date | android/app/build.gradle |
 | [Khronos OpenCL-Headers](https://github.com/KhronosGroup/OpenCL-Headers/tags) | OpenCL for llama.cpp on the Adreno GPU | v2026.05.29 | v2026.05.29 | up to date | scripts/fetch-llama.sh |
 | [Khronos OpenCL-ICD-Loader](https://github.com/KhronosGroup/OpenCL-ICD-Loader/tags) | OpenCL for llama.cpp on the Adreno GPU | v2026.05.29 | v2026.05.29 | up to date | scripts/fetch-llama.sh |

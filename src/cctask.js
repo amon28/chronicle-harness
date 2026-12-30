@@ -4,7 +4,7 @@
 // runner over an ACP client (session, model/effort, progress, permission questions, cancel, close), and the result.
 // The other direction (Claude Code calling Chronicle's models) is cctools.js crossTools.
 import { readUpdate } from './acp.js';
-import { effortStep, modelStep, readConfig } from './ccmodels.js';
+import { effortStep, modelStep, readConfig, runsModel } from './ccmodels.js';
 
 export const TOOL = 'claude_code';
 /**
@@ -161,7 +161,10 @@ export async function runClaudeCodeTask({ client, watch, permit, ask, cwd = '/ro
     // the model asked for, then the effort (checked against the options as the model step left them)
     // a model that is not offered is refused, not quietly swapped for the default: the caller would never know
     const offered = readConfig(client.configs?.get(sid)).models.map((m) => m.value);
-    if (model && !offered.includes(model)) throw new Error(offered.length ? `${name} has no model "${model}" – use one of: ${offered.join(', ')}, or leave model out` : `${name} did not offer a model list, so "${model}" cannot be set – leave model out`);
+    // (Claude Code also runs models it does not list: asked for by name, and it says itself when it has none – decision 736)
+    const byName = !!model && offered.length > 0 && !offered.includes(model) && name === CLAUDE.name;
+    if (byName) await client.setConfigOption(sid, 'model', model).catch((e) => { if (e?.code !== -32602) throw e; });
+    if (model && !offered.includes(model) && !(byName && runsModel(client.configs?.get(sid), model))) throw new Error(offered.length ? `${name} has no model "${model}" – use one of: ${offered.join(', ')}, or leave model out` : `${name} did not offer a model list, so "${model}" cannot be set – leave model out`);
     const step = modelStep(client.configs?.get(sid), model);
     if (step) await client.setConfigOption(sid, ...step);
     const eff = effort ? effortStep(client.configs?.get(sid), effort) : null;

@@ -8,9 +8,8 @@ import { btwMessages, sideAsMessages, sideMayUse, sideQuote } from '../sidequest
 import { QUOTE_MAX } from '../quotes.js';
 import { runSubagent } from '../subagent.js';
 import { renderAttachments } from './composer.js';
-import { $, convIsRp, el, hooks, isGroup, renderMarkdown, state, toast, toolsOn } from './core.js';
+import { $, convIsRp, el, hooks, isGroup, picturesUnsure, renderMarkdown, state, toast, toolsOn } from './core.js';
 import { apiMessages } from './engine.js';
-import { wsMem } from './extras.js';
 
 const MAX_STEPS = 8; // rounds of look-ups for one question
 const open = new Map(); // chat id → its side chat: { conv, thread, node, busy }. It lasts until × or the app closes
@@ -105,7 +104,7 @@ async function asChat(s) {
       c.messages.push(...sideAsMessages(thread, { model, personaId: conv.personaId }));
       c.forkOf.at = c.messages.length - 1;
     },
-  });
+  }).catch((e) => toast(`Not forked: ${e.message}`, 6000));
   if (!copy) return;
   close(s);
   toast('The side chat is a chat of its own now, with a copy of this one before it', 4500);
@@ -150,7 +149,7 @@ async function ask(s, q, quote = '') {
     const agent = !cc && toolsOn(conv) && state.models.find((x) => x.id === model)?.capabilities?.tools?.supported !== false;
     tools = cc ? null : await hooks.sideTools?.(conv, model).catch(() => null); // no tools is still an answer
     // building the prompt must not move anything the real reply keeps (a card's variables, the lore timers, the window)
-    const history = onlyLooking(conv, state.settings, () => apiMessages(conv, { agent, wsCount: Object.keys(wsMem.get(conv.id)?.files || {}).length, modelId: model }));
+    const history = onlyLooking(conv, state.settings, () => apiMessages(conv, { agent, modelId: model, aside: true }));
     let text = '';
     const r = await runSubagent({
       start: btwMessages(history, item.q, { before, tools: !!tools }),
@@ -172,7 +171,7 @@ async function ask(s, q, quote = '') {
           let content = '';
           let reasoning = '';
           let toolCalls = null;
-          const h = streamChat(state.settings, { model, messages: req.messages, tools: req.tools, sessionId: conv.id + '-btw', temperature: 0.3, kind: 'helper' }, {
+          const h = streamChat(state.settings, { model, messages: req.messages, tools: req.tools, sessionId: conv.id + '-btw', temperature: 0.3, kind: 'helper', notePictures: picturesUnsure }, {
             onContent: (t) => {
               content += t;
               text += t;

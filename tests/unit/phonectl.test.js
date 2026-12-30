@@ -76,6 +76,20 @@ describe('phone status & controls', () => {
     expect(formatStatus({ storage: { freeBytes: 512e6, totalBytes: 32e9 } }, ['storage'])).toBe('Storage: 512 MB free of 32.0 GB');
   });
 
+  it("the battery gauge's own numbers, only those the phone has", () => {
+    const line = (o) => formatStatus({ battery: { percent: 63, status: 'discharging', ...o } }, ['battery']);
+    expect(line({ powerSave: false, chargeMicroAh: 3123456, currentMicroA: -412345, milliVolts: 3907 })).toBe('Battery 63 %, on battery, power saving off, charge counter 3123.5 mAh, current -412 mA, 3.91 V');
+    // two readings 1 mAh apart are told apart
+    expect(line({ chargeMicroAh: 3122456 })).toBe('Battery 63 %, on battery, charge counter 3122.5 mAh');
+    // a small current, or a phone that counts in mA, does not read as none
+    expect(line({ currentMicroA: 412 })).toBe('Battery 63 %, on battery, current 0.4 mA');
+    expect(line({ milliVolts: 3907 })).toBe('Battery 63 %, on battery, 3.91 V');
+    // none, or an answer that is no number: the line as it was
+    expect(line({})).toBe('Battery 63 %, on battery');
+    expect(line({ chargeMicroAh: 0, currentMicroA: 0, milliVolts: 0 })).toBe('Battery 63 %, on battery');
+    expect(line({ chargeMicroAh: -2147483648, currentMicroA: null, milliVolts: '3907' })).toBe('Battery 63 %, on battery');
+  });
+
   it('phone_status needs no question, also where nobody can be asked', async () => {
     const s = setup({ ask: null });
     const r = await s.run('phone_status', {});

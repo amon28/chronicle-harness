@@ -189,7 +189,12 @@ export async function runDelegate(args, ctx) {
     ctx.onStatus?.(`Helper · step ${Math.max(0, at) + 1}: ${s.name}${s.label ? ' ' + s.label.slice(0, 40) : ''}`);
   };
   const persona = as ? { system: as.system, systemLabel: as.label, model: args.model || as.model, allow: as.allow, label: as.name, ...(as.noTools ? { mode: 'none' } : {}) } : {};
-  const r = await ctx.delegate(prompt, ctx.signal, { mode, maxSteps, onStep, ...(args.model ? { model: String(args.model) } : {}), ...(named ? { system: named.prompt, model: named.model || args.model, allow: named.allow, label: named.name } : {}), ...persona });
+  let noTools = '';
+  const r = await ctx.delegate(prompt, ctx.signal, { mode, maxSteps, onStep, ...(args.model ? { model: String(args.model) } : {}), ...(named ? { system: named.prompt, model: named.model || args.model, allow: named.allow, label: named.name } : {}), ...persona }).catch((e) => {
+    if (!named || !e?.noTools) throw e;
+    noTools = e.noTools; // its file asks for tools, whatever "tools" says here
+  });
+  if (noTools) return { ok: false, result: `${noTools} The agent ${named.name} asks for tools in its own file. Do the job yourself, or leave "agent" out and call again with tools "none" and the text it needs in the task. Use another model only if the user asked for one.`, display: { error: 'the helper model has no tools' } };
   const steps = r.steps || [];
   const notes = [];
   if (r.modelId || r.model) notes.push(`helper model: ${r.modelId || r.model}`); // which model really did the work

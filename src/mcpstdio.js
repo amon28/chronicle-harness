@@ -55,11 +55,11 @@ export async function health(server) {
 }
 
 const starting = new Map();
-const started = new Set(); // servers whose bridge this run of the app started (decision 505)
+const started = new Set(); // servers whose bridge this run of the app started (decision 505) or found running
 const killCmd = (server) => [bridgePort(server), oldBridgePort(server)].map((p) => `pkill -f ${q(`mcp-bridge --port ${p} `)} 2>/dev/null`).join('; ') + '; true';
 /**
  * A stdio server removed or switched off (decision 505): its bridge and program were left running in Linux. Stopped
- * when this run of the app started it – Linux is not started just for this.
+ * when this run of the app started or used it – Linux is not started just for this.
  */
 export async function stopBridge(server, { exec = runShell } = {}) {
   if (!isStdio(server) || !started.has(server.id)) return;
@@ -68,9 +68,12 @@ export async function stopBridge(server, { exec = runShell } = {}) {
 }
 /** Make sure the bridge for this server is up (start it, or start it again after the app or the server stopped). */
 export function ensureBridge(server, { exec = runShell, wait = 60000 } = {}) {
-  if (starting.has(server.id)) return starting.get(server.id);
+  const as = JSON.stringify([server.command, server.bridgeSecret]);
+  const now = starting.get(server.id);
+  if (now?.as === as) return now.job;
   const job = (async () => {
-    if ((await health(server)) === 'up') return;
+    await now?.job.catch(() => {}); // its command was changed while it was starting (decision 723)
+    if ((await health(server)) === 'up') return void started.add(server.id); // from before the app was opened again: it is stopped like the others (723)
     if (!globalThis.__ocmShell && !canUseShell()) throw new Error(`${server.name}: stdio servers need the built-in Linux (Settings › Connections › Linux terminal)`);
     await ensureShellToolkit('mcp').catch(() => {});
     started.add(server.id);
@@ -85,7 +88,7 @@ export function ensureBridge(server, { exec = runShell, wait = 60000 } = {}) {
       }
       await new Promise((r) => setTimeout(r, 700));
     }
-  })().finally(() => starting.delete(server.id));
-  starting.set(server.id, job);
+  })().finally(() => starting.get(server.id)?.job === job && starting.delete(server.id));
+  starting.set(server.id, { as, job });
   return job;
 }

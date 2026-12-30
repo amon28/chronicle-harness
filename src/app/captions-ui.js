@@ -9,6 +9,7 @@ import {
   putTranslation, quickEffort, rememberCaptions, sameTongue, setTranslation, startCaptions, stopCaptions, translationFigures,
 } from '../captions.js';
 import { isLocalModel } from '../localllm.js';
+import { modelAsked, modelFreed, modelReady } from '../modellog.js';
 import { canCallModel } from '../models.js';
 import { transcripts } from '../store.js';
 import { chooseOne, confirmSheet } from './choose.js';
@@ -42,7 +43,7 @@ async function save() {
   saver = null;
   if (!saving()) return;
   const done = !running();
-  const r = captionRecord({ began: now.began, heard: now.heard, lines: kept.values(), tr, to: target(), trModel: trModel(), model: model()?.id, done });
+  const r = captionRecord({ began: now.began, heard: now.heard, lines: kept.values(), tr, older, to: target(), trModel: trModel(), model: model()?.id, done });
   try {
     if (r) await transcripts.put(r);
     if (!done) return;
@@ -66,11 +67,24 @@ function fresh() {
   clearTimeout(saver);
   saver = null;
   forget();
+  older = new Map();
   problem = '';
 }
 /** The service's status. Another run began, perhaps from the tile: this page starts anew. */
+// for the model log: the speech model of the live captions, loaded and let go by their service
+let capLoad = null;
+function noteModel(s) {
+  if (!s.phase || s.phase === 'off') {
+    if (capLoad) modelFreed('speech', s.ended ? `the live captions ended: ${s.ended}` : 'the live captions were stopped');
+    capLoad = null;
+  } else {
+    capLoad ||= modelAsked({ kind: 'speech', model: model()?.name, why: 'live captions' });
+    if (s.phase === 'on') modelReady(capLoad);
+  }
+}
 function take(s) {
   if (!s) return;
+  noteModel(s);
   if (now && s.began !== now.began) {
     fresh();
     hooks.readStop?.(); // a chat being read aloud would be written too
@@ -84,7 +98,8 @@ const trModel = () => pref('capTrModel') || pref('asrTrModel') || state.settings
 const boxMode = () => (!target() ? 0 : pref('capBoth') ? 2 : 1);
 const translating = () => running() && !!target();
 const SLOW_MS = 20000; // a line nobody waits for any more
-let tr = new Map(); // line number → { of, out }
+let tr = new Map(); // line number → { of, out, to: the language, model }
+let older = new Map(); // the same, from before the language was switched off or changed: for the kept text alone
 let asked = new Map(); // line number → { handle, done } being translated
 let took = []; // ms of the last ones
 let fails = 0;
@@ -105,6 +120,11 @@ function dropAsked() {
 }
 function forget() {
   dropAsked();
+  for (const [n, t] of tr) {
+    if (!t.to || !t.out) continue;
+    older.delete(n); // the newest last
+    older.set(n, t);
+  }
   tr = new Map();
   took = [];
 }
@@ -154,7 +174,7 @@ async function translate(line, model, to) {
       if (!out) throw new Error('the model sent nothing');
       took = [...took, Date.now() - t0].slice(-10);
     }
-    tr.set(line.n, { of: line.text, out });
+    tr.set(line.n, { of: line.text, out, to, model });
     fails = 0;
     say('');
     putTranslation({ n: line.n, of: line.text, out }).catch(() => {});
@@ -274,7 +294,8 @@ async function read() {
     if (now?.began !== run) again = true; // of the run before: not these
     else {
       if (r.count <= from) fresh(); // a new run began
-      if (!met) for (const l of r.lines || []) if (l.out) tr.set(l.n, { of: l.of, out: l.out }); // made before the app was opened anew
+      // made before the app was opened anew; switched off since: for the kept text alone, as when it stays open
+      if (!met) for (const l of r.lines || []) if (l.out) (target() ? tr : older).set(l.n, { of: l.of, out: l.out, to: target() || pref('capToWas') || '', model: trModel() });
       met = true;
       lines = lines.filter((l) => l.n < from && l.n >= (r.first || 0)).concat(r.lines || []);
       for (const l of r.lines || []) kept.set(l.n, l);
@@ -338,7 +359,12 @@ $('#cap-tile-add').onclick = async () => {
 };
 $('#cap-models').onclick = $('#cap-get-model').onclick = () => $('#asr-models').click();
 $('#cap-copy').onclick = () => copyText(captionText(lines, tr));
-$('#cap-to').onchange = (e) => (setPref('capTo', e.target.value), setPref('capTrModel', $('#cap-tr-model').value), changed(true));
+$('#cap-to').onchange = (e) => {
+  if (target()) setPref('capToWas', target()); // the service still has lines in it
+  setPref('capTo', e.target.value);
+  setPref('capTrModel', $('#cap-tr-model').value);
+  changed(true);
+};
 $('#cap-tr-model').onchange = (e) => (setPref('capTrModel', e.target.value), dropAsked(), changed());
 $('#cap-both').onchange = (e) => (setPref('capBoth', e.target.checked), changed());
 

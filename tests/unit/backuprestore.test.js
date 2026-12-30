@@ -8,7 +8,7 @@ const db = vi.hoisted(() => {
     return { m, all: async () => [...m.values()], get: async (id) => m.get(id) ?? null, put: async (x) => void m.set(x.id, x), remove: async (id) => void m.delete(id), clear: async () => m.clear(), ids: async () => [...m.keys()], keys: async () => [...m.keys()] };
   };
   const pm = new Map();
-  return { conversations: table(), workspaces: table(), art: { ...table(), read: async () => null }, pics: { m: pm, keys: async () => [...pm.keys()], get: async (id) => pm.get(id) || null, put: async (id, b) => void pm.set(id, b), remove: async (id) => void pm.delete(id) } };
+  return { liveReplies: { remove: async () => {}, all: async () => [] }, mergeMark: { put: async () => {} }, phoneReviews: { removeAll: async () => {} }, vectors: { remove: async () => {} }, gitData: { remove: async () => {} }, kvMove: { keys: async () => [] }, conversations: table(), workspaces: table(), art: { ...table(), read: async () => null }, pics: { m: pm, keys: async () => [...pm.keys()], get: async (id) => pm.get(id) || null, put: async (id, b) => void pm.set(id, b), remove: async (id) => void pm.delete(id) } };
 });
 vi.mock('../../src/store.js', () => db);
 
@@ -158,4 +158,10 @@ describe('keys for agents in a backup', () => {
       expect(keys.find((k) => k.name === 'maps')).toBeTruthy();
       expect(keys.filter((k) => k.value)).toEqual([mine]);
     });
+  // decision 709: the lookup by name does not mind capitals, so the backup's empty one was found before this phone's
+  it('one of the same name in other letters does not hide this phone’s', async () => {
+    const other = [{ ...mine, id: 'k9', name: 'Weather', value: '' }];
+    const r = await applyBackup({ data: { settings: { agentKeys: other }, agentKeys: other, conversations: [] }, ws: new Map() }, 'replace', { agentKeys: [mine] });
+    expect((r.settings || r).agentKeys).toEqual([mine]);
+  });
 });

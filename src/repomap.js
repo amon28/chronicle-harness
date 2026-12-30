@@ -27,7 +27,7 @@ const LANGS = [
 const SKIP = /(^|\/)(node_modules|\.git|dist|build|\.out|__pycache__|\.venv|venv|target|vendor|\.next|coverage)(\/|$)|\.min\.(js|css)$|\.(lock)$|package-lock\.json$/;
 
 /** → { text, files } — files: how many were outlined. textOf(path) → string or null. */
-export function repoMap(paths, textOf, { maxFiles = 200, maxPerFile = 40, maxChars = 24000 } = {}) {
+export function repoMap(paths, textOf, { maxFiles = 200, maxPerFile = 40, maxChars = 24000, hide = (x) => x } = {}) {
   const out = [];
   let files = 0;
   let others = 0;
@@ -62,7 +62,7 @@ export function repoMap(paths, textOf, { maxFiles = 200, maxPerFile = 40, maxCha
         const m = rx.exec(line);
         if (m) {
           // the signature only: no opening brace, no docstring or comment that starts on the same line
-          const sig = line.trim().replace(/\s*\{\s*$/, '').replace(/(:)\s*(?:'''|\"\"\"|#).*$/, '$1').slice(0, 110);
+          const sig = hide(line.trim()).replace(/\s*\{\s*$/, '').replace(/(:)\s*(?:'''|\"\"\"|#).*$/, '$1').slice(0, 110);
           defs.push(`  ${String(i + 1).padStart(5)}│ ${/^#/.test(m[1]) ? m[1] : sig}`);
           break;
         }

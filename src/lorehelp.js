@@ -1,5 +1,7 @@
 // Lore suggestions: after a while a roleplay has introduced people, places, items and rules that are only in the chat.
 // A model reads the chat and proposes lorebook entries; you pick which to keep.
+import { norm } from './livinglore.js';
+
 export const LORE_SYSTEM = `You find lore worth saving from a roleplay, for a lorebook (world info).
 A lorebook entry is a fact sheet that is added to the prompt only when its keywords appear in the chat – so it should be about one specific thing: a named person, a place, a group, an item, an ability, a rule of the world, or a past event that matters again later.
 Rules:
@@ -13,8 +15,6 @@ export function buildLoreRequest({ transcript, existing, charName, userName }) {
   const known = (existing || []).map((e) => `- ${e.name || '(untitled)'}: ${(e.keys || []).join(', ')}`).join('\n') || '(none yet)';
   return `Roleplay between ${charName} and ${userName}.\n\nEXISTING ENTRIES (do not repeat):\n${known}\n\nTHE CHAT:\n${transcript}`;
 }
-
-const norm = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
 /** Model text → clean suggestions, without the ones the lorebook already has. */
 export function parseLoreSuggestions(text, existing = []) {

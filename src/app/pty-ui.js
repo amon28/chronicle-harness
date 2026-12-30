@@ -3,6 +3,7 @@
 import { $, hooks, toast } from './core.js';
 import { canPty, LOGIN_SHELL, onPty, ptyKill, ptyResize, ptyStart, ptyWrite } from '../shell.js';
 import { KEYS, withMods } from '../ptykeys.js';
+import { bytesFromB64 } from '../bytes64.js';
 
 const ID = 'fullterm';
 let term = null;
@@ -36,7 +37,7 @@ async function open(cmd = LOGIN_SHELL, title = 'Terminal', { prefill = '' } = {}
   fit.fit();
   off?.();
   off = await onPty(
-    (e) => e.id === ID && term?.write(Uint8Array.from(atob(e.b64), (c) => c.charCodeAt(0))),
+    (e) => e.id === ID && term?.write(bytesFromB64(e.b64)),
     (e) => {
       if (e.id !== ID) return;
       ended = true;

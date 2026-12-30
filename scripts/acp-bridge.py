@@ -61,11 +61,32 @@ log = []  # the agent's messages; log[i] has number first + i
 first = [0]
 acked = [0]  # the furthest cursor any client has read: events before it are never asked for again
 wlock = threading.Lock()
+# a reply is written in many small pieces: instead of one read (a connection and a thread) for each, a read with only
+# pieces is answered no sooner than this many seconds after the answer before it. Pieces that come further apart than
+# that never wait, and anything else is handed over at once. 0: every piece at once, as before
+try:
+    GATHER = float(os.environ.get("ACP_BRIDGE_GATHER") or 0.05)
+except ValueError:
+    GATHER = 0  # "off" and the like
+GATHER_MAX = 50  # that many pieces are worth an answer
+hurry = [0]  # the number after the newest event that must not wait
+said = [0.0]  # when a read was last answered
 RUN = secrets.token_hex(6)  # this run of the bridge: a client that sees another run knows the bridge restarted
+
+
+def piece(msg):
+    """Is this event the next bit of a reply's text or of its thinking?"""
+    try:
+        return msg["method"] == "session/update" and msg["params"]["update"]["sessionUpdate"] in ("agent_message_chunk", "agent_thought_chunk")
+    except (KeyError, TypeError):
+        return False
 
 
 def add(msg):
     with cond:
+        # the first piece after something else goes at once too: a reply does not start later
+        if not (piece(msg) and log and piece(log[-1])):
+            hurry[0] = first[0] + len(log) + 1
         log.append(msg)
         if len(log) > 20000:
             del log[:10000]
@@ -263,6 +284,10 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(200, {"reset": True, "next": first[0] + len(log), "run": RUN})
             if first[0] + len(log) <= since:
                 cond.wait(25)
+            if GATHER > 0 and first[0] + len(log) > since:
+                # only pieces are waiting: the rest of the moment for more of them, over as soon as there is anything else
+                cond.wait_for(lambda: hurry[0] > since or first[0] + len(log) - since >= GATHER_MAX, max(0, said[0] + GATHER - time.monotonic()))
+                said[0] = time.monotonic()
             # the trim runs before start is computed: next is built from the trimmed first, so a read is never
             # answered with a cursor past events the reader was never given
             acked[0] = max(acked[0], since)

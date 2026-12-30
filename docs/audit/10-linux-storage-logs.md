@@ -1,7 +1,7 @@
 # 10. Linux: shell tool, terminal, setup, files, workspace manager, error log, timings, update check, memory report
-Tested: 24 December 2026, on the app as of decision 649 (the code lines named below are of that day). What stands under Findings was fixed in decision 650; “odd” rows are as they were, unless they say fixed.
+Tested: 24 December 2026, on the app as of decision 649 (the code lines named below are of that day). What stands under Findings was fixed in decision 650; “odd” rows are as they were, unless they say fixed. Gone through again on 28 December 2026 (decision 717, rows 23 to 40, F9 to F15): Linux broken off half-way, Storage, backups in a folder, logs, a damaged database.
 
-Files: src/shell.js, src/shellfs.js, src/jobs.js, src/linuxfiles.js, src/app/terminal-ui.js, src/app/pty-ui.js, src/app/wsmanager.js, src/app/wspath.js, src/app/extras.js (file viewer, update check), src/errorlog.js, src/app/errlog-ui.js, src/perf.js, src/app/perf-ui.js, src/memreport.js, src/ccupdate.js, src/app/engine.js (inspector, linuxTop), src/app/storage-ui.js (Linux rows), android ShellPlugin.java and FolderPlugin.java (read only), src/selftest.js, src/perfsim.js, src/agentsim.js
+Files: src/shell.js, src/shellfs.js, src/jobs.js, src/linuxfiles.js, src/app/terminal-ui.js, src/app/pty-ui.js, src/app/wsmanager.js, src/app/wspath.js, src/app/extras.js (file viewer, update check), src/errorlog.js, src/app/errlog-ui.js, src/perf.js, src/app/perf-ui.js, src/memreport.js, src/ccupdate.js, src/app/engine.js (inspector, linuxTop), src/app/storage-ui.js (Linux rows), src/app/lostdata.js, android LinuxSwap.java, ShellPlugin.java and FolderPlugin.java (read only), src/selftest.js, src/perfsim.js, src/agentsim.js
 
 ## What each thing does
 | Control | Where | What it does |
@@ -48,6 +48,7 @@ Files: src/shell.js, src/shellfs.js, src/jobs.js, src/linuxfiles.js, src/app/ter
 | `insp-copy` | inspector | copies the request body as JSON (no headers) |
 | `insp-expand` | inspector | unfolds or folds every message |
 | "Remove Linux entirely…", Linux rows | Settings › Storage | sizes of Linux and Claude Code's sessions; remove |
+| "What can go?" / "Show everything", "Show N smaller ones" (759) | Settings › Storage, or "Make room" on the notice of a phone that gets too full | the same rows as two lists, biggest first: what can be fetched again, and what is yours |
 
 ## Tried to break
 | # | Feature | What was tried | Result | How we know |
@@ -68,12 +69,30 @@ Files: src/shell.js, src/shellfs.js, src/jobs.js, src/linuxfiles.js, src/app/ter
 | 14 | Error log | locked chat: its name is hidden, but the tool error text is kept, and `doctor` shows the newest 8 to any chat | odd (suspected leak) | read `src/doctor.js:93-97` |
 | 15 | Error log | entries under 400 ms apart keep pushing the write back; it is written when the app goes to the background | odd | read `src/errorlog.js` save |
 | 16 | Timings | traces for send, typing, chat switch, Linux programs | held | test `perf.spec.js` (run) |
-| 17 | Inspector | Expand all, then switch tab: the button still says "Collapse all" | odd (cosmetic) | read `src/app/engine.js` insp-expand |
-| 18 | Update check | release text without "Build #" reads as "You're up to date"; a hung request leaves "Checking…" | odd | read `src/app/extras.js` latestRelease, checkForUpdate |
+| 17 | Inspector | Expand all, then switch tab: the button still says "Collapse all" | fixed (709); was odd (cosmetic) | read `src/app/engine.js` insp-expand |
+| 18 | Update check | release text without "Build #" reads as "You're up to date"; a hung request leaves "Checking…" | fixed (709); was odd | read `src/app/extras.js` latestRelease, checkForUpdate |
 | 19 | Memory report | chat titles of open sessions: temporary chats unnamed, shut locked chats masked; output never stored | held | read `src/app/acp-ui.js:295`, `memreport.test.js` (run) |
 | 20 | Shell tool and jobs | queueing, stop while waiting, timeouts, second shell while a job runs | held | unit `shell*.test.js`, `jobs` (run) |
 | 21 | Real terminal, real proot, Android export | not tried | not tried | needs a phone |
 | 22 | Double tap, two installs at once (Switch to Debian, then Remove) | not tried | not tried | stand-in cannot show what the native side refuses |
+| 23 | Storage › Move | a chat's files whose names look the same on the card (`a:b.txt` and `a_b.txt`, `Notes.md` and `notes.md`, two long ones), and a file called `git-history.zip` | BROKE, fixed (F9) | `linux717.spec.js` |
+| 24 | Storage › Move | a chat whose messages cannot be read | BROKE, fixed (F10) | `linux717.spec.js` |
+| 25 | Storage › Delete | something Android could not delete; a read-only folder (Go's module cache) | BROKE, fixed (F11) | `linux717.spec.js`, `StorageSizeTest`; the read-only folder by hand as another user than root |
+| 26 | Linux install | broken off while it unpacks (closed app, full disk), and between the renames | BROKE, fixed (F12) | `LinuxSwapTest` |
+| 27 | Export everything, Import Linux home, Download of a folder | Android ends Linux half-way; the disk is full | BROKE, fixed (F13) | `movedata.test.js`, `linux717.spec.js` |
+| 28 | Installing in Linux | after an install that was cut off ("dpkg was interrupted") | BROKE, fixed (F14) | `dpkg717.test.js`; the message with a real apt |
+| 29 | Start | the browser part emptied a damaged database | BROKE, fixed (F15) | `linux717.spec.js` |
+| 30 | Start | after Delete all, on a new phone, after Clear data: nothing is said | held | `linux717.spec.js` |
+| 31 | Automatic backups | the folder taken away, a full folder: said, with ✗ in the status | held | read, `autobackup.spec.js` |
+| 32 | Backups | two exports, an export and a restore, two folder downloads at once | held (refused, and said) | read |
+| 33 | Logs | keys in them, their size | held (cleaned; 500 and 200 entries at most) | read |
+| 34 | Shell commands | names with spaces, quotes, newlines, other letters | held | read, `linuxfiles.spec.js` |
+| 35 | Name servers, Faster Linux, chat shells let go (681 to 683, 697 to 704, 710) | the code read again | held | read |
+| 36 | Download of a folder | closed while it packs: the packed copy stays in Linux (`/var/tmp/chronicle-folder`) until the next such download | odd | read |
+| 37 | Linux sheet | the page starts anew (not the app) during an install: the first tools are not fetched | odd | read |
+| 38 | Command box | after the time limit it says the shell was restarted; it is not | odd | read |
+| 39 | Automatic backup | a cloud folder that never answers: this one never ends, and nothing is said | odd | read |
+| 40 | Merge after a lost database | some API keys, model and endpoint choices do not come back by Merge (Restore › Replace brings the choices) | on purpose | read |
 
 Existing tests run: errorlog, perf, terminal, linuxfiles, files614, bigexport, wsmanager specs (40 passed); unit errorlog, linuxfiles, linuxchange614, shell*, memreport, ccupdate, shellfs*, jobs, wspath (311 passed).
 
@@ -119,6 +138,27 @@ Severity: medium. Actual: after an output over 60,000 characters nothing is left
 **Fixed (decision 650).**
 
 Severity: medium. Steps: open a locked chat's folder in Files, switch apps, come back. Expected: shut again. Actual: the list stays, and `openWsFile`, share and download have no lock check. The same after the 1-minute limit of a menu-only open (read). Cause: `hooks.lockChanged` (`src/app/chatlist.js:1152`) does not redraw or leave the scoped folder. Fix: in lockChanged, `scope = null` when that chat is shut, and close its preview. Confirmed.
+
+### F9. Move could lose a file whose name looks like another's on the card.
+**Fixed (decision 717).** The second was written over the first, then both were deleted here. Now it gets a number, and a long name keeps its ending.
+
+### F10. Move wrote an empty file for a chat that could not be read, and deleted the chat.
+**Fixed (decision 717).** It stays, and why is said.
+
+### F11. Storage said "Deleted" for what was still there.
+**Fixed (decision 717).** Android's answer was not looked at. Read-only folders in a chat's Linux folder go now.
+
+### F12. A Linux install that was broken off left an empty /root.
+**Fixed (decision 717).** /root was moved away before unpacking, and the half system stayed (hundreds of MB). Now it unpacks beside the old Linux first (`LinuxSwap.java`), and the next start of the app puts right what was cut off, at every rename: a whole Linux is put in place, never a half one. Files made in a /root since stay as they are; older ones of the same name are in `/root/root-before-…`.
+
+### F13. "⏳ Packing the Linux home folder…" for ever.
+**Fixed (decision 717).** Android had ended Linux, or the disk was too full to write that it had ended. Both are said. The packed file, as big as /root, goes in every case, also after the app was closed. When only the page starts anew, the next start waits for what still runs in Linux, and says how the import of a home folder ended (cut off: /root may be half replaced).
+
+### F14. After an install that was cut off, nothing could be installed in Linux any more.
+**Fixed (decision 717).** The app finishes the cut one first. What the assistant or you type (`apt-get install …`) still gets dpkg's own message, which says what to do.
+
+### F15. A database that Android's browser part emptied: only "No chats yet."
+**Fixed (decision 717).** A mark outside the database (`ocm_hadChats`: how many chats, the backup folder) tells it from an empty app. The newest automatic backup is offered: again at each start until it is merged, you say no, or there are chats; until then, or until you turn them on, no automatic backup is made, and that is said. The backup's settings win over what a fresh start sets by itself. The ancient database (`opencode-mobile`) is not copied in again.
 
 ## Not covered
 - Real proot, the real terminal (vim, htop), Android's export and folder access, all-files access, the update install: need a phone.

@@ -6,6 +6,7 @@
 
 import { unzipSync } from 'fflate';
 import { SCAN_SIDE, looksScanned, pageRanges, scanText } from './scanpdf.js';
+import { b64FromBytes } from './bytes64.js';
 
 export const MAX_FILE_BYTES = 10 * 1024 * 1024; // refuse anything bigger
 export const MAX_ZIP_BYTES = 50 * 1024 * 1024;
@@ -113,11 +114,7 @@ function binaryAttachment(file, bytes) {
   };
 }
 
-const toDataUrl = (bytes, mime) => {
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-  return `data:${mime};base64,${btoa(bin)}`;
-};
+const toDataUrl = (bytes, mime) => `data:${mime};base64,${b64FromBytes(bytes)}`;
 
 /**
  * What the model sees of an attached picture. A small one (pixel art, an icon, a screenshot under the size cap) is

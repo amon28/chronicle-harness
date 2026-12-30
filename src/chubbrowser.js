@@ -8,8 +8,17 @@ export const canBrowseChub = () => !!native || !!globalThis.__ocmChubBrowserTest
 
 export const SITES = { chub: 'Chub', botbooru: 'BotBooru', chararc: 'Character Archive' };
 
+// Decision 746: what comes in lies in a folder of the app until the import is stored, so a download is not lost when
+// Android closes the app in between: { list() → [{ id, name | link, at, tap }], read(id) → base64, done(id) }
+const inbox = native
+  ? { list: async () => (await native.pending())?.items || [], read: async (id) => (await native.read({ id }))?.base64 || '', done: (id) => native.done({ id }) }
+  : null;
+export const cardInbox = () => globalThis.__ocmCardInbox || inbox;
+/** A download ended after the site's screen was closed. */
+export const onLateCard = (fn) => native?.addListener('left', fn);
+
 /**
- * Open the site. Each download (or "Import this page") goes to onItem({ name, base64 } | { link }) while the screen
+ * Open the site. Each download (or "Import this page") goes to onItem({ id, at, tap, name, base64 } | { id, at, tap, link }) while the screen
  * stays open; what onItem returns is shown in the screen's message bar. → { items } – anything that could not be
  * handed over live (handed back when the screen closed).
  */
@@ -36,4 +45,4 @@ export async function browseSite(site = 'chub', onItem = null) {
   }
 }
 
-export const bytesFromBase64 = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+export { bytesFromB64 as bytesFromBase64 } from './bytes64.js';

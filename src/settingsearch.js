@@ -59,6 +59,8 @@ export const SYNONYMS = {
   voice: ['voice', 'read aloud', 'dictation'],
   speech: ['voice', 'read aloud', 'dictation'],
   tts: ['read aloud', 'voice'],
+  elevenlabs: ['voice studio', 'voice'],
+  emotion: ['voice studio', 'act out'],
   microphone: ['dictation', 'voice'],
   lore: ['lorebook'],
   memory: ['memor', 'remember'],

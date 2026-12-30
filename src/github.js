@@ -7,7 +7,7 @@
 // `gh` login, plus the commit name and email. Anything a command prints is scrubbed of it.
 import { pkgInstall } from './pkg.js';
 import { httpRequest } from './api.js';
-import { maskKeys } from './agentkeys.js';
+import { hideGithub, maskKeys } from './agentkeys.js';
 import { sha256Hex } from './hash.js';
 
 // The OAuth App the device flow signs in to (Settings › Connections › GitHub can override it). Not a secret: the
@@ -24,9 +24,9 @@ async function post(url, body) {
   try {
     j = JSON.parse(r.body || '{}');
   } catch {
-    throw new Error(`GitHub answered ${r.status} with something that is not JSON`);
+    throw Object.assign(new Error(`GitHub answered ${r.status} with something that is not JSON`), { status: r.status });
   }
-  if (r.status >= 400 && !j.error) throw new Error(`GitHub answered ${r.status}`);
+  if (r.status >= 400 && !j.error) throw Object.assign(new Error(`GitHub answered ${r.status}`), { status: r.status });
   return j;
 }
 
@@ -122,7 +122,13 @@ export async function devicePoll(clientId, start, { cancelled = () => false, sle
   while (Date.now() < until) {
     await sleep(wait);
     if (cancelled()) throw new Error('cancelled');
-    const j = await post(`${base().web}/login/oauth/access_token`, { client_id: clientId, device_code: start.device_code, grant_type: 'urn:ietf:params:oauth:grant-type:device_code' });
+    // no connection for a moment (you are in the browser, the app is behind it): asked again, the code is still good (decision 732)
+    const j = await post(`${base().web}/login/oauth/access_token`, { client_id: clientId, device_code: start.device_code, grant_type: 'urn:ietf:params:oauth:grant-type:device_code' }).catch((e) => {
+      if (e?.status === 429) wait += 5000; // too often: as slow_down
+      else if (e?.status >= 400 && e.status < 500) throw e;
+      return null;
+    });
+    if (!j) continue;
     if (j.access_token) return tokenSet(j);
     if (j.error === 'authorization_pending') continue;
     if (j.error === 'slow_down') {
@@ -324,6 +330,7 @@ export function setGithubAuth(settings, save = saver) {
   saver = save;
   const token = String(settings?.githubToken || '').trim();
   auth = token ? { token, ...(settings.githubUser || {}) } : null;
+  hideGithub(token.length >= 12 ? token : '');
 }
 
 let refreshing = null;
@@ -335,9 +342,11 @@ export async function freshGithub(now = Date.now()) {
   const s = source;
   if (!s?.githubToken || !s.githubExpiresAt || s.githubExpiresAt - now > 10 * 60 * 1000) return '';
   if (refreshing) return refreshing;
+  const old = s.githubRefresh;
   refreshing = (async () => {
     try {
-      const t = await refreshGithub(String(s.githubClientId || DEFAULT_CLIENT_ID || '').trim(), s.githubRefresh);
+      const t = await refreshGithub(String(s.githubClientId || DEFAULT_CLIENT_ID || '').trim(), old);
+      if (s.githubRefresh !== old) return ''; // signed out, or another token pasted, while GitHub was asked: that stays
       s.githubToken = t.token;
       s.githubRefresh = t.refresh;
       s.githubExpiresAt = t.expiresAt;

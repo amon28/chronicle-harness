@@ -3,27 +3,30 @@
 // m.tr = { text, lang, of } – `of` says which wording it is of, so an edit or Continue makes it out of date. Pure.
 import { sigOf, stripStage } from './stages.js';
 import { withoutThoughts } from './localllm.js';
+import { wordsOf } from './notices.js';
 
 /** The translation kept with a message, when it is of the message as it reads now. */
-export const trOf = (m) => (m?.tr?.text && m.tr.of === sigOf(String(m.content || '')) ? m.tr : null);
-export const keepTr = (m, text, lang) => (m.tr = { text, lang, of: sigOf(String(m.content || '')) });
+export const trOf = (m) => (m?.tr?.text && m.tr.of === sigOf(wordsOf(m)) ? m.tr : null);
+export const keepTr = (m, text, lang) => (m.tr = { text, lang, of: sigOf(wordsOf(m)) });
 /** Is translation on in this chat? It needs two different languages. */
 export const trOn = (conv) => !!(conv?.translate?.on && conv.translate.mine && conv.translate.theirs && conv.translate.mine !== conv.translate.theirs);
 /** Commands and the app's own notes are not a message to translate. */
 export const isPlainText = (t) => /\p{L}/u.test(t) && !/^\s*(?:[/!]\S|#\s|\[Message from the Chronicle app)/.test(t);
 
 // what must come back letter for letter: code, pictures (their words are what the image model reads), links, tags, files, whose words a quote is (609)
-const KEEP = /```[\s\S]*?(?:```|$)|`[^`\n]+`|!\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/[^\s)]+|<\/?[a-zA-Z][^<>\n]*>|(?<!\S)@[\w./-]*[\w/-]|\{\{[^{}\n]+\}\}|(?<=^|\n)> \[Quoted from [^\]\n]+\]/g;
+const KEEP = /```[\s\S]*?(?:```|$)|`[^`\n]+`|!\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)|https?:\/\/[^\s)]+|<\/?[a-zA-Z][^<>\n]*>|(?<!\S)@[\w./-]*[\w/-]|\{\{[^{}\n]+\}\}|(?<=^|\n)> \[Quoted from [^\]\n]+\]/g;
 /** Those parts as ⟦1⟧, ⟦2⟧… → { text, kept } */
 export function holdParts(text) {
   const kept = [];
   return { text: String(text || '').replace(KEEP, (m) => `⟦${kept.push(m)}⟧`), kept };
 }
-/** …and put back. One the model dropped is added at the end when it is a picture or code: they must not get lost. */
+/** Is this link in the text, and not only as the beginning of a longer one? */
+const hasLink = (text, url) => new RegExp(url.replace(/[.,:;!?]+$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\w/%#?=&-]|[.,:;!~+@]\\w)').test(text);
+/** …and put back. One the model dropped is added at the end when it is a picture, code or a link (that it did not write out itself): they must not get lost. */
 export function putBack(text, kept) {
   const seen = new Set();
   const out = String(text || '').replace(/⟦\s*(\d+)\s*⟧/g, (_, n) => (kept[n - 1] === undefined || seen.has(n) ? '' : (seen.add(n), kept[n - 1])));
-  const lost = kept.filter((k, i) => !seen.has(String(i + 1)) && /^(?:```|!\[)/.test(k));
+  const lost = kept.filter((k, i) => !seen.has(String(i + 1)) && /^(?:```|!\[|https?:)/.test(k) && !(/^http/.test(k) && hasLink(out, k)));
   return [out.trim(), ...lost].filter(Boolean).join('\n\n');
 }
 

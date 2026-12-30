@@ -1,5 +1,7 @@
 // A voice from a recording (decision 656): what is worked out about the sound, without a page. Sound is one channel of
 // samples between -1 and 1, RATE of them a second.
+import { b64FromBytes, bytesFromB64 } from './bytes64.js';
+
 export const RATE = 24000;
 /** Seconds: what the engine takes at most, the least that is worth trying, and what sounds most like someone. */
 export const LONGEST = 20;
@@ -135,9 +137,7 @@ export function toBase64(x) {
   const b = new Uint8Array(x.length * 2);
   const v = new DataView(b.buffer);
   for (let i = 0; i < x.length; i++) v.setInt16(i * 2, Math.round(Math.max(-1, Math.min(1, x[i])) * 32767), true);
-  let s = '';
-  for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192));
-  return btoa(s);
+  return b64FromBytes(b);
 }
 /** A sound file of samples, for a player and for the page's own decoder. */
 export function wavOf(pcm, rate) {
@@ -159,7 +159,7 @@ export function wavOf(pcm, rate) {
   b.set(pcm, 44);
   return b;
 }
-export const fromBase64 = (s) => Uint8Array.from(atob(s || ''), (c) => c.charCodeAt(0));
+export const fromBase64 = (s) => bytesFromB64(s || '');
 
 /** What the engine noticed about the recording (NEUTTS_VOICE_WARN_*), as something to do about it. */
 export function warningsOf(bits) {

@@ -12,6 +12,7 @@
 import { bridgeBytes } from './bridgebytes.js';
 import { wsPut } from './sandbox.js';
 import { deviceOkOnce, deviceFailed } from './device.js';
+import { b64FromBytes as b64 } from './bytes64.js';
 
 const fn = (name, description, properties, required = []) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
 
@@ -78,6 +79,18 @@ const PLUG = { ac: 'AC', usb: 'USB', wireless: 'wireless', dock: 'dock' };
 const TRANSPORT = { wifi: 'Wi-Fi', cellular: 'mobile data', ethernet: 'Ethernet', bluetooth: 'Bluetooth', vpn: 'VPN', none: 'no connection' };
 const DND = { off: 'off', priority: 'on (priority only)', alarms: 'on (alarms only)', none: 'on (total silence)' };
 
+/**
+ * The battery gauge's own numbers, those this phone has: two readings of the charge counter, before and after a piece of
+ * work off the charger, say what it cost. The current's sign is the phone's: below 0 is out of the battery on most.
+ */
+function gauge(b) {
+  const out = [];
+  if (num(b.chargeMicroAh) && b.chargeMicroAh > 0) out.push(`charge counter ${(b.chargeMicroAh / 1000).toFixed(1)} mAh`);
+  if (num(b.currentMicroA) && b.currentMicroA) out.push(`current ${(b.currentMicroA / 1000).toFixed(Math.abs(b.currentMicroA) < 10000 ? 1 : 0)} mA`);
+  if (num(b.milliVolts) && b.milliVolts > 0) out.push(`${(b.milliVolts / 1000).toFixed(2)} V`);
+  return out;
+}
+
 /** The Phone plugin's status JSON → the text the model gets. Parts the phone did not report are named as missing. */
 export function formatStatus(s = {}, want = ['battery', 'thermal', 'storage', 'memory', 'device', 'network', 'sound', 'alarm']) {
   const lines = [];
@@ -87,7 +100,7 @@ export function formatStatus(s = {}, want = ['battery', 'thermal', 'storage', 'm
     const b = s.battery;
     if (b && num(b.percent)) {
       const st = b.status === 'charging' ? `charging${PLUG[b.plug] ? ` (${PLUG[b.plug]})` : ''}` : b.status === 'full' ? 'full' : b.status === 'not_charging' ? 'plugged in, not charging' : b.status === 'discharging' ? 'on battery' : '';
-      lines.push(['Battery ' + Math.round(b.percent) + ' %', st, num(b.minutesToFull) && b.minutesToFull > 0 && `about ${upFor(Math.round(b.minutesToFull))} to full`, num(b.tempC) && `${Math.round(b.tempC * 10) / 10} °C`, b.health && !['good', 'unknown'].includes(b.health) && `health: ${String(b.health).replace('_', ' ')}`, typeof b.powerSave === 'boolean' && `power saving ${b.powerSave ? 'on' : 'off'}`].filter(Boolean).join(', '));
+      lines.push(['Battery ' + Math.round(b.percent) + ' %', st, num(b.minutesToFull) && b.minutesToFull > 0 && `about ${upFor(Math.round(b.minutesToFull))} to full`, num(b.tempC) && `${Math.round(b.tempC * 10) / 10} °C`, b.health && !['good', 'unknown'].includes(b.health) && `health: ${String(b.health).replace('_', ' ')}`, typeof b.powerSave === 'boolean' && `power saving ${b.powerSave ? 'on' : 'off'}`, ...gauge(b)].filter(Boolean).join(', '));
     } else missing.push('battery');
   }
   if (has('thermal')) {
@@ -415,11 +428,6 @@ export async function runPhoneCtlTool(name, args = {}, ctx = {}, deps = {}) {
 
 // ---------- a workspace file → another app (android_intent share_file / open_file) ----------
 
-const b64 = (u8) => {
-  let s = '';
-  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
-  return btoa(s);
-};
 /** Hands the bytes to the Phone plugin in pieces (a big file as one message would be too much for the bridge), then opens it. */
 export async function sendFileToApp(ph, { name, mime, mode, title, bytes }) {
   const CHUNK = 768 * 1024;

@@ -1,7 +1,8 @@
 package dev.chronicle.app;
 
+import android.system.ErrnoException;
 import android.system.Os;
-import android.system.StructStat;
+import android.system.OsConstants;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -43,11 +44,13 @@ public class FileModePlugin extends Plugin {
         String p = resolve(call.getString("path", ""));
         if (p != null) {
             try {
-                StructStat st = Os.stat(p);
-                r.put("exists", true);
-                r.put("mode", st.st_mode & 07777);
-                r.put("executable", (st.st_mode & 0111) != 0);
-                r.put("size", st.st_size);
+                int m = mode(p, true);
+                if (m >= 0) {
+                    r.put("exists", true);
+                    r.put("mode", m & 07777);
+                    r.put("executable", (m & 0111) != 0);
+                    r.put("size", new File(p).length());
+                }
             } catch (Exception ignored) {
             }
         }
@@ -69,17 +72,17 @@ public class FileModePlugin extends Plugin {
     }
 
     private void walk(File dir, String prefix, JSArray out, int[] seen) {
-        File[] kids = dir.listFiles();
+        File[] kids = list(dir);
         if (kids == null) return;
         for (File k : kids) {
             if (++seen[0] > 20000) return;
             String rel = prefix.isEmpty() ? k.getName() : prefix + "/" + k.getName();
             try {
-                StructStat st = Os.lstat(k.getPath());
-                if (android.system.OsConstants.S_ISDIR(st.st_mode)) {
+                int m = mode(k.getPath(), false);
+                if (is(m, DIR)) {
                     if (!shellOnly(k.getName())) walk(k, rel, out, seen);
                 }
-                else if (android.system.OsConstants.S_ISREG(st.st_mode) && (st.st_mode & 0111) != 0) out.put(rel);
+                else if (is(m, FILE) && (m & 0111) != 0) out.put(rel);
             } catch (Exception ignored) {
             }
         }
@@ -123,10 +126,38 @@ public class FileModePlugin extends Plugin {
         return SHELL_ONLY.contains(name);
     }
 
+    // Android's own calls, each a method of its own: a computer has no android.system, so the tests put their own here
+    /** The names in a folder, or null when it cannot be read. */
+    File[] list(File dir) {
+        return dir.listFiles();
+    }
+
+    /** st_mode: the kind and the permission bits, of the link itself unless `follow`. -1: nothing is there. */
+    int mode(String path, boolean follow) throws Exception {
+        try {
+            return (follow ? Os.stat(path) : Os.lstat(path)).st_mode;
+        } catch (ErrnoException e) {
+            if (e.errno == OsConstants.ENOENT) return -1;
+            throw e;
+        }
+    }
+
+    void setMode(String path, int mode) throws Exception {
+        Os.chmod(path, mode);
+    }
+
+    // Linux's S_IFMT kinds (OsConstants.S_ISDIR and the others do the same, on a phone only)
+    private static final int DIR = 0040000, FILE = 0100000, LINK = 0120000;
+
+    private static boolean is(int mode, int kind) {
+        return (mode & 0170000) == kind; // (-1 is none of them)
+    }
+
     private void walkModes(File dir, String prefix, JSObject out, JSArray links, int[] seen, JSObject info, JSArray excluded, String[] incomplete) {
-        File[] kids = dir.listFiles();
+        File[] kids = list(dir);
         if (kids == null) {
-            if (info != null && !prefix.isEmpty() && incomplete[0].isEmpty()) incomplete[0] = "could not read " + prefix;
+            // the top one too, unless it is not there yet: an empty listing that says nothing reads as "all deleted" (src/mirror.js)
+            if (info != null && (!prefix.isEmpty() || dir.isDirectory()) && incomplete[0].isEmpty()) incomplete[0] = "could not read " + (prefix.isEmpty() ? "the top directory" : prefix);
             return;
         }
         for (File k : kids) {
@@ -136,14 +167,14 @@ public class FileModePlugin extends Plugin {
             }
             String rel = prefix.isEmpty() ? k.getName() : prefix + "/" + k.getName();
             try {
-                StructStat st = Os.lstat(k.getPath());
-                if (android.system.OsConstants.S_ISLNK(st.st_mode)) links.put(rel);
-                else if (android.system.OsConstants.S_ISDIR(st.st_mode)) {
+                int m = mode(k.getPath(), false);
+                if (is(m, LINK)) links.put(rel);
+                else if (is(m, DIR)) {
                     if (!shellOnly(k.getName())) walkModes(k, rel, out, links, seen, info, excluded, incomplete);
                     else if (excluded != null) excluded.put(rel);
                 }
-                else if (android.system.OsConstants.S_ISREG(st.st_mode)) {
-                    out.put(rel, (int) (st.st_mode & 07777));
+                else if (is(m, FILE)) {
+                    out.put(rel, m & 07777);
                     // the same size and time the app's own folder listing reports (File.length / lastModified)
                     if (info != null) {
                         JSArray a = new JSArray();
@@ -152,7 +183,9 @@ public class FileModePlugin extends Plugin {
                         info.put(rel, a);
                     }
                 }
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                // listed, but not to be looked at (a folder without its x bit): it is there, so it must not look deleted
+                if (incomplete[0].isEmpty()) incomplete[0] = "could not read " + rel;
             }
         }
     }
@@ -167,7 +200,7 @@ public class FileModePlugin extends Plugin {
         }
         int mode = call.getInt("mode", 0644) & 07777;
         try {
-            Os.chmod(p, mode);
+            setMode(p, mode);
             JSObject r = new JSObject();
             r.put("mode", mode);
             call.resolve(r);

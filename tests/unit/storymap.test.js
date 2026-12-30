@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { alternates, flattenTree, forkTree } from '../../src/storymap.js';
+import { alternates, flattenTree, forkTree, keptWith, keptWithNote } from '../../src/storymap.js';
 
 const c = (id, forkOf, n = 3) => ({ id, title: id, forkOf: forkOf && { id: forkOf[0], at: forkOf[1] }, messages: Array(n).fill({}) });
 describe('story map', () => {
@@ -30,5 +30,22 @@ describe('story map', () => {
     expect(a[0].options[0]).toEqual({ n: 0, current: false, snippet: 'go south', after: 1, forks: 1 });
     expect(a[0].options[1]).toMatchObject({ current: true, after: 2 });
     expect(a[1].options[0]).toMatchObject({ snippet: 'A cold wind.', after: 2, current: false });
+  });
+});
+
+describe('what the other versions of deleted messages keep', () => {
+  const t = (n) => Array.from({ length: n }, () => ({ role: 'user', content: 'x' }));
+  it('counts the messages kept with versions that are not shown, nested ones too', () => {
+    const nested = { role: 'assistant', content: 'b', altIndex: 1, alts: [{ content: 'a', tail: t(2) }, { content: 'b' }] };
+    const m = { role: 'user', content: 'new', vIndex: 1, versions: [{ content: 'old', tail: [nested, ...t(3)] }, { content: 'new', tail: null }] };
+    expect(keptWith([m])).toEqual({ versions: 2, count: 6 });
+    expect(keptWithNote([m])).toBe('Its other versions keep 6 later messages. They are deleted too.');
+    expect(keptWithNote([{ ...m, versions: [{ content: 'old', tail: t(12) }, { content: 'new' }] }])).toBe('Its other version keeps 12 later messages. They are deleted too.');
+    expect(keptWithNote([{ ...m, versions: [{ content: 'old', tail: t(1) }, { content: 'new' }] }, ...t(1)])).toBe('Another version of these messages keeps 1 later message. It is deleted too.');
+  });
+  it('says nothing when no version keeps anything, and does not count the version shown', () => {
+    expect(keptWithNote(t(3))).toBe('');
+    expect(keptWithNote([{ role: 'assistant', content: 'a', altIndex: 0, alts: [{ content: 'a', tail: t(4) }, { content: 'b' }] }])).toBe('');
+    expect(keptWithNote([undefined])).toBe('');
   });
 });

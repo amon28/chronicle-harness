@@ -154,17 +154,33 @@ public class PhonePlugin extends Plugin {
         if (temp != Integer.MIN_VALUE) o.put("tempC", temp / 10.0);
         int health = b.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN);
         o.put("health", health == BatteryManager.BATTERY_HEALTH_GOOD ? "good" : health == BatteryManager.BATTERY_HEALTH_OVERHEAT ? "overheat" : health == BatteryManager.BATTERY_HEALTH_COLD ? "cold" : health == BatteryManager.BATTERY_HEALTH_DEAD ? "dead" : health == BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE ? "over_voltage" : "unknown");
+        int mv = b.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
+        if (mv > 0) o.put("milliVolts", mv);
         PowerManager pm = (PowerManager) service(Context.POWER_SERVICE);
         if (pm != null) o.put("powerSave", pm.isPowerSaveMode());
+        BatteryManager bm = (BatteryManager) service(Context.BATTERY_SERVICE);
+        // what is left in the battery and what flows now, as its own gauge says: read before and after a piece of work,
+        // they show what it cost, where a percent is far too coarse
+        gauge(o, "chargeMicroAh", bm, BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
+        gauge(o, "currentMicroA", bm, BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
         if (Build.VERSION.SDK_INT >= 28) {
             try {
-                BatteryManager bm = (BatteryManager) service(Context.BATTERY_SERVICE);
                 long ms = bm == null ? -1 : bm.computeChargeTimeRemaining();
                 if (ms > 0) o.put("minutesToFull", Math.round(ms / 60000.0));
             } catch (Throwable ignored) {
             }
         }
         return o;
+    }
+
+    /** One of the battery gauge's numbers, left out when this phone has none (MIN_VALUE, on some phones 0). */
+    private static void gauge(JSObject o, String key, BatteryManager bm, int property) {
+        try {
+            int v = bm == null ? 0 : bm.getIntProperty(property);
+            if (v != 0 && v != Integer.MIN_VALUE) o.put(key, v);
+        } catch (Throwable ignored) {
+            // a vendor quirk: the rest of the battery is still told
+        }
     }
 
     private JSObject thermal() {

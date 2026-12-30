@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { splitDeferred, loadToolsDef, pickToLoad, deferredList } from '../../src/deferred.js';
+import { moreFound, splitDeferred, loadToolsDef, pickToLoad, deferredList } from '../../src/deferred.js';
 
 const def = (name, desc = 'Does a thing. More text here.') => ({ type: 'function', function: { name, description: desc, parameters: { type: 'object', properties: { x: { type: 'string', description: 'y'.repeat(300) } } } } });
 describe('deferred tools', () => {
@@ -20,6 +20,44 @@ describe('deferred tools', () => {
     const d = [def('tool_weather', 'Gets the weather.'), def('mcp_gh_issue', 'Create a GitHub issue.')];
     expect(pickToLoad({ names: ['tool_weather', 'nope'] }, d)).toEqual({ names: ['tool_weather'], missing: ['nope'] });
     expect(pickToLoad({ query: 'github' }, d).names).toEqual(['mcp_gh_issue']);
+  });
+});
+
+describe('a search loads the best matches only', () => {
+  it('name first, then the description; the rest is named', () => {
+    const d = [def('x1', 'About an app.'), def('mcp_app_a'), def('happy'), def('open_app'), def('app'), ...Array.from({ length: 50 }, (_, i) => def('z' + i, 'Happily.')), def('other')];
+    const r = pickToLoad({ query: 'App' }, d);
+    expect(r.names).toEqual(['app', 'mcp_app_a', 'open_app', 'happy']); // names fit: what only mentions the word is named
+    expect(r.more).toHaveLength(51);
+    expect(moreFound(r.more)).toContain('51 more matches, not loaded: x1, z0, z1, z10,');
+    expect(moreFound(r.more)).toContain('and 11 others');
+  });
+  it('names are never limited, and those asked for beside a search do not use up its room', () => {
+    const d = Array.from({ length: 20 }, (_, i) => def('t' + i, 'Weather.'));
+    expect(pickToLoad({ names: d.map((x) => x.function.name) }, d)).toEqual({ names: d.map((x) => x.function.name), missing: [] });
+    expect(pickToLoad({ names: ['t9'], query: 'weather' }, d).names).toEqual(['t9', 't0', 't1', 't10', 't11', 't12']);
+    expect(moreFound()).toBe('');
+  });
+  it("on the app's own list no word loads more than 5", async () => {
+    const { splitBuiltins } = await import('../../src/deferred.js');
+    const { toolDefs } = await import('../../src/tools.js');
+    const { deferred } = splitBuiltins(toolDefs({ web: true, python: true, files: true, phone: true, intents: true, device: true, phonectl: true, delegate: true, creator: true, browser: true, shell: true, preview: true, autonomy: true, vision: true, models: [] }), []);
+    for (const query of ['a', 'app', 'save', 'chat']) expect(pickToLoad({ query }, deferred).names.length).toBeLessThanOrEqual(5);
+    const all = pickToLoad({ query: 'a' }, deferred);
+    expect(all.names.length + all.more.length).toBeGreaterThan(30); // the others are named
+  });
+  it('the same search again loads nothing more, and what is loaded is not "not found"', () => {
+    const d = Array.from({ length: 20 }, (_, i) => def('t' + i, 'Weather.'));
+    const one = pickToLoad({ query: 'weather' }, d).names;
+    const rest = d.filter((x) => !one.includes(x.function.name));
+    const again = pickToLoad({ query: 'weather' }, rest, d);
+    expect(again).toMatchObject({ names: [], already: one, missing: [] });
+    expect(again.more).toHaveLength(15);
+    expect(pickToLoad({ names: [one[0], 't9', 'nope'] }, rest, d)).toEqual({ names: ['t9'], missing: ['nope'], already: [one[0]] });
+  });
+  it('the first line of a description counts more than a word far down in it', () => {
+    const d = [...Array.from({ length: 6 }, (_, i) => def('a' + i, 'Does something else entirely, at length and in detail. Then it can call.')), def('phone', 'Call a number, or answer.')];
+    expect(pickToLoad({ query: 'call' }, d).names[0]).toBe('phone');
   });
 });
 

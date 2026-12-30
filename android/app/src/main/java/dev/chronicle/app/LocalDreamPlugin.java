@@ -31,7 +31,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -58,12 +59,13 @@ public class LocalDreamPlugin extends Plugin {
     static final String IMPORTING = ".importing";
 
     private static final int PORT = 18081;
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService worker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), new ThreadPoolExecutor.DiscardPolicy()); // asked for after the end: dropped (decision 722)
     private Process server;
     private final AnimaTurbo turbo = new AnimaTurbo();
     private String serverModel = "";
     private volatile HttpURLConnection active;
     private volatile boolean cancelled;
+    private volatile boolean closed; // the app is gone: a call that still comes does not take the Stop back (decision 722)
     private final StringBuilder log = new StringBuilder();
     /** What the engine said since the app started, across its starts (decision 321): the newest 128 KB, for the log view. */
     private final StringBuilder engineLog = new StringBuilder();
@@ -90,11 +92,16 @@ public class LocalDreamPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        // decision 722: a picture being drawn is for nobody now. It ends here – the engine kept its memory, and its port
+        // from the app opened again, until it was done
+        closed = true;
+        new Thread(this::stopDrawing).start();
         // not on the main thread: stopping waits up to 5 s for the engine to end
         worker.execute(() -> {
             stopServer();
             stopUpscaler();
         });
+        worker.shutdown();
         super.handleOnDestroy();
     }
 
@@ -222,6 +229,14 @@ public class LocalDreamPlugin extends Plugin {
     }
 
     private volatile boolean turboKeepsText = false;
+    /** The speed switch swap-one-piece, as src/swaponepiece.js last said (at each start and change); from the next picture on. */
+    private volatile boolean swapOnePiece = false;
+
+    @PluginMethod
+    public void swapOnePiece(PluginCall call) {
+        swapOnePiece = Boolean.TRUE.equals(call.getBoolean("on", false));
+        call.resolve();
+    }
 
     private File keepTextOff() {
         return new File(getContext().getFilesDir(), "anima-keep-text-off");
@@ -251,7 +266,7 @@ public class LocalDreamPlugin extends Plugin {
                 android.app.ActivityManager am = (android.app.ActivityManager) getContext().getSystemService(android.content.Context.ACTIVITY_SERVICE);
                 java.util.List<android.app.ApplicationExitInfo> exits = am == null ? java.util.Collections.emptyList() : am.getHistoricalProcessExitReasons(getContext().getPackageName(), pid, 1);
                 if (!exits.isEmpty()) {
-                    reason = exits.get(0).getReason();
+                    reason = GpuExit.reasonOf(exits.get(0).getReason(), exits.get(0).getDescription());
                     status = exits.get(0).getStatus();
                 }
             }
@@ -588,7 +603,7 @@ public class LocalDreamPlugin extends Plugin {
             animaSeqDit = Boolean.TRUE.equals(call.getBoolean("seqDit", false));
         }
         final boolean slots = Boolean.TRUE.equals(call.getBoolean("slots", false));
-        cancelled = false;
+        cancelled = closed;
         worker.execute(() -> {
             try {
                 JSObject r = new JSObject();
@@ -653,6 +668,11 @@ public class LocalDreamPlugin extends Plugin {
             call.resolve();
             return;
         }
+        stopDrawing();
+        call.resolve();
+    }
+
+    private void stopDrawing() {
         cancelled = true;
         turbo.cancel();
         HttpURLConnection c = active;
@@ -660,7 +680,6 @@ public class LocalDreamPlugin extends Plugin {
             c.disconnect();
         } catch (Exception ignored) {
         }
-        call.resolve();
     }
 
     /** The engine's DiT types (decisions 312, 316): Z-Image, FLUX.2/FLUX.3 Klein, Qwen Image 2.1, Krea 2. */
@@ -791,7 +810,7 @@ public class LocalDreamPlugin extends Plugin {
         final int fw = w, fh = h;
         // a Stop left over from an earlier picture is forgotten here, when this one is asked – not when it starts on the
         // worker, which would forget a Stop given while it waited (decision 312 review)
-        cancelled = false;
+        cancelled = closed;
         worker.execute(() -> {
             // an SD 1.5 NPU build makes 512 × 512 and the sizes it has patches for; a start picture needs its picture
             // encoder – otherwise the GPU/CPU build makes it
@@ -1497,7 +1516,7 @@ public class LocalDreamPlugin extends Plugin {
         final String png = call.getString("png", "");
         // a Stop left over from an earlier picture must not turn this one's failure into "cancelled" (decision 310 review);
         // forgotten when asked, so a Stop while it waits for the worker still counts
-        cancelled = false;
+        cancelled = closed;
         worker.execute(() -> {
             try {
                 File model = ModelStorePlugin.inDir(getContext(), name);
@@ -1955,7 +1974,7 @@ public class LocalDreamPlugin extends Plugin {
         final double guideStrength = GuideInput.strength(call.getDouble("guide"));
         // decision 369: LoRAs through the size's slot graph
         final JSONArray loraPicks = call.getData().optJSONArray("loras");
-        cancelled = false;
+        cancelled = closed;
         worker.execute(() -> {
             File guideRaw = new File(getContext().getCacheDir(), "anima-turbo-guide.raw");
             File startRaw = new File(getContext().getCacheDir(), "anima-turbo-start.raw");
@@ -1995,6 +2014,7 @@ public class LocalDreamPlugin extends Plugin {
                     if (guideReader != null) GuideInput.add(req, guideRaw.getAbsolutePath(), guideReader.getAbsolutePath(), guideStrength);
                     if (encoder != null) StartInput.add(req, startRaw.getAbsolutePath(), encoder.getAbsolutePath(), change, startMask.isEmpty() ? null : maskRaw.getAbsolutePath());
                     if (loras.length() > 0) req.put("loras", loras);
+                    AnimaTurbo.withSwap(req, swapOnePiece);
                     res = turbo.generate(req, getContext().getCacheDir(), () -> cancelled, ev);
                 } catch (IllegalStateException e) {
                     // the engine itself was killed (the low-memory killer) while it kept the reader: the same

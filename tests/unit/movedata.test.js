@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, copyFi
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { encodeValue, decodeValue, localEntries, putLocalEntries, packHomeCmd, unpackHomeCmd, homeStatusCmd, parseHomeStatus } from '../../src/movedata.js';
+import { jobsLeftCmd } from '../../src/movechats.js';
 
 // Decision 218: "Export everything" to move to another app id or phone.
 const sh = (cmd) => execFileSync('/bin/sh', ['-c', cmd], { encoding: 'utf8' });
@@ -41,6 +42,15 @@ describe('the app\'s own lists on this phone', () => {
 });
 
 describe('the Linux home folder', () => {
+  it('packing that ends while its size is read is not called done with the size of before', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'move-'));
+    put(join(dir, 'linux-home.tar.gz'), '');
+    // wc, slow: the archive and its end come while it runs
+    const wc = `wc() { printf 0; printf 12345 > '${dir}/linux-home.tar.gz'; echo 0 > '${dir}/home.exit'; }; `;
+    const s = parseHomeStatus(sh(wc + homeStatusCmd({ dir })));
+    expect(s.done && s.bytes === 0).toBe(false);
+    expect(parseHomeStatus(sh(homeStatusCmd({ dir })))).toMatchObject({ done: true, ok: true, bytes: 5 });
+  });
   it('packs /root without Claude Code\'s sign-in, the app\'s own sign-in folder or caches, and unpacks it elsewhere', async () => {
     const base = mkdtempSync(join(tmpdir(), 'move-'));
     const home = join(base, 'root');
@@ -83,6 +93,71 @@ describe('the Linux home folder', () => {
     expect(existsSync(join(home2, '.claude/.credentials.json'))).toBe(false);
     expect(existsSync(join(base, 'in.tar.gz'))).toBe(false);
   }, 30000);
+});
+
+// decision 717: "⏳ Packing the Linux home folder…" stayed for ever, with the buttons off
+describe('a packing that never says its end', () => {
+  const dead = () => String(Number(sh('sh -c \'echo $$\'')));
+  it('Android ended Linux: it is over, and that is said', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'move-'));
+    put(join(dir, 'linux-home.tar.gz'), '12345');
+    put(join(dir, 'pid'), dead());
+    const s = parseHomeStatus(sh(homeStatusCmd({ dir })));
+    expect(s).toMatchObject({ done: true, ok: false });
+    expect(s.log).toBe('Android stopped it. Keep the app open and try again');
+    put(join(dir, 'pid'), String(process.pid)); // one that runs
+    expect(parseHomeStatus(sh(homeStatusCmd({ dir }))).done).toBe(false);
+  });
+  it('a full disk: how it ended could not even be written', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'move-'));
+    put(join(dir, 'home.exit'), '');
+    put(join(dir, 'pid'), dead());
+    const s = parseHomeStatus(sh(homeStatusCmd({ dir })));
+    expect(s).toMatchObject({ done: true, ok: false });
+    expect(s.log).toBe('there is not enough free space on the phone');
+  });
+  it('packing and unpacking say who they are, and a packing that failed leaves no half file', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'move-'));
+    const dir = join(base, 'move');
+    // a full disk: tar has written a part, and gives up
+    put(join(base, 'bin/tar'), '#!/bin/sh\n[ "$1" = --version ] || { echo half > "$2"; echo "tar: Cannot write: No space left on device" >&2; exit 2; }\n');
+    sh(`chmod 755 '${base}/bin/tar'; PATH='${base}/bin':$PATH; ${packHomeCmd({ home: base, dir })}`);
+    expect((await wait(dir)).ok).toBe(false);
+    expect(readFileSync(join(dir, 'pid'), 'utf8')).toMatch(/^\d+\n$/);
+    expect(existsSync(join(dir, 'linux-home.tar.gz'))).toBe(false);
+    put(join(base, 'in.tar.gz'), 'no archive');
+    mkdirSync(join(base, 'root'));
+    sh(`rm -f '${dir}/pid'`);
+    sh(unpackHomeCmd(join(base, 'in.tar.gz'), { home: join(base, 'root'), dir }));
+    expect((await wait(dir)).ok).toBe(false);
+    expect(readFileSync(join(dir, 'pid'), 'utf8')).toMatch(/^\d+\n$/);
+  });
+});
+
+describe('a job that an app closed meanwhile left', () => {
+  const left = (dir) => sh(jobsLeftCmd({ dir: join(dir, 'chats'), all: dir })).trim();
+  it('runs, got to its end, or was cut off', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'move-'));
+    const dir = join(base, 'move');
+    mkdirSync(join(base, 'root'));
+    put(join(base, 'bin/tar'), '#!/bin/sh\nsleep 1.5\n');
+    const start = () => sh(`chmod 755 '${base}/bin/tar'; PATH='${base}/bin':$PATH; ${unpackHomeCmd(join(base, 'in.tar.gz'), { home: join(base, 'root'), dir })}`);
+    expect(left(dir)).toBe('@@OVER');
+    start();
+    await new Promise((r) => setTimeout(r, 400));
+    expect(left(dir)).toBe('@@RUN');
+    await wait(dir);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(left(dir)).toBe('@@OVER 0');
+    start();
+    await new Promise((r) => setTimeout(r, 400));
+    sh(`kill -s KILL -- -$(cat '${dir}/pid')`);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(left(dir)).toBe('@@OVER');
+    // the number belongs to another program now
+    put(join(dir, 'pid'), String(process.pid));
+    expect(left(dir)).toBe('@@OVER');
+  });
 });
 
 describe('a home folder with files that cannot be read', () => {

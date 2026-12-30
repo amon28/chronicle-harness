@@ -18,11 +18,17 @@ export class FakeCC {
     this.replies = []; // answers of the app to the agent's own requests
     this.onPrompt = null; // async (sid, text, api) → stopReason; null: the plain echo
     this.sockets = new Set();
+    this.tools = new Map(); // a tool call of the agent's → takes the app's answer
+    this.lazyCursor = false; // as the real one: the first message after a resume or in a copy gets no cursor before it, after a load it does
+    this.replay = false; // true: session/load sends the history back first; 'slowly': for as long as delay['session/load']
+    this.models = MODELS; // its own list; and what it also runs when asked by name (claude-agent-acp 0.112 and later: it is listed under its id while it runs)
+    this.unlisted = [];
     this.forkModel = ''; // a copy that starts on this model whatever the one before used
   }
   config(s) {
+    const by = s.model && !this.models.some((m) => m.value === s.model) && this.unlisted.includes(s.model) ? [{ value: s.model, name: s.model }] : [];
     return [
-      { id: 'model', category: 'model', type: 'select', currentValue: s.model || 'default', options: MODELS },
+      { id: 'model', category: 'model', type: 'select', currentValue: s.model || 'default', options: [...this.models, ...by] },
       { id: 'effort', category: 'thought_level', type: 'select', currentValue: s.effort || 'default', options: ['default', 'low', 'medium', 'high'].map((v) => ({ value: v, name: v })) },
     ];
   }
@@ -58,6 +64,15 @@ export class FakeCC {
   say(sid, text) {
     this.update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
   }
+  /** The agent calls one of Chronicle's tools from this session. → { text, isError } */
+  async tool(sid, name, args = {}) {
+    const rid = 'r' + ++this.n;
+    const chat = this.sessions.get(sid).mcp.find((x) => x.name === 'chronicle').url.split('/').pop();
+    const answer = new Promise((res) => this.tools.set(rid, res));
+    this.emit({ jsonrpc: '2.0', method: 'bridge/mcp', params: { rid, chat, message: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } } } });
+    const m = await answer;
+    return { text: m.error?.message || m.result.content.map((c) => c.text || '').join('\n'), isError: !!(m.error || m.result.isError) };
+  }
   of(method) {
     return this.calls.filter((c) => c.method === method);
   }
@@ -69,6 +84,7 @@ export class FakeCC {
     const head = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Content-Type': 'application/json' };
     const out = (code, o) => (r.writeHead(code, head), r.end(JSON.stringify(o)));
     if (q.method === 'OPTIONS') return out(200, {});
+    if (this.down) return q.socket.destroy(); // the bridge is gone
     if (q.url.startsWith('/health')) return out(200, { running: true, mcpToken: 'tok_abcdefghijklmnop1234', run: this.run, next: this.events.length });
     if (q.url.startsWith('/events')) {
       const since = Number(/since=(\d+)/.exec(q.url)?.[1] || 0);
@@ -89,19 +105,31 @@ export class FakeCC {
     q.on('data', (d) => (body += d));
     q.on('end', async () => {
       const m = JSON.parse(body || '{}');
+      if (q.url.startsWith('/mcp-reply') && m.message) this.tools.get(m.rid)?.(m.message);
       if (!q.url.startsWith('/send')) return out(200, {});
+      if (this.refuse?.(m)) return out(500, {}); // (the agent has it all the same, or not: a test's own choice)
       if (m.method) this.calls.push({ method: m.method, params: m.params, at: Date.now() });
       else this.replies.push(m);
       if (this.delay.post) await new Promise((res) => setTimeout(res, this.delay.post));
       out(200, {});
-      if (m.method) this.agent(m).catch((e) => m.id != null && this.emit({ jsonrpc: '2.0', id: m.id, error: { code: -32603, message: String(e?.message || e) } }));
+      if (m.method) this.agent(m).catch((e) => m.id != null && this.emit({ jsonrpc: '2.0', id: m.id, error: { code: e?.code || -32603, message: String(e?.message || e), ...(e?.data ? { data: e.data } : {}) } }));
     });
   }
   async agent({ id, method, params }) {
     const run = this.run;
     const answer = (result) => run === this.run && this.emit({ jsonrpc: '2.0', id, result });
     const d = this.delay[method];
-    if (d) await new Promise((res) => setTimeout(res, d));
+    const until = Date.now() + (d || 0);
+    // the session's history, sent back as the real one does: at once, and piece by piece for as long as the load takes
+    if (this.replay && method === 'session/load')
+      do {
+        for (const h of this.sessions.get(params.sessionId)?.hist || []) {
+          this.update(params.sessionId, { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: h.user } });
+          this.say(params.sessionId, `REPLAYED ${h.id} `);
+        }
+        await new Promise((res) => setTimeout(res, 250));
+      } while (this.replay === 'slowly' && Date.now() < until);
+    if (until > Date.now()) await new Promise((res) => setTimeout(res, until - Date.now()));
     if (this.fail[method]) throw new Error(this.fail[method]);
     const s = params?.sessionId ? this.sessions.get(params.sessionId) : null;
     if (method === 'initialize') return answer({ protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { close: {}, systemPrompt: {}, fork: {}, resume: {} } } });
@@ -113,6 +141,7 @@ export class FakeCC {
     if (method === 'session/resume' || method === 'session/load') {
       if (!s) throw new Error('Session not found');
       s.open = true;
+      s.blind = this.lazyCursor && method === 'session/resume';
       return answer({ configOptions: this.config(s) });
     }
     if (method === 'session/fork') {
@@ -121,7 +150,7 @@ export class FakeCC {
       const at = c == null ? s.hist.length : String(c).startsWith('after:') ? s.hist.findIndex((h) => 'after:' + h.id === c) + 1 : s.hist.findIndex((h) => 'cur:' + h.id === c);
       if (at < 0 || (at === 0 && String(c).startsWith('after:'))) throw new Error('no such cursor');
       const sid = 's' + ++this.n;
-      this.sessions.set(sid, { ...s, hist: s.hist.slice(0, at), open: true, from: params.sessionId, sp: params.systemPrompt ? params.systemPrompt.content.map((b) => b.text).join('') : s.sp, ...(this.forkModel ? { model: this.forkModel } : {}) });
+      this.sessions.set(sid, { ...s, hist: s.hist.slice(0, at), open: true, blind: this.lazyCursor, from: params.sessionId, sp: params.systemPrompt ? params.systemPrompt.content.map((b) => b.text).join('') : s.sp, ...(this.forkModel ? { model: this.forkModel } : {}) });
       return answer({ sessionId: sid, configOptions: this.config(this.sessions.get(sid)) });
     }
     if (method === 'session/close') {
@@ -129,6 +158,9 @@ export class FakeCC {
       return answer({});
     }
     if (method === 'session/set_config_option') {
+      if (params.configId === 'model' && this.checkFails) throw Object.assign(new Error('Internal error'), { data: { details: this.checkFails } });
+      if (params.configId === 'model' && ![...this.models.map((m) => m.value), ...this.unlisted].includes(params.value))
+        throw Object.assign(new Error(`Invalid params: Invalid value for config option model: ${params.value}. Model '${params.value}' not found`), { code: -32602 });
       s[params.configId] = params.value;
       return answer({ configOptions: this.config(s) });
     }
@@ -138,7 +170,8 @@ export class FakeCC {
       const text = params.prompt.map((b) => b.text).join('');
       if (text === '/usage') return (this.say(params.sessionId, '**5-hour limit** — **32%** · Resets Nov 14, 3:00 PM UTC'), answer({ stopReason: 'end_turn' }));
       const h = { id: `${params.sessionId}-${s.hist.length}-${++this.n}`, user: text };
-      if (s.hist.length) this.update(params.sessionId, { sessionUpdate: 'cursor_update', cursorId: 'cur:' + h.id, capabilities: { fork: {} } });
+      if (s.hist.length && !s.blind) this.update(params.sessionId, { sessionUpdate: 'cursor_update', cursorId: 'cur:' + h.id, capabilities: { fork: {} } });
+      s.blind = false;
       s.hist.push(h);
       let cancelled = false;
       const gone = new Promise((res) => (s.cancel = () => ((cancelled = true), res('cancelled'))));

@@ -270,6 +270,7 @@ export function unwrap(words) {
     }
     if (name === 'env') while (w.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0].v)) w.shift();
     if (name === 'timeout' && w.length && /^\d/.test(w[0].v)) w.shift();
+    if (name === 'chroot' && w.length) w.shift(); // its new root
     if (name === 'busybox' && w.length && w[0].v.startsWith('-')) w.shift();
     if (name === 'flock' && w.length) w.shift(); // the lock file
     if (name === 'flock' && w[0]?.v === '-c') w.unshift({ t: 'w', v: 'sh' }); // flock FILE -c "…"
@@ -335,13 +336,35 @@ function ansiblePayload(args) {
 }
 
 /**
+ * The command line a program is given to run: the app's own job run '…' (the way to every long command, and it went past all
+ * of this), script -c '…', trap '…' EXIT (decision 768).
+ */
+function handedOn({ name, args }) {
+  if (name === 'job') return args[0]?.v === 'run' ? args.slice(1).map((a) => a.v).join(' ') : '';
+  if (name === 'trap') return operands(args).length > 1 ? operands(args)[0].v : '';
+  if (name !== 'script') return '';
+  const k = args.findIndex((a) => /^-[a-z]*c$|^--command$/.test(a.v));
+  return k >= 0 ? args[k + 1]?.v || '' : args.find((a) => a.v.startsWith('--command='))?.v.slice(10) || '';
+}
+
+/** tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT: every build script's own tidying up. It is known where that is, so no question (decision 768). */
+function ownTemp(src) {
+  let s = String(src ?? '');
+  for (const [, name] of s.matchAll(/(?:^|[\s;&(])([A-Za-z_]\w*)="?(?:\$\(|`)\s*mktemp(?:\s+-[dqu]+)*\s*[)`]/g)) {
+    // set once, and by nothing else: what it is later is known then
+    if (s.match(new RegExp(`(?:\\b${name}(?:\\+|\\[[^\\]]*\\])?=|\\b(?:for|read|select|unset|local|declare|printf\\s+-v)\\b[^;\\n]{0,300}\\b${name}\\b)`, 'g')).length === 1) s = s.replace(new RegExp(`\\$(?:${name}(?!\\w)|\\{${name}\\})`, 'g'), '/tmp/tmp.own');
+  }
+  return s;
+}
+
+/**
  * Every simple command in a command line, with the directory it would run in when the line itself says so (cd /x &&).
  * Commands inside $( ), backticks and sh -c / bash -c / eval strings are included, and what ssh host "…" and
  * ansible … -a "…" run on another computer, marked `remote` (decision 274).
  * → [{ name, args: [word], redirects: [{ op, target, dyn }], cwd, via, pipeFrom, remote }]
  */
 export function commands(src, { cwd = WORKSPACE, depth = 0, remote = '' } = {}) {
-  const { tokens, subs } = lex(src);
+  const { tokens, subs } = lex(depth ? src : ownTemp(src));
   const out = [];
   let cur = { words: [], redirects: [] };
   let dir = cwd;
@@ -385,6 +408,8 @@ export function commands(src, { cwd = WORKSPACE, depth = 0, remote = '' } = {}) 
         if (k >= 0 && entry.args[k + 1]) out.push(...commands(entry.args[k + 1].v, { cwd: dir, depth: depth + 1, remote }));
       }
       if (depth < DEPTH && entry.name === 'eval' && entry.args.length) out.push(...commands(entry.args.map((a) => a.v).join(' '), { cwd: dir, depth: depth + 1, remote }));
+      const handed = depth < DEPTH ? handedOn(entry) : '';
+      if (handed) out.push(...commands(handed, { cwd: dir, depth: depth + 1, remote }));
       // ssh nas "rm -rf /volume1/backup", ansible all -a "…": the same rules on the other computer, where the folder it
       // starts in is not known (its home) and nothing is the workspace (decision 274)
       if (depth < DEPTH && entry.name === 'ssh') {

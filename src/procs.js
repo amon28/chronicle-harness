@@ -11,17 +11,21 @@ const decodeId = (id) => `S=$(printf '%s' '${b64(id)}' | base64 -d)`;
  * `pid<TAB>ppid<TAB>seconds running<TAB>command line`. The shell itself (its parent is not tagged) is marked `shell`.
  */
 export function listCmd(shellId) {
+  const tagged = 'tagged() { tr "\\0" "\\n" 2>/dev/null < "/proc/$1/environ" | grep -qxF -e "OCM_SHELL=$S" -e "OCM_SHELL=$S:aux"; }';
+  const stat = "st=$(cat \"$d/stat\" 2>/dev/null) || continue";
   return [
     decodeId(shellId),
     // seconds since boot (may be unreadable on a phone: then each process's own /proc folder date is used)
     "up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null); up=${up%.*}",
     'now=$(date +%s)',
     'hz=$(getconf CLK_TCK 2>/dev/null || echo 100)',
-    'tagged() { tr "\\0" "\\n" 2>/dev/null < "/proc/$1/environ" | grep -qxF -e "OCM_SHELL=$S" -e "OCM_SHELL=$S:aux"; }',
+    ...lookOnce(tagged),
     'for d in /proc/[0-9]*; do',
     '  p=${d#/proc/}',
     '  tagged "$p" || continue',
-    "  st=$(cat \"$d/stat\" 2>/dev/null) || continue",
+    '  if [ -n "$T" ]; then',
+    '    st=${ST#*"$NL$p ("}; [ "$st" != "$ST" ] || continue; st=${st%%"$NL"*}',
+    `  else ${stat}; fi`,
     '  rest=${st##*) }', // after the command name, which may hold spaces and brackets
     '  set -- $rest',
     '  pp=$2; start=${20}',
@@ -33,6 +37,25 @@ export function listCmd(shellId) {
     'echo "@@END"',
   ].join('\n');
 }
+
+/**
+ * One grep and one cat for all processes, instead of a tr and a grep for each (a start costs ~5 ms under proot, and
+ * this runs every 8 seconds): T = the environ files with the tag, ST = the stat lines of those processes.
+ * grep also gets a mark of its own to find in /proc/self: when that is missing, it has no -z (a busybox in an old
+ * Alpine install) and T stays empty: the old way, a process at a time. (Not grep's exit code: that is 2 as soon as one
+ * process cannot be read.) A cat, not the shell's `read`: dash reads a byte at a time, ~190 traced calls for one line.
+ */
+const lookOnce = (tagged) => [
+  "NL='\n'",
+  'T=$(OCM_LOOK=$$ grep -lzsxF -e "OCM_LOOK=$$" -e "OCM_SHELL=$S" -e "OCM_SHELL=$S:aux" /proc/self/environ /proc/[0-9]*/environ 2>/dev/null)',
+  'case "$T" in',
+  '/proc/self/environ*)',
+  '  tagged() { case "$T" in *"/proc/$1/environ"*) return 0;; esac; return 1; }',
+  '  set --; for d in $T; do set -- "$@" "${d%environ}stat"; done', // never empty (/proc/self): cat would read the script
+  '  ST="$NL$(cat "$@" 2>/dev/null)$NL";;',
+  `*) T=; ${tagged};;`,
+  'esac',
+];
 
 const BARE_SHELL = /^-?(\/usr)?(\/bin\/)?(sh|ash|bash|dash|busybox sh)( -[a-z]+)*$/;
 export const MIN_AGE = 5; // seconds
@@ -81,7 +104,13 @@ const markPath = (id) => `/tmp/.ocm-start-${[...new TextEncoder().encode(String(
 export const startMark = (id) => `{ read -r ocm_up ocm_ < /proc/uptime && echo "U $ocm_up" > ${markPath(id)} || ( read -r l < /proc/self/stat && echo "$l" > ${markPath(id)} ); } 2>/dev/null; ${KEEP_FNS}`;
 // `nohup cmd` / `setsid cmd` run with OCM_KEEP=1 in their environment, inherited by all they start: the reaper leaves
 // those running when a command times out. Plain functions – nothing is started until they are used
-const KEEP_FNS = 'nohup() { env OCM_KEEP=1 nohup "$@"; }; setsid() { env OCM_KEEP=1 setsid "$@"; }';
+const KEEP_FNS = 'nohup() { env OCM_KEEP=1 nohup "$@"; }; setsid() { env OCM_KEEP=1 setsid "$@"; }; ' +
+  // `rg word` without a path reads its input when that is a pipe – and the chat shell's own input is one that never
+  // ends: it waited until the time limit, and swallowed the lines after it. Only that input is closed for it. It is known
+  // by proot's (the shell's parent, started with the same pipe), not by the shell's own: `rg word < file` puts the file
+  // there while this function runs. Not defined where rg is missing (`command -v rg` finds functions too), and looked
+  // for only until it is there: the look costs some twenty system calls, each one slow under proot
+  'if [ -z "${ocm_rg-}" ] && command -v rg >/dev/null 2>&1; then ocm_rg=1; rg() { if [ /proc/self/fd/0 -ef "/proc/$PPID/fd/0" ]; then command rg "$@" </dev/null; else command rg "$@"; fi; }; fi';
 
 export function reapCmd(shellId, sinceS = null) {
   const lim = sinceS == null ? -1 : Math.max(0, Math.ceil(Number(sinceS) || 0)) + 2;

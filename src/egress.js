@@ -5,20 +5,17 @@
 // It is a seat belt, not a wall: a script written to a file and run later is not looked into.
 import { commands } from './shellguard.js';
 import { mcpSaysRead } from './mcphints.js';
+import { argsOf } from './toolargs.js';
 
+// read as the runner reads them (decision 768): a helper's {…} with <|end|> after it ran, and was not looked at here
 const parse = (raw) => {
-  if (raw && typeof raw === 'object') return raw;
-  try {
-    const a = JSON.parse(raw || '{}');
-    return a && typeof a === 'object' ? a : {};
-  } catch {
-    return {};
-  }
+  const a = argsOf(raw);
+  return a && typeof a === 'object' ? a : {};
 };
 
 // ---------- what a call reads ----------
 // a helper's own calls are noted one by one; what Claude Code, Antigravity or Codex read on their own is not seen here
-const OUTSIDE = new Set(['fetch_url', 'web_search', 'browser', 'deep_research', 'notifications', 'messages', 'mcp_resource', 'claude_code', 'antigravity', 'codex']);
+const OUTSIDE = new Set(['fetch_url', 'web_search', 'browser', 'screenshot_page', 'deep_research', 'notifications', 'messages', 'mcp_resource', 'claude_code', 'antigravity', 'codex']);
 // not location: it has its own OK, and a weather page needs it in its address
 const PERSONAL = new Set(['notifications', 'messages', 'contacts', 'calendar', 'search_chats', 'read_chat']);
 const PERSONAL_MCP = /(^|_)(g?mail|outlook|(google_?)?(calendar|drive|contacts?)|g?drive|(google_?|g)docs|notion|slack|discord|telegram|whatsapp|messag(es?|ing)|messenger|photos|fitness|healthkit|bank(ing)?|crm)(_|$)/i;
@@ -44,7 +41,7 @@ export const givesLinks = (name, rawArgs) => ['fetch_url', 'web_search', 'mcp_re
 export const linksIn = (text) => [...String(text || '').replace(/&amp;/g, '&').matchAll(URLS)].map((m) => m[0].replace(/[.,;:!?*\]]+$/, '')).filter(carries);
 
 // ---------- hosts ----------
-const hostOf = (u) => {
+export const hostOf = (u) => {
   try {
     return new URL(String(u)).hostname.replace(/^\[|\]$/g, '').toLowerCase();
   } catch {
@@ -271,6 +268,7 @@ export function sendsOf(name, rawArgs, { pageHost = '' } = {}) {
     if (a.headers && Object.keys(a.headers).length) return urls.map((url) => ({ host: hostOf(url), how: 'address' }));
     return urls.filter(carries).map((url) => ({ host: hostOf(url), how: 'address', url }));
   }
+  if (n === 'screenshot_page') return carries(a.url) ? [{ host: hostOf(a.url), how: 'address', url: String(a.url) }] : []; // the page is asked for, like fetch_url's (decision 768)
   if (n === 'browser') return browserSends(a, pageHost);
   if (n === 'preview_page' && Array.isArray(a.steps)) return browserSends(a, '', true); // its own page: not a place
   if (n === 'shell' || n === 'shell_job') {

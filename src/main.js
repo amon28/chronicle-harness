@@ -5,6 +5,7 @@ import { saveSettings } from './store.js';
 import { GLOBAL } from './memory.js';
 import './app/core.js';
 import { flushLog, logError } from './errorlog.js';
+import { flushModelLog } from './modellog.js';
 // a crash in the app's own code is logged even when nothing on screen shows it (decision 177)
 window.addEventListener('error', (e) => {
   if (e.target && e.target !== window) return; // a picture or script that did not load is not a crash
@@ -14,7 +15,7 @@ window.addEventListener('unhandledrejection', (e) => {
   const r = e.reason;
   logError('app', 'Unhandled: ' + (r?.message || r || 'rejected promise'), { where: String(r?.stack || '').split('\n')[1]?.trim() || '' });
 });
-document.addEventListener('visibilitychange', () => document.hidden && flushLog());
+document.addEventListener('visibilitychange', () => document.hidden && (flushLog(), flushModelLog()));
 
 import './app/choose.js';
 import './app/lock-ui.js'; // decision 610
@@ -39,6 +40,7 @@ import './app/automation.js';
 import './app/pty-ui.js';
 import './app/acp-ui.js';
 import './app/pcfiles-ui.js';
+import './app/cable-ui.js';
 import './app/claudecode-ui.js';
 import './app/voice-settings.js';
 import './app/jobs-ui.js';
@@ -56,9 +58,12 @@ import './app/extras.js';
 import './app/imgzoom.js';
 import './app/helpers-ui.js';
 import './app/models-ui.js';
+import './gemmatable.js'; // a speed switch: Gemma 4's per-layer table on the GPU or NPU
+import './swaponepiece.js'; // a speed switch: Anima Turbo opens one piece again for a new prompt
 import './app/localapi-ui.js'; // decision 620
 import './app/mcpapps-ui.js'; // decision 620
 import './app/storage-ui.js';
+import './app/room-ui.js'; // decision 759
 import './app/adblock-ui.js'; // decision 533
 import './app/whopanel.js';
 import './app/wsmanager.js';
@@ -68,8 +73,13 @@ import './app/transcribe-ui.js';
 import './app/interpreter-ui.js'; // decision 619
 import './app/captions-ui.js'; // decision 651
 import './app/clone-ui.js'; // decision 656
+import './app/voicestudio-ui.js'; // decision 664
+import './app/elevenstudio-ui.js'; // decision 665
 import './app/plan-ui.js';
 import './app/autobackup.js';
+import './app/pcbackup-ui.js';
+import './app/check-ui.js'; // decision 741
+import './app/lostdata.js'; // decision 717
 import './app/mods-ui.js';
 import './app/modparts-ui.js';
 import './app/stages-ui.js'; // decision 572
@@ -129,7 +139,7 @@ import { openSettings } from './app/settings.js';
     migrated = true;
   }
   if (migrated) saveSettings(state.settings);
-  newChat();
+  newChat({ own: true });
   updateHeader();
   updateToolsChip();
   updateModelUI();
@@ -141,11 +151,13 @@ import { openSettings } from './app/settings.js';
     Promise.resolve(modelsLoaded)
       .catch(() => {})
       .then(() => !hasUsableModel(state.settings, state.models, [...(hooks.ccJobModels?.() || []), ...(hooks.agentChatModels?.() || [])]) && openSettings());
-  hooks.restoreDraft?.();
+  // before the app says it is ready: a chat opened from a notification must find your kept words
+  await Promise.race([hooks.restoreDraft?.(), new Promise((r) => setTimeout(r, 3000))]).catch(() => {});
   hooks.renderQuickBar?.();
   watchIcons(); // icons in place of the interface's emoji (line icons first; another pack redraws them)
   if (pref('iconPack') !== 'line') setIconPack(pref('iconPack'));
   trackSites(pref('perfTrace')); // 🩺 on: timers and database reads note who started them (decision 247)
   hooks.captionsReady?.().catch(() => {}); // the live captions' tile (decision 654)
   document.body.dataset.ready = '1'; // the app is up and listening (the page shell is visible earlier)
+  setTimeout(() => hooks.importLeft?.().catch(() => {}), 1500); // a card downloaded just before the app was closed (decision 746)
 })();

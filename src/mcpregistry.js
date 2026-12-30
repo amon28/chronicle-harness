@@ -12,7 +12,7 @@ export function describeEntry(entry) {
   const newer = (s.remotes || []).filter((r) => /http/.test(r.type || r.transport_type || ''));
   // the older SSE address only of a server that has no other (decision 612)
   for (const r of newer.length ? newer : (s.remotes || []).filter((x) => (x.type || x.transport_type) === 'sse')) {
-    options.push({ kind: 'remote', url: r.url, headers: (r.headers || []).map((h) => ({ name: h.name, secret: !!h.isSecret, required: !!h.isRequired, description: h.description || '' })) });
+    options.push({ kind: 'remote', url: r.url, headers: (r.headers || []).map((h) => ({ name: h.name, ...(/\{[^{}]+\}/.test(h.value || '') ? { form: String(h.value) } : {}), secret: !!h.isSecret, required: !!h.isRequired, description: h.description || '' })) });
   }
   for (const p of s.packages || []) {
     const type = p.registryType || p.registry_name;
@@ -46,12 +46,26 @@ export async function searchRegistry(query, { http, limit = 30 }) {
   return [...byName.values()].sort((a, b) => (b.options.length > 0) - (a.options.length > 0));
 }
 
+/**
+ * The header lines of a remote option with the values you gave. An entry may say how a header is written
+ * ("Bearer {api_key}"): the key entered goes into that, it went out bare and was refused (decision 730).
+ */
+export function headerLines(option, values) {
+  const written = ({ form, name }) => {
+    const v = String(values[name]);
+    const parts = (form || '').split(/\$?\{[^{}]+\}/);
+    if (parts.length !== 2) return v; // no form, or several blanks for the one value asked
+    const [a, b] = parts;
+    return a.trim() && v.toLowerCase().startsWith(a.toLowerCase()) ? v : a + v + b;
+  };
+  return option.headers.filter((h) => values[h.name]).map((h) => `${h.name}: ${written(h)}`).join('\n');
+}
+
 /** A chosen option + the values you gave → the server to add to Settings › Connections › MCP servers. */
 export function serverFrom(entry, option, values = {}, { id, secret }) {
   const name = (entry.title || entry.name.split('/').pop() || 'server').slice(0, 30);
   if (option.kind === 'remote') {
-    const headers = option.headers.filter((h) => values[h.name]).map((h) => `${h.name}: ${values[h.name]}`).join('\n');
-    return { id, name, url: option.url, headers, enabled: true, registry: entry.name };
+    return { id, name, url: option.url, headers: headerLines(option, values), enabled: true, registry: entry.name };
   }
   const env = option.env.filter((e) => values[e.name] || e.def).map((e) => `${e.name}=${q(values[e.name] || e.def)}`).join(' ');
   return { id, name, transport: 'stdio', command: `${env ? env + ' ' : ''}${option.command}`, bridgeSecret: secret, enabled: true, registry: entry.name };

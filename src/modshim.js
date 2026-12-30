@@ -29,7 +29,16 @@ export const shim = (token, manifest, services = {}, lines = 0) => `
   parent.postMessage({ __mod: TOKEN, type: 'hello' }, '*');
   const pending = new Map();
   let seq = 0;
-  const call = (type, payload) => new Promise((resolve, reject) => { const id = ++seq; pending.set(id, { resolve, reject }); out({ type, id, ...payload }); });
+  // which of the app's calls the code running now belongs to ({ kind, name, tap }; null: none): by it the app tells a
+  // panel's own change of mod.state from others. Each message starts a call's code or lets it go on; a timer goes on
+  // with the call that set it.
+  let by = null;
+  const calls = new WeakMap(); // what a running handler was given as \`about\` → its call: surer, where the mod passes it on
+  for (const k of ['setTimeout', 'setInterval']) {
+    const own = window[k];
+    if (typeof own === 'function') window[k] = (fn, ...a) => { const mine = by; return own(typeof fn === 'function' ? (...x) => { by = mine; return fn(...x); } : fn, ...a); };
+  }
+  const call = (type, payload) => new Promise((resolve, reject) => { const id = ++seq; pending.set(id, { resolve, reject, by }); out({ type, id, ...payload }); });
   const has = (p) => PERMS.includes(p);
   // where in the mod's own code something went wrong: its first line in this page is noted as the code starts
   let FIRST = 0;
@@ -138,7 +147,7 @@ export const shim = (token, manifest, services = {}, lines = 0) => `
       // decision 634: a value that belongs to a point in a chat: Retry, a swipe, a fork or a deleted reply find the right one
       state: Object.freeze({
         get: (at) => (need('storage'), call('state.get', { at: spot(at) })),
-        set: (v, at) => (need('storage'), call('state.set', { v: v === undefined ? null : v, at: spot(at) })),
+        set: (v, at) => (need('storage'), call('state.set', { v: v === undefined ? null : v, at: spot(at), by: calls.get(at) || by })),
       }),
       // decision 635: a question of the app's own, only while something you tapped or typed is running
       confirm: (text, o) => call('dialog', { text: str(text, 600), yes: str(o && o.yes, 40), no: str(o && o.no, 40) }),
@@ -209,12 +218,15 @@ export const shim = (token, manifest, services = {}, lines = 0) => `
     if (!m || m.__host !== TOKEN) return;
     if (m.type === 'reply') {
       const p = pending.get(m.id);
-      if (p) { pending.delete(m.id); m.ok ? p.resolve(m.value) : p.reject(new Error(m.error || 'failed')); }
+      if (p) { pending.delete(m.id); by = p.by; m.ok ? p.resolve(m.value) : p.reject(new Error(m.error || 'failed')); }
     } else if (m.type === 'services') {
+      by = null;
       for (const k of Object.keys(SERVICES)) delete SERVICES[k];
       Object.assign(SERVICES, m.services);
       for (const w of watchers.slice()) check(w);
     } else if (m.type === 'invoke') {
+      by = { kind: m.kind, name: m.name, tap: !!m.tap };
+      if (m.ctx) calls.set(m.ctx, by);
       try {
         const part = (kind) => { if (!Object.hasOwn(reg[kind], m.name)) throw new Error('the mod took this away'); return reg[kind][m.name]; };
         let value;
@@ -232,6 +244,7 @@ export const shim = (token, manifest, services = {}, lines = 0) => `
       } catch (err) {
         out({ type: 'result', id: m.id, ok: false, error: String((err && err.message) || err), at: lineOf(err) });
       }
+      if (m.ctx) calls.delete(m.ctx); // (one that is kept for later says nothing any more)
     }
   };
   // what goes wrong outside a call, and console.log, is in the mod's log (nobody sees a console on a phone)

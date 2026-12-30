@@ -2,6 +2,8 @@
 // Optional – without it the app ranks by shared words. The model (~200 MB) downloads once and is cached by the browser.
 // The model itself runs in a Web Worker (embed.worker.js): on a phone one embedding takes seconds of CPU, which
 // on the main thread froze the whole app.
+import { modelAnswered, modelAsked, modelFreed, modelReady } from './modellog.js';
+
 let worker = null;
 let seq = 0;
 const waiting = new Map();
@@ -20,6 +22,7 @@ function call(type, payload = {}, onProgress) {
     w.onerror = (e) => {
       for (const p of waiting.values()) p.reject(new Error(e.message || 'The memory model stopped'));
       waiting.clear();
+      modelFreed('memory', 'its worker stopped');
       worker = null;
       loading = null;
     };
@@ -36,14 +39,19 @@ let loading = null;
 /** Tests can install globalThis.__ocmEmbedder = async (texts, kind) => number[][] */
 export const hasTestEmbedder = () => !!globalThis.__ocmEmbedder;
 
-export function loadEmbedder(onProgress) {
+/** why: for the model log only, when this is what loads it. */
+export function loadEmbedder(onProgress, why = 'unknown') {
   if (globalThis.__ocmEmbedder) return Promise.resolve(globalThis.__ocmEmbedder);
-  loading ||= call('load', {}, onProgress)
+  if (loading) return loading;
+  const asked = modelAsked({ kind: 'memory', model: 'EmbeddingGemma 300M', why });
+  loading = call('load', {}, onProgress)
     .then(() => {
+      modelReady(asked, { backend: 'cpu' });
       return (texts, kind = 'document') => call('embed', { texts, kind });
     })
     .catch((e) => {
       loading = null;
+      modelAnswered(asked, {}, e?.message);
       throw e;
     });
   return loading;

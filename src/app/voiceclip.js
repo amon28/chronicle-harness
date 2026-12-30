@@ -3,7 +3,7 @@
 // writes them to a file); where there is no way to make a file (a browser) the voice reads it live.
 import { chatPersona, el, personaById, pref, state, toast } from './core.js';
 import { loadWs } from './extras.js';
-import { byApp, canMakeClip, howKey, makeClip, speak, speechText, stopSpeaking } from '../speech.js';
+import { byApp, canMakeClip, howKey, isPaid, makeClip, speak, speechText, stopSpeaking } from '../speech.js';
 import { audioMime, clock, guessPeaks, guessSeconds, peaksOf } from '../voicetag.js';
 
 const BARS = 40;
@@ -170,8 +170,9 @@ export function voiceClip(clip, { personaId = null, convId = state.current?.id }
     const r = wave.getBoundingClientRect();
     play(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)));
   };
-  // the real waveform before it is played: made when the message comes on screen, one after another
-  if (fromFile || canMakeClip()) whenSeen(box, sound);
+  // the real waveform before it is played: made when the message comes on screen, one after another. Not in a voice paid by
+  // the character: nobody may ever play it, so its bars stay guessed until a tap – or are drawn from the sound made before
+  if (fromFile || canMakeClip()) whenSeen(box, () => (fromFile || !isPaid(v.engine, v.voice) || sounds.has(keyNow())) && sound());
   return box;
 }
 

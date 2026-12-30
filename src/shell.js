@@ -18,7 +18,10 @@ import { mountSpec, prepareShell, collectShell } from './bridge.js';
 import { syncSkillScripts } from './skills.js';
 import { NONINTERACTIVE_ENV, killedHint, promptHint } from './shellhints.js';
 import { shellReadOnly } from './shellguard.js';
+import { oldSpills, savedNote, spillName } from './context.js';
+import { wsDelete, wsPut } from './sandbox.js';
 import { placesScript, parsePlaces, placesDelta, outsideNote } from './outside.js';
+import { speedOn, speedSwitch } from './speedswitch.js';
 
 const native = Capacitor.isNativePlatform() ? registerPlugin('Shell') : null;
 /** Tests can install globalThis.__ocmShell = { status(), install({url,sha256}), exec({id,cmd,timeoutMs,mounts}), kill({id}), uninstall(), addListener() } */
@@ -34,10 +37,44 @@ export const setShellSoftLimit = (ms) => {
 };
 const softDeadline = () => (Number(globalThis.__ocmShellSoftMs) > 0 ? Number(globalThis.__ocmShellSoftMs) : softLimit);
 
+// proot stops a program at every system call; with its seccomp filter only at those it has to change (decision 32 left the
+// filter off until someone tried it on a phone). ProotMode.java checks it before the first use and keeps the old way if
+// it fails. Not shown where there is no Linux.
+const SECCOMP = 'proot-seccomp';
+if (canUseShell())
+  speedSwitch({
+    id: SECCOMP,
+    group: 'files',
+    name: 'Faster Linux',
+    hint:
+      'Programs start about twice as fast, measured on a phone; a single command feels the same. Counts after the app is closed fully and opened again. ' +
+      'If Android ends Linux (little memory), everything in it ends, a server left running with nohup too: start it again.',
+    // on at first since 683, in ProotMode.java too (`on()`): the owner's phone passed all of phone.sh with it
+    change: (on) => prootMode(on),
+  });
+/** → { state: off | new | failed | checking | unchecked, why, others }, or null where the app cannot tell. With `on`: sets it. */
+export async function prootMode(on = null) {
+  try {
+    return (await impl().prootMode?.(on == null ? {} : { on })) || null;
+  } catch {
+    return null; // an app build without it
+  }
+}
+
+// a call proot's filter stops and does not know, on a kernel or in a program nobody tried
+const ENOSYS = /Function not implemented/i;
+/** One sentence when a command shows that error while proot's faster way is switched on; else null. */
+export const enosysHint = (out) =>
+  speedOn(SECCOMP) && ENOSYS.test(String(out ?? ''))
+    ? 'Hint: "Function not implemented" can come from the faster way for Linux. If it comes back, the user can switch that off: Settings › Data › Speed switches, then close the app fully.'
+    : null;
+
 export async function shellStatus() {
   try {
     const st = await impl().status();
     if (st?.installed) setDistro(st.distro);
+    // Android keeps its own copy, for shells that start with the page closed: the switch is what counts
+    if (typeof st?.seccomp === 'boolean' && st.seccomp !== speedOn(SECCOMP)) prootMode(speedOn(SECCOMP));
     return st;
   } catch {
     return { available: false, installed: false };
@@ -148,11 +185,12 @@ export const uninstallLinux = () => {
   return impl().uninstall();
 };
 /**
- * Stop a chat shell and what runs in it. proot is dropped last: killed on its own it leaves its processes running,
- * detached (bug D). `since` (ms, Date.now()): only what started after it is stopped, besides the shell itself, so a
+ * Stop a chat shell and what runs in it. proot is dropped last: everything under it ends with it, a server
+ * started earlier too. `since` (ms, Date.now()): only what started after it is stopped, besides the shell itself, so a
  * server left running earlier survives a timed-out command. -> number of processes stopped (null: not known)
  */
 export async function killShell(id, { since = null } = {}) {
+  lastUse.delete(id);
   const s = impl();
   if (!s) return null;
   let reaped = null;
@@ -169,7 +207,7 @@ export async function killShell(id, { since = null } = {}) {
       /* no Linux, or the reaper shell is busy: proot is still dropped below */
     }
   }
-  // proot kills everything under it when it ends (--kill-on-exit): when only a command was to be stopped and the
+  // everything under proot ends with it: when only a command was to be stopped and the
   // reaper did it, proot is let go instead, so a server started earlier lives on in it. Otherwise it is ended.
   await s.kill({ id, ...(since != null && reaped != null ? { spare: true } : {}) });
   return reaped;
@@ -183,7 +221,9 @@ export const takeKept = (id) => {
   return k;
 };
 
-const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007]*\u0007/g;
+// colours, and what a program tells the terminal itself (title, links): that ends with BEL or ESC \ and holds no ESC or line
+// break – else one link would take everything up to the next BEL with it, and many links would take seconds
+const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b\n]*(?:\u0007|\u001b\\)/g;
 /**
  * Output as a terminal would show it: no colour codes, and a line that redraws itself with \r (git clone's
  * "Receiving objects: 37%", npm and apk progress) shows only its latest state – not every update glued together.
@@ -292,8 +332,13 @@ export async function askGit(convId, cmd) {
 export function releaseShell(id) {
   if (!usedShells.has(id)) return;
   usedShells.delete(id);
+  lastUse.delete(id);
   return inLane(id, () => impl()?.kill?.({ id, spare: true })).catch(() => {});
 }
+/** A deleted chat's shells (all chats' without an id) are let go: two processes each, they stayed until the app was closed (decision 710). */
+export const releaseChatShells = (convId = null) => {
+  for (const id of [...usedShells]) if (convId == null ? id.startsWith('chat:') : id === 'chat:' + convId || id.startsWith('chat:' + convId + ':')) releaseShell(id);
+};
 /** Subscribe to live output of any shell: fn({ id, data }). -> remove() */
 export async function onShellOutput(fn) {
   const h = await impl()?.addListener?.('out', fn);
@@ -418,7 +463,7 @@ export function finishedResult(r, { notes = [], prep = null, post = null, job = 
       : 'exit code ' + r.exit;
   const ok = !r.error && !r.killed && !r.timedOut && r.exit === 0 && (!r.ended || endedWith);
   // a sync log that repeats a line is a sync log nobody reads
-  const extra = uniqNotes([prep?.note, post?.note, job ? 'job ' + job.id : '', ...notes, r.timedOut ? promptHint(out) : null, !r.timedOut && !r.killed ? killedHint(out, r.exit) : null]).join('\n');
+  const extra = uniqNotes([prep?.note, post?.note, job ? 'job ' + job.id : '', ...notes, r.timedOut ? promptHint(out) : null, !r.timedOut && !r.killed ? killedHint(out, r.exit) : null, enosysHint(out)]).join('\n');
   return {
     ok,
     result: [head, out || (ok ? '(the command printed nothing – it succeeded)' : '(no output)'), cloneNote(r.cmd, out), extra].filter(Boolean).join('\n'),
@@ -536,6 +581,27 @@ async function prepare({ shellId, mount, ctx, refresh = false }) {
   return { exec, prep, notes };
 }
 
+/**
+ * Every chat that used Linux keeps its shell (two processes), and Android ends an app's oldest processes past 32 – the Claude Code
+ * bridge is often the oldest (decision 710). Past MAX_SHELLS the ones not used for half an hour, with nothing running, are let go,
+ * the longest unused first: a server left with nohup lives on (and keeps its chip), and the chat's next command is told that it starts anew.
+ */
+const MAX_SHELLS = 8, UNUSED = 30 * 60000;
+const lastUse = new Map(); // chat shell id -> when its last command was given, the longest ago first
+const letGo = new Set(); // the ones let go: said with their next command
+function useShell(id) {
+  lastUse.delete(id);
+  lastUse.set(id, Date.now());
+  for (const [old, at] of [...lastUse]) {
+    if (lastUse.size <= MAX_SHELLS || Date.now() - at < UNUSED) break;
+    if (jobOnShell(old) || lanes.has(old)) continue;
+    lastUse.delete(old);
+    shellMounts.delete(old);
+    letGo.add(old);
+    inLane(old, () => impl()?.kill?.({ id: old, spare: true })).catch(() => {});
+  }
+  return letGo.delete(id);
+}
 /** The chat shells used since the app started: only they can have left something running (jobs-ui.js looks). */
 export const usedShells = new Set();
 
@@ -583,8 +649,10 @@ export async function runShellTool(args, ctx) {
   const busy = jobOnShell(id);
   const shellId = busy ? id + ':aux' : id;
   usedShells.add(shellId);
+  const anew = useShell(shellId);
   shellMounts.set(shellId, mount.mounts);
   const notes = busy ? ['your main shell is busy with ' + busy.id + ', so this ran in a fresh shell (cd and variables from earlier are not here)'] : [];
+  if (anew) notes.push('this shell was not used for a while and was closed, so this is a fresh one: cd and variables are reset');
   const { prep, notes: setupNotes } = await prepare({ shellId, mount, ctx, refresh: !!args.restart });
   notes.push(...setupNotes);
 
@@ -683,11 +751,52 @@ export async function runShellTool(args, ctx) {
 /** A helper job's command: the sync's count covers the whole chat folder (other jobs too) – said, so it is not read as this command's. */
 const forJob = (post, ctx) => (post && ctx.shellKey && /\d+ files? back from \/workspace/.test(post.note || '') ? { ...post, note: post.note.replace(/(\d+ files? back from \/workspace)/, "$1 (every change in the chat's folder since the last copy, also other jobs' – your job's own files are in its status)") } : post);
 
-function jobResult(job, snap) {
+const JOB_SHOWN = 12000; // the most a poll shows of a job's output, also with lines: 0
+/**
+ * A finished job's output that no poll can show in full: saved in .out/ once, as runTool does for a long result → its
+ * note. Cleaned like what is shown (clipOutput: token, keys and private keys out). Written again only when it is gone.
+ */
+function saveJobOutput(job, w) {
+  if (!w?.files || !job || isRunning(job)) return null;
+  try {
+    const raw = String(job.output || '');
+    if (raw.length <= JOB_SHOWN || job.fits === raw.length) return null;
+    if (!job.saved || !w.files[job.saved.path]) {
+      const full = clipOutput(whole(raw), Infinity);
+      if (full.length <= JOB_SHOWN) {
+        job.fits = raw.length; // mostly a progress bar: not cleaned again at every poll
+        return null;
+      }
+      job.saved = { path: wsPut(w, spillName('shell_job'), full, { by: 'the app' }), chars: full.length };
+      for (const p of oldSpills(Object.keys(w.files), (x) => w.files[x]?.mtime)) if (p !== job.saved.path) wsDelete(w, p);
+    }
+    return { path: job.saved.path, note: `[${savedNote(job.saved.chars, job.saved.path)}]` };
+  } catch {
+    return null; // no room for it: the poll itself still answers
+  }
+}
+/**
+ * jobs.js keeps only the last 512 KB, cut anywhere: half a key or a private key without its first line would no longer
+ * be known as one. So the line that was cut goes, and the rest of a private key.
+ */
+function whole(raw) {
+  const cut = /^… \[\d+ characters of earlier output left out\] …\n/.exec(raw)?.[0];
+  if (!cut) return raw;
+  const rest = raw.slice(cut.length);
+  const nl = rest.indexOf('\n') + 1;
+  const kept = rest.slice(nl > 0 && nl < 5000 ? nl : 5000);
+  const end = /-----END [A-Z ]*PRIVATE KEY-----/.exec(kept);
+  return cut + (end && !kept.slice(0, end.index).includes('PRIVATE KEY-----') ? '[private key hidden]' + kept.slice(end.index + end[0].length) : kept);
+}
+
+function jobResult(job, snap, ctx = {}) {
   if (job && !snap.running) job.seenDone = true; // its end was seen: the chat is not told again
-  const out = clipOutput(snap.output || '', 12000); // no colour codes or \r progress spam, start and end kept
+  const out = clipOutput(snap.output || '', JOB_SHOWN); // no colour codes or \r progress spam, start and end kept
+  const saved = saveJobOutput(job, ctx.workspace);
+  // by the size alone: cleaning up to 512 KB at every poll, only to be exact here, costs more than it says
+  const later = snap.running && ctx.workspace && snap.bytes > JOB_SHOWN ? '[If its output is too long to show, a poll names the file in .out/ with all of it, once it has ended.]' : '';
   const head = snap.id + ' ' + snap.status.toUpperCase() + (snap.exit != null ? ' exit=' + snap.exit : '') + ' after ' + snap.elapsed + ' s';
-  const tail = [job?.collected?.note, snap.note, snap.error, snap.running ? promptHint(snap.output || '', { running: true }) : null, job?.byUser ? 'The user typed into it themselves (' + job.byUser + '×).' : null].filter(Boolean).join('\n');
+  const tail = [job?.collected?.note, snap.note, snap.error, snap.running ? promptHint(snap.output || '', { running: true }) : null, job?.byUser ? 'The user typed into it themselves (' + job.byUser + '×).' : null, saved?.note, later].filter(Boolean).join('\n');
   const meta = { surface: 'linux-shell', job: snap.id, exit: snap.exit, bytes: bytesOf(out) };
   if (!out && snap.running) return { ok: true, result: head + '\n(no output yet)' + (tail ? '\n' + tail : ''), display: { job: snap.id, running: true }, meta };
   // an empty output is not a failure: say so, with the exit code, so it does not read as one
@@ -696,7 +805,7 @@ function jobResult(job, snap) {
     // a poll of a running job is a successful poll; a kill is a successful kill. Only a real failure is ok=0.
     ok: snap.running || snap.status === 'killed' || (snap.status === 'done' && snap.exit === 0),
     result: head + '\n' + (out || none) + (tail ? '\n\n' + tail : ''),
-    display: { job: snap.id, running: snap.running, output: out.slice(0, 4000) },
+    display: { job: snap.id, running: snap.running, output: out.slice(0, 4000), ...(saved ? { spilled: saved.path } : {}) }, // spilled: Claude Code is told how it can read it (ccSpillHint)
     meta,
   };
 }
@@ -722,12 +831,12 @@ export async function runShellJobTool(args, ctx = {}) {
     const was = isRunning(job);
     const snap = await killJob(job);
     // one that had ended by itself keeps its own end, and a kill that failed is said: both read KILLED and ok (decision 602)
-    if (!was) return jobResult(job, { ...snap, note: [snap.note, 'it had already ended by itself: there was nothing to kill'].filter(Boolean).join('; ') });
-    if (snap.killError) return jobResult(job, { ...snap, status: 'not killed', running: false, error: 'the app could not stop it: ' + snap.killError + ' – it may still be running (look with ps)' });
-    return jobResult(job, { ...snap, status: 'killed', running: false });
+    if (!was) return jobResult(job, { ...snap, note: [snap.note, 'it had already ended by itself: there was nothing to kill'].filter(Boolean).join('; ') }, ctx);
+    if (snap.killError) return jobResult(job, { ...snap, status: 'not killed', running: false, error: 'the app could not stop it: ' + snap.killError + ' – it may still be running (look with ps)' }, ctx);
+    return jobResult(job, { ...snap, status: 'killed', running: false }, ctx);
   }
   if (action === 'send') {
-    if (!isRunning(job)) return jobResult(job, { ...jobSnapshot(job, { lines: 40 }), note: 'nothing was typed: it had already ended' });
+    if (!isRunning(job)) return jobResult(job, { ...jobSnapshot(job, { lines: 40 }), note: 'nothing was typed: it had already ended' }, ctx);
     const plan = planTyping(job, args);
     if (plan.error) return { ok: false, result: plan.error, display: { job: job.id, error: 'not typed' }, meta: { surface: 'linux-shell', job: job.id } };
     const since = Date.now() - 1;
@@ -737,12 +846,12 @@ export async function runShellJobTool(args, ctx = {}) {
       return { ok: false, result: `Not typed: ${e?.message || e}. shell_job poll shows how it is doing.`, display: { job: job.id, error: 'not typed' }, meta: { surface: 'linux-shell', job: job.id } };
     }
     await settleQuiet(job, { since, maxMs: Math.min(60, Math.max(1, Number(args.wait_s) || 8)) * 1000 });
-    return jobResult(job, jobSnapshot(job, { lines: Math.max(1, Math.min(400, Number(args.lines) || 40)) }));
+    return jobResult(job, jobSnapshot(job, { lines: Math.max(1, Math.min(400, Number(args.lines) || 40)) }), ctx);
   }
   const waitMs = action === 'wait' ? Math.min(60, Math.max(1, Number(args.wait_s) || 30)) * 1000 : 0;
   if (waitMs) await settle(job, waitMs);
   const lines = args.lines === 0 ? 0 : Math.max(1, Math.min(400, Number(args.lines) || 80));
-  return jobResult(job, jobSnapshot(job, { lines }));
+  return jobResult(job, jobSnapshot(job, { lines }), ctx);
 }
 
 // ---------- full-screen programs on a real terminal (vim, htop, less…) ----------

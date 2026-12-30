@@ -38,11 +38,13 @@ function draw() {
   go.title = how(x) === 'resume' ? 'Goes on from the steps it finished – they are not run again' : '';
   go.onclick = async () => {
     const h = how(x);
+    hooks.goesOn?.(x.conv, true); // decision 714: the review of its phone changes waits for the reply
     await selectConv(x.conv.id);
-    if (state.current !== x.conv || !h) return draw();
+    if (state.current !== x.conv || !h) return hooks.goesOn?.(x.conv, false), draw();
     drop(x);
     draw();
     hooks.goOnAfterClose?.(x.conv, h);
+    setTimeout(() => hooks.goesOn?.(x.conv, false), 3000); // (it did not start after all)
   };
   const open = el('button', 'ghost-btn small', 'Open the chat');
   open.onclick = () => selectConv(x.conv.id);

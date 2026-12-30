@@ -12,6 +12,16 @@ test('a link shared from another app: choose what to do, it starts a new chat wi
   expect(JSON.stringify(req.messages)).toContain('https://example.com/post');
 });
 
+test('what you had typed is kept for your next new chat', async ({ app }) => {
+  await app.fill('#input', 'half a long message');
+  await app.evaluate(() => globalThis.__ocmOnShare({ text: 'https://example.com/post', files: [] }));
+  await app.click('#share-actions .menu-item:has-text("Read it and summarize")');
+  await expect(app.locator('.msg.user').first()).toContainText('summarize it for me');
+  await app.click('#menu-btn');
+  await app.click('#drawer-new');
+  await expect(app.locator('#input')).toHaveValue('half a long message');
+});
+
 test('shared text offers summarize / translate / explain and keeps the text', async ({ app, request }) => {
   await app.evaluate(() => globalThis.__ocmOnShare({ text: 'Bonjour tout le monde', subject: 'Salut', files: [] }));
   await app.click('#share-actions .menu-item:has-text("Translate")');

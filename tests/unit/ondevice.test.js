@@ -355,7 +355,7 @@ describe('GGUF models', () => {
     // one huge message: its end (with the notes) is kept, inside the room
     const c = llamaMessages([{ role: 'user', content: 'q'.repeat(30000) + 'END' }, notes[0]], 4096, 1024);
     expect(fits(c, 1024)).toBe(true);
-    expect(c.at(-1).content).toMatch(/qEND\n\n\[Note: N+$/);
+    expect(c.at(-1).content).toMatch(/qEND\n\n\[Note: N+\]$/);
     // a squeeze (after a "too long") asks for less again
     const d = llamaMessages([card, { role: 'user', content: 'hello there' }], 4096, 2048, 0.6);
     expect(d[0].content.length).toBeLessThan(a[0].content.length);
@@ -785,6 +785,7 @@ describe("Chronicle's pick (decision 383)", () => {
 });
 
 import { continueInside } from '../../src/ondevice.js';
+import { P } from '../../src/prompts.js';
 describe('Continue on a GGUF model (decision 603)', () => {
   it('the cut reply comes last, so the engine goes on inside it instead of starting a new turn', () => {
     const list = [
@@ -805,5 +806,180 @@ describe('Continue on a GGUF model (decision 603)', () => {
     expect(continueInside([{ role: 'user', content: 'hi' }])).toBeNull();
     expect(continueInside([{ role: 'user', content: 'hi' }, { role: 'assistant', content: '' }])).toBeNull();
     expect(continueInside([])).toBeNull();
+  });
+});
+
+describe('what stands after the chat reaches a phone model', () => {
+  const sys = (content) => ({ role: 'system', content });
+  const AUTHOR = "[Author's note: slow and quiet, no new people.]";
+  const SHEET = '[Current scene]\nLocation: the old mill\nTime: night, rain\nMira: soaked, holds the lantern';
+  const RULES = 'Write 2 to 4 paragraphs.\nNever speak for Tom.\nEnd every reply with the word LANTERN.';
+  const NUDGE = '[Write the next reply only as Mira.]';
+  const facts = `${P('memory_block')}\n\nAbout the user:\n${Array.from({ length: 12 }, (_, i) => `- Fact ${i}: ${'likes rain '.repeat(9)}`).join('\n')}`;
+  const recalled = `[Recalled from earlier in this story]\n${[1, 2, 3].map((i) => `- Mira: moment ${i} ${'by the river '.repeat(38)}`).join('\n')}`;
+  /** A roleplay as apiMessages lays it out: your note at a depth, the block that ends with the scene sheet, rules, whose turn. */
+  const chat = ({ depth = 0, recall = false, begun = '', inside = false, turns = 20 } = {}) => {
+    const hist = [];
+    for (let i = 0; i < turns; i++) hist.push({ role: 'user', content: `u${i} ${'x'.repeat(300)}` }, { role: 'assistant', content: `a${i} ${'y'.repeat(1100)}` });
+    hist.push({ role: 'user', content: 'NEWEST what now?' });
+    if (begun) hist.push({ role: 'assistant', content: begun });
+    hist.splice(hist.length - depth, 0, sys(AUTHOR));
+    return [sys('C'.repeat(5000)), ...hist, sys([facts, ...(recall ? [recalled] : []), SHEET].join('\n\n')), sys(RULES), ...(inside ? [] : [sys(NUDGE)])];
+  };
+  const flat = (r) => (Array.isArray(r) ? r.map((m) => m.content).join('\n\n') : [r.system, ...r.history.map((m) => m.content), r.context, r.prompt].join('\n\n'));
+  const size = (r) => (Array.isArray(r) ? r.reduce((n, m) => n + m.content.length, 0) : r.system.length + r.context.length + r.prompt.length + r.history.reduce((n, m) => n + m.content.length, 0));
+
+  for (const ctx of [4096, 8192])
+    for (const depth of [0, 4])
+      for (const recall of [false, true])
+        it(`${ctx / 1024}K, your note at depth ${depth}${recall ? ', recalled moments' : ''}: note, sheet, rules and whose turn are all there`, () => {
+          const msgs = chat({ depth, recall });
+          for (const r of [llamaMessages(msgs, ctx, 1024), nativeTurns(msgs, ctx)]) {
+            const text = flat(r);
+            for (const x of ['NEWEST what now?', AUTHOR, SHEET, RULES, NUDGE]) expect(text).toContain(x);
+            expect(size(r)).toBeLessThan((ctx - 1024) * 3);
+            // the memories gave way: what is left of them begins with their heading and the first fact
+            if (text.includes('- Fact')) expect(text).toContain(facts.slice(0, facts.indexOf('- Fact 1')));
+            else expect(text).not.toContain('What you know about the user');
+          }
+        });
+  it('nothing too long: every note as it was', () => {
+    const msgs = [sys('Card.'), { role: 'user', content: 'hi' }, sys(AUTHOR), sys(SHEET), sys(RULES)];
+    expect(nativeTurns(msgs, 4096).context).toBe([AUTHOR, SHEET, RULES].join('\n\n'));
+    expect(llamaMessages(msgs, 4096, 1024).at(-1).content).toBe(`hi\n\n[Note: ${AUTHOR}]\n\n[Note: ${SHEET}]\n\n[Note: ${RULES}]`);
+  });
+  it('rules longer than their share are cut too: the notes never take more than they may', () => {
+    const msgs = [sys('Card.'), { role: 'user', content: 'hi' }, sys(AUTHOR), sys(`${facts}\n\n${SHEET}`), sys('Rule by rule. '.repeat(900))];
+    const t = nativeTurns(msgs, 4096);
+    expect(t.context.length).toBeLessThanOrEqual(4096 * 3 * 0.15);
+    expect(t.context).toContain(AUTHOR);
+    expect(t.context).toContain(SHEET);
+    const l = llamaMessages(msgs, 4096, 1024).at(-1).content;
+    expect(l).toContain(SHEET);
+    expect(l.length).toBeLessThan((4096 - 1024) * 3); // (a chat this short leaves the rest of the room to them)
+    const long = llamaMessages([...chat().slice(0, -3), ...msgs.slice(2)], 4096, 1024);
+    expect(size(long)).toBeLessThan((4096 - 1024) * 3);
+    expect(long.length).toBeGreaterThan(3); // … and in a long one the chat keeps its part
+    expect(long.at(-1).content).toContain(SHEET);
+    // hardly any room at all: still an answerable request
+    expect(llamaMessages(chat({ recall: true }), 512, 128, 0.36).at(-1).content).toContain('NEWEST what now?');
+  });
+  it('an old note stays with its message when that is cut: only one near the end goes with the newest', () => {
+    const msgs = chat({ turns: 30 });
+    msgs.splice(1, 0, { role: 'user', content: 'early' }, sys('OLD NOTE'));
+    const text = flat(llamaMessages(msgs, 4096, 1024));
+    expect(text).toContain(AUTHOR);
+    expect(text).not.toContain('OLD NOTE');
+  });
+  it('the lines around a card\'s example dialogues are not carried to your message when the examples are cut', () => {
+    const msgs = chat({ turns: 2, depth: 4 });
+    msgs.splice(1, 0, sys(P('rp_example_start').replace('{{char}}', 'Mira')), { role: 'user', content: 'e'.repeat(1500) }, { role: 'assistant', content: 'f'.repeat(1500) }, sys(P('rp_example_start').replace('{{char}}', 'Mira')), { role: 'user', content: 'g'.repeat(1500) }, { role: 'assistant', content: 'h'.repeat(1500) }, sys(P('rp_chat_start')));
+    const text = llamaMessages(msgs, 4096, 1024).slice(1).map((m) => m.content).join('\n'); // (the first one stands before the chat)
+    expect(text).not.toContain('ggg');
+    expect(text).toContain(AUTHOR);
+    expect(text).not.toMatch(/Example chat|Start of the roleplay/);
+  });
+
+  for (const ctx of [4096, 8192, 16384])
+    for (const recall of [false, true])
+      it(`Continue at ${ctx / 1024}K${recall ? ' with recalled moments' : ''}: the model is given where the reply stopped, and all the rest`, () => {
+        for (const n of [300, 1500, 6000]) {
+          const begun = `She lifts the lantern ${'and waits '.repeat(n / 10)}and says: "Tom, the wat`;
+          const asked = nativeTurns(chat({ recall, begun, depth: 0 }), ctx);
+          expect(asked.context.endsWith('and says: "Tom, the wat')).toBe(true);
+          expect(asked.context).toContain('[Your reply so far');
+          expect(asked.prompt).toBe('NEWEST what now?');
+          expect(size(asked)).toBeLessThan((ctx - 1024) * 3);
+          if (n <= 1500) expect(asked.context).toContain(begun);
+          const inside = llamaMessages(continueInside(chat({ recall, begun, inside: true })), ctx, 1024);
+          expect(inside.at(-1).role).toBe('assistant');
+          expect(inside.at(-1).content.endsWith('and says: "Tom, the wat')).toBe(true);
+          expect(size(inside)).toBeLessThan((ctx - 1024) * 3);
+          for (const x of [AUTHOR, SHEET, RULES, 'NEWEST what now?']) {
+            expect(asked.context + asked.prompt).toContain(x);
+            expect(inside.at(-2).content).toContain(x);
+          }
+        }
+      });
+
+  // world info or a character's note, set a few messages back
+  const lore = (count, size) => Array.from({ length: count }, (_, i) => sys(`Lore ${i}: ${'z'.repeat(size)}`));
+  const withLore = (o, count, size) => {
+    const msgs = chat({ depth: 4, ...o });
+    msgs.splice(msgs.findIndex((m) => m.content === AUTHOR), 0, ...lore(count, size));
+    return msgs;
+  };
+  it('a long note set back does not cost the turns before your message', () => {
+    let alone = 0; // your message with no earlier turn at all (the cut goes in steps, so a few times it lands there)
+    for (let turns = 5; turns < 25; turns++) {
+      const r = llamaMessages(withLore({ turns }, 1, 1200), 4096, 1024);
+      if (r.length < 4) alone++;
+      expect(r.at(-1).content).toContain('Lore 0: zzz');
+      for (const x of [AUTHOR, SHEET, RULES, NUDGE]) expect(r.at(-1).content).toContain(x);
+      expect(size(r)).toBeLessThan((4096 - 1024) * 3);
+    }
+    expect(alone).toBeLessThanOrEqual(6); // as many as when the note was simply lost (18 with all of its length taken from the chat)
+  });
+  it('several long notes set back do not push out the scene sheet or the rules', () => {
+    for (const [count, n] of [[2, 600], [5, 600], [5, 1200]])
+      for (const r of [llamaMessages(withLore({}, count, n), 4096, 1024), nativeTurns(withLore({}, count, n), 4096)])
+        for (const x of ['NEWEST what now?', AUTHOR, SHEET, RULES, NUDGE]) expect(flat(r)).toContain(x);
+    // a longer scene sheet, and nothing remembered that could give way
+    const sheet = `[Current scene]\n${'wet boots '.repeat(40)}END`;
+    const msgs = withLore({}, 2, 600).map((m) => (m.content.includes(SHEET) ? sys(sheet) : m));
+    for (const x of [AUTHOR, sheet, RULES, NUDGE]) expect(flat(llamaMessages(msgs, 4096, 1024))).toContain(x);
+  });
+  it('Continue with little room (a long answer asked for, or a second try): your message stays, the reply gives its start', () => {
+    const msgs = chat({ begun: `${'b'.repeat(3000)}STOP`, inside: true });
+    const at = msgs.findIndex((m) => m.content.startsWith('NEWEST'));
+    msgs[at] = { role: 'user', content: `NEWEST ${'q'.repeat(250)}` };
+    for (const [out, squeeze] of [[2048, 1], [1024, 0.6]]) {
+      const r = llamaMessages(continueInside(msgs), 4096, out, squeeze);
+      expect(r.at(-2).content).toContain(msgs[at].content);
+      expect(r.at(-1).content.endsWith('bSTOP')).toBe(true);
+      expect(r.at(-1).content.length).toBeGreaterThanOrEqual(600);
+    }
+    // a message of yours that fills everything leaves the reply its last words
+    msgs[at] = { role: 'user', content: `NEWEST ${'q'.repeat(9000)}` };
+    expect(llamaMessages(continueInside(msgs), 4096, 1024).at(-1).content.length).toBe(600);
+  });
+  it('an ordinary chat: the memories keep their heading and their first facts, as they did', () => {
+    const memories = `${facts}\n\n${P('memory_episodes_head')}\n\nFrom "Trip":\n${Array.from({ length: 8 }, (_, i) => `- Old ${i} ${'by the sea '.repeat(13)}`).join('\n')}`;
+    const msgs = [...chat({ turns: 8 }).filter((m) => m.role !== 'system'), sys(memories)];
+    msgs.unshift(sys('C'.repeat(2500)));
+    for (const r of [llamaMessages(msgs, 4096, 1024), nativeTurns(msgs, 4096)]) {
+      expect(flat(r)).toContain(memories.slice(0, 1300));
+    }
+  });
+  it('a note set further back than the chat goes arrives, though the instructions are cut', () => {
+    const msgs = (card) => [sys('C'.repeat(card)), sys(AUTHOR), { role: 'user', content: 'hi' }, { role: 'assistant', content: 'Hello.' }, { role: 'user', content: 'NEWEST' }, sys(SHEET)];
+    const long = llamaMessages(msgs(8000), 4096, 1024);
+    expect(long[0].content).toMatch(/^C+$/);
+    expect(long.at(-1).content).toBe(`NEWEST\n\n[Note: ${AUTHOR}]\n\n[Note: ${SHEET}]`);
+    expect(nativeTurns(msgs(8000), 4096).context).toBe(`${AUTHOR}\n\n${SHEET}`);
+    // where it all fits it stays in the instructions, as before
+    expect(llamaMessages(msgs(2000), 4096, 1024)[0].content).toContain(AUTHOR);
+    expect(nativeTurns(msgs(2000), 4096).system).toContain(AUTHOR);
+  });
+  it('Continue on a reply so long that the app sends nothing before it: its end and the notes arrive', () => {
+    const msgs = (inside) => [sys('C'.repeat(6000)), { role: 'assistant', content: `${'b'.repeat(2500)}STOP` }, sys(AUTHOR), sys(`${facts}\n\n${SHEET}`), sys(RULES), ...(inside ? [] : [sys(P('rp_continue').replaceAll('{{char}}', 'Mira'))])];
+    const gguf = llamaMessages(continueInside(msgs(true)), 4096, 1024);
+    expect(gguf.map((m) => m.role)).toEqual(['system', 'user', 'assistant']);
+    expect(gguf[2].content.endsWith('bSTOP')).toBe(true);
+    const lite = nativeTurns(msgs(false), 4096);
+    expect(lite.context.endsWith('bSTOP')).toBe(true);
+    expect(lite.system).toMatch(/^C+$/);
+    for (const x of [AUTHOR, SHEET, RULES]) {
+      expect(gguf[1].content).toContain(x);
+      expect(lite.context).toContain(x);
+    }
+    // an opening message is still one when there is no Continue
+    expect(nativeTurns([sys('Card.'), { role: 'assistant', content: 'Welcome.' }, sys(RULES)], 4096).system).toContain('[The chat opened with this message of yours:]\nWelcome.');
+  });
+  it('the notes use the room the chat leaves: nothing is cut from a request that fits', () => {
+    for (const msgs of [chat({ turns: 1 }), continueInside(chat({ turns: 1, begun: 'She waits', inside: true }))]) {
+      const text = flat(llamaMessages(msgs, 4096, 1024));
+      for (const m of msgs) expect(text).toContain(m.content);
+    }
   });
 });

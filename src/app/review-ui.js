@@ -1,7 +1,8 @@
 // Phone-folder access modes (review / auto / read-only) and the review screen where you accept or reject what the
 // assistant changed.
 import { collapseDiff, diffStats, lineDiff } from '../diff.js';
-import { readPhoneFile, removePhoneFile, writePhoneFile, canUsePhoneFolder } from '../phonefolder.js';
+import { removePhoneFile, writePhoneFile, canUsePhoneFolder } from '../phonefolder.js';
+import { againstPhone } from '../phonetools.js';
 import { looksText, bytesToText } from '../sandbox.js';
 import { saveSettings } from '../store.js';
 import { openSheet, persist } from './chatlist.js';
@@ -121,14 +122,11 @@ hooks.planChanged = ((old) => () => {
 
 // ---------- the review screen ----------
 let current = null;
-async function beforeOf(folder, path, kind) {
-  if (kind === 'new') return null;
-  try {
-    return await readPhoneFile(folder, path, 5 * 1024 * 1024);
-  } catch {
-    return null;
-  }
-}
+const SINCE = {
+  made: 'A file with this name was put on your phone after the assistant wrote this one. Accepting replaces it.',
+  changed: 'This file was changed on your phone after the assistant looked at it.',
+  deleted: 'This file was deleted on your phone since. Accepting puts it back.',
+};
 /** Resolves { applied: [{path, kind, before}], rejected: [paths], failed: [paths] } once you decide. */
 // one after the other (decision 650): a second chat's review threw the first one's changes away
 let reviews = Promise.resolve();
@@ -136,7 +134,9 @@ hooks.reviewChanges = (folder, stage, conv = state.current) => (reviews = review
 const showReview = (folder, stage, conv) =>
   new Promise(async (resolve) => {
     const items = [];
-    for (const [path, st] of stage) items.push({ path, ...st, before: await beforeOf(folder, path, st.kind) });
+    for (const [path, st] of stage) items.push({ path, ...st, ...(await againstPhone(folder, path, st).catch(() => ({ before: null }))) });
+    for (let i = items.length; i--; ) if (!items[i].kind) items.splice(i, 1); // to be deleted, and gone already
+    if (!items.length) return resolve({ applied: [], rejected: [], failed: [] });
     items.sort((a, b) => a.path.localeCompare(b.path));
     current = { resolve, folder, items, conv, picked: new Set(items.map((i) => i.path)), notes: [] };
     $('#review-intro').textContent = `${conv && conv !== state.current ? `In “${chatTitle(conv)}”: the` : 'The'} assistant changed ${items.length} file${items.length === 1 ? '' : 's'} in “${folder.name}”. Nothing is saved to your phone until you apply.`;
@@ -161,6 +161,7 @@ function reviewItem(it) {
   const size = it.dir ? 'empty folder' : it.kind === 'delete' ? fmtKB(it.before?.byteLength || 0) : fmtKB(it.after.byteLength);
   head.append(c, el('span', 'review-badge ' + it.kind, it.kind === 'new' ? 'NEW' : it.kind === 'replace' ? 'REPLACE' : 'DELETE'), el('span', 'review-path', it.dir ? it.path + '/' : it.path), el('span', 'dim', size));
   card.append(head);
+  if (it.since) card.append(el('div', 'hint', SINCE[it.since]));
   const bytes = it.kind === 'delete' ? it.before : it.after;
   if (IMG_EXT.test(it.path) && bytes) {
     const img = el('img');
@@ -218,6 +219,11 @@ async function finish(apply, tapped = true) {
       continue;
     }
     try {
+      // as it is on the phone at this moment: you can have changed it while the sheet was open, and Undo brings that back.
+      // Not known: it is not written, and offered again
+      const { kind, before } = await againstPhone(cur.folder, it.path, it);
+      if (!kind) continue;
+      Object.assign(it, { kind, before });
       if (it.kind === 'delete') await removePhoneFile(cur.folder, it.path);
       else await writePhoneFile(cur.folder, it.path, it.after);
       applied.push({ path: it.path, kind: it.kind, before: it.before });

@@ -2,6 +2,7 @@
 // save files back. Everything stays inside that one folder.
 import { listFolder, readPhoneFile, writePhoneFile, removePhoneFile, phoneExists, exportLinuxFile, canExportLinux, folderLocalPath, canCopyIntoShell } from './phonefolder.js';
 import { bringIntoShell, LIMITS } from './bridge.js';
+import { copyInChat, importForAgent } from './chatcopy.js';
 import { statPath, errorText } from './linuxfiles.js';
 import { statEntry, workDir, phoneDir } from './shellfs.js';
 import { wsPut, looksText, bytesToText, cleanPath } from './sandbox.js';
@@ -60,6 +61,26 @@ const MAX_UNDO_BYTES = 5 * 1024 * 1024;
 const staged = (ctx) => ctx.phone?.stage || new Map();
 const mode = (ctx) => ctx.phone?.mode?.() || 'ask';
 
+/** What the phone has at this path now, kept with a staged change: the review says when it is another file by then (decision 714). */
+async function seenNow(f, p, ex) {
+  const bytes = ex.size <= MAX_UNDO_BYTES ? await readPhoneFile(f, p, MAX_UNDO_BYTES).catch(() => null) : null;
+  return bytes ? { hash: await sha256Hex(bytes) } : { size: ex.size };
+}
+/**
+ * A staged change against what the phone has now, which can be another file than when it was staged: the review may come
+ * days later, after the app was closed. → { kind, before, since: '' | 'made' | 'changed' | 'deleted' }; kind '': nothing left to delete
+ */
+export async function againstPhone(f, path, st) {
+  const ex = await phoneExists(f, path);
+  if (ex.isDir) return { kind: st.kind, before: null, since: '' };
+  if (!ex.exists) return { kind: st.kind === 'delete' ? '' : 'new', before: null, since: st.kind === 'replace' ? 'deleted' : '' };
+  // one too big for ↩ Undo is null; one that should be read and is not is an error: it is not written over
+  const before = ex.size > MAX_UNDO_BYTES ? null : await readPhoneFile(f, path, MAX_UNDO_BYTES);
+  if (st.kind === 'new') return { kind: 'replace', before, since: 'made' };
+  const other = st.seen?.hash ? !before || (await sha256Hex(before)) !== st.seen.hash : st.seen && ex.size !== st.seen.size;
+  return { kind: st.kind, before, since: other ? 'changed' : '' };
+}
+
 /** A file's bytes as the assistant should see them: its own staged changes first, then the phone. */
 async function readOverlay(ctx, f, p, max) {
   const st = staged(ctx).get(p);
@@ -86,7 +107,7 @@ const namesFile = (to, name) => {
  * Put bytes into the linked folder following this chat's mode. Used by phone_write and by the shell
  * bridge, so a file written by a command in the Linux box follows exactly the same rule (staged in
  * review mode, refused when read-only) as one written by the tool.
- * Returns { ok, mode, staged, existed, proof, why }.
+ * Returns { ok, mode, staged, existed, proof, why, back } – back: the hash of what the phone has now, when it was read.
  */
 export async function saveToPhone(ctx, f, p, bytes) {
   const m = mode(ctx);
@@ -98,23 +119,25 @@ export async function saveToPhone(ctx, f, p, bytes) {
     // written again is still there (a replacement - "new" would be undone by deleting the user's original), and a
     // file staged as new and written again is still not there
     const onPhone = was ? was.kind !== 'new' : ex.exists;
-    staged(ctx).set(p, { kind: onPhone ? 'replace' : 'new', after: bytes, ...(was?.before !== undefined ? { before: was.before } : {}) });
+    const seen = was ? was.seen : ex.exists ? await seenNow(f, p, ex) : null;
+    staged(ctx).set(p, { kind: onPhone ? 'replace' : 'new', after: bytes, ...(seen ? { seen } : {}), ...(was?.before !== undefined ? { before: was.before } : {}) });
     return { ok: true, mode: m, staged: true, existed: ex.exists, proof: 'sha256:' + shortHash(await sha256Hex(bytes)) + ' staged' };
   }
   const before = ex.exists && ex.size <= MAX_UNDO_BYTES ? await readPhoneFile(f, p, MAX_UNDO_BYTES).catch(() => null) : null;
   await writePhoneFile(f, p, bytes);
-  ctx.phone.log?.push({ path: p, kind: ex.exists ? 'replace' : 'new', before });
+  ctx.phone.log?.push({ path: p, kind: ex.exists ? 'replace' : 'new', before, at: f });
   // proof: read the file back and compare - a write that cannot be read back says so instead of claiming success
   let proof = 'sha256:' + shortHash(await sha256Hex(bytes)) + ' unverified (no read-back)';
   let verified = false;
+  let back = '';
   try {
-    const back = await readPhoneFile(f, p, Math.max(bytes.byteLength + 1024, MAX_READ_BYTES));
-    verified = (await sha256Hex(back)) === (await sha256Hex(bytes));
-    proof = 'sha256:' + shortHash(await sha256Hex(back)) + (verified ? ' read-back' : ' READ-BACK DIFFERS');
+    back = await sha256Hex(await readPhoneFile(f, p, Math.max(bytes.byteLength + 1024, MAX_READ_BYTES)));
+    verified = back === (await sha256Hex(bytes));
+    proof = 'sha256:' + shortHash(back) + (verified ? ' read-back' : ' READ-BACK DIFFERS');
   } catch {
     /* the folder may be write-only; the byte count is still reported */
   }
-  return { ok: verified || proof.includes('unverified'), mode: m, staged: false, existed: ex.exists, proof, verified };
+  return { ok: verified || proof.includes('unverified'), mode: m, staged: false, existed: ex.exists, proof, verified, back };
 }
 
 const fmtSize = (n) => (n >= 1 << 30 ? (n / (1 << 30)).toFixed(2) + ' GB' : n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + ' MB' : fmtKB(n));
@@ -126,7 +149,10 @@ async function shellToPhone(ctx, f, p, from) {
   if (!abs.startsWith('/')) return { ok: false, result: `from_shell needs an absolute path (e.g. /root/rec/out.mp4 or /workspace/out.mp4), not "${from}" – run pwd or realpath in the shell to get it.`, display: { path: p, error: 'relative path' } };
   // /workspace and the copy of /phone are bound in from the app's storage: read from there, not from the root filesystem
   const conv = ctx.convId || 'main';
-  const bound = /^\/(workspace|phone)\/(.+)$/.exec(abs.replace(/\/+/g, '/'));
+  // (an agent in its own Linux has the chat's folder as /chats/<chat>: decision 734)
+  const own = ctx.agent ? await ctx.agent.cwd().catch(() => '') : '';
+  const one = abs.replace(/\/+/g, '/');
+  const bound = /^\/(workspace|phone)\/(.+)$/.exec(own && one.startsWith(own + '/') ? '/workspace' + one.slice(own.length) : one);
   let st;
   if (bound) {
     const dir = bound[1] === 'workspace' ? workDir(conv) : phoneDir(conv);
@@ -150,7 +176,7 @@ async function shellToPhone(ctx, f, p, from) {
     const ans = await ctx.ask(`Save ${st.real.split('/').pop()} (${size}) from Linux into “${f.name}” as ${p}?`, [yes, 'Not now'], ctx.signal);
     if (ans !== yes) return { ok: false, result: `The user said no (${ans}). Nothing was saved.`, display: { path: p, error: 'declined' } };
   }
-  const ex = await existsOverlay(ctx, f, p).catch(() => ({ exists: false }));
+  const ex = await existsOverlay(ctx, f, p).catch(() => ({ exists: true })); // (not known: undo never removes it)
   let last = 0;
   try {
     const r = await exportLinuxFile(st.guest, { folder: f, path: p, ...(st.base ? { base: st.base } : {}) }, (done, total) => {
@@ -158,7 +184,7 @@ async function shellToPhone(ctx, f, p, from) {
       if (pc !== last) ctx.onStatus?.(`saving ${pc}% of ${size}…`);
       last = pc;
     });
-    ctx.phone.log?.push({ path: p, kind: ex.exists ? 'replace' : 'new', before: null }); // undo removes a new one; a replaced one this size is not kept
+    ctx.phone.log?.push({ path: p, kind: (r.existed ?? ex.exists) ? 'replace' : 'new', before: null, at: f }); // undo removes a new one; a replaced one this size is not kept
     const full = r.bytes === st.size;
     return {
       ok: full,
@@ -187,6 +213,7 @@ export async function runPhoneTool(name, args, ctx) {
       const f = needFolder(ctx);
       const path = cleanPath(args.path || '');
       let entries = await listFolder(f, path, !!args.recursive);
+      const partly = !!entries.incomplete; // a folder did not answer: it looked empty (decision 768)
       const cut = entries.length >= 1000; // the listing stopped at its limit (decision 477: it read as the whole folder)
       // your own staged changes show up (new files appear, deleted ones go)
       for (const [sp, st] of staged(ctx)) {
@@ -197,6 +224,7 @@ export async function runPhoneTool(name, args, ctx) {
       }
       let text = entries.length ? entries.map((e) => (e.isDir ? `${e.path}/` : `${e.path}\t${fmtKB(e.size)}`)).join('\n') : path ? `Nothing in ${path}` : 'The folder is empty.';
       if (cut) text += `\n(only the first 1000 entries – there are more; list a sub-folder${args.recursive ? ', or without recursive' : ''})`;
+      if (partly) text = `${entries.length ? text + '\n' : ''}(NOT the whole list: the folder's app did not answer for all of it. What is missing here may still be there – try again in a moment)`;
       return { ok: true, result: text, display: { path: path || f.name, count: entries.length } };
     }
     case 'phone_read': {
@@ -215,20 +243,31 @@ export async function runPhoneTool(name, args, ctx) {
       const ex = src ? await existsOverlay(ctx, f, src) : { exists: true, isDir: true };
       if (!ex.exists) throw new Error(`Not found in the phone folder: ${src}`);
       let files;
+      let partly = '';
       if (ex.isDir) {
         const all = await listFolder(f, src, true);
         // more than one listing holds: not a part of it copied as if it were all (decision 477)
         if (all.length >= 1000) throw new Error(`${src || 'That folder'} has over 1000 files and folders – import a sub-folder or single files.`);
         files = all.filter((e) => !e.isDir);
+        if (all.incomplete) partly = `\n(The folder's app did not answer for all of ${src || 'the folder'}: files may be missing here – compare with phone_list in a moment.)`; // (768)
       }
       else files = [{ path: src, size: ex.size }];
+      const destOf = (e) => (ex.isDir ? [to, src ? e.path.slice(src.length).replace(/^\//, '') : e.path].filter(Boolean).join('/') : args.to && to ? (namesFile(to, e.path.split('/').pop()) ? to : `${to}/${e.path.split('/').pop()}`) : e.path);
       // big files (and everything, with to_shell) go into the shell's /phone, streamed by Android (decision 224)
       const toShell = files.filter((e) => !staged(ctx).has(e.path) && (args.to_shell || (e.size || 0) > LIMITS.phoneFile));
       const shellNote = [];
       if (toShell.length) {
-        if (!canCopyIntoShell() && !args.to_shell) throw new Error(`${toShell[0].path} is ${fmtKB(toShell[0].size)} – too big for the workspace, and copying it into the shell needs the Android app.`);
-        const bound = (ctx.phone?.mode?.() || 'ask') === 'auto' && !!(await folderLocalPath(f).catch(() => null));
-        for (const e of toShell) {
+        const agent = ctx.agent; // Claude Code, Codex, Antigravity: a Linux of their own, without /phone (decision 734)
+        if (agent) shellNote.push(await importForAgent(agent, f, toShell.map((e) => ({ path: e.path, size: e.size || 0, to: destOf(e) })), ctx));
+        if (!agent && !canCopyIntoShell() && !args.to_shell) throw new Error(`${toShell[0].path} is ${fmtKB(toShell[0].size)} – too big for the workspace, and copying it into the shell needs the Android app.`);
+        const bound = !agent && (ctx.phone?.mode?.() || 'ask') === 'auto' && !!(await folderLocalPath(f).catch(() => null));
+        for (const e of agent ? [] : toShell) {
+          // (an agent brought it into this chat's folder before: not a second copy)
+          const have = bound || !ctx.workspace ? '' : await copyInChat(f, ctx.convId || 'main', ctx.workspace, e.path);
+          if (have) {
+            shellNote.push(`/workspace/${have} (${fmtKB(e.size || 0)}, there already)`);
+            continue;
+          }
           ctx.onStatus?.(`copying ${e.path.split('/').pop()} (${fmtKB(e.size || 0)}) into the shell…`);
           const r = await bringIntoShell(f, ctx.convId || 'main', ctx.workspace, e.path, { bound, onProgress: (d, t) => ctx.onStatus?.(`copying ${e.path.split('/').pop()} into the shell – ${Math.round((d / Math.max(1, t)) * 100)}%`) });
           if (!r.ok) throw new Error(`Could not put ${e.path} in the shell: ${r.why}`);
@@ -236,6 +275,7 @@ export async function runPhoneTool(name, args, ctx) {
         }
         const left = new Set(toShell.map((e) => e.path));
         files = files.filter((e) => !left.has(e.path));
+        if (!files.length && agent) return { ok: true, result: shellNote[0], display: { files: toShell.map((e) => e.path).slice(0, 20), count: toShell.length }, meta: { surface: 'linux-shell' } };
         if (!files.length) return { ok: true, result: `In the shell now, ready for shell commands (ffmpeg, unzip…) – not in /workspace:\n${shellNote.join('\n')}`, display: { files: shellNote.slice(0, 20), count: shellNote.length }, meta: { surface: 'linux-shell' } };
       }
       if (files.length > MAX_IMPORT_FILES) throw new Error(`That folder has ${files.length} files – import a sub-folder or single files (limit ${MAX_IMPORT_FILES}).`);
@@ -245,13 +285,11 @@ export async function runPhoneTool(name, args, ctx) {
       for (const e of files) {
         ctx.onStatus?.(`copying ${e.path.split('/').pop()}… (${done.length + 1}/${files.length})`);
         const bytes = await readOverlay(ctx, f, e.path, LIMITS.phoneFile); // up to what goes this way (477: Android stopped at 25 MB)
-        const rel = ex.isDir ? (src ? e.path.slice(src.length).replace(/^\//, '') : e.path) : e.path.split('/').pop();
-        const dest = ex.isDir ? [to, rel].filter(Boolean).join('/') : args.to && to ? (namesFile(to, rel) ? to : `${to}/${rel}`) : e.path;
-        done.push(wsPut(ctx.workspace, dest, bytes));
+        done.push(wsPut(ctx.workspace, destOf(e), bytes));
       }
       const show = done.slice(0, 40).join('\n');
-      const sh = shellNote.length ? `\nToo big for /workspace, so in the shell instead:\n${shellNote.join('\n')}` : '';
-      return { ok: true, result: `Copied ${done.length} file${done.length === 1 ? '' : 's'} into /workspace:\n${show}${done.length > 40 ? `\n… and ${done.length - 40} more (use list_files)` : ''}${sh}`, display: { files: done.slice(0, 20), count: done.length } };
+      const sh = shellNote.length && ctx.agent ? `\n\nToo big for the workspace: ${shellNote[0]}` : shellNote.length ? `\nToo big for /workspace, so in the shell instead:\n${shellNote.join('\n')}` : '';
+      return { ok: true, result: `Copied ${done.length} file${done.length === 1 ? '' : 's'} into /workspace:\n${show}${done.length > 40 ? `\n… and ${done.length - 40} more (use list_files)` : ''}${sh}${partly}`, display: { files: done.slice(0, 20), count: done.length } };
     }
     case 'phone_write': {
       const f = needFolder(ctx);
@@ -287,7 +325,9 @@ export async function runPhoneTool(name, args, ctx) {
       if (!ex.exists) throw new Error(`No such file: ${p}`);
       if (ex.isDir) {
         // only an empty folder (data safety): what is in it is deleted file by file first, each one reviewable
-        const inside = (await listFolder(f, p, false)).length;
+        const kids = await listFolder(f, p, false);
+        const inside = kids.length;
+        if (!inside && kids.incomplete) throw new Error(`the folder's app does not say what is in ${p}/ right now, so it was not deleted – try again in a moment.`);
         const under = [...staged(ctx)].filter(([sp]) => sp.startsWith(p + '/')).map(([, st]) => st.kind);
         if (inside || under.some((k) => k !== 'delete')) {
           const pending = under.includes('delete');
@@ -306,12 +346,14 @@ export async function runPhoneTool(name, args, ctx) {
           staged(ctx).delete(p);
           return { ok: true, result: `Dropped ${p}: it was only staged, never saved to the phone.`, display: { path: p, staged: true } };
         }
-        staged(ctx).set(p, { kind: 'delete', after: null });
+        const was = staged(ctx).get(p);
+        const seen = was ? was.seen : await seenNow(f, p, ex);
+        staged(ctx).set(p, { kind: 'delete', after: null, ...(seen ? { seen } : {}) });
         return { ok: true, result: `Staged the deletion of ${p} – it is NOT deleted yet. The user will review it when your turn ends.`, display: { path: p, staged: true } };
       }
       const before = ex.size <= MAX_UNDO_BYTES ? await readPhoneFile(f, p, MAX_UNDO_BYTES).catch(() => null) : null;
       await removePhoneFile(f, p);
-      ctx.phone.log?.push({ path: p, kind: 'delete', before });
+      ctx.phone.log?.push({ path: p, kind: 'delete', before, at: f });
       return { ok: true, result: `Deleted ${p}.`, display: { path: p } };
     }
     default:

@@ -2,6 +2,8 @@
 // conversations.json can be hundreds of MB, so it is never held whole: one conversation at a time is cut out of the stream
 // and read. Only the words come over – nothing in the file is run, and what tools did there is left out.
 
+import { clock } from './convgroups.js';
+
 /** Cuts a JSON array that arrives in pieces into its items (as text), however the pieces fall. */
 export class JsonItems {
   constructor() {
@@ -55,7 +57,7 @@ export const SOURCE_NAME = { chatgpt: 'ChatGPT', claude: 'Claude' };
 
 const ms = (t) => {
   const n = typeof t === 'number' ? t * (t < 1e11 ? 1000 : 1) : Date.parse(t || '');
-  return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+  return clock(Math.round(n));
 };
 const str = (v) => (typeof v === 'string' ? v : '');
 /** ChatGPT marks its sources with characters of its own (…cite…turn0search1…), which mean nothing outside it. */

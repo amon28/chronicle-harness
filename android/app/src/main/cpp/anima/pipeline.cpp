@@ -476,11 +476,55 @@ bool Pipeline::init(const std::string &dir, const std::string &runtimeDir, bool 
 void Pipeline::release() {
     waitSaver();
     text_.release();
-    for (auto &p : part_) p.release();
-    dec_.release();
-    w_ = h_ = 0;
+    dropDrawing();
     slotted_ = false;
     loraKey_.clear();
+}
+
+void Pipeline::dropDrawing() {
+    for (auto &p : part_) p.release();
+    for (auto &a : aside_) a.clear();
+    dec_.release();
+    w_ = h_ = 0;
+    swapped_ = false;
+}
+
+bool Pipeline::openFile(Graph &g, const std::string &what, const std::string &graph, std::string *err) {
+    const double t = now();
+    const bool ok = g.load(rt_, dir_ + "/" + what + ".bin", graph, err);
+    char ms[64];
+    snprintf(ms, sizeof ms, " %s %.0f ms", ok ? "in" : "FAILED after", now() - t);
+    opened_ += (opened_.empty() ? "" : ", ") + what + ms;
+    return ok;
+}
+
+// one line in the engine log for what was opened and what was open already: how long a prompt's loading takes, and
+// whether one piece or all of them came back, can be read on the phone
+void Pipeline::sayOpened() {
+    if (opened_.empty()) return;
+    std::string open;
+    const auto add = [&](const Graph &g, const std::string &name) {
+        if (g.loaded() && opened_.find(name + " in ") == std::string::npos) open += (open.empty() ? "" : ", ") + name;
+    };
+    add(text_, "text");
+    add(dec_, "dec");
+    for (int k = 0; k < 4; k++) add(part_[k], "part" + std::to_string(k));
+    fprintf(stderr, "anima: opened %s; open already: %s\n", opened_.c_str(), open.empty() ? "nothing" : open.c_str());
+    fflush(stderr);
+    opened_.clear();
+}
+
+void Pipeline::makeRoom(uint64_t need) {
+    uint64_t room = 0;
+    for (int k = 3; k >= 0 && room < need; k--) {
+        struct stat st {};
+        if (stat((dir_ + "/part" + std::to_string(k) + ".bin").c_str(), &st) == 0) room += (uint64_t)st.st_size;
+        if (!part_[k].loaded()) continue; // gone already (a Stop while the reader opened): its room is free
+        aside_[k].clear();
+        for (const Port *p : part_[k].fixedInputs()) aside_[k].push_back(*p); // 35-45 MB
+        part_[k].release();
+    }
+    if (room < need || need == 0) dropDrawing();
 }
 
 bool Pipeline::canMake(int w, int h, bool slots, std::string *err) const {
@@ -498,29 +542,52 @@ bool Pipeline::canMake(int w, int h, bool slots, std::string *err) const {
 
 bool Pipeline::useSize(int w, int h, bool slots, const std::atomic<bool> &cancel, std::string *err) {
     const bool sameSize = w == w_ && h == h_ && dec_.loaded();
-    if (sameSize && slots == slotted_ && part_[3].loaded()) return true;
+    const bool sameGraphs = sameSize && slots == slotted_;
+    if (sameGraphs && part_[0].loaded() && part_[1].loaded() && part_[2].loaded() && part_[3].loaded()) return true;
     if (!canMake(w, h, slots, err)) return false;
     const std::string key = std::to_string(w) + "x" + std::to_string(h);
+    struct Say {
+        Pipeline &p;
+        ~Say() { p.sayOpened(); }
+    } say{*this}; // also when it is stopped or fails between the pieces
+    if (sameGraphs) {
+        // swap-one-piece: only what went for the prompt reader comes back, with its LoRA slots
+        bool ok = true;
+        for (int k = 0; k < 4 && ok; k++) {
+            if (part_[k].loaded()) continue;
+            if (cancel) {
+                *err = "cancelled"; // the others stay open: the next picture opens the rest
+                return false;
+            }
+            ok = openFile(part_[k], "part" + std::to_string(k), (slots ? "l" : "s") + key, err);
+            if (!ok) break;
+            if (slots && aside_[k].empty()) loraKey_.clear(); // none were in it: all are filled below, as for a new LoRA
+            for (Port &p : aside_[k])
+                if (!part_[k].setFixedBytes(p.name, p.dataType, p.scale, p.offset, p.count, std::move(p.raw))) loraKey_.clear();
+            aside_[k].clear();
+        }
+        if (ok) return true;
+        swapFailed_ = true;
+        fprintf(stderr, "anima: a piece did not open again beside the others (%s): all are opened again, from now on after each new prompt\n", err->c_str());
+        err->clear();
+    }
+    for (auto &a : aside_) a.clear();
     // decision 369: the same size with or without LoRAs keeps its decoder; only the drawing pieces change graph
     for (auto &p : part_) p.release();
     loraKey_.clear();
     if (!sameSize) {
+        swapped_ = false;
         dec_.release();
         w_ = h_ = 0;
     }
-    auto drop = [&] {
-        for (auto &p : part_) p.release();
-        dec_.release();
-        w_ = h_ = 0;
-    };
     if (!sameSize) {
-        if (!dec_.load(rt_, dir_ + "/dec.bin", "s" + key, err)) return false;
+        if (!openFile(dec_, "dec", "s" + key, err)) return false;
         // the layout this engine writes and reads: lat (1, 16, h/8, w/8) in, rgb (1, 3, h, w) out
         const auto &li = dec_.inputs(), &lo = dec_.outputs();
         auto is = [](const Port &p, std::vector<uint32_t> d) { return p.dims == d; };
         if (li.size() != 1 || lo.size() != 1 || !is(li[0], {1, 16, (uint32_t)h / 8, (uint32_t)w / 8}) || !is(lo[0], {1, 3, (uint32_t)h, (uint32_t)w})) {
             *err = "the picture decoder is laid out differently from what this engine knows";
-            drop();
+            dropDrawing();
             return false;
         }
     }
@@ -528,11 +595,11 @@ bool Pipeline::useSize(int w, int h, bool slots, const std::atomic<bool> &cancel
         // Stop between the parts: each is close to a gigabyte to open
         if (cancel) {
             *err = "cancelled";
-            drop();
+            dropDrawing();
             return false;
         }
-        if (!part_[k].load(rt_, dir_ + "/part" + std::to_string(k) + ".bin", (slots ? "l" : "s") + key, err)) {
-            drop();
+        if (!openFile(part_[k], "part" + std::to_string(k), (slots ? "l" : "s") + key, err)) {
+            dropDrawing();
             return false;
         }
     }
@@ -627,7 +694,7 @@ bool Pipeline::fillSlots(const std::vector<LoraUse> &loras, const std::atomic<bo
 }
 
 // the prompt → the context (ctx_), through the text model; kept for the same prompt
-bool Pipeline::encode(const std::string &prompt, const std::string *negative, Result *res) {
+bool Pipeline::encode(const std::string &prompt, const std::string *negative, bool swapOne, Result *res) {
     std::string &err = res->error;
     bool needPos = ctx_.empty() || prompt != lastPrompt_;
     bool needNeg = negative && (ctxNeg_.empty() || *negative != lastNeg_);
@@ -671,28 +738,50 @@ bool Pipeline::encode(const std::string &prompt, const std::string *negative, Re
         }
     }
     // the text model is not kept with the drawing model unless the phone has room for both
+    // (swap-one-piece: only as much of the drawing model goes as the text model's file is big, so one piece is opened
+    // again after it instead of all of them)
+    bool beside = false;
     if (!keepText_ && dec_.loaded()) {
-        for (auto &p : part_) p.release();
-        dec_.release();
-        w_ = h_ = 0;
+        struct stat st {};
+        if (swapOne && !swapFailed_) makeRoom(stat((dir_ + "/text.bin").c_str(), &st) == 0 ? (uint64_t)st.st_size : 0);
+        else dropDrawing();
+        beside = dec_.loaded();
+        if (beside) swapped_ = true;
     }
-    if (!text_.loaded() && !text_.load(rt_, dir_ + "/text.bin", "", &err)) {
+    // whatever goes wrong beside a part of the drawing model: as without the switch, now and from now on
+    const auto asBefore = [&](const char *what) {
+        swapFailed_ = true;
+        fprintf(stderr, "anima: the prompt reader %s beside a part of the drawing model (%s): all of it goes for each new prompt from now on\n", what, err.c_str());
+    };
+    struct Say {
+        Pipeline &p;
+        ~Say() { p.sayOpened(); }
+    } say{*this};
+    if (!text_.loaded() && !openFile(text_, "text", "", &err)) {
         if (!dec_.loaded()) return false;
         // no room beside the drawing model: it goes, and the text model is let go after each use from now on
-        for (auto &p : part_) p.release();
-        dec_.release();
-        w_ = h_ = 0;
+        if (beside) asBefore("did not open");
+        beside = false;
+        dropDrawing();
         keepText_ = false;
         err.clear();
-        if (!text_.load(rt_, dir_ + "/text.bin", "", &err)) return false;
+        if (!openFile(text_, "text", "", &err)) return false;
     }
     auto run = [&](TextInputs &in, std::vector<float> *out) {
         out->assign((size_t)ROWS * WIDTH, 0.f);
         return text_.run({{"qwen_emb", &in.qwen}, {"t5_emb", &in.t5}, {"src_bias", &in.srcBias}, {"tgt_bias", &in.tgtBias}, {"keep", &in.keep}}, {{"ctx", out}}, &err);
     };
     std::vector<float> ctx, ctxN;
-    if (needPos && !run(ti, &ctx)) return false;
-    if (needNeg && !run(tn, &ctxN)) return false;
+    const auto read = [&] { return (!needPos || run(ti, &ctx)) && (!needNeg || run(tn, &ctxN)); };
+    if (!read()) {
+        if (!beside) return false;
+        // it opened, but had no room to work in
+        asBefore("did not run");
+        dropDrawing();
+        text_.release();
+        err.clear();
+        if (!openFile(text_, "text", "", &err) || !read()) return false;
+    }
     if (!keepText_) text_.release();
     if (needPos) {
         ctx_ = std::move(ctx);
@@ -790,7 +879,7 @@ bool Pipeline::warm(int w, int h, bool slots, const std::atomic<bool> &cancel, s
     if (!canMake(w, h, slots, err)) return false;
     waitSaver();
     // the prompt reader first where both are kept (a 16 GB phone): the first picture then reads its prompt at once
-    if (keepText_ && !text_.loaded() && !text_.load(rt_, dir_ + "/text.bin", "", err)) {
+    if (keepText_ && !text_.loaded() && !openFile(text_, "text", "", err)) {
         keepText_ = false;
         err->clear();
     }
@@ -830,7 +919,7 @@ Result Pipeline::generate(const Request &req, const std::function<void(int, int)
     const bool guidedByCfg = cfg > 1.f;
     std::string neg = req.negative;
     if (neg.find_first_not_of(" \t\r\n") == std::string::npos) neg = DEFAULT_NEGATIVE;
-    if (!encode(req.prompt, guidedByCfg ? &neg : nullptr, &res)) return res;
+    if (!encode(req.prompt, guidedByCfg ? &neg : nullptr, req.swapOne, &res)) return res;
     const std::vector<float> &ctx = ctx_;
     const std::vector<float> &ctxN = ctxNeg_;
     double t1 = now();
@@ -901,6 +990,16 @@ Result Pipeline::generate(const Request &req, const std::function<void(int, int)
     }
     double t2 = now();
     res.msLoad = t2 - t1;
+    // swap-one-piece: a new prompt no longer opens every piece again, so one that stopped working would fail for each
+    // of them: with the switch on, a failed picture lets all of it go, and the next one opens it afresh
+    const auto drawingFailed = [&] {
+        if (!req.swapOne || keepText_) return;
+        waitSaver(); // it may still read the pieces' slots
+        if (swapped_) swapFailed_ = true;
+        fprintf(stderr, "anima: the drawing failed (%s): all of the drawing model is opened again for the next picture%s\n", err.c_str(), swapped_ ? ", and from now on for each new prompt" : "");
+        fflush(stderr);
+        dropDrawing();
+    };
 
     const int hp = h_ / 16, wp = w_ / 16, L = hp * wp;
     // decision 493: a start picture starts part of the way down (how much: `change`); a mask keeps the rest
@@ -914,7 +1013,10 @@ Result Pipeline::generate(const Request &req, const std::function<void(int, int)
     std::vector<float> x0, eps, startRgb, pixMask, mLat;
     if (started) {
         const double te = now();
-        if (!readStart(req, &x0, &startRgb, &err)) return res;
+        if (!readStart(req, &x0, &startRgb, &err)) {
+            drawingFailed();
+            return res;
+        }
         if (masked) {
             pixMask.assign((size_t)w_ * h_, 0.f);
             FILE *f = fopen(req.maskPath.c_str(), "rb");
@@ -937,7 +1039,10 @@ Result Pipeline::generate(const Request &req, const std::function<void(int, int)
     // decision 359: a guide picture is read once, then followed for the first part of the way (st 0 after: no guide)
     const bool guided = !req.guidePath.empty();
     if (guided) {
-        if (!readGuide(req, L, &cemb, &err)) return res;
+        if (!readGuide(req, L, &cemb, &err)) {
+            drawingFailed();
+            return res;
+        }
         fprintf(stderr, "anima: guide picture read in %.0f ms\n", now() - t2);
         fflush(stderr);
     }
@@ -980,13 +1085,19 @@ Result Pipeline::generate(const Request &req, const std::function<void(int, int)
         // decision 372: guidance on the first steps only when asked (the late steps add detail, not layout); where it
         // stops, the multistep samplers start afresh (review)
         if (i == guidedSteps && i > 0 && guidedByCfg) stepper.restart();
-        if (!model(false, &v)) return res;
+        if (!model(false, &v)) {
+            drawingFailed();
+            return res;
+        }
         if (i < guidedSteps) {
             if (cancel) {
                 err = "cancelled";
                 return res;
             }
-            if (!model(true, &vU)) return res;
+            if (!model(true, &vU)) {
+                drawingFailed();
+                return res;
+            }
             cfgMix(v, vU, cfg);
         }
         if (masked) keepOutsideVelocity(v, lat, x0, mLat, s);
@@ -1013,7 +1124,10 @@ Result Pipeline::generate(const Request &req, const std::function<void(int, int)
             guidedByCfg && guidedSteps < req.steps ? (", guided " + std::to_string(guidedSteps) + " of " + std::to_string(req.steps) + " steps").c_str() : "");
     fflush(stderr);
     if (masked) keepOutsideEnd(lat, x0, mLat);
-    if (!decode(lat, &res.rgba, &err)) return res;
+    if (!decode(lat, &res.rgba, &err)) {
+        drawingFailed();
+        return res;
+    }
     // decision 493: the unpainted part is the start picture's own pixels (the tiny encoder and decoder soften it a little),
     // blended over a few pixels outside the painted edge so no seam shows
     if (masked) pasteBack(res.rgba, startRgb, featherMask(pixMask, w_, h_, 6), w_, h_);

@@ -4,6 +4,7 @@
 // no storage, no frames of its own, no camera or microphone, and only the addresses its server declares AND you agreed
 // to. Pure: what a tool declares, the document, the messages. The screen side is app/mcpapps-ui.js.
 import { JAIL, noShadowHtml } from './jail.js';
+import { bytesFromB64 } from './bytes64.js';
 
 export const UI_EXT = 'io.modelcontextprotocol/ui';
 export const APP_MIME = 'text/html;profile=mcp-app';
@@ -69,7 +70,7 @@ export function pageOf(res, uri) {
   if (!c) throw new Error('the server gave no page');
   if (!/^text\/html\s*;\s*profile="?mcp-app"?\s*$/i.test(c.mimeType || '')) throw new Error(`its page is of a kind this app does not show (${String(c.mimeType || 'none named').slice(0, 60)})`);
   let html = typeof c.text === 'string' ? c.text : '';
-  if (!html && typeof c.blob === 'string') html = new TextDecoder().decode(Uint8Array.from(atob(c.blob), (x) => x.charCodeAt(0)));
+  if (!html && typeof c.blob === 'string') html = new TextDecoder().decode(bytesFromB64(c.blob));
   if (!html.trim()) throw new Error('its page is empty');
   if (html.length > MAX_HTML) throw new Error('its page is too big (over 6 MB)');
   const ui = c._meta?.ui || {};

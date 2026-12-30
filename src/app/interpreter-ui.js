@@ -2,7 +2,8 @@
 // screen (the upper one is turned round), taps and speaks; the other reads and hears it in their language. The phone's own
 // recogniser hears, the phone's own voices speak, and the model picked for translating (the same setting as Transcribe
 // audio › Translate) puts it into the other language. Nothing is kept unless you say so when you close it.
-import { streamChat } from '../api.js';
+import { streamJob } from '../wholejobs.js';
+import { cutOff } from '../transient.js';
 import { cleanTalk, hearError, langOfPhone, speechCode, TALK_LANGS, talkLang, talkMessages, talkPage, voiceFor } from '../interpreter.js';
 import { canListen, canListenLive, canSpeak, canStayOffline, installVoices, keepScreen, listen, listenLive, listVoices, micPermission, phoneVoice, speak, stopSpeaking } from '../speech.js';
 import { isLocalModel } from '../localllm.js';
@@ -291,10 +292,10 @@ async function work(t) {
     const before = s.turns.slice(0, s.turns.indexOf(t)).filter((x) => x.out).map((x) => ({ from: x.from, text: x.text, out: x.out }));
     let out = '';
     await new Promise((resolve, reject) => {
-      s.handle = streamChat(state.settings, { model, sessionId: `talk-${uid()}`, temperature: 0.2, kind: 'helper', messages: talkMessages(t.text, from, to, before), ...(isLocalModel(model) ? { samplers: { max_tokens: 1024 } } : {}) }, {
+      s.handle = streamJob(state.settings, state.models, { model, sessionId: `talk-${uid()}`, temperature: 0.2, kind: 'helper', messages: talkMessages(t.text, from, to, before), ...(isLocalModel(model) ? { samplers: { max_tokens: 1024 } } : {}) }, {
         onContent: (x) => (out += x),
         onReasoning: () => {},
-        onDone: (why) => (/length|max_tokens/i.test(String(why || '')) ? reject(new Error('The translation was cut short')) : resolve()),
+        onDone: (why) => (cutOff(why) ? reject(new Error('The translation was cut short')) : resolve()),
         onError: reject,
       });
     });

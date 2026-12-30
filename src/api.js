@@ -4,14 +4,18 @@
 // In a plain browser, requests go to an optional proxy (see /proxy).
 import { hideOwnKeys } from './ownkeys.js';
 import { agentOfModel } from './phoneagents.js';
-import { plainNetworkError, withRetryAfter } from './transient.js';
+import { isMistral, mistralToolIds, signedCalls, wantsSignatures } from './toolids.js';
+import { picturesRefused, plainNetworkError, streamErrorText, withRetryAfter } from './transient.js';
 import { bridgeBytes } from './bridgebytes.js';
+import { oneListener } from './onelistener.js';
 import { modelAbilities } from './modelcaps.js';
 import { Capacitor, registerPlugin, CapacitorHttp } from '@capacitor/core';
 import { recordUsage, chatIdOf, sourceOf } from './usage.js';
 import { isLocalModel, localModels, streamLocal, syncOnDevice } from './localllm.js';
+import { POINT_BEFORE } from './rp.js';
 import { responsesBody, responsesEvents, responsesOnly } from './responses.js';
 import { ANTHROPIC_BASE, ANTHROPIC_DEFAULT_MODEL, anthropicBase, anthropicModel, anthropicParams, goStreamFetch, listAnthropicModels, runAnthropicStream, describeAnthropicError } from './anthropic.js';
+import { b64FromBytes, bytesFromB64 } from './bytes64.js';
 
 export const GO_BASE = import.meta.env.VITE_GO_BASE || 'https://opencode.ai/inference/go';
 const CHAT_PATH = '/openai/v1/chat/completions';
@@ -23,7 +27,7 @@ const CLIENT_NAME = 'chronicle';
 const USER_AGENT = `${CLIENT_NAME}/1.1 (Android)`;
 
 const isNative = Capacitor.isNativePlatform();
-const GoStream = isNative ? registerPlugin('GoStream') : null;
+const GoStream = isNative ? oneListener(registerPlugin('GoStream')) : null;
 
 export const needsProxy = !isNative;
 
@@ -105,7 +109,9 @@ export function setModelRoutes(models, providers) {
  */
 export function routeOf(model) {
   const id = String(model || '');
-  if (modelRoutes[id]) return modelRoutes[id];
+  const known = modelRoutes[id];
+  // (the list of an earlier start still has the models of an endpoint that was removed: they went to OpenCode, decision 715)
+  if (known) return known.providerId && !providersById[known.providerId] ? { missing: known.providerId } : known;
   const i = id.indexOf(':');
   if (i <= 0) return null;
   const pid = id.slice(0, i);
@@ -292,7 +298,7 @@ async function listAnthropicProvider(p) {
     A = c.A;
     fetched = await listAnthropicModels(c.client, p);
   } catch (e) {
-    error = describeAnthropicError(e, A);
+    error = hideOwnKeys(describeAnthropicError(e, A));
   }
   // a model name typed in (or the default) when the list can't be read; without capability data it is
   // assumed to take adaptive thinking and every effort level
@@ -330,6 +336,7 @@ export async function listModels(settings) {
   // OpenCode's list did not come (no connection yet after a start, a timeout) while another provider's did (decision
   // 193): the caller must not take this for the whole list – OpenCode's models did not go away
   if (settings.apiKey && go.status === 'rejected') all.goFailed = String(go.reason?.message || go.reason || 'failed');
+  if (zen.status === 'rejected') all.zenFailed = String(zen.reason?.message || zen.reason || 'failed'); // …and its free models (decision 764)
   // …and the same for each custom provider that did not answer this time: its models are not gone either
   all.failedProviders = providers.filter((p, i) => custom[i].status === 'rejected' || custom[i].value?.error).map((p) => p.id);
   return all;
@@ -357,8 +364,9 @@ async function listGoModels(settings) {
  * Any request (used for MCP). Android: native HTTP (no CORS). Resolves { status, headers, body }. For an MCP server that talks while it works (decision 612): onText(piece, ctl) gets
  * the answer as it comes – ctl.hold() stops the clock (the user is being asked something), ctl.go() starts it again,
  * ctl.done() is enough read. timeoutMs 0 = kept open until `signal` ends it (its text goes to onText only).
+ * manual: a redirect is answered as it is, not followed (Android; decision 723).
  */
-export function httpRequest(url, { method = 'GET', headers = {}, body = null, timeoutMs = 30000, onText = null, signal = null } = {}) {
+export function httpRequest(url, { method = 'GET', headers = {}, body = null, timeoutMs = 30000, onText = null, signal = null, manual = false } = {}) {
   let timer = 0;
   let expire = () => {};
   const hold = () => clearTimeout(timer);
@@ -428,7 +436,7 @@ export function httpRequest(url, { method = 'GET', headers = {}, body = null, ti
     if (method !== 'GET' && method !== 'POST') h['X-Http-Method'] = method;
     if (signal?.aborted) return stop();
     Promise.all(subs)
-      .then(() => !ended && GoStream.start({ id, url, headers: h, body: body ?? (method === 'POST' ? '' : undefined) }))
+      .then(() => !ended && GoStream.start({ id, url, headers: h, body: body ?? (method === 'POST' ? '' : undefined), ...(manual ? { manual } : {}) }))
       .catch((err) => end(() => reject(err)));
   });
 }
@@ -439,12 +447,7 @@ export async function bytesRequest({ url, method = 'GET', headers = {}, body = n
     const r = await fetch(url, { method, headers, body });
     return { status: r.status, headers: Object.fromEntries([...r.headers].map(([k, v]) => [k.toLowerCase(), v])), body: new Uint8Array(await r.arrayBuffer()) };
   }
-  const b64 = (u8) => {
-    let s = '';
-    for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
-    return btoa(s);
-  };
-  const r = await GoStream.fetchBytes({ url, method, headers, ...(body ? { bodyB64: b64(body) } : {}), ...(guard ? { guard: true } : {}), ...(lanAllow.length ? { lanAllow } : {}) });
+  const r = await GoStream.fetchBytes({ url, method, headers, ...(body ? { bodyB64: b64FromBytes(body) } : {}), ...(guard ? { guard: true } : {}), ...(lanAllow.length ? { lanAllow } : {}) });
   return { status: r.status, headers: r.headers || {}, body: await bridgeBytes(r, { b64Key: 'bodyB64', pathKey: 'bodyPath' }) }; // a big answer comes as a file
 }
 
@@ -619,9 +622,11 @@ function unsupportedMap() {
   return unsupported;
 }
 export const unsupportedParams = (model) => [...(unsupportedMap()[model] || [])];
+/** model: '' = all of them, 'pv1:' = every model of that endpoint. */
 export function forgetUnsupported(model) {
   const m = unsupportedMap();
-  if (model) delete m[model];
+  if (model?.endsWith(':')) for (const k of Object.keys(m)) k.startsWith(model) && delete m[k];
+  else if (model) delete m[model];
   else for (const k of Object.keys(m)) delete m[k];
   try {
     globalThis.localStorage?.setItem(UNSUPPORTED_KEY, JSON.stringify(m));
@@ -669,6 +674,31 @@ export const learnedResponses = (providerId) => Object.keys(apiMap()).filter((k)
 export function forgetApi(providerId) {
   for (const k of Object.keys(apiMap())) if (!providerId || k.startsWith(providerId + ':')) delete apiMap()[k];
   saveApiMap();
+  if (providerId && endsMap()[providerId]) delete endsMap()[providerId], saveEnds();
+}
+/**
+ * The endpoints that say how an answer ended (a finish reason, or [DONE]). One that never does looks like a connection
+ * that ended early each time; the jobs that must be whole ask for the difference (decision 715, src/wholejobs.js).
+ */
+const ENDS_LS = 'ocm_endpoint_ends';
+let ends = null;
+function endsMap() {
+  if (ends) return ends;
+  ends = {};
+  try {
+    const j = JSON.parse(globalThis.localStorage?.getItem(ENDS_LS) || '{}');
+    if (j && typeof j === 'object' && !Array.isArray(j)) ends = j;
+  } catch {
+    /* none kept */
+  }
+  return ends;
+}
+function saveEnds() {
+  try {
+    globalThis.localStorage?.setItem(ENDS_LS, JSON.stringify(endsMap()));
+  } catch {
+    /* kept in memory only */
+  }
 }
 function apiFor(model, route, provider) {
   if (!provider || isAnthropic(provider)) return 'chat';
@@ -701,6 +731,16 @@ export function refusedParam(text, sent) {
 let onParamDropped = null;
 /** The app is told when a parameter was left out, to say so once (decision 286). */
 export const setParamDroppedListener = (fn) => (onParamDropped = fn);
+let onPicturesRefused = null;
+/** …and when a model that said nothing of pictures answered only without them (decision 715): (model, sessionId). */
+export const setPicturesRefusedListener = (fn) => (onPicturesRefused = fn);
+const hasPicture = (m) => Array.isArray(m?.content) && m.content.some((p) => p?.type === 'image_url');
+const withoutPictures = (messages) =>
+  messages.map((m) => {
+    if (!hasPicture(m)) return m;
+    const n = m.content.filter((p) => p?.type === 'image_url').length;
+    return { ...m, content: [...m.content.map((p) => p?.text).filter(Boolean), `[${n === 1 ? 'A picture was here' : `${n} pictures were here`}, which you cannot see]`].join('\n') };
+  });
 
 export function streamChat(settings, opts, handlers) {
   let inner = null;
@@ -708,6 +748,7 @@ export function streamChat(settings, opts, handlers) {
   let emitted = false;
   let tries = 0;
   let switched = ''; // Auto tried the other API (decision 612): what the first one said
+  let unseen = false; // sent again without its pictures
   const seen = (fn) => (...a) => {
     emitted = true;
     return fn?.(...a);
@@ -737,10 +778,12 @@ export function streamChat(settings, opts, handlers) {
         if (marksCache(provider, r) && !skip.has('cache_control')) sent.push('cache_control');
       }
       if (thinks) sent.push('reasoning_effort');
+      if (provider.maxTokens && !skip.has('max_tokens') && !sent.includes('max_tokens')) sent.push('max_tokens'); // (the endpoint's own Max reply, decision 715)
     }
     inner = streamChatOnce(settings, o, {
       ...handlers,
       onDone: (...a) => {
+        if (unseen && !cancelled) onPicturesRefused?.(opts.model, opts.sessionId);
         // Auto: it answered on the other API – there from now on
         if (switched && !cancelled) {
           apiMap()[opts.model] = o.api;
@@ -752,12 +795,19 @@ export function streamChat(settings, opts, handlers) {
       onReasoning: seen(handlers.onReasoning),
       onToolCallDelta: seen(handlers.onToolCallDelta),
       onError: (e) => {
+        // it reads text only, and its list did not say so: the pictures of the chat are named instead (decision 715)
+        // – asked only where the app knows nothing of it (notePictures), and not when it is a parameter that was refused
+        const p = !cancelled && !emitted && tries < 6 && refusedParam(e?.message || e, sent);
+        if (!p && !unseen && !cancelled && !emitted && opts.messages?.some(hasPicture) && opts.notePictures?.(opts.model) && picturesRefused(e?.message || e, [opts.model, r?.apiModel, String(r?.apiModel || '').split('/').pop()])) {
+          unseen = true;
+          opts = { ...opts, messages: withoutPictures(opts.messages) };
+          return go();
+        }
         const auto = own && provider.api !== 'chat' && provider.api !== 'responses';
         if (auto && !cancelled && !emitted && !switched && wantsOtherApi(e?.message || e, o.api)) {
           switched = String(e?.message || e);
           return go();
         }
-        const p = !cancelled && !emitted && tries < 6 && refusedParam(e?.message || e, sent);
         // the other API is not there either: what the first one said is the useful word
         if (!p) return handlers.onError?.(switched && !emitted && wantsOtherApi(e?.message || e, o.api) ? new Error(switched) : e);
         tries++;
@@ -788,7 +838,9 @@ const hostOf = (u) => {
 /**
  * The cache marks of such a request: the end of the system prompt, and the end of the chat's history. When nothing
  * follows the history that is the field for the whole request, which OpenRouter puts on the last part; when notes that
- * change every turn come after it (memories, the scene sheet), a mark of its own on the last part before them.
+ * change every turn come after it (memories, the scene sheet), a mark of its own on the last part before them. And one
+ * before the first note at a depth, which moves with every turn (rp.js chooses the place): on the user's message, as
+ * OpenRouter's own examples have it (an assistant's message goes as plain text there).
  */
 export function withCacheMarks(messages, hour = false) {
   const cc = hour ? { type: 'ephemeral', ttl: '1h' } : { type: 'ephemeral' };
@@ -801,8 +853,11 @@ export function withCacheMarks(messages, hour = false) {
   let head = 0;
   while (list[head]?.role === 'system') head++;
   if (head) list[head - 1] = marked(list[head - 1]);
+  let at = list.findIndex((m, i) => i >= head && m?.[POINT_BEFORE]) - 1;
+  while (at >= head && (list[at].role !== 'user' || marked(list[at]) === list[at])) at--;
   let last = list.length - 1;
   while (last >= head && list[last].role === 'system') last--;
+  if (at >= head && at < last) list[at] = marked(list[at]);
   if (last < head || last === list.length - 1) return { messages: list, cache_control: cc };
   list[last] = marked(list[last]);
   return { messages: list };
@@ -813,7 +868,7 @@ function chatBodyExtras(body, { provider, skipParams, reasoningEffort, temperatu
   // token counts: OpenCode always, an endpoint of your own unless it refused them (decision 507 – it never asked, so
   // OpenAI, DeepSeek… sent none: no figures under the reply, nothing in the usage history or the daily budget)
   if (!provider || (provider.streamUsage !== false && !skipParams?.has('stream_options'))) body.stream_options = { include_usage: true };
-  if (provider && provider.maxTokens) body.max_tokens = Number(provider.maxTokens);
+  if (provider && provider.maxTokens && !skipParams?.has('max_tokens')) body.max_tokens = Number(provider.maxTokens);
   // "off" (decision 204): OpenCode Go's switch for models that can stop thinking – what OpenCode's own client sends them
   if (reasoningEffort === 'off' && !provider) body.thinking = { type: 'disabled' };
   else if (reasoningEffort && reasoningEffort !== 'off' && (!provider || !skipParams?.has('reasoning_effort'))) body.reasoning_effort = reasoningEffort;
@@ -827,10 +882,13 @@ function chatBodyExtras(body, { provider, skipParams, reasoningEffort, temperatu
   }
 }
 
+/** Token counts as numbers: a server that sends "1000" had them put one after the other under the reply (decision 715). */
+const asNumbers = (u) => (Object.values(u).some((v) => typeof v === 'string') ? JSON.parse(JSON.stringify(u), (_, v) => (typeof v === 'string' && /^\d+(\.\d+)?$/.test(v) ? Number(v) : v)) : u);
+
 /** A model reached over the Claude API with the user's own key: it takes no prefill (decision 608). */
 export const isClaudeApi = (id) => isAnthropic(providersById[routeOf(id)?.providerId]);
 
-function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort, temperature, samplers, tools, kind, source, skipParams, roleplay, api }, handlers) {
+function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort, temperature, samplers, tools, kind, source, skipParams, roleplay, whole, api }, handlers) {
   // a model offered only through the Responses API (decision 550); every other way gets no sealed reasoning items
   // (an endpoint of your own: as it is set, or what Auto found – decision 612)
   const viaResponses = !isAgentModel(model) && !isLocalModel(model) && (api === 'responses' || (usesResponses(model) && !routeOf(model)));
@@ -845,7 +903,7 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
   }
   if (isLocalModel(model)) {
     syncOnDevice(settings?.ondevice); // a GGUF added from Hugging Face is known even before the model list loads
-    return streamLocal({ model, messages, temperature, sessionId, samplers, tools, reasoningEffort, roleplay }, handlers, (p) => handlers.onReasoning?.(`Downloading the on-device model… ${p}%\n`));
+    return streamLocal({ model, messages, temperature, sessionId, samplers, tools, reasoningEffort, roleplay, whole }, handlers, (p) => handlers.onReasoning?.(`Downloading the on-device model… ${p}%\n`));
   }
   const route = routeOf(model);
   if (route?.missing) {
@@ -857,9 +915,11 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
   if (isAnthropic(provider)) return streamAnthropicChat({ provider, route, messages, reasoningEffort, samplers, tools, longCache: settings?.prefs?.cacheHour === true, record: (u) => recordUsage(model, u, usageKind(), chatIdOf(sessionId), sourceOf(source, sessionId, kind)) }, handlers);
   // the Claude thinking blocks kept on a stored reply mean nothing to other providers (and some refuse unknown fields)
   if (messages?.some((m) => m && m.anthropic)) messages = messages.map(({ anthropic: _a, ...m }) => m);
+  if (provider && isMistral(hostOf(provider.baseUrl))) messages = mistralToolIds(messages);
+  if (provider && wantsSignatures(hostOf(provider.baseUrl), route.apiModel)) messages = signedCalls(messages);
   const body = viaResponses
     ? provider
-      ? responsesBody({ model: route.apiModel, messages, tools: provider.tools === false ? null : tools, reasoningEffort, temperature, samplers: { max_tokens: Number(provider.maxTokens) || undefined, ...samplers }, own: true, skip: skipParams })
+      ? responsesBody({ model: route.apiModel, messages, tools: provider.tools === false ? null : tools, reasoningEffort, temperature, samplers: { max_tokens: (!skipParams?.has('max_tokens') && Number(provider.maxTokens)) || undefined, ...samplers }, own: true, skip: skipParams })
       : responsesBody({ model, messages, tools, reasoningEffort, temperature, samplers, efforts: responsesModels.get(model) })
     : {
         model: provider ? route.apiModel : model,
@@ -870,10 +930,12 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
   if (!viaResponses) chatBodyExtras(body, { provider, skipParams, reasoningEffort, temperature, samplers, tools });
   // Tool calls arrive as fragments (index, id, name, argument chunks) across many deltas.
   const toolCalls = [];
+  const placeOf = new Map(); // a stream's index → the newest call that came with it
 
   let finished = false;
   let finishReason = '';
   let sawDone = false;
+  let sawEnd = false; // …said by the server itself
   let lastUsage = null;
   let opencode = null;
   const finish = (err) => {
@@ -890,9 +952,11 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
       const calls = toolCalls.filter((c) => c && c.name);
       calls.forEach((c, i) => (c.id ||= `call_${Date.now().toString(36)}_${i}`));
       if (calls.length) handlers.onToolCalls?.(calls);
+      const said = !!finishReason || sawEnd;
+      if (provider && said && !endsMap()[provider.id]) (endsMap()[provider.id] = 1), saveEnds();
       // why it ended: the provider's finish_reason ('stop', 'length' = hit the max-tokens limit …), or
       // 'incomplete' when the connection ended without a finish reason or [DONE] marker
-      handlers.onDone?.(finishReason || (sawDone ? 'stop' : 'incomplete'), { maxTokens: body.max_tokens ?? body.max_output_tokens, ...(resp.reasoning?.length ? { oaiReasoning: resp.reasoning } : {}), ...(resp.came ? { came: resp.came } : {}) });
+      handlers.onDone?.(finishReason || (sawDone ? 'stop' : 'incomplete'), { maxTokens: body.max_tokens ?? body.max_output_tokens, ...(provider && !said && !sawDone && !endsMap()[provider.id] ? { neverSaysEnd: true } : {}), ...(resp.reasoning?.length ? { oaiReasoning: resp.reasoning } : {}), ...(resp.came ? { came: resp.came } : {}) });
     }
   };
 
@@ -902,7 +966,7 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
   const parse = sseParser(
     (data) => {
       if (data === '[DONE]') {
-        sawDone = true;
+        sawDone = sawEnd = true;
         return;
       }
       let j;
@@ -930,13 +994,13 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
     if (finished || !j) return;
     if (onResp) {
       onResp(j);
-      if (resp.error) return finish(new Error(resp.error));
+      if (resp.error) return finish(new Error(hideOwnKeys(resp.error)));
       if (resp.finishReason) finishReason = resp.finishReason;
       if (resp.usage) lastUsage = resp.usage;
       return;
     }
     if (j.error) {
-      finish(new Error(j.error.message || JSON.stringify(j.error)));
+      finish(new Error(hideOwnKeys(streamErrorText(j.error))));
       return;
     }
     if (j.choices?.[0]?.finish_reason) finishReason = j.choices[0].finish_reason;
@@ -944,18 +1008,29 @@ function streamChatOnce(settings, { model, messages, sessionId, reasoningEffort,
     const reasoning = delta.reasoning_content ?? delta.reasoning ?? delta.reasoning_text;
     // with the field it came in (decision 444): a tool step sends it back in the same one
     if (reasoning) handlers.onReasoning?.(reasoning, typeof delta.reasoning_content === 'string' ? 'reasoning_content' : typeof delta.reasoning === 'string' ? 'reasoning' : '');
-    if (delta.content) handlers.onContent?.(delta.content);
+    // Mistral's thinking models send a list: { type: 'thinking', thinking: [text parts] } and text parts (decision 715:
+    // the reply read "[object Object][object Object]")
+    if (Array.isArray(delta.content))
+      for (const p of delta.content) {
+        const words = p?.type === 'thinking' ? (Array.isArray(p.thinking) ? p.thinking.map((x) => x?.text || '').join('') : p.thinking) : p?.text;
+        if (words) p.type === 'thinking' ? handlers.onReasoning?.(words, '') : handlers.onContent?.(words);
+      }
+    else if (delta.content) handlers.onContent?.(delta.content);
     if (Array.isArray(delta.tool_calls)) {
       for (const tc of delta.tool_calls) {
-        const i = tc.index ?? toolCalls.length;
-        const cur = (toolCalls[i] ||= { id: '', name: '', arguments: '' });
+        // another id and another name at the same index is the next call: some servers say 0 for each of them (decision
+        // 715: two calls became one, "read_fileread_file")
+        const was = tc.index == null ? null : toolCalls[placeOf.get(tc.index)];
+        const cur = was && !(tc.id && was.id && tc.id !== was.id && tc.function?.name) ? was : { id: '', name: '', arguments: '' };
+        if (cur !== was) placeOf.set(tc.index, toolCalls.push(cur) - 1);
+        if (tc.extra_content) cur.extra_content = tc.extra_content; // Gemini signs its calls and wants that back in the next step
         if (tc.id) cur.id = tc.id;
         if (tc.function?.name) cur.name += tc.function.name;
         if (tc.function?.arguments) cur.arguments += tc.function.arguments;
         handlers.onToolCallDelta?.(toolCalls.filter(Boolean));
       }
     }
-    if (j.usage) lastUsage = j.usage;
+    if (j.usage) lastUsage = asNumbers(j.usage);
     if (j.opencode) opencode = j.opencode;
   }
 
@@ -1066,8 +1141,7 @@ export async function fetchBytes(url, { timeoutMs = 45000, method = 'GET', json 
     const r = await CapacitorHttp.request({ method, url, responseType: 'blob', connectTimeout: timeoutMs, readTimeout: timeoutMs, ...(json ? { headers: { 'Content-Type': 'application/json' }, data: json } : {}) });
     if (r.status < 200 || r.status >= 300) throw new Error(`Download failed (${r.status})`);
     const b64 = typeof r.data === 'string' ? r.data : '';
-    const bin = atob(b64.replace(/^data:[^,]*,/, ''));
-    return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    return bytesFromB64(b64.replace(/^data:[^,]*,/, ''));
   }
   const res = await fetch(url, json ? { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(json) } : { method });
   if (!res.ok) throw new Error(`Download failed (${res.status})`);

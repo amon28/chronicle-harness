@@ -44,6 +44,20 @@ describe('live captions (decision 651)', () => {
     expect(captionRecord({ began: 1, lines, tr }).translation).toBe(undefined); // not translated now
     expect(captionRecord({ began: 1, lines: [] })).toBe(null);
   });
+  it('keeps what was translated before the language was switched off or changed', () => {
+    const lines = ['eins', 'zwei', 'drei', 'vier'].map((text, n) => ({ n, start: n, end: n + 1, language: 'German', text }));
+    const older = new Map([[1, { out: 'deux', to: 'French', model: 'f' }], [0, { out: 'one', to: 'English', model: 'e' }], [2, { out: 'three', to: 'English', model: 'e' }], [3, { out: '?', to: '' }]]);
+    const record = (o) => captionRecord({ began: 1, lines, older, ...o }).translation;
+    // switched off: all of it, named after the last language
+    expect(record({})).toMatchObject({ to: 'English', model: 'e', text: 'one\n\ndeux\n\nthree' });
+    // changed: the new one stands before the old, and gives the name once it has a line
+    expect(record({ to: 'Spanish', trModel: 's' })).toMatchObject({ to: 'English', model: 'e' });
+    const t = record({ to: 'Spanish', trModel: 's', tr: new Map([[2, { of: 'drei', out: 'tres' }], [3, { of: 'vier', out: 'cuatro' }]]) });
+    expect(t).toMatchObject({ to: 'Spanish', model: 's' });
+    expect(t.pieces.map((p) => p.text)).toEqual(['one', 'deux', 'tres', 'cuatro']);
+    expect(t.pieces.map((p) => p.start)).toEqual([0, 1, 2, 3]);
+    expect(captionRecord({ began: 1, lines, older: new Map([[0, { out: 'x', to: '' }]]) }).translation).toBe(undefined);
+  });
   it('copies the lines', () => expect(captionText([{ text: ' a ' }, { text: '' }, { text: 'b' }])).toBe('a\nb'));
 });
 

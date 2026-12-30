@@ -5,12 +5,19 @@
 import { cleanLoraPicks, MAX_LORAS } from './loras.js';
 import { cleanExpressions, moodsOf } from './rpmoods.js';
 import { cleanVoice } from './voicetag.js';
+import { runsAway } from './saferegex.js';
+import { wordAt } from './wordedge.js';
+import { cleanOutfits, findOutfit, outfitWords, peopleFinder, readPicture, wearOf } from './outfits.js';
+
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Where this text stands in another as a word of its own (_ parts words, as in the tags of a picture), or -1. */
+const wordIn = (w, text) => wordAt(text, new RegExp(esc(w), 'giu'), { line: false });
 
 // the start of a tag; its prompt runs to the ")" that closes it, brackets inside counted (decision 506: SD-style
 // "(smiling softly)" or "(masterpiece:1.2)" cut the prompt at the first ")" and left the rest of it in the reply)
 const TAG_START = /!\[([^\]\n]{0,200})\]\(\s*imagine\s*:\s*/gi;
 /** Every complete tag in the text, in order → [{ at, end, cap, prompt }] */
-function scanTags(text) {
+export function scanTags(text) {
   const s = String(text || '');
   const out = [];
   TAG_START.lastIndex = 0;
@@ -68,6 +75,7 @@ export function picKey(prompt) {
 // a photo tag (decision 415): ![photo: …](imagine: …) – a photo the character sends, shown as one
 const SCENE = /^scene\s*(?:[:\-–—]\s*|$)/i;
 const PHOTO = /^(?:photo|selfie|pic)\s*(?:[:\-–—]\s*|$)/i;
+export { makeTag as tagOf };
 function makeTag(cap, p) {
   const prompt = clean(p).slice(0, 1000);
   if (!prompt) return null;
@@ -112,7 +120,6 @@ export const picStreamText = (text) =>
     return `*🖼 ${c || 'A picture'}*`;
   });
 
-const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const named = (name, text, aliases = []) => {
   const n = clean(name);
   if (n.length < 2) return -1;
@@ -121,8 +128,8 @@ const named = (name, text, aliases = []) => {
   const words = [...(first.length >= 3 && first !== n ? [n, first] : [n]), ...aliases.map(clean).filter((a) => a.length >= 2)];
   let at = -1;
   for (const w of words) {
-    const m = new RegExp(`(?<![\\p{L}\\p{N}])${esc(w)}(?![\\p{L}\\p{N}])`, 'iu').exec(text);
-    if (m && (at < 0 || m.index < at)) at = m.index;
+    const i = wordIn(w, text);
+    if (i >= 0 && (at < 0 || i < at)) at = i;
   }
   return at;
 };
@@ -171,7 +178,8 @@ export function cleanCast(v) {
     const pics = [...new Set((Array.isArray(r.pics) ? r.pics : []).filter(isCastPicKey))].slice(0, MAX_CAST_PICS);
     const aliases = cleanAliases(r.aliases, name);
     const voice = cleanVoice(r.voice); // decision 613: how they sound when a reply is read aloud
-    out.push({ name, ...(aliases.length ? { aliases } : {}), ...(words ? { words } : {}), ...(loras.length ? { loras } : {}), ...(seed !== undefined ? { seed } : {}), ...(negative ? { negative } : {}), ...(pics.length ? { pics } : {}), ...(voice ? { voice } : {}) });
+    const outfits = cleanOutfits(r.outfits); // decision 753
+    out.push({ name, ...(aliases.length ? { aliases } : {}), ...(words ? { words } : {}), ...(outfits.length ? { outfits } : {}), ...(loras.length ? { loras } : {}), ...(seed !== undefined ? { seed } : {}), ...(negative ? { negative } : {}), ...(pics.length ? { pics } : {}), ...(voice ? { voice } : {}) });
     if (out.length >= MAX_CAST) break;
   }
   return out;
@@ -221,8 +229,9 @@ export function cleanLook(v) {
   // and the character's own expressions (decision 443)
   const expressions = cleanExpressions(v.expressions);
   const cast = cleanCast(v.cast);
+  const outfits = cleanOutfits(v.outfits); // decision 753: the clothes, apart from the words
   const portraits = Array.isArray(v.portraits) ? moodsOf({ expressions }).map((m) => m[0]).filter((m) => v.portraits.includes(m)) : [];
-  const out = { ...(cast.length ? { cast } : {}), ...(portraits.length ? { portraits } : {}), ...(expressions.length ? { expressions } : {}), ...(words ? { words } : {}), ...(style ? { style } : {}), ...(model ? { model } : {}), ...(loras.length ? { loras } : {}), ...(seed !== undefined ? { seed } : {}), ...(shape ? { shape } : {}), ...(size ? { size } : {}), ...(negative ? { negative } : {}) };
+  const out = { ...(cast.length ? { cast } : {}), ...(portraits.length ? { portraits } : {}), ...(expressions.length ? { expressions } : {}), ...(words ? { words } : {}), ...(outfits.length ? { outfits } : {}), ...(style ? { style } : {}), ...(model ? { model } : {}), ...(loras.length ? { loras } : {}), ...(seed !== undefined ? { seed } : {}), ...(shape ? { shape } : {}), ...(size ? { size } : {}), ...(negative ? { negative } : {}) };
   return Object.keys(out).length ? out : undefined;
 }
 
@@ -233,13 +242,16 @@ function keyTest(k, caseSensitive) {
   const re = /^\/(.+)\/([a-z]*)$/.exec(k);
   if (re) {
     try {
+      if (runsAway(re[1], re[2])) return null; // it would freeze the app, here as in the lorebook (decision 718)
       return new RegExp(re[1], re[2].replace(/[gy]/g, ''));
     } catch {
       return null;
     }
   }
   const w = clean(k);
-  return w.length >= 2 ? new RegExp(`(?<![\\p{L}\\p{N}])${esc(w)}(?![\\p{L}\\p{N}])`, caseSensitive ? 'u' : 'iu') : null;
+  if (w.length < 2) return null;
+  const rx = new RegExp(esc(w), caseSensitive ? 'gu' : 'giu');
+  return { test: (text) => wordAt(text, rx, { line: false }) >= 0 };
 }
 
 /**
@@ -257,25 +269,14 @@ export function loreWords(entries, text) {
   return out;
 }
 
+// A card's cast belongs to it: its look, but for the appearance
+const cardKey = (look) => JSON.stringify([look?.cast || null, look?.words || '']);
 /**
- * What the image model is asked for a tag. people: [{ name, look }] – the chat's characters and your persona; each one
- * the tag names (by name, or first name) brings its look's words, in the order they are named. The first one named
- * that has a look also sets the model, LoRAs, seed and shape. → { prompt, negative, model?, loras?, seed?, shape?, size?, who: [names] }
+ * Everyone a picture can name: people [{ id?, name, look }] and the cast of their cards (decision 522), each of it one more
+ * person with their own words and LoRAs (else the card's model, LoRAs, seed and shape). A card shown under two names (its
+ * nickname) is one card: its cast is added once. who / cast: whose they are, for what they wear (decision 753).
  */
-export function picRequest(tag, people = [], lore = []) {
-  const text = `${tag.caption || ''} ${tag.prompt || ''}`;
-  const places = loreWords(lore, text);
-  // the chat's art style (decision 431): the first one with a style – the character before your persona – with its
-  // model and LoRAs, for every picture (a scene too) unless the one named first brings their own
-  const styled = people.find((p) => p?.look?.style)?.look;
-  const style = styled?.style ? [styled.style] : [];
-  const styleKit = { ...(styled?.model ? { model: styled.model } : {}), ...(styled?.loras?.length ? { loras: styled.loras.map((x) => ({ name: x.file, weight: x.strength })) } : {}) };
-  // a scene: the place alone, tall like the phone's screen (it goes behind the chat)
-  if (tag.scene) return { prompt: [...style, ...places, tag.prompt, 'scenery, no humans'].join(', ').slice(0, 1000), negative: `${PIC_NEGATIVE}, people, person, character`, shape: 'portrait', ...styleKit, who: [] };
-  // the cast of a card (decision 522): each of its characters is one more person a picture can name, with their own
-  // words and LoRAs (else the card's model, LoRAs, seed and shape). A card shown under two names (its nickname) is
-  // one card: its cast is added once.
-  const cardKey = (look) => JSON.stringify([look?.cast || null, look?.words || '']);
+export function everyoneOf(people = []) {
   const seen = new Set();
   const everyone = [];
   for (const p of people) {
@@ -288,19 +289,97 @@ export function picRequest(tag, people = [], lore = []) {
       if (own.has(String(c.name || '').trim().toLowerCase())) continue;
       const cl = c.loras?.length ? c.loras : p.look.loras;
       const seed = c.seed ?? p.look.seed;
-      const look = { ...(c.words ? { words: c.words } : {}), ...(c.negative ? { negative: c.negative } : {}), ...(p.look.model ? { model: p.look.model } : {}), ...(cl?.length ? { loras: cl } : {}), ...(seed != null ? { seed } : {}), ...(p.look.shape ? { shape: p.look.shape } : {}), ...(p.look.size ? { size: p.look.size } : {}) };
-      everyone.push({ name: c.name, aliases: c.aliases || [], castOf: cardKey(p.look), ownLoras: !!c.loras?.length, look });
+      const look = { ...(c.words ? { words: c.words } : {}), ...(c.outfits?.length ? { outfits: c.outfits } : {}), ...(c.negative ? { negative: c.negative } : {}), ...(p.look.model ? { model: p.look.model } : {}), ...(cl?.length ? { loras: cl } : {}), ...(seed != null ? { seed } : {}), ...(p.look.shape ? { shape: p.look.shape } : {}), ...(p.look.size ? { size: p.look.size } : {}) };
+      everyone.push({ name: c.name, aliases: c.aliases || [], id: p.id, cast: c.name, castOf: cardKey(p.look), ownLoras: !!c.loras?.length, look });
     }
   }
-  let hits = everyone
-    .map((p) => ({ p, at: p?.look ? named(p.name, text, p.aliases) : -1 }))
-    .filter((x) => x.at >= 0)
-    .sort((a, b) => a.at - b.at)
-    .map((x) => x.p);
-  // a picture that names one of a card's cast is of them: the card's own appearance stays out (Mari's hair on Midori)
-  const castNamed = new Set(hits.filter((p) => p.castOf).map((p) => p.castOf));
-  hits = hits.filter((p) => p.castOf || !p.look?.cast || !castNamed.has(cardKey(p.look)));
-  const words = hits.map((p) => p.look.words).filter(Boolean).filter((w, i, a) => a.indexOf(w) === i);
+  return everyone;
+}
+/** One person's key among those of a chat: a character, you, or somebody of a card's cast (by name). */
+export const wearKey = (p) => `${p?.id ?? p?.name ?? ''}${p?.cast ? `\n${String(p.cast).toLowerCase()}` : ''}`;
+/** The names behind {{user}} and {{char}} in a reply's picture. */
+export const macroNames = (people) => ({ user: people.find((p) => p?.me)?.name, char: people.find((p) => p && !p.me)?.name });
+
+const PART_OF = { skirt: ['skirt', 'dress', 'gown', 'uniform'], skirts: ['skirt', 'dress', 'gown'], dress: ['dress', 'gown'], shirt: ['shirt', 'blouse', 'uniform', 'suit'] }; // "her skirt swirling" is of the gown she has on
+const partOf = (parts, words) => !!words && parts.every((g) => (PART_OF[g] || [g.replace(/s$/, '')]).some((x) => words.toLowerCase().includes(x)));
+/**
+ * Who is in a picture and what they wear (decision 753), when anyone here has outfits; else null, and the
+ * picture is asked for as ever. worn: wearKey → { words, sure } – what they wear now (worn.js); sure: also when
+ * the description says something else (set by hand after the reply). Without it: the default outfit.
+ */
+function dressedHits(tag, everyone, worn) {
+  if (!everyone.some((p) => p?.look?.outfits?.length)) return null;
+  const read = readPicture(tag, peopleFinder(everyone.map((p) => ({ name: p?.name, aliases: p?.aliases }))), { ...macroNames(everyone), outfits: (i) => everyone[i]?.look?.outfits });
+  const { at, own, rest, said, cap, caption } = read;
+  let hits = [];
+  for (const h of at) for (const i of h.who) if (everyone[i]?.look && !hits.some((x) => x.i === i)) hits.push({ i, p: everyone[i] });
+  // the card's own appearance stays out beside one of its cast (522) – not of a character with clothes of their own: that
+  // is a person in the picture too
+  const castNamed = new Set(hits.filter((x) => x.p.castOf).map((x) => x.p.castOf));
+  hits = hits.filter(({ i, p }) => p.castOf || !p.look.cast || !castNamed.has(cardKey(p.look)) || p.look.outfits?.length || own.has(i));
+  const shown = new Set(hits.map((x) => x.i));
+  const done = new Set();
+  const words = [];
+  let more = 0; // letters the clothes add
+  const wearing = (p) => worn?.get(wearKey(p)) || (p.look.outfits?.length ? { words: outfitWords(p.look.outfits[0]) } : null);
+  for (const { i, p } of hits) {
+    const k = wearKey(p);
+    if (done.has(k)) continue; // a card under its nickname and its name
+    done.add(k);
+    const same = hits.filter((x) => wearKey(x.p) === k).map((x) => x.i);
+    const here = same.map((x) => own.get(x)).find(Boolean);
+    const now = wearing(p);
+    const told = same.find((x) => said.has(x));
+    // clothes said without braces stand in the description already: only a saved outfit's words are added, and what the caption alone tells
+    const free = told === undefined ? '' : cap.has(told) || findOutfit(p.look.outfits, said.get(told)) ? wearOf(p.look.outfits, said.get(told)).words : '';
+    // "holding her skirt down": of what she has on, if that has one. "Mari and Ren dancing, skirt swirling": then it is no news of his
+    const parts = told === undefined || said.get(told) ? null : said.parts.get(told);
+    const on = !!parts?.length && (partOf(parts, now?.words) || hits.some((x) => x.i !== i && String(said.parts.get(x.i)) === String(parts) && partOf(parts, wearing(x.p)?.words)));
+    const besides = now?.sure ? [] : same.flatMap((x) => rest.get(x) || []);
+    const clothes = [now?.sure ? now.words : here ? here.map((t) => wearOf(p.look.outfits, t).words).join(', ') : told !== undefined && !on ? free : now?.words || '', ...besides].filter(Boolean).join(', ');
+    if (p.look.words && !words.includes(p.look.words)) words.push(p.look.words);
+    if (clothes) {
+      words.push(clothes);
+      more += clothes.length + 2;
+    }
+  }
+  // braces of somebody without a look here: their words stay in the description
+  const scene = read.plain((b) => !b.who.some((i) => shown.has(i)));
+  // (for the lorebook's picture words: not an outfit's name, "school uniform" is no school)
+  const text = [caption, scene, ...hits.flatMap(({ i, p }) => (own.get(i) || []).filter((t) => !wearOf(p.look.outfits, t).name))].join(' ');
+  return { hits: hits.map((x) => x.p), words, more, scene, text };
+}
+
+/**
+ * What the image model is asked for a tag. people: [{ name, look }] – the chat's characters and your persona; each one
+ * the tag names (by name, or first name) brings its look's words, in the order they are named. The first one named
+ * that has a look also sets the model, LoRAs, seed and shape. worn: what each wears now (decision 753, dressedHits).
+ * → { prompt, negative, model?, loras?, seed?, shape?, size?, who: [names] }
+ */
+export function picRequest(tag, people = [], lore = [], worn = null) {
+  const text = `${tag.caption || ''} ${tag.prompt || ''}`;
+  const everyone = tag.scene ? [] : everyoneOf(people);
+  const dress = tag.scene ? null : dressedHits(tag, everyone, worn);
+  const places = loreWords(lore, dress ? dress.text : text);
+  // the chat's art style (decision 431): the first one with a style – the character before your persona – with its
+  // model and LoRAs, for every picture (a scene too) unless the one named first brings their own
+  const styled = people.find((p) => p?.look?.style)?.look;
+  const style = styled?.style ? [styled.style] : [];
+  const styleKit = { ...(styled?.model ? { model: styled.model } : {}), ...(styled?.loras?.length ? { loras: styled.loras.map((x) => ({ name: x.file, weight: x.strength })) } : {}) };
+  // a scene: the place alone, tall like the phone's screen (it goes behind the chat)
+  if (tag.scene) return { prompt: [...style, ...places, tag.prompt, 'scenery, no humans'].join(', ').slice(0, 1000), negative: `${PIC_NEGATIVE}, people, person, character`, shape: 'portrait', ...styleKit, who: [] };
+  let hits = dress?.hits;
+  if (!hits) {
+    hits = everyone
+      .map((p) => ({ p, at: p?.look ? named(p.name, text, p.aliases) : -1 }))
+      .filter((x) => x.at >= 0)
+      .sort((a, b) => a.at - b.at)
+      .map((x) => x.p);
+    // a picture that names one of a card's cast is of them: the card's own appearance stays out (Mari's hair on Midori)
+    const castNamed = new Set(hits.filter((p) => p.castOf).map((p) => p.castOf));
+    hits = hits.filter((p) => p.castOf || !p.look?.cast || !castNamed.has(cardKey(p.look)));
+  }
+  const words = dress?.words || hits.map((p) => p.look.words).filter(Boolean).filter((w, i, a) => a.indexOf(w) === i);
   const lead = hits.find((p) => p.look.model || p.look.loras?.length || p.look.seed != null || p.look.shape) || hits[0];
   const l = lead?.look || {};
   // two of a cast in one picture: each one's own LoRAs, together (up to the slots there are)
@@ -309,7 +388,8 @@ export function picRequest(tag, people = [], lore = []) {
   const own = l.model || loras.length;
   return {
     // a photo the character sends: taken with a phone, tall unless their look says otherwise
-    prompt: [...(tag.photo ? ['smartphone photo, candid snapshot'] : []), ...style, ...words, ...places, tag.prompt].join(', ').slice(0, 1000),
+    // (753: clothes make it longer, never at the cost of the scene's own words at its end)
+    prompt: [...(tag.photo ? ['smartphone photo, candid snapshot'] : []), ...style, ...words, ...places, dress ? dress.scene : tag.prompt].filter((x, i, a) => !dress || x || i < a.length - 1).join(', ').slice(0, 1000 + (dress?.more || 0)),
     negative: [PIC_NEGATIVE, ...hits.map((p) => p.look.negative).filter(Boolean)].join(', ').slice(0, 500),
     ...(own ? {} : styleKit),
     ...(l.model ? { model: l.model } : {}),

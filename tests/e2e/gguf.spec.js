@@ -35,7 +35,7 @@ const fakes = () => {
       globalThis.__calls.chats.push(o);
       setTimeout(() => {
         for (const w of ['Hello ', 'from ', 'llama.cpp.']) emit(subs.llama, 'token', { id: o.id, text: w });
-        emit(subs.llama, 'done', { id: o.id, text: 'Hello from llama.cpp.', ...(globalThis.__cutOnce ? ((globalThis.__cutOnce = false), { stopped: 'length' }) : {}), backend: o.backend === 'npu' ? (globalThis.__noNpu ? `cpu (${globalThis.__noNpu}) (llama.cpp)` : 'npu (HTP0) (llama.cpp)') : o.backend === 'gpu' ? (globalThis.__noGpu ? `cpu (${globalThis.__noGpu}) (llama.cpp)` : `${globalThis.__gpuLine || 'gpu (QUALCOMM Adreno(TM) 830)'} (llama.cpp)`) : 'cpu (llama.cpp)', generated: 3, decodeTps: o.draft ? { 2: 14, 3: 15, 4: 13 }[o.draft] : { 6: 12, 8: 11 }[o.tryThreads] || 10, prefillTps: o.backend === 'npu' && !globalThis.__noNpu ? 640 : 120, ...(o.backend === 'npu' && !globalThis.__noNpu ? { npuMath: (globalThis.__npuMathUsed ||= o.npuMath) } : {}), threads: o.threads || 4, fastCores: 8, accepted: o.draft ? 30 : 0, drafted: o.draft ? 40 : 0, reused: 0, prompt: 20, ...(globalThis.__arch ? { arch: globalThis.__arch, nEmbd: 1536, helper: !!(o.helper && o.draft), helperWhy: '', fa: 'on', splits: '1' } : {}) });
+        emit(subs.llama, 'done', { id: o.id, text: 'Hello from llama.cpp.', ...(globalThis.__cutOnce ? ((globalThis.__cutOnce = false), { stopped: 'length' }) : {}), backend: o.backend === 'npu' ? (globalThis.__noNpu ? `cpu (${globalThis.__noNpu}) (llama.cpp)` : 'npu (HTP0) (llama.cpp)') : o.backend === 'gpu' ? (globalThis.__noGpu ? `cpu (${globalThis.__noGpu}) (llama.cpp)` : `${globalThis.__gpuLine || 'gpu (QUALCOMM Adreno(TM) 830)'} (llama.cpp)`) : 'cpu (llama.cpp)', generated: 3, decodeTps: o.draft ? { 1: 13, 2: 14, 3: 15, 4: 13 }[o.draft] : { 6: 12, 8: 11 }[o.tryThreads] || 10, prefillTps: o.backend === 'npu' && !globalThis.__noNpu ? 640 : 120, ...(o.backend === 'npu' && !globalThis.__noNpu ? { npuMath: (globalThis.__npuMathUsed ||= o.npuMath) } : {}), threads: o.threads || 4, fastCores: 8, accepted: o.draft ? 30 : 0, drafted: o.draft ? 40 : 0, reused: 0, prompt: 20, ...(globalThis.__arch ? { arch: globalThis.__arch, nEmbd: 1536, helper: !!(o.helper && o.draft), helperWhy: '', fa: 'on', splits: '1' } : {}) });
       }, 30);
     },
     cancel: async () => {},
@@ -110,10 +110,11 @@ test('GGUF models: the catalogue, a model found on Hugging Face, a chat with it,
   await app.locator('#od-gguf-list .od-row[data-id="qwen3.5-2b-mtp"] .od-acts .ghost-btn').click();
   const mtp = app.locator('#od-gguf-list .od-row[data-id="qwen3.5-2b-mtp"]');
   await expect(mtp).toContainText('MTP head: off until a speed test', { timeout: 5000 });
+  await expect(mtp.locator('.od-speed')).toHaveAttribute('title', /with 4, 6 and 8 threads .* the MTP head guessing 1, 2, 3 and 4 tokens ahead/);
   await mtp.locator('.od-speed').click();
-  // decision 346: 2, 3 and 4 tokens ahead tried, the fastest kept
+  // decision 346: 1 to 4 tokens ahead tried, the fastest kept
   await expect(mtp.locator('.od-mtp')).toContainText('MTP head: on, guessing 3 ahead – 15.0 tokens/s with it, 12.0 without', { timeout: 8000 });
-  await expect(mtp.locator('.od-mtp')).toContainText('Guesses tried: 2 ahead → 14.0, 3 ahead → 15.0, 4 ahead → 13.0.');
+  await expect(mtp.locator('.od-mtp')).toContainText('Guesses tried: 1 ahead → 13.0, 2 ahead → 14.0, 3 ahead → 15.0, 4 ahead → 13.0.');
   // decision 344: 4, 6 and 8 threads tried on the loaded model, the fastest kept
   await expect(mtp.locator('.od-mtp')).toContainText('With 6 threads: 15.0 tokens/s writing, 120 reading the chat. Threads tried: 4 → 10.0, 6 → 12.0, 8 → 11.0.');
   await expect(mtp.locator('.od-tuned')).toContainText('6 threads');
@@ -126,10 +127,11 @@ test('GGUF models: the catalogue, a model found on Hugging Face, a chat with it,
   await expect(mtp.locator('.od-mtp')).toContainText('MTP head: on (set in ⚙), guessing 3 ahead. ');
   await mtpPick.selectOption('');
   await expect(mtp.locator('.od-mtp')).not.toContainText('set in ⚙');
-  const runs = await app.evaluate(() => globalThis.__calls.chats.slice(-10).map((c) => ({ draft: c.draft, side: c.side, name: c.name, try: c.tryThreads || 0 })));
-  // a warm-up, a long chat read once, the thread counts, without the head, a warm-up with it, then 2, 3 and 4 ahead
+  const runs = await app.evaluate(() => globalThis.__calls.chats.slice(-20).map((c) => ({ draft: c.draft, side: c.side, name: c.name, try: c.tryThreads || 0 })));
+  // a warm-up, a long chat read once, the thread counts there and back; without the head, a few words to load it, 1 to 4
+  // ahead there and back, and without it again (the model loads again: a few words first)
   const q = (draft, t) => ({ draft, side: true, name: 'qwen3.5-2b-mtp.gguf', try: t });
-  expect(runs).toEqual([q(0, 0), q(0, 0), q(0, 4), q(0, 6), q(0, 8), q(0, 6), q(2, 6), q(2, 6), q(3, 6), q(4, 6)]);
+  expect(runs).toEqual([q(0, 0), q(0, 0), q(0, 4), q(0, 6), q(0, 8), q(0, 8), q(0, 6), q(0, 4), q(0, 6), q(2, 6), q(1, 6), q(2, 6), q(3, 6), q(4, 6), q(4, 6), q(3, 6), q(2, 6), q(1, 6), q(0, 6), q(0, 6)]);
   // delete the added model: gone from the list
   app.once('dialog', (d) => d.accept());
   await app.locator('#od-gguf-list .od-row[data-id="hf-dddddddddddd"] .od-acts .ghost-btn[aria-label="Delete"]').click();

@@ -80,6 +80,7 @@ async function tick() {
       }
       if (!(conv.ci || []).includes(w)) continue; // removed or followed anew meanwhile
       if (w.state !== was) {
+        if (w.state === 'failed' && document.hidden) w.told = Date.now();
         changed(conv);
         if (!live(w)) ended(conv, w);
       }
@@ -98,10 +99,10 @@ function ended(conv, w) {
   if (document.hidden) hooks.ciNotify?.({ id: conv.id, kind: 'ci', title: `${bad ? '❌' : '✅'} ${w.repo} · ${w.branch}`, body: what, uri: `chronicle://open?conv=${encodeURIComponent(conv.id)}`, ...(bad ? { actions: [FIX] } : { quiet: true }) });
   else toast(`${w.repo}: ${what}`, bad ? 6000 : 2600);
 }
-/** The notification's button. */
+/** The notification's button: for the run it named, the last one told – a chat has one such notification, and may follow several repositories (decision 730). */
 hooks.ciAction = (convId, action) => {
   const conv = chats().find((c) => c.id === convId);
-  const w = conv?.ci?.find((x) => x.state === 'failed');
+  const w = (conv?.ci || []).filter((x) => x.state === 'failed').sort((a, b) => (b.told || 0) - (a.told || 0))[0];
   if (w && action === FIX) fix(conv, w);
 };
 function fix(conv, w) {

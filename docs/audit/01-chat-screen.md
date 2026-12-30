@@ -1,5 +1,5 @@
 # 01. The chat screen
-Tested: 24 December 2026, on the app as of decision 649 (the code lines named below are of that day). What stands under Findings was fixed in decision 650; “odd” rows are as they were, unless they say fixed.
+Tested: 28 December 2026 (decision 719: what changed since decision 650), before that 24 December 2026 in full, on the app as of decision 649 (the code lines named under F1–F10 are of that day). What stands under Findings was fixed in decisions 650 (F1–F10) and 719 (F11–F18); “odd” rows are as they were, unless they say fixed. Sending, the queue, drafts and /impersonate have their own round (decisions 706, 713).
 
 Files: src/app/composer.js, src/app/engine.js (send, edit, retry, versions, message menu, compaction, impersonate), src/app/render.js, src/app/btw.js, src/app/versions-ui.js, src/app/marks-ui.js, src/app/timeline-ui.js, src/app/tries-ui.js, src/app/council-ui.js, src/app/flashcards-ui.js, src/app/select-ui.js, src/app/selectbar.js, src/app/linenotes-ui.js, src/app/suggest-ui.js, src/app/cutreply-ui.js, src/app/choose.js, src/app/needsyou.js, src/app/fence.js, src/snippets.js, src/chatstate.js, src/markdown.js, src/app/map-ui.js, src/maptiles.js
 
@@ -96,6 +96,19 @@ Files: src/app/composer.js, src/app/engine.js (send, edit, retry, versions, mess
 | 28 | Pure parts (fence, snippets, cards, council, rich HTML, fold, versions, chart) | unit suites | held (115 tests) | ran 12 files in `tests/unit` |
 | 29 | Attachments, camera, gallery, transcribe, mic, voice mode, reading bar, keyboard pictures | native paths | not tried (needs a real phone) | |
 | 30 | Rich HTML, web pictures, preview | hostile markup | not tried (existing `richhtml` tests only) | |
+| 31 | Find in the chat | words across the colours of code, bold, a link; İ; a reply that is drawn anew | BROKE, fixed (F11) | tried here `chat719.spec.js` |
+| 32 | Find in the chat | Korean, capitals with accents, table cells, `&amp;` | held (“cafe” finds “Café” since 744) | tried here |
+| 33 | Retry with a note / another model | a reply begins by itself (answer from a notification) while the menu is open | BROKE, fixed (F12) | tried here |
+| 34 | Reading further up | hide, delete, summing up, Settings saved, a quiet scheduled check | BROKE, fixed (F13) | tried here |
+| 35 | Swipe between versions | drag of a wide formula; in the text of a reply you edit | BROKE, fixed (F14) | tried here |
+| 36 | Rewind the conversation | with a half-typed draft | BROKE, fixed (F15) | tried here |
+| 37 | Edit, ‹ › of a reply | while another reply is written | BROKE, fixed (F16) | tried here |
+| 38 | Back button | message menu open over the search bar | BROKE, fixed (F17) | tried here |
+| 39 | /best | the chat is deleted while the first attempt is made | BROKE, fixed (F18) | tried here |
+| 40 | Drawing of replies | 320 px wide, normal and largest text: 400-letter words (plain, bold, code, link, heading, quote, nested list, table cell, footnote, details), 14 columns, long formulas, Arabic and Hebrew with code, broken markdown, wide HTML | held (nothing wider than the screen) | tried here |
+| 41 | Links and HTML in replies | `javascript:`, `file:`, `intent:`, `data:`, `vbscript:` links, `onerror`, `script` | held (no link, nothing ran) | tried here |
+| 42 | Copy | message with Korean, a table with an escaped bar, code with `&amp;` and a tab; the code alone | held (as written) | tried here |
+| 43 | Bookmarks, timeline, versions list, notices, reading aloud | messages that are gone, a version deleted, a message that changes | held | read `src/app/marks-ui.js`, `timeline-ui.js`, `versions-ui.js`, `src/notices.js`, `src/app/reader-ui.js` |
 
 ## Findings
 ### F1. A message you are editing can replace a different message.
@@ -180,8 +193,43 @@ Severity: low (nothing visible; lands in the error log).
 Cause: `engine.js` `editReply`: the text is already replaced, `body` is null.
 Fix: return if the node has `.edit-box`. Repro: F10. Confirmed.
 
+### F11. Find in the chat missed words that are on the screen, and lost its matches.
+**Fixed (decision 719).** Severity: medium.
+`const total` in coloured code, or words with bold, a link or `code` in the middle: 0 matches, because each piece of text was searched alone. A text with “İ” marked the wrong letters or threw an error. A match in a reply still being written was gone when it was done: the arrow jumped to the wrong place.
+Cause and fix: `src/app/render.js` `findBlocks`, `foldFind`, `findAgain`: a paragraph, cell or code box is searched as one text; matches are looked up again once their message was redrawn. The word “Copy” on code boxes no longer counts.
+
+### F12. Retry from an open message menu took a reply away that had just begun.
+**Fixed (decision 719).** Severity: high (a message and its running reply left the chat; two replies ran at once).
+Steps: ⋯ › Retry with a note, write it; meanwhile an answer sent from a notification starts a reply; tap Retry. Fix: `src/app/engine.js` `regenerate` says “Wait for the reply to finish”; the note stays in its box.
+
+### F13. The chat jumped to its end while you read further up.
+**Fixed (decision 719).** Severity: medium.
+After hiding, deleting or correcting a message, undoing file changes, a rewind of files only, “Picture this” ending, summing up ending, Save in Settings, translation settings, and scheduled quiet checks (twice each). Fix: they use `hooks.redrawChat`, which keeps your place, instead of `renderMessages`.
+
+### F14. Dragging a wide formula sideways changed the version of the reply.
+**Fixed (decision 719).** Severity: medium (at the newest version it even began a new reply, which costs). The same in the box in which you edit a reply. Fix: the swipe in `src/app/render.js` leaves out formulas, text boxes and sliders, as it did code and tables.
+
+### F15. Rewinding the conversation replaced what you were typing.
+**Fixed (decision 719).** Severity: medium. Your draft now stays, below the text that comes back.
+
+### F16. Edit and ‹ › on a reply did nothing while another was written, without a word.
+**Fixed (decision 719).** Severity: low. They say “Wait for the reply to finish”, as Retry and Delete do.
+
+### F17. Back closed the search bar hidden under a menu, not the menu.
+**Fixed (decision 719).** Severity: low. `src/app/extras.js`: the search bar comes after sheets, the picture gallery and the drawer.
+
+### F18. /best went on with its next attempts after its chat was deleted.
+**Fixed (decision 719).** Severity: medium (paid replies nobody could see or stop). `src/app/tries-ui.js` `goOn` stops.
+
+### F19 to F22 (tested again, decision 766)
+Repro tests: `tests/e2e/chat766.spec.js`. All **fixed (decision 766)**.
+- **F19**, medium: “Compact now” and “Inspect the prompt” stood beside the screen, out of reach, when the Context sheet was higher than the screen.
+- **F20**, medium: Rewind wrote your words into the box of a chat opened meanwhile, or into an open edit of another message, or twice.
+- **F21**, medium: a “reply ready” notification, the New chat shortcut and a character's shortcut closed an editor with unsaved text without asking.
+- **F22**, low: a second tap on ✎ threw away what you had changed in the edit.
+
 ## Not covered
 - Needs a phone: camera, gallery, Android file and photo pickers, big-file copy, scanned PDFs on device, mic, voice mode, reading bar, keyboard-sent pictures, notifications, flashcard reminder.
 - Only via existing tests or reading: translation of messages, charts, flashcard practice, side chat tools, council merge failures, settings switches under Settings › Chats (not each re-checked where read), chips for goal/CI/pulls/grants/helpers (other areas).
-- Not tried: 360×640 with largest text, light theme, storage write failures, locked chats on this screen.
+- Not tried: light theme, rotation, storage write failures, locked chats on this screen.
 - A real model: quality of compaction, suggestions, corrections.

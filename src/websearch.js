@@ -4,6 +4,7 @@
 // real desktop Edge User-Agent) and parsed with DOMParser, so it runs on the phone with nothing to install.
 // Engines that answer with a captcha or a JavaScript-only page simply contribute nothing.
 import { httpGet } from './api.js';
+import { bytesFromB64 } from './bytes64.js';
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36 Edg/141.0.0.0';
 const HEADERS = { 'User-Agent': USER_AGENT, 'Accept-Language': 'en-US,en;q=0.9', Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' };
@@ -35,8 +36,7 @@ const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
 
 function b64urlDecode(s) {
   const b = s.replace(/-/g, '+').replace(/_/g, '/');
-  const bin = atob(b + '==='.slice((b.length + 3) % 4));
-  return new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+  return new TextDecoder().decode(bytesFromB64(b + '==='.slice((b.length + 3) % 4)));
 }
 
 /** Engine redirect links → the real target. */

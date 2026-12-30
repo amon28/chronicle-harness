@@ -55,6 +55,8 @@ function infoOf(x) {
   const i = infoAll()[x?.file];
   return i && i.bytes === x.bytes && (i.mtime == null || x.mtime == null || i.mtime === x.mtime) ? i : null;
 }
+/** For Settings › Storage (decision 759): found on Civitai, this very file; and trigger words you typed for it, which go with it. */
+export const loraKnown = (file, bytes) => ({ civitai: !!infoOf({ file, bytes })?.civitai, words: !!typedWords(file)?.length });
 function setInfo(file, patch) {
   const all = infoAll();
   if (patch === null) delete all[file];
@@ -671,6 +673,8 @@ async function download(item, v) {
     $('#od-civ-key').focus();
     return toast('Civitai asks for an API key to download: paste yours under the search (civitai.com › Account settings › API keys)', 7000);
   }
+  const after = await hooks.roomLeft({ id: `civ-${v.versionId}` }, v.file.bytes);
+  if (downloading.has(v.versionId) || (after && !confirm(`${item.name}: ${fmtBytes(v.file.bytes)} to download. ${after}\n\nDownload it anyway?`))) return;
   if (!library) await loadLibrary();
   const id = `civ-${v.versionId}`;
   // decision 565: not the name of one still coming in either (two versions often share theirs)
@@ -681,6 +685,7 @@ async function download(item, v) {
   const subs = [];
   const done = new Promise((resolve) => {
     subs.push(Store.addListener('progress', (e) => e.id === id && (downloading.set(v.versionId, `${fmtBytes(e.done)}${e.total > 0 ? ` of ${fmtBytes(e.total)}` : ''}`), renderFound())));
+    subs.push(Store.addListener('waiting', (e) => e.id === id && e.for && (downloading.set(v.versionId, e.for === 'network' ? 'waiting for the network' : 'waiting for Wi-Fi'), renderFound())));
     subs.push(Store.addListener('finished', (e) => e.id === id && resolve(e)));
   });
   try {

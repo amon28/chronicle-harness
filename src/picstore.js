@@ -4,8 +4,10 @@
 // running while you used another app was cut off – and every save copied it all again. Now the picture is a Blob in
 // the database ("pic:<id>", store.js) and the message holds "ocmpic:<id>": a few bytes. A picture is read when it is
 // shown (an object URL), and as a data URL only where one is needed (the viewer, an export).
-import { pics } from './store.js';
+import { chatsHeld, pics } from './store.js';
 import { picIdOk } from './dbnames.js';
+import { b64FromBytes } from './bytes64.js';
+import { tailOf, versionsOf } from './versions.js';
 
 export const PIC_REF = 'ocmpic:';
 export const isPicRef = (u) => typeof u === 'string' && u.startsWith(PIC_REF);
@@ -52,8 +54,12 @@ export function* picSlots(msg) {
   for (const p of Object.values(msg.pics || {})) if (p && typeof p === 'object') yield [p, 'url'];
   for (const d of msg.shownImages || []) for (const s of d?.shown || []) if (s && typeof s === 'object') yield [s, 'url'];
   for (const r of msg.rounds || []) for (const c of r?.calls || []) for (const s of c?.display?.shown || []) if (s && typeof s === 'object') yield [s, 'url'];
-  // the versions of a reply kept for swiping have theirs too
-  for (const alt of msg.alts || []) if (alt && typeof alt === 'object' && alt !== msg) yield* picSlots({ pics: alt.pics, shownImages: alt.shownImages, rounds: alt.rounds });
+  // the versions kept for swiping have theirs too, and so have the later messages kept with each of them (an edit, a
+  // retry of an earlier reply): not looked at, those pictures counted as nobody's and were deleted within a day
+  for (const v of versionsOf(msg)) {
+    yield* picSlots({ pics: v.pics, shownImages: v.shownImages, rounds: v.rounds });
+    for (const m of tailOf(v)) yield* picSlots(m);
+  }
 }
 const inline = (v) => typeof v === 'string' && v.length >= MIN_SIZE && DATA.test(v);
 /** Has a message a picture still inside it? */
@@ -88,17 +94,28 @@ export function picRefsIn(messages, into = new Set()) {
 }
 
 // ---------- showing them ----------
-const urls = new Map(); // id → object URL, while this chat is on screen
+const urls = new Map(); // id → { url: its object URL ('' until it is read), asked }, while this chat is on screen
 /** A picture's address to show: an object URL for a reference ('' when it is gone), anything else as it is. */
 export async function picSrc(url) {
   if (!isPicRef(url)) return url || '';
   const id = idOf(url);
-  if (urls.has(id)) return urls.get(id);
-  const blob = await pics.get(id).catch(() => null);
-  if (!blob) return '';
-  const u = URL.createObjectURL(blob);
-  urls.set(id, u);
-  return u;
+  let p = urls.get(id);
+  if (!p) {
+    // in the list before it is read: two askers at once (a scene in its reply and as the background) got an address
+    // each, and only the last one was let go – one picture more in memory each time the chat was opened
+    p = { url: '', asked: null };
+    urls.set(id, p);
+    p.asked = ownPicUrl(url).then((u) => {
+      if (!u) urls.delete(id); // gone: looked for again next time
+      return (p.url = u);
+    });
+  }
+  return p.asked;
+}
+/** An address of its own for one asker, who lets it go (URL.revokeObjectURL); '' when the picture is gone. */
+export async function ownPicUrl(ref) {
+  const blob = await pics.get(idOf(ref)).catch(() => null);
+  return blob ? URL.createObjectURL(blob) : '';
 }
 /** An <img> showing a picture: a reference is read when the image is made, the address set when it is there. */
 export function setPicImg(img, url) {
@@ -114,10 +131,16 @@ export function setPicImg(img, url) {
   });
   return img;
 }
-/** Another chat on screen: the last one's object URLs are let go (the pictures stay in the database). */
+/**
+ * Another chat on screen: the last one's object URLs are let go (the pictures stay in the database). One still being
+ * read stays in the list, and goes with the next chat: the new one may already wait for it.
+ */
 export function releasePicUrls() {
-  for (const u of urls.values()) URL.revokeObjectURL(u);
-  urls.clear();
+  for (const [id, p] of urls) {
+    if (!p.url) continue;
+    URL.revokeObjectURL(p.url);
+    urls.delete(id);
+  }
 }
 /** A picture as a data URL (the viewer, an export, a backup of an older form): read from the database for a reference. */
 export async function picDataUrl(url) {
@@ -127,9 +150,7 @@ export async function picDataUrl(url) {
   if (typeof FileReader === 'undefined') {
     // (no FileReader: a worker or the tests)
     const b = new Uint8Array(await blob.arrayBuffer());
-    let bin = '';
-    for (let i = 0; i < b.length; i += 0x8000) bin += String.fromCharCode(...b.subarray(i, i + 0x8000));
-    return `data:${blob.type || picType(idOf(url))};base64,${btoa(bin)}`;
+    return `data:${blob.type || picType(idOf(url))};base64,${b64FromBytes(b)}`;
   }
   return new Promise((res) => {
     const r = new FileReader();
@@ -159,6 +180,7 @@ export async function sweepPics(chatRefs) {
     // picture in it (decision 604)
     if (!picIdOk(id)) continue;
     if (keep.has(id) || storedNow.has(id)) continue;
+    if (chatsHeld()) break; // a restore began: it puts pictures here whose chats this page does not have
     await pics.remove(id).catch(() => {});
     n++;
   }

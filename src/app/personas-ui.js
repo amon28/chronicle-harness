@@ -1,34 +1,43 @@
 // Personas and characters: chat/persona sheets, your personas, group setup, the persona editor,
 // character card import and lorebooks.
+import { cutOff, cutWords, lengthCut } from '../transient.js';
 import { stepsFromLines } from '../quest.js';
 import { Capacitor } from '@capacitor/core';
 import { CC_MODEL, streamChat, downloadCardFromLink } from '../api.js';
 import { agentModelValue, agentOfModel } from '../phoneagents.js';
+import { streamJob } from '../wholejobs.js';
 import { canCallModel } from '../models.js';
-import { drawPortrait, drawnInOrder, keepCastPic, lookEditor, removePortraits, shrinkPic } from './rppics-ui.js';
+import { drawPortrait, drawnInOrder, keepCastPic, lookEditor, picEvery, picsMode, removePortraits, shrinkPic } from './rppics-ui.js';
+import { CLOTHES_SYSTEM, clothesAsk, splitLook } from '../outfits.js';
 import { APPEARANCE_SYSTEM, applyCastChanges, cleanAppearance, cleanLook, MAX_CAST_PICS } from '../rppics.js';
 import { moodsOf, portraitKey } from '../rpmoods.js';
-import { canBrowseChub, browseSite, SITES, bytesFromBase64 } from '../chubbrowser.js';
-import { saveSettings, art } from '../store.js';
+import { alreadyHere, bookPrint, cardEntries, cardPrint, copies, differs, editsOf, importNote, justCame, keepsLore } from '../samecard.js';
+import { canBrowseChub, browseSite, cardInbox, onLateCard, SITES, bytesFromBase64 } from '../chubbrowser.js';
+import { conversations, saveSettings, settingsKept, art } from '../store.js';
+import { moveInSettings, swapId } from '../movepersona.js';
 import { cardPicHashes, cardPicKey, cardPicText, picHash as textPicHash } from '../cardpics.js';
 import { makeCharx, pointTexts, TEXT_FIELDS } from '../charx.js';
-import { readCard, cardLorebook, cardPrompt, exportCardPng, fillMacros, personaToCard } from '../cards.js';
+import { readCard, cardLorebook, cardPrompt, cardSummary, exportCardPng, fillMacros, personaToCard } from '../cards.js';
+import { cardLine, ownLine, personaLine, personaText, readable } from '../readable.js';
 import { cardSource, sourceSite, applyReimport, undoReimport, cardChanges } from '../reimport.js';
 import { askText, chooseOne, confirmSheet } from './choose.js';
 import { sha256Hex, shortHash } from '../hash.js';
-import { discardEdits, pickNear, newLorebook, newEntry, importLorebook, splitKeys, worldInfoJson } from '../lore.js';
+import { discardEdits, pickNear, newLorebook, newEntry, importLorebook, splitKeys, withTyped, worldInfoJson } from '../lore.js';
 import { runsAway } from '../saferegex.js';
 import { ensurePersonas, restoreBuiltins, builtinFor, avatarEl, imageToAvatar, imageToArt, newPersonaId, AVATAR_COLORS } from '../personas.js';
-import { anchorPopover, guardBack, guardForm, openDrawer, openSheet, persist, placeBeside, renderConvList, selectConv, setMode } from './chatlist.js';
-import { $, appMode, cardFor, chatPersona, chatPrompt, convIsRp, currentModel, defaultChatPersona, defaultRpPersona, el, enabledToolsAll, fmtTokens, groupMembers, hooks, iconOnly, isGroup, lorebookById, memoryOn, personaById, personas, pref, rpPersonaFlag, state, toast, uid, userPersona, userPersonaById, userPersonaLabel } from './core.js';
+import { anchorPopover, chatDeleted, closeSheetAsked, guardBack, guardForm, openDrawer, openSheet, persist, placeBeside, renderConvList, selectConv, setMode, sheetMayLeave, sheetUnsaved, unsavedForm } from './chatlist.js';
+import { memEdits } from './memedit.js';
+import { mergeForm } from '../mergeform.js';
+import { begunBooks, bookChanged, forgetForm, formClosed, formSaved, keepBook, keepForm } from './formdrafts.js';
+import { $, appMode, cardFor, chatById, chatPersona, chatPrompt, convIsRp, currentModel, defaultChatPersona, defaultRpPersona, el, enabledToolsAll, fmtTokens, groupMembers, hooks, iconOnly, isGroup, lorebookById, memoryOn, personaById, personas, pref, rpPersonaFlag, state, toast, uid, userName, userPersona, userPersonaById, userPersonaLabel } from './core.js';
 import { chatShut, chatTitle, openShut, titleById } from './lock-ui.js';
 import { BUILTIN_STYLES } from '../outputstyles.js';
-import { KITS_MAX, TOOL_GROUPS, TOOLSET_PRESETS, cleanKit, personaToolset, picksFrom, toolsetFrom } from '../toolset.js';
+import { KITS_MAX, TOOL_GROUPS, TOOLSET_PRESETS, cleanKit, opensTools, personaToolset, picksFrom, toolsetFrom } from '../toolset.js';
 import { TOOL_LABELS, toolDefs } from '../tools.js';
 import { projectStyles } from '../projectfiles.js';
 import { looksText, bytesToText } from '../sandbox.js';
 import { autoLoreIds, suggestLore, fillSamplerBox, isRpConv, readSamplerBox, storyOn, updateStory, trackerOn, updateTracker } from './engine.js';
-import { setPref, openImageViewer, openMemory, shareBytes, updateShortcuts, wsMem } from './extras.js';
+import { askForgetMemory, setPref, openImageViewer, openMemory, shareBytes, updateShortcuts, wsMem } from './extras.js';
 import { addGreeting, applyChatArt, openArt, renderMessages, setChatPersona, updateContextChip, updateHeader } from './render.js';
 import { P } from '../prompts.js';
 import { presetSamplers } from '../rppresets.js';
@@ -40,8 +49,11 @@ import { voicePick } from './readvoices.js';
 import { cleanRoutine, parseRoutine, ROUTINE_SYSTEM } from '../routine.js';
 import { routineEditor } from './routine-ui.js';
 import { localSamplerHints, withoutThoughts } from '../localllm.js';
+import { wordsOf } from '../notices.js';
 
 // ---------- persona & chat-prompt sheets ----------
+/** The line under a persona's name in every list here (decision 747: readable text, not the card's HTML). */
+const lineOf = (p) => personaLine(p, { user: userName() });
 function fillPersonaSelect(sel, value, filter = () => true) {
   sel.innerHTML = '';
   for (const p of personas().filter(filter)) {
@@ -62,7 +74,7 @@ function renderChatPersonaCurrent() {
   const row = el('div', 'persona-item active');
   row.append(avatarEl(cur.avatar, 40));
   const t = el('div', 'persona-text');
-  t.append(el('div', 'persona-title', cur.name), el('div', 'persona-desc', cur.description || (cur.card?.description ?? cur.prompt).slice(0, 90)));
+  t.append(el('div', 'persona-title', cur.name), el('div', 'persona-desc', lineOf(cur)));
   const change = el('button', 'ghost-btn small', $('#chat-persona-picker').hidden ? 'Change' : 'Close');
   change.onclick = () => {
     const pk = $('#chat-persona-picker');
@@ -82,18 +94,20 @@ function renderChatPersonaList() {
   const cur = chatPersona();
   const rp = rpPersonaFlag(cur);
   const q = $('#chat-persona-search').value.trim().toLowerCase();
+  const me = userName();
   const all = $('#chat-persona-all').checked;
   $('#chat-persona-all-label').textContent = rp ? 'Show assistants too' : 'Show roleplay characters too';
-  const shown = personas().filter((p) => (all || rpPersonaFlag(p) === rp) && (!q || p.name.toLowerCase().includes(q) || (p.description || '').toLowerCase().includes(q)));
+  const shown = personas().filter((p) => (all || rpPersonaFlag(p) === rp) && (!q || personaText(p, me).includes(q)));
   if (!shown.length) list.append(el('p', 'hint pad', 'No matches.'));
   for (const p of shown) {
     const b = el('button', 'persona-item' + (p.id === cur.id ? ' active' : ''));
     b.append(avatarEl(p.avatar, 36));
     const t = el('div', 'persona-text');
-    t.append(el('div', 'persona-title', p.name), el('div', 'persona-desc', p.description || (p.card?.description ?? p.prompt).slice(0, 80)));
+    t.append(el('div', 'persona-title', p.name), el('div', 'persona-desc', lineOf(p)));
     b.append(t);
     if (p.id === cur.id) b.append(el('span', 'check', '✓'));
-    b.onclick = () => {
+    b.onclick = async () => {
+      if (!(await sheetMayLeave($('#chat-sheet')))) return; // the forms are filled again for the other one
       setChatPersona(p.id);
       $('#chat-persona-picker').hidden = true;
       openChatSheet();
@@ -137,6 +151,7 @@ function openChatSheet({ settings = false } = {}) {
   renderStoryBox();
   renderTrackerBox();
   renderGoalBox();
+  hooks.renderWearBox?.(); // decision 753
   hooks.renderTranslateBox?.(); // decision 613
   hooks.renderAmbientRow?.();
   renderLivingBox();
@@ -162,6 +177,15 @@ function openChatSheet({ settings = false } = {}) {
     hooks.fillChatPreset?.();
     $('#chat-samplers').open = !!state.current.samplers;
   }
+  {
+    // decision 754: in the words of the setting
+    const own = state.current.picEvery;
+    const all = [...$('#pref-rp-pic-every').options].map((o) => [o.value, o.text]);
+    const here = all.find(([v]) => v === picEvery(null))[1];
+    $('#chat-pic-every').replaceChildren(new Option(`As in Settings (${here[0].toLowerCase()}${here.slice(1)})`, ''), ...all.map(([v, t]) => new Option(t, v)));
+    $('#chat-pic-every').value = all.some(([v]) => v === own) ? own : '';
+    $('#chat-pic-row').hidden = !rpish || picsMode() === 'off';
+  }
   $('#chat-proactive').value = String(state.current.proactive?.hours || '');
   $('#chat-routine-row').hidden = !rpish || ![group ? null : chatPersona(), ...groupMembers(state.current)].some((p) => p?.routine?.on);
   $('#chat-routine').checked = !state.current.ctxOff?.includes('routine');
@@ -176,10 +200,16 @@ function openChatSheet({ settings = false } = {}) {
   renderCardBox();
   $('#chat-prompt-box').hidden = group; // each member speaks from its own prompt (the group's scenario is in the group editor)
   if (group) return openSheet('#chat-sheet', true);
-  $('#chat-prompt').value = chatPrompt();
-  $('#chat-prompt-note').textContent = state.current.systemPrompt != null ? 'Custom prompt for this chat (overrides the persona).' : `Using ${chatPersona().name}'s prompt. Edit it to customize just this chat.`;
+  fillChatPrompt();
   openSheet('#chat-sheet', true);
 }
+function fillChatPrompt() {
+  $('#chat-prompt').value = chatPrompt();
+  $('#chat-prompt-note').textContent = state.current.systemPrompt != null ? 'Custom prompt for this chat (overrides the persona).' : `Using ${chatPersona().name}'s prompt. Edit it to customize just this chat.`;
+  guardForm($('#chat-prompt-box'));
+}
+/** Close This chat to go somewhere else: false when a text in it is not saved and you keep editing. */
+const leaveChatSheet = async () => !$('#chat-sheet').classList.contains('open') || closeSheetAsked($('#chat-sheet'));
 $('#persona-btn').onclick = () => (isGroup() ? openChatSheet() : openArt(chatPersona()));
 $('#persona-name-btn').onclick = openChatSheet;
 // their day (decision 619): the chat's own switch, the same as Drop in the context sheet
@@ -188,6 +218,12 @@ $('#chat-routine').onchange = (e) => {
   e.target.checked ? off.delete('routine') : off.add('routine');
   state.current.ctxOff = [...off];
   if (!off.size) delete state.current.ctxOff;
+  if (state.current.messages.length) persist();
+  updateContextChip();
+};
+$('#chat-pic-every').onchange = (e) => {
+  if (e.target.value) state.current.picEvery = e.target.value;
+  else delete state.current.picEvery;
   if (state.current.messages.length) persist();
   updateContextChip();
 };
@@ -265,10 +301,7 @@ function renderForkBox() {
   const started = state.convs.filter((x) => x.startedFrom?.id === c.id);
   box.hidden = !c.forkOf && !forks.length && !c.startedFrom && !started.length;
   if (box.hidden) return;
-  const go = (id) => {
-    openSheet('#chat-sheet', false);
-    selectConv(id);
-  };
+  const go = async (id) => (await leaveChatSheet()) && selectConv(id);
   if (c.forkOf) {
     box.append(el('div', null, `🌿 Forked from “${titleById(c.forkOf.id, c.forkOf.title)}”${c.forkOf.at != null ? ` at message ${c.forkOf.at + 1}` : ''}${parent ? '' : ' (the original was deleted)'}`));
     if (parent) {
@@ -309,12 +342,15 @@ function renderForkBox() {
   }
 }
 
+const chatMemEdits = memEdits('#chat-sheet');
+const halfTyped = new Map(); // chat id → { text, where }: the memory you are adding stays when the list is drawn again, or for another chat in between (decision 716)
 /** What this chat's persona remembers, and which of it goes out with the next message. */
 function renderChatMemories() {
   const conv = state.current;
   // a group: the first member whose memory is on (each member has its own switch, decision 360)
   const persona = isGroup(conv) ? groupMembers(conv).find((p) => memoryOn(conv, p)) || groupMembers(conv)[0] || chatPersona(conv) : chatPersona(conv);
   const list = $('#chat-mem-list');
+  const adding = halfTyped.get(conv.id);
   list.innerHTML = '';
   $('#chat-mem-count').textContent = '';
   if (!persona) return;
@@ -352,33 +388,44 @@ function renderChatMemories() {
     }
     const edit = el('button', 'mem-btn', '✎');
     edit.setAttribute('aria-label', 'Edit memory');
-    edit.onclick = () => {
+    const openEdit = () => {
       const ta = el('textarea', 'field');
-      ta.value = m.text;
+      const was = m.text;
+      ta.value = was;
       ta.rows = isNote ? 5 : 2;
+      ta.maxLength = isNote ? 900 : 300; // no letter is cut off after Save
       const save = el('button', 'primary-btn small', 'Save');
       const cancel = el('button', 'ghost-btn small', 'Cancel');
       save.onclick = () => {
         const v = ta.value.trim();
-        if (!v) state.settings.memories = state.settings.memories.filter((x) => x !== m);
-        else if (v !== m.text) {
-          m.text = isNote ? v.slice(0, 900) : v.slice(0, 300);
-          m.updatedAt = Date.now();
-          delete m.vec; // re-read by Smart memory next time
+        chatMemEdits.close(m);
+        if (!v) state.settings.memories = state.settings.memories.filter((x) => x.id !== m.id);
+        else if (v !== was) {
+          const now = chatMemEdits.stored(m);
+          now.text = v.slice(0, ta.maxLength);
+          now.updatedAt = Date.now();
+          delete now.vec; // re-read by Smart memory next time
         }
         refresh();
       };
-      cancel.onclick = () => renderChatMemories();
+      cancel.onclick = () => (chatMemEdits.close(m), renderChatMemories());
       const box = el('div', 'cm-edit');
       box.append(ta, el('div', 'row gap-sm'));
       box.lastChild.append(save, cancel);
       r.replaceChildren(box);
-      ta.focus();
+      chatMemEdits.open(m, box, [ta]);
+      return ta;
     };
+    edit.onclick = () => openEdit().focus();
     const del = el('button', 'mem-btn', '×');
     del.setAttribute('aria-label', 'Delete memory');
-    del.onclick = () => ((state.settings.memories = state.settings.memories.filter((x) => x !== m)), refresh());
+    del.onclick = async () => {
+      if (!(await askForgetMemory(m))) return;
+      state.settings.memories = state.settings.memories.filter((x) => x !== m && x.id !== m.id);
+      refresh();
+    };
     r.append(edit, del);
+    if (chatMemEdits.has(m)) openEdit();
     return r;
   };
   const section = (title, items, isNote) => {
@@ -402,6 +449,13 @@ function renderChatMemories() {
     where.append(o);
   }
   where.value = persona.id;
+  if (adding) {
+    input.value = adding.text;
+    if ([...where.options].some((o) => o.value === adding.where)) where.value = adding.where;
+  }
+  const keep = () => (input.value ? halfTyped.set(conv.id, { text: input.value, where: where.value }) : halfTyped.delete(conv.id));
+  input.addEventListener('input', keep);
+  where.addEventListener('change', keep);
   const go = el('button', 'primary-btn small', 'Add');
   go.onclick = () => {
     const v = input.value.trim();
@@ -409,6 +463,7 @@ function renderChatMemories() {
     const m = newMemory(v, where.value);
     if (rp && where.value !== GLOBAL) m.conv = conv.id;
     state.settings.memories.push(m);
+    halfTyped.delete(conv.id);
     refresh();
   };
   input.addEventListener('keydown', (e) => e.key === 'Enter' && (e.preventDefault(), go.click()));
@@ -465,8 +520,9 @@ $('#living-on').onchange = (e) => {
 $('#living-update').onclick = async () => {
   $('#living-update').disabled = true;
   try {
-    const done = await hooks.updateLivingLore?.(state.current);
-    toast(done == null ? 'Nothing to read yet' : done.length ? `📖 Lorebook: ${hooks.livingSummary(done)}` : 'Nothing new for the lorebook');
+    if (hooks.livingBusy?.(state.current)) return toast('The lorebook is being updated already – try again in a moment');
+    const done = await hooks.updateLivingLore?.(state.current); // undefined: it failed, and that was said
+    if (done !== undefined) toast(done == null ? 'Nothing to read yet' : done.length ? `📖 Lorebook: ${hooks.livingSummary(done)}` : 'Nothing new for the lorebook');
   } finally {
     $('#living-update').disabled = false;
     renderLivingBox();
@@ -474,11 +530,21 @@ $('#living-update').onclick = async () => {
 };
 
 // ---------- 🎯 story goal (decision 571) ----------
+/** Texts the app keeps up to date by itself: never written over while you are in them. */
+const OWN_TEXTS = {
+  '#goal-text': (c) => c.quest?.goal,
+  '#goal-steps-text': (c) => (c.quest?.steps || []).map((s) => s.text).join('\n'),
+  '#tracker-text': (c) => c.tracker?.text,
+  '#story-text': (c) => c.story?.text,
+};
+const fillBox = (id) => document.activeElement !== $(id) && ($(id).value = OWN_TEXTS[id](state.current) || '');
+// left as it was: what came in meanwhile shows now (what you typed is saved before this, and wins)
+for (const id of Object.keys(OWN_TEXTS)) $(id).addEventListener('blur', () => setTimeout(() => $('#chat-sheet').classList.contains('open') && fillBox(id)));
 function renderGoalBox() {
   const q = state.current.quest;
-  $('#goal-text').value = q?.goal || '';
+  fillBox('#goal-text');
   $('#goal-sum').textContent = q?.steps?.length ? `${q.steps.filter((s) => s.done).length} of ${q.steps.length}` : q?.goal ? 'on' : '';
-  $('#goal-steps-text').value = (q?.steps || []).map((s) => s.text).join('\n');
+  fillBox('#goal-steps-text');
   const list = $('#goal-steps');
   list.innerHTML = '';
   for (const s of q?.steps || []) {
@@ -496,11 +562,11 @@ function renderGoalBox() {
     list.append(l);
   }
 }
-hooks.goalChanged = () => $('#chat-sheet').classList.contains('open') && renderGoalBox();
+hooks.questChanged = () => $('#chat-sheet').classList.contains('open') && renderGoalBox();
 function saveGoal() {
   const goal = $('#goal-text').value.trim();
   const steps = stepsFromLines($('#goal-steps-text').value, state.current.quest?.steps);
-  state.current.quest = goal ? { goal, steps } : undefined;
+  state.current.quest = goal || steps.length ? { goal, steps } : undefined; // steps alone are kept, and do nothing until there is a goal
   persist();
   renderGoalBox();
 }
@@ -511,9 +577,13 @@ $('#goal-plan').onclick = async () => {
   const conv = state.current;
   $('#goal-plan').disabled = true;
   try {
+    const goal = conv.quest.goal;
+    const before = JSON.stringify(conv.quest.steps);
     const steps = await hooks.planGoal(conv);
+    if (conv.quest?.goal !== goal) return toast('No steps written: the goal is another one now', 4000);
+    if (JSON.stringify(conv.quest.steps) !== before) return toast('You changed the steps meanwhile: your own steps are kept', 4000);
     if (!steps.length) return toast('No steps came back – try again, or write them yourself');
-    conv.quest = { goal: conv.quest.goal, steps };
+    conv.quest = { goal, steps };
     persist(conv);
     if (state.current === conv) renderGoalBox();
   } catch (e) {
@@ -526,7 +596,7 @@ $('#goal-plan').onclick = async () => {
 function renderTrackerBox() {
   const c = state.current;
   $('#tracker-on').checked = trackerOn(c);
-  $('#tracker-text').value = c.tracker?.text || '';
+  fillBox('#tracker-text');
   $('#tracker-info').textContent = c.tracker ? `Updated ${new Date(c.tracker.at).toLocaleString()}` : trackerOn(c) ? 'Fills in after the next reply.' : 'Off for this chat.';
 }
 hooks.trackerChanged = () => $('#chat-sheet').classList.contains('open') && renderTrackerBox();
@@ -550,7 +620,7 @@ $('#tracker-update').onclick = async () => {
 function renderStoryBox() {
   const c = state.current;
   $('#story-auto').checked = storyOn(c);
-  $('#story-text').value = c.story?.text || '';
+  fillBox('#story-text');
   const n = c.story?.upto || 0;
   $('#story-info').textContent = c.story
     ? `Covers the first ${n} message${n === 1 ? '' : 's'} · updated ${new Date(c.story.at).toLocaleString()}${c.messages.length > n ? ` · ${c.messages.length - n} newer not included yet` : ''}`
@@ -567,16 +637,17 @@ $('#story-text').addEventListener('change', (e) => {
   persist();
   updateContextChip();
 });
+const storyPart = (conv) => (i, n) => state.current === conv && ($('#story-info').textContent = `Reading the chat: part ${i} of ${n}…`);
 $('#story-update').onclick = async () => {
   $('#story-info').textContent = 'Updating…';
-  const ok = await updateStory(state.current, { manual: true });
+  const ok = await updateStory(state.current, { manual: true, onPart: storyPart(state.current) });
   renderStoryBox();
   if (ok) toast('Story memory updated');
 };
 $('#story-rebuild').onclick = async () => {
   if (!confirm('Rebuild the story memory from the whole chat? Your edits will be replaced.')) return;
   $('#story-info').textContent = 'Rebuilding from the whole chat…';
-  await updateStory(state.current, { manual: true, fresh: true }); // the old one stays when this fails (decision 650)
+  await updateStory(state.current, { manual: true, fresh: true, onPart: storyPart(state.current) }); // the old one stays when this fails (decision 650)
   renderStoryBox();
 };
 
@@ -591,6 +662,7 @@ function fillUserPersonaSelect(sel, value) {
   sel.value = value;
 }
 $('#chat-me').onchange = (e) => {
+  hooks.learnPending?.(state.current); // said as who you were
   state.current.userPersonaId = e.target.value || undefined;
   if (state.current.messages.every((m) => m.greeting)) {
     state.current.messages = [];
@@ -625,6 +697,7 @@ function openMePersonas() {
   }
   $('#me-edit').hidden = true;
   $('#me-main').hidden = false;
+  formClosed('me');
   openSheet('#chat-sheet', false); // (it lies above this sheet; Settings, below it, stays – decision 303)
   openSheet('#me-sheet', true);
 }
@@ -634,13 +707,15 @@ function editMe(u) {
   $('#me-name').value = meDraft.name;
   $('#me-desc').value = meDraft.description;
   fillLoreSelect($('#me-lorebook'), meDraft.lorebookId);
-  meLook = lookEditor($('#me-look-box'), meDraft.look, { describe: () => appearanceFrom($('#me-name').value, $('#me-desc').value) }); // decision 413
+  meLook = lookEditor($('#me-look-box'), meDraft.look, { describe: () => appearanceFrom($('#me-name').value, $('#me-desc').value), split: (name, parts) => clothesFrom(name || $('#me-name').value, parts) }); // decision 413
   $('#me-default').checked = meDraft.id === state.settings.defaultUserPersonaId;
   $('#me-delete').hidden = !u || state.settings.userPersonas.length <= 1;
   $('#me-main').hidden = true;
   $('#me-edit').hidden = false;
   guardForm($('#me-edit'));
+  keepForm($('#me-edit'), `me:${u ? u.id : 'new'}`);
 }
+$('#me-sheet').addEventListener('sheet-close', () => formClosed('me'));
 $('#me-new').onclick = () => editMe(null);
 guardBack('#me-back', '#me-edit', openMePersonas);
 $('#me-save').onclick = () => {
@@ -652,7 +727,7 @@ $('#me-save').onclick = () => {
   if (i >= 0) state.settings.userPersonas[i] = u;
   else state.settings.userPersonas.push(u);
   if ($('#me-default').checked) state.settings.defaultUserPersonaId = u.id;
-  saveSettings(state.settings);
+  formSaved('me', saveSettings(state.settings));
   openMePersonas();
 };
 $('#me-delete').onclick = async () => {
@@ -660,10 +735,11 @@ $('#me-delete').onclick = async () => {
   state.settings.userPersonas = state.settings.userPersonas.filter((x) => x.id !== meDraft.id);
   if (state.settings.defaultUserPersonaId === meDraft.id) state.settings.defaultUserPersonaId = state.settings.userPersonas[0].id;
   saveSettings(state.settings);
+  formClosed('me', true);
   openMePersonas();
 };
 $('#open-me').onclick = openMePersonas;
-$('#chat-me-manage').onclick = openMePersonas;
+$('#chat-me-manage').onclick = async () => (await leaveChatSheet()) && openMePersonas();
 
 // ---------- character definitions for this chat (like Chub's "Override Character Definitions") ----------
 const CC_FIELDS = ['first_mes', 'description', 'personality', 'scenario', 'mes_example', 'system_prompt', 'post_history_instructions'];
@@ -680,9 +756,11 @@ function renderCardBox() {
   for (const k of CC_FIELDS) $('#cc-' + k).value = card[k] || '';
   $('#cc-depth_prompt').value = card.depth_prompt?.prompt || '';
   $('#cc-depth').value = card.depth_prompt?.depth ?? 4;
+  guardForm($('#chat-card-box'));
   $('#cc-note').textContent = c.cardOverride ? `Customized in this chat: ${Object.keys(c.cardOverride).map((k) => k.replace(/_/g, ' ')).join(', ')}.` : `Using ${p.name}'s own definitions.`;
-  $('#chat-prompt').value = c.systemPrompt != null ? c.systemPrompt : chatPrompt();
 }
+/** The definitions were saved or reset: the whole prompt made of them, unless you are writing your own. */
+const promptOfCard = () => !unsavedForm($('#chat-prompt-box')) && fillChatPrompt();
 const norm = (s) => String(s || '').replace(/\r/g, '').trim();
 $('#cc-save').onclick = () => {
   const c = state.current;
@@ -705,6 +783,7 @@ $('#cc-save').onclick = () => {
   updateContextChip();
   persist();
   renderCardBox();
+  promptOfCard();
   toast(c.cardOverride ? 'Saved for this chat' : 'Back to the character’s own definitions');
 };
 $('#cc-reset').onclick = () => {
@@ -720,6 +799,7 @@ $('#cc-reset').onclick = () => {
   updateContextChip();
   persist();
   renderCardBox();
+  promptOfCard();
   toast('Reset to the character');
 };
 
@@ -728,27 +808,27 @@ $('#chat-prompt-save').onclick = () => {
   state.current.systemPrompt = v === chatPersona().prompt ? null : v;
   updateHeader();
   persist();
+  fillChatPrompt();
+  // the definitions or a memory typed and not saved yet: the sheet stays
+  if (sheetUnsaved($('#chat-sheet'))) return toast('Chat prompt saved. Something else you changed here is not saved yet.', 4000);
   openSheet('#chat-sheet', false);
   toast('Chat prompt saved');
 };
 $('#chat-prompt-reset').onclick = () => {
   state.current.systemPrompt = null;
-  $('#chat-prompt').value = chatPersona().prompt;
+  fillChatPrompt();
   updateHeader();
   persist();
   toast('Reset to persona prompt');
 };
-$('#chat-make-group').onclick = () => {
-  openSheet('#chat-sheet', false);
+$('#chat-make-group').onclick = async () => {
+  if (!(await leaveChatSheet())) return;
   if (isGroup() && $('#group-sheet').classList.contains('open')) return; // came from the group editor: back to it, as it was
   openGroupEditor(isGroup() ? undefined : [chatPersona().id]);
 };
 // over the group editor, which stays as it is: members or a scenario changed there are not lost (decision 304)
 $('#ge-chat').onclick = () => openChatSheet({ settings: true });
-$('#chat-manage').onclick = () => {
-  openSheet('#chat-sheet', false);
-  openPersonaManager();
-};
+$('#chat-manage').onclick = async () => (await leaveChatSheet()) && openPersonaManager();
 
 // Group editor
 let groupDraft = null;
@@ -783,16 +863,17 @@ function renderGroupMembers() {
   // picked always stay visible; a checkbox shows the other side too
   const rp = convIsRp(state.current) || (appMode === 'rp' && !state.current.group);
   const q = $('#ge-search').value.trim().toLowerCase();
+  const me = userName();
   const all = $('#ge-all').checked;
   $('#ge-all-label').textContent = rp ? 'Show assistants too' : 'Show roleplay characters too';
-  const shown = personas().filter((p) => groupDraft.members.includes(p.id) || ((all || rpPersonaFlag(p) === rp) && (!q || p.name.toLowerCase().includes(q) || (p.description || '').toLowerCase().includes(q))));
+  const shown = personas().filter((p) => groupDraft.members.includes(p.id) || ((all || rpPersonaFlag(p) === rp) && (!q || personaText(p, me).includes(q))));
   for (const p of shown) {
     const on = groupDraft.members.includes(p.id);
     const b = el('button', 'persona-item' + (on ? ' active' : ''));
     b.append(avatarEl(p.avatar, 36));
     const t = el('div', 'persona-text');
     const mdl = p.model && state.models.find((x) => x.id === p.model);
-    t.append(el('div', 'persona-title', p.name), el('div', 'persona-desc', (mdl ? `${mdl.name} · ` : '') + (p.description || p.prompt.slice(0, 80))));
+    t.append(el('div', 'persona-title', p.name), el('div', 'persona-desc', (mdl ? `${mdl.name} · ` : '') + lineOf(p)));
     b.append(t, el('span', 'check', on ? '✓' : ''));
     b.onclick = () => {
       groupDraft.members = on ? groupDraft.members.filter((x) => x !== p.id) : [...groupDraft.members, p.id];
@@ -831,6 +912,7 @@ $('#ge-save').onclick = () => {
   groupDraft.mode = $('#ge-mode').value;
   groupDraft.mainId = $('#ge-main-row').hidden ? undefined : $('#ge-main').value || null;
   groupDraft.sceneId = $('#ge-scene-row').hidden ? undefined : $('#ge-scene').value || null;
+  if (!state.current.group) hooks.learnPending?.(state.current);
   state.current.group = groupDraft;
   // a group with a scenario card / main character opens with its first message
   if (state.current.messages.every((m) => m.greeting)) {
@@ -847,6 +929,7 @@ $('#ge-save').onclick = () => {
   toast('Group ready – say hi to everyone');
 };
 $('#ge-remove').onclick = () => {
+  hooks.learnPending?.(state.current);
   delete state.current.group;
   openSheet('#group-sheet', false);
   updateHeader();
@@ -870,6 +953,7 @@ function renderPersonaManager() {
   const list = $('#persona-list');
   list.innerHTML = '';
   const q = $('#persona-search').value.trim().toLowerCase();
+  const me = userName();
   document.querySelectorAll('#persona-tabs [data-ptab]').forEach((b) => {
     b.classList.toggle('active', b.dataset.ptab === personaTab);
     b.querySelector('.mode-count').textContent = personas().filter((p) => (rpPersonaFlag(p) ? 'rp' : 'chat') === b.dataset.ptab).length;
@@ -878,13 +962,21 @@ function renderPersonaManager() {
   $('#chub-row').hidden = personaTab !== 'rp';
   $('#chub-browse').hidden = $('#botbooru-browse').hidden = $('#chararc-browse').hidden = personaTab !== 'rp' || !canBrowseChub();
   $('#persona-new').title = personaTab === 'rp' ? 'New roleplay character' : 'New assistant';
-  const shown = personas().filter((p) => (rpPersonaFlag(p) ? 'rp' : 'chat') === personaTab && (!q || p.name.toLowerCase().includes(q) || (p.description || '').toLowerCase().includes(q)));
+  const shown = personas().filter((p) => (rpPersonaFlag(p) ? 'rp' : 'chat') === personaTab && (!q || personaText(p, me).includes(q)));
   if (!shown.length) list.append(el('p', 'hint pad', q ? 'No matches.' : personaTab === 'rp' ? 'No characters yet – import a card or create one.' : 'No assistants yet.'));
+  const twice = personaTab === 'rp' && !q ? copies(personas(), lorebookById) : [];
+  if (twice.length) {
+    // decision 746: only a quiet line, and only while there are any
+    const b = el('button', 'link-btn copies-row', `${twice.length === 1 ? `${twice[0][0].p.name} is` : `${twice.length} characters are`} here more than once – look at the copies`);
+    b.id = 'copies-open';
+    b.onclick = openCopies;
+    list.append(b);
+  }
   for (const p of shown) {
     const b = el('button', 'persona-item');
     b.append(avatarEl(p.avatar, 40));
     const t = el('div', 'persona-text');
-    t.append(el('div', 'persona-title', p.name + (p.id === defaultChatPersona().id || p.id === defaultRpPersona().id ? ' · default' : '')), el('div', 'persona-desc', p.description || (p.card?.description ?? p.prompt).slice(0, 90)));
+    t.append(el('div', 'persona-title', p.name + (p.id === defaultChatPersona().id || p.id === defaultRpPersona().id ? ' · default' : '')), el('div', 'persona-desc', lineOf(p)));
     b.append(t, el('span', 'chev', '›'));
     b.onclick = () => openPersonaEditor(p.id);
     list.append(b);
@@ -904,6 +996,7 @@ $('#persona-restore').onclick = () => {
 
 // Persona editor / system prompt creator
 let draft = null;
+let opened = null; // the stored one when its editor opened, and what the editor made of it then: { was, shown }
 let pendingArt; // undefined = unchanged, null = remove, string = new art
 
 // ---------- per-persona voice (read aloud) ----------
@@ -1234,20 +1327,22 @@ document.querySelectorAll('#pe-toolset-presets [data-preset]').forEach((b) => {
 let peLook = null;
 let peRoutine = null;
 /** What the helper model of background jobs makes of a character's description (one request, on your tap). */
-async function fromDescription(system, name, text) {
+async function fromDescription(system, name, text, what = 'Description') {
   if (!text.trim()) throw new Error('write a description first');
   const model = learnCandidates(state.models, pref('helperModel'), state.settings.model, { anywhere: true }).find((id) => canCallModel(state.settings, state.models, id));
   if (!model) throw new Error('pick a model you can use first (an API key, your own endpoint or a model on the phone)');
   const local = state.models.find((x) => x.id === model)?.source === 'local';
   let out = '';
   await new Promise((resolve, reject) =>
-    streamChat(state.settings, { model, sessionId: 'appearance-' + uid(), temperature: 0.2, kind: 'helper', messages: [{ role: 'system', content: system }, { role: 'user', content: `The character is ${name.trim() || 'unnamed'}. Description:\n\n${cardPicText(text).slice(0, local ? 5000 : 16000)}` }] }, { onContent: (t) => (out += t), onReasoning: () => {}, onDone: resolve, onError: reject }),
+    streamChat(state.settings, { model, sessionId: 'appearance-' + uid(), temperature: 0.2, kind: 'helper', messages: [{ role: 'system', content: system }, { role: 'user', content: `The character is ${name.trim() || 'unnamed'}. ${what}:\n\n${cardPicText(text).slice(0, local ? 5000 : 16000)}` }] }, { onContent: (t) => (out += t), onReasoning: () => {}, onDone: resolve, onError: reject }),
   );
   if (!withoutThoughts(out).trim()) throw new Error('the model sent nothing back');
   return withoutThoughts(out);
 }
 /** ✨ The appearance words a description gives (decision 613). → '' when it tells nothing */
 const appearanceFrom = async (name, text) => cleanAppearance(await fromDescription(APPEARANCE_SYSTEM, name, text));
+/** ✂ Which of the appearance's parts are clothes (decision 753): the model only names them. → { body, clothes } or null */
+const clothesFrom = async (name, parts) => splitLook(parts, await fromDescription(CLOTHES_SYSTEM, name, clothesAsk(parts), 'Appearance words'));
 function openPersonaEditor(id, opts = {}) {
   const p = id ? personaById(id) : null;
   stopWriters();
@@ -1262,17 +1357,19 @@ function openPersonaEditor(id, opts = {}) {
   fillToolset(draft);
   $('#pe-title').textContent = p ? 'Edit persona' : 'New persona';
   $('#pe-name').value = draft.name;
-  $('#pe-desc').value = draft.description || '';
+  $('#pe-desc').value = (draft.cardMode ? ownLine(draft) || cardLine(draft.card || {}) : draft.description) || ''; // (one from before decision 747 held the card's code)
   $('#pe-prompt').value = draft.prompt;
   $('#pe-emoji').value = draft.avatar.image ? '' : draft.avatar.emoji || '';
   $('#pe-temp').value = draft.temperature == null ? '' : String(draft.temperature);
   fillSamplerBox('pes', draft.samplers || {});
   initVoicePicker();
+  const mine = draft; // drawing goes on when you open another one meanwhile (decision 763: its portraits were noted in that one)
   peLook = lookEditor($('#pe-look-box'), draft.look, {
     // expression portraits (decision 414): kept on the saved character as soon as they are drawn
     portraitsFor: draft.id,
     // decision 613: from what is in the editor now, saved or not
     describe: () => appearanceFrom($('#pe-name').value, draft.cardMode ? [$('#pc-desc').value, $('#pc-personality').value].join('\n\n') : $('#pe-prompt').value),
+    split: (name, parts) => clothesFrom(name || $('#pe-name').value, parts), // decision 753
     // card help (decision 416): a test picture as the avatar (and the full art), kept when the character is saved
     onAvatar: async (url) => {
       const blob = await (await fetch(url)).blob();
@@ -1281,10 +1378,13 @@ function openPersonaEditor(id, opts = {}) {
       renderAvatarEditor();
     },
     onPortraits: (list, expressions) => {
-      const saved = personaById(draft.id);
+      const saved = personaById(mine.id);
       if (!saved) return;
-      saved.look = cleanLook({ ...(saved.look || {}), portraits: list, expressions });
-      draft.look = cleanLook({ ...(draft.look || {}), portraits: list, expressions });
+      // only what changed here: opened again meanwhile, its new editor or the assistant may have drawn others, or changed the expressions
+      const had = mine.look?.portraits || [], now = saved.look?.portraits || [];
+      const own = draft === mine ? expressions : [...(saved.look?.expressions || []), ...expressions.filter((x) => list.includes(x.name) && !had.includes(x.name) && !saved.look?.expressions?.some((y) => y.name === x.name))];
+      saved.look = cleanLook({ ...(saved.look || {}), portraits: [...now.filter((m) => list.includes(m) || !had.includes(m)), ...list.filter((m) => !had.includes(m))], expressions: own });
+      mine.look = cleanLook({ ...(mine.look || {}), portraits: list, expressions });
       saveSettings(state.settings);
     },
   }); // decision 413
@@ -1311,7 +1411,7 @@ function openPersonaEditor(id, opts = {}) {
   $('#pc-note-role').value = c.depth_prompt?.role || 'system';
   $('#pc-system').value = c.system_prompt || '';
   $('#pc-phi').value = c.post_history_instructions || '';
-  $('#pc-creator').textContent = [c.creator_notes, c.creator && `by ${c.creator}`, c.tags?.length && `tags: ${c.tags.join(', ')}`, c.related_lorebooks?.length && `links ${c.related_lorebooks.length} lorebook(s) on chub.ai${c.chub_path ? ` (${c.chub_path})` : ''} – download it there and import it in 📚 Lorebooks`].filter(Boolean).join('\n');
+  $('#pc-creator').textContent = [readable(c.creator_notes, { max: 4000, char: c.nickname || c.name || draft.name || '', user: userName(), lines: true }), c.creator && `by ${c.creator}`, c.tags?.length && `tags: ${c.tags.join(', ')}`, c.related_lorebooks?.length && `links ${c.related_lorebooks.length} lorebook(s) on chub.ai${c.chub_path ? ` (${c.chub_path})` : ''} – download it there and import it in 📚 Lorebooks`].filter(Boolean).join('\n');
   $('#pc-creator').hidden = !$('#pc-creator').textContent;
   $('#pe-alt-count').textContent = draft.card?.alternate_greetings?.length ? `+ ${draft.card.alternate_greetings.length} alternate greetings (swipe in chat)` : '';
   fillLoreSelect($('#pe-lorebook'), draft.lorebookId);
@@ -1359,7 +1459,17 @@ function openPersonaEditor(id, opts = {}) {
   openSheet('#personas-sheet', false);
   openSheet('#chat-sheet', false);
   openSheet('#persona-editor', true);
+  opened = p ? structuredClone({ was: p, shown: readPersonaForm() }) : null;
+  const back = keepForm($('#persona-editor'), `pe:${draft.id || (draft.rp ? 'new-rp' : 'new')}${opts.from ? `#chat-${opts.from}` : ''}`);
+  if (!cm && back.some((f) => f.startsWith('pc-'))) {
+    // it was being made a card: its fields are shown, or Save left them out
+    const desc = $('#pc-desc').value;
+    $('#pe-to-card').click();
+    if (desc) $('#pc-desc').value = desc;
+  }
+  return back.length > 0;
 }
+$('#persona-editor').addEventListener('sheet-close', () => formClosed('pe'));
 
 function renderAvatarEditor() {
   const slot = $('#pe-avatar');
@@ -1469,9 +1579,9 @@ function personaSource(src, conv) {
     if (me?.description?.trim()) parts.push(`THE USER'S OWN PERSONA IN THE ROLEPLAY:\n${me.description.trim()}`);
     if (conv.story?.text?.trim()) parts.push(`STORY SO FAR (from the roleplay with the user):\n${conv.story.text.trim()}`);
     const recent = conv.messages
-      .filter((m) => m.content && !m.greeting && typeof m.content === 'string')
+      .filter((m) => typeof m.content === 'string' && wordsOf(m).trim() && !m.greeting)
       .slice(-30)
-      .map((m) => `${m.role === 'user' ? userN : personaById(m.personaId)?.name || src.name}: ${m.content}`)
+      .map((m) => `${m.role === 'user' ? userN : personaById(m.personaId)?.name || src.name}: ${wordsOf(m)}`)
       .join('\n\n');
     if (recent) parts.push(`RECENT ROLEPLAY MESSAGES (for the voice and what the user is like):\n${recent.slice(-14000)}`);
   }
@@ -1501,9 +1611,10 @@ $('#pe-gen-model').addEventListener('change', () => {
 async function makeChatPersona(src, conv = null) {
   const model = writerModel(conv?.model || src.model);
   if (!canCallModel(state.settings, state.models, model)) return toast('Pick a model you can use first'); // decision 391
-  openPersonaEditor(null, { rp: false });
+  const back = openPersonaEditor(null, { rp: false, from: src.id });
   draft.avatar = JSON.parse(JSON.stringify(src.avatar || { emoji: '🤖', bg: AVATAR_COLORS[0] }));
   if (src.hasArt) pendingArt = (await art.get(src.id).catch(() => null)) || undefined;
+  if (back) return renderAvatarEditor(); // (begun before the app was closed: not written over)
   $('#pe-name').value = src.name;
   $('#pe-desc').value = `Chat persona of ${src.name}`.slice(0, 80);
   $('#pe-gen-input').value = `Chat persona made from the roleplay character ${src.name}${conv ? ' and your roleplay with them' : ''}`;
@@ -1535,8 +1646,9 @@ function writePrompt({ model, messages, doneMsg = 'Done – edit it as you like.
   };
   let mine = null;
   const gone = () => mine && mine !== genStream; // stopped, or another persona is open
-  mine = genStream = streamChat(
+  mine = genStream = streamJob(
     state.settings,
+    state.models,
     // long output: lift any per-endpoint reply cap for this job
     { model, sessionId: 'persona-' + uid(), kind: 'persona', messages, samplers: { max_tokens: 8000 }, temperature: 0.7 },
     {
@@ -1552,7 +1664,7 @@ function writePrompt({ model, messages, doneMsg = 'Done – edit it as you like.
       onDone(reason) {
         if (gone()) return;
         if (!text.trim()) out.value = before;
-        finish(!text.trim() ? 'No output. Try another model.' : reason === 'length' ? '⚠ Cut off (the model hit its length limit) – sections may be missing. Press ✨ Generate to extend it, or try another model.' : doneMsg);
+        finish(!text.trim() ? 'No output. Try another model.' : lengthCut(reason) ? '⚠ Cut off (the model hit its length limit) – sections may be missing. Press ✨ Generate to extend it, or try another model.' : cutOff(reason) ? `✗ The connection ended before it was finished. Press ✨ Generate to extend it, or try again.` : doneMsg);
         if (text.trim()) onDone?.();
       },
       onError(e) {
@@ -1595,6 +1707,10 @@ const histCard = (c) => (c ? Object.fromEntries(HIST_CARD_FIELDS.filter((k) => c
 /** A persona's versions with the one it has now in front – before another text takes its place (decision 614). */
 export function withHistory(old) {
   return [{ at: Date.now(), prompt: old.prompt, card: histCard(old.card) }, ...(old.history || [])].slice(0, 20);
+}
+/** old: the persona as it was. Its version is kept when the prompt or the character's definitions really changed. */
+function keepVersion(p, old) {
+  if (old.prompt !== p.prompt || JSON.stringify(histCard(old.card)) !== JSON.stringify(histCard(p.card))) p.history = withHistory(old);
 }
 function renderHistory() {
   const box = $('#history-list');
@@ -1644,13 +1760,15 @@ $('#pe-history').onclick = () => {
   openSheet('#history-sheet', true);
 };
 
-$('#pe-save').onclick = () => {
+/** The persona as the editor's fields say it now. */
+function readPersonaForm() {
+  const d = { ...draft, ctxLimit: $('#pe-ctx').value === '' ? undefined : Number($('#pe-ctx').value), rp: $('#pe-rp').checked || undefined };
   const name = $('#pe-name').value.trim();
-  if (draft.cardMode) {
+  if (d.cardMode) {
     // card fields → card; the flat prompt is kept for export / non-card use
     const nd = Number($('#pc-note-depth').value);
-    draft.card = {
-      ...(draft.card || {}),
+    d.card = {
+      ...(d.card || {}),
       description: $('#pc-desc').value,
       personality: $('#pc-personality').value,
       scenario: $('#pc-scenario').value,
@@ -1658,37 +1776,46 @@ $('#pe-save').onclick = () => {
       system_prompt: $('#pc-system').value,
       post_history_instructions: $('#pc-phi').value,
       depth_prompt: $('#pc-note').value.trim() ? { prompt: $('#pc-note').value, depth: Number.isFinite(nd) ? Math.max(0, nd) : 4, role: $('#pc-note-role').value } : null,
+      name,
     };
-    draft.card.name = name;
-    $('#pe-prompt').value = cardPrompt({ ...draft.card, alternate_greetings: draft.card.alternate_greetings || [] });
-    if (!draft.card.description.trim()) return toast('Write a description for the character');
   }
-  const prompt = $('#pe-prompt').value.trim();
-  if (!name) return toast('Give the persona a name');
-  if (!prompt) return toast('Write a system prompt (or tap ✨ Generate)');
   const temp = $('#pe-temp').value;
   const greeting = $('#pe-greeting').value;
-  const card = greeting.trim() || draft.card ? { ...(draft.card || {}), first_mes: greeting } : undefined;
-  draft.ctxLimit = $('#pe-ctx').value === '' ? undefined : Number($('#pe-ctx').value);
-  draft.rp = $('#pe-rp').checked || undefined;
-  const p = { ...draft, name, prompt, description: $('#pe-desc').value.trim(), temperature: temp === '' ? undefined : Number(temp), model: $('#pe-model').value || undefined, card, lorebookId: $('#pe-lorebook').value || undefined, stageId: hooks.stageTake?.($('#pe-stage').value), samplers: readSamplerBox('pes'), voice: readVoicePicker(), narrator: narratorPick?.read(), look: peLook?.read(), routine: peRoutine?.read(), scenarioCard: (draft.cardMode && $('#pe-scenario-card').checked) || undefined, tools: $('#pe-tools-on').value === 'on' ? true : $('#pe-tools-on').value === 'off' ? false : undefined, toolset: toolsetFrom([...toolsetOn]), toolPicks: toolPicksNow(), toolKits: kitsOn.size ? [...kitsOn] : undefined, noMemory: !$('#pe-memory').checked || undefined };
+  const card = greeting.trim() || d.card ? { ...(d.card || {}), first_mes: greeting } : undefined;
+  return { ...d, name, prompt: $('#pe-prompt').value.trim(), description: $('#pe-desc').value.trim(), temperature: temp === '' ? undefined : Number(temp), model: $('#pe-model').value || undefined, card, lorebookId: $('#pe-lorebook').value || undefined, stageId: $('#pe-stage').value || undefined, samplers: readSamplerBox('pes'), voice: readVoicePicker(), narrator: narratorPick?.read(), look: peLook?.read(), routine: peRoutine?.read(), scenarioCard: (d.cardMode && $('#pe-scenario-card').checked) || undefined, tools: $('#pe-tools-on').value === 'on' ? true : $('#pe-tools-on').value === 'off' ? false : undefined, toolset: toolsetFrom([...toolsetOn]), toolPicks: toolPicksNow(), toolKits: kitsOn.size ? [...kitsOn] : undefined, noMemory: !$('#pe-memory').checked || undefined };
+}
+$('#pe-save').onclick = () => {
+  let p = readPersonaForm();
+  if (p.cardMode && !p.card.description.trim()) return toast('Write a description for the character');
+  if (!p.name) return toast('Give the persona a name');
+  const stored = p.id && personaById(p.id);
+  if (stored && opened) p = mergeForm(opened.was, opened.shown, p, stored, ['card', 'look']); // what the assistant changed meanwhile stays (decision 760)
+  if (stored && p.cardMode) p.look = cleanLook({ ...(p.look || {}), portraits: stored.look?.portraits }); // its portraits are kept as they are drawn or removed: this form may not know all of them (decision 763)
+  if (p.cardMode) $('#pe-prompt').value = p.prompt = cardPrompt(p.card).trim();
+  if (!p.prompt) return toast('Write a system prompt (or tap ✨ Generate)');
+  p.stageId = hooks.stageTake?.(p.stageId); // (a ready-made one is added now)
   if (!p.id) {
     p.id = newPersonaId();
     state.settings.personas.push(p);
   } else {
     const i = state.settings.personas.findIndex((x) => x.id === p.id);
-    // keep the version being replaced (only when the prompt or the character's definitions really changed)
     const old = state.settings.personas[i];
     hooks.dropCastPics?.(old?.look, p.look, p.id); // decision 527: pictures of cast rows (or of one) taken out
-    if (old && (old.prompt !== p.prompt || JSON.stringify(histCard(old.card)) !== JSON.stringify(histCard(p.card)))) p.history = withHistory(old);
-    state.settings.personas[i] = p;
+    if (old) keepVersion(p, old);
+    if (i >= 0) state.settings.personas[i] = p;
+    else {
+      // the assistant deleted it while you were writing: put back, without the pictures that went (decision 716)
+      delete p.hasArt;
+      if (p.look) delete p.look.portraits;
+      state.settings.personas.push(p);
+    }
   }
   if ($('#pe-default').checked) state.settings[rpPersonaFlag(p) ? 'defaultRpPersonaId' : 'defaultPersonaId'] = p.id;
   if (pendingArt !== undefined) {
     p.hasArt = !!pendingArt || undefined;
     art.put(p.id, pendingArt).then(applyChatArt).catch((e) => toast('Could not save the picture: ' + e.message));
   }
-  saveSettings(state.settings);
+  formSaved('pe', saveSettings(state.settings));
   openSheet('#persona-editor', false);
   toast('Persona saved');
   peRoutine?.warn();
@@ -1777,27 +1904,42 @@ async function checkReimport(p, { fresh = false } = {}) {
   if (!link) throw new Error('This character has no link to download it from');
   const { bytes, name } = await downloadCardFromLink(link);
   const { card, image } = await readCard(new File([bytes], name, { type: 'image/png' }));
-  if (card.extensions?.chronicle) delete card.extensions.chronicle; // a stage or look in it is only taken when you import the card (decision 613)
   if (!card?.name) throw new Error('The download was not a character card');
-  const book = cardLorebook(card, 'lb_' + p.id);
-  const oldBook = p.lorebookId ? lorebookById(p.lorebookId) : null;
-  const key = (e) => ({ keys: e.keys, content: e.content, enabled: e.enabled !== false });
-  const changes = cardChanges(p.card, card, oldBook ? oldBook.entries.map(key) : null, book ? book.entries.map(key) : null);
-  const h = await picHash(image);
-  const picture = !image ? 'none' : !p.sourcePicHash ? 'unknown' : p.sourcePicHash === h ? 'same' : 'changed';
-  const result = { card, image, book, changes, picture, picHash: h, link };
+  const result = await compareCard(p, { card, image }, link);
   if (gen === checksGen) checks.set(p.id, { at: Date.now(), result });
   return result;
 }
+/** What a card would change in a character: a check, for applyReimportCheck. */
+async function compareCard(p, { card, image, pics }, link) {
+  const raw = card;
+  const { chronicle: _c, ...extensions } = card.extensions || {}; // a stage or look in it is only taken when you import the card (decision 613)
+  card = { ...card, extensions };
+  if (pics) await keepCardPics(card, null, pics); // a .charx: the pictures in its texts
+  const book = keepsLore(p, personas()) ? null : cardLorebook(card, 'lb_' + p.id);
+  const oldBook = p.lorebookId ? lorebookById(p.lorebookId) : null;
+  const key = (e) => ({ keys: e.keys, content: e.content, enabled: e.enabled !== false });
+  const changes = cardChanges(p.card, card, oldBook ? cardEntries(oldBook).map(key) : null, book ? book.entries.map(key) : null);
+  const h = await picHash(image);
+  const picture = !image ? 'none' : !p.sourcePicHash ? 'unknown' : p.sourcePicHash === h ? 'same' : 'changed';
+  return { raw, card, image, book, changes, picture, picHash: h, link };
+}
+/** A card's lorebook for a character that has none now; one it had before is not written over. */
+function addBook(b) {
+  const was = lorebookById(b.id);
+  if (was && bookPrint(was) === bookPrint(b)) return was;
+  if (was) b.id += '_' + uid().slice(0, 4);
+  state.settings.lorebooks.push(b);
+  return b;
+}
 /** Apply a check: the text and lorebook, and the picture when usePicture. → the list of changes. */
-async function applyReimportCheck(p, chk, usePicture) {
+async function applyReimportCheck(p, chk, usePicture) { // chk.item: the download it came in as
   let picture = null;
   if (usePicture && chk.image) {
     const file = new File([chk.image], 'card.png', { type: chk.image.type || 'image/png' });
     picture = { avatar: await imageToAvatar(file, 256), art: await imageToArt(file).catch(() => null) };
   }
-  const r = await applyReimport(p, chk.card, chk.book, { lorebookById, newLorebook: (b) => (state.settings.lorebooks.push(b), b), cardPrompt, picture, putArt: (id, a) => art.put(id, a) });
-  if (!p.sourceUrl) p.sourceUrl = chk.link;
+  const r = await applyReimport(p, chk.card, chk.book, { lorebookById, personas: personas(), newLorebook: addBook, cardPrompt, picture, raw: chk.raw, item: chk.item, putArt: (id, a) => art.put(id, a) });
+  if (!p.sourceUrl && chk.link) p.sourceUrl = chk.link;
   if (chk.picHash && (usePicture || !p.sourcePicHash)) p.sourcePicHash = chk.picHash; // the source's picture as of now
   checks.delete(p.id);
   saveSettings(state.settings);
@@ -1805,14 +1947,18 @@ async function applyReimportCheck(p, chk, usePicture) {
 }
 /** The whole re-import, asking about the picture only when it differs from the one you got before. */
 async function reimportCharacter(p, { force = false } = {}) {
-  const chk = await checkReimport(p, { fresh: force });
+  return updateFrom(p, await checkReimport(p, { fresh: force }), force);
+}
+/** → the list of changes, or null when you closed the question about the picture. */
+async function updateFrom(p, chk, force = false) {
+  const site = chk.link ? sourceSite(chk.link) : 'the card';
   let usePicture = false;
   if (chk.picture === 'changed' || chk.picture === 'unknown' || (force && chk.image)) {
     const v = await chooseOne(
-      chk.picture === 'changed' ? `${p.name}'s picture changed on ${sourceSite(chk.link)}` : `Also take ${p.name}'s picture from ${sourceSite(chk.link)}?`,
+      chk.picture === 'changed' ? chk.link ? `${p.name}'s picture changed on ${site}` : `${p.name}'s picture is another one in this card` : `Also take ${p.name}'s picture from ${site}?`,
       [
         { label: 'Keep my picture', value: 'keep' },
-        { label: 'Use the picture from ' + sourceSite(chk.link), value: 'new' },
+        { label: 'Use the picture from ' + site, value: 'new', sub: 'Undo brings back the one you have, but only small' },
       ],
     );
     if (v == null) return null;
@@ -1838,9 +1984,9 @@ hooks.renderPersonaLists = () => {
 
 // ---------- character card import ----------
 $('#persona-import').onclick = () => $('#card-file').click();
-/** Import one character card file (PNG / JSON / .charx) as a roleplay character. Returns the persona. */
-async function importCardFile(f, { quiet = false, byAgent = false } = {}) {
-      const read = await readCard(f);
+let importSaid = ''; // what the last import brought, in words
+/** Import one character card as a roleplay character. Returns the persona. read: what readCard gave. url: the page it is from; at, item: when and as what it came in; both: "keep both" was said. */
+async function importRead(read, { quiet = false, byAgent = false, url = '', at, item, both } = {}) {
       const { image, pics } = read;
       // decision 613: what another Chronicle put in: the look and the stage – the page is asked about (askStages) and not
       // kept with the card; an agent adds one with save_stage, which shows it to you
@@ -1869,7 +2015,7 @@ async function importCardFile(f, { quiet = false, byAgent = false } = {}) {
         id,
         name: card.name,
         avatar,
-        description: cardPicText(card.creator_notes || card.description).replace(/\s+/g, ' ').slice(0, 80),
+        description: cardSummary(card),
         prompt: cardPrompt(card),
         card: { ...card, character_book: undefined },
         cardMode: true,
@@ -1878,12 +2024,15 @@ async function importCardFile(f, { quiet = false, byAgent = false } = {}) {
         ...(added.look ? { look: added.look } : {}),
         ...(routine ? { routine } : {}),
         ...(sourcePicHash ? { sourcePicHash } : {}),
+        ...(url ? { sourceUrl: url } : {}), // for ⟳ Re-import later
+        imported: importNote(read.card, card, book, { at, item, both }), // decision 746
       });
       for (const [m, u] of Object.entries(added.moods || {})) await art.put(portraitKey(id, m), u);
       if (stage) stageAsks.push({ id, stage });
-      saveSettings(state.settings);
+      await saveSettings(state.settings);
       const notes = [added.n && count(added.n, 'more picture'), added.left && `(${count(added.left, 'picture')} in the file could not be used)`, book && `a ${book.entries.length}-entry lorebook`, routine && 'a day plan', card.depth_prompt && "a character's note", card.related_lorebooks?.length && `${card.related_lorebooks.length} linked chub lorebook${card.related_lorebooks.length > 1 ? 's' : ''} (import it from 📚 Lorebooks)`].filter(Boolean);
-      if (!quiet) toast(`Imported ${card.name}${notes.length ? ' with ' + notes.join(', ') : ''}`, 4500);
+      importSaid = `Imported ${card.name}${notes.length ? ' with ' + notes.join(', ') : ''}`;
+      if (!quiet) toast(importSaid, 4500);
       return state.settings.personas.find((p) => p.id === id);
 }
 /** The pictures of a .charx into the app's store: the card's texts and the look's cast then point at them. → { look, moods, n } */
@@ -1967,7 +2116,7 @@ async function setLook(p, look) {
   if (Array.isArray(rest.cast))
     next.cast = rest.cast.map((r) => {
       const was = (before?.cast || []).find((o) => same(o.name, r.name));
-      return { ...r, pics: r.pics || was?.pics, voice: r.voice || was?.voice }; // decision 613: the voice you picked for them stays too
+      return { ...r, pics: r.pics || was?.pics, voice: r.voice || was?.voice, outfits: r.outfits || was?.outfits }; // decision 613: the voice you picked for them stays too; 753: outfits it did not speak of
     });
   // decision 529: one person at a time – the others as they are; their pictures go with them when they are taken out
   const changed = applyCastChanges(next.cast, castChanges);
@@ -1990,7 +2139,7 @@ async function setLook(p, look) {
  * Decision 524: what a look can hold, always in read_persona – an empty look showed nothing, and an agent asked for a
  * card's cast said there was no such thing and wrote the other characters into the description.
  */
-const LOOK_FIELDS = 'Its look (for pictures drawn on this phone; set with edit_persona / save_character look – null above means none is set yet): appearance, style, negative, model, loras, seed, shape, size, expressions, and cast – the OTHER characters of a card with more than one, each {name, aliases? (titles and other names the story calls them, e.g. Captain Ashby), appearance, loras?, seed?, negative?}, with up to 12 pictures each (poses; add_pictures, remove_pictures, main_picture – pictures: N shows how many); a picture that names one of them is drawn with their own look instead of the card\'s. To change, rename or take out one of them, or their pictures, use look.cast_changes with just that person.';
+const LOOK_FIELDS = 'Its look (for pictures drawn on this phone; set with edit_persona / save_character look – null above means none is set yet): appearance (body, hair, face), outfits [{name, words, when?}] (clothes, the first is the default), style, negative, model, loras, seed, shape, size, expressions, and cast – the OTHER characters of a card with more than one, each {name, aliases? (titles and other names the story calls them, e.g. Captain Ashby), appearance, outfits?, loras?, seed?, negative?}, with up to 12 pictures each (poses; add_pictures, remove_pictures, main_picture – pictures: N shows how many); a picture that names one of them is drawn with their own look instead of the card\'s. To change, rename or take out one of them, or their pictures, use look.cast_changes with just that person.';
 /** The look as read_persona shows it: in the tools' words. */
 const lookForModel = (l) => {
   const c = cleanLook(l);
@@ -2001,7 +2150,7 @@ const lookForModel = (l) => {
 };
 hooks.creator = {
   stages: () => hooks.stages, // decision 576
-  list: () => personas().map((p) => ({ id: p.id, name: p.name, kind: p.cardMode ? 'character' : 'persona', builtin: !!p.builtin, description: p.description || '', lorebook: p.lorebookId ? lorebookById(p.lorebookId)?.name || '' : '' })),
+  list: () => personas().map((p) => ({ id: p.id, name: p.name, kind: p.cardMode ? 'character' : 'persona', builtin: !!p.builtin, description: p.cardMode ? lineOf(p) : p.description || '', lorebook: p.lorebookId ? lorebookById(p.lorebookId)?.name || '' : '' })),
   // kind: 'character' (roleplay cards) or 'persona' (chat personas) – two things can share a name, e.g. a chat persona and the roleplay character made from it
   find: (q, kind) => {
     const pool = personas().filter((x) => (kind === 'character' ? !!x.cardMode : kind === 'persona' ? !x.cardMode : true));
@@ -2041,13 +2190,15 @@ hooks.creator = {
     return { moods };
   },
   drawPortraits: async (id, moods) => {
-    const t = personaById(id);
+    let t = personaById(id);
     const drawn = [];
     try {
       // one seed for all of them, so they show the same person (as the editor's button does)
       if (t.look?.seed == null) await setLook(t, { seed: Math.floor(Math.random() * 2147483647) });
       for (const m of moods) {
         await drawPortrait(id, t.look, m);
+        t = personaById(id); // (you saved it in its editor meanwhile: that is another object – decision 763)
+        if (!t) throw new Error('that character no longer exists');
         drawn.push(m);
         t.look = cleanLook({ ...t.look, portraits: drawnInOrder(t.look, [...(t.look.portraits || []), m]) });
         saveSettings(state.settings);
@@ -2061,14 +2212,26 @@ hooks.creator = {
   textPics: async (pics) => {
     for (const p of pics) await art.put(cardPicKey(p.hash), p.url);
   },
+  /** What this change would switch on in a persona of the chat that asks (decision 699). [] when it is another persona, or nothing is opened. */
+  opens: (convId, id, { toolset, toolPicks, toolKits, gone } = {}) => {
+    const conv = chatById(convId);
+    const t = conv && [chatPersona(conv), ...groupMembers(conv)].find((x) => x?.id === id);
+    if (!t) return [];
+    const next = gone ? {} : { ...t };
+    if (Array.isArray(toolset)) next.toolset = toolsetFrom(toolset);
+    if (toolPicks !== undefined) next.toolPicks = mergePicks(t.toolPicks, toolPicks);
+    if (toolKits !== undefined) setKits(next, toolKits);
+    return opensTools(t, next, state.settings.toolKits);
+  },
   edit: async (id, { persona, card, tools, toolset, toolPicks, toolKits, image, look }) => {
     const t = personas().find((x) => x.id === id);
     if (!t) throw new Error('That persona no longer exists');
     if (look) await setLook(t, look);
     if (image) await setPersonaPicture(t, image); // a picture the user sent (decision 265)
+    const old = { ...t }; // in its version history, as when you save it yourself (decision 716: your text was gone)
     if (card) {
       const c = { ...(t.card || {}), ...card, character_book: undefined };
-      Object.assign(t, { name: c.name || t.name, description: cardPicText(c.creator_notes || c.description || '').replace(/\s+/g, ' ').slice(0, 80), prompt: cardPrompt(c), card: c });
+      Object.assign(t, { name: c.name || t.name, description: cardSummary(c), prompt: cardPrompt(c), card: c });
     }
     if (persona) {
       if (!t.builtin && persona.name) t.name = persona.name;
@@ -2080,6 +2243,7 @@ hooks.creator = {
       if (persona.greeting != null && (persona.greeting !== (t.card?.first_mes || '') || JSON.stringify(alt) !== JSON.stringify(t.card?.alternate_greetings || [])))
         t.card = { ...(t.card || {}), first_mes: persona.greeting, alternate_greetings: alt };
     }
+    keepVersion(t, old);
     if (typeof tools === 'boolean') t.tools = tools;
     if (Array.isArray(toolset)) t.toolset = toolsetFrom(toolset);
     if (toolPicks !== undefined) t.toolPicks = mergePicks(t.toolPicks, toolPicks);
@@ -2117,8 +2281,31 @@ hooks.creator = {
   setLoreEntries: async (id, entries) => {
     const b = lorebookById(id);
     if (!b) throw new Error('That lorebook no longer exists');
-    b.entries = entries;
+    // open in its editor: its fields write into the entries it was drawn from, so what you typed there went nowhere (decision 760)
+    const shown = b === loreBook && $('#lore-sheet').classList.contains('open') && !$('#lb-edit').hidden;
+    if (shown) {
+      const opened = JSON.parse(loreWas), all = withTyped(b.entries, opened.entries, entries, loreTouched);
+      b.entries = all.entries;
+      loreWas = JSON.stringify({ ...opened, entries: all.was });
+      bookChanged(all.was);
+      renderLoreEntries();
+    } else b.entries = entries;
     saveSettings(state.settings);
+  },
+  /** The character this card already is (decision 746), so an assistant does not add it a second time. → { id, name } | null */
+  already: async (card) => {
+    const { card: c } = await readCard(new File([JSON.stringify(card)], 'card.json', { type: 'application/json' }));
+    const p = alreadyHere(personas(), c)?.p;
+    return p ? { id: p.id, name: p.name } : null;
+  },
+  /** What was changed in a character since its import and a whole new card would write over: [labels], or null when nobody noted it (decision 746). */
+  overwrites: async (id, card) => {
+    const p = personaById(id);
+    const { card: c } = await readCard(new File([JSON.stringify(card)], 'card.json', { type: 'application/json' }));
+    const edits = editsOf(p, p.lorebookId ? lorebookById(p.lorebookId) : null);
+    const diff = differs(p, c);
+    if (!p.imported?.parts) return diff.length ? null : [];
+    return [...diff.filter((d) => d.yours).map((d) => d.name), ...(c.character_book ? edits.filter((e) => /lorebook entr(y|ies)/.test(e)) : []), ...(ownLine(p) ? ['the line about it'] : [])];
   },
   character: async (card, image, replaceId, ts = {}) => {
     const applyTs = async (t) => {
@@ -2132,7 +2319,9 @@ hooks.creator = {
       const t = personas().find((x) => x.id === replaceId && x.cardMode);
       if (!t) throw new Error('That character no longer exists');
       const { card: c } = await readCard(new File([JSON.stringify(card)], 'card.json', { type: 'application/json' }));
-      Object.assign(t, { name: c.name, description: cardPicText(c.creator_notes || c.description).replace(/\s+/g, ' ').slice(0, 80), prompt: cardPrompt(c), card: { ...c, character_book: undefined } });
+      const old = { ...t };
+      Object.assign(t, { name: c.name, description: cardSummary(c), prompt: cardPrompt(c), card: { ...c, character_book: undefined } });
+      keepVersion(t, old);
       if (c.character_book) {
         const book = cardLorebook(c, t.lorebookId || 'lb_' + t.id);
         if (book) {
@@ -2148,7 +2337,12 @@ hooks.creator = {
       renderConvList();
       return { name: t.name, updated: true, lorebook: t.lorebookId ? lorebookById(t.lorebookId)?.entries.length : 0 };
     }
-    const p = await importCardFile(new File([JSON.stringify(card)], `${card.data.name}.json`, { type: 'application/json' }), { byAgent: true });
+    const { made: p, here } = await inTurn(async () => {
+      const read = await readCard(new File([JSON.stringify(card)], `${card.data.name}.json`, { type: 'application/json' }));
+      const was = alreadyHere(personas(), read.card)?.p; // made while the user was being asked about this one
+      return was ? { here: was } : { made: await importRead(read, { byAgent: true }) };
+    });
+    if (here) return { name: here.name, id: here.id, here: true };
     if (image) await setPersonaPicture(p, image);
     await applyTs(p);
     saveSettings(state.settings);
@@ -2177,102 +2371,299 @@ hooks.creator = {
     const mine = state.settings.personas.find((p) => !p.cardMode && (id ? p.id === id : p.name.toLowerCase() === name.toLowerCase()));
     const avatar = { emoji: emoji || mine?.avatar?.emoji || '🧑‍🎨', bg: mine?.avatar?.bg || AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)] };
     const ts = { ...(typeof tools === 'boolean' ? { tools } : {}), ...(Array.isArray(toolset) ? { toolset: toolsetFrom(toolset) } : {}), ...(toolPicks !== undefined ? { toolPicks: mergePicks(mine?.toolPicks, toolPicks) } : {}), ...(toolKits !== undefined ? { toolKits: kitIds(toolKits) } : {}) };
-    if (mine) Object.assign(mine, { name: mine.builtin ? mine.name : name, prompt, description: description || mine.description, avatar: emoji || image ? avatar : mine.avatar, ...ts });
-    else state.settings.personas.push({ id: newPersonaId(), name, avatar, description, prompt, ...ts });
-    if (image) await setPersonaPicture(mine || state.settings.personas.find((p) => p.name === name), image);
-    if (look) await setLook(mine || state.settings.personas.find((p) => p.name === name), look);
+    const p = mine || { id: newPersonaId(), name, avatar, description, prompt, ...ts };
+    if (mine) {
+      const old = { ...mine };
+      Object.assign(mine, { name: mine.builtin ? mine.name : name, prompt, description: description || mine.description, avatar: emoji || image ? avatar : mine.avatar, ...ts });
+      keepVersion(mine, old);
+    } else state.settings.personas.push(p);
+    // (this one, not the first with its name: a character and the chat persona made from it can share one – decision 716)
+    if (image) await setPersonaPicture(p, image);
+    if (look) await setLook(p, look);
     saveSettings(state.settings);
     updateShortcuts();
     return { updated: !!mine };
   },
 };
-function afterCardImport() {
+/** After an import: the list, and what is still to be asked (a stage that came with a card, then what you have already). */
+async function afterCardImport(known = []) {
   openPersonaManager('rp');
   if (appMode !== 'rp' && state.settings.personas.some((x) => x.cardMode)) setMode('rp'); // cards live on the Roleplay side
   else if (!state.current.messages.some((m) => !m.greeting)) renderMessages();
-  askStages().catch((e) => toast(e.message));
+  await askStages().catch((e) => toast(e.message));
+  await askKnown(known);
 }
+
+// ---------- one card, one character (decision 746) ----------
+let turn = Promise.resolve();
+/** Imports run one after the other: the second of two looks at what is there after the first one is stored. */
+const inTurn = (fn) => (turn = turn.then(fn, fn));
+/**
+ * Take a card that came in: { made: p } a new character, { again: p } it became this one a moment ago (one tap can bring
+ * a card twice), { known: { p, … } } you have it already – nothing is changed, askKnown asks. tap, since: what counts as
+ * the same tap (justCame).
+ */
+const storedAt = new Map(); // persona id → when its import was done
+const takeCard = (f, { url = '', at, item, since, tap } = {}) =>
+  inTurn(async () => {
+    const read = await readCard(f);
+    const again = personas().find((p) => item && p.imported?.item === item) || justCame(personas(), read.card, { url, at, since, tap, storedAt });
+    if (again) {
+      await completeFrom(again, read);
+      return { again };
+    }
+    const here = alreadyHere(personas(), read.card, url);
+    if (here) return await pictureBack(here.p, read).catch(() => {}), { known: { ...here, read, url, items: item ? [item] : [] } };
+    const made = await importRead(read, { quiet: true, url, at, item });
+    storedAt.set(made.id, Date.now());
+    return { made, said: importSaid };
+  });
+/** Its big picture is not on the phone (it was full, or the app was closed too early: decision 755), and this is the card it came from: put back, unless you chose another one since. */
+async function pictureBack(p, { image }) {
+  if (!p.hasArt || !image || (await art.read(p.id)) || p.sourcePicHash !== (await picHash(image))) return;
+  const file = new File([image], 'card.png', { type: image.type || 'image/png' });
+  if ((await imageToAvatar(file, 256)) !== p.avatar?.image) return;
+  await art.put(p.id, await imageToArt(file));
+  applyChatArt();
+}
+/** The second file of one tap can have more in it than the first: a lorebook, more greetings. Only while you changed nothing. */
+async function completeFrom(p, read) {
+  if (editsOf(p, lorebookById(p.lorebookId))?.length) return;
+  const more = (read.card.alternate_greetings || []).length > (p.card.alternate_greetings || []).length;
+  const book = !p.lorebookId && cardLorebook(read.card, 'lb_' + p.id);
+  if (!more && !book) return;
+  if (more) p.card = { ...p.card, alternate_greetings: read.card.alternate_greetings };
+  if (book) (state.settings.lorebooks.push(book), (p.lorebookId = book.id));
+  p.imported = importNote(read.card, p.card, book || lorebookById(p.lorebookId), p.imported);
+  await saveSettings(state.settings);
+}
+/** The same card twice among those to ask about is one question. */
+function addKnown(list, k) {
+  const was = list.find((x) => x.p === k.p && cardPrint(x.read.card) === cardPrint(k.read.card));
+  if (was) was.items.push(...k.items);
+  else list.push(k);
+}
+const listed = (names, n = 6) => names.slice(0, n).join(', ') + (names.length > n ? ` and ${names.length - n} more` : '');
+const KEEPS = 'Its chats, memories, voice, look, settings, the line you wrote about it and your own lorebook entries stay.';
+/** What "Update it" would do to this character, before anything is changed. */
+function updateSays(k) {
+  const book = k.p.lorebookId ? lorebookById(k.p.lorebookId) : null;
+  const fresh = keepsLore(k.p, personas()) ? null : cardLorebook(k.read.card, 'x');
+  const diff = differs(k.p, k.read.card);
+  const lore = fresh && bookPrint(fresh) !== bookPrint({ entries: cardEntries(book) });
+  const edits = editsOf(k.p, book);
+  const mine = [...diff.filter((d) => d.yours).map((d) => d.name), ...(lore ? (edits || []).filter((e) => /lorebook entr(y|ies)$/.test(e)) : [])];
+  const all = [...diff.map((d) => d.name), ...(lore ? ['lorebook'] : [])];
+  // from before decision 746, or its text was changed and nobody noted where: it cannot be told whose words they are
+  const unsure = !k.p.imported && all.length > 0;
+  return { mine, all, unsure, sub: mine.length ? `Overwrites what you changed: ${mine.join(', ')}. ${KEEPS}` : unsure ? `Replaces its ${all.join(', ')} with the card’s – your own words too, if you changed them. ${KEEPS}` : all.length ? `New in this card: ${all.join(', ')}. ${KEEPS}` : 'Nothing is different in this card.' };
+}
+hooks.overwrites = (p, chk) => updateSays({ p, read: { card: chk.raw } }).mine;
+const updateKnown = async (k) => {
+  const chk = await compareCard(k.p, k.read, k.url || cardSource(k.p));
+  chk.item = k.items[0]; // handed over again after a crash: done already
+  const changes = await (k.many ? applyReimportCheck(k.p, chk, false) : updateFrom(k.p, chk));
+  if (changes) storedAt.set(k.p.id, Date.now()); // (a slow second file of that tap)
+  return changes;
+};
+const keepBoth = (k) => inTurn(() => importRead(k.read, { quiet: true, url: k.url, item: k.items[0], both: true }));
+const inHand = new Set(); // downloads that are being imported, or wait for an answer
+let asking = Promise.resolve(); // one question at a time: a second one would close the first
+/** You have these already: one question for one, and one for many. Closing it imports nothing. list: takeCard's known. */
+const askKnown = (list) => (list.length ? (asking = asking.then(() => askThese(list))) : undefined);
+async function askThese(list) {
+  const items = list.flatMap((k) => k.items);
+  try {
+    for (const k of list.filter((x) => !personaById(x.p.id))) await inTurn(() => importRead(k.read, { quiet: true, url: k.url })); // deleted meanwhile: it is a new one
+    list = list.map((k) => ({ ...k, p: personaById(k.p.id) })).filter((k) => k.p);
+    if (list.length === 1) await askOne(list[0]);
+    else if (list.length) await askMany(list);
+  } catch (e) {
+    toast(`Couldn’t do that: ${e.message}`, 5000);
+  } finally {
+    await saveSettings(state.settings);
+    for (const id of items) (inHand.delete(id), settingsKept() && cardInbox()?.done(id)?.catch?.(() => {}));
+    hooks.renderPersonaLists();
+  }
+}
+async function askOne(k) {
+  const { p } = k;
+  const say = updateSays(k);
+  const v = await chooseOne(`You already have ${p.name}`, [
+    { label: 'Open it', value: 'open', sub: 'The one you have. Nothing is imported.' },
+    { label: 'Update it', value: 'update', sub: say.sub, danger: say.mine.length > 0 || say.unsure },
+    { label: 'Keep both', value: 'both', sub: 'Import the card as a second character' },
+  ], `${k.same ? 'It was made from this very card.' : 'This looks like another version of its card.'} If you close this, nothing is imported.`);
+  if (v === 'open') {
+    openSheet('#personas-sheet', false);
+    return hooks.openCharacter?.(p);
+  }
+  if (v === 'update') {
+    const changes = await updateKnown(k);
+    toast(!changes ? `Nothing changed – ${p.name} is as it was` : changes.length ? `Updated ${p.name}: ${changes.join(', ')}. ↩ on its page undoes it` : `${p.name} is up to date – nothing was different`, 5000);
+  } else if (v === 'both') toast(`Imported a second ${(await keepBoth(k)).name}`, 4000);
+  if (!v) toast(`Nothing imported – ${p.name} is as it was`, 3500);
+}
+async function askMany(list) {
+  const said = list.map((k) => ({ k, ...updateSays(k) }));
+  const risky = said.filter((x) => x.mine.length || x.unsure);
+  const safe = said.filter((x) => !risky.includes(x));
+  const v = await chooseOne(`You already have ${list.length} of these characters`, [
+    { label: 'Leave them as they are', value: '', sub: 'These cards are not imported' },
+    ...(risky.length && safe.length ? [{ label: `Update the ${safe.length} you did not change`, value: 'safe', sub: listed(safe.map((x) => x.k.p.name)) }] : []),
+    { label: `Update all ${list.length}`, value: 'all', danger: risky.length > 0, sub: `${risky.length ? `Overwrites the text of ${listed(risky.map((x) => x.k.p.name))}, also what you changed there. ` : ''}Chats, memories, voices, looks, pictures, settings and your own lorebook entries stay.` },
+    { label: 'Keep both', value: 'both', sub: `Import all ${list.length} as second characters` },
+  ], `${listed(list.map((k) => k.p.name), 12)}. If you close this, none of them is imported.`);
+  if (!v) return toast('Nothing changed in the ones you have', 3500);
+  const chosen = v === 'safe' ? safe.map((x) => x.k) : list;
+  for (const k of chosen) await (v === 'both' ? keepBoth(k) : updateKnown({ ...k, many: true }));
+  toast(v === 'both' ? `Imported ${chosen.length} second characters` : `Updated ${chosen.length}: ${listed(chosen.map((k) => k.p.name), 3)}`, 4500);
+}
+
 $('#card-file').onchange = async (e) => {
   const files = [...e.target.files];
   e.target.value = '';
+  const since = Date.now();
+  const [made, known] = [[], []];
+  let twice = 0;
+  let said = '';
   for (const f of files) {
     try {
-      await importCardFile(f);
+      const r = await takeCard(f, { since });
+      if (r.made) (made.push(r.made.name), (said = r.said));
+      else if (r.known) addKnown(known, r.known);
+      else twice++;
     } catch (err) {
       toast(`${f.name}: ${err.message}`, 4500);
     }
   }
-  afterCardImport();
+  if (made.length) toast(`${made.length === 1 ? said : `Imported ${made.length}: ${listed(made, 3)}`}${twice ? ` (${twice === 1 ? 'one file was' : `${twice} files were`} the same card again)` : ''}`, 4500);
+  await afterCardImport(known);
 };
 // Paste a chub.ai / botbooru.com character link → download its card (with lorebook and full art) and import it
 $('#chub-go').onclick = async () => {
   const link = $('#chub-url').value.trim();
   if (!link) return toast('Paste a chub.ai or botbooru.com character link');
   const btn = $('#chub-go');
+  if (btn.disabled) return; // Enter in the field while the first one is on its way
   btn.disabled = true;
   btn.textContent = 'Downloading…';
+  let known = null;
   try {
+    const since = Date.now();
     const { bytes, name } = await downloadCardFromLink(link);
-    const made = await importCardFile(new File([bytes], name, { type: 'image/png' }));
-    if (made) (made.sourceUrl = link), saveSettings(state.settings); // for ⟳ Re-import later
+    const r = await takeCard(new File([bytes], name, { type: 'image/png' }), { url: link, since });
+    if (r.made) toast(r.said, 4500);
+    known = r.known ? [r.known] : [];
     $('#chub-url').value = '';
-    afterCardImport();
   } catch (err) {
     toast(`Couldn't import that link: ${err.message}`, 5000);
   } finally {
     btn.disabled = false;
     btn.textContent = 'Import';
   }
+  if (known) await afterCardImport(known);
 };
+/** One download of a character site. known: collects the ones you have, asked about when the site is closed. → { made: name | '', text: for the site's message bar } */
+async function importItem(it, known, { left = false } = {}) {
+  const done = async () => (inHand.delete(it.id), settingsKept() && it.id && cardInbox()?.done(it.id)?.catch?.(() => {})); // stored: the app need not keep the file
+  inHand.add(it.id);
+  const opts = { at: it.at, tap: it.tap, item: it.id };
+  try {
+    let r;
+    if (it.link) {
+      const { bytes, name } = await downloadCardFromLink(it.link);
+      r = await takeCard(new File([bytes], name, { type: 'image/png' }), { ...opts, url: it.link });
+    } else {
+      const bytes = bytesFromBase64(it.base64);
+      const book = await inTurn(() => importLorebookFile(it.name, bytes, { quiet: true, once: true }));
+      if (book) {
+        await saveSettings(state.settings);
+        await done();
+        return book.here ? { made: '', text: `You already have the lorebook “${book.name}”` } : { made: book.name, text: `Imported the lorebook “${book.name}” (${book.entries.length} entries)` };
+      }
+      r = await takeCard(new File([bytes], it.name || 'card.png'), opts);
+    }
+    if (r.known) {
+      addKnown(known, r.known); // the file stays with the app until you have answered
+      return { made: '', text: `You already have ${r.known.p.name} – close this page to choose: open it, update it or keep both` };
+    }
+    await done();
+    // (the slow second file of one tap: "Imported" would sound like another one)
+    if (r.again && it.at - r.again.imported.at > 10000) return { made: '', text: `You got ${r.again.name} a moment ago – not imported again` };
+    return { made: r.made?.name || '', text: `Imported ${(r.made || r.again).name} ✓` };
+  } catch (err) {
+    if (left && it.link) inHand.delete(it.id);
+    else await done(); // said, and not tried again at every start (a link the network was missing for: a few more times)
+    return { made: '', error: err.message, text: `Couldn't import that: ${err.message}` };
+  }
+}
 // 🌐 Browse Chub inside the app: each download is imported as it comes, and the site stays open for more
+let browsing = false;
 async function browseAndImport(site, btn) {
+  if (browsing) return; // a double tap opened the site twice, and each download went to both
+  browsing = true;
   btn.disabled = true;
   const names = [];
+  const known = [];
   let lastErr = '';
   // one item: imported quietly (the browser's own message bar says how it went – no second pop-up over it)
-  const importItem = async (it) => {
-    try {
-      let made = null;
-      if (it.link) {
-        const { bytes, name } = await downloadCardFromLink(it.link);
-        made = await importCardFile(new File([bytes], name, { type: 'image/png' }), { quiet: true });
-        if (made) (made.sourceUrl = it.link), saveSettings(state.settings);
-      } else {
-        const bytes = bytesFromBase64(it.base64);
-        const book = await importLorebookFile(it.name, bytes, { quiet: true });
-        if (book) {
-          names.push(book.name);
-          return `Imported the lorebook “${book.name}” (${book.entries.length} entries)`;
-        }
-        made = await importCardFile(new File([bytes], it.name || 'card.png'), { quiet: true });
-      }
-      if (!made) throw new Error('not a character card');
-      names.push(made.name);
-      return `Imported ${made.name} ✓`;
-    } catch (err) {
-      lastErr = err.message;
-      return `Couldn't import that: ${err.message}`;
-    }
+  const one = async (it) => {
+    const r = await importItem(it, known);
+    if (r.made) names.push(r.made);
+    if (r.error) lastErr = r.error;
+    return r.text;
   };
   try {
-    const { items = [] } = await browseSite(site, importItem); // the screen is open until the user closes it
-    for (const it of items) await importItem(it); // older app screens hand everything back at the end
-    if (names.length) {
-      afterCardImport();
-      toast(names.length === 1 ? `Imported ${names[0]}` : `Imported ${names.length}: ${names.slice(0, 3).join(', ')}${names.length > 3 ? '…' : ''}`, 4500);
-    } else if (lastErr) toast(`Couldn't import that download: ${lastErr}`, 5000);
+    const { items = [] } = await browseSite(site, one); // the screen is open until the user closes it
+    for (const it of items) await one(it); // older app screens hand everything back at the end
+    if (names.length) toast(names.length === 1 ? `Imported ${names[0]}` : `Imported ${names.length}: ${listed(names, 3)}`, 4500);
+    else if (lastErr && !known.length) toast(`Couldn't import that download: ${lastErr}`, 5000);
   } catch (e) {
     toast(e.message || `Could not open the ${SITES[site]} browser`, 5000);
   } finally {
-    btn.disabled = false;
+    btn.disabled = browsing = false;
   }
+  if (names.length || known.length) await afterCardImport(known);
+  await hooks.importLeft(); // one that came while the screen was closing
 }
 $('#chub-browse').onclick = () => browseAndImport('chub', $('#chub-browse'));
 $('#botbooru-browse').onclick = () => browseAndImport('botbooru', $('#botbooru-browse'));
 $('#chararc-browse').onclick = () => browseAndImport('chararc', $('#chararc-browse'));
+/** At the start: downloads the app was closed over before they were imported, or before you answered. */
+let left = null; // one look at a time
+let more = false; // one that came while a look was on (it can wait for your answer): looked for after it
+hooks.importLeft = async () => {
+  if (left) return void (more = true);
+  do {
+    more = false;
+    await (left = importLeft().finally(() => (left = null)));
+  } while (more);
+};
+onLateCard(() => hooks.importLeft().catch(() => {}));
+async function importLeft() {
+  const box = cardInbox();
+  if (!box || browsing) return;
+  const names = [];
+  const known = [];
+  for (const it of await box.list().catch(() => [])) {
+    if (inHand.has(it.id)) continue;
+    if (browsing) break; // the site was opened meanwhile: what is new comes from there
+    const base64 = await box.read(it.id).catch(() => ''); // (a link too: each reading counts, and after three it is given up)
+    const full = it.link ? it : { ...it, base64 };
+    if (!it.link && !full.base64) continue;
+    const r = await importItem(full, known, { left: true });
+    if (r.error && !it.link) toast(`${it.name}: ${r.error}`, 4500);
+    if (r.made) names.push(r.made);
+  }
+  if (names.length) toast(`Imported ${listed(names, 3)} – downloaded before the app was closed`, 5000);
+  if (names.length && !state.current.messages.some((m) => !m.greeting)) renderMessages();
+  await askStages().catch(() => {});
+  await askKnown(known);
+}
 
 /** A downloaded Chub lorebook (JSON with entries, no character) → lorebooks. Returns the lorebook when it was one. */
-async function importLorebookFile(name, bytes, { quiet = false } = {}) {
+async function importLorebookFile(name, bytes, { quiet = false, once = false } = {}) {
   if (!/\.json$/i.test(name || '') && bytes[0] !== 0x7b) return false;
   let j;
   try {
@@ -2285,6 +2676,9 @@ async function importLorebookFile(name, bytes, { quiet = false } = {}) {
   if (!j.entries && !d?.entries) return false;
   const base = String(name || 'Lorebook').replace(/\.json$/i, '');
   const book = importLorebook(j.entries ? j : d, base, 'lb_' + uid().slice(0, 8));
+  // decision 746: one tap can bring it twice, and word for word the same one again adds nothing
+  const here = once && state.settings.lorebooks.find((b) => !b.chatId && b.name === book.name && bookPrint(b) === bookPrint(book));
+  if (here) return { name: here.name, entries: here.entries, here: true };
   state.settings.lorebooks.push(book);
   saveSettings(state.settings);
   if (!quiet) toast(`Imported the lorebook “${book.name}” (${book.entries.length} entries) – find it under 📚 Lorebooks`, 5000);
@@ -2320,6 +2714,8 @@ function loreEditLabel() {
   $('#pe-lore-edit').textContent = b ? `📚 Edit “${bookName(b)}”…` : '📚 Lorebooks…';
 }
 function openLorebooks() {
+  formClosed('lb');
+  for (const id of begunBooks()) if (!lorebookById(id)) state.settings.lorebooks.push({ ...newLorebook(), id }); // begun, and the app was closed (decision 756)
   // "+ New lorebook" and straight back: nothing was made (decision 650)
   if (loreMade && !loreMade.entries.length && $('#lb-name').value === newLorebook().name && loreMade.name === newLorebook().name && !loreKept) {
     state.settings.lorebooks = state.settings.lorebooks.filter((b) => b !== loreMade);
@@ -2354,6 +2750,7 @@ function fillLoreSelect(sel, value) {
 }
 // a lorebook made, renamed or deleted in 📚 Lorebooks shows in the sheets under it at once
 $('#lore-sheet').addEventListener('sheet-close', () => {
+  formClosed('lb');
   if ($('#persona-editor').classList.contains('open')) {
     const made = loreFrom === 'pe' && !$('#pe-lorebook').value && loreMade && lorebookById(loreMade.id) ? loreMade.id : '';
     fillLoreSelect($('#pe-lorebook'), made || $('#pe-lorebook').value);
@@ -2366,6 +2763,7 @@ $('#lore-sheet').addEventListener('sheet-close', () => {
 });
 function editLorebook(b) {
   loreBook = b;
+  for (const e of b.entries) e.id ||= newEntry().id; // (what you change is known by it)
   $('#lb-name').value = b.name;
   renderLoreEntries();
   $('#lb-main').hidden = true;
@@ -2373,6 +2771,8 @@ function editLorebook(b) {
   loreWas = JSON.stringify(b);
   loreTouched.clear();
   guardForm($('#lb-edit'));
+  if (begunBooks().includes(b.id)) [loreMade, loreKept] = [b, false];
+  keepBook($('#lb-edit'), b, { made: b === loreMade && !loreKept, touched: loreTouched, name: () => $('#lb-name').value, draw: (name) => (($('#lb-name').value = name), renderLoreEntries()) });
 }
 $('#lb-edit').addEventListener('discard', () => discardEdits(loreBook, JSON.parse(loreWas), loreTouched));
 function renderLoreEntries() {
@@ -2383,7 +2783,7 @@ function renderLoreEntries() {
   $('#lb-recursive').checked = loreBook.recursive !== false;
   $('#lb-meaning').checked = !!loreBook.byMeaning;
   showNearness();
-  loreBook.entries.forEach((e, i) => {
+  loreBook.entries.forEach((e) => {
     const box = el('div', 'lore-entry' + (e.enabled !== false ? '' : ' off'));
     box.addEventListener('input', () => loreTouched.add(e.id));
     const field = (tag, cls, attrs, get, set) => {
@@ -2409,7 +2809,7 @@ function renderLoreEntries() {
     const del = iconOnly('🗑', 'Delete', 'act act-icon');
     del.onclick = () => {
       loreTouched.add(e.id);
-      loreBook.entries.splice(i, 1);
+      loreBook.entries.splice(loreBook.entries.indexOf(e), 1);
       renderLoreEntries();
     };
     row.append(chk('On', () => e.enabled !== false, (v) => (e.enabled = v)), chk('Always', () => e.constant, (v) => (e.constant = v)), del);
@@ -2563,7 +2963,8 @@ $('#lb-add-entry').onclick = () => {
 $('#lb-save').onclick = () => {
   loreBook.name = $('#lb-name').value.trim() || 'Lorebook';
   loreBook.entries = loreBook.entries.filter((e) => e.content.trim() || e.keys.length);
-  saveSettings(state.settings);
+  if (!lorebookById(loreBook.id)) state.settings.lorebooks.push(loreBook); // (the assistant deleted it while you were writing: put back, as a character is; decision 760)
+  formSaved('lb', saveSettings(state.settings));
   loreKept = true;
   const slow = loreBook.entries.flatMap((e) => [...(e.keys || []), ...(e.secondaryKeys || [])]).filter((k) => /^\/.+\/[a-z]*$/i.test(k) && runsAway(k.slice(1, k.lastIndexOf('/')), k.slice(k.lastIndexOf('/') + 1)));
   toast(slow.length ? `Saved. ${slow[0].slice(0, 40)} would freeze the app, so that key is not used` : 'Lorebook saved', slow.length ? 6000 : undefined);
@@ -2585,6 +2986,7 @@ $('#lb-delete').onclick = () => {
   state.settings.lorebooks = state.settings.lorebooks.filter((b) => b !== loreBook);
   personas().forEach((p) => p.lorebookId === loreBook.id && delete p.lorebookId);
   saveSettings(state.settings);
+  formClosed('lb', true);
   openLorebooks();
 };
 $('#lb-new').onclick = () => {
@@ -2653,16 +3055,137 @@ function renderChatLore() {
 function deletePersona(p) {
   if (personas().length <= 1) return toast('The last one cannot be deleted'), false;
   if (!confirm(`Delete persona “${p.name}”? Chats that used it will switch to the default persona, and its learned memories are deleted.`)) return false;
+  dropPersona(p);
+  return true;
+}
+function dropPersona(p) {
   state.settings.personas = personas().filter((x) => x.id !== p.id);
   art.remove(p.id).catch(() => {});
   removePortraits(p);
+  forgetForm('pe:' + p.id);
   state.settings.memories = (state.settings.memories || []).filter((m) => m.scope !== p.id);
   ensurePersonas(state.settings);
   saveSettings(state.settings);
   updateHeader();
   renderMessages();
   renderConvList();
-  return true;
+}
+
+// ---------- characters that are there more than once (decision 746): shown, and you choose ----------
+const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+/** What goes with a character: its chats, its memories. Of a locked chat nothing is said here, not that there is one. */
+function usedBy(p) {
+  const chats = (state.convs || []).filter((c) => !c.locked && (c.group?.members?.length ? c.group.members.includes(p.id) : c.personaId === p.id));
+  return { chats: chats.length, memories: (state.settings.memories || []).filter((m) => m.scope === p.id && !hiddenMemory(m)).length };
+}
+/**
+ * What a removed copy had goes to the one you keep: its chats (locked ones too, and what it said in groups and as a
+ * guest), memories, its place in folders and rules, and its lorebook when the other has none. The chats are saved
+ * first, while both are still there: closed in the middle, nothing is lost, and a save that fails removes nothing.
+ */
+async function moveToKept(p, kept) {
+  const mine = (c) => c.personaId === p.id || c.group?.members?.includes(p.id);
+  // looked through until nothing is left to move: while the chats are saved, a scheduled task, a reply or you can begin another one
+  for (let again = true; again; ) {
+    again = false;
+    await hooks.loadAllMessages?.();
+    const all = [...new Set([...(state.convs || []), state.current].filter(Boolean))];
+    if (all.some((c) => state.runs.has(c.id) && (mine(c) || c.messages.some((m) => m.personaId === p.id)))) throw new Error('a reply is being written in one of the chats');
+    if (all.some((c) => mine(c) && !hooks.messagesLoaded(c))) throw new Error('one of the chats could not be read');
+    for (const c of all) {
+      const { messages, ...head } = c;
+      const inHead = swapId(head, p.id, kept.id); // (its objects are the chat's own; what stands in it directly is put back)
+      if (inHead) Object.assign(c, head);
+      const inText = swapId(messages, p.id, kept.id);
+      if ((!inHead && !inText) || !state.convs.includes(c) || chatDeleted(c.id)) continue; // (one being deleted just now would come back)
+      again = true;
+      await (inText ? conversations.put(c) : conversations.putHead(c));
+    }
+  }
+  if (!kept.lorebookId && p.lorebookId) kept.lorebookId = p.lorebookId;
+  moveInSettings(state.settings, p.id, kept.id);
+}
+function openCopies() {
+  const groups = copies(personas(), lorebookById);
+  const box = $('#copies-list');
+  box.innerHTML = '';
+  const rows = [];
+  for (const g of groups) {
+    box.append(el('h3', 'copies-name', g[0].p.name));
+    const group = g.map((x) => ({ ...x, ...usedBy(x.p), g }));
+    const plain = (x) => !x.chats && !x.memories && !x.edits.length && !x.pic && x.p.id !== state.settings.defaultRpPersonaId;
+    // one stays: the one you use, else the first
+    const stays = group.find((x) => !plain(x)) || group[0];
+    for (const x of group) {
+      const row = el('label', 'persona-item copies-item');
+      const tick = el('input');
+      tick.type = 'checkbox';
+      tick.checked = x !== stays && plain(x);
+      tick.onchange = sum;
+      const book = x.p.lorebookId && lorebookById(x.p.lorebookId);
+      const at = x.p.imported?.at;
+      x.uses = [x.chats && plural(x.chats, 'chat'), x.memories && plural(x.memories, 'memory', 'memories')].filter(Boolean).join(', ');
+      const t = el('div', 'persona-text');
+      t.append(el('div', 'persona-title', x.p.name + (x.p.id === state.settings.defaultRpPersonaId ? ' · default' : '')));
+      t.append(el('div', 'persona-desc', [x.uses || 'no chats, no memories', book ? `lorebook with ${plural(book.entries.length, 'entry', 'entries')}` : 'no lorebook', at ? `imported ${new Date(at).toLocaleDateString()}` : 'its date was not kept'].join(' · ')));
+      t.append(el('div', 'persona-desc', x.edits.length ? `Not just a copy, it has its own: ${x.edits.join(', ')}` : x.pic ? 'The same card with another picture' : 'An exact copy'));
+      row.append(tick, avatarEl(x.p.avatar, 48), t);
+      box.append(row);
+      rows.push({ ...x, tick });
+    }
+  }
+  const chosen = () => rows.filter((x) => x.tick.checked);
+  const go = $('#copies-go');
+  function sum() {
+    const n = chosen().length;
+    go.disabled = !n;
+    go.textContent = n ? `Remove ${plural(n, 'character')}…` : 'Tick what to remove';
+  }
+  sum();
+  go.onclick = async () => {
+    const out = chosen();
+    // the one that takes over what a removed one had: of those that stay, the one you use
+    const keeper = (x) => rows.filter((y) => y.g === x.g && !y.tick.checked).sort((a, b) => b.chats + b.memories - a.chats - a.memories)[0]?.p;
+    const kept = new Map(out.map((x) => [x, keeper(x)]));
+    const books = (x) => x.p.lorebookId && !kept.get(x)?.lorebookId;
+    const gone = groups.filter((g) => !rows.some((y) => y.g === g && !y.tick.checked)).map((g) => g[0].p.name);
+    const more = [
+      ...out.filter((x) => kept.get(x) && (x.uses || books(x))).map((x) => `${x.p.name}: ${[x.uses, books(x) && 'the lorebook'].filter(Boolean).join(' and ')} ${x.chats + x.memories + !!books(x) === 1 ? 'moves' : 'move'} to the one you keep.`),
+      ...out.map((x) => [x, [...x.edits.filter((e) => !/lorebook/.test(e)), x.pic && 'picture'].filter(Boolean)]).filter(([, l]) => l.length).map(([x, l]) => `${x.p.name} has its own ${l.join(', ')}: ${l.length === 1 ? 'that is' : 'these are'} lost.`),
+      ...out.filter((x) => !books(x) && x.edits.some((e) => /lorebook/.test(e))).map((x) => `${x.p.name}’s own lorebook stays under 📚 Lorebooks.`),
+      gone.length && `No ${listed(gone)} is left then: ${gone.length === 1 ? 'its' : 'their'} chats go on with the default character, and ${gone.length === 1 ? 'its' : 'their'} memories are deleted.`,
+      'This cannot be undone.',
+    ].filter(Boolean);
+    if (!(await confirmSheet(`Remove ${out.length === 1 ? out[0].p.name : plural(out.length, 'character')}?`, more.join(' '), 'Remove'))) return;
+    go.disabled = true; // moving many chats takes a moment
+    let n = 0;
+    let failed = '';
+    for (const x of out) {
+      const p = personaById(x.p.id);
+      if (!p || personas().length <= 1) continue;
+      const own = 'lb_' + p.id;
+      try {
+        const k = kept.get(x) && personaById(kept.get(x).id);
+        if (kept.get(x) && !k) throw new Error('the one you keep is not there any more');
+        if (k) await moveToKept(p, k);
+      } catch (e) {
+        failed = e.message;
+        break;
+      }
+      n++;
+      dropPersona(p);
+      // the lorebook that came with it, when a copy of it stays and nothing else uses this one
+      const print = bookPrint(lorebookById(own));
+      const twin = x.g.some((y) => y.p !== x.p && personaById(y.p.id)?.lorebookId && personaById(y.p.id).lorebookId !== own && bookPrint(lorebookById(personaById(y.p.id).lorebookId)) === print);
+      if (twin && ![...personas(), ...(state.settings.userPersonas || [])].some((q) => q.lorebookId === own) && !(state.convs || []).some((c) => c.lorebookIds?.includes(own))) state.settings.lorebooks = state.settings.lorebooks.filter((b) => b.id !== own);
+    }
+    await saveSettings(state.settings);
+    if (failed) openCopies(); // the list as it is now
+    else openSheet('#copies-sheet', false);
+    hooks.renderPersonaLists();
+    if (failed || settingsKept()) toast(failed ? `${n ? `Removed ${plural(n, 'character')}. The rest` : 'Nothing'} was ${n ? 'not ' : ''}removed: ${failed}` : `Removed ${plural(n, 'character')}`, failed ? 6000 : 3500);
+  };
+  openSheet('#copies-sheet', true);
 }
 $('#pe-delete').onclick = () => {
   if (!deletePersona(draft)) return;
@@ -2703,7 +3226,7 @@ onHeld('#hm-copy', async (p) => {
   const copy = JSON.parse(JSON.stringify(p));
   copy.id = uid();
   copy.name = `${p.name} (copy)`;
-  for (const k of ['builtin', 'shipped', 'createdAt', 'lastUsed', 'hasArt']) delete copy[k];
+  for (const k of ['builtin', 'shipped', 'createdAt', 'lastUsed', 'hasArt', 'imported']) delete copy[k];
   if (copy.look) delete copy.look.portraits; // their files belong to the first one
   const picture = p.hasArt ? await art.get(p.id).catch(() => null) : null;
   if (picture) {
@@ -2731,9 +3254,11 @@ function loreTarget() {
 function updateLoreSuggestBtn() {
   $('#lore-suggest').hidden = !(convIsRp(state.current) && loreTarget() && state.current.messages.some((m) => m.role === 'user'));
 }
+let loreAsk = 0;
 async function runLoreSuggest() {
   const p = loreTarget();
   if (!p) return;
+  const turn = ++loreAsk; // asked again before the answer came: the first one's is not shown (decision 763)
   const book = p.lorebookId ? lorebookById(p.lorebookId) : null;
   $('#loresug-intro').textContent = 'Reading the chat…';
   $('#loresug-list').innerHTML = '';
@@ -2743,9 +3268,10 @@ async function runLoreSuggest() {
   try {
     list = await suggestLore(state.current, book?.entries || []);
   } catch (e) {
-    $('#loresug-intro').textContent = 'Could not get suggestions: ' + e.message;
+    if (turn === loreAsk) $('#loresug-intro').textContent = 'Could not get suggestions: ' + e.message;
     return;
   }
+  if (turn !== loreAsk) return;
   $('#loresug-intro').textContent = list.length ? `Entries the chat established. They go into ${book ? `“${book.name}”` : `a new lorebook for ${p.name}`}, so every chat with ${p.name} can use them. Untick any you don't want.` : 'Nothing new worth saving yet – keep playing and try again later.';
   const box = $('#loresug-list');
   list.forEach((s) => {
@@ -2805,12 +3331,13 @@ $('#ai-run').onclick = () => {
   status.textContent = 'Rewriting…';
   let out = '';
   const run = (aiRun = { handle: null });
-  run.handle = streamChat(state.settings, { model, sessionId: 'card-edit', temperature: 0.6, kind: 'helper', messages: [{ role: 'system', content: AI_SYSTEM }, { role: 'user', content: `Character: ${$('#pe-name').value.trim() || 'unnamed'}\nField: ${$('#ai-field').selectedOptions[0].textContent}\n\nCurrent text:\n${before}\n\nInstruction: ${inst}` }] }, {
+  run.handle = streamJob(state.settings, state.models, { model, sessionId: 'card-edit', temperature: 0.6, kind: 'helper', messages: [{ role: 'system', content: AI_SYSTEM }, { role: 'user', content: `Character: ${$('#pe-name').value.trim() || 'unnamed'}\nField: ${$('#ai-field').selectedOptions[0].textContent}\n\nCurrent text:\n${before}\n\nInstruction: ${inst}` }] }, {
     onContent: (t) => (out += t),
     onReasoning: () => {},
-    onDone: () => {
+    onDone: (why) => {
       if (aiRun !== run) return;
       $('#ai-run').disabled = false;
+      if (cutOff(why)) return (status.textContent = `Failed: ${cutWords(why)}`);
       const text = out.trim().replace(/^```\w*\n?|\n?```$/g, '');
       if (!text) return (status.textContent = 'The model sent nothing back.');
       aiPrev = { id, text: before };

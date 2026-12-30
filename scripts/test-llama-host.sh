@@ -23,4 +23,11 @@ for m in "$@"; do
   echo "=== $(basename "$m")"
   "$out/engine_test" "$m" 2>"$out.stderr" || rc=1
 done
+# a chat's memory kept in files and brought back (decisions 562, 690), with the first model
+if [ $# -gt 0 ]; then
+  echo "=== $(basename "$1"), chats kept in files"
+  kept="$(mktemp -d)"
+  "$out/engine_test" "$1" keep "$kept" 2>"$out.stderr" || rc=1
+  rm -rf "$kept"
+fi
 exit $rc

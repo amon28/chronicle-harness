@@ -10,6 +10,7 @@ const BLOCK = /\s*<choices>([\s\S]*?)(?:<\/choices>|$)\s*/i;
 /** The reply without its choices block, and without what it says to a stage (decision 572) – also while it is still being written. */
 export function stripChoices(text) {
   const s = stripStage(text);
+  if (!s.includes('<')) return s;
   if (!/<choices>/i.test(s)) return s.replace(/\s*<[a-z]{0,7}$/i, (m) => (m.trim().length > 2 && '<choices>'.startsWith(m.trim().toLowerCase()) ? '' : m)); // "<cho…" still arriving
   return s.replace(BLOCK, '\n').trimEnd();
 }

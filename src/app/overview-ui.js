@@ -14,7 +14,7 @@ import { bytesToText } from '../sandbox.js';
 import { modelPrice } from '../usage.js';
 import { loadMessages, openSheet, persist, selectConv } from './chatlist.js';
 import { confirmSheet } from './choose.js';
-import { $, chatPersona, convIsRp, el, fmtTokens, hooks, personaById, pref, state, toast, userName } from './core.js';
+import { $, chatPersona, convIsRp, el, fmtTokens, hooks, pref, saidBy, state, toast, userName } from './core.js';
 import { requestText } from './council-ui.js';
 import { loadWs, saveBytes, setPref, viewing } from './extras.js';
 import { replyVoice, voicePick } from './readvoices.js';
@@ -24,7 +24,7 @@ let from = null; // what the sheet is about: { conv, index } a chat, { conv, nam
 let picks = [];
 let gone = 0;
 
-const nameOf = (conv) => (m) => (m.role === 'user' ? (convIsRp(conv) ? userName(conv) : 'User') : (personaById(m.personaId) || chatPersona(conv))?.name || 'Assistant');
+const nameOf = (conv) => (m) => (m.role === 'user' ? (convIsRp(conv) ? userName(conv) : 'User') : saidBy(conv, m));
 const modelOf = (id) => state.models.find((m) => m.id === id);
 const roomOf = (id) => roomFor(modelOf(id)?.limit?.context);
 const minutes = () => Number($('#ov-length').value) || LENGTHS[1].minutes;
@@ -94,7 +94,7 @@ $('#preview-overview').onclick = async () => {
     btn.disabled = false;
   }
 };
-async function fileText(name, bytes) {
+export async function fileText(name, bytes) {
   const ext = name.split('.').pop().toLowerCase();
   if (ext === 'pdf') return (await pdfBytesToText(bytes.slice(), 2e6)).text.replace(/^--- Page \d+ ---$/gm, ''); // a copy: pdf.js takes the bytes away
   if (/^(docx|pptx|odt|odp)$/.test(ext)) return officeToText(bytes, ext).text;
@@ -257,7 +257,7 @@ function stopMaking() {
   gone++;
   making = null;
   hooks.localWork?.('sound', 0);
-  if (state.current) renderMessages();
+  if (state.current) hooks.redrawChat();
 }
 hooks.stopSoundFile = () => making && stopMaking();
 async function make(msg) {

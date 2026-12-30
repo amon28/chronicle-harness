@@ -3,9 +3,10 @@
 import { avatarEl } from '../personas.js';
 import { conversations } from '../store.js';
 import { openDrawer, openSheet, persist, selectConv } from './chatlist.js';
-import { $, chatPersona, convIsRp, el, hooks, iconOnly, personaById, state, toast } from './core.js';
+import { $, chatPersona, convIsRp, el, hooks, iconOnly, saidBy, state, toast } from './core.js';
 import { chatShut } from './lock-ui.js';
 import { msgNode, reachMessage, setStick } from './render.js';
+import { wordsOf } from '../notices.js';
 
 let where = 'all';
 /** Mark a message, or take the mark away. */
@@ -49,7 +50,7 @@ const plain = (t) => String(t || '').replace(/```[\s\S]*?```/g, ' [code] ').repl
 function draw() {
   const q = $('#marks-search').value.trim().toLowerCase();
   const all = bookmarks(state.current && !state.convs.includes(state.current) ? [state.current, ...state.convs] : state.convs);
-  const list = all.filter(({ c, m }) => (where === 'all' || (where === 'here' ? c.id === state.current?.id : convIsRp(c) === (where === 'rp'))) && (!q || `${c.title} ${m.content}`.toLowerCase().includes(q)));
+  const list = all.filter(({ c, m }) => (where === 'all' || (where === 'here' ? c.id === state.current?.id : convIsRp(c) === (where === 'rp'))) && (!q || `${c.title} ${wordsOf(m)}`.toLowerCase().includes(q)));
   $('#marks-tabs').replaceChildren(
     ...[['all', 'All'], ['here', 'This chat'], ['chat', '💬 Chats'], ['rp', '🎭 Roleplay']].map(([k, t]) => {
       const b = el('button', 'chip' + (where === k ? ' active' : ''), t);
@@ -66,9 +67,9 @@ function draw() {
     const row = el('div', 'mark-row');
     const b = el('button', 'search-hit-item');
     const head = el('div', 'search-hit-head');
-    const who = c.messages[i].role === 'user' ? 'You' : (personaById(m.personaId) || chatPersona(c)).name;
+    const who = c.messages[i].role === 'user' ? 'You' : saidBy(c, m);
     head.append(avatarEl(chatPersona(c).avatar, 20), el('b', null, c.title || 'New chat'), el('span', 'dim', `${who} · ${new Date(m.star).toLocaleDateString()}`));
-    b.append(head, el('div', 'mark-text', plain(m.content).slice(0, 280) || (m.images?.length ? '[picture]' : '[no text]')));
+    b.append(head, el('div', 'mark-text', plain(wordsOf(m)).slice(0, 280) || (m.images?.length ? '[picture]' : '[no text]')));
     b.onclick = () => goToMessage(c, i, alt);
     const off = iconOnly('✕', 'Remove the bookmark', 'icon-btn small');
     off.onclick = async () => {

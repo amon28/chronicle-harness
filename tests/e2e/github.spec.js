@@ -112,3 +112,55 @@ test('SSH key (last resort): made on the phone, used only for listed repos, swit
   await expect(app.locator('#gh-ssh-status')).toHaveText('No key.');
   expect(await app.evaluate(() => globalThis.__sshCmds.at(-1))).toContain('SSH_OFF');
 });
+
+test('a token pasted while the code still waits ends that wait: no “expired”, no other sign-in later (decision 732)', async ({ app }) => {
+  await openGithub(app);
+  let say = '{"error":"authorization_pending"}';
+  await app.route(/login\/oauth\/access_token/, (r) => r.fulfill({ status: 200, headers: { 'access-control-allow-origin': '*' }, contentType: 'application/json', body: say }));
+  await app.click('#gh-signin');
+  await app.fill('#gh-client-id', 'Ov23test');
+  await app.locator('#gh-client-id').dispatchEvent('change');
+  await app.click('#gh-signin');
+  await expect(app.locator('#gh-code-box')).toBeVisible();
+  await app.click('#gh-box summary:has-text("Paste a token")');
+  await app.fill('#gh-pat', 'github_pat_mock123');
+  await app.click('#gh-pat-save');
+  await expect(app.locator('#gh-status')).toContainText('Connected as @tester with a pasted token');
+  await expect(app.locator('#gh-code-box')).toBeHidden({ timeout: 900 });
+  say = '{"access_token":"gho_another000000000000"}'; // approved in the browser after all
+  await app.waitForTimeout(2500);
+  await expect(app.locator('#gh-status')).toContainText('with a pasted token');
+});
+
+// decision 732, from its review
+const begin = async (app) => {
+  await openGithub(app);
+  await app.click('#gh-signin');
+  await app.fill('#gh-client-id', 'Ov23test');
+  await app.locator('#gh-client-id').dispatchEvent('change');
+};
+test('a token pasted while the code is still being fetched', async ({ app }) => {
+  let go;
+  const gate = new Promise((r) => (go = r));
+  await app.evaluate(() => ((globalThis.__opened = []), (window.open = (u) => (globalThis.__opened.push(u), null))));
+  await begin(app);
+  await app.evaluate(() => (window.open = (u) => (globalThis.__opened.push(u), null)));
+  await app.route(/login\/device\/code/, async (r) => (await gate, r.fallback()));
+  await app.click('#gh-signin');
+  await app.click('#gh-box summary:has-text("Paste a token")');
+  await app.fill('#gh-pat', 'github_pat_mock123');
+  await app.click('#gh-pat-save');
+  await expect(app.locator('#gh-status')).toContainText('with a pasted token');
+  go();
+  await app.waitForTimeout(500);
+  await expect(app.locator('#gh-code-box')).toBeHidden();
+  await app.waitForTimeout(3000);
+  await expect(app.locator('#gh-status')).toContainText('with a pasted token');
+});
+test('approved, and no connection while the name is asked', async ({ app }) => {
+  await begin(app);
+  let n = 0;
+  await app.route(/ghapi\/user$/, (r) => (n++ ? r.fallback() : r.abort()));
+  await app.click('#gh-signin');
+  await expect(app.locator('#gh-status')).toContainText('Connected as @tester', { timeout: 9000 });
+});

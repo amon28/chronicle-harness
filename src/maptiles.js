@@ -7,6 +7,7 @@
  * Kept tiles are also what the map shows without a network.
  */
 import { bytesRequest } from './api.js';
+import { noRoom } from './freeroom.js';
 import { hourlyCap, osmHeaders, tileUrl } from './osm.js';
 
 export const WEEK = 7 * 86400000;
@@ -73,7 +74,7 @@ export function idbTileStore() {
   };
   return {
     get: (k) => tx('readonly', (s, set) => (s.get(k).onsuccess = (e) => set(e.target.result || null))),
-    put: (rec) => tx('readwrite', (s) => void s.put(rec)),
+    put: async (rec) => (await noRoom(rec.bytes?.byteLength || 0)) || tx('readwrite', (s) => void s.put(rec)), // (Chromium keeps it with the app's own database: on a full phone it could cost that, decision 751)
     count: () => tx('readonly', (s, set) => (s.count().onsuccess = (e) => set(e.target.result))),
     dropOldest: (n) =>
       tx('readwrite', (s) => {

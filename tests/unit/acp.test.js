@@ -170,6 +170,87 @@ describe('the real acp-bridge with a big burst of output (decision 216)', () => 
   }, 20000);
 });
 
+describe('the real acp-bridge while a reply is written in small pieces', () => {
+  const BRIDGE = fileURLToPath(new URL('../../scripts/acp-bridge.py', import.meta.url));
+  // the agent runs `say`: t(n) a piece of text, th(n) one of thinking, other(m) anything else; it starts with the first message
+  const AGENT = `import json,sys,time
+def out(m): sys.stdout.write(json.dumps(dict(m,jsonrpc="2.0"))+"\\n"); sys.stdout.flush()
+def up(k,**u): out({"method":"session/update","params":{"sessionId":"s","update":dict(u,sessionUpdate=k)}})
+def t(n): up("agent_message_chunk",content={"type":"text","text":str(n)})
+def th(n): up("agent_thought_chunk",content={"type":"text","text":str(n)})
+sys.stdin.readline()
+`;
+  /** Reads until `last` says so. → [{ got: ['0', '1', 'tool_call' …], ms }], one for each read */
+  async function reads(gather, say, last) {
+    const env = { ...process.env };
+    delete env.ACP_BRIDGE_GATHER;
+    if (gather != null) env.ACP_BRIDGE_GATHER = gather;
+    const p = spawn('python3', [BRIDGE, '--host', '127.0.0.1', '--port', '0', '--secret', 'the-bridge-secret-123', '--', 'python3', '-c', `${AGENT}${say}\nsys.stdin.read()`], { env, stdio: ['ignore', 'pipe', 'ignore'] });
+    const h = { Authorization: 'Bearer the-bridge-secret-123' };
+    try {
+      const port = await new Promise((res, rej) => {
+        let s = '';
+        p.stdout.on('data', (d) => {
+          s += d;
+          const m = /http:\/\/127\.0\.0\.1:(\d+)/.exec(s);
+          if (m) res(m[1]);
+        });
+        p.on('exit', () => rej(new Error('the bridge ended: ' + s)));
+      });
+      const url = `http://127.0.0.1:${port}`;
+      await fetch(`${url}/send`, { method: 'POST', headers: h, body: '{}' });
+      const all = [];
+      for (let next = 0; !all.some((r) => r.got.includes(last)); ) {
+        const t0 = Date.now();
+        const r = await fetch(`${url}/events?since=${next}`, { headers: h }).then((x) => x.json());
+        next = r.next;
+        all.push({ ms: Date.now() - t0, got: r.events.map((m) => m.params?.update?.content?.text ?? m.params?.update?.sessionUpdate ?? m.method ?? 'answer') });
+      }
+      return all;
+    } finally {
+      p.kill();
+    }
+  }
+  const seq = (n) => [...Array(n).keys()].map(String);
+
+  it('one read brings many pieces, in order, none lost', async () => {
+    const all = await reads(null, 'for i in range(100): t(i) if i%2 else th(i); time.sleep(0.01)\nout({"id":1,"result":{}})', 'answer');
+    expect(all.flatMap((r) => r.got)).toEqual([...seq(100), 'answer']);
+    expect(all.length).toBeLessThan(50); // one read each before: about 100
+  }, 20000);
+
+  it('only pieces wait: a reply starts at once, and a question or a tool call goes at once with what waited', async () => {
+    // a wait of 20 s would be seen; nothing here may take it
+    const all = await reads('20', 'up("tool_call")\ntime.sleep(0.5)\nfor i in range(4): t(i); time.sleep(0.5 if i==0 else 0.05)\nout({"id":7,"method":"session/request_permission","params":{}})\nt(4)\ntime.sleep(0.5)\nt(5)\nout({"id":1,"result":{}})', 'answer');
+    expect(all.flatMap((r) => r.got)).toEqual(['tool_call', '0', '1', '2', '3', 'session/request_permission', '4', '5', 'answer']);
+    expect(all.slice(0, 2).map((r) => r.got)).toEqual([['tool_call'], ['0']]);
+    expect(all.length).toBeLessThanOrEqual(5); // the pieces 1 to 3 came with the question
+    expect(Math.max(...all.map((r) => r.ms))).toBeLessThan(8000);
+  }, 40000);
+
+  it('a piece that comes later than the wait after the last answer is not held back', async () => {
+    // a wait counted from the read's arrival, or from the piece, would add 3 s to the pause of 4
+    const all = await reads('3', 't(0)\ntime.sleep(4)\nt(1)', '1');
+    expect(all.map((r) => r.got)).toEqual([['0'], ['1']]);
+    expect(all[1].ms).toBeLessThan(5500);
+  }, 20000);
+
+  it('a full read does not wait for more, and a piece nothing follows still comes', async () => {
+    // well over 50 pieces are left wherever in the burst the first read falls
+    const full = await reads('20', 't(0)\ntime.sleep(0.5)\nfor i in range(1,300): t(i)', '49');
+    expect(Math.max(...full.map((r) => r.ms))).toBeLessThan(8000);
+    const lone = await reads(null, 't(0)\ntime.sleep(0.5)\nt(1)', '1');
+    expect(lone.map((r) => r.got)).toEqual([['0'], ['1']]);
+  }, 40000);
+
+  it('ACP_BRIDGE_GATHER=0 (or a word) is the way before: every piece at once', async () => {
+    for (const off of ['0', '0.0000', 'off']) {
+      const all = await reads(off, 't(0)\ntime.sleep(0.6)\nt(1)\ntime.sleep(1)\nt(2)', '2');
+      expect(all.map((r) => r.got)).toEqual([['0'], ['1'], ['2']]);
+    }
+  }, 40000);
+});
+
 describe('usage_update', () => {
   it('reads the agent\'s own context, and ignores a report without numbers', () => {
     expect(readUpdate({ sessionUpdate: 'usage_update', used: 31500, size: 1000000 })).toEqual({ ctx: { used: 31500, size: 1000000 } });

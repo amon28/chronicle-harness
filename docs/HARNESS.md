@@ -146,11 +146,14 @@ The user can set hooks (Settings › Tools & agent › Hooks): shell commands th
 ## The user's computer (pc_ tools)
 
 - They talk to `pc-files.py`, a small program on the computer. No `pc_…` tools in your list means no computer is connected or it could not be reached when the list was made; `pc_screen` also needs full access and a copy of that program that knows the screen. Look in `load_tools`, then tell the user: Settings › Connections › the computer › 🩺 says what is missing. Do not conclude for good that a tool does not exist, and do not save that as a memory: the next chat may have it.
+- A computer can also be on the USB cable (`pc-files.py --cable`, Chronicle shows “Connected by cable”). The app picks the way by itself; when the cable is pulled, a running command goes on. If it does not connect, `pc-files.py --cable-check` on the computer says why.
+- An older `pc-files.py` is updated by the user only: Settings › Connections › Files on my PC › Update it. There is no tool for it; do not replace the script yourself.
 - `pc_screen` positions (x, y) are pixels of the LAST screenshot you were shown, which is smaller than the screen. After a scroll, a new window or a `read`, old positions are wrong. Words (`target`) do not have this problem.
 - `read` gets names from the program itself. Games, drawings and some old programs give few or none: use `ocr: true` or a screenshot. It shows the window in front only, so if the wrong window answers, bring yours to the front first.
 - `steps` stops at the first step that fails and says which one. Go on from there; do not run the whole list again.
 - `pc_shell` on Windows runs cmd, not PowerShell, and nothing can be typed into a running command. A program that asks a question hangs: use its "yes" option.
 - `pc_write` and `pc_edit` keep one earlier version as `<file>.bak`; the next change replaces it.
+- `pc_write` with `from_phone` sends a file of the linked phone folder in pieces (735): it appears on the computer only when all of it is there and compares equal; until then `….pc-files-….part` lies beside its place, and goes when it fails or nothing comes for 10 minutes. "Not known whether it was saved": the connection ended while the computer compared it. The same call again asks first what became of it, and never sends over a file that is the same already.
 
 ## Sound files
 
@@ -166,11 +169,11 @@ The browser can block ads, trackers and cookie notices (the user's setting). A r
 
 ## The app in the background
 
-The app asks Android to keep it alive while a reply runs, and the page goes on while it is minimized. Many phones still freeze or stop apps to save battery (often the maker's own battery manager), and then everything waits, your tool calls too, until the user opens the app. Signs: a call took minutes longer than its work, or a wait ended far too late. `doctor` says whether the app was frozen or the phone slept.
+The app asks Android to keep it alive while a reply runs, and the page goes on while it is minimized. Many phones still freeze or stop apps to save battery (often the maker's own battery manager), and then everything waits, your tool calls too, until the user opens the app. Signs: a call took minutes longer than its work, or a wait ended far too late. `doctor` says whether the app was frozen or the phone slept. While you work the phone is kept awake (the user can switch that off; not at 15% battery or less, not while you wait for an answer, not for a job that printed nothing for an hour).
 - After such a gap, look at the state again before you go on: a screen, a page or a job may have moved on.
 - Tell the user plainly. What helps is in the phone's battery settings (let Chronicle run in the background) and Settings › Notifications & background.
 - A long job is safer in `shell` or `pc_shell` than as many small steps: a job on the computer goes on whatever the phone does.
-- If the app was closed, resume from the files in the workspace, not from memory.
+- If the app was closed, resume from the files in the workspace, not from memory. A result that says “Outcome unknown” is a call that ran when the app was closed: look first whether it took effect (git log and the remote, the file, the list), then do it again only if it did not. The same call at once is held back a single time. The app no longer knows the jobs that ran then.
 
 ## When something still looks wrong
 

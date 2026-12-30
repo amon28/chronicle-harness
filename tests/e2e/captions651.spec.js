@@ -252,4 +252,49 @@ test.describe('the tile and the kept text (decision 654)', () => {
     await app.locator('#asr-hist .menu-item').last().click();
     await expect(app.locator('#asr-out')).toHaveText('Hello there.\n\nIt rained.');
   });
+
+  for (const [name, to, want] of [
+    ['switched off', '', { to: 'German', text: ['[German: 一]', '[German: 二]', '[German: 三]', '[German: 四]'] }],
+    ['changed', 'French', { to: 'French', text: ['[German: 一]', '[French: 二]', '[French: 三]', '[French: 四]'] }],
+  ])
+    for (const reopened of to ? [false] : [false, true])
+      test(`a translation made is still in the kept text after the language was ${name}${reopened ? ' and the app opened anew' : ''}`, async ({ app }) => {
+        await app.route('**/chat/completions', async (route) => {
+          const m = route.request().postDataJSON().messages;
+          const ev = (o) => `data: ${JSON.stringify(o)}\n\n`;
+          await route.fulfill({ contentType: 'text/event-stream', body: ev({ choices: [{ delta: { content: `[${m[0].content.match(/the (.+?) subtitles/)[1]}: ${m.at(-1).content}]` } }] }) + ev({ choices: [{ delta: {}, finish_reason: 'stop' }] }) + 'data: [DONE]\n\n' }).catch(() => {});
+        });
+        await start(app);
+        await app.click('#cap-save');
+        await app.selectOption('#cap-to', 'German');
+        await fakeCall(app, 'turn', 'on');
+        const all = ['一', '二', '三', '四'];
+        for (let i = 1; i <= all.length; i++) {
+          await fakeCall(app, 'say', all.slice(0, i), { heard: 30 });
+          await expect(app.locator('#cap-out p b')).toHaveCount(i);
+        }
+        await app.selectOption('#cap-to', to);
+        await expect(app.locator('#cap-out p b')).toHaveCount(to ? 3 : 0); // the page and the box show the new one alone
+        if (reopened) {
+          // the service goes on while the page is a new one; it still has the lines with what they were translated to
+          await expect.poll(() => app.evaluate(() => new Promise((ok) => { const q = indexedDB.open('chronicle'); q.onsuccess = () => { const r = q.result.transaction('kv').objectStore('kv').get('settings'); r.onsuccess = () => (q.result.close(), ok(r.result?.prefs?.capToWas)); }; }))).toBe('German');
+          await app.addInitScript((all) => {
+            const c = globalThis.__ocmCaptions;
+            const st = { supported: true, overlay: true, phase: 'on', heard: 30, count: all.length, began: 1700000000009, kept: false };
+            c.status = async () => ({ ...st });
+            c.lines = async ({ from }) => ({ first: 0, count: all.length, lines: all.map((text, n) => ({ n, start: n, end: n + 1, language: 'Japanese', text, of: text, out: `[German: ${text}]` })).filter((l) => l.n >= from) });
+            const fns = [];
+            c.addListener = async (ev, fn) => void fns.push(fn);
+            c.turn = () => (Object.assign(st, { phase: 'off' }), fns.forEach((f) => f({ ...st })));
+          }, all);
+          await app.reload();
+          await app.waitForSelector('body[data-ready="1"]');
+        }
+        await fakeCall(app, 'turn', 'off');
+        const saved = () =>
+          app.evaluate(() => new Promise((ok) => { const q = indexedDB.open('chronicle'); q.onsuccess = () => { const r = q.result.transaction('kv').objectStore('kv').getAll(IDBKeyRange.bound('asr:cap-', 'asr:cap-\uffff')); r.onsuccess = () => (q.result.close(), ok(r.result.find((x) => x.done) || null)); }; }));
+        await expect.poll(async () => !!(await saved())).toBe(true);
+        const t = (await saved()).translation;
+        expect({ to: t?.to, text: t?.pieces.map((p) => p.text) }).toEqual(want);
+      });
 });

@@ -3,8 +3,9 @@
 // for its terms to be accepted, and picks here once.
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { speechPieces } from './elevenlabs.js';
-import { delivery, sentences } from './neuact.js';
-import { cleanLift, liftsIn } from './neulift.js';
+import { delivery, sentences, stronger, wayOf } from './neuact.js';
+import { cleanLift, inlineLifts, liftsIn } from './neulift.js';
+import { modelAnswered, modelAsked, modelFreed, modelIn } from './modellog.js';
 
 export const NEUTTS = 'neutts';
 export const NEUTTS_LABEL = 'NeuTTS Mini 1 (on this phone, offline)';
@@ -144,6 +145,13 @@ export const neuHow = (voice) => JSON.stringify([tuneOf(voice), cleanLift(lifts(
 /** Are the words acted out (decision 658)? */
 export const setNeuAct = (fn) => (act = fn);
 
+/** The voice, or its recording in this manner, and what is set for it times what the words ask for. */
+function pieceHow(voice, manner, how, t) {
+  const other = manner && clones.find((c) => c.name === voice)?.manners.find((m) => m.manner === manner); // also one made anew in the voice's own manner
+  const o = { voice: other ? other.name : voice, detail: t.fine ? FINE : 1, takes: t.best ? TAKES : 1 };
+  for (const { id, min, max } of NEU_TUNE) o[id] = Math.round(Math.max(Math.min(min, 1), Math.min(max, (t[id] || 1) * (how[id] || 1))) * 1000) / 1000;
+  return o;
+}
 /**
  * What the engine is asked to say, in order: [{ text, voice, live, rhythm, like, pace, pauses, detail, takes, lifts? }].
  * mood: what the reply they are from shows. A cloned voice says each stretch in the recording whose manner fits it.
@@ -153,18 +161,52 @@ export function neuPlan(text, picked, who, { mood = '', expressions = [] } = {})
   const up = lifts()?.[picked || NEU_VOICES[0].name];
   // a word can only be raised once the piece it is in is made: short pieces, so that nobody waits long for the first
   const whole = t.best || Object.keys(cleanLift(up)).some((k) => k !== 'up');
-  const me = clones.find((c) => c.name === who.voice);
-  const round = (x) => Math.round(x * 1000) / 1000;
   const parts = act() ? delivery(text, { mood, expressions }) : [{ text, how: {} }];
   return parts.flatMap(({ text: words, manner, how }) => {
-    const other = manner && me && me.manners.find((m) => m.manner === manner); // also one made anew in the voice's own manner
-    const o = { voice: other ? other.name : who.voice, detail: t.fine ? FINE : 1, takes: t.best ? TAKES : 1 };
-    for (const { id, min, max } of NEU_TUNE) o[id] = round(Math.max(Math.min(min, 1), Math.min(max, (t[id] || 1) * (how[id] || 1))));
+    const o = pieceHow(who.voice, manner, how, t);
     return (whole ? takePieces : neuPieces)(words, who.lang, o.pace).map((p) => {
       const l = liftsIn(p, up, who.lang);
       return { text: p, ...o, ...(l.length ? { lifts: l } : {}) };
     });
   });
+}
+
+/**
+ * A script of the Voice Studio (decision 664): what readScript() made of it → [{ piece, lang, gain, pause }], each made by
+ * itself. A manner that was asked for holds for its whole part; without one the words tell, as in reading aloud.
+ */
+export function neuParts(parts, voice, { strong = 1, best = false } = {}) {
+  if (!parts.length) return [];
+  const who = neuVoiceFor(parts.map((p) => p.text).join(' '), voice);
+  const t = tuneOf(voice);
+  const up = lifts()?.[voice];
+  return parts.flatMap(({ text, way, pace, pause }) => {
+    const stretches = way ? [{ text, ...wayOf(way) }] : act() ? delivery(text) : [{ text, how: {} }];
+    const out = stretches.flatMap(({ text: words, manner, how }) => {
+      const h = stronger(how, strong);
+      const o = pieceHow(who.voice, manner, { ...h, pace: (h.pace || 1) * (pace || 1) }, best ? { ...t, fine: true, best: true } : t);
+      return (o.takes > 1 ? takePieces : neuPieces)(words, who.lang, o.pace)
+        .map((p) => inlineLifts(p, who.lang))
+        .filter((p) => /[\p{L}\p{N}]/u.test(p.text))
+        .map((p) => {
+          const l = liftsIn(p.text, up, who.lang, p.own);
+          return { piece: { text: p.text, ...o, ...(l.length ? { lifts: l } : {}) }, lang: who.lang, gain: way === 'soft' ? Math.round(0.75 ** strong * 100) / 100 : 1, pause: 0 };
+        });
+    });
+    if (out.length) out.at(-1).pause = pause;
+    return out;
+  });
+}
+
+// For the model log: the engine loads when it is used and goes after 5 minutes unused, both on the phone's side
+// (NeuVoicePlugin IDLE_MS). Seen from here with the next use. ms: how long the load took, 0: none was needed, null: not told
+const NEU_IDLE = 5 * 60000;
+let usedAt = 0;
+export function neuUsed(why, ms = null, at = Date.now()) {
+  if (modelIn('voice') && at - usedAt >= NEU_IDLE) modelFreed('voice', 'not used for 5 minutes', usedAt + NEU_IDLE);
+  const asked = modelAsked({ kind: 'voice', model: 'NeuTTS Mini 1', why });
+  modelAnswered(asked, ms == null ? {} : { loadLog: ms > 0 ? { at, ms } : {} });
+  usedAt = Date.now();
 }
 
 let on = null; // what is said now: { id, onEnd, onFail, onHeld }
@@ -178,6 +220,7 @@ Neu?.addListener?.('neuHeld', (e) => {
   on.onHeld?.();
 });
 Neu?.addListener?.('neuDone', (e) => {
+  if (e.loadMs >= 0) neuUsed('words said aloud', e.loadMs, on?.id === e.id ? on.at : undefined);
   if (e.firstMs >= 0) last = { loadMs: e.loadMs || 0, firstMs: e.firstMs, makeMs: e.makeMs, soundMs: e.soundMs, takes: e.takes || 1, best: !!on?.best, lifts: e.lifts || 0, lifted: e.lifted || 0 };
   if (on?.id !== e.id) return;
   const me = on;
@@ -193,7 +236,7 @@ Neu?.addListener?.('neuDone', (e) => {
  * next: { text, voice, mood, expressions } said after this, got ready while this is heard.
  */
 export function neuSpeak(text, { voice, rate = 1, mood = '', expressions, patience = PATIENCE, next, onEnd, onFail, onHeld }) {
-  const me = { id: `n${++seq}`, onEnd, onFail, onHeld };
+  const me = { id: `n${++seq}`, at: Date.now(), onEnd, onFail, onHeld };
   on = me;
   const fail = (e) => {
     if (on !== me) return;
@@ -227,12 +270,13 @@ export function neuSpeak(text, { voice, rate = 1, mood = '', expressions, patien
 
 /** The model is loaded before its first word is needed: a conversation begins. */
 export const neuWarm = (voice) =>
-  neuStatus().then((s) => s.ready && Neu.warm({ voice: isNeuVoice(voice) ? voice : NEU_VOICES[0].name })).catch(() => {});
+  neuStatus().then((s) => s.ready && Neu.warm({ voice: isNeuVoice(voice) ? voice : NEU_VOICES[0].name }).then(() => neuUsed('a conversation began, ahead of the first words'))).catch(() => {});
 
 /** A voice from a recording: { label, lang, said, data (base64 of 16-bit samples), rate, manner, of?: the voice it is another manner of } → { name, warnings } */
 export async function neuMake(o) {
   const id = `my-${[...crypto.getRandomValues(new Uint8Array(10))].map((b) => (b % 36).toString(36)).join('')}`;
   const { warnings = 0 } = await Neu.makeVoice({ id, ...o });
+  neuUsed('a voice made from a recording');
   await neuStatus(true);
   return { name: id, warnings };
 }
@@ -246,7 +290,9 @@ export async function neuDrop(name) {
 export async function neuClip(text, voice, { mood = '', expressions } = {}) {
   if (!(await neuStatus()).ready) throw new Error(NEED);
   const who = neuVoiceFor(text, voice);
-  return (await Neu.clip({ ...who, pieces: neuPlan(text, voice, who, { mood, expressions }) })).data;
+  const { data } = await Neu.clip({ ...who, pieces: neuPlan(text, voice, who, { mood, expressions }) });
+  neuUsed('words made into a sound file');
+  return data;
 }
 
 /** "First sound after 0.08 s · 4.2 s of speech made in 0.5 s (8.4× faster than it is said) · the model loaded in 0.3 s before" */

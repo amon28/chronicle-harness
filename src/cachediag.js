@@ -2,6 +2,7 @@
 // then the system prompt, then the messages in order – and reuse it while the next request starts the same way. This
 // compares a request with the one before it from the same chat and says where they first differ, so a prompt that
 // changes its start every turn (and pays for the whole history again) shows up in the prompt inspector.
+
 /** A quick 32-bit FNV-1a hash of a string (not for security: only to tell two prompts apart). */
 function fnv1a(s) {
   let x = 0x811c9dc5;
@@ -24,7 +25,20 @@ function hashText(s) {
   }
   return v;
 }
-const msgHash = (m) => fnv1a(`${m.role}\u0000${typeof m.content === 'string' ? hashText(m.content) : h(m.content)}\u0000${m.tool_calls ? JSON.stringify(m.tool_calls) : ''}\u0000${m.tool_call_id || ''}`);
+
+// Pictures go out again as base64 on every step too. They are told apart by their length and three pieces, not by all
+// of their characters: two pictures alike in all of that would count as the same, which only this one line could show.
+// Not through hashText: its map would keep pictures in memory that the chat has deleted (decision 518).
+const PIECE = 256;
+function hashPicture(s) {
+  const mid = (s.length - PIECE) >> 1;
+  return `${fnv1a(s.slice(0, PIECE) + s.slice(mid, mid + PIECE) + s.slice(-PIECE))}:${s.length}`;
+}
+const shortPart = (key, v) => (typeof v !== 'string' || v.length < 4 * PIECE ? v : key === 'text' ? hashText(v) : v.startsWith('data:') ? hashPicture(v) : v);
+const hashList = (list) => fnv1a(JSON.stringify(list, shortPart));
+
+const hashContent = (c) => (typeof c === 'string' ? hashText(c) : Array.isArray(c) ? hashList(c) : h(c));
+const msgHash = (m) => fnv1a(`${m.role}\u0000${hashContent(m.content)}\u0000${m.tool_calls ? JSON.stringify(m.tool_calls) : ''}\u0000${m.tool_call_id || ''}`);
 
 /** A request's shape for the comparison: a hash of its tools and of each message (the first system one is "system"). */
 export function requestShape(req) {

@@ -78,12 +78,12 @@ public class GenerationService extends Service {
         }
         if (say != null && say.hasExtra("short")) {
             LiveUpdate.ask(b, Build.VERSION.SDK_INT, say.getStringExtra("short"), say.getIntExtra("progress", -1));
-            // swiped away: a progress that goes on must not bring it back every two seconds (decision 610)
-            Intent gone = new Intent(ctx, NotifActionReceiver.class);
-            gone.putExtra("kind", "work");
-            gone.putExtra("action", "gone");
-            b.setDeleteIntent(PendingIntent.getBroadcast(ctx, ID_WORK + 2, gone, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
         }
+        // swiped away (Android 14 and newer let you): what goes on must not bring it back with its next number (decision 610)
+        Intent gone = new Intent(ctx, NotifActionReceiver.class);
+        gone.putExtra("kind", "work");
+        gone.putExtra("action", "gone");
+        b.setDeleteIntent(PendingIntent.getBroadcast(ctx, ID_WORK + 2, gone, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
         return b.build();
     }
 

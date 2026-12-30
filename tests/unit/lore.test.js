@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { activeLore, importLorebook } from '../../src/lore.js';
+import { activeLore, importLorebook, overLines, splitLore, steadyEntry } from '../../src/lore.js';
+import { wordAt } from '../../src/wordedge.js';
 
 const book = (entries, extra = {}) => ({ id: 'b', name: 'B', recursive: false, entries, ...extra });
 const entry = (o) => ({ enabled: true, keys: [], content: 'x', position: 'before', order: 100, ...o });
@@ -35,6 +36,18 @@ describe('activeLore', () => {
     const big = 'w'.repeat(4000);
     const r = activeLore([book([entry({ constant: true, content: big, order: 1 }), entry({ constant: true, content: big, order: 2 })], { budgetTokens: 1500 })], '');
     expect(r.before.length).toBeLessThan(8000);
+  });
+  it('says which entries started and were left out over the budget, with sizes (decision 744)', () => {
+    const e = (name, chars, o = {}) => entry({ id: name, name, keys: ['dragon'], content: 'w'.repeat(chars), ...o });
+    const small = book([e('Small', 360, { order: 1 }), e('Siege', 7200, { order: 2 }), e('Other', 9000, { keys: ['elf'], order: 3 })], { name: 'World', budgetTokens: 1500 });
+    const r = activeLore([small, book([e('Fits', 100)], { id: 'c', name: 'C' })], 'a dragon');
+    expect(r.hits.map((h) => h.entry.name)).toEqual(['Small', 'Fits']);
+    expect(r.over.map((h) => h.entry.name)).toEqual(['Siege']); // not the one that never started
+    expect(overLines(r.over)).toEqual(['Left out, over the budget: “Siege” (~2,000 tokens). The lorebook “World” sends at most 1,500 tokens at once.']);
+    expect(activeLore([small], 'nothing here').over).toEqual([]);
+    expect(overLines(undefined)).toEqual([]);
+    const many = Array.from({ length: 11 }, (_, i) => ({ book: small, entry: e('E' + i, 3600) }));
+    expect(overLines(many)[0]).toContain('“E7” (~1,000 tokens) and 3 more. The lorebook');
   });
   it('holds each book to its own budget, not the smallest one (decision 475)', () => {
     const big = 'w'.repeat(3000);
@@ -91,8 +104,10 @@ describe('matching finds what the regular expressions found', () => {
     if (!whole || /\s/.test(k)) return new RegExp(esc(k), flags).test(text);
     return new RegExp(`(^|[^\\p{L}\\p{N}_])${esc(k)}(?=$|[^\\p{L}\\p{N}_])`, flags).test(text);
   };
-  it('for letters with odd pairs, signs, spaces and every setting', () => {
-    const al = [...'aBksSéÉßẞſ_- .1İıi漢КкΣσς\u212a\u0301\n\''];
+  // (beside 漢 a word of another script stands alone since decision 718: compared with the pattern of today)
+  const now = (k, text, cs, whole) => (!whole || /\s/.test(k) ? new RegExp(esc(k), cs ? 'u' : 'iu').test(text) : wordAt(text, new RegExp(esc(k), cs ? 'gu' : 'giu')) >= 0);
+  it.each([['', plain], ['漢', now]])('for letters with odd pairs, signs, spaces and every setting %s', (more, plain) => {
+    const al = [...`aBksSéÉßẞſ_- .1İıi${more}КкΣσς\u212a\u0301\n'`];
     let seed = 11;
     const rnd = (n) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
     const word = (n) => Array.from({ length: n }, () => al[(rnd(99991) >> 3) % al.length]).join('');
@@ -105,5 +120,44 @@ describe('matching finds what the regular expressions found', () => {
       hits += got;
     }
     expect(hits).toBeGreaterThan(80);
+  });
+});
+
+describe('world info after the chat (lore-after-chat)', () => {
+  it('only an entry that nothing can turn off is steady', () => {
+    const on = (o) => steadyEntry(entry({ constant: true, ...o }));
+    expect(on({})).toBe(true);
+    expect(on({ probability: 100, sticky: 0, cooldown: 0, delay: 0, group: ' ' })).toBe(true);
+    for (const o of [{ constant: false }, { probability: 50 }, { sticky: 2 }, { cooldown: 1 }, { delay: 3 }, { group: 'weather' }]) expect(on(o)).toBe(false);
+  });
+  const hits = (list, text = 'inn bell') => activeLore([book(list)], text).hits;
+  it('steady ones stay, the others leave in their order, one at a depth is neither', () => {
+    const s = splitLore(
+      hits([
+        entry({ constant: true, content: 'S1', order: 5 }),
+        entry({ keys: ['inn'], content: 'M1', order: 1 }),
+        entry({ keys: ['bell'], content: 'M2', order: 9 }),
+        entry({ keys: ['inn'], content: 'M3', position: 'after', order: 2 }),
+        entry({ keys: ['inn'], content: 'D', position: 'depth' }),
+      ]),
+      (t) => t.toLowerCase(),
+    );
+    expect(s.before()).toEqual({ was: '[World info]\nm1\ns1\nm2', now: '[World info]\ns1' });
+    expect(s.after()).toEqual({ was: '[World info]\nm3', now: '' });
+    expect(s.late()).toBe('[World info]\nm1\nm2\nm3');
+  });
+  it('each text goes through the macros once', () => {
+    let n = 0;
+    const s = splitLore(hits([entry({ constant: true, content: 'S' }), entry({ keys: ['inn'], content: 'M' })]), (t) => (n++, t));
+    s.before();
+    s.after();
+    s.late();
+    expect(n).toBe(2);
+  });
+  it('nothing that comes and goes: nothing leaves', () => {
+    const s = splitLore(hits([entry({ constant: true, content: 'S' })]));
+    expect(s.before()).toEqual({ was: '[World info]\nS', now: '[World info]\nS' });
+    expect(s.after()).toEqual({ was: '', now: '' });
+    expect(s.late()).toBe('');
   });
 });

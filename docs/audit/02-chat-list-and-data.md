@@ -1,12 +1,12 @@
 # 02. The chat list and the user's data
-Tested: 24 December 2026, on the app as of decision 649 (the code lines named below are of that day). What stands under Findings was fixed in decision 650; “odd” rows are as they were, unless they say fixed.
+Tested: 24 December 2026, on the app as of decision 649 (the code lines named below are of that day), and again on 28 December what changed since (rows 43 to 68, findings G1 to G11, decision 720). What stands under Findings was fixed in decision 650; “odd” rows are as they were, unless they say fixed.
 
 Files: src/app/chatlist.js, src/app/chatmove-ui.js, src/app/storage-ui.js, src/app/autobackup.js, src/app/lock-ui.js, src/app/recap-ui.js, src/app/share-ui.js, src/app/widgets-ui.js, src/app/upkeep-ui.js, src/app/needsyou.js, src/app/settings.js (backup, restore, delete all), src/app/extras.js (tidy, update check), src/app/personas-ui.js (hold menu), src/store.js, src/backup.js, src/backupzip.js, src/chatexport.js, src/movedata.js, src/tempchats.js, src/privatechat.js, src/picfind.js
 
 ## What each thing does
 | Control | Where | What it does |
 |---|---|---|
-| 💬 Chats, 🎭 Roleplay tabs | side menu | Switch the list's side; each keeps its scroll and model; count and dot on the tab |
+| 💬 Chats, 🎭 Roleplay tabs | side menu | Go to that side, to the chat that was open there as you left it (750); each keeps its scroll and model; count and dot on the tab |
 | `drawer-new` | side menu | New chat or roleplay (keeps the old chat's draft) |
 | `drawer-temp` | side menu | New temporary chat: never saved, gone with its files when left |
 | `conv-search` | side menu | Searches titles and words of all chats (both sides, archived too); locked chats by list name only; with smart memory also "in other words" |
@@ -16,6 +16,7 @@ Files: src/app/chatlist.js, src/app/chatmove-ui.js, src/app/storage-ui.js, src/a
 | chat row / its ⋮ | side menu | Open the chat / short chat menu |
 | marks ❓ spinner blue dot 📌 🌿 ↗ 🔒 | side menu | Asks you, writing, new reply, pinned, fork, started by the assistant, locked |
 | "Archived (n)" | side menu | Show or hide archived chats |
+| "Show all (n)" / "Show less" | side menu, an open folder and Archived | The rest of its chats right there / back to the newest 5 and the folder's name (decision 749) |
 | `needs-btn` | side menu | Chats waiting for you; one opens at once, more give a list with "Mark all as seen" |
 | `open-wsm`, `open-marks`, `open-personas`, `open-memory`, `open-settings` | side menu | Open Workspace files, Bookmarks, Personas, Memory, Settings |
 | usage cards, History, Console | side menu | Usage meters; tap the title to fold |
@@ -73,13 +74,13 @@ Files: src/app/chatlist.js, src/app/chatmove-ui.js, src/app/storage-ui.js, src/a
 | 11 | Import zip | Same zip twice | held (two new copies, as meant: nothing written over) | tried here; read `src/chatexport.js:184` |
 | 12 | Import zip | Cut-off zip; a backup zip given to Restore that is not one | held | tried here |
 | 13 | Folders | Blank name, emoji and HTML in name, delete while its chat is writing | held (chat and reply stay, out of the folder) | tried here; test `folders.spec.js:5` |
-| 14 | Temporary chat | Its menu, rename, search, saved list | held. odd: "Fork this chat" makes a saved copy | tried here; test `temp588.spec.js:24` |
+| 14 | Temporary chat | Its menu, rename, search, saved list | held. fixed (709); was odd: "Fork this chat" makes a saved copy | tried here; test `temp588.spec.js:24` |
 | 15 | Backup, recap, widget, export units | Existing unit files for backup, chat export, recap, widgets, move, folders, pictures, private | held (132 passed) | run here |
 | 16 | Keys in backup | withoutSecrets against splitSecrets list | held | read `src/backup.js:21`; test `backupsecrets.test.js` |
 | 17 | Locked chat leaks | Search, semantic search, bookmarks, export list, needs list, recap, widget, share shortcuts, storage rows | held | read `src/app/chatlist.js:596`, `marks-ui.js:23`, `engine.js:3289`, `chatmove-ui.js:136` |
 | 18 | Storage delete of a locked chat | Without fingerprint | odd: allowed (decision 610 says so for files; the whole chat row does it too) | read `src/app/storage-ui.js:437` |
-| 19 | Storage move of a chat | What is lost | odd: scheduled tasks, pin and folder are not in the file, then the chat is deleted; moved files cannot be imported back with the chat | read `src/chatexport.js:22`, `storage-ui.js:239` |
-| 20 | Delete all chats | A notification with a chat's words still up | odd: not cleared (one deleted chat clears it) | read `src/app/settings.js:1381` vs `chatlist.js:1437` |
+| 19 | Storage move of a chat | What is lost | fixed (709); was odd: scheduled tasks, pin and folder are not in the file, then the chat is deleted; moved files cannot be imported back with the chat | read `src/chatexport.js:22`, `storage-ui.js:239` |
+| 20 | Delete all chats | A notification with a chat's words still up | fixed (709); was odd: not cleared (one deleted chat clears it) | read `src/app/settings.js:1381` vs `chatlist.js:1437` |
 | 21 | Automatic backup | Two backups in one minute, second fails half way | odd: same file name, so the first good one is removed (very rare) | read `src/app/autobackup.js:21`, `src/phonefolder.js:124` |
 | 22 | Chat delete, pin, archive, rename | Current chat, unsaved chat, locked chat | held | read `src/app/chatlist.js:1400-1470`; tests `stress-chatlist.spec.js`, `storage.spec.js:122` (read, not run) |
 | 23 | App lock, fingerprint, widgets, share from a real app, SD card move, Linux home export/import | | not tried (needs a real phone) | |
@@ -94,14 +95,40 @@ Files: src/app/chatlist.js, src/app/chatmove-ui.js, src/app/storage-ui.js, src/a
 | 32 | 360x640, XL text, light | drawer, chat menu, new folder, folder menu, recap, data page, export picker, restore, storage | held (only passing cover by a sticky header or a toast) | tried here |
 | 33 | Lock | deep link (= notification tap), talk link, drawer, search, "Open the original" from a fork: all with the prompt refused | held: no words shown, it asks | tried here |
 | 34 | Storage: move a chat | chat with files that have git history | BROKE, fixed (F12) | test "git history" |
-| 35 | Storage: delete a chat row | what goes beyond the note: living lorebook, git history, agent session, notification, a locked chat's history pictures | odd: note says "the chat, its files and its own memories" | read `src/app/chatlist.js:1439-1455` |
-| 36 | Storage: delete "Chat files" | a workspace other chats also work in | odd: row is named after the owner only, note "the chat itself stays"; the other chats lose the files | read `src/app/storage-ui.js:441-445` |
-| 37 | Storage: delete a model | what the model list warns (vision/helper models stop working) is not said here | odd | read `src/app/models-ui.js:287-291`, storage confirm |
+| 35 | Storage: delete a chat row | what goes beyond the note: living lorebook, git history, agent session, notification, a locked chat's history pictures | fixed (709); was odd: note says "the chat, its files and its own memories" | read `src/app/chatlist.js:1439-1455` |
+| 36 | Storage: delete "Chat files" | a workspace other chats also work in | fixed (709); was odd: row is named after the owner only, note "the chat itself stays"; the other chats lose the files | read `src/app/storage-ui.js:441-445` |
+| 37 | Storage: delete a model | what the model list warns (vision/helper models stop working) is not said here | fixed (709); was odd | read `src/app/models-ui.js:287-291`, storage confirm |
 | 38 | Storage: Remove Linux, art, picture history, caches | confirm / note against code | held: says what goes (LoRAs and agent session rows not re-read) | read |
 | 39 | Storage-move odd (F-first-round) | tasks, pin, folder not in the copy; files not imported back | on purpose: decision 516 promises only the chat imports back and files are copied | read DECISIONS 516 |
 | 40 | Fork of a temporary chat | makes a saved chat | on purpose (engine.js comment), your own tap | read |
-| 41 | Delete all chats | waiting question notification stays | odd: no promise found in DECISIONS | read |
+| 41 | Delete all chats | waiting question notification stays | fixed (709); was odd: no promise found in DECISIONS | read |
 | 42 | SillyTavern export of a retried reply | current swipe slot | held: keepShown fills it after retry and edit | read only |
+| 43 | Delete chat | the database refuses (a full phone ends that too); then write on in it | BROKE, fixed (G1) | tried here |
+| 44 | Delete all chats | the same | BROKE, fixed (G1) | tried here |
+| 45 | Delete chat | the same, while its reply is written | kept with what the reply had said (G1) | tried here |
+| 46 | New chat | does not fit on the phone, then another chat is opened | BROKE, fixed (G2) | tried here |
+| 47 | Temporary chat | Keep, and it does not fit | held (it is said that it could not be saved) | tried here |
+| 48 | Chat list | a long chat tapped right after the start, then another one or New chat | BROKE, fixed (G3) | tried here |
+| 49 | Import chat .json, .jsonl | a time that is none | BROKE, fixed (G4) | tried here |
+| 50 | Export, fork | while the last reply is written again | BROKE, fixed (G5) | tried here |
+| 51 | Export, fork | while a cut reply without older versions is being continued | odd: that reply is left out of the copy | read `src/versions.js` settledMessages |
+| 52 | Scheduled task | daily at 02:30, the night the clocks go forward | BROKE, fixed (G6) | tried here (vitest) |
+| 53 | Scheduled task | its chat deleted while it is being shortened for the task | held (no reply asked for) | tried here |
+| 54 | Share | pictures together with a video or a recording | BROKE, fixed (G7) | tried here |
+| 55 | Share | several recordings | the first is opened, the others are named now (G7) | read |
+| 56 | Share | starts the app; into the open chat while it writes | held | tried here |
+| 57 | Lock | what open sheets show of a locked chat after the app is left | BROKE, fixed (G8) | tried here |
+| 58 | Two chats writing | rename, archive, pin, move or fork one of them | held | tried here (tests removed after they passed) |
+| 59 | Import a chat file | while another chat writes | held | tried here (test removed after it passed) |
+| 60 | Search | more than 80 chats found | odd: the header counts all, 80 are listed | read `src/app/chatlist.js` |
+| 61 | Search | accents, Korean, `İ` before the word | not tried, read only | |
+| 62 | Delete all chats | refused, with a new or a temporary chat open that is not in the list; then write there | BROKE, fixed (G9) | tried here |
+| 63 | Delete chat, Delete all | refused: the draft, waiting words, search index, a half-written reply | BROKE, fixed (G9) | tried here; a locked chat's pictures, the Claude Code session and git history read only |
+| 64 | /best | one of the copies cannot be deleted | BROKE, fixed (G9) | tried here |
+| 65 | Delete chat | while its picture is put away for a save, or its messages are being read | BROKE, fixed (G10) | tried here |
+| 66 | Fork | while an older version you went back to is retried; while a cut reply with older versions is continued | BROKE, fixed (G11) | tried here |
+| 67 | Chat with impossible times that is on the phone already | open it, swipe to a version with such messages | BROKE, fixed (G4) | tried here |
+| 68 | Scheduled task | first set for 02:30 on the day that does not have it | BROKE, fixed (G6) | tried here (vitest) |
 
 ## Findings
 ### F1. "Replace everything" that fails part of the way deletes the chats and files that were on the phone
@@ -207,6 +234,20 @@ Cause: `chatlist.js:410-417` marks it cut; `engine.js` continueIn does not exclu
 Severity: medium (data lost after a "move"). Confirmed.
 Cause: `storage-ui.js` copyOut writes the chat export and the files only (git is LOCAL_ONLY); then deleteChat removes `gitData` (`chatlist.js:1448`), which decision 511 says is kept for good and in exports. The chat's Claude Code session folder is also removed and not copied (read only). Fix: copy the history with the files, or say it in the question. Test: "git history".
 
+### Found again, 28 December (all fixed in decision 720, each with a test that failed first: `tests/e2e/data720.spec.js`, `tests/e2e/locked720.spec.js`, `tests/e2e/refused720.spec.js`, `tests/unit/data720.test.js`)
+- **G1. A chat that could not be deleted was never saved again** (high). On a full phone the database can refuse a delete. The chat stayed in the list and nothing was said, but it was marked as deleted, so everything written in it later was gone at the next start. The same for “Delete all chats”. Now it is said, and the chats are ordinary ones again (`chatlist.js` removeOrKeep).
+- **G2. A new chat that did not fit on the phone vanished when you opened another one** (high). It stays in the list now and is saved when there is room, as after a delete (`chatlist.js` notSaved). It is only in memory until then: closing the app loses it (the message says that your last changes could not be saved).
+- **G3. A long chat opened over the one you tapped after it** (medium). Its messages were still being read. The last tap counts now.
+- **G4. A damaged or hand-made chat file with an impossible time no longer keeps the chat list from opening** (high).
+- **G5. An export or a fork while the last reply is written again left out its earlier version and every later message kept with it** (medium).
+- **G6. A daily task at 02:30 ran at 03:30 for good after the clocks went forward** (low). It goes back to its own time the day after.
+- **G7. Pictures and files shared together with a video or a recording were dropped without a word** (medium).
+- **G8. When the app is left, a locked chat's tasks and its real name are hidden on open sheets too** (medium, private words).
+- **G9. A delete that was refused had already taken what was the chat's own** (high; found by the review). Its draft, waiting words, search index and session went before the chat did, a reply it was writing was not saved, a chat open but not in the list stayed marked as deleted, and /best left a chat in the list whose words were never saved. All that goes only after the chat is gone now.
+- **G10. A deleted chat came back** (high, rare, older than 720). A save that waited for a picture, or for the chat's messages to be read, wrote it again after the delete. Each looks once more now before it writes.
+- **G11. A fork or an export took another version of the last reply than the one that was shown** (medium).
+
 ## Not covered
+- 28 December: deleting a workspace that chats use, bringing in very large files, and Android's own code were read at most; Storage › Move, the lost-database notice and the automatic backups are in decision 717.
 - Second round: huge export files; damaged .zip with files and .jsonl beyond round one; recap Stop, Retry failures and locked chats' words in an older recap (lock dialog does not mention recaps); export and backup of very large chats; widgets, needs-you, notifications and error log with a locked chat (read only); share into app and timing of coming back (native); folder rename to an existing name (read: no check, imports use the first); drag while the list refreshes; hold menu, tidy and share sheets at 360x640; LoRA and agent-session delete rows. There are no bulk actions with Undo in this area.
 - Native Android code is read only; nothing was run on a phone.

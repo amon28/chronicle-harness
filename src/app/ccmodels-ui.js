@@ -5,7 +5,7 @@
 import { $, chatPersona, convIsRp, el, hooks, isGroup, pref, state, toast } from './core.js';
 import { cache, saveSettings } from '../store.js';
 import { openSheet, persist } from './chatlist.js';
-import { AGENT_ID, readStatus } from '../claudecode.js';
+import { AGENT_ID, beforeInstall, readStatus } from '../claudecode.js';
 import { canUseShell, shellStatus } from '../shell.js';
 import { readUpdate } from '../acp.js';
 import { logError } from '../errorlog.js';
@@ -14,7 +14,8 @@ import { activePreset, COMMON_EFFORTS } from '../rppresets.js';
 import { ccTaskInfo } from '../cctask.js';
 import { CODEX_COMMANDS, CODEX_ID } from '../codex.js';
 import { agentOfModel, phoneAgent } from '../phoneagents.js';
-import { CC_SECTION, ccModelEntries, ccModelFor, mergeModelCache, nextReset, parseUsageAnswer, readConfig, resetSinceAsked, routeToClaudeCode, usageNow, usageSummary } from '../ccmodels.js';
+import { agentEnv } from '../agentkeys.js';
+import { CC_SECTION, ccModelEntries, ccModelFor, ccNameOf, keptModels, mergeModelCache, nextReset, quietIn, quietText, parseUsageAnswer, readConfig, resetSinceAsked, routeToClaudeCode, usageNow, usageSummary } from '../ccmodels.js';
 
 const USAGE_FRESH = 4 * 60 * 1000; // a background refresh at most this often
 const MODELS_FRESH = 12 * 60 * 60 * 1000; // the plan's model list is asked again after this
@@ -49,23 +50,34 @@ hooks.presetAgentName = (conv = state.current) => {
 };
 
 hooks.ccStatusSeen = (st) => {
-  if (!st || st.unavailable) return;
+  if (!st?.answered || st.unavailable) return; // no answer (Linux busy): what is known stays
   // another Claude Code than the list came from (updated here or in the terminal): its models are asked for again at the
   // next look, not after half a day (decision 560)
   const before = ready()?.claude;
   if (before && st.claude && before !== st.claude && modelCache) cache('ccModels', (modelCache = { ...modelCache, at: 0 }));
-  cache('ccReady', { installed: !!st.installed, auth: st.auth || 'unknown', claude: st.claude || '', at: Date.now() });
+  // decision 736: the setting that made its list shorter is gone – asked again; none was there before either: what it left
+  // out is really gone (not a model of your plan any more), and is not kept for later
+  const quiet = st.quiet || (st.quietUnread ? ready()?.quiet : null); // settings.json could not be read: what was known stays
+  if (!quiet && !st.quietUnread && st.node && modelCache) {
+    if (ready()?.quiet) cache('ccModels', (modelCache = { ...modelCache, at: 0 }));
+    else if (modelCache.lost) {
+      const { lost, ...rest } = modelCache;
+      cache('ccModels', (modelCache = { ...rest, effort: Object.fromEntries(Object.entries(rest.effort || {}).filter(([v]) => !lost.some((m) => m.value === v))) }));
+    }
+  }
+  cache('ccReady', { installed: !!st.installed, auth: st.auth || 'unknown', claude: st.claude || '', at: Date.now(), ...(quiet ? { quiet } : {}), ...(st.installing || beforeInstall(st) ? { unsure: true } : {}) });
   if (st.installed) hooks.ccCheckUpdate?.(st.claude); // is a newer Claude Code out? (decision 248)
 };
 /**
  * Is the claude_code tool offered in this chat (decision 167)? Only from the cached status (installed and signed in –
  * nothing is asked of Linux for it), never in roleplay or group chats; Settings' switch is checked in core.js.
  */
-hooks.ccTaskInfo = (conv) => ccTaskInfo({ on: true, ready: ready(), rp: rpHere(conv), cache: modelCache });
+hooks.ccTaskInfo = (conv) => ccTaskInfo({ on: true, ready: ready(), rp: rpHere(conv), cache: modelCache && { ...modelCache, models: [...(modelCache.models || []), ...kept()] } });
 /** The adapter sent its configOptions (a session started, the model changed): keep the model list. */
 hooks.ccConfigSeen = (configOptions) => {
-  modelCache = mergeModelCache(modelCache, configOptions);
+  modelCache = mergeModelCache(modelCache, configOptions, { keep: true });
   cache('ccModels', modelCache);
+  if (modelCache.lost && !quiet()) askWhy();
   hooks.updateModelUI?.();
   if ($('#model-sheet').classList.contains('open')) hooks.renderModelList?.();
 };
@@ -78,9 +90,35 @@ const named = (m) => {
   if (m.ccValue === 'default') return { ...m, name: m.description ? `Default – ${m.description}` : 'Default', description: 'Claude Code’s choice for your plan – change it in Claude Code with /model' };
   return m;
 };
+/** The setting that makes Claude Code's list shorter ({ name, where }), when one is known to be on (decision 736). */
+function quiet() {
+  const name = quietIn(agentEnv());
+  return name ? { name, where: 'app' } : ready()?.quiet || null;
+}
+const favValues = () => (state.settings.favModels || []).filter(isCcModel).map((id) => id.slice(CC_MODEL.length));
+/** The models Claude Code offered before and leaves out because of that setting: still offered here, asked for by name. */
+const kept = () => (quiet() ? keptModels(modelCache, favValues()).map((m) => ({ ...m, kept: true, description: 'Not in Claude Code’s own list now – asked for by name' })) : []);
+/** Its list became shorter and no such setting is known: Linux is asked, once in a while. */
+let askedWhy = 0;
+function askWhy() {
+  if (!canUseShell() || Date.now() - askedWhy < 6e5) return;
+  askedWhy = Date.now();
+  readStatus()
+    .then((st) => {
+      if (!st.installed) return; // (gone, or no answer: not for this look to say)
+      hooks.ccStatusSeen(st);
+      hooks.renderModelList?.();
+    })
+    .catch(() => {});
+}
+/** It said no to a model asked for by name: not offered again until ↻. */
+hooks.ccModelRefused = (value) => {
+  if (!modelCache || modelCache.refused?.includes(value)) return;
+  cache('ccModels', (modelCache = { ...modelCache, refused: [...(modelCache.refused || []), value].slice(-20) }));
+};
 // "Default" first (it is Claude Code's own pick), then A–Z like the rest of the picker
 const entries = () =>
-  ccModelEntries(modelCache)
+  ccModelEntries(modelCache?.models?.length ? { ...modelCache, models: [...modelCache.models, ...kept()] } : modelCache)
     .map(named)
     .sort((a, b) => (a.ccValue === 'default' ? -1 : b.ccValue === 'default' ? 1 : a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })));
 /**
@@ -95,7 +133,7 @@ export function ccContext(m) {
   const minor = v[3] ? +v[3] : 0;
   return major > 4 || (major === 4 && minor >= 6) ? '1M' : '200K';
 }
-const entryFor = (value) => entries().find((m) => m.ccValue === value) || named({ ...ccModelEntries({ models: [{ value, name: value }] })[0], ...(value === 'default' ? { placeholder: true } : {}) });
+const entryFor = (value) => entries().find((m) => m.ccValue === value) || named({ ...ccModelEntries({ models: [{ value, name: modelCache?.lost?.find((m) => m.value === value)?.name || ccNameOf(value) }] })[0], ...(value === 'default' ? { placeholder: true } : {}) });
 /** The Claude Code model's window in tokens, by its name – until Claude Code reports its own (usage_update). */
 hooks.ccWindow = () => {
   const m = hooks.ccShown?.();
@@ -258,6 +296,9 @@ hooks.renderCcModels = (list, q, current) => {
     again.onclick = refreshModels;
     head.append(again);
   }
+  // decision 736: why Claude Code's list is shorter, said only when the setting that does it is known
+  const why = !q && modelCache?.models?.length && quiet();
+  if (why) notes.push(el('p', 'hint cc-note', quietText(why, kept().length)));
   list.append(head, ...notes, ...rows.map((r) => r.node));
 };
 
@@ -265,11 +306,13 @@ hooks.renderCcModels = (list, q, current) => {
 let asking = null;
 function refreshModels() {
   if (asking) return asking;
-  const before = new Set((modelCache?.models || []).map((m) => m.value));
+  const before = new Set(modelCache?.models?.length ? entries().map((m) => m.ccValue) : []);
+  if (modelCache?.refused) delete modelCache.refused;
   asking = askModels()
+    .then(() => readStatus().then((st) => st.installed && hooks.ccStatusSeen(st)).catch(() => {})) // the settings as they are now (736)
     .then(() => {
       const fresh = entries().filter((m) => !before.has(m.ccValue));
-      toast(fresh.length ? `New: ${fresh.map((m) => m.name).join(', ')}` : 'No new models from your Claude Code. A newer one may be behind an update: Settings › Account & models › Claude Code in Linux › Update', fresh.length ? 3500 : 5000);
+      toast(fresh.length ? `New: ${fresh.map((m) => m.name).join(', ')}` : quiet() ? `No new models. ${quietText(quiet(), kept().length)}` : 'No new models from your Claude Code. A newer one may be behind an update: Settings › Account & models › Claude Code in Linux › Update', fresh.length ? 3500 : 5000);
     })
     .catch((e) => toast(`Could not ask Claude Code: ${String(e?.message || e).slice(0, 200)}`, 5000))
     .finally(() => {
@@ -302,10 +345,10 @@ hooks.ccPickerOpened = () => {
     checked = true;
     lastCheck = Date.now();
     shellStatus()
-      .then((s) => (s.installed ? readStatus() : { installed: false }))
+      .then((s) => (s.installed ? readStatus() : { installed: false, answered: !!s.available }))
       .then((st) => {
         if (!st) return;
-        lastSeen = st;
+        if (st.answered) lastSeen = st;
         // gone (Linux or Claude Code really removed): no section until it is set up again; a check that could not tell
         // (Linux busy, a timeout) changes nothing
         if (st.installed === false && st.answered) cache('ccReady', null);

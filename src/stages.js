@@ -9,6 +9,7 @@ const BLOCK = /\s*<stage>([\s\S]*?)(?:<\/stage>|$)\s*/i;
 /** The reply without its <stage> block (also while it is still being written). */
 export function stripStage(text) {
   const s = String(text || '');
+  if (!s.includes('<')) return s; // (every message of a long chat comes through here when it is opened: decision 750)
   if (!/<stage>/i.test(s)) return s.replace(/\s*<[a-z]{0,5}$/i, (m) => (m.trim().length > 2 && '<stage>'.startsWith(m.trim().toLowerCase()) ? '' : m));
   return s.replace(BLOCK, '\n').trimEnd();
 }

@@ -25,7 +25,7 @@ describe('memory matching without spaces between words', () => {
     expect(selectMemories(list, '猫の餌は何がいい？', 12, null, { relevantOnly: true, base: 3 }).map((m) => m.id)).toContain('m0');
   });
   it('languages with spaces are as before', () => {
-    expect(tokenize('Alex feeds the cats and Kaffee über alles')).toEqual(['alex', 'feed', 'cat', 'kaffee', 'über', 'alle']);
+    expect(tokenize('Alex feeds the cats and Kaffee über alles')).toEqual(['alex', 'feed', 'cat', 'kaffee', 'uber', 'alle']); // without its accents, on both sides (decision 716)
     expect(tokenize('go to it')).toEqual([]);
   });
   it('an old WebView without Intl.Segmenter: pairs of characters', async () => {

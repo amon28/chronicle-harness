@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { mountSpec, syncWork, prepareShell, syncPhoneIn, syncPhoneOut, WORK, PHONE, LIMITS } from '../../src/bridge.js';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { collectShell, mountSpec, syncWork, prepareShell, syncPhoneIn, syncPhoneOut, WORK, PHONE, LIMITS } from '../../src/bridge.js';
 import { sandbox, wsPut } from '../../src/sandbox.js';
 
 const enc = (s) => new TextEncoder().encode(s);
@@ -675,7 +675,7 @@ describe('the phone folder when it cannot be bound', () => {
       const r = await runPhoneTool('phone_import', { path: 'Camera/VID_1.mp4' }, ctx);
       expect(r.ok).toBe(true);
       expect(r.result).toMatch(/In the shell now.*\n\/phone\/Camera\/VID_1\.mp4/);
-      expect(copied).toEqual([{ path: 'Camera/VID_1.mp4', dest: 'phone/c1/Camera/VID_1.mp4' }]);
+      expect(copied).toEqual([{ path: 'Camera/VID_1.mp4', dest: expect.stringMatching(/^phone\/c1\/Camera\/\.\w+\.chronicle-copy$/) }]); // under a name of its own until it is whole (734)
       expect(fs.get('shell/phone/c1/Camera/VID_1.mp4')).toBe('a long video of many bytes');
       expect(w.files['Camera/VID_1.mp4']).toBeUndefined(); // not through the workspace (memory)
       // in sync both ways now: not copied again, not offered back to the phone, no longer listed as missing
@@ -689,6 +689,267 @@ describe('the phone folder when it cannot be bound', () => {
     } finally {
       LIMITS.phoneFile = keep;
     }
+  });
+
+  describe('a save to the phone that fails', () => {
+    const folder = { uri: 'content://p', name: 'Projects' };
+    let w;
+    let dates; // path -> when the phone's file was changed
+    let fails; // the phone refuses every write
+    let mode;
+    const phone = (p, s) => ((disk[p] = enc(s)), (dates[p] = (dates[p] || 2000) + 1000));
+    const shell = (p, s) => fs.put('shell/phone/c1/' + p, s);
+    const inShell = (p) => fs.get('shell/phone/c1/' + p);
+    const ctx = () => ({ convId: 'c1', workspace: w, phone: { folder: () => folder, mode: () => mode, stage: new Map(), log: [] } });
+    const phoneStubWrites = () => {
+      globalThis.__ocmPhoneFolder.write = async ({ path, base64 }) => {
+        if (fails) {
+          if (disk[path]) dates[path] += 1000; // the old file is put back: the same bytes, a new date
+          throw new Error('Couldn\'t write: no space – the old file is back');
+        }
+        phone(path, dec(unB64(base64)));
+        return { existed: true };
+      };
+    };
+    // one command: the phone's files in, the command, what it wrote back out
+    const command = async (run = () => {}) => {
+      const before = await prepareShell({ w, ctx: ctx(), convId: 'c1', mount: { mode: 'mirror', folder, workHost: '' } });
+      run();
+      const after = await collectShell({ w, ctx: ctx(), convId: 'c1', mode: 'mirror' });
+      w.phoneState = structuredClone(w.phoneState); // as it comes back from the database
+      return { before: before.note, after: after.note };
+    };
+    beforeEach(async () => {
+      disk = {};
+      dates = {};
+      fails = false;
+      mode = 'auto';
+      w = workspace();
+      phoneStub(null);
+      const api = globalThis.__ocmPhoneFolder;
+      const list = api.list;
+      api.list = async (o) => ({ entries: (await list(o)).entries.map((e) => ({ ...e, mtime: dates[e.path] })) });
+      phoneStubWrites();
+      phone('a.txt', 'old');
+      await command();
+      expect(inShell('a.txt')).toBe('old');
+    });
+
+    it('keeps the change in the shell, says so, and saves it after the next command', async () => {
+      fails = true;
+      const first = await command(() => shell('a.txt', 'the change'));
+      expect(first.after).toMatch(/saving to the phone failed: .*no space/);
+      for (let i = 0; i < 2; i++) {
+        const again = await command();
+        expect(inShell('a.txt')).toBe('the change');
+        expect(again.before).toMatch(/not saved to the phone yet.*a\.txt/);
+        expect(again.after).toMatch(/saving to the phone failed/);
+      }
+      fails = false;
+      const r = await command();
+      expect(r.after).toMatch(/saved to the phone: a\.txt/);
+      expect(dec(disk['a.txt'])).toBe('the change');
+      expect(Object.keys(disk)).toEqual(['a.txt']);
+      // in step again: the user's next edit on the phone reaches the shell
+      phone('a.txt', 'edited on the phone');
+      const later = await command();
+      expect(inShell('a.txt')).toBe('edited on the phone');
+      expect(later.before).not.toMatch(/not saved|CONFLICT/);
+    });
+
+    it('keeps a new file too, and one that the user deleted on the phone', async () => {
+      fails = true;
+      await command(() => (shell('a.txt', 'the change'), shell('new.txt', 'made here')));
+      phone('new.txt', 'made on the phone'); // the same name, by the user
+      delete disk['a.txt'];
+      const r = await command();
+      expect(inShell('a.txt')).toBe('the change');
+      expect(inShell('new.txt')).toBe('made here');
+      expect(r.before).toMatch(/CONFLICT.*new\.txt/);
+      fails = false;
+      await command();
+      expect(Object.fromEntries(Object.entries(disk).map(([p, b]) => [p, dec(b)]))).toEqual({ 'a.txt': 'the change', 'new.txt': 'made here', 'new.conflict-other.txt': 'made on the phone' });
+    });
+
+    it('does not go over what the user wrote on the phone meanwhile: kept beside it, once', async () => {
+      fails = true;
+      await command(() => shell('a.txt', 'the change'));
+      phone('a.txt', 'edited on the phone');
+      expect((await command()).before).toMatch(/CONFLICT.*a\.txt \(the phone's version is kept as a\.conflict-other\.txt\)/);
+      expect((await command()).before).not.toMatch(/CONFLICT/);
+      fails = false;
+      await command();
+      expect(Object.fromEntries(Object.entries(disk).map(([p, b]) => [p, dec(b)]))).toEqual({ 'a.txt': 'the change', 'a.conflict-other.txt': 'edited on the phone' });
+    });
+
+    it('half of the change on the phone is no conflict', async () => {
+      fails = true;
+      await command(() => shell('a.txt', 'the change'));
+      phone('a.txt', 'the ch'); // cut short, and the old file could not be put back
+      const r = await command();
+      expect(r.before).not.toMatch(/CONFLICT/);
+      expect(inShell('a.txt')).toBe('the change');
+    });
+
+    it('a file too big to mirror that is not saved yet is not taken out of the shell', async () => {
+      const { bringIntoShell } = await import('../../src/bridge.js');
+      const api = globalThis.__ocmPhoneFolder;
+      const keep = LIMITS.phoneFile;
+      LIMITS.phoneFile = 8;
+      try {
+        phone('v.mp4', 'a long video');
+        api.copyIntoShell = async ({ path, dest }) => (fs.put('shell/' + dest, dec(disk[path])), { bytes: disk[path].length });
+        api.exportLinuxFile = async () => {
+          dates['v.mp4'] += 1000;
+          throw new Error('Could not save it: no space – the old file is back');
+        };
+        await bringIntoShell(folder, 'c1', w, 'v.mp4');
+        expect((await command(() => shell('v.mp4', 'a long video, cut'))).after).toMatch(/saving to the phone failed: v\.mp4 \(no space/);
+        await command();
+        expect(inShell('v.mp4')).toBe('a long video, cut');
+      } finally {
+        LIMITS.phoneFile = keep;
+      }
+    });
+
+    const onPhone = () => Object.fromEntries(Object.entries(disk).map(([p, b]) => [p, dec(b)]));
+
+    it('one file that cannot be saved does not stop the others; a folder that does not answer is not asked for each', async () => {
+      const api = globalThis.__ocmPhoneFolder;
+      const { list, write } = api;
+      let writes = 0;
+      api.write = async (o) => {
+        writes++;
+        if (o.path === 'a.txt') throw new Error('Couldn\'t write: the old file could not be kept');
+        return write(o);
+      };
+      const r = await command(() => ['a.txt', 'b.txt', 'c.txt'].forEach((p) => shell(p, 'new ' + p)));
+      expect(onPhone()).toEqual({ 'a.txt': 'old', 'b.txt': 'new b.txt', 'c.txt': 'new c.txt' });
+      expect(r.after).toMatch(/saved to the phone: b\.txt, c\.txt; saving to the phone failed: a\.txt \(the old file could not be kept\)/);
+      writes = 0;
+      const away = await command(() => {
+        ['b.txt', 'c.txt', 'd.txt'].forEach((p) => shell(p, 'newer'));
+        api.list = async () => {
+          throw new Error('offline');
+        };
+      });
+      expect(writes).toBe(0); // (listed first: it may have changed there while the command ran)
+      expect(away.after).toMatch(/failed: a\.txt \(.*\), b\.txt, c\.txt, d\.txt – the folder does not answer/);
+      api.list = list;
+      api.write = write;
+      await command();
+      expect(onPhone()).toEqual({ 'a.txt': 'new a.txt', 'b.txt': 'newer', 'c.txt': 'newer', 'd.txt': 'newer' });
+    });
+
+    for (const [name, change] of [['adds a line end', (t) => t.replace(/\n?$/, '\n')], ['changes it more each time', (t) => t + '#']])
+      it('a folder whose app ' + name + ': no conflict, and it is not tried for ever', async () => {
+        const { write } = globalThis.__ocmPhoneFolder;
+        let writes = 0;
+        globalThis.__ocmPhoneFolder.write = (o) => (writes++, write({ ...o, base64: b64(enc(change(dec(unB64(o.base64))))) }));
+        await command(() => shell('a.txt', 'an earlier version')); // its try does not count for the next one
+        writes = 0;
+        const notes = [await command(() => shell('a.txt', 'x\ny'))];
+        for (let i = 0; i < 5; i++) notes.push(await command());
+        expect(writes).toBe(3);
+        expect(notes[2].after).toMatch(/a\.txt \(read-back differs: .*not tried again\)/);
+        expect(JSON.stringify(notes)).not.toMatch(/CONFLICT/);
+        expect(notes[5]).toEqual({ before: expect.not.stringMatching(/a\.txt/), after: '' });
+        expect(Object.keys(disk)).toEqual(['a.txt']);
+        expect(inShell('a.txt')).toBe('x\ny'); // not what the phone made of it
+        await command(() => shell('a.txt', 'another')); // a new version is saved again
+        expect(dec(disk['a.txt'])).toMatch(/^another/);
+        phone('a.txt', 'edited on the phone');
+        await command();
+        expect(inShell('a.txt')).toMatch(/another/); // not saved whole yet: the user's edit is beside it
+        expect(inShell('a.conflict-other.txt')).toBe('edited on the phone');
+      });
+
+    it('the app closed while it saves a new file: the shell keeps all of it', async () => {
+      const { workspaces } = await import('../../src/store.js');
+      let db; // what a new start would find
+      const spies = ['put', 'putChanged'].map((m) => vi.spyOn(workspaces, m).mockImplementation(async (x) => void (db = structuredClone(x.phoneState))));
+      try {
+        let then;
+        globalThis.__ocmPhoneFolder.write = async ({ path, base64 }) => {
+          then ||= structuredClone(db);
+          phone(path, dec(unB64(base64)).slice(0, 7)); // half of it, and nothing more is run
+          throw new Error('closed');
+        };
+        await command(() => shell('new.txt', 'made here, all of it'));
+        w.phoneState = then;
+        phoneStubWrites();
+        await command();
+        expect(inShell('new.txt')).toBe('made here, all of it');
+        expect(onPhone()['new.txt']).toBe('made here, all of it');
+        expect(Object.keys(disk)).toEqual(['a.txt', 'new.txt']);
+      } finally {
+        spies.forEach((x) => x.mockRestore());
+      }
+    });
+
+    it('what could not be looked at before the command is not saved over', async () => {
+      const api = globalThis.__ocmPhoneFolder;
+      for (const call of ['list', 'read']) {
+        fails = true;
+        await command(() => shell('a.txt', 'the change ' + call));
+        fails = false;
+        phone('a.txt', 'by the user ' + call);
+        const real = api[call];
+        api[call] = async () => {
+          throw new Error('offline');
+        };
+        const r = await command(() => (api[call] = real)); // it answers again after the command
+        expect(r.after).toMatch(/not saved yet, .*: a\.txt/);
+        expect(dec(disk['a.txt'])).toBe('by the user ' + call);
+        expect((await command()).before).toMatch(/CONFLICT/);
+        expect(Object.values(onPhone())).toEqual(expect.arrayContaining(['the change ' + call, 'by the user ' + call]));
+      }
+    });
+
+    it('a record from before the hashes makes no false conflict', async () => {
+      for (const o of Object.values(w.phoneState.out)) delete o.hash;
+      fails = true;
+      await command(() => shell('a.txt', 'the change'));
+      expect((await command()).before).toMatch(/not saved to the phone yet.*a\.txt/);
+      expect(inShell('a.conflict-other.txt')).toBeUndefined();
+    });
+
+    it('with 99 conflict copies nothing is written over any more', async () => {
+      fails = true;
+      await command(() => shell('a.txt', 'the change'));
+      const names = Array.from({ length: 99 }, (_, i) => `a.conflict-other${i ? '-' + (i + 1) : ''}.txt`);
+      for (const n of names) shell(n, n);
+      phone('a.txt', 'by the user');
+      fails = false;
+      for (let i = 0; i < 2; i++) {
+        const r = await command();
+        expect(r.before).toMatch(/CONFLICT.*a\.txt \(it has 99 conflict copies already/);
+        expect(names.map(inShell)).toEqual(names);
+        expect(dec(disk['a.txt'])).toBe('by the user');
+        expect(inShell('a.txt')).toBe('the change');
+      }
+      fs.files.delete('/data/shell/phone/c1/' + names[5]); // the user makes room
+      delete disk[names[5]];
+      await command(); // the old copy's name is given free
+      await command();
+      expect(dec(disk['a.txt'])).toBe('the change');
+      expect(dec(disk[names[5]])).toBe('by the user');
+    });
+
+    it('in a read-only folder the phone still counts; a save that fails after it was opened keeps the change', async () => {
+      mode = 'readonly';
+      const r = await command(() => shell('a.txt', 'the change'));
+      expect(r.after).toMatch(/read-only: a\.txt/);
+      phone('a.txt', 'edited on the phone');
+      await command();
+      expect(inShell('a.txt')).toBe('edited on the phone');
+      await command(() => shell('a.txt', 'another change'));
+      mode = 'auto';
+      fails = true;
+      await command();
+      await command();
+      expect(inShell('a.txt')).toBe('another change');
+    });
   });
 
   it('removes a file from /phone when it was deleted on the phone', async () => {

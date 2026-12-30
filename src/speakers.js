@@ -23,10 +23,11 @@ function quotesOf(p) {
   const out = [];
   let open = -1;
   let close = '';
+  const turned = /[«»]/.exec(p)?.[0] === '»'; // »…«, as in German books (decision 722)
   for (let i = 0; i < p.length; i++) {
     const c = p[i];
     if (open < 0) {
-      const ends = { '"': '"', '“': '”', '„': '“”', '«': '»', '「': '」', '『': '』' }[c];
+      const ends = { '"': '"', '“': '”', '„': '“”', [turned ? '»' : '«']: turned ? '«»' : '»', '「': '」', '『': '』' }[c];
       if (!ends) continue;
       open = i;
       close = ends;
@@ -38,7 +39,7 @@ function quotesOf(p) {
   if (open >= 0) out.push({ at: open, end: p.length, from: open + 1, to: p.length });
   return out.filter((q) => p.slice(q.from, q.to).trim() && !isWord(p.slice(q.from, q.to).trim(), p.slice(0, q.at), p.slice(q.end)));
 }
-const HAS_QUOTE = /["“„«「『][^"”»」』\n]{2,}["”“»」』]/;
+const HAS_QUOTE = /["“„«「『][^"”»」』\n]{2,}["”“»」』]|»[^«»\n]{2,}«/;
 /** Does this text put what is said in quotes? Then its plain words are narration; else they are what the character says. */
 export const usesQuotes = (text) => HAS_QUOTE.test(String(text || ''));
 

@@ -1,13 +1,18 @@
 // Files on the user's PC (decision 223): folders a small script on the computer shares (scripts/pc-files.py), reached
 // over the network with a secret. The assistant can look around, search, read, copy files into /workspace and – when
-// the PC allows saving and this chat's mode does – save files back. Nothing is ever deleted on the PC.
+// the PC allows saving and this chat's mode does – save files back. The assistant never deletes anything on the PC.
 import { deviceOkOnce } from './device.js';
 import { httpRequest } from './api.js';
 import { wsPut, looksText, bytesToText, cleanPath } from './sandbox.js';
 import { sha256Hex, shortHash } from './hash.js';
-import { commands, RULES } from './shellguard.js';
+import { commands, RULES, sshPayload } from './shellguard.js';
 import { applyEdits } from './codeedit.js';
+import { maskKeys, realEdits } from './agentkeys.js';
 import { lineDiff, collapseDiff } from './diff.js';
+import { b64FromBytes } from './bytes64.js';
+import { phoneExists, readPhoneFile } from './phonefolder.js';
+import { canSendPhoneFile, oldCopy, phoneFileSize, sendPhoneFile, SEND_VERSION, whatBecame } from './pcsend.js';
+import { dropWay, hello, onProved, randomHex, sendTo, wayOf, wayTo } from './pccable.js';
 
 const MAX_IMPORT_FILES = 300;
 const MAX_IMPORT_BYTES = 80 * 1024 * 1024;
@@ -24,11 +29,7 @@ const fn = (name, description, properties, required = []) => ({
   function: { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } },
 });
 
-export const toB64 = (bytes) => {
-  let s = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-  return btoa(s);
-};
+export const toB64 = b64FromBytes;
 export const fromB64 = (b64) => {
   const s = atob(b64 || '');
   const out = new Uint8Array(s.length);
@@ -43,55 +44,113 @@ export const pcList = (settings) => (settings?.pcFiles || []).filter((p) => p.en
 // Tailscale's, in pc.urls. pc.url is the one in use; when it does not answer, the other one is tried, and the one that
 // answers is kept (pcMoved saves it). Before the first request after a quiet minute both are asked at once (a short
 // /health), so leaving home does not cost a 30 s wait on an address that is out of reach.
+// The USB cable goes before both (decision 693, pccable.js): while the computer is found on it, every request goes there;
+// pulled out in the middle of one, the request goes on at the other addresses.
 const okAt = new Map();
 let pcMoved = null;
 /** Called with the pc whenever its address in use changed (pcfiles-ui.js saves it). */
 export const onPcMoved = (f) => (pcMoved = f);
 const PROBE_MS = 5000;
 const QUIET_MS = 60000;
+const HOME_FIRST_MS = 700; // the home network's address is used when it answers this soon after Tailscale's
 const pcKey = (pc) => pc.id || pc.secret;
+const tell = (pc) => {
+  try {
+    pcMoved?.(pc);
+  } catch {
+    /* saving is the caller's */
+  }
+};
+onProved(tell);
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+const probeMs = () => globalThis.__ocmPcProbeMs || PROBE_MS;
 
 async function answers(http, url, pc) {
   try {
-    const r = await http(url.replace(/\/+$/, '') + '/health', { method: 'GET', headers: { Authorization: `Bearer ${pc.secret}` }, body: null, timeoutMs: globalThis.__ocmPcProbeMs || PROBE_MS });
+    const r = await sendTo(http, pc, url, '/health', null, { timeoutMs: probeMs() });
     if (r.status !== 200 || JSON.parse(r.body || 'null')?.app !== 'pc-files') throw new Error('not it');
     return url;
   } catch {
     throw new Error('no answer');
   }
 }
-/** The first of urls that answers, or null. */
-const firstAnswering = (http, urls, pc) => Promise.any(urls.map((u) => answers(http, u, pc))).catch(() => null);
+/** The first of urls that answers – the first in the list (home) with a little patience –, or null. */
+async function firstAnswering(http, urls, pc) {
+  const all = urls.map((u) => answers(http, u, pc));
+  const any = Promise.any(all).catch(() => null);
+  if (all.length < 2) return any;
+  const home = all[0].catch(() => null);
+  const got = await any;
+  return got && got !== urls[0] ? (await Promise.race([home, sleep(HOME_FIRST_MS)])) || got : got;
+}
 function moveTo(pc, url) {
   if (!url || url === pc.url) return;
   pc.url = url;
-  try {
-    pcMoved?.(pc);
-  } catch {
-    /* saving is the caller's */
-  }
+  tell(pc);
 }
 
+async function cableBack(http, pc) {
+  const end = Date.now() + (globalThis.__ocmPcBackMs ?? 12000);
+  while (Date.now() < end) {
+    await sleep(1000);
+    if (await wayTo(http, pc, true)) return true;
+  }
+  return false;
+}
+
+const TWICE = new Set(['/write', '/input', '/put']); // done once also when it is sent again (version 11 looks at the number)
+
 /** One request to a PC → its JSON answer; a refusal comes back as an Error with the PC's own words. */
-export async function pcCall(pc, path, body, { timeoutMs = 30000, running = false, job = '', again = false } = {}) {
-  const http = globalThis.__ocmPcHttp || httpRequest;
-  const urls = [...new Set([pc.url, ...(Array.isArray(pc.urls) ? pc.urls : [])].filter((u) => typeof u === 'string' && /^https?:\/\//.test(u)))];
+export async function pcCall(pc, path, body, { timeoutMs = 30000, running = false, job = '', again = false, rid = TWICE.has(path) ? randomHex() : '', noCable = false, back = false } = {}) {
+  const base = globalThis.__ocmPcHttp || httpRequest;
+  const piece = body?.post ? body : null; // of a file that Android sends itself (pcsend.js)
+  const http = piece ? (url, o) => (o.body === piece ? piece.post(url, o) : base(url, o)) : base;
+  const urls = [...new Set([...(Array.isArray(pc.urls) ? pc.urls : []), pc.url].filter((u) => typeof u === 'string' && /^https?:\/\//.test(u)))];
+  const data = body === undefined ? null : piece || JSON.stringify(body);
+  // a command that takes long is not a computer that went away (F11 in the agent's report)
+  // the job id is the phone's own, so it is known even when the answer never came (decision 269)
+  const long = () => new Error(`${pc.name} took longer than ${Math.round(timeoutMs / 1000)} s to answer about the command. It may still be running there${job ? ` as job ${job}: pc_job (job "${job}", action read) shows it, action list shows every job` : ': pc_job action list shows the jobs there'} – do not run it again to find out.`);
+  let r;
+  const way = noCable ? null : await wayTo(http, pc);
+  if (way) {
+    try {
+      r = await sendTo(http, pc, way.url, path, data, { timeoutMs, rid, signal: way.ctrl.signal, helloMs: 5000 });
+    } catch (e) {
+      const slow = !e?.unsent && /timed out/i.test(String(e?.message || e));
+      if (slow && (await hello(http, way.url, pc, 3000).catch(() => null))?.s) {
+        if (running) throw long();
+        throw new Error(`${pc.name} did not answer (${e?.message || e}) over the USB cable.`);
+      }
+      // the cable was pulled, or adb or pc-files stopped: the same request again at the other addresses. A command has
+      // its job id and a save or a click its number, so nothing is done twice
+      if (wayOf(pc) === way) dropWay(pc);
+      okAt.delete(pcKey(pc));
+      try {
+        return await pcCall(pc, path, body, { timeoutMs, running, job, rid, noCable: true });
+      } catch (e2) {
+        // no other way to it, and it did not answer (a refusal is an answer): the cable is often back in a moment –
+        // plugged in again, adb started anew, the computer awake – so the request waits for that, once
+        if (!e2?.away || back || !(await cableBack(http, pc))) {
+          if (!running || !e2?.away || e?.unsent) throw e2;
+          throw new Error(`The connection to ${pc.name} was lost while the command ran (the USB cable was pulled, or pc-files.py stopped), and it cannot be reached another way now. The command may still be running there${job ? ` as job ${job}: once ${pc.name} is connected again, pc_job (job "${job}", action read) shows it` : ''} – do not run it again before looking.`);
+        }
+        return pcCall(pc, path, body, { timeoutMs, running, job, rid, back: true });
+      }
+    }
+    return read(pc, r);
+  }
   if (urls.length > 1 && !again && Date.now() - (okAt.get(pcKey(pc)) || 0) > QUIET_MS) {
-    // the addresses in their own order (the home network first): whichever answers first is used
+    // whichever answers is used, the home network's address first
     const got = await firstAnswering(http, urls, pc);
     if (got) moveTo(pc, got);
   }
-  let r;
   try {
-    r = await http(pc.url.replace(/\/+$/, '') + path, {
-      method: body === undefined ? 'GET' : 'POST',
-      headers: { Authorization: `Bearer ${pc.secret}`, 'Content-Type': 'application/json' },
-      body: body === undefined ? null : JSON.stringify(body),
-      timeoutMs,
-    });
+    r = await sendTo(http, pc, pc.url, path, data, { timeoutMs, rid });
     okAt.set(pcKey(pc), Date.now());
   } catch (e) {
-    const slow = /timed out/i.test(String(e?.message || e));
+    if (e?.unproved || e?.forged) throw Object.assign(new Error(`${pc.name} at ${pc.url}: ${e.message}.`), { final: true });
+    if (e?.final) throw e; // Android did not send it: not over mobile data
+    const slow = !e?.unsent && /timed out/i.test(String(e?.message || e));
     if (urls.length > 1 && !again && !(running && slow)) {
       // the address in use went out of reach (the phone left home, Tailscale went off): the other one, if it answers.
       // After a time-out the request may have reached the PC: sent again only when the first address no longer answers.
@@ -100,22 +159,26 @@ export async function pcCall(pc, path, body, { timeoutMs = 30000, running = fals
       const other = alive ? null : await firstAnswering(http, urls.filter((u) => u !== was), pc);
       if (other) {
         moveTo(pc, other);
-        return pcCall(pc, path, body, { timeoutMs, running, job, again: true });
+        return pcCall(pc, path, body, { timeoutMs, running, job, again: true, rid, noCable: true });
       }
     }
-    // a command that takes long is not a computer that went away (F11 in the agent's report)
-    // the job id is the phone's own, so it is known even when the answer never came (decision 269)
-    if (running && slow) throw new Error(`${pc.name} took longer than ${Math.round(timeoutMs / 1000)} s to answer about the command. It may still be running there${job ? ` as job ${job}: pc_job (job "${job}", action read) shows it, action list shows every job` : ': pc_job action list shows the jobs there'} – do not run it again to find out.`);
-    throw new Error(`${pc.name} did not answer (${e?.message || e})${urls.length > 1 ? ` at ${urls.join(' or ')}` : ''}. Is pc-files.py still running on the computer, and is the phone on the same network (or Tailscale)?`);
+    if (running && slow) throw long();
+    const away = new Error(`${pc.name} did not answer (${e?.message || e})${urls.length > 1 ? ` at ${urls.join(' or ')}` : ''}. Is pc-files.py still running on the computer, and is the phone on the same network (or Tailscale, or the USB cable with --cable)?`);
+    throw Object.assign(away, { away: true });
   }
+  return read(pc, r);
+}
+
+function read(pc, r) {
   let j = null;
   try {
     j = JSON.parse(r.body || 'null');
   } catch {
     /* not ours */
   }
-  if (r.status === 401) throw new Error(`${pc.name} refused the secret – enter the one pc-files.py printed (Settings › Connections › Files on my PC).`);
-  if (r.status >= 400) throw new Error(j?.error ? `${pc.name}: ${j.error}` : `${pc.name} answered HTTP ${r.status}`);
+  const no = (words) => Object.assign(new Error(words), { status: r.status, answer: j });
+  if (r.status === 401) throw no(`${pc.name} refused the secret – enter the one pc-files.py printed (Settings › Connections › Files on my PC). Or another computer has that address now.`);
+  if (r.status >= 400) throw no(j?.error ? `${pc.name}: ${j.error}` : `${pc.name} answered HTTP ${r.status}`);
   if (!j || typeof j !== 'object') throw new Error(`${pc.name} gave an answer that is not from pc-files.py – check the address.`);
   return j;
 }
@@ -124,7 +187,7 @@ export async function pcCall(pc, path, body, { timeoutMs = 30000, running = fals
 export async function pcHealth(pc) {
   const j = await pcCall(pc, '/health', undefined, { timeoutMs: 10000 });
   if (j.app !== 'pc-files') throw new Error('That address answers, but it is not pc-files.py.');
-  return { folders: (j.folders || []).map((f) => String(f.name)), write: !!j.write, full: !!j.full, os: String(j.os || ''), host: String(j.host || ''), version: Number(j.version) || 0, screen: j.full ? String(j.screen || '') : '', ui: j.full ? String(j.ui || '') : '', ...(j.dotfiles != null ? { dotfiles: !!j.dotfiles } : {}) };
+  return { folders: (j.folders || []).map((f) => String(f.name)), write: !!j.write, full: !!j.full, os: String(j.os || ''), host: String(j.host || ''), version: Number(j.version) || 0, screen: j.full ? String(j.screen || '') : '', ui: j.full ? String(j.ui || '') : '', ...(j.dotfiles != null ? { dotfiles: !!j.dotfiles } : {}), ...(j.update && typeof j.update === 'object' ? { update: { id: String(j.update.id || ''), state: String(j.update.state || ''), why: String(j.update.why || '').slice(0, 400) } } : {}) };
 }
 
 /**
@@ -219,7 +282,7 @@ export function pcDefs(list) {
     fn('pc_search', `Find files on the user's computer by name (a pattern like *.py or report*) and/or by text inside them (case-insensitive). Searches everything shared, or below path; ${PC_SKIP.join(', ')} are left out unless all is true (or path is inside one). The result says what was not searched.`, { ...which, path: { type: 'string' }, name: { type: 'string' }, text: { type: 'string' }, regex: { type: 'boolean', description: 'text is a regular expression (Python syntax)' }, count_only: { type: 'boolean', description: 'Only how many matching lines each file has' }, all: { type: 'boolean', description: `Also search ${PC_SKIP.slice(0, 3).join(', ')}… folders` }, max: { type: 'integer', description: 'Default 100' } }),
     fn('pc_read', "Read a text file on the user's computer, with line numbers (use pc_import for images, PDFs and other files). For a long file read it in parts with start_line; for the end of a big log use tail_lines; deep inside a huge file, offset (bytes).", { ...which, path: { type: 'string' }, start_line: { type: 'integer', description: 'First line to show (1-based), default 1' }, tail_lines: { type: 'integer', description: 'Show the last this many lines instead (a log)' }, offset: { type: 'integer', description: 'Start at this byte instead (from the next whole line) – for a part deep inside a file of many MB' }, max_lines: { type: 'integer', description: 'Default 400' }, max_chars: { type: 'integer', description: 'Default 12000' } }, ['path']),
     fn('pc_import', `Copy a file or folder from the user's computer into /workspace, so read_file, view_images, run_python and the shell can use it. Returns the workspace paths. From a folder, ${PC_SKIP.slice(0, 5).join(', ')}… are left out (made again by a build or an install) unless all is true.`, { ...which, path: { type: 'string' }, to: { type: 'string', description: 'Workspace folder to copy into (default: the same path as on the PC)' }, all: { type: 'boolean', description: 'Also copy node_modules, .git, dist, build… folders' } }, ['path']),
-    fn('pc_write', "Save a file to the user's computer: content (text) or from_workspace (a file in /workspace). Only works when the computer allows saving; in review mode the user is asked first, in read-only mode it is refused. It never deletes anything: a replaced file keeps its permissions and its previous version stays as <file>.bak (one, replaced the next time). To change part of a text file use pc_edit.", { ...which, path: { type: 'string' }, content: { type: 'string' }, from_workspace: { type: 'string' }, append: { type: 'boolean', description: 'Add to the end of the file instead of replacing it' }, backup: { type: 'boolean', description: 'Keep the replaced version as <file>.bak (default true)' } }, ['path']),
+    fn('pc_write', "Save a file to the user's computer: content (text), from_workspace (a file in /workspace) or from_phone (a file in the linked phone folder: any size, a video or an archive of gigabytes – it goes straight from there to the computer, without a phone_import or a second copy on the phone, and size and SHA-256 are compared at the end). Only works when the computer allows saving; in review mode the user is asked first, in read-only mode it is refused. It never deletes anything: a replaced file keeps its permissions and its previous version stays as <file>.bak (one, replaced the next time). To change part of a text file use pc_edit.", { ...which, path: { type: 'string' }, content: { type: 'string' }, from_workspace: { type: 'string' }, from_phone: { type: 'string', description: 'Path in the linked phone folder, as phone_list shows it' }, append: { type: 'boolean', description: 'Add to the end of the file instead of replacing it (not with from_phone)' }, backup: { type: 'boolean', description: 'Keep the replaced version as <file>.bak (default true)' } }, ['path']),
     fn(
       'pc_edit',
       "Change part of a text file on the user's computer by exact text replacement, like edit_file: old_text must match the file exactly (indentation included) and be unique unless replace_all; several edits apply in order, all or none. Needs saving allowed, like pc_write (asked first in review mode, with the diff); the replaced version stays as <file>.bak. Read the part first with pc_read.",
@@ -255,7 +318,7 @@ export function pcPrompt(list, mode = 'ask') {
   const reach = shared.length
     ? ` On ${shared.length === pcs.length ? (pcs.length > 1 ? 'these computers' : 'this computer') : shared.map((p) => `"${p.name}"`).join(', ')} only the shared folders are reachable – if the user wants another one, they must share it on the computer – and hidden files and folders (.github, .gitignore, .env…) are refused there unless pc-files.py was started with --dotfiles${shared.some((p) => p.dotfiles) ? ` (${shared.filter((p) => p.dotfiles).map((p) => `"${p.name}"`).join(', ')} shares them)` : ''}.${shared.length < pcs.length ? ' A full-control computer reaches any file by absolute path, hidden ones included.' : ''}`
     : ' Full control reaches any file by absolute path (C:/Users/… or /home/…), hidden ones included.';
-  return `- Files on the user's computer: ${desc}. Use pc_list (no path = what is shared), pc_search, pc_read for text and pc_import to bring files into /workspace before working on them; pc_edit changes part of a text file, pc_write saves whole files back. Paths start with the shared folder's name. ${how}${reach}`;
+  return `- Files on the user's computer: ${desc}. Use pc_list (no path = what is shared), pc_search, pc_read for text and pc_import to bring files into /workspace before working on them; pc_edit changes part of a text file, pc_write saves whole files back (from_phone: a file of the linked phone folder, any size, straight from there). Paths start with the shared folder's name. ${how}${reach}`;
 }
 
 const pick = (ctx, args) => {
@@ -279,7 +342,12 @@ const mode = (ctx) => ctx.phone?.mode?.() || 'ask';
 // a kill or delete as the COMMAND – at the start, after ; & | ( or sudo / xargs – not a word in an argument: git log
 // --format=…, Format-Table, "echo kill" and grep shutdown were stopped to be asked about (decision 270)
 const CMD_AT = String.raw`(?:^|[;&|(\n]|\bsudo\s+|\bxargs\s+(?:-\S+\s+)*)\s*`;
-const KILL_OR_DELETE_RE = new RegExp(`${CMD_AT}(?:taskkill|stop-process|spps|pkill|killall|kill|shutdown|restart-computer|stop-computer|format|rm|del|erase|rd|rmdir|remove-item|ri)(?![\\w.-])`, 'i');
+const KILLERS = '(?:taskkill|stop-process|spps|pkill|killall|kill|shutdown|restart-computer|stop-computer|format|rm|del|erase|rd|rmdir|remove-item|ri)';
+const KILL_OR_DELETE_RE = new RegExp(`${CMD_AT}${KILLERS}(?![\\w.-])`, 'i');
+// …and as Windows writes it (decision 768): gci|%{del $_}, if(1){Remove-Item x}, for … do @del, if exist x del x, $f.Delete(),
+// [IO.File]::Delete(…) – outside quotes: a commit message, a search or an awk program that holds such words deletes nothing
+const PS_DELETE_RE = new RegExp(`(?:\\{\\s*|\\bdo\\s+@|\\bif\\s+(?:not\\s+)?exist\\s+\\S+\\s+@?)${KILLERS}\\s+(?![=:])|(?:::|\\$[\\w.]*\\.|[)\\]]\\.)(?:delete|kill)\\(`, 'i');
+const unquoted = (line) => line.replace(/"[^"]*"|'[^']*'/g, '""');
 
 // ---------- what asks before it runs on the PC, in Auto too (decision 274) ----------
 // The regex above saw a kill or delete only as the first word or right after sudo: sudo reboot, systemctl stop,
@@ -342,8 +410,17 @@ function pcCommandRisk(c) {
 }
 /** The command line that powershell -Command / -c, cmd /c, wsl run, or '' (null: an encoded one, which cannot be read). */
 function innerLine(c) {
-  const name = String(c.name || '').toLowerCase().replace(/\.exe$/, '');
+  const name = String(c.name || '').toLowerCase().replace(/^[a-z]:.*?(cmd|powershell|pwsh|wsl)\.exe$/, '$1').replace(/\.exe$/, ''); // (with its folder, too)
   const args = c.args || [];
+  // PowerShell's own eval, and a program it starts: Start-Process cmd -ArgumentList "/c del x" (decision 768)
+  if (name === 'iex' || name === 'invoke-expression') return args.filter((a) => !/^-command$/i.test(a.v)).map((a) => a.v).join(' ');
+  if (name === 'start-process' || name === 'saps' || name === 'start') {
+    const words = args.filter((a, k) => !/^-(filepath|argumentlist|args|verb|windowstyle|workingdirectory|wait|passthru|nonewwindow)$/i.test(a.v) && !/^-(verb|windowstyle|workingdirectory)$/i.test(args[k - 1]?.v || '')).map((a) => a.v.replace(/,/g, ' '));
+    // cmd's own: start "a title" /b cmd /c del x
+    const bare = name === 'start' && args[0]?.quoted ? words.slice(1) : words;
+    while (/^\/(b|i|min|max|wait|low|normal|high|belownormal|abovenormal|realtime)$/i.test(bare[0] || '')) bare.shift();
+    return bare === words ? words.join(' ') : `${words.join(' ')}\n${bare.join(' ')}`;
+  }
   if (name === 'powershell' || name === 'pwsh') {
     for (let k = 0; k < args.length; k++) {
       const v = args[k].v.toLowerCase();
@@ -393,7 +470,7 @@ export function pcDanger(command, depth = 0) {
       if (r) return r;
     }
   }
-  return KILL_OR_DELETE_RE.test(line) ? 'it ends processes, deletes files or shuts the computer down' : '';
+  return KILL_OR_DELETE_RE.test(line) || [line, ...list.map((c) => (c.name === 'ssh' && sshPayload(c.args)?.payload) || '')].some((x) => PS_DELETE_RE.test(unquoted(x))) ? 'it ends processes, deletes files or shuts the computer down' : '';
 }
 /** Kept for what tested the old regex: .test(command) is pcDanger as a yes/no. */
 export const DESTRUCTIVE = { test: (command) => !!pcDanger(command) };
@@ -435,7 +512,7 @@ export function shortDiff(before, after, path = '', max = 60) {
   const mid = ea > s && eb > s ? lineDiff(a.slice(s, ea).join('\n'), b.slice(s, eb).join('\n')) : [...a.slice(s, ea).map((x) => ({ t: '-', s: x })), ...b.slice(s, eb).map((x) => ({ t: '+', s: x }))];
   const from = Math.max(0, s - 2);
   const ops = collapseDiff([...a.slice(from, s).map((x) => ({ t: ' ', s: x })), ...mid, ...a.slice(ea, ea + 2).map((x) => ({ t: ' ', s: x }))], 2);
-  const rows = ops.map((o) => (o.t === '…' ? `… ${o.s}` : `${o.t}${o.s.length > 240 ? o.s.slice(0, 240) + '…' : o.s}`));
+  const rows = ops.map((o) => (o.t === '…' ? `… ${o.s}` : `${o.t}${o.s.length > 240 ? maskKeys(o.s).slice(0, 240) + '…' : o.s}`)); // (hidden before it is cut)
   const shown = rows.length > max ? [...rows.slice(0, max), `… ${rows.length - max} more diff lines`] : rows;
   return `--- ${path}\n+++ ${path}\n@@ line ${from + 1} @@\n${shown.join('\n')}`;
 }
@@ -491,6 +568,110 @@ async function saveOnPc(pc, p, bytes, { append = false, backup = true, existed =
   else if (w.backup_error) notes.push(`No .bak could be made (${w.backup_error}).`);
   else if (existed && !append && backup && !('backup' in w)) notes.push(`(${UPDATE(pc)}: this version keeps no .bak and saves the file with default permissions instead of its own.)`);
   return { ok, w, proof, note: notes.length ? ' ' + notes.join(' ') : '' };
+}
+
+/** May this chat save p there, and does the user say yes: one rule for all ways of pc_write. → { st } (what is there now) or { no } */
+async function maySave(ctx, pc, p, args, size, from = '') {
+  const no = (result, error) => ({ no: { ok: false, result, display: { path: p, error }, meta: { surface: 'pc' } } });
+  const m = mode(ctx);
+  if (m === 'readonly') return no(`This chat is read-only, so nothing was saved on the computer. ${from ? 'Tell the user where the file is.' : 'Keep the file in /workspace and tell the user.'}`, 'read-only');
+  if (pc.write === false) return no(`${pc.name} shares its folders read-only, so nothing was saved. The user can restart pc-files.py with --write to allow saving.`, 'read-only PC');
+  const st = await pcCall(pc, '/stat', { path: p });
+  if (st.dir) throw new Error(`${p} is a folder – give a file name inside it.`);
+  if (m === 'ask') {
+    if (!ctx.ask) return no("Saving on the computer needs the user's OK, which is not available here.", 'unavailable');
+    ctx.onStatus?.('waiting for your OK…');
+    const yes = args.append ? 'Add it' : st.exists ? 'Replace it' : 'Save it';
+    const ans = await ctx.ask(`${args.append ? `Add ${fmtKB(size)} to the end of` : st.exists ? 'Replace' : 'Save'} ${p} on ${pc.name}${args.append ? '' : ` (${from ? `${from}, ` : ''}${from && !(size > 0) ? 'its size is not given' : fmtSize(size)})`}?`, [yes, 'Not now'], ctx.signal);
+    if (ans !== yes) return no(`The user said no (${ans}). Nothing was saved on the computer.`, 'declined');
+  }
+  return { st };
+}
+
+const fmtSize = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : fmtKB(n));
+const OLD_WAY = 8 * 1024 * 1024; // a file up to this goes to an older pc-files.py as before, and is read back and compared
+const unsure = new Map(); // sent, and the answer was lost: key → what the computer can be asked with
+const going = new Map(); // what is being sent: an agent that stopped waiting asks for the same again, and waits for the first one then
+
+const savedNote = (p, r) => `${r.link_to ? ` ${p} is a link: the file it points to (${r.link_to}) was written, the link stays.` : ''}${r.backup ? ` The version before is kept as ${r.backup}${r.backup_error ? ` (it could not become the .bak: ${r.backup_error})` : ' (one .bak, replaced the next time)'}.` : ''}`;
+
+/** pc_write from_phone (decision 735): a file of the linked folder, any size, straight to the computer. */
+async function phoneToPc(ctx, pc, p, args) {
+  if (args.append || args.content !== undefined || args.from_workspace) throw new Error('from_phone sends a whole file as it is: not together with append, content or from_workspace.');
+  const f = ctx.phone?.folder?.();
+  if (!f) throw new Error('No phone folder is linked yet. Call phone_folder with action "link" so the user can pick one.');
+  if (String(args.from_phone).replace(/\\/g, '/').split('/').includes('..')) throw new Error(`".." is not allowed in from_phone (${args.from_phone}): paths are relative to the linked folder.`);
+  const src = String(args.from_phone).split(/[\\/]/).filter((x) => x && x !== '.').join('/'); // (cleanPath takes a folder called "workspace" for the chat's own files)
+  if (ctx.phone.stage?.has(src) || ctx.phone.stage?.has(cleanPath(src))) throw new Error(`${src} has a change the user has not accepted yet, so the phone's file is not what you see. Nothing was sent. Give what you mean with content or from_workspace, or wait for the review.`);
+  const ex = src ? await phoneExists(f, src) : { exists: true, isDir: true };
+  if (!ex.exists) throw new Error(`Not found in the phone folder: ${src}`);
+  if (ex.isDir) throw new Error(`${src || 'That'} is a folder – send its files one by one (phone_list shows them).`);
+  const name = src.split('/').pop();
+  const key = JSON.stringify([pc.id || pc.secret, p, f.uri, src]);
+  const running = going.get(key);
+  if (running) {
+    running.join(ctx);
+    return running.result;
+  }
+  const lost = unsure.get(key);
+  if (lost && mode(ctx) !== 'readonly') {
+    const r = await whatBecame(pc, lost.id);
+    if (r) unsure.delete(key); // (no answer: asked again the next time)
+    if (r?.done && !r.changed && (r.size === ex.size || !(ex.size > 0))) return { ok: true, result: `${p} is on ${pc.name} already (${fmtSize(r.size)}): it was saved the first time, compared by size and SHA-256 with the file as it was on the phone then. Nothing was sent again; the same call once more sends it anew, should it have changed on the phone since.${savedNote(p, r)}`, display: { path: p }, meta: { surface: 'pc', bytes: r.size, proof: 'sha256:' + shortHash(r.sha256) + ' compared' } };
+  }
+  // before the question: a yes that leads nowhere is asked for nothing
+  const { version } = mode(ctx) === 'readonly' || pc.write === false ? { version: SEND_VERSION } : await pcHealth(pc);
+  if (version < SEND_VERSION && ex.size > OLD_WAY) return { ok: false, result: `Not sent: ${oldCopy(pc, version)}. Tell the user. Do not bring a file of this size (${fmtSize(ex.size)}) over another way.`, display: { path: p, error: 'pc-files.py is too old' }, meta: { surface: 'pc' } };
+  const { no, st } = await maySave(ctx, pc, p, args, ex.size, `${src} from the phone folder “${f.name}”`);
+  if (no) return no;
+  if (version < SEND_VERSION) {
+    if (!(ex.size > 0) && (await phoneFileSize(f, src)) < 0) return { ok: false, result: `Not sent: the phone folder does not say how big ${src} is, and ${oldCopy(pc, version)}. Tell the user.`, display: { path: p, error: 'pc-files.py is too old' }, meta: { surface: 'pc' } };
+    const bytes = await readPhoneFile(f, src, OLD_WAY);
+    const s = await saveOnPc(pc, p, bytes, { backup: args.backup !== false, existed: st.exists });
+    if (s.refused) return s.refused;
+    if (!s.ok) return { ok: false, result: `The file was written but does not read back the same – treat ${p} as NOT saved.`, display: { path: p, error: 'read-back differs' }, meta: { surface: 'pc', bytes: bytes.length, proof: s.proof } };
+    return { ok: true, result: `${st.exists ? 'Replaced' : 'Saved'} ${p} on ${pc.name} (${fmtKB(bytes.length)}).${s.note}`, display: { path: p }, meta: { surface: 'pc', bytes: bytes.length, proof: s.proof } };
+  }
+  if (!canSendPhoneFile()) return { ok: false, result: 'Sending a file straight from the phone folder needs the Android app.', display: { path: p, error: 'unavailable' }, meta: { surface: 'pc' } };
+  // a second call for the same file waits here too, and Stop there ends it as well
+  const stop = new AbortController();
+  const heard = [];
+  const one = {
+    join(c) {
+      heard.push(c);
+      if (c.signal?.aborted) stop.abort();
+      c.signal?.addEventListener('abort', () => stop.abort(), { once: true });
+    },
+  };
+  one.join(ctx);
+  let said = '';
+  const say = (t) => {
+    if (t !== said) for (const c of heard) c.onStatus?.(t);
+    said = t;
+  };
+  one.result = (async () => {
+    say(`sending ${name} to ${pc.name}…`);
+    try {
+      const r = await sendPhoneFile(pc, {
+        folder: f, path: src, to: p, had: st.exists ? { size: st.size, mtime: st.mtime } : null, agreed: ex.size, backup: args.backup !== false, signal: stop.signal,
+        onProgress: ({ sent, total, checking }) => say(checking === undefined ? `sending ${name} to ${pc.name}: ${total ? `${Math.floor((sent / total) * 100)} % of ${fmtSize(total)}` : `${fmtSize(sent)} so far`}…` : `comparing on ${pc.name}: ${Math.floor(checking * 100)} %…`),
+      });
+      if (r.same) return { ok: true, result: `${p} on ${pc.name} is this very file already (${fmtSize(r.size)}, the same SHA-256 as ${src} in the phone folder), so nothing was changed there.`, display: { path: p }, meta: { surface: 'pc', bytes: r.size, proof: 'sha256:' + shortHash(r.sha256) + ' compared' } };
+      const note = `${r.unsized ? ` The size was not given by the phone's folder: should its app have ended the file too early, that was not noticed. Tell the user to look at it.` : ''}${savedNote(p, r)}`;
+      return { ok: true, result: `${st.exists ? 'Replaced' : 'Saved'} ${p} on ${pc.name} (${fmtSize(r.size)}, straight from ${src} in the phone folder; size and SHA-256 are the same on both sides).${note}`, display: { path: p }, meta: { surface: 'pc', bytes: r.size, proof: 'sha256:' + shortHash(r.sha256) + ' compared' } };
+    } catch (e) {
+      if (e.unknown) {
+        unsure.set(key, { id: e.unknown });
+        return { ok: false, result: `${e.stopped ? 'Stopped, but it' : 'It'} is not known whether ${p} was saved: the connection to ${pc.name} ended while it compared the file. If the user still wants it, call pc_write with the same path and from_phone again when the computer is back: it is asked first what became of this one.`, display: { path: p, error: 'not known whether it was saved' }, meta: { surface: 'pc' } };
+      }
+      if (e.since) return { ok: false, result: `${p} was saved on ${pc.name} and compared, but the file there was changed or deleted since. Tell the user, and look at it before you send it again.`, display: { path: p, error: 'changed there since' }, meta: { surface: 'pc' } };
+      return { ok: false, result: e.stopped ? `Stopped: nothing was saved or replaced on ${pc.name}.` : `Not sent: ${String(e.message || e).replace(/\.$/, '')}. Nothing was saved or replaced on ${pc.name}.`, display: { path: p, error: e.stopped ? 'stopped' : String(e.message || e).slice(0, 80) }, meta: { surface: 'pc' } };
+    } finally {
+      going.delete(key);
+    }
+  })();
+  going.set(key, one);
+  return one.result;
 }
 
 export async function runPcTool(name, args, ctx) {
@@ -667,7 +848,10 @@ export async function runPcTool(name, args, ctx) {
       for (const e of files) {
         if (ctx.signal?.aborted) throw new Error(`Stopped: ${done.length} of ${files.length} files were copied.`);
         ctx.onStatus?.(`copying ${e.path.split('/').pop()} from ${pc.name}… (${done.length + 1}/${files.length})`);
-        const bytes = await pcReadFile(pc, e.path);
+        const bytes = await pcReadFile(pc, e.path).catch((err) => {
+          if (!done.length) throw err;
+          throw new Error(`${String(err?.message || err).replace(/ Nothing was copied – try again\./, '')} ${done.length} of ${files.length} files were copied before that and are in the workspace.`); // the computer went to sleep (decision 730)
+        });
         const rel = st.dir ? e.path.slice(src.length).replace(/^\//, '') : e.path.split('/').pop();
         const dest = st.dir ? [to || src, rel].filter(Boolean).join('/') : to ? (to.split('/').pop().includes('.') ? to : `${to}/${rel}`) : e.path;
         done.push(wsPut(ctx.workspace, dest, bytes, { by: pc.name }));
@@ -679,6 +863,7 @@ export async function runPcTool(name, args, ctx) {
     case 'pc_write': {
       const p = pcPath(args.path, pc);
       if (!p.includes('/')) throw new Error(`path must be inside a shared folder, e.g. ${(pc.folders || ['Documents'])[0]}/${p || 'notes.txt'}`);
+      if (args.from_phone) return phoneToPc(ctx, pc, p, args);
       let bytes;
       if (args.from_workspace) {
         const wp = cleanPath(args.from_workspace);
@@ -686,20 +871,10 @@ export async function runPcTool(name, args, ctx) {
         if (!wf) throw new Error(`Not in the workspace: ${wp}`);
         bytes = wf.data;
       } else if (args.content !== undefined) bytes = new TextEncoder().encode(String(args.content));
-      else throw new Error('Give content or from_workspace.');
+      else throw new Error('Give content, from_workspace or from_phone.');
       if (bytes.length > MAX_WRITE_BYTES) throw new Error(`That is ${fmtKB(bytes.length)} – too big to save in one go (limit ${fmtKB(MAX_WRITE_BYTES)}).`);
-      const m = mode(ctx);
-      if (m === 'readonly') return { ok: false, result: 'This chat is read-only, so nothing was saved on the computer. Keep the file in /workspace and tell the user.', display: { path: p, error: 'read-only' }, meta: { surface: 'pc' } };
-      if (pc.write === false) return { ok: false, result: `${pc.name} shares its folders read-only, so nothing was saved. The user can restart pc-files.py with --write to allow saving.`, display: { path: p, error: 'read-only PC' }, meta: { surface: 'pc' } };
-      const st = await pcCall(pc, '/stat', { path: p });
-      if (st.dir) throw new Error(`${p} is a folder – give a file name inside it.`);
-      if (m === 'ask') {
-        if (!ctx.ask) return { ok: false, result: "Saving on the computer needs the user's OK, which is not available here.", display: { path: p, error: 'unavailable' }, meta: { surface: 'pc' } };
-        ctx.onStatus?.('waiting for your OK…');
-        const yes = args.append ? 'Add it' : st.exists ? 'Replace it' : 'Save it';
-        const ans = await ctx.ask(`${args.append ? `Add ${fmtKB(bytes.length)} to the end of` : st.exists ? 'Replace' : 'Save'} ${p} on ${pc.name}${args.append ? '' : ` (${fmtKB(bytes.length)})`}?`, [yes, 'Not now'], ctx.signal);
-        if (ans !== yes) return { ok: false, result: `The user said no (${ans}). Nothing was saved on the computer.`, display: { path: p, error: 'declined' }, meta: { surface: 'pc' } };
-      }
+      const { no, st } = await maySave(ctx, pc, p, args, bytes.length);
+      if (no) return no;
       const s = await saveOnPc(pc, p, bytes, { append: !!args.append, backup: args.backup !== false, existed: st.exists });
       if (s.refused) return s.refused;
       return s.ok
@@ -732,12 +907,12 @@ export async function runPcTool(name, args, ctx) {
       const want = String(args.expect_sha256 || '').trim().toLowerCase().replace(/^sha256[:\s]*/, '');
       const changed = (when) => ({ ok: false, result: `${p} changed on ${pc.name} ${when}, so nothing was changed. Read it again with pc_read and redo the edit on what is there now.`, display: { path: p, error: 'changed since read' }, meta: { surface: 'pc' } });
       if (want && (want.length < 8 || !sha.startsWith(want))) return changed(`since you read it (sha256 now ${shortHash(sha)}, you gave ${want.slice(0, 12)})`);
-      const { text, replaced } = applyEdits(before, edits, p);
+      const { text, replaced } = applyEdits(before, realEdits(edits, before), p);
       const diff = shortDiff(before, text, p);
       if (m === 'ask') {
         if (!ctx.ask) return { ok: false, result: "Changing a file on the computer needs the user's OK, which is not available here.", display: { path: p, error: 'unavailable' }, meta: { surface: 'pc' } };
         ctx.onStatus?.('waiting for your OK…');
-        const ans = await ctx.ask(`Change ${p} on ${pc.name}?\n\n${diff}`, ['Change it', 'Not now'], ctx.signal);
+        const ans = await ctx.ask(`Change ${p} on ${pc.name}?\n\n${maskKeys(diff)}`, ['Change it', 'Not now'], ctx.signal);
         if (ans !== 'Change it') return { ok: false, result: `The user said no (${ans}). Nothing was changed on the computer.`, display: { path: p, error: 'declined' }, meta: { surface: 'pc' } };
         // the question can stay open for long: what the user saved in the file meanwhile is not written over (decision 602)
         if ((await sha256Hex(await pcReadFile(pc, p, MAX_EDIT_BYTES))) !== sha) return changed('while the user was asked');
@@ -838,16 +1013,17 @@ async function pcScreen(pc, args, ctx) {
   const m = mode(ctx);
   if (m === 'readonly' && !looksOnly) return { ok: false, result: 'This chat is read-only: only looking at the computer is allowed, nothing was clicked or typed.', display: { error: 'read-only' }, meta };
   // Review: asked once per chat – every click asked about would make it unusable; Auto and Bypass ask nothing
-  const key = `${ctx.convId || ''}|${pc.url}`;
+  const key = `${ctx.convId || ''}|${pcKey(pc)}`; // not its address: that changes when the phone leaves home, during this very look too
   if (m === 'ask') {
-    // kept with the chat and listed under 🔓, where it can be taken back (decision 650)
-    const no = await deviceOkOnce(ctx, `screen of ${pc.name}`, `Let the assistant see ${pc.name}'s screen and use its mouse and keyboard for the rest of this chat?
+    // kept with the chat and listed under 🔓, where it can be taken back (decision 650); by its id: another computer may get that name later
+    const no = await deviceOkOnce(ctx, `screen of ${pc.name} #${pc.id}`, `Let the assistant see ${pc.name}'s screen and use its mouse and keyboard for the rest of this chat?
 
 It can click and type anything you could. You can watch it on the computer; moving the mouse yourself gets in its way.`, 'Allow for this chat');
     if (no) return { ...no, meta };
   }
   const last = shotSizes.get(key);
   const send = async (body) => {
+    if (ctx.signal?.aborted) throw new Error('Stopped: nothing more was clicked or typed.'); // during the look that found where
     try {
       return await pcCall(pc, '/input', body, { timeoutMs: 40000 });
     } catch (e) {
@@ -858,15 +1034,15 @@ It can click and type anything you could. You can watch it on the computer; movi
   const readUi = async (ocr = false) => {
     const u = await pcCall(pc, '/ui', { ocr }, { timeoutMs: 45000 });
     const items = Array.isArray(u?.items) ? u.items : [];
-    reads.set(key, items);
     return { ...u, items };
   };
+  const shown = (items) => reads.set(key, items); // the numbers the assistant knows are those of a look it was given, not of one taken here to find a word
   const did = [];
   let looked = '';
   for (const [i, s] of steps.entries()) {
     if (ctx.signal?.aborted) break;
     try {
-      did.push(await screenStep(acts[i], s, { last, send, readUi, items: () => reads.get(key) || [], signal: ctx.signal }));
+      did.push(await screenStep(acts[i], s, { last, send, readUi, shown, items: () => reads.get(key) || [], signal: ctx.signal }));
     } catch (e) {
       if (!many) throw e;
       did.push(`Step ${i + 1} (${acts[i]}) failed, the rest was not done: ${e.message}`);
@@ -875,16 +1051,16 @@ It can click and type anything you could. You can watch it on the computer; movi
     }
   }
   const said = did.filter(Boolean).join(' ');
-  const way = `${ctx.convId || ''}|${pc.url}`;
   const lastAct = acts.at(-1);
-  let look = lastAct === 'read' ? 'text' : lastAct === 'screenshot' ? 'picture' : args.look || (args.screenshot === false ? 'none' : lookedBy.get(way) || (pc.ui && !ctx.vision ? 'text' : 'picture'));
+  let look = lastAct === 'read' ? 'text' : lastAct === 'screenshot' ? 'picture' : args.look || (args.screenshot === false ? 'none' : lookedBy.get(key) || (pc.ui && !ctx.vision ? 'text' : 'picture'));
   if (look === 'text' && !pc.ui) look = 'picture';
   if (look === 'none') return { ok: !looked, result: said || 'Done.', display: { path: action, ...(looked ? { error: 'a step failed' } : {}) }, meta };
-  lookedBy.set(way, look);
+  lookedBy.set(key, look);
   if (!looksOnly) await pause(globalThis.__ocmPcSettle ?? (look === 'text' ? 250 : 450)); // what the click opens has a moment to draw
   ctx.onStatus?.(`looking at ${pc.name}'s screen…`);
   if (look === 'text') {
     const u = await readUi(!!args.ocr);
+    shown(u.items);
     return { ok: !looked, result: `${said ? said + '\n' : ''}${uiText(u, pc.name)}`, display: { path: action, ...(looked ? { error: 'a step failed' } : {}) }, meta };
   }
   let j;
@@ -910,7 +1086,7 @@ It can click and type anything you could. You can watch it on the computer; movi
 }
 
 /** One action on the screen (decision 569: also at something named). → what was done, in words */
-async function screenStep(action, args, { last, send, readUi, items, signal }) {
+async function screenStep(action, args, { last, send, readUi, shown, items, signal }) {
   if (action === 'screenshot' || action === 'read') return '';
   if (action === 'wait') {
     if (args.target) {
@@ -940,16 +1116,19 @@ async function screenStep(action, args, { last, send, readUi, items, signal }) {
   let where = null; // { x, y, abs?, say }
   if (args.element != null) {
     const it = items()[Number(args.element) - 1];
-    if (!it) throw new Error(`There is no element ${args.element} in the last read (${items().length} in it). Use action read again.`);
+    if (!it) throw new Error(`There is no element ${args.element} in the last read (${items().filter(Boolean).length} in it). Use action read again.`);
     where = { x: it.x, y: it.y, abs: true, say: itemName(it) };
   } else if (args.target) {
     const until = Date.now() + (globalThis.__ocmPcFind ?? 5000);
     let seen;
+    let there;
     for (;;) {
-      seen = findItem((await readUi()).items, args.target);
+      there = (await readUi()).items;
+      seen = findItem(there, args.target);
       if (seen.item || seen.many || Date.now() >= until || signal?.aborted) break;
       await pause(250); // a menu or a window that is still opening
     }
+    if (seen.many) shown(there.map((it, i) => (seen.many.some((x) => x.i === i) ? it : null))); // only the numbers said here
     if (seen.many) throw new Error(`"${args.target}" fits several: ${seen.many.map((x) => `[${x.i + 1}] ${itemName(x.it)}`).join('; ')}. Use element with the number.`);
     if (!seen.item) throw new Error(`"${args.target}" is not in the window in front. Use action read to see what is.`);
     where = { x: seen.item.x, y: seen.item.y, abs: true, say: itemName(seen.item) };

@@ -8,9 +8,10 @@ import { parseTracker } from '../tracker.js';
 import { conversations } from '../store.js';
 import { chooseOne } from './choose.js';
 import { chatShut } from './lock-ui.js';
-import { loadMessages, messagesLoaded, openSheet, persist } from './chatlist.js';
+import { chatDeleted, loadMessages, messagesLoaded, openSheet, persist } from './chatlist.js';
 import { $, chatPersona, convIsRp, el, hooks, renderMarkdown, state, toast, uid, userName } from './core.js';
 import { modHost } from './modhost.js';
+import { wordsOf } from '../notices.js';
 
 const isRp = () => convIsRp(state.current);
 const here = () => (state.current ? hooks.modAbout(state.current) : null); // where a page is opened or tapped: the chat on screen
@@ -103,8 +104,12 @@ function showPanelList() {
   }
   if (!list.children.length) list.append(el('p', 'hint', 'No mod has added a panel.'));
 }
+/** Two drawings of a panel can run at once: the older one is not shown over the newer. */
+const newer = (o, n) => n > (o.shown || 0) && !!(o.shown = n);
+const drawn = { n: 0 };
 async function showPanel(p) {
   openPanel = p;
+  const n = ++drawn.n;
   $('#panel-title').textContent = `${p.icon || '🧩'} ${p.name}`;
   $('#panel-list').hidden = true;
   const body = $('#panel-body');
@@ -113,11 +118,11 @@ async function showPanel(p) {
   if (!body.childNodes.length) body.textContent = 'Loading…';
   try {
     const out = await modHost.renderPanel(p.id, p.name, here());
-    if (openPanel !== p) return;
+    if (openPanel !== p || !newer(drawn, n)) return;
     if (typeof out === 'string') body.innerHTML = renderMarkdown(out, { highlight: false });
     else mountPage(body, out.html, p, { redraw: () => showPanel(p) });
   } catch (e) {
-    if (openPanel === p) body.textContent = 'Could not load this panel: ' + e.message;
+    if (openPanel === p && newer(drawn, n)) body.textContent = 'Could not load this panel: ' + e.message;
   }
 }
 $('#cm-panels').onclick = () => {
@@ -152,11 +157,11 @@ async function drawStrip(key) {
   const n = (s.n = (s.n || 0) + 1);
   try {
     const out = await modHost.renderPanel(s.p.id, s.p.name, here());
-    if (s.n !== n || strips.get(key) !== s) return;
+    if (strips.get(key) !== s || !newer(s, n)) return;
     if (typeof out === 'string') s.body.innerHTML = renderMarkdown(out, { highlight: false });
     else mountPage(s.body, out.html, s.p, { max: '30dvh', min: 24, redraw: () => drawStrip(key) });
   } catch (e) {
-    if (s.n === n) s.body.textContent = e.message;
+    if (newer(s, n)) s.body.textContent = e.message;
   }
 }
 /** The strips this chat should have; one that is there already is left as it is (a page keeps its state). */
@@ -245,15 +250,20 @@ richBlocks.mods = (root) => {
 };
 
 // ---------- what a mod may ask of the open chat ----------
-/** at: the chat (and reply) a mod's handler was told of; without it the chat on screen. */
-hooks.modApp = async (manifest, what, args, at = null) => {
+/** at: the chat (and reply) a mod's handler was told of; without it the chat on screen. own: the panels not to draw again for it. */
+hooks.modApp = async (manifest, what, args, at = null, own = []) => {
   const conv = at?.chat && at.chat !== state.current?.id ? (state.convs || []).find((c) => c.id === at.chat) : state.current;
   if (!conv) throw new Error(at?.chat ? 'That chat is not there any more' : 'No chat is open');
   if (what === 'state.get' || what === 'state.set') {
     if (!messagesLoaded(conv)) await loadMessages(conv);
     if (what === 'state.get') return stateAt(conv, manifest.id, at?.reply);
     if (!keepState(conv, manifest.id, args, at?.reply)) return true;
-    if (state.current === conv) tellState(modHost.instance(manifest.id)?.busyPanels() || []);
+    if (state.current === conv) {
+      const inst = modHost.instance(manifest.id);
+      // (two panels whose drawings set it one right after the other: both made it)
+      if (inst) made.set(manifest.id, { mark: markOf(inst, conv, stateAt(conv, manifest.id)), own: own.length ? [...own, ...(made.get(manifest.id)?.own || [])] : [] });
+      tellState();
+    }
     if (!state.runs?.has(conv.id)) persist(conv); // (a reply being written is saved with it)
     return true;
   }
@@ -261,7 +271,7 @@ hooks.modApp = async (manifest, what, args, at = null) => {
   const rp = convIsRp(conv);
   const me = chatPersona(conv);
   if (what === 'chat.info') return { id: conv.id, title: conv.title || '', roleplay: rp, model: conv.model || state.settings.model || '', persona: { id: me?.id || '', name: me?.name || '' }, messages: conv.messages.length };
-  if (what === 'chat.messages') return conv.messages.filter((m) => !m.streaming).slice(-Math.max(1, Math.min(50, Number(args) || 10))).map((m) => ({ role: m.role, content: String(m.content || '').slice(0, 20000), at: m.at || 0 }));
+  if (what === 'chat.messages') return conv.messages.filter((m) => !m.streaming).slice(-Math.max(1, Math.min(50, Number(args) || 10))).map((m) => ({ role: m.role, content: wordsOf(m).slice(0, 20000), at: m.at || 0 }));
   if (what === 'chat.insert') {
     const i = $('#input');
     const t = args.slice(0, 20000);
@@ -289,32 +299,34 @@ hooks.modApp = async (manifest, what, args, at = null) => {
 // ---------- mod.state (decision 634) ----------
 const told = new Map(); // mod id → the chat on screen and its value there, as the mod was last told
 let telling = 0;
-const busyNow = new Set();
+const made = new Map(); // mod id → the value set since the last look, and the panels not to draw again for it (mods.js, ownPanels)
+const markOf = (inst, conv, value) => `${inst.token}|${conv.id}|${JSON.stringify(value)}`;
 /**
  * The value on screen is another one now (another chat, a swipe, Retry, a deleted reply, or the mod set it): the mod
- * hears it (stateChanged) and its pages on screen are drawn again – but not the page that made the change (busy): it
- * knows what it did, and drawing it again would throw away what is typed there.
+ * hears it (stateChanged) and its pages on screen are drawn again – but not the page that made the change, nor one that
+ * is answering your tap (own): drawing it again would throw away what is typed there. A page that is only being drawn at
+ * that moment is drawn once more: it may have read the value from before.
  */
-function tellState(busy = []) {
-  busy.forEach((n) => busyNow.add(n));
+function tellState() {
   if (telling) return;
   telling = requestAnimationFrame(() => {
     telling = 0;
-    const skip = new Set(busyNow);
-    busyNow.clear();
+    const last = new Map(made);
+    made.clear();
     const conv = state.current;
     if (!conv || !messagesLoaded(conv)) return;
     for (const inst of modHost.live(isRp())) {
       if (!inst.usesState && !inst.hooks.includes('stateChanged')) continue;
       const id = inst.manifest.id;
       const value = stateAt(conv, id);
-      const mark = `${inst.token}|${conv.id}|${JSON.stringify(value)}`;
+      const mark = markOf(inst, conv, value);
       if (told.get(id) === mark) continue;
       const first = !told.has(id);
       told.set(id, mark);
       if (inst.hooks.includes('stateChanged')) modHost.tell(inst, 'stateChanged', value, hooks.modAbout(conv));
       if (first && value === null) continue; // its pages were just drawn with that
-      for (const p of inst.panels) if (!skip.has(p.name)) hooks.modRefresh(id, p.name);
+      const own = last.get(id)?.mark === mark ? last.get(id).own : []; // (another chat or a swipe since: not its value)
+      for (const p of inst.panels) if (!own.includes(p.name)) hooks.modRefresh(id, p.name);
     }
   });
 }
@@ -324,7 +336,7 @@ hooks.modStateGone = async (id) => {
   await hooks.loadAllMessages?.();
   for (const c of state.convs || []) {
     if (c.guardOks?.length) c.guardOks = c.guardOks.filter((k) => !k.startsWith(id + ':'));
-    if (dropState(c, id) && !c.temp) await conversations.put(c).catch(() => {});
+    if (dropState(c, id) && !c.temp && !chatDeleted(c.id)) await conversations.put(c).catch(() => {});
   }
 };
 

@@ -120,7 +120,7 @@ test('README pictures', async ({ app }) => {
 
   await openChat(app, AGENT.title);
   await app.evaluate(() => {
-    document.querySelector('.msg.assistant .tool-group')?.setAttribute('open', '');
+    document.querySelector('.msg.assistant .tool-group > summary')?.click(); // builds its cards
     document.querySelectorAll('.msg.assistant .tool-card')[1]?.setAttribute('open', '');
   });
   await settle(app);

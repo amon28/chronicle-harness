@@ -42,6 +42,7 @@ test.describe('PC agents (ACP), Stop while it asks', () => {
     await app.click('#send-btn');
     await expect(app.locator('#ask-sheet')).toHaveClass(/open/, { timeout: 15000 });
     // stopped (the question sheet is over the chat: Stop as the composer's button – or the notification's – does it)
+    await app.waitForTimeout(400); // a tap in the same moment as Send is not Stop (decision 709)
     await app.evaluate(() => document.getElementById('send-btn').click());
     await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 15000 });
     await expect(app.locator('#ask-sheet')).not.toHaveClass(/open/);

@@ -55,6 +55,17 @@ void fail(const std::string &why) {
     last_error = why;
 }
 
+// {"error": …} for the app to read as JSON: an exception's words may hold quotes, backslashes and line breaks
+std::string error_json(const std::string &why) {
+    std::string o = "{\"error\":\"";
+    for (char c : why) {
+        if (c == '"' || c == '\\') o += '\\';
+        if (c == '\n' || c == '\t') o += c == '\n' ? "\\n" : "\\t";
+        else if ((unsigned char) c >= 0x20) o += c;
+    }
+    return o + "\"}";
+}
+
 } // namespace
 
 // No C++ exception may cross into Java (it would end the app): each entry point catches them.
@@ -68,7 +79,7 @@ JNIEXPORT void JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeInit(JNIEnv *env
     }
 }
 
-JNIEXPORT jlong JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeLoad(JNIEnv *env, jclass, jstring path, jint nCtx, jint nThreads, jint nThreadsBatch, jint draft, jint accel, jstring draftPath, jint ngram) {
+JNIEXPORT jlong JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeLoad(JNIEnv *env, jclass, jstring path, jint nCtx, jint nThreads, jint nThreadsBatch, jint draft, jint accel, jstring draftPath, jint ngram, jboolean lazyTable) {
     chronicle::LoadOpts o;
     // 0 the CPU, 1 the GPU, 2 the NPU (decision 427), 3 the GPU without flash attention (decision 434)
     o.gpu = accel == 1 || accel == 3;
@@ -80,6 +91,7 @@ JNIEXPORT jlong JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeLoad(JNIEnv *en
     o.draft = draft;
     if (draftPath) o.draft_path = jstr(env, draftPath);
     o.ngram = ngram; // decision 349
+    o.lazy_table = lazyTable;
     std::string err;
     chronicle::Engine *e = nullptr;
     try {
@@ -112,8 +124,24 @@ JNIEXPORT jboolean JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeKeep(JNIEnv 
     return chronicle::keep(reinterpret_cast<chronicle::Engine *>(h)) ? JNI_TRUE : JNI_FALSE;
 }
 
+// the same in two halves, the model let go between them (decision 690)
+JNIEXPORT jlong JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeKeepBegin(JNIEnv *, jclass, jlong h) {
+    return reinterpret_cast<jlong>(chronicle::keep_begin(reinterpret_cast<chronicle::Engine *>(h)));
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeKeepEnd(JNIEnv *, jclass, jlong k) {
+    return chronicle::keep_end(reinterpret_cast<chronicle::Keeping *>(k)) ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT void JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeKeepNot(JNIEnv *, jclass, jlong h) {
     chronicle::keep_not(reinterpret_cast<chronicle::Engine *>(h));
+}
+
+JNIEXPORT void JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeForgetKept(JNIEnv *env, jclass, jstring dir) {
+    try {
+        chronicle::forget_kept(jstr(env, dir));
+    } catch (const std::exception &) {
+    }
 }
 
 JNIEXPORT void JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeCancel(JNIEnv *, jclass, jlong h) {
@@ -129,7 +157,7 @@ JNIEXPORT jstring JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeGenerate(JNIE
                                                                          jint topK, jfloat topP, jfloat minP, jfloat repeatPenalty,
                                                                          jfloat dryMultiplier, jfloat dryBase, jint dryAllowed, jfloat xtcChance, jfloat xtcThreshold, jfloat adaptiveTarget, jfloat adaptiveDecay,
                                                                          jint seed, jint maxOut,
-                                                                         jboolean thinking, jint thinkBudget, jint draft, jint ngram, jboolean side, jobjectArray images, jintArray owners, jobject callback) {
+                                                                         jboolean thinking, jint thinkBudget, jint draft, jboolean draftExact, jint ngram, jboolean side, jobjectArray images, jintArray owners, jobject callback) {
     auto *e = reinterpret_cast<chronicle::Engine *>(h);
     try {
     std::vector<chronicle::ChatMsg> chat;
@@ -170,6 +198,7 @@ JNIEXPORT jstring JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeGenerate(JNIE
     g.thinking = thinking;
     g.think_budget = thinkBudget; // decision 348: -1, no limit
     g.draft = draft;
+    g.draft_exact = draftExact;
     g.ngram = ngram; // decision 349: 0, off
     g.side = side;
     jclass cbClass = env->GetObjectClass(callback);
@@ -187,7 +216,7 @@ JNIEXPORT jstring JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeGenerate(JNIE
     return utf(env, out);
     } catch (const std::exception &x) {
         if (env->ExceptionCheck()) env->ExceptionClear();
-        return utf(env, std::string("{\"error\":\"the engine failed: ") + x.what() + "\"}");
+        return utf(env, error_json(std::string("the engine failed: ") + x.what()));
     }
 }
 
@@ -200,9 +229,9 @@ JNIEXPORT void JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeSetVision(JNIEnv
     }
 }
 
-JNIEXPORT void JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeSetThreads(JNIEnv *, jclass, jlong h, jint n) {
+JNIEXPORT void JNICALL Java_dev_chronicle_app_LlamaPlugin_nativeSetThreads(JNIEnv *, jclass, jlong h, jint n, jint batch) {
     try {
-        chronicle::set_threads(reinterpret_cast<chronicle::Engine *>(h), n);
+        chronicle::set_threads(reinterpret_cast<chronicle::Engine *>(h), n, batch);
     } catch (const std::exception &x) {
         fail(x.what());
     }

@@ -140,6 +140,9 @@ export function allowedParts(m, has) {
 /** The app's own slash commands: one of a mod's with such a name is not used (decision 633). */
 export const OWN_COMMANDS = new Set(['impersonate', 'compact', 'plan', 'goal', 'review', 'best', 'btw', 'council', 'recap', 'cards', 'voice', 'learn', 'imagine', 'guide', 'polish', 'unpolish']);
 const TIMEOUT = { button: 90000, tool: 30000, command: 90000, block: 15000, hook: 2500, guard: 20000 };
+/** Calls of a mod that no drawing of a panel sets off, and how often in a row a panel is drawn again for a change that came while it was being drawn (see ownPanels). */
+const ELSEWHERE = new Set(['command', 'button', 'tool', 'source', 'guard']);
+const ROUNDS = 5;
 /** How much a mod may keep with one reply (mod.state), as JSON. */
 export const MAX_STATE = 20_000;
 /** What still works while a guard is broken: looking at mods, and the install screen – so it can be mended. */
@@ -280,6 +283,7 @@ export class ModInstance {
     this.host = host;
     this.token = 'm' + Math.random().toString(36).slice(2) + Date.now().toString(36);
     this.pending = new Map();
+    this.rounds = new Map(); // panel → how many of its last drawings missed a change (see ownPanels)
     this.seq = 0;
     this.ready = false;
     this.error = '';
@@ -425,6 +429,7 @@ export class ModInstance {
         const p = this.pending.get(m.id);
         if (p) {
           this.pending.delete(m.id);
+          if (p.kind === 'panel' && !p.missed) this.rounds.delete(p.name);
           if (m.ok) p.resolve(m.value);
           else {
             const e = new Error(m.error || 'failed');
@@ -487,7 +492,7 @@ export class ModInstance {
       } else if (m.type === 'state.get' || m.type === 'state.set') {
         if (!this.has('storage')) throw new Error('No storage permission');
         this.usesState = true;
-        value = await this.host.appCall(this.manifest, m.type, m.v, m.at);
+        value = await this.host.appCall(this.manifest, m.type, m.v, m.at, m.type === 'state.set' ? this.ownPanels(m.by) : []);
       } else {
         if (!this.has('storage')) throw new Error('No storage permission');
         const data = this.host.data(this.manifest.id);
@@ -527,11 +532,24 @@ export class ModInstance {
       for (const p of this.pending.values()) p.go();
     }
   }
-  /** tap: something you tapped or typed yourself (see dialog). */
-  /** The panels being drawn or answering a tap right now: they know what they are changing. */
-  busyPanels() {
-    return [...this.pending.values()].filter((p) => p.kind === 'panel' || p.kind === 'panelMessage').map((p) => p.name);
+  /**
+   * mod.state was set by this call of the mod (null: none, a timer of its own) → the panels that are not drawn again for
+   * it. A panel answering a call of its page never is: the answer would not arrive, and what is typed there would be
+   * lost. One that is only being drawn is, when the change clearly comes from elsewhere: it may have read the value from
+   * before (and that drawing takes the place of a page you tapped anyway). After all else – a drawing, what a drawing can
+   * set off (its page's first call, stateChanged, a service, another mod's event) or something unknown – every panel at
+   * work is left out, or a panel that sets the value in its drawing would go round for ever.
+   */
+  ownPanels(by) {
+    const busy = [...this.pending.values()].filter((p) => p.kind === 'panel' || p.kind === 'panelMessage');
+    const elsewhere = !by || ELSEWHERE.has(by.kind) || (by.kind === 'panelMessage' && by.tap) || (by.kind === 'hook' && by.name !== 'stateChanged' && !by.name.startsWith('mod:'));
+    const again = new Set();
+    // by can name the wrong call (after a wait the app cannot follow): so only a few times in a row
+    if (elsewhere) for (const p of busy) if (p.kind === 'panel' && p.round < ROUNDS) (p.missed = true), again.add(p.name);
+    for (const n of again) this.rounds.set(n, 1 + Math.min(...busy.filter((p) => p.kind === 'panel' && p.name === n).map((p) => p.round)));
+    return busy.map((p) => p.name).filter((n) => !again.has(n));
   }
+  /** tap: something you tapped or typed yourself (see dialog). */
   invoke(kind, name, payload, timeout, { tap = false } = {}) {
     if (!this.ready) return Promise.reject(new Error(this.error || 'The mod is not running'));
     return new Promise((resolve, reject) => {
@@ -544,10 +562,10 @@ export class ModInstance {
         }, timeout);
       };
       run();
-      const p = { kind, name, what: `${kind} ${name}`, tap, hold: () => clearTimeout(t), go: () => this.pending.has(id) && run(), resolve: (v) => (clearTimeout(t), resolve(v)), reject: (e) => (clearTimeout(t), reject(e)) };
+      const p = { kind, name, what: `${kind} ${name}`, tap, round: (kind === 'panel' && this.rounds.get(name)) || 0, hold: () => clearTimeout(t), go: () => this.pending.has(id) && run(), resolve: (v) => (clearTimeout(t), resolve(v)), reject: (e) => (clearTimeout(t), reject(e)) };
       this.pending.set(id, p);
       this.host.mark?.(this.manifest.id, 'call');
-      this.post({ type: 'invoke', id, kind, name, ...payload });
+      this.post({ type: 'invoke', id, kind, name, tap, ...payload });
     });
   }
 }
@@ -678,10 +696,10 @@ export class ModHost {
     map.set(id, [...seen, now]);
   }
   /** mod.chat and mod.roleplay: the app's side is app/mods-ui.js. */
-  async appCall(manifest, what, args, at) {
+  async appCall(manifest, what, args, at, own = []) {
     if (!this.app) throw new Error('Not available here');
     if (what === 'chat.send') this.hourly(this.sent, manifest.id, 'This mod sent 30 messages in the last hour – that is the limit');
-    return this.app(manifest, what, args, at);
+    return this.app(manifest, what, args, at, own);
   }
   // --- mods working together (decision 583; the idea is Cordis's: services, and plugins that wait for them) ---
   /** The running mods in the order of the list (the user can move one up): the order hooks run in. */

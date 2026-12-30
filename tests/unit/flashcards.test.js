@@ -113,7 +113,7 @@ describe('the daily reminder', () => {
   it('goes to Android with the scheduled tasks, and is planned anew when the number changes', () => {
     const r = cardReminder([deckOf(2)], '18:30', NOON);
     const plan = wakePlan([], { cards: r, now: NOON });
-    expect(plan).toEqual([{ ...r, every: 1440 }]);
+    expect(plan).toEqual([{ ...r, every: 1440, wall: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:00$/) }]); // (the time of day, for another time zone: decision 733)
     expect(planKey(plan)).not.toBe(planKey(wakePlan([], { cards: cardReminder([deckOf(3)], '18:30', NOON), now: NOON })));
     expect(wakePlan([], { now: NOON })).toEqual([]);
   });

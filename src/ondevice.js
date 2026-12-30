@@ -3,6 +3,7 @@
 // checked and can never change under you. Text models run on Google's LiteRT-LM (.litertlm); images on local-dream's
 // Stable Diffusion engine (MNN), credited in the Models sheet and docs/THIRD_PARTY.md.
 import { RP_SAMPLERS } from './rpsamplers.js';
+import { P } from './prompts.js';
 
 const HF = 'https://huggingface.co';
 const file = (repo, commit, path) => `${HF}/${repo}/resolve/${commit}/${path}`;
@@ -257,7 +258,7 @@ export const draftFor = (m) => {
   const mode = settingsOf(m).mtp;
   if (mode === 'off') return 0;
   // measured on the GPU or the CPU (no mark: the CPU, before decision 309): only used where it was measured. The
-  // speed test tries 2, 3 and 4 ahead (decision 346); on: its count when it found one, else 2
+  // speed test tries 1 to 4 ahead (decision 346; localllm.js draftCounts); on: its count when it found one, else 2
   const c = draftChoice[m.id];
   const here = (c?.backend || 'cpu') === llamaWhere(settingsOf(m));
   const n = here ? Math.max(0, Math.min(4, Math.round(Number(c?.draft) || 0))) : 0;
@@ -1214,12 +1215,64 @@ export const PICTURE_TOKENS = 300;
 /** At most this many of the chat's newest pictures go to an on-device model (each is read again if the chat is cut). */
 export const LOCAL_MAX_PICTURES = 4;
 const CHARS_PER_TOKEN = 3;
+/** Is this note the app's own text of that kind (an entry of prompts.js, up to its first {{name}})? */
+const isPrompt = (n, ...keys) => keys.map((k) => P(k).split('{{')[0].trim()).some((head) => head && n.startsWith(head));
+/** The lines around a card's example dialogues: they belong to those, and go when the examples are cut. */
+const isExampleMark = (n) => isPrompt(n, 'rp_example_start', 'rp_chat_start');
+/** What is remembered from before: where the room is short it gives way to the notes that say how to write this reply. */
+const isMemory = (n) => /^\[(?:Story memory|Recalled from earlier|The user's own earlier words)/.test(n) || isPrompt(n, 'memory_block', 'memory_episodes_head', 'memory_episodes_rp_head');
+/** A shortened note with less than this left of it (of a list: after its heading) is not worth its room. */
+const NOTE_LEAST = 100;
+/**
+ * What the app puts after the chat, made to fit `room` characters (`each`: what a note takes besides its words).
+ * own: this turn's notes; back: those set further back in the chat (the author's note, world info at a depth).
+ * Cut at the end of them all, as it was, the scene sheet, the rules for the reply and whose turn it is went first,
+ * without a word. Now they are served in this order: short notes set back (a quarter of the room at most), this turn's
+ * own, the longer ones set back, the memories. Within each kind the longest gives way first, and at its end.
+ */
+function fitNotes(own, back, room, each = 2) {
+  const all = [...back, ...own];
+  let left = room + 2; // nothing follows the last one
+  if (all.reduce((n, x) => n + x.length + each, 0) <= left) return all;
+  // memories, recalled moments and the scene sheet come joined to one text: here each is a note of its own
+  const parts = all.flatMap((n, note) => n.split(/\n\n(?=\[)/).map((text) => ({ note, text, rank: isMemory(text) ? 3 : note < back.length ? 2 : 1 }))).filter((p) => !isExampleMark(p.text));
+  const bySize = [...parts].sort((a, b) => a.text.length - b.text.length);
+  let quarter = left / 4;
+  for (const p of bySize) if (p.rank === 2 && (quarter -= p.text.length + each) >= 0) p.rank = 1;
+  for (const rank of [1, 2, 3]) {
+    const some = bySize.filter((p) => p.rank === rank);
+    for (const [i, p] of some.entries()) {
+      const most = Math.floor(left / (some.length - i)) - each;
+      if (p.text.length > most) {
+        const least = rank === 1 ? 1 : NOTE_LEAST + Math.max(0, rank === 3 ? p.text.indexOf('\n- ') : 0);
+        p.text = most < least ? '' : p.text.slice(0, most);
+      }
+      if (p.text) left -= p.text.length + each;
+    }
+  }
+  return all.map((_, note) => parts.filter((p) => p.note === note && p.text).map((p) => p.text).join('\n\n')).filter((n) => n.trim());
+}
+/**
+ * The instructions before the chat, when they are too long (`most`) and get cut at their end: the notes among them – one
+ * set further back than the chat goes, or everything after a chat that is not there – are taken out, for fitNotes.
+ */
+function leadNotes(heads, most) {
+  if (heads.join('\n\n').length <= most) return [heads, []];
+  const note = (n, i) => i > 0 && n.trim() && !isExampleMark(n);
+  return [heads.filter((n, i) => !note(n, i)), heads.filter(note)];
+}
+/** How much of the end of a reply already begun is kept, where there is room, so the model can go on where it stops. */
+const BEGUN_KEPT = 2000;
+const BEGUN_LEAST = 600; // … and where your own message takes all of it
+/** How many turns from the end a note is still one for the next reply (deeper ones are left with their message). */
+const NOTES_NEAR = 8;
 /**
  * The request as the phone's model takes it (decisions 292, 295), shaped so the conversation it keeps loaded can be
  * reused turn after turn:
  * - system: the instructions before the chat (the card, the persona…) – they stay the same from turn to turn;
  * - context: what changes every turn and the app puts after the history (the scene sheet, recalled moments, a note
- *   about a failed reply, continue / carry-on instructions) – sent with the new message, not in the instructions;
+ *   about a failed reply, continue / carry-on instructions) – sent with the new message, not in the instructions; and
+ *   the end of a reply already begun, which takes its room from the history, not from those notes;
  * - history: the earlier turns; a chat that opens with the character's first message keeps it (in the instructions);
  * - prompt: the newest message.
  * A long chat keeps its newest turns, but the cut moves in steps (half the room at a time), not every turn – so the
@@ -1229,35 +1282,49 @@ export function nativeTurns(messages, ctx = 4096) {
   const all = (messages || []).filter((m) => m && m.role).map((m) => ({ role: m.role === 'assistant' ? 'assistant' : m.role === 'system' ? 'system' : 'user', content: textOf(m.content) }));
   let lead = 0;
   while (lead < all.length && all[lead].role === 'system') lead++;
-  let system = all.slice(0, lead).map((m) => m.content).join('\n\n');
-  const late = [];
+  let late = []; // [note, how much of the chat stands before it]
   const turns = [];
+  let said = 0;
   for (const m of all.slice(lead)) {
     if (m.role === 'system') {
-      late.push(m.content);
+      late.push([m.content, said]);
       continue;
     }
+    said++;
     // two messages of the same side in a row (a tool result after a user turn…) become one
     if (turns.length && turns.at(-1).role === m.role) turns.at(-1).content += '\n\n' + m.content;
     else turns.push({ ...m });
   }
-  let prompt = '';
-  // the reply already begun (an assistant prefill, or "continue" on a cut reply): the message it answers is the prompt
-  if (turns.length >= 2 && turns.at(-1).role === 'assistant' && turns.at(-2).role === 'user') {
-    const begun = turns.pop().content;
-    if (begun.trim()) late.push(`[Your reply so far – go on from exactly where it stops, without repeating it:]\n${begun}`);
-  }
-  if (turns.length && turns.at(-1).role === 'user') prompt = turns.pop().content;
-  // the character's opening message: part of the instructions (it never changes), so the history starts on a user turn
-  if (turns.length && turns[0].role === 'assistant') {
-    const opener = turns.shift().content;
-    system += `${system ? '\n\n' : ''}[The chat opened with this message of yours:]\n${opener}`;
-  }
   const room = ctx * CHARS_PER_TOKEN;
-  if (system.length > room * 0.4) system = system.slice(0, Math.floor(room * 0.4)); // a huge card must not crowd out the chat
-  const context = late.join('\n\n').slice(0, Math.floor(room * 0.15));
-  // what is left for the history: the room, less the instructions, this turn's message and context, and the answer
-  const budget = Math.max(1500, room - system.length - prompt.length - context.length - Math.min(2048, ctx / 4) * CHARS_PER_TOKEN);
+  let prompt = '';
+  let begun = '';
+  // the reply already begun (an assistant prefill, or "continue" on a cut reply): the message it answers is the prompt
+  if (turns.length >= 2 && turns.at(-1).role === 'assistant' && turns.at(-2).role === 'user') begun = turns.pop().content;
+  if (turns.length && turns.at(-1).role === 'user') prompt = turns.pop().content;
+  const most = Math.floor(room * 0.4); // a huge card must not crowd out the chat
+  const heads = all.slice(0, lead).map((m) => m.content);
+  // the character's opening message: part of the instructions (it never changes), so the history starts on a user turn
+  let opener = '';
+  if (turns.length && turns[0].role === 'assistant') {
+    opener = turns.shift().content;
+    // "continue" on a reply so long that the app sends nothing before it: that is no opening message, and its end must arrive
+    if (!turns.length && !prompt && late.some(([n]) => isPrompt(n, 'rp_continue')) && heads.join('\n\n').length + opener.length > most) [begun, opener] = [opener, ''];
+    else opener = `[The chat opened with this message of yours:]\n${opener}`;
+  }
+  const [first, moved] = leadNotes(heads, most - (opener && opener.length + 2));
+  const system = [first.join('\n\n'), opener].filter(Boolean).join('\n\n').slice(0, most);
+  late = [...moved.map((n) => [n, said ? -1 : 0]), ...late]; // (0: there is no chat, so they are this turn's)
+  const those = (own) => late.filter(([, at]) => (at === said) === own).map(([n]) => n);
+  const notes = fitNotes(those(true), those(false), Math.floor(room * 0.15)).join('\n\n');
+  // what is left for the history: the room, less the instructions, this turn's message and notes, and the answer
+  const free = room - system.length - prompt.length - notes.length - Math.min(2048, ctx / 4) * CHARS_PER_TOKEN;
+  let budget = Math.max(1500, free);
+  if (begun.trim()) {
+    // the newest part of the chat, so it is served first: its end, as much as there is room for
+    const most = Math.min(Math.max(Math.min(BEGUN_KEPT, room / 4), room * 0.15), Math.max(BEGUN_LEAST, free - 100));
+    begun = `[Your reply so far – go on from exactly where it stops, without repeating it:]\n${begun.slice(-Math.floor(most))}`;
+    budget = Math.max(300, free - begun.length);
+  }
   const total = turns.reduce((n, t) => n + t.content.length, 0);
   let start = 0;
   if (total > budget) {
@@ -1269,7 +1336,7 @@ export function nativeTurns(messages, ctx = 4096) {
   }
   let history = turns.slice(start);
   while (history.length && history[0].role === 'assistant') history = history.slice(1);
-  return { system, context, history, prompt: prompt || 'Go on.' };
+  return { system, context: [notes, begun].filter((x) => x.trim()).join('\n\n'), history, prompt: prompt || 'Go on.' };
 }
 
 
@@ -1442,16 +1509,15 @@ export function llamaMessages(messages, ctx = 4096, maxOut = 1024, squeeze = 1, 
   const all = (messages || []).filter((m) => m && m.role).map((m) => ({ role: m.role === 'assistant' ? 'assistant' : m.role === 'system' ? 'system' : 'user', content: textOf(m.content), images: m.role === 'assistant' ? [] : picturesOf(m.content) }));
   let lead = 0;
   while (lead < all.length && all[lead].role === 'system') lead++;
-  const system = all.slice(0, lead).map((m) => m.content).filter(Boolean).join('\n\n');
   // a turn: its own text, and the system notes that came with it – kept apart, so a long note never pushes out the text
   const turns = [];
   for (const m of all.slice(lead)) {
     const role = m.role === 'system' ? 'user' : m.role;
-    if (!turns.length || turns.at(-1).role !== role) turns.push({ role, text: '', notes: '', images: [] });
+    if (!turns.length || turns.at(-1).role !== role) turns.push({ role, text: '', notes: [], gone: '', images: [] });
     const t = turns.at(-1);
     t.images.push(...m.images);
     if (m.role !== 'system') t.text += (t.text ? '\n\n' : '') + m.content;
-    else if (m.content.trim()) t.notes += (t.notes ? '\n\n' : '') + `[Note: ${m.content}]`;
+    else if (m.content.trim()) t.notes.push(m.content);
   }
   if (turns.length && turns.at(-1).role === 'assistant' && !turns.at(-1).text.trim()) turns.pop();
   // the squeeze (after a "too long") is fewer characters to a token: for the chat and for the answer's room alike
@@ -1465,37 +1531,65 @@ export function llamaMessages(messages, ctx = 4096, maxOut = 1024, squeeze = 1, 
     pics -= keep;
     const gone = t.images.length - keep;
     t.images = t.images.slice(t.images.length - keep);
-    if (gone) t.notes += (t.notes ? '\n\n' : '') + `[${gone === 1 ? 'A picture was' : `${gone} pictures were`} here.]`;
+    if (gone) t.gone = `[${gone === 1 ? 'A picture was' : `${gone} pictures were`} here.]`;
   }
   const picRoom = turns.reduce((n, t) => n + t.images.length, 0) * PICTURE_TOKENS * CHARS_PER_TOKEN * squeeze;
   const avail = Math.max(600, room - Math.min(maxOut, ctx / 2) * CHARS_PER_TOKEN * squeeze - 200);
   // the instructions: at most half the room, and they leave the chat at least 40% of what is left after the answer
-  const sys = system.slice(0, Math.floor(Math.min(room * 0.5, avail * 0.6)));
+  const most = Math.floor(Math.min(room * 0.5, avail * 0.6));
+  const [first, moved] = leadNotes(all.slice(0, lead).map((m) => m.content).filter(Boolean), most);
+  const sys = first.join('\n\n').slice(0, most);
+  // a chat without a message of yours in what is sent (Continue on a very long reply): one to carry those notes
+  const alone = moved.length && !turns.some((t) => t.role === 'user');
+  if (alone) turns.unshift({ role: 'user', text: 'Go on.', notes: moved, gone: '', images: [] });
   const budget = Math.max(300, avail - sys.length - picRoom);
-  // this turn's notes (scene sheet, recalled moments…): at most 30% of it
-  const last = turns.at(-1);
-  if (last && last.notes.length > budget * 0.3) last.notes = last.notes.slice(0, Math.floor(budget * 0.3));
-  const len = (t) => t.text.length + t.notes.length + 2;
-  const total = turns.reduce((n, t) => n + len(t), 0);
+  // the newest user turn; after it there may be a reply already begun, which the engine goes on in
+  const begun = turns.length > 1 && turns.at(-1).role === 'assistant' ? turns.at(-1) : null;
+  const asked = turns.length - (begun ? 2 : 1);
+  const last = turns[asked];
+  const noted = (t) => [...t.notes.map((n) => `[Note: ${n}]`), t.gone].filter(Boolean).join('\n\n');
+  const len = (t) => t.text.length + noted(t).length + 2;
+  const sum = (list) => list.reduce((n, t) => n + len(t), 0);
+  // this turn's notes (scene sheet, recalled moments…): all of them where there is room beside the chat, else 30% of it
+  const own = last?.notes || [];
+  const back = alone ? [] : moved;
+  const fitLast = (list) => {
+    if (!last) return;
+    last.notes = [];
+    last.notes = fitNotes(own, back, Math.floor(Math.max(budget * 0.3, budget - sum(list) - 2)), '[Note: ]\n\n'.length);
+  };
+  fitLast(turns);
+  const total = sum(turns);
   let start = 0;
   if (total > budget) {
     const step = budget / 2;
     const cut = Math.ceil((total - budget) / step) * step;
-    let sum = 0;
-    while (start < turns.length - 1 && sum < cut) sum += len(turns[start++]);
+    for (let gone = 0; start < asked && gone < cut; start++) {
+      gone += len(turns[start]);
+      // a note set a few messages back (the author's note, world info at a depth) is meant to be there in every request:
+      // when its message is cut, it goes with the newest one
+      if (start >= turns.length - NOTES_NEAR) back.push(...turns[start].notes.filter((n) => !isExampleMark(n)));
+    }
   }
-  let kept = turns.slice(start).map((t) => ({ ...t }));
+  let kept = turns.slice(start);
   // after a cut the chat starts on a user turn (an opener at the very start is kept)
   if (start > 0) while (kept.length > 1 && kept[0].role === 'assistant') kept = kept.slice(1);
+  if (start > 0) fitLast(kept);
+  kept = kept.map((t) => ({ ...t }));
   // still too long (a huge newest message): the oldest text goes first, each keeping its end; the notes are kept
-  let over = kept.reduce((n, t) => n + len(t), 0) - budget;
-  for (const t of kept) {
-    if (over <= 0) break;
-    const c = Math.min(over, t.text.length);
+  let over = sum(kept) - budget;
+  const shorten = (t, least = 0) => {
+    const c = Math.max(0, Math.min(over, t.text.length - least));
     t.text = t.text.slice(c);
     over -= c;
-  }
-  const out = kept.map((t) => ({ role: t.role, content: [t.text, t.notes].filter((x) => x.trim()).join('\n\n'), ...(t.images.length ? { images: t.images } : {}) })).filter((t) => t.content || t.images);
+  };
+  // (of a reply already begun its end stays, before older turns and – a shorter one – before the whole of your message)
+  const end = begun && kept.at(-1);
+  if (end) shorten(end, BEGUN_KEPT);
+  kept.slice(0, end ? -2 : -1).forEach((t) => shorten(t));
+  if (end) shorten(end, BEGUN_LEAST);
+  kept.slice(end ? -2 : -1).forEach((t) => shorten(t));
+  const out = kept.map((t) => ({ role: t.role, content: [t.text, noted(t)].filter((x) => x.trim()).join('\n\n'), ...(t.images.length ? { images: t.images } : {}) })).filter((t) => t.content || t.images);
   if (!out.some((t) => t.role === 'user')) out.unshift({ role: 'user', content: 'Go on.' });
   return [...(sys ? [{ role: 'system', content: sys }] : []), ...out];
 }

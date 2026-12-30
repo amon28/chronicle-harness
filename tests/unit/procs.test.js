@@ -1,11 +1,23 @@
 import { describe, it, expect, afterAll } from 'vitest';
 import { spawn, execFileSync } from 'node:child_process';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { listCmd, parseProcs, stopCmd, reapCmd, startMark } from '../../src/procs.js';
+import { listCmd as eachByItself } from './helpers/before/procs.js'; // a tr and a grep for each process
 
 const sh = (script) => execFileSync('sh', ['-c', script], { encoding: 'utf8' });
 const linux = process.platform === 'linux';
 const kids = [];
-afterAll(() => kids.forEach((k) => k.kill('SIGKILL')));
+const kill = (k) => {
+  try {
+    process.kill(-k.pid, 'SIGKILL'); // with what it started, also after a failed test: the next run would find it
+  } catch {
+    k.kill('SIGKILL');
+  }
+};
+afterAll(() => kids.forEach(kill));
+// The tests look through all of /proc: another run at the same time (or what is left of one) must not look like this one
+const RUN = process.pid;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 describe('processes a chat shell left running', () => {
@@ -25,14 +37,14 @@ describe('processes a chat shell left running', () => {
     expect(stopCmd('chat:x', 42)).toContain('P=42');
   });
   it.runIf(linux)('finds a background process of this chat (not of another one) and stops it with its children', async () => {
-    const id = "chat:t'1 $x";
+    const id = "chat:t'1 $x" + RUN;
     // a stand-in for the chat's persistent shell: it starts a loop in the background (like nohup … &) and stays up
-    const shell = spawn('sh', ['-c', 'sh -c "sleep 300 & sleep 301" & while :; do sleep 1; done'], { env: { ...process.env, OCM_SHELL: id }, detached: true });
-    const other = spawn('sh', ['-c', 'sh -c "sleep 302" & while :; do sleep 1; done'], { env: { ...process.env, OCM_SHELL: 'chat:other' }, detached: true });
+    const shell = spawn('sh', ['-c', `sh -c "sleep 300.${RUN} & sleep 301.${RUN}" & while :; do sleep 1; done`], { env: { ...process.env, OCM_SHELL: id }, detached: true });
+    const other = spawn('sh', ['-c', 'sh -c "sleep 302" & while :; do sleep 1; done'], { env: { ...process.env, OCM_SHELL: 'chat:other' + RUN }, detached: true });
     kids.push(shell, other);
     await wait(500);
     const found = parseProcs(sh(listCmd(id)), { minAge: 0 });
-    const loop = found.find((p) => /sleep 300 & sleep 301/.test(p.cmd));
+    const loop = found.find((p) => /sleep 300\S* & sleep 301/.test(p.cmd));
     expect(loop).toBeTruthy();
     expect(loop.kids).toBe(2);
     expect(found.some((p) => /302/.test(p.cmd))).toBe(false); // another chat's
@@ -40,15 +52,105 @@ describe('processes a chat shell left running', () => {
     await wait(1200);
     const noUptime = parseProcs(sh(listCmd(id).replace('/proc/uptime', '/nonexistent/uptime')), { minAge: 0 });
     expect(noUptime.find((p) => p.pid === loop.pid).age).toBeGreaterThanOrEqual(1);
-    expect(sh(stopCmd('chat:other', loop.pid))).toContain('@@NOTOURS');
+    expect(sh(stopCmd('chat:other' + RUN, loop.pid))).toContain('@@NOTOURS');
     expect(sh(stopCmd(id, loop.pid))).toContain('@@STOPPED');
     await wait(200);
     const after = parseProcs(sh(listCmd(id)), { minAge: 0 });
     expect(after.some((p) => /sleep 30[01]/.test(p.cmd))).toBe(false);
-    expect(sh('ps -eo args').split('\n').some((l) => /^sleep 30[01]$/.test(l.trim()))).toBe(false); // its children went too
+    expect(sh('ps -eo args').split('\n').some((l) => [`sleep 300.${RUN}`, `sleep 301.${RUN}`].includes(l.trim()))).toBe(false); // its children went too
     process.kill(-shell.pid, 'SIGKILL');
     process.kill(-other.pid, 'SIGKILL');
   }, 20000);
+});
+
+describe.runIf(linux)('one grep for all processes, not a tr and a grep for each', () => {
+  const id = "chat:l'1 $x" + RUN;
+  const start = (cmd, tag) => {
+    const k = spawn('sh', ['-c', cmd], { env: { ...process.env, OCM_SHELL: tag }, stdio: 'ignore', detached: true });
+    kids.push(k);
+    return k;
+  };
+  const real = (name) => sh('command -v ' + name).trim();
+  // programs in front of the real ones: each writes its name down when it starts; `body` can stand in for one
+  const withPath = (script, body = {}) => {
+    const dir = mkdtempSync(tmpdir() + '/procs-');
+    for (const n of ['tr', 'grep', 'cat']) {
+      writeFileSync(`${dir}/${n}`, `#!/bin/sh\necho ${n} >> ${dir}/log\n${body[n] || ''}\nexec ${real(n)} "$@"\n`);
+      chmodSync(`${dir}/${n}`, 0o755);
+    }
+    writeFileSync(dir + '/log', '');
+    const out = execFileSync('sh', ['-c', script], { encoding: 'utf8', env: { ...process.env, PATH: dir + ':' + process.env.PATH } });
+    const log = readFileSync(dir + '/log', 'utf8').split('\n');
+    rmSync(dir, { recursive: true });
+    return { out, count: (n) => log.filter((l) => l === n).length };
+  };
+  // the age may move on by a second between two looks
+  const noAge = (out) => out.replace(/^(\d+\t\d+\t)\d+/gm, '$1#');
+  const ages = (out) => out.split('\n').map((l) => +l.split('\t')[2] || 0);
+  let first;
+  const setup = async () => {
+    if (first) return;
+    first = start('sleep 310 & sh -c "sleep 311 & sleep 312; :" & sleep 313; :', id);
+    start('sleep 314; :', id + ':aux');
+    start('sleep 315; :', id + '2'); // a longer id that begins the same
+    start('sleep 316; :', 'x' + id);
+    const odd = spawn(real('sleep'), ['317'], { argv0: 'od) S 1 2 (d', env: { ...process.env, OCM_SHELL: id }, stdio: 'ignore' });
+    kids.push(odd);
+    await wait(500);
+  };
+  // `since`: when the earlier look began (a busy machine takes seconds for the old way)
+  const same = (later, earlier, since) => {
+    expect(noAge(later)).toBe(noAge(earlier));
+    const [x, y] = [ages(later), ages(earlier)];
+    const most = (Date.now() - since) / 1000 + 2;
+    x.forEach((v, i) => {
+      expect(v - y[i]).toBeGreaterThanOrEqual(0);
+      expect(v - y[i]).toBeLessThanOrEqual(most);
+    });
+  };
+
+  it('finds exactly what the old way finds, with one grep and one cat', async () => {
+    await setup();
+    const since = Date.now();
+    const old = withPath(eachByItself(id));
+    const now = withPath(listCmd(id));
+    same(now.out, old.out, since);
+    expect(now.out).toMatch(/\tproc\tsleep 311 \n/);
+    expect(now.out).toMatch(/\tshell\tsh -c sleep 314; : \n/);
+    expect(now.out).toContain('od) S 1 2 (d 317');
+    expect(now.out).not.toMatch(/sleep 31[56]/);
+    expect(now.out.endsWith('@@END\n')).toBe(true);
+    const rows = now.out.trim().split('\n').length - 1;
+    expect(now.count('grep')).toBe(1);
+    expect(now.count('cat')).toBe(1);
+    expect(now.count('tr')).toBe(rows); // only the command lines of what it lists
+    expect(old.count('grep')).toBeGreaterThan(rows * 2 - 1); // each process, and the parent of each one listed
+    expect(old.count('cat')).toBe(rows);
+  }, 20000);
+
+  it('a shell the look keeps using: nothing of the last look is left over, and nothing of the script is eaten', async () => {
+    await setup();
+    const since = Date.now();
+    const looks = [id, 'chat:nobody', id].map((s) => listCmd(s)).join('\n');
+    const out = execFileSync('sh', [], { input: looks + '\necho after\n', encoding: 'utf8' }).split('@@END\n');
+    expect(out).toHaveLength(4);
+    same(out[2], out[0], since);
+    expect(out[0]).toContain('sleep 313');
+    expect(out[1]).toBe('');
+    expect(out[3]).toBe('after\n');
+  }, 20000);
+
+  it('a grep without -z (busybox in an old Linux install), or one that finds nothing with it: the old way, same list', async () => {
+    await setup();
+    const since = Date.now();
+    const old = withPath(eachByItself(id));
+    const has = 'case "$1" in -*z*)';
+    for (const grep of [`${has} echo "grep: unrecognized option: z" >&2; exit 2;; esac`, `${has} exit 1;; esac`]) {
+      const now = withPath(listCmd(id), { grep });
+      same(now.out, old.out, since);
+      expect(now.count('grep')).toBeGreaterThan(5);
+    }
+  }, 30000);
 });
 
 describe('reapCmd (bug D: a dropped shell leaves nothing running)', () => {
@@ -95,7 +197,7 @@ describe('reapCmd on real processes', () => {
     rsh.stdout.on('data', (d) => (rout += d));
     const reap = async (sinceS) => {
       rout = '';
-      rsh.stdin.write(reapCmd('chat:reap', sinceS) + '\necho @@EOF\n');
+      rsh.stdin.write(reapCmd('chat:reap' + RUN, sinceS) + '\necho @@EOF\n');
       for (let i = 0; i < 100 && !rout.includes('@@EOF'); i++) await wait(50);
       return rout;
     };
@@ -103,10 +205,10 @@ describe('reapCmd on real processes', () => {
     // as in the app: a root (proot, a child of the app) and in it the chat shell, started before the command (bug G:
     // left alive it would go on with `echo finished` once its sleep is killed)
     const inner = `sleep 300 & echo $! > ${dir}/server; sleep 5; echo partial > ${dir}/f; sleep 30; echo finished >> ${dir}/f`;
-    const shell = spawn('sh', ['-c', `sh -c '${inner}'; :`], { env: env('chat:reap'), stdio: 'ignore', detached: true });
-    const aux = spawn('sleep', ['300'], { env: env('chat:reap:aux'), stdio: 'ignore', detached: true });
+    const shell = spawn('sh', ['-c', `sh -c '${inner}'; :`], { env: env('chat:reap' + RUN), stdio: 'ignore', detached: true });
+    const aux = spawn('sleep', ['300'], { env: env('chat:reap' + RUN + ':aux'), stdio: 'ignore', detached: true });
     // bug E: a `nohup … &` server from an earlier command, its shell long gone, so it is reparented to init
-    execFileSync('sh', ['-c', `sleep 300 >/dev/null 2>&1 & echo $! > ${dir}/orphan`], { env: env('chat:reap'), stdio: 'ignore' });
+    execFileSync('sh', ['-c', `sleep 300 >/dev/null 2>&1 & echo $! > ${dir}/orphan`], { env: env('chat:reap' + RUN), stdio: 'ignore' });
     await wait(4500);
     const since = Date.now();
     await wait(1500);

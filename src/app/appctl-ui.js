@@ -5,7 +5,8 @@ import { searchSettings } from '../settingsearch.js';
 import { conversations, saveSettings } from '../store.js';
 import { $, ACCENTS, applyPrefs, convIsRp, hooks, pref, state } from './core.js';
 import { toolChats } from '../chatlock.js';
-import { messagesLoaded, newFolder, renderConvList } from './chatlist.js';
+import { convTime } from '../convgroups.js';
+import { chatDeleted, messagesLoaded, newFolder, renderConvList } from './chatlist.js';
 import { updateToolsChip } from './extras.js';
 import { fillSettingsForm, openSettings, readSettingsForm } from './settings.js';
 import { buildSettingsIndex, goToSetting } from './settings-search.js';
@@ -50,9 +51,6 @@ function all() {
   return out.map((s, order) => ({ ...s, order, kind: s.where === 'page' ? 'page' : 'setting', hint: s.entry?.hint || '' }));
 }
 
-/** What the form stores beside the prefs (readSettingsForm). */
-const FORM_KEYS = ['apiKey', 'proxyUrl', 'workspaceId', 'rpSamplers', 'rpPresets', 'ghToken', 'compactAtModel', 'exaKey', 'osm', 'microlinkKey', 'defaultPersonaId', 'defaultRpPersonaId'];
-const pick = () => Object.fromEntries(FORM_KEYS.map((k) => [k, state.settings[k] === undefined ? undefined : structuredClone(state.settings[k])]));
 function change(list) {
   for (const { id, value } of list) {
     const f = document.getElementById('pref-' + id);
@@ -76,26 +74,9 @@ hooks.appControl = (conv) => ({
   setting: (id) => all().find((s) => s.id === id && s.kind !== 'page') || null,
   setSettings: (list) => {
     const own = list.filter((x) => x.id !== 'accent');
-    if (own.length && open()) change(own);
-    else if (own.length) {
-      // The form saves all its fields, and shows a stored value it has no choice for as its default. So it is saved
-      // once as it is and once changed: only what differs between the two is taken over.
-      const stored = { ...state.settings.prefs };
-      const others = pick();
-      fillSettingsForm();
-      readSettingsForm();
-      const plain = { ...state.settings.prefs };
-      const plainOthers = pick();
+    if (own.length) {
+      if (!open()) fillSettingsForm(); // (it saves only what is changed in it: decision 760)
       change(own);
-      const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-      const next = { ...stored };
-      for (const [k, v] of Object.entries(state.settings.prefs)) if (!same(v, plain[k])) next[k] = v;
-      state.settings.prefs = next;
-      for (const k of FORM_KEYS)
-        if (same(state.settings[k], plainOthers[k])) {
-          if (others[k] === undefined) delete state.settings[k];
-          else state.settings[k] = others[k];
-        }
     }
     const accent = list.find((x) => x.id === 'accent');
     if (accent) state.settings.prefs = { ...state.settings.prefs, accent: accent.value };
@@ -119,7 +100,7 @@ hooks.appControl = (conv) => ({
     toolChats(state.convs, conv.id) // not the locked ones (decision 610)
       .filter((c) => !convIsRp(c))
       .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-      .map((c) => ({ id: c.id, title: c.title || 'New chat', here: c.id === conv.id, folder: folderName(c), pinned: !!c.pinned, archived: !!c.archived, busy: state.runs.has(c.id), when: new Date(c.updatedAt || c.createdAt || 0).toISOString().slice(0, 10) })),
+      .map((c) => ({ id: c.id, title: c.title || 'New chat', here: c.id === conv.id, folder: folderName(c), pinned: !!c.pinned, archived: !!c.archived, busy: state.runs.has(c.id), when: new Date(convTime(c)).toISOString().slice(0, 10) })),
   changeChats: async (ids, action, { titles, folder } = {}) => {
     let folderId = '';
     if (action === 'move' && folder) folderId = (chatFolders().find((f) => f.name.toLowerCase() === folder.toLowerCase()) || (await newFolder(folder, 'chat'))).id;
@@ -127,7 +108,7 @@ hooks.appControl = (conv) => ({
     for (const [i, id] of ids.entries()) {
       if (chatOf(id)) await hooks.loadMessages?.(chatOf(id));
       const c = chatOf(id);
-      if (!c || (c.locked && c.id !== conv.id) || !messagesLoaded(c)) continue; // deleted meanwhile, or not readable: writing it would lose its messages
+      if (!c || chatDeleted(id) || (c.locked && c.id !== conv.id) || !messagesLoaded(c)) continue; // deleted meanwhile, or not readable: writing it would lose its messages
       if (action === 'rename') Object.assign(c, { title: titles[i], titleSource: 'user' });
       else if (action === 'pin' || action === 'unpin') Object.assign(c, { pinned: action === 'pin' || undefined, pinnedAt: action === 'pin' ? Date.now() : undefined });
       else if (action === 'archive' || action === 'unarchive') c.archived = action === 'archive';
@@ -135,7 +116,7 @@ hooks.appControl = (conv) => ({
         if (folderId) c.folderId = folderId;
         else delete c.folderId;
       }
-      await conversations.put(JSON.parse(JSON.stringify(c)));
+      await conversations.putHead(c);
       done++;
     }
     renderConvList();

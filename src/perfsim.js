@@ -452,7 +452,7 @@ export async function runPerfScenarios(check) {
     await closeBrowser('perfsim-browser').catch(() => {});
     await tool('shell', { command: 'rm -rf /workspace/* /workspace/.[!.]* 2>/dev/null; true' }).catch(() => {});
     await killShell('chat:' + CONV).catch(() => {});
-    await killShell('chat:' + CONV + ':check').catch(() => {});
+    await killShell('check').catch(() => {});
     sandbox.kill?.();
     await deleteWorkspace(CONV).catch(() => {});
     void file;

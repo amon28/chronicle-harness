@@ -76,6 +76,7 @@ test.describe('skill files', () => {
     await item.locator('.skill-file-name').fill('fixes.md');
     await item.locator('.skill-file-save').click();
     await expect(app.locator('#toast')).toContainText('already has a file called fixes.md');
+    await item.locator('.skill-file-name').fill('notes/style.md'); // (else it is kept as typed – decision 744)
     await item.locator('.skill-file-close').click();
     await expect(item.locator('.skill-file-editor')).toHaveCount(0);
     // a new file

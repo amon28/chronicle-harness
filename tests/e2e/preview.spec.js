@@ -30,6 +30,7 @@ test('the assistant writes a page, previews it, and gets the screenshot plus the
   await app.click('#send-btn');
   await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 30000 });
   // several calls in a row fold into one "N steps" box: the card is there, inside it
+  await app.locator('.tool-group > summary').last().click(); // the cards are built when the box is opened
   await expect(app.locator('.tool-card', { hasText: 'Previewed the page' })).toHaveCount(1);
   // the page was handed to the renderer as ONE document: its css and script inlined
   const sent = await app.evaluate(() => globalThis.__rendered[0]);

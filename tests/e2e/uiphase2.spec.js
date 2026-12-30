@@ -132,7 +132,7 @@ test('Settings: Image Studio and Transcribe audio are under On-device studio, no
     }
     return out;
   });
-  expect(groups['On-device studio']).toEqual(['Image Studio', 'Transcribe audio']); // no "On-device models" item (decision 454)
+  expect(groups['On-device studio']).toEqual(['Image Studio', 'Voice Studio', 'Transcribe audio']); // no "On-device models" item (decision 454)
   expect(groups.App).not.toContain('Image Studio');
 });
 

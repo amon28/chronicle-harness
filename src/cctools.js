@@ -6,6 +6,7 @@ import { isFree, modelVia } from './models.js';
 import { pricesAsOf } from './claudeprices.js';
 import { isCcModelId } from './ccmodels.js';
 import { ORIGIN_MODEL } from './cctask.js';
+import { textHash } from './hash.js';
 
 export const SERVER = 'chronicle';
 
@@ -122,7 +123,10 @@ export function mcpToolList(defs, { origin = '', claude = true } = {}) {
     const own = !claude && f.name === 'save_skill' ? ` The skill is kept in Chronicle and copied to ${home} for you: a SKILL.md you write yourself stays in this Linux only.` : '';
     const description = (String(f.description || f.name).slice(0, 2000 - own.length) + own)
       .replace('Call use_skill first to see the current text.', `Read ${home}/<name>/SKILL.md first to see the current text.`)
+      // no /phone in an agent's own Linux (decision 734)
+      .replace('goes into the shell instead, at /phone/<path>, streamed whatever its size – the result says where; use it there with shell (ffmpeg, unzip…). to_shell:true sends any file there.', 'is copied into this chat’s folder in your Linux instead, whatever its size, or not copied at all when your Linux sees the phone’s storage: the result names the path. Delete only such a copy when you are done with it, never the file in the phone’s storage. to_shell:true does that with any file.')
       .replace('each adds tools named mcp_<server>_<tool>.', 'each adds tools you see as mcp__<server>__<tool>. A change counts from the user’s next message, not in this turn.');
+    if (f.name === 'phone_import' && schema.properties.to_shell) schema.properties = { ...schema.properties, to_shell: { ...schema.properties.to_shell, description: 'Bring the file(s) into this chat’s folder in your Linux without going through the workspace (any size)' } };
     out.push({ name: f.name, description: description.slice(0, 2000), inputSchema: schema });
   }
   return out;
@@ -226,6 +230,49 @@ export function mcpResult(res) {
     }
   }
   return { content, ...(res?.ok === false ? { isError: true } : {}) };
+}
+
+// ---------- a tool that changed while a chat goes on (decision 743) ----------
+/** What a session is known to have of each tool: { name: a short hash of its description and parameters }. Not of make_image's
+ * list of models and LoRAs: it comes seconds after the app started, and is another one with every setting in the Image Studio. */
+export const toolMarks = (tools) => Object.fromEntries((tools || []).map((t) => [t.name, textHash(JSON.stringify([t.name === 'make_image' ? t.description.split(' Image models on this phone')[0] : t.description, t.inputSchema]))]));
+/** The app's tools that a step of Claude Code's loaded (its ToolSearch says which). */
+export const loadedTools = (u) => (Array.isArray(u?.rawOutput) ? u.rawOutput : []).map((x) => (x?.type === 'tool_reference' && new RegExp(`^mcp__${SERVER}__(\\w+)$`).exec(x.tool_name)?.[1]) || '').filter(Boolean);
+/**
+ * Claude Code keeps a tool as it first loaded it in the session's own record, and Codex in the conversation: a new process,
+ * a copy of the session, tools/list_changed or loading it again changes nothing, so an app update (or a second computer)
+ * never reached a chat that was open before. The tools it used that are other ones now are told once, with the next message.
+ * was: the marks of what it has; used: the names it loaded or called. A changed tool it has not loaded keeps its old mark: told
+ * once it does. So does one that is not there now (its group is switched off): it can come back as another one. A tool's text is
+ * in quotes, as JSON: a computer's name or the like cannot end the note and go on as your words.
+ * Nothing changed: no note. → { note, marks, was: the marks of the ones told }
+ */
+export function toolNews(was, tools, used, max = 8000) {
+  const marks = toolMarks(tools);
+  if (!was) return { note: '', marks, was: {} }; // a session from before 743: what it has is not known, so it is taken as it is
+  const news = [];
+  const told = {};
+  let size = 0;
+  for (const n of used || []) if (was[n] && !marks[n]) marks[n] = was[n];
+  for (const t of tools) {
+    if (!was[t.name] || was[t.name] === marks[t.name]) continue;
+    const text = used?.includes(t.name) ? `${t.name}: ${JSON.stringify({ description: t.description, parameters: t.inputSchema })}` : '';
+    if (!text || (news.length && size + text.length > max)) marks[t.name] = was[t.name]; // later
+    else {
+      news.push(text);
+      told[t.name] = was[t.name];
+      size += text.length;
+    }
+  }
+  return { note: news.length ? `[From the Chronicle app, not the user: ${news.length > 1 ? 'these' : 'this one'} of its "${SERVER}" tools changed since this session began. Where the description you have is another one, it is old, and this one counts:\n${news.join('\n\n')}]\n\n` : '', marks, was: told };
+}
+/**
+ * The session was copied from an earlier point (Retry, an edit, another version of a reply): what was told in replies that are
+ * not in it is not known there. told: [{ at: the reply's time, was }]; ats: the times of the messages it has. → { marks, told }
+ */
+export function toolsBefore({ toolMarks: marks, toolsTold: told = [] } = {}, ats) {
+  const has = (t) => ats.has(t.at);
+  return { marks: marks && Object.assign({ ...marks }, ...told.filter((t) => !has(t)).reverse().map((t) => t.was)), told: told.filter(has) };
 }
 
 /** Our own server for one chat: on the bridge's loopback port, with the bridge's MCP token (never the bridge secret). */

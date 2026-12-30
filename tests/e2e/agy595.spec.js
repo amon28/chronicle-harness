@@ -180,7 +180,7 @@ test('a reply asked again goes on in the same session, without the chat sent aga
   // stuck, and stopped
   await say(app, 'stuck');
   await expect.poll(async () => (await sent(app, 'session/prompt')).length).toBe(2);
-  await app.waitForTimeout(300);
+  await app.waitForTimeout(400); // a tap in the same moment as Send is not Stop (decision 709)
   await app.click('#send-btn');
   await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 15000 });
   const before = (await sent(app, 'session/new')).length;
@@ -212,6 +212,41 @@ test('a picture it makes is in the chat’s files and under the reply', async ({
   await expect(app.locator('.sheet.open')).toContainText('red_square_1794076659445.png');
 });
 
+test('its picture comes in after you swiped to another version: it is under the reply that made it', async ({ app }) => {
+  await open(app, 21990);
+  await pick(app, 'Antigravity · Gemini Neon');
+  await say(app, 'picture');
+  const pics = last(app).locator('.shown-images img');
+  await expect(pics).toHaveCount(1, { timeout: 30000 });
+  // the chat's files are held after the second reply, as on a slow sync
+  await app.evaluate(() => {
+    const f = globalThis.__ocmFiles;
+    const { readdir } = f;
+    const go = new Promise((res) => (globalThis.__go = res));
+    f.readdir = async (o) => (globalThis.__agy.made ? go.then(() => readdir(o)) : readdir(o));
+    const { exec } = globalThis.__ocmShell;
+    globalThis.__ocmShell.exec = async (o) => {
+      const r = await exec(o);
+      if (o.cmd.startsWith('# ocm-agy pictures')) globalThis.__agy.made = true;
+      return r;
+    };
+  });
+  await last(app).locator('[aria-label="Retry"]').click();
+  await expect(last(app).locator('.pager-num')).toHaveText('2/2', { timeout: 30000 });
+  await app.waitForFunction(() => globalThis.__agy.made && !document.body.classList.contains('streaming'), null, { timeout: 30000 });
+  await expect(pics).toHaveCount(0);
+  await last(app).locator('.pager-btn').first().click();
+  await expect(last(app).locator('.pager-num')).toHaveText('1/2');
+  await app.evaluate(() => globalThis.__go());
+  await app.waitForTimeout(1500);
+  const first = await pics.count();
+  await last(app).locator('.pager-btn').nth(1).click();
+  await expect(last(app).locator('.pager-num')).toHaveText('2/2');
+  const second = await pics.count();
+  console.log(`COUNT agent picture, swiped: ${first} under 1/2, ${second} under 2/2`);
+  expect.soft([first, second]).toEqual([1, 1]);
+});
+
 // ---------- decision 596 ----------
 test('back on "Antigravity", its own model runs again, and another chat’s pick is not called its own', async ({ app }) => {
   await open(app, 21898);
@@ -232,6 +267,7 @@ test('a picture made before you stopped the reply is kept', async ({ app }) => {
   await pick(app, 'Antigravity · Gemini Neon');
   await say(app, 'picture then stuck');
   await expect(app.locator('.msg.assistant').last()).toContainText('Here it is', { timeout: 30000 });
+  await app.waitForTimeout(400); // a tap in the same moment as Send is not Stop (decision 709)
   await app.click('#send-btn');
   await expect(last(app).locator('.shown-images img')).toHaveCount(1, { timeout: 30000 });
   await expect(last(app)).not.toContainText('.gemini');

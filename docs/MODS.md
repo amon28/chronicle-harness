@@ -360,7 +360,7 @@ The most used, with their main arguments (`?` = may be left out). Others: ask fo
 | `phone_read` | `path` |
 | `phone_write` | `path, content?` |
 | `pc_read` | `path` |
-| `pc_write` | `path, content?` |
+| `pc_write` | `path, content?, from_phone?` |
 | `pc_edit` | `path, edits?, old_text?, new_text?` |
 | `delegate` | `task, tools?` |
 | `schedule_task` | `prompt?, at?, every_minutes?` |

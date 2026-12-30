@@ -4,6 +4,7 @@
 import { isLoopbackUrl, isSiteUrl } from './siteserve.js';
 import { canControlBrowser, VIEWS, runBrowser, closeBrowser, browserFor, captureFrame, contentBottom, pxPerCss, explainFailure, pageSoFar } from './browsercontrol.js';
 import { cleanPath } from './sandbox.js';
+import { b64FromBytes as b64, bytesFromB64 } from './bytes64.js';
 
 const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', ico: 'image/x-icon', woff2: 'font/woff2', woff: 'font/woff', ttf: 'font/ttf' };
 const dec = new TextDecoder();
@@ -25,11 +26,6 @@ export function resolveLocal(base, href) {
   }
   return cleanPath(out.join('/'));
 }
-const b64 = (u8) => {
-  let s = '';
-  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
-  return btoa(s);
-};
 
 /** The page as one document: <link rel=stylesheet>, <script src>, <img src>, url(…) in CSS pointing into /workspace are inlined. */
 export function inlineSite(files, path) {
@@ -132,7 +128,7 @@ export async function renderPreview(api, files, path, { views = ['mobile', 'desk
     at(`taking the ${view} screenshot`);
     const { shot } = await timed(captureFrame(api, { full }), 30000, 'The screenshot');
     const cb = await contentBottom(api);
-    shots.push({ view, bytes: Uint8Array.from(atob(shot.base64), (c) => c.charCodeAt(0)), mime: 'image/jpeg', width: shot.width, height: shot.height, contentPx: cb && cb.w ? Math.ceil(cb.b * pxPerCss(shot, cb.w)) : 0 });
+    shots.push({ view, bytes: bytesFromB64(shot.base64), mime: 'image/jpeg', width: shot.width, height: shot.height, contentPx: cb && cb.w ? Math.ceil(cb.b * pxPerCss(shot, cb.w)) : 0 });
   }
   } catch (e) {
     // which stage, on whose side, and what got through (the screenshots taken, the page's errors so far)
@@ -236,7 +232,7 @@ export async function renderServed(ctx, path, { suffix = '', views = ['mobile', 
         const cb = await contentBottom(api);
         // exactly where the content ends (a margin below it read as part of the page)
         const contentPx = cb && cb.w ? Math.ceil(cb.b * pxPerCss(shot, cb.w)) : 0;
-        shots.push({ view, bytes: Uint8Array.from(atob(shot.base64), (c) => c.charCodeAt(0)), mime: 'image/jpeg', width: shot.width, height: shot.height, contentPx });
+        shots.push({ view, bytes: bytesFromB64(shot.base64), mime: 'image/jpeg', width: shot.width, height: shot.height, contentPx });
       } catch (e) {
         // the page was open: this view failed at one stage, the others still get their turn
         const { side, why } = explainFailure(e?.message ?? e, { site: true });

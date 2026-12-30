@@ -41,6 +41,14 @@ export function parseList(text, max = 10) {
     .slice(0, max);
 }
 
+/** An address up to a ")" it did not open itself: "(see https://a.com/x)", but …/Mercury_(planet) whole (decision 768). */
+function ownBrackets(url) {
+  let open = 0;
+  for (let i = 0; i < url.length; i++) if (url[i] === '(') open++;
+    else if (url[i] === ')' && --open < 0) return url.slice(0, i);
+  return url;
+}
+
 /** "1. Title\n   https://…\n   text" style results (or anything with URLs) → [{ url, title }] in order, no duplicates. */
 export function pickUrls(resultTexts, seen = new Set(), max = 8) {
   const out = [];
@@ -49,8 +57,8 @@ export function pickUrls(resultTexts, seen = new Set(), max = 8) {
     const found = [];
     const lines = String(t || '').split('\n');
     lines.forEach((line, i) => {
-      for (const m of line.matchAll(/https?:\/\/[^\s)>\]"']+/g)) {
-        const url = m[0].replace(/[.,;]+$/, '');
+      for (const m of line.matchAll(/https?:\/\/[^\s>\]"']+/g)) {
+        const url = ownBrackets(m[0]).replace(/[.,;]+$/, '');
         const title = (lines[i - 1] || '').replace(/^\s*(?:\d+[.)]|[-*#]+)\s*/, '').trim().slice(0, 120);
         found.push({ url, title: /^https?:/.test(title) ? '' : title });
       }
@@ -73,7 +81,8 @@ export function pickUrls(resultTexts, seen = new Set(), max = 8) {
   return out;
 }
 
-const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'research';
+// (letters of every script: a question in Ukrainian or Japanese was always "research", decision 768)
+const slug = (s) => [...String(s).toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '-').replace(/^-|-$/g, '')].slice(0, 48).join('') || 'research';
 
 /**
  * ctx.delegate(prompt, signal, { mode: 'none' }) → { text } (the helper model); callTool(name, args) → { ok, result };

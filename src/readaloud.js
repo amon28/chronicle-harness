@@ -1,6 +1,7 @@
 // Reading aloud like an audiobook (decision 616): what is read, in which pieces, and when it stops. Pure; the player is
 // app/reader-ui.js, the voices are src/speech.js.
 import { speechPieces } from './elevenlabs.js';
+import { wordsOf } from './notices.js';
 
 // Pieces are short because "pause" stops the voice and "play" begins the piece again: a phone's voice cannot be stopped
 // in the middle of a word and go on there. An online voice gets longer ones – its tone carries on within one.
@@ -13,7 +14,7 @@ export function piecesOf(parts, key, online = () => false) {
   return parts.flatMap((p) => speechPieces(p.text, online(p) ? PIECE_ONLINE : PIECE_PHONE).map((text) => ({ ...p, text, key })));
 }
 /** Is this message something to read when the whole chat is read? Not commands, app notes, failed or unfinished replies. */
-export const isReadable = (m) => !!m && !m.streaming && !m.error && !m.fromApp && !m.scheduled && !m.shellCmd && !m.shellOut && !!String(m.content || '').trim();
+export const isReadable = (m) => !!m && !m.streaming && !m.error && !m.fromApp && !m.scheduled && !m.shellCmd && !m.shellOut && !!wordsOf(m).trim();
 
 /** How long the pieces from `at` take, in words: "about 12 min". */
 export function timeLeft(pieces, at = 0, rate = 1) {

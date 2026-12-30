@@ -1,0 +1,611 @@
+From 6d19f1fe515a0c2ac4394175c23f801db4b5790a Mon Sep 17 00:00:00 2001
+From: Sylirre <sylirre@termux.dev>
+Date: Tue, 22 Dec 2026 14:46:42 +0000
+Subject: [PATCH] syscall: make the stat(2) family in place of the tracee
+
+With --root-id, --link2symlink or the option -L, PRoot fixes what the
+kernel reports about files: their owner, their number of links, the size
+of the symbolic links.  stat(2), lstat(2), fstat(2) and fstatat(2) thus
+stopped the tracee twice, whereas these are the syscalls many programs
+make the most, and proot-distro uses these options.
+
+Make them in PRoot at the first stop, since their arguments are already
+translated, then handle their end right away.  This is possible because
+the kernel gives the same answer to PRoot and to its tracees: they have
+the same identity, the same root directory, and they always are in the
+same namespaces.  fstat(2) is made on "/proc/<PID>/fd/<FD>", which leads
+to the file itself, even if it was removed or if it never had a name.
+
+Whenever this isn't sure, the tracee makes the syscall and stops twice
+as before:
+
+- if PRoot runs as root or has capabilities, since the tracee may have
+  dropped them;
+
+- for the files in "/proc", some depend on the process that asks;
+
+- if it fails for another reason than a missing file, or if the result
+  can't be written: the tracee gets the error from the kernel;
+
+- for flags PRoot doesn't know.
+
+The extension ashmem_memfd inserts a syscall to get the size of a shared
+memory area.  It now asks for the exit stage explicitly, otherwise this
+syscall would come too late.  statx(2) isn't changed.
+
+On x86_64, with the options of proot-distro, find(1) stops 39% less
+often and takes 10% less time, tar(1) 39% and 12%, the start of Python
+41% and 6%, and a script similar to "configure" 21% and 3%.
+
+The suite passes on x86_64, with and without seccomp, and it gives the
+same results as before on two phones, with Android 14 (kernel 4.19) and
+Android 15 (kernel 5.15).  The new part of the test compares the results
+of more than 60 calls with and without seccomp, for each of the options
+above: links, removed files, pipes, bad arguments, directories PRoot has
+to open temporarily, a thread that has its own descriptors, and shared
+memory on Android.  strace and gdb report the same as before when they
+run under "proot -0 -l".
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/extension/ashmem_memfd/ashmem_memfd.c |   1 +
+ src/syscall/early_exit.c                  | 159 ++++++++++++-
+ tests/early_exit.c                        | 257 +++++++++++++++++++++-
+ tests/test-7b3e90f5.sh                    |  14 ++
+ 4 files changed, 418 insertions(+), 13 deletions(-)
+
+diff --git a/src/extension/ashmem_memfd/ashmem_memfd.c b/src/extension/ashmem_memfd/ashmem_memfd.c
+index b215af8..f4109e0 100644
+--- a/src/extension/ashmem_memfd/ashmem_memfd.c
++++ b/src/extension/ashmem_memfd/ashmem_memfd.c
+@@ -99,6 +99,7 @@ static void ashmem_memfd_handle_stat(Extension *extension, Tracee *tracee, int f
+ 		state->chain_state = CS_STAT_ENTERED;
+ 		state->fd = fd;
+ 		state->addr = peek_reg(tracee, CURRENT, stat_reg) + offsetof(struct stat, st_size);
++		tracee->sysexit_pending = true;
+ 		tracee->restart_how = PTRACE_SYSCALL;
+ 	}
+ }
+diff --git a/src/syscall/early_exit.c b/src/syscall/early_exit.c
+index 7d8c3fa..54ea10c 100644
+--- a/src/syscall/early_exit.c
++++ b/src/syscall/early_exit.c
+@@ -20,18 +20,28 @@
+  * 02110-1301 USA.
+  */
+ 
+-#include <sys/uio.h>     /* process_vm_writev(2), */
+-#include <sys/utsname.h> /* uname(2), */
+-#include <stdbool.h>     /* bool, */
+-#include <talloc.h>      /* talloc_*, */
+-
+-#include "build.h"       /* HAVE_PROCESS_VM, */
++#include <fcntl.h>            /* AT_*, */
++#include <linux/capability.h> /* struct __user_cap_*, */
++#include <sys/syscall.h>      /* SYS_*, */
++#include <sys/uio.h>          /* process_vm_writev(2), */
++#include <sys/utsname.h>      /* uname(2), */
++#include <errno.h>            /* errno, E*, */
++#include <limits.h>           /* PATH_MAX, */
++#include <stdbool.h>          /* bool, */
++#include <stdint.h>           /* uint64_t, */
++#include <stdio.h>            /* snprintf(3), */
++#include <string.h>           /* strncmp(3), */
++#include <unistd.h>           /* syscall(2), getres*id(2), */
++#include <talloc.h>           /* talloc_*, */
++
++#include "build.h"            /* HAVE_PROCESS_VM, */
+ #include "syscall/early_exit.h"
+ #include "syscall/syscall.h"
+ #include "syscall/sysnum.h"
+ #include "tracee/tracee.h"
+ #include "tracee/reg.h"
+ #include "tracee/abi.h"
++#include "tracee/mem.h"
+ #include "arch.h"
+ 
+ #include "attribute.h"
+@@ -45,9 +55,8 @@
+  * kernel skips the syscall.
+  *
+  * This is only done for a few frequent syscalls, whose exit stage is
+- * known to depend on nothing but the registers and the memory of the
+- * tracee, and for 64-bit tracees on 64-bit kernels.  Everything else
+- * keeps stopping twice.  */
++ * known to need nothing from the kernel but their result, and for 64-bit
++ * tracees on 64-bit kernels.  Everything else keeps stopping twice.  */
+ 
+ #if defined(ARCH_X86_64) || defined(ARCH_ARM64)
+ 
+@@ -70,6 +79,101 @@ static bool write_result(const Tracee *tracee UNUSED, word_t address UNUSED,
+ #endif
+ }
+ 
++/**
++ * Check whether the kernel answers PRoot as it would answer its tracees
++ * about the files of the host.  They always are in the namespaces and in
++ * the root directory of PRoot, and they have the same identity unless
++ * PRoot has privileges, that a tracee may have dropped.
++ */
++static bool is_unprivileged(void)
++{
++	static int unprivileged = -1;
++
++	if (unprivileged < 0) {
++		struct __user_cap_header_struct header = { .version = _LINUX_CAPABILITY_VERSION_3 };
++		struct __user_cap_data_struct caps[_LINUX_CAPABILITY_U32S_3];
++		uid_t ruid, euid, suid;
++		gid_t rgid, egid, sgid;
++
++		unprivileged = getresuid(&ruid, &euid, &suid) == 0
++			&& getresgid(&rgid, &egid, &sgid) == 0
++			&& euid != 0 && ruid == euid && suid == euid
++			&& rgid == egid && sgid == egid
++			&& syscall(SYS_capget, &header, caps) == 0
++			&& caps[0].permitted == 0 && caps[1].permitted == 0;
++	}
++
++	return unprivileged;
++}
++
++/**
++ * Get the path the argument @reg of the syscall @tracee is entering
++ * points to.  This function returns false if @tracee has to make this
++ * syscall: "/proc" isn't the same for all processes, and an empty path
++ * isn't translated.
++ */
++static bool get_translated_path(const Tracee *tracee, char path[PATH_MAX], Reg reg)
++{
++	return read_path(tracee, path, peek_reg(tracee, CURRENT, reg)) > 0
++		&& path[0] == '/'
++		&& (strncmp(path, "/proc", 5) != 0 || (path[5] != '/' && path[5] != '\0'));
++}
++
++/* Size of the structure the kernel fills in, the libc may have its own
++ * one.  All the syscalls handled here use the same.  */
++#if defined(ARCH_X86_64)
++#    define SIZEOF_KERNEL_STAT 144
++#else
++#    define SIZEOF_KERNEL_STAT 128
++#endif
++
++/**
++ * Make fstatat(2) on the host @path in place of @tracee, @address is
++ * where it expects the metadata.  See make_syscall_for() about @result
++ * and the returned value.
++ */
++static bool make_stat_for(const Tracee *tracee, const char *path, int flags,
++			word_t address, word_t *result)
++{
++	uint64_t stats[SIZEOF_KERNEL_STAT / sizeof(uint64_t)];
++
++	if (syscall(SYS_newfstatat, AT_FDCWD, path, stats, flags) < 0) {
++		/* Let the tracee find out about the other errors, they
++		 * might be specific to PRoot.  */
++		if (errno != ENOENT && errno != ENOTDIR)
++			return false;
++
++		*result = (word_t) -errno;
++		return true;
++	}
++
++	/* The kernel has to report bad addresses.  */
++	if (!write_result(tracee, address, stats, sizeof(stats)))
++		return false;
++
++	*result = 0;
++	return true;
++}
++
++/**
++ * Make fstat(2) on the descriptor @fd of @tracee in its place, see the
++ * function above.
++ */
++static bool make_fstat_for(const Tracee *tracee, int fd, word_t address, word_t *result)
++{
++	char path[64]; /* 64 > sizeof("/proc//fd/") + 2 * sizeof(#ULONG_MAX) */
++
++	if (fd < 0)
++		return false;
++
++	/* This isn't about the path of the file, but about the file
++	 * itself, even if it was removed or if it never had a name.  */
++	snprintf(path, sizeof(path), "/proc/%d/fd/%d", tracee->pid, fd);
++
++	/* The error isn't the same for a bad descriptor.  */
++	return make_stat_for(tracee, path, 0, address, result) && *result == 0;
++}
++
+ /**
+  * Make the syscall @tracee is entering in its place, and put its result
+  * in @result.  Its arguments are translated already.  This function
+@@ -79,12 +183,44 @@ static bool write_result(const Tracee *tracee UNUSED, word_t address UNUSED,
+ static bool make_syscall_for(const Tracee *tracee, word_t *result)
+ {
+ 	const Sysnum sysnum = get_sysnum(tracee, CURRENT);
++	char path[PATH_MAX];
+ 
+ 	/* Was it replaced with another syscall?  */
+ 	if (sysnum != get_sysnum(tracee, ORIGINAL))
+ 		return false;
+ 
+ 	switch (sysnum) {
++	case PR_stat:
++	case PR_lstat:
++		return is_unprivileged()
++			&& get_translated_path(tracee, path, SYSARG_1)
++			&& make_stat_for(tracee, path, sysnum == PR_lstat ? AT_SYMLINK_NOFOLLOW : 0,
++					 peek_reg(tracee, CURRENT, SYSARG_2), result);
++
++	case PR_fstat:
++		return is_unprivileged()
++			&& make_fstat_for(tracee, peek_reg(tracee, CURRENT, SYSARG_1),
++					  peek_reg(tracee, CURRENT, SYSARG_2), result);
++
++	case PR_fstatat64:
++	case PR_newfstatat: {
++		const int flags = peek_reg(tracee, CURRENT, SYSARG_4);
++
++		if (   !is_unprivileged()
++		    || (flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH | AT_NO_AUTOMOUNT)) != 0)
++			return false;
++
++		/* This is how some C libraries implement fstat(3).  */
++		if (   (flags & AT_EMPTY_PATH) != 0
++		    && read_path(tracee, path, peek_reg(tracee, CURRENT, SYSARG_2)) == 1)
++			return make_fstat_for(tracee, peek_reg(tracee, CURRENT, SYSARG_1),
++					      peek_reg(tracee, CURRENT, SYSARG_3), result);
++
++		return get_translated_path(tracee, path, SYSARG_2)
++			&& make_stat_for(tracee, path, flags,
++					 peek_reg(tracee, CURRENT, SYSARG_3), result);
++	}
++
+ 	case PR_uname: {
+ 		struct utsname utsname;
+ 
+@@ -144,7 +280,12 @@ bool finish_syscall_at_enter(Tracee *tracee, int status)
+ 	case PR_brk:
+ 	case PR_chdir:
+ 	case PR_fchdir:
++	case PR_fstat:
++	case PR_fstatat64:
+ 	case PR_getcwd:
++	case PR_lstat:
++	case PR_newfstatat:
++	case PR_stat:
+ 	case PR_uname:
+ 		break;
+ 
+diff --git a/tests/early_exit.c b/tests/early_exit.c
+index c260efc..51b06e4 100644
+--- a/tests/early_exit.c
++++ b/tests/early_exit.c
+@@ -4,17 +4,23 @@
+  * for what its options change.  Exit with 1 if a register isn't
+  * preserved.
+  *
++ * With the argument "metadata", make the syscalls that PRoot handles
++ * like this only if some options are used, --root-id for instance.
++ *
+  * The current directory has to be empty and writable.
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <limits.h>
++#include <sched.h>
+ #include <stdint.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/ioctl.h>
+ #include <sys/mman.h>
++#include <sys/socket.h>
+ #include <sys/stat.h>
+ #include <sys/syscall.h>
+ #include <sys/utsname.h>
+@@ -80,6 +86,9 @@ static void show(const char *what, long result)
+ #define CALL(what, number, a, b, c, d) \
+ 	show(what, call(what, number, (long) (a), (long) (b), (long) (c), (long) (d)))
+ 
++/* From <linux/ashmem.h>, which exists on Android only.  */
++#define MY_ASHMEM_SET_SIZE _IOW(0x77, 3, size_t)
++
+ /* Not mapped, in all address spaces.  */
+ #define BAD_POINTER ((char *) 16)
+ 
+@@ -120,6 +129,241 @@ static void working_directory(void)
+ 	CALL("chdir, read-only path", SYS_chdir, read_only, 0, 0, 0);
+ }
+ 
++/* The kernel fills in this structure.  */
++typedef struct stat64 Stat;
++
++#if defined(SYS_fstat64)
++#    define NR_stat    SYS_stat64
++#    define NR_lstat   SYS_lstat64
++#    define NR_fstat   SYS_fstat64
++#    define NR_fstatat SYS_fstatat64
++#else
++#    ifdef SYS_stat
++#        define NR_stat  SYS_stat
++#        define NR_lstat SYS_lstat
++#    endif
++#    define NR_fstat   SYS_fstat
++#    define NR_fstatat SYS_newfstatat
++#endif
++
++/* Print what doesn't change from one run to another.  */
++static void show_stat(const char *what, long result, const Stat *stats)
++{
++	show(what, result);
++	if (result != 0)
++		return;
++
++	printf("  %o, links %ld, owner %ld:%ld, device %lx",
++		(unsigned int) stats->st_mode, (long) stats->st_nlink,
++		(long) stats->st_uid, (long) stats->st_gid, (long) stats->st_rdev);
++	if (!S_ISDIR(stats->st_mode))
++		printf(", size %ld", (long) stats->st_size);
++	if (S_ISREG(stats->st_mode) && stats->st_size > 0 && stats->st_size < 10)
++		printf(", accessed %ld.%09ld, modified %ld.%09ld",
++			(long) stats->st_atim.tv_sec, (long) stats->st_atim.tv_nsec,
++			(long) stats->st_mtim.tv_sec, (long) stats->st_mtim.tv_nsec);
++	printf("\n");
++}
++
++static Stat stats;
++
++static void check_stat(const char *what, const char *path)
++{
++	memset(&stats, 0, sizeof(stats));
++#ifdef NR_stat
++	show_stat(what, call(what, NR_stat, (long) path, (long) &stats, 0, 0), &stats);
++#else
++	show_stat(what, call(what, NR_fstatat, AT_FDCWD, (long) path, (long) &stats, 0), &stats);
++#endif
++}
++
++static void check_lstat(const char *what, const char *path)
++{
++	memset(&stats, 0, sizeof(stats));
++#ifdef NR_lstat
++	show_stat(what, call(what, NR_lstat, (long) path, (long) &stats, 0, 0), &stats);
++#else
++	show_stat(what, call(what, NR_fstatat, AT_FDCWD, (long) path, (long) &stats,
++				AT_SYMLINK_NOFOLLOW), &stats);
++#endif
++}
++
++static void check_fstat(const char *what, int fd)
++{
++	memset(&stats, 0, sizeof(stats));
++	show_stat(what, call(what, NR_fstat, fd, (long) &stats, 0, 0), &stats);
++}
++
++static void check_fstatat(const char *what, int fd, const char *path, int flags)
++{
++	memset(&stats, 0, sizeof(stats));
++	show_stat(what, call(what, NR_fstatat, fd, (long) path, (long) &stats, flags), &stats);
++}
++
++static void make_file(const char *path, const char *content, mode_t mode)
++{
++	const struct timespec times[2] = { { 1111111111, 111111111 }, { 1222222222, 222222222 } };
++	int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0600);
++
++	if (write(fd, content, strlen(content)) < 0)
++		perror(path);
++	fchmod(fd, mode);
++	futimens(fd, times);
++	close(fd);
++}
++
++static int thread_fd;
++static volatile int thread_done;
++
++/* This thread doesn't share the descriptors of its process: the same
++ * number refers to another file.  */
++static int thread_with_descriptors(void *arg)
++{
++	(void) arg;
++
++	close(thread_fd);
++	if (open("tree", O_RDONLY | O_DIRECTORY) == thread_fd)
++		check_fstat("fstat, thread", thread_fd);
++	thread_done = 1;
++	syscall(SYS_exit, 0);
++	return 0;
++}
++
++static void metadata(void)
++{
++	static char stack[65536] __attribute__((aligned(16)));
++	char path[PATH_MAX + 10];
++	char *read_only;
++	int fd, dir, fds[2], i;
++
++	make_file("regular", "12345", 0640);
++	mkdir("tree", 0755);
++	make_file("tree/inner", "123", 0604);
++	mkdir("closed", 0755);
++	make_file("closed/inner", "1234567", 0600);
++	chmod("closed", 0);
++	show("symlink", symlink("regular", "link"));
++	show("symlink", symlink("missing", "dangling"));
++	show("symlink", symlink("loop", "loop"));
++	show("symlink", symlink("tree", "treelink"));
++
++	/* Applications can't do that on Android, unless PRoot emulates
++	 * it with --link2symlink.  */
++	show("link", link("regular", "hard") < 0 ? -1 : 0);
++
++	check_stat("stat, file", "regular");
++	check_stat("stat, hard link", "hard");
++	check_stat("stat, link", "link");
++	check_stat("stat, directory", "tree");
++	check_stat("stat, directory/", "tree/");
++	check_stat("stat, link/", "treelink/");
++	check_stat("stat, link/..", "treelink/../regular");
++	check_stat("stat, in a directory", "tree/inner");
++	check_stat("stat, in a closed directory", "closed/inner");
++	check_stat("stat, closed directory", "closed");
++	check_stat("stat, dangling", "dangling");
++	check_stat("stat, loop", "loop");
++	check_stat("stat, no file", "missing");
++	check_stat("stat, no file/", "missing/inner");
++	check_stat("stat, file/", "regular/");
++	check_stat("stat, file/file", "regular/inner");
++	check_stat("stat, empty path", "");
++	check_stat("stat, bad path", BAD_POINTER);
++	check_stat("stat, device", "/dev/null");
++	check_stat("stat, /proc", "/proc/self/comm");
++
++	memset(path, 'x', sizeof(path));
++	path[300] = '\0';
++	check_stat("stat, long name", path);
++	for (i = 0; i < PATH_MAX; i += 2)
++		memcpy(path + i, "./", 2);
++	path[sizeof(path) - 1] = '\0';
++	check_stat("stat, long path", path);
++
++	check_lstat("lstat, file", "regular");
++	check_lstat("lstat, hard link", "hard");
++	check_lstat("lstat, link", "link");
++	check_lstat("lstat, dangling", "dangling");
++	check_lstat("lstat, loop", "loop");
++	check_lstat("lstat, no file", "missing");
++	check_lstat("lstat, /proc", "/proc/self");
++
++	read_only = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++	CALL("fstatat, bad pointer", NR_fstatat, AT_FDCWD, "regular", BAD_POINTER, 0);
++	CALL("fstatat, no file, bad pointer", NR_fstatat, AT_FDCWD, "missing", BAD_POINTER, 0);
++	CALL("fstatat, read-only memory", NR_fstatat, AT_FDCWD, "regular", read_only, 0);
++
++	fd = open("regular", O_RDONLY);
++	check_fstat("fstat, file", fd);
++	CALL("fstat, bad pointer", NR_fstat, fd, BAD_POINTER, 0, 0);
++	CALL("fstat, read-only memory", NR_fstat, fd, read_only, 0, 0);
++	snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
++	check_stat("stat, /proc/self/fd", path);
++
++	dir = open("tree", O_RDONLY | O_DIRECTORY);
++	check_fstat("fstat, directory", dir);
++	i = open("link", O_PATH | O_NOFOLLOW);
++	check_fstat("fstat, link itself", i);
++	check_fstatat("fstatat, link itself", i, "", AT_EMPTY_PATH);
++	close(i);
++	check_fstat("fstat, bad descriptor", 999);
++	check_fstat("fstat, negative descriptor", -1);
++	if (pipe(fds) == 0) {
++		check_fstat("fstat, pipe", fds[0]);
++		check_fstatat("fstatat, pipe", fds[1], "", AT_EMPTY_PATH);
++		close(fds[0]);
++		close(fds[1]);
++	}
++	if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0) {
++		check_fstat("fstat, socket", fds[0]);
++		close(fds[0]);
++		close(fds[1]);
++	}
++
++	/* With --ashmem-memfd, PRoot asks the driver for the size.  */
++	i = open("/dev/ashmem", O_RDWR);
++	if (i >= 0) {
++		show("ashmem", ioctl(i, MY_ASHMEM_SET_SIZE, 12345));
++		check_fstat("fstat, ashmem", i);
++		check_fstatat("fstatat, ashmem", i, "", AT_EMPTY_PATH);
++		check_fstat("fstat, file again", fd);
++		close(i);
++	}
++
++	check_fstatat("fstatat, cwd", AT_FDCWD, "regular", 0);
++	check_fstatat("fstatat, link", AT_FDCWD, "link", AT_SYMLINK_NOFOLLOW);
++	check_fstatat("fstatat, no automount", AT_FDCWD, "link", AT_NO_AUTOMOUNT);
++	check_fstatat("fstatat, directory", dir, "inner", 0);
++	check_fstatat("fstatat, directory/..", dir, "../link", AT_SYMLINK_NOFOLLOW);
++	check_fstatat("fstatat, descriptor", fd, "", AT_EMPTY_PATH);
++	check_fstatat("fstatat, descriptor of a directory", dir, "", AT_EMPTY_PATH);
++	check_fstatat("fstatat, empty path at cwd", AT_FDCWD, "", AT_EMPTY_PATH);
++	check_fstatat("fstatat, unexpected empty path", fd, "", 0);
++	check_fstatat("fstatat, no directory", fd, "inner", 0);
++	check_fstatat("fstatat, bad descriptor", 999, "inner", 0);
++	check_fstatat("fstatat, unused bad descriptor", 999, "/dev/null", 0);
++	check_fstatat("fstatat, bad descriptor, empty path", 999, "", AT_EMPTY_PATH);
++	check_fstatat("fstatat, bad flags", AT_FDCWD, "regular", 0x40000000);
++
++	thread_fd = fd;
++	if (clone(thread_with_descriptors, stack + sizeof(stack), CLONE_VM | CLONE_FS
++			| CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM, NULL) >= 0) {
++		while (!thread_done)
++			usleep(1000);
++		check_fstat("fstat, same descriptor", fd);
++	}
++
++	unlink("hard");
++	unlink("regular");
++	check_fstat("fstat, removed file", fd);
++	check_fstatat("fstatat, removed file", fd, "", AT_EMPTY_PATH);
++	check_stat("stat, removed file", "regular");
++	close(fd);
++	close(dir);
++
++	chmod("closed", 0755);
++}
++
+ static void heap(void)
+ {
+ 	long start, end;
+@@ -150,11 +394,16 @@ static void system_name(void)
+ 	CALL("uname, bad pointer", SYS_uname, BAD_POINTER, 0, 0, 0);
+ }
+ 
+-int main(void)
++int main(int argc, char *argv[])
+ {
+-	working_directory();
+-	heap();
+-	system_name();
++	if (argc > 1 && strcmp(argv[1], "metadata") == 0) {
++		metadata();
++	}
++	else {
++		working_directory();
++		heap();
++		system_name();
++	}
+ 
+ 	return failed;
+ }
+diff --git a/tests/test-7b3e90f5.sh b/tests/test-7b3e90f5.sh
+index 0fa2daa..1ef4e88 100644
+--- a/tests/test-7b3e90f5.sh
++++ b/tests/test-7b3e90f5.sh
+@@ -53,12 +53,26 @@ run "${NATIVE}" > "${DIR}/system"
+ run env -u PROOT_NO_SECCOMP ${PROOT} "${NATIVE}" > "${DIR}/early"
+ cmp "${DIR}/system" "${DIR}/early"
+ 
++# PRoot has this option on Android only.
++ASHMEM=
++if run ${PROOT} --ashmem-memfd "${NATIVE}" >/dev/null 2>&1; then
++    ASHMEM="-0 --ashmem-memfd"
++fi
++
+ for HELPER in ${HELPERS}; do
+     for OPTIONS in "" "-0" "-0 -l -L" "-k 6.17.0"; do
+         run env PROOT_NO_SECCOMP=1 ${PROOT} ${OPTIONS} "${HELPER}" > "${DIR}/usual"
+         run env -u PROOT_NO_SECCOMP ${PROOT} ${OPTIONS} "${HELPER}" > "${DIR}/early"
+         cmp "${DIR}/usual" "${DIR}/early"
+     done
++
++    # Without these options, the end of the syscalls about metadata
++    # isn't handled, so they already stop only once.
++    for OPTIONS in "-0" "-l" "-0 -l -L" "-i 1234:5678" ${ASHMEM:+"${ASHMEM}"}; do
++        run env PROOT_NO_SECCOMP=1 ${PROOT} ${OPTIONS} "${HELPER}" metadata > "${DIR}/usual"
++        run env -u PROOT_NO_SECCOMP ${PROOT} ${OPTIONS} "${HELPER}" metadata > "${DIR}/early"
++        cmp "${DIR}/usual" "${DIR}/early"
++    done
+ done
+ 
+ rm -rf "${DIR}"

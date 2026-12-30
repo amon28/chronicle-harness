@@ -5,6 +5,8 @@
 // back in front of that step's message and calls. An endpoint of your own uses it too when it is set to, or when Auto
 // found that it must (decision 612, api.js).
 
+import { streamErrorText } from './transient.js';
+
 /** A catalog entry that has the Responses API and not chat completions (decision 551: every such model, found from the list). */
 export const responsesOnly = (m) => !!m?.api?.responses && !m?.api?.['chat-completions'];
 
@@ -148,10 +150,10 @@ export function responsesEvents(out, handlers) {
         break;
       }
       case 'response.failed':
-        out.error = j.response?.error?.message || JSON.stringify(j.response?.error || 'The request failed');
+        out.error = streamErrorText(j.response?.error || 'The request failed');
         break;
       case 'error':
-        out.error = j.message || j.error?.message || JSON.stringify(j);
+        out.error = streamErrorText(j.message ? j : j.error || j);
         break;
     }
   };

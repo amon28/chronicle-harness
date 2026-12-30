@@ -29,7 +29,10 @@ public class KeepAlivePlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         // the screen is gone (the process may live on): answers from notifications wait in the queue for the next start
-        if (instance == this) instance = null;
+        if (instance == this) {
+            instance = null;
+            WorkLock.set(getContext(), false); // the page that said there was work is gone (decision 666)
+        }
         super.handleOnDestroy();
     }
 
@@ -45,12 +48,18 @@ public class KeepAlivePlugin extends Plugin {
         }
     }
 
-    /** Answers given while the app was not running. */
+    /** The page has it in the chat, or in its queue there (decision 745). */
+    @PluginMethod
+    public void actionKept(PluginCall call) {
+        Long at = Args.whole(call, "at");
+        if (at != null) NotifAnswers.kept(NotifActionReceiver.store(getContext()), at);
+        call.resolve();
+    }
+
+    /** Answers given while the app was not running, and those it was closed with. They stay until actionKept. */
     @PluginMethod
     public void pendingActions(PluginCall call) {
-        android.content.SharedPreferences p = getContext().getSharedPreferences(NotifActionReceiver.PREFS, android.content.Context.MODE_PRIVATE);
-        String q = p.getString("queue", "[]");
-        p.edit().remove("queue").apply();
+        String q = NotifAnswers.all(NotifActionReceiver.store(getContext()));
         JSObject r = new JSObject();
         try {
             r.put("actions", new com.getcapacitor.JSArray(q));
@@ -116,6 +125,9 @@ public class KeepAlivePlugin extends Plugin {
         r.put("frozenMs", stood[0]);
         r.put("asleepMs", stood[1]);
         r.put("stallAt", stood[2]);
+        r.put("awake", WorkLock.on());
+        r.put("awakeMs", WorkLock.heldMs());
+        r.put("awakeLow", WorkLock.low);
         r.put("notifications", enabled());
         r.put("live", LiveUpdate.on(getContext()));
         android.os.PowerManager pm = (android.os.PowerManager) getContext().getSystemService(android.content.Context.POWER_SERVICE);
@@ -127,6 +139,15 @@ public class KeepAlivePlugin extends Plugin {
     public void stop(PluginCall call) {
         GenerationService.end(getContext());
         call.resolve();
+    }
+
+    /** Work goes on (said again every minute), or it is over: may the phone sleep with the screen off? (decision 666) */
+    @PluginMethod
+    public void awake(PluginCall call) {
+        JSObject r = new JSObject();
+        r.put("held", WorkLock.set(getContext(), Boolean.TRUE.equals(call.getBoolean("on", false))));
+        r.put("low", WorkLock.low);
+        call.resolve(r);
     }
 
     private boolean enabled() {

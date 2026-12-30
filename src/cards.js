@@ -2,16 +2,13 @@
 // - PNG with a tEXt chunk "chara" (V2, base64 JSON) or "ccv3" (V3)
 // - plain JSON (chara_card_v2 / chara_card_v3, or legacy V1 fields at the top level)
 // - .charx (zip with card.json + assets)
+import { cardLine } from './readable.js';
 import { openCharx, withoutPics } from './charx.js';
-import { importLorebook } from './lore.js';
+import { importLorebook, txt } from './lore.js';
+import { b64FromBytes, bytesFromB64 } from './bytes64.js';
 
-const b64ToStr = (b64) => new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
-const strToB64 = (s) => {
-  const bytes = new TextEncoder().encode(s);
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
-};
+const b64ToStr = (b64) => new TextDecoder().decode(bytesFromB64(b64));
+const strToB64 = (s) => b64FromBytes(new TextEncoder().encode(s));
 
 // ---------- PNG chunks ----------
 function readPngText(bytes) {
@@ -78,7 +75,7 @@ export function writePngText(png, entries) {
     const len = dv.getUint32(p);
     const type = dec.decode(png.subarray(p + 4, p + 8));
     const whole = png.subarray(p, p + 12 + len);
-    if (type === 'tEXt') {
+    if (type === 'tEXt' || type === 'iTXt') {
       const data = png.subarray(p + 8, p + 8 + len);
       const key = dec.decode(data.subarray(0, data.indexOf(0))).toLowerCase();
       if (!(key in entries)) chunks.push(whole);
@@ -109,30 +106,31 @@ export function writePngText(png, entries) {
 }
 
 // ---------- parsing ----------
+const txts = (v) => (Array.isArray(v) ? v.map(txt).filter(Boolean) : []);
 function normalize(json) {
   const d = json?.data && (json.spec || json.data.name) ? json.data : json; // V2/V3 have .data, V1 is flat
   if (!d || typeof d !== 'object' || !String(d.name || '').trim()) throw new Error('This file has no character in it');
   const book = d.character_book;
   return {
     name: String(d.name).trim(),
-    description: d.description || '',
-    personality: d.personality || '',
-    scenario: d.scenario || '',
-    first_mes: d.first_mes || '',
-    mes_example: d.mes_example || '',
-    alternate_greetings: Array.isArray(d.alternate_greetings) ? d.alternate_greetings.filter(Boolean) : [],
-    system_prompt: d.system_prompt || '',
-    post_history_instructions: d.post_history_instructions || '',
-    creator_notes: d.creator_notes || d.creatorcomment || '',
+    description: txt(d.description),
+    personality: txt(d.personality),
+    scenario: txt(d.scenario),
+    first_mes: txt(d.first_mes),
+    mes_example: txt(d.mes_example),
+    alternate_greetings: txts(d.alternate_greetings),
+    system_prompt: txt(d.system_prompt),
+    post_history_instructions: txt(d.post_history_instructions),
+    creator_notes: txt(d.creator_notes || d.creatorcomment),
     tags: Array.isArray(d.tags) ? d.tags : [],
-    creator: d.creator || '',
+    creator: txt(d.creator),
     character_book: book && (Array.isArray(book.entries) ? book.entries.length : Object.keys(book.entries || {}).length) ? book : null,
     spec: json.spec || 'chara_card_v1',
     // V3: {{char}} uses the nickname when set
-    nickname: d.nickname || '',
-    group_only_greetings: Array.isArray(d.group_only_greetings) ? d.group_only_greetings.filter(Boolean) : [],
+    nickname: txt(d.nickname),
+    group_only_greetings: txts(d.group_only_greetings),
     // SillyTavern "Character's Note": injected into the chat at a depth
-    depth_prompt: d.extensions?.depth_prompt?.prompt ? { prompt: d.extensions.depth_prompt.prompt, depth: d.extensions.depth_prompt.depth ?? 4, role: d.extensions.depth_prompt.role || 'system' } : null,
+    depth_prompt: txt(d.extensions?.depth_prompt?.prompt) ? { prompt: txt(d.extensions.depth_prompt.prompt), depth: d.extensions.depth_prompt.depth ?? 4, role: d.extensions.depth_prompt.role || 'system' } : null,
     // chub.ai can link separate lorebooks (not embedded in the card)
     related_lorebooks: d.extensions?.chub?.related_lorebooks || [],
     chub_path: d.extensions?.chub?.full_path || '',
@@ -215,6 +213,12 @@ export function personaToCard(p, lorebook, { stage = null, keepPics = false } = 
   delete extensions.chronicle; // what an earlier file said; it is written anew
   if (stage?.html) extensions.chronicle = { stage: { name: stage.name, ...(stage.about ? { about: stage.about } : {}), html: stage.html } };
   if (p.routine?.entries?.length) extensions.chronicle = { ...extensions.chronicle, routine: p.routine }; // their day (decision 619)
+  // outfits (decision 753) go with every kind of file, and with them the look they belong to – without its pictures and the
+  // cast's voices, which only .charx (the pictures) or nothing takes along
+  if (p.look?.outfits?.length || p.look?.cast?.some((r) => r.outfits?.length)) {
+    const { cast, portraits: _p, ...rest } = p.look;
+    extensions.chronicle = { ...extensions.chronicle, look: { ...rest, ...(cast?.length ? { cast: cast.map(({ pics: _i, voice: _v, ...r }) => r) } : {}) } };
+  }
   const out = {
     spec: 'chara_card_v2',
     spec_version: '2.0',
@@ -288,8 +292,7 @@ export async function exportCardPng(p, lorebook, artUrl = null, opts = {}) {
   const json = JSON.stringify(personaToCard(p, lorebook, opts));
   // full art that is already a PNG: keep the original pixels, just (re)write the card data
   if (artUrl?.startsWith('data:image/png;base64,')) {
-    const bin = atob(artUrl.slice(22));
-    const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+    const bytes = bytesFromB64(artUrl.slice(22));
     return writePngText(bytes, { chara: strToB64(json), ccv3: null });
   }
   const size = 512;
@@ -325,8 +328,11 @@ export async function exportCardPng(p, lorebook, artUrl = null, opts = {}) {
   return writePngText(png, { chara: strToB64(json) });
 }
 
+/** The line under a character's name in the lists: the maker's notes, else how the description begins – as readable text (decision 747). */
+export const cardSummary = cardLine;
+
 /** Fill {{char}} / {{user}} macros. */
 export const fillMacros = (text, charName, userName) =>
   String(text || '')
-    .replace(/\{\{char\}\}|<BOT>/gi, charName)
-    .replace(/\{\{user\}\}|<USER>/gi, userName);
+    .replace(/\{\{char\}\}|<BOT>/gi, () => charName)
+    .replace(/\{\{user\}\}|<USER>/gi, () => userName);

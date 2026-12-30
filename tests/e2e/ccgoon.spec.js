@@ -34,6 +34,7 @@ test('carry on with nothing typed goes to Claude Code, in the same session, with
   await expect(last(app)).toContainText('Echo from s', { timeout: 60000 });
   await idle(app);
   const sid = (await last(app).innerText()).match(/Echo from (s\d+)/)[1];
+  await app.waitForTimeout(400); // a second tap within 0.3 s does nothing (709)
   await app.click('#send-btn'); // nothing typed: carry on
   await expect(last(app)).toContainText(`CARRY-ON in ${sid} | prompt lines: 1`, { timeout: 30000 });
   await idle(app);

@@ -27,7 +27,8 @@ import java.net.URL;
 @CapacitorPlugin(name = "Updater")
 public class UpdaterPlugin extends Plugin {
 
-    private boolean busy = false;
+    /** Of the app, not of its page: closed and opened again, it is still downloading, into the same file. */
+    private static volatile boolean busy = false;
 
     @PluginMethod
     public void install(PluginCall call) {
@@ -54,9 +55,8 @@ public class UpdaterPlugin extends Plugin {
         busy = true;
         new Thread(() -> {
             try {
-                File dir = new File(ctx.getCacheDir(), "update");
-                dir.mkdirs();
-                File apk = new File(dir, "chronicle.apk");
+                File apk = apk(ctx);
+                apk.getParentFile().mkdirs();
                 download(url, token, apk);
                 Uri uri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", apk);
                 Intent i = new Intent(Intent.ACTION_VIEW);
@@ -73,7 +73,45 @@ public class UpdaterPlugin extends Plugin {
         }).start();
     }
 
-    private void download(String start, String token, File out) throws Exception {
+    /** The room there is where `at` is; 0: Android does not say. */
+    long free(File at) {
+        return at.getUsableSpace();
+    }
+
+    private static File apk(Context ctx) {
+        return new File(ctx.getCacheDir(), "update/chronicle.apk");
+    }
+
+    /** Installed since it was downloaded: Android has its own copy, and this one is hundreds of MB. */
+    static void installed(File apk, long updated) {
+        if (apk.lastModified() < updated) //noinspection ResultOfMethodCallIgnored
+            apk.delete();
+    }
+
+    @Override
+    public void load() {
+        final Context ctx = getContext();
+        new Thread(() -> {
+            try {
+                installed(apk(ctx), ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).lastUpdateTime);
+            } catch (Exception ignored) {
+                // it goes when Android clears the cache
+            }
+        }, "update-old").start();
+    }
+
+    /** The whole file, or none of it (decision 767). */
+    void download(String start, String token, File out) throws Exception {
+        try {
+            fetch(start, token, out);
+        } catch (Throwable e) {
+            //noinspection ResultOfMethodCallIgnored
+            out.delete();
+            throw e;
+        }
+    }
+
+    private void fetch(String start, String token, File out) throws Exception {
         String url = start;
         boolean sendAuth = !token.isEmpty();
         for (int hop = 0; hop < 6; hop++) {
@@ -93,7 +131,10 @@ public class UpdaterPlugin extends Plugin {
             if (code == 404 || code == 401) throw new Exception("GitHub refused the download (add a token with read access to the repo)");
             if (code != 200) throw new Exception("Download failed (HTTP " + code + ")");
             long total = c.getContentLengthLong();
-            long got = 0;
+            long free = free(out.getParentFile());
+            // full to its last byte, the phone can lose the app's whole database (decision 751)
+            if (total > 0 && free > 0 && free + out.length() < total + (64L << 20)) throw new Exception("There is not enough room on the phone for the update: it has " + (total >> 20) + " MB, and " + (free >> 20) + " MB are free. Make room, then try again");
+            long got = 0, look = 0;
             int lastPct = -1;
             try (InputStream in = c.getInputStream(); FileOutputStream fo = new FileOutputStream(out)) {
                 byte[] buf = new byte[65536];
@@ -101,6 +142,11 @@ public class UpdaterPlugin extends Plugin {
                 while ((n = in.read(buf)) > 0) {
                     fo.write(buf, 0, n);
                     got += n;
+                    if (got >= look) { // the server may not have said how much it is, and others write too
+                        look = got + (4L << 20);
+                        free = free(out.getParentFile());
+                        if (free > 0 && free < 48L << 20) throw new Exception("There is not enough room on the phone for the update: " + (free >> 20) + " MB are free. Make room, then try again");
+                    }
                     int pct = total > 0 ? (int) (got * 100 / total) : -1;
                     if (pct != lastPct) {
                         lastPct = pct;
@@ -111,6 +157,7 @@ public class UpdaterPlugin extends Plugin {
                     }
                 }
             }
+            if (total > 0 && got != total) throw new Exception("The download stopped half way – try again");
             if (out.length() < 100000) throw new Exception("That didn't look like an app file");
             return;
         }

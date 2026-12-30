@@ -48,6 +48,10 @@ describe('who says what (decision 613)', () => {
     expect(read('*Tom grins. "Got you!"* She sighs.')).toEqual(['narrator: Tom grins.', 'tom: Got you!', 'narrator: She sighs.']);
     expect(read('ミラは笑った。「こんにちは。」')).toEqual(['narrator: ミラは笑った。', 'mira: こんにちは。']);
   });
+  it('»…«, as in German books: what is said, not the words between two quotes (decision 722)', () => {
+    expect(read('»Hallo«, sagte Tom. »Komm mit!«')).toEqual(['tom: Hallo', 'narrator: , sagte Tom.', 'tom: Komm mit!']);
+    expect([usesQuotes('Er sagte: »Hallo.«'), usesQuotes('« Oui », dit-il.')]).toEqual([true, true]);
+  });
 });
 
 describe('the pieces to read', () => {

@@ -9,6 +9,7 @@ import { askText, chooseOne } from './choose.js';
 import { renderAttachments } from './composer.js';
 import { $, chatPersona, convIsRp, el, groupMembers, hooks, isGroup, memoryOn, personaById, state, toast } from './core.js';
 import { updateContextChip } from './render.js';
+import { roundWords, wordsOf } from '../notices.js';
 
 const bar = $('#select-bar');
 let picked = null; // { conv, msg, text, before }
@@ -69,7 +70,7 @@ const ACTIONS = [
     label: '🔊 Read from here',
     when: (p) => p.msg.role === 'assistant' && !p.msg.streaming && !!hooks.speak,
     run: (p) => {
-      const all = [...(p.msg.rounds || []).map((r) => r.content), hooks.shownText?.(p.msg) ?? p.msg.content].filter((x) => x?.trim()).join('\n\n');
+      const all = [...(p.msg.rounds || []).map((r, i) => roundWords(p.msg, i)), hooks.shownText?.(p.msg) ?? wordsOf(p.msg)].filter((x) => x?.trim()).join('\n\n');
       hooks.speak(p.msg, contentFrom(all, p.text, p.before) || p.text);
     },
   },

@@ -48,7 +48,7 @@ export const setVoiceFallback = (fn) => (onFallback = fn);
  * mood, expressions: what the reply shows, for a voice that can act it out (decision 658). patience, next: src/neutts.js;
  * next is a part like the ones of speakParts.
  */
-export async function speak(text, { rate = 1, pitch = 1, onEnd, onPhone, onHeld, voice = null, engine = null, mood = '', expressions, patience, next = null } = {}) {
+export async function speak(text, { rate = 1, pitch = 1, onEnd, onPhone, onHeld, onBack, onLast, voice = null, engine = null, mood = '', expressions, patience, next = null } = {}) {
   stopSpeaking();
   const id = 's' + ++seq;
   current = { id, onEnd };
@@ -62,6 +62,8 @@ export async function speak(text, { rate = 1, pitch = 1, onEnd, onPhone, onHeld,
       next: next && here(next.engine, next.voice) ? next : undefined,
       onEnd: (how) => ended(id, how),
       onHeld: () => current?.id === id && onHeld?.(),
+      onBack: () => current?.id === id && onBack?.(),
+      onLast,
       onFail: (e) => {
         if (current?.id !== id) return;
         onFallback?.(e.message);
@@ -95,15 +97,17 @@ export async function speak(text, { rate = 1, pitch = 1, onEnd, onPhone, onHeld,
 /**
  * One reply in more than one voice (decision 613): parts [{ text, voice, engine }], one after the other. onEnd(how) once,
  * for all of it. The next part of an online voice is made while this one is read – it is asked for once either way.
+ * onHeld(), onBack(): Android took the sound of one of the app's own voices, and gave it back.
+ * onLast(): the last sound of the last part begins to play, and an online voice says it – nothing more is asked for.
  */
-export function speakParts(parts, { rate = 1, onEnd, patience } = {}) {
+export function speakParts(parts, { rate = 1, onEnd, patience, onHeld, onBack, onLast } = {}) {
   let phone = false; // the app's own voice failed: the phone's voices read the rest, without trying (and saying so) again
   const go = (i) => {
     const p = parts[i];
     const own = phone && byApp(p.engine, p.voice) ? {} : { voice: p.voice, engine: p.engine };
     const next = parts[i + 1];
     if (next && !phone && online(next.engine, next.voice)) elevenVoiceOr(next.voice).then((v) => elevenAudio(speechPieces(next.text)[0], v)).catch(() => {}); // a failure is met when its turn comes
-    return speak(p.text, { rate, mood: p.mood, expressions: p.expressions, ...own, next, patience: i ? 0 : patience, onPhone: () => (phone = true), onEnd: (how) => (how === 'done' && next ? go(i + 1).catch(() => {}) : onEnd?.(how)) });
+    return speak(p.text, { rate, mood: p.mood, expressions: p.expressions, ...own, next, patience: i ? 0 : patience, onPhone: () => (phone = true), onHeld, onBack, onLast: next ? undefined : onLast, onEnd: (how) => (how === 'done' && next ? go(i + 1).catch(() => {}) : onEnd?.(how)) });
   };
   if (!parts.length) return Promise.resolve(onEnd?.('done'));
   return go(0);
@@ -259,26 +263,58 @@ export function listenLive({ lang, onPartial, onLevel, pause = 1800, offline = f
  * Code blocks are skipped (an open one stops it); a sentence ends at . ! ? … followed by space, or a blank line.
  */
 /**
+ * What stands in quotation marks, in one walk (decision 722): → { spans: [[from, to]] of the words, open: where a quote is
+ * still open, or -1 }. „…“ and „…", «…» and – where a text begins with » – »…«, 「…」, 『…』: the closing mark of one
+ * language opens in another, and the narration between two quotes was read as the speech.
+ */
+function quoted(s) {
+  const turned = /[«»]/.exec(s)?.[0] === '»';
+  const closes = { '"': '”"»', '“': '”"»', '„': '“”"', [turned ? '»' : '«']: turned ? '«»' : '”"»', '「': '」', '『': '』' };
+  const spans = [];
+  let open = -1;
+  let inch = -1; // the " of 27" in a quote that has marks of its own: its end only when the next quote begins first
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (open < 0) {
+      if (closes[c]) (open = i), (inch = -1);
+    } else if (closes[s[open]].includes(c)) {
+      if (c === '"' && s[open] !== '"' && /^\d"[ \p{L}-]/u.test(s.slice(i - 1, i + 3))) {
+        if (inch < 0) inch = i;
+        continue;
+      }
+      spans.push([open + 1, i]);
+      open = -1;
+    } else if (inch >= 0 && c === s[open]) {
+      spans.push([open + 1, inch]);
+      open = i;
+      inch = -1;
+    }
+  }
+  if (open >= 0 && inch >= 0) spans.push([open + 1, inch]); // no quote came after it: the " was its end
+  return { spans, open };
+}
+
+/**
  * How far into a reply being written its dialogue and *actions* can be read (decision 509): the last sentence end where
  * no quote and no *action* is left open. The whole reply up to there is then filtered as one – a sentence at a time,
  * narration with no quotes in it was read aloud, and an *action* over two sentences kept its words.
  */
 export function closedUpto(md) {
   const s = String(md || '');
-  let quote = false;
+  const { spans, open } = quoted(s);
+  let k = 0;
   let action = false;
   let best = 0;
   const ends = new Set();
   for (const m of s.matchAll(/[.!?…]["”’*)\]]*\s|\n\s*\n/g)) ends.add(m.index + m[0].length);
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
-    if (c === '"') quote = !quote;
-    else if (c === '“' || c === '«') quote = true;
-    else if (c === '”' || c === '»') quote = false;
-    else if (c === '*') {
+    if (c === '*') {
       if (s[i + 1] === '*') i++; // **bold** is not an action
       else action = !action;
     }
+    while (k < spans.length && spans[k][1] <= i) k++;
+    const quote = (open >= 0 && i >= open) || (k < spans.length && i >= spans[k][0] - 1);
     if (ends.has(i + 1) && !quote && !action) best = i + 1;
   }
   return best;
@@ -374,7 +410,7 @@ export function speechText(md, { dialogueOnly = false, skipActions = false, stri
     .replace(/[*~#|]/g, '')
     .replace(/\p{Extended_Pictographic}/gu, '');
   if (dialogueOnly) {
-    const said = [...t.matchAll(/[“"«]([^”"»]{2,})[”"»]/g)].map((m) => m[1].trim());
+    const said = quoted(t).spans.map(([a, b]) => t.slice(a, b).trim()).filter(Boolean);
     // strict (decision 509): a part of a reply with no dialogue in it says nothing – the whole reply's fallback (no
     // dialogue at all: all of it) is decided once the reply is complete
     if (said.length) t = said.join(' … ');

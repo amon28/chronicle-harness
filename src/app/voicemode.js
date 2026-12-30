@@ -4,12 +4,19 @@
 // While an agent works in steps (decision 618) it goes on listening: what you say is a message typed meanwhile – it waits
 // for the reply's end, or steers with ↪ – and "stop" ends the work.
 import { $, chatPersona, hooks, personaById, pref, state, toast } from './core.js';
-import { canListen, canListenLive, closedUpto, listen, listenLive, micPermission, nextSpeakable, speakParts, speechText, stopSpeaking, warmVoice } from '../speech.js';
+import { canListen, canListenLive, closedUpto, isPaid, keepScreen, listen, listenLive, micPermission, nextSpeakable, prepareSpeech, speakParts, speechText, stopSpeaking, warmVoice } from '../speech.js';
+import { speechPieces } from '../elevenlabs.js';
 import { stripChoices } from '../choices.js';
-import { replyParts, replyVoice, withMood } from './readvoices.js';
+import { quotesIn, replyParts, replyVoice, withMood } from './readvoices.js';
 import { doingNow, HOLD_MS, inSteps, isYou, PROGRESS_FIRST_MS, PROGRESS_MS, spokenOrder } from '../voicework.js';
+import { paragraphsOf, soonUpto } from '../readsoon.js';
+import { speedSwitch } from '../speedswitch.js';
 import { autoGrow, holdMessage, input, isRpConv, send, stopStream } from './engine.js';
+import { roundWords, wordsOf } from '../notices.js';
+import { waitsFor } from './sides.js';
 
+const readyAhead = speedSwitch({ id: 'voice-next-ready', group: 'voice', name: 'Conversation with an ElevenLabs voice: make the next words while it speaks' });
+const startsEarly = speedSwitch({ id: 'narrator-starts-early', group: 'voice', name: 'Conversation with several voices: the narrator begins before the paragraph is finished' });
 const MAX_SILENCES = 5; // decision 568: two (about ten seconds of thinking) paused it, and it had to be tapped
 const V = { active: false, phase: 'idle', live: null, silences: 0, busy: 0, inline: true };
 hooks.voiceActive = () => V.active;
@@ -22,6 +29,16 @@ function show(phase, text = '') {
   $('#vm-held').hidden = !V.held;
   $('#vm-status').textContent = { listening: 'Listening… – it sends when you pause', thinking: 'Thinking…', speaking: V.works ? 'Speaking – tap to talk' : 'Speaking – tap to interrupt', working: V.held ? 'It gets this after its reply' : V.asked ? 'Working… – tap to talk' : 'Working… – say more, or “stop”', paused: 'Paused – tap to talk', idle: '' }[phase] || '';
   if (text !== null) $('#vm-text').textContent = text;
+  awake();
+}
+let lit = false;
+/**
+ * The screen stays on while it listens, thinks and speaks: gone dark, it closed the microphone and paused after the answer.
+ * Not where only your hand goes on with it: paused, a question of the agent's, or its work after it stopped listening.
+ */
+function awake() {
+  const on = V.active && V.phase !== 'paused' && !ui().hidden && !(V.phase === 'working' && V.asked && !V.held);
+  if (on !== lit) keepScreen((lit = on));
 }
 const level = (x) => ui().style.setProperty('--vm-level', String(x));
 
@@ -29,6 +46,7 @@ async function turn() {
   if (!V.active) return;
   if (document.hidden) return show('paused', ''); // not on screen: the microphone stays closed (decision 650)
   show('listening', '');
+  const conv = state.current;
   let text = '';
   try {
     if (V.inline) {
@@ -59,6 +77,13 @@ async function turn() {
     return turn();
   }
   V.silences = 0;
+  // another chat was opened meanwhile (a notification): the words are not sent there (decision 750)
+  if (state.current !== conv && state.current !== waitsFor(conv)) {
+    if (!hooks.heardFor(conv, text)) input.value = [input.value.trimEnd(), text].filter(Boolean).join(' ');
+    autoGrow();
+    end();
+    return toast('Voice mode ended – another chat was opened', 3000);
+  }
   if (/^(stop|end|exit|goodbye)( voice( mode)?)?[.!]?$/i.test(text)) return end();
   await converse(text);
 }
@@ -127,9 +152,15 @@ function halt() {
 function passOn(now = false) {
   const { text } = V.held;
   V.held = null;
+  const runs = state.runs.has(state.current?.id);
+  if (hooks.boxBusy() || (!runs && state.queues.get(state.current?.id)?.length)) {
+    hooks.sayBeside(text, { steer: now });
+    if (runs && !now) toast('Added – it gets this after its reply', 3000);
+    return;
+  }
   input.value = text;
   autoGrow();
-  if (now && state.runs.has(state.current?.id)) holdMessage({ steer: true });
+  if (now && runs) holdMessage({ steer: true });
   else {
     const waiting = state.runs.has(state.current?.id);
     send();
@@ -142,7 +173,7 @@ $('#vm-drop').onclick = () => {
   show('working', '');
 };
 /** Is a message of yours still to be answered: one in the queue, or one just being sent? */
-const waits = (conv) => hooks.sending?.() || (state.queues.get(conv.id)?.length > 0 && !state.stopped.has(conv.id) && !conv.messages.at(-1)?.error);
+const waits = (conv) => hooks.sending?.() || state.queues.get(conv.id)?.[0]?.urgent || (state.queues.get(conv.id)?.length > 0 && !state.stopped.has(conv.id) && !conv.messages.at(-1)?.error);
 
 /** Send what was said and read the new replies aloud as they arrive, then listen again. */
 async function converse(text) {
@@ -152,10 +183,13 @@ async function converse(text) {
   for (let i = 0; i < 40 && state.runs.has(conv.id) && state.stopped.has(conv.id); i++) await new Promise((r) => setTimeout(r, 250));
   if (!V.active || V.gen !== mine || state.current !== conv) return;
   const from = conv.messages.length;
-  input.value = text;
-  autoGrow();
   show('thinking', text);
-  send();
+  if (hooks.boxBusy()) hooks.sayBeside(text, { first: true }); // what you typed, or an edit you have open, stays as it is
+  else {
+    input.value = text;
+    autoGrow();
+    send();
+  }
   await follow(conv, from, mine);
 }
 
@@ -169,8 +203,86 @@ async function follow(conv, from, mine, before = null) {
   let idle = 0;
   let toldAt = Date.now() + PROGRESS_FIRST_MS - PROGRESS_MS;
   let told = '';
+  /**
+   * What is to be said of m now: { m, list, … }, or null while there is nothing new. It writes nothing down – what it found
+   * may never be said –, that is note()'s part. list null: nothing to say in it, but it is read.
+   */
+  const pick = (m) => {
+    const round = m.rounds?.length || 0;
+    if (roundOf.has(m) && roundOf.get(m) !== round) for (const x of [spoken, saidOf, voicesOf]) x.delete(m); // its new words were taken for read
+    roundOf.set(m, round);
+    const body = bodyOf(m);
+    const at = spoken.get(m) || 0;
+    const who = personaById(m.personaId) || chatPersona(conv);
+    const dialogueOnly = pref('ttsDialogue') && isRpConv(conv, who);
+    const skipActions = !!pref('ttsSkipActions');
+    const found = { m, round, body };
+    let words;
+    // decision 613: several voices – a finished paragraph at a time, as who says something can stand after it; the
+    // narration before its first quote a sentence at a time, where speech is known to stand in quotes
+    const was = voicesOf.get(m);
+    const soon = m.streaming && startsEarly() && (was?.quotes ?? quotesIn(conv, body));
+    const till = !m.streaming ? body.length : soon ? soonUpto(body) : paragraphsOf(body);
+    const many = !saidOf.has(m) && (was || !at) ? replyParts(conv, m, body.slice(0, till), { dialogueOnly, skipActions, skip: was?.said || 0, quotes: soon || was?.quotes }) : null;
+    if (many) {
+      if (till <= at) return null;
+      found.upto = till;
+      let { parts } = many;
+      // no dialogue in all of it: it is read whole, as below
+      if (!m.streaming && dialogueOnly && !many.chars) parts = replyParts(conv, m, body, { skipActions })?.parts || [{ text: speechText(body, { skipActions }), ...replyVoice(who) }];
+      found.voices = { said: many.chars, quotes: many.quotes };
+      words = parts;
+    } else if (dialogueOnly || skipActions) {
+      // decision 509: the reply so far is filtered as one, up to where no quote or *action* is open, and what is new
+      // in it is said (filtered a sentence at a time, narration was read and split *actions* kept their words)
+      const upto = m.streaming ? closedUpto(body) : body.length;
+      if (upto <= at) return null;
+      found.upto = upto;
+      const all = speechText(body.slice(0, upto), { dialogueOnly, skipActions, strict: true });
+      // a reply with no dialogue at all is read whole, as tapping 🔊 on it does
+      const whole = !m.streaming && dialogueOnly && !all && !saidOf.get(m) ? speechText(body, { skipActions }) : '';
+      const before = saidOf.get(m) || 0;
+      words = (whole || all.slice(before)).replace(/^\s*…\s*/, '').trim();
+      found.filtered = whole ? whole.length : all.length;
+    } else {
+      const chunk = m.streaming ? nextSpeakable(body, at) : { text: body.slice(at), upto: body.length };
+      // only blank lines are left: it is all said once it is complete (it waited for them for ever)
+      if (!chunk.text.trim() && m.streaming) return null;
+      found.upto = chunk.upto;
+      words = speechText(chunk.text, {});
+    }
+    if (!words?.length || words[0].text === '') return { ...found, list: null };
+    const list = typeof words === 'string' ? [{ text: words, ...replyVoice(who) }] : words;
+    return { ...found, list: withMood(conv, m, body.slice(0, found.upto), list) }; // the mood so far (decision 658)
+  };
+  const note = ({ m, round, upto, filtered, voices }) => {
+    roundOf.set(m, round);
+    spoken.set(m, upto);
+    if (filtered != null) saidOf.set(m, filtered);
+    if (voices) voicesOf.set(m, voices);
+  };
+  let ahead = null; // what pick() found while the words before it were heard: it is said next
+  /** Is it still what m says, or said in the step before this one? (not after another version of it, or a changed text) */
+  const holds = ({ m, round, body, upto }) => conv.messages.includes(m) && ((m.rounds?.length || 0) === round ? bodyOf(m) : stripChoices(roundWords(m, round))).startsWith(body.slice(0, upto));
+  /**
+   * While the last sound of what is said plays – so nothing else is being asked for –, what comes after it is looked for, and
+   * its first piece made. Only where words are paid voices' to say: the phone's get theirs at once, and in longer pieces.
+   */
+  const peek = () => {
+    if (ahead || V.away || !V.active || V.gen !== mine || state.current !== conv || hooks.trOn?.(conv)) return;
+    for (const m of conv.messages.slice(from)) {
+      const next = m.role === 'assistant' && pick(m);
+      if (!next?.list) continue;
+      // a word or two would be over before the next words are made
+      if (next.list.every((p) => isPaid(p.engine, p.voice)) && !(m.streaming && next.list.reduce((n, p) => n + p.text.length, 0) < 40)) {
+        ahead = next;
+        prepareSpeech(speechPieces(next.list[0].text)[0], next.list[0]);
+      }
+      return;
+    }
+  };
   V.held = null;
-  V.asked = V.works = false;
+  V.asked = V.works = V.away = false;
   V.talk = !!V.screen;
   for (;;) {
     if (!V.active || V.gen !== mine) return;
@@ -195,63 +307,27 @@ async function follow(conv, from, mine, before = null) {
     const mouthShut = asks || !!V.partial || V.held || V.talk; // you are talking, or about to
     if (V.partial) show(V.works ? 'working' : 'listening', V.partial);
     let said = false;
-    for (const m of mouthShut ? [] : msgs) {
-      const round = m.rounds?.length || 0;
-      if (roundOf.has(m) && roundOf.get(m) !== round) for (const x of [spoken, saidOf, voicesOf]) x.delete(m); // its new words were taken for read
-      roundOf.set(m, round);
+    if (ahead && (hooks.trOn?.(conv) || !holds(ahead))) ahead = null;
+    for (const m of mouthShut ? [] : ahead ? [ahead.m] : msgs) {
       // decision 613: with translation on it is read in your language – once all of it is written and translated
       if (hooks.trOn?.(conv)) {
         if (m.streaming) break;
         await hooks.translateReply(conv, m);
         if (!V.active || V.gen !== mine) return;
       }
-      const body = stripChoices(hooks.shownText?.(m) ?? (m.content || ''));
-      const at = spoken.get(m) || 0;
-      const dialogueOnly = pref('ttsDialogue') && isRpConv(conv, personaById(m.personaId) || chatPersona(conv));
-      const skipActions = !!pref('ttsSkipActions');
-      let words;
-      // decision 613: several voices – a finished paragraph at a time, as who says something can stand after it
-      const till = m.streaming ? paragraphsOf(body) : body.length;
-      const was = voicesOf.get(m);
-      const many = !saidOf.has(m) && (was || !at) ? replyParts(conv, m, body.slice(0, till), { dialogueOnly, skipActions, skip: was?.said || 0, quotes: was?.quotes }) : null;
-      if (many) {
-        if (till <= at) continue;
-        spoken.set(m, till);
-        let { parts } = many;
-        // no dialogue in all of it: it is read whole, as below
-        if (!m.streaming && dialogueOnly && !many.chars) parts = replyParts(conv, m, body, { skipActions })?.parts || [{ text: speechText(body, { skipActions }), ...replyVoice(personaById(m.personaId) || chatPersona(conv)) }];
-        voicesOf.set(m, { said: many.chars, quotes: many.quotes });
-        words = parts;
-      } else if (dialogueOnly || skipActions) {
-        // decision 509: the reply so far is filtered as one, up to where no quote or *action* is open, and what is new
-        // in it is said (filtered a sentence at a time, narration was read and split *actions* kept their words)
-        const upto = m.streaming ? closedUpto(body) : body.length;
-        if (upto <= at) continue;
-        spoken.set(m, upto);
-        const all = speechText(body.slice(0, upto), { dialogueOnly, skipActions, strict: true });
-        // a reply with no dialogue at all is read whole, as tapping 🔊 on it does
-        const whole = !m.streaming && dialogueOnly && !all && !saidOf.get(m) ? speechText(body, { skipActions }) : '';
-        const before = saidOf.get(m) || 0;
-        words = (whole || all.slice(before)).replace(/^\s*…\s*/, '').trim();
-        saidOf.set(m, whole ? whole.length : all.length);
-      } else {
-        const chunk = m.streaming ? nextSpeakable(body, at) : { text: body.slice(at), upto: body.length };
-        if (!chunk.text.trim()) {
-          if (!m.streaming) spoken.set(m, chunk.upto); // only blank lines were left: it is all said (it waited for them for ever)
-          continue;
-        }
-        spoken.set(m, chunk.upto);
-        words = speechText(chunk.text, {});
-      }
-      if (!words?.length || words[0].text === '') continue;
+      const next = ahead || pick(m);
+      ahead = null;
+      if (!next) continue;
+      note(next);
+      if (!next.list) continue;
       said = true;
       deafen(); // it would hear itself
       show('speaking', null);
-      const list = typeof words === 'string' ? [{ text: words, ...replyVoice(personaById(m.personaId) || chatPersona(conv)) }] : words;
-      const how = await say(withMood(conv, m, body.slice(0, spoken.get(m)), list), begun.has(m) ? 0 : 2000); // the mood so far (decision 658)
+      let look;
+      await say(next.list, begun.has(m) ? 0 : 2000, readyAhead() ? () => ((look = setInterval(peek, 250)), peek()) : null);
+      clearInterval(look);
       begun.add(m);
       if (!V.active || V.gen !== mine) return;
-      if (how === 'stopped' && !V.talk) return; // interrupted: the tap handler takes over
       toldAt = Date.now();
       break; // look again: more may have arrived meanwhile
     }
@@ -270,7 +346,8 @@ async function follow(conv, from, mine, before = null) {
     if (V.held) show('working', V.held.text);
     else if (V.works && !V.partial) show('working', '');
     else if (V.phase === 'working' && !V.partial) show('thinking', '');
-    const allDone = !running && !mouthShut && msgs.every((m) => !m.streaming && (spoken.get(m) || 0) >= stripChoices(hooks.shownText?.(m) ?? (m.content || '')).length);
+    awake(); // a question came up, or it stopped listening: no show() says so
+    const allDone = !running && !mouthShut && !ahead && msgs.every((m) => !m.streaming && (spoken.get(m) || 0) >= bodyOf(m).length);
     if (allDone && (msgs.length || (!hooks.sending?.() && ++idle > 20))) break; // (what you said may still be being translated)
     await new Promise((r) => setTimeout(r, 250));
   }
@@ -284,16 +361,25 @@ async function follow(conv, from, mine, before = null) {
   turn();
 }
 
-/** How far a reply being written has finished paragraphs, outside a code block. */
-function paragraphsOf(body) {
-  const fences = [...body.matchAll(/^[ \t]*(?:```|~~~)/gm)].map((m) => m.index);
-  return body.slice(0, fences.length % 2 ? fences.at(-1) : body.length).lastIndexOf('\n') + 1;
+const bodyOf = (m) => stripChoices(hooks.shownText?.(m) ?? wordsOf(m));
+/** Android took the sound (a call, another player, the headphones pulled out), or gave it back: it showed "Speaking" on a lit screen. */
+function away(yes) {
+  V.away = yes;
+  show(yes ? 'paused' : 'speaking', null);
 }
-/** patience: ms the first words may be waited for, for a better intonation (decision 660). */
-function say(parts, patience = 0) {
-  return new Promise((resolve) => {
-    speakParts(parts, { rate: Number(pref('ttsRate')) || 1, patience, onEnd: resolve }).catch(() => resolve('error'));
+/**
+ * Says it; when the sound was taken for good, it is over only once you tap.
+ * patience: ms the first words may be waited for, for a better intonation (decision 660). onLast: speakParts' own.
+ */
+async function say(parts, patience = 0, onLast = null) {
+  const mine = V.gen;
+  const conv = state.current;
+  const how = await new Promise((resolve) => {
+    speakParts(parts, { rate: Number(pref('ttsRate')) || 1, patience, onHeld: () => away(true), onBack: () => away(false), onLast, onEnd: resolve }).catch(() => resolve('error'));
   });
+  if (how !== 'stopped') V.away = false;
+  else if (V.active && V.gen === mine && !V.talk) away(true); // no tap of yours stopped it: NeuTTS ends when its sound is taken
+  while (V.away && V.active && V.gen === mine && state.current === conv) await new Promise((r) => setTimeout(r, 250));
 }
 
 async function start() {
@@ -317,13 +403,13 @@ async function start() {
   if (state.runs.has(conv?.id) && at >= 0) {
     const m = conv.messages[at];
     show('thinking', '');
-    return void follow(conv, at, (V.gen = (V.gen || 0) + 1), [m, stripChoices(hooks.shownText?.(m) ?? (m.content || '')).length]);
+    return void follow(conv, at, (V.gen = (V.gen || 0) + 1), [m, bodyOf(m).length]);
   }
   turn();
 }
 function end() {
   V.gen = (V.gen || 0) + 1;
-  V.active = false;
+  V.active = V.away = false;
   V.live?.stop();
   V.held = null;
   deafen();
@@ -338,6 +424,10 @@ hooks.startVoice = start;
 hooks.locked = () => V.active && end();
 
 $('#vm-orb').onclick = () => {
+  const speaks = V.phase === 'speaking' || V.away; // (its sound was taken: "Paused" is shown, the rest waits)
+  // it may have begun to work in steps since: that is not stopped by a tap
+  if (V.away) V.works = state.runs.has(state.current?.id) && inSteps(state.current.messages.findLast((m) => m.role === 'assistant'));
+  V.away = false;
   // an agent works (decision 618): a tap means "listen to me" – work of many minutes ends on "stop", not on a tap
   if (V.works && state.runs.has(state.current?.id)) {
     V.silences = 0;
@@ -356,10 +446,10 @@ $('#vm-orb').onclick = () => {
     }
     V.asked = false;
     V.talk = true;
-    if (V.phase === 'speaking') stopSpeaking();
+    if (speaks) stopSpeaking();
     return;
   }
-  if (V.phase === 'speaking') {
+  if (speaks) {
     V.gen++;
     stopSpeaking();
     if (state.runs.has(state.current?.id)) stopStream();

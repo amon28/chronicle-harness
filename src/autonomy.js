@@ -7,6 +7,9 @@
 // Pure logic here; engine.js wires it to the chat.
 import { parseTrigger, describeTrigger, confirmTrigger, PER_HOUR, MIN_RADIUS } from './triggers.js';
 import { parseWatch, describeWatch, WATCH_SECONDS } from './watches.js';
+import { lastWords } from './acp.js';
+import { isWriteCall } from './planmode.js';
+import { argsOf } from './toolargs.js';
 
 const fn = (name, description, properties, required = []) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
 
@@ -185,6 +188,8 @@ export const ralphPrompt = (task, file, round, max) =>
   `You are helper ${round} of at most ${max} working on one job in turns. You start with no memory: the file ${file} in the workspace is the shared progress log.\n\n## The job\n${task}\n\n## How to work\n1. Read ${file} first (it may not exist yet in round 1 – then create it with a checklist of the job's pieces).\n2. Pick the next unfinished piece and do it properly. Check it (run the tests / the script / look at the output).\n3. Update ${file}: tick what is done (with how it was checked), note problems and what the next helper should do first.\n4. If the whole job is finished and checked, put the line "${RALPH_DONE}" at the top of ${file}.\nWork only on this job, and finish your piece before you run out of steps. Reply with two or three lines: what you did and what is next.`;
 
 const decode = (f) => (f ? new TextDecoder().decode(f.data) : '');
+/** Does the progress file say so on a line of its own ("✅ STATUS: DONE" too)? A checklist's "[ ] write STATUS: DONE at the end" is not it (decision 768). */
+const saysDone = (f) => new RegExp(`^(?:[^\\p{L}\\p{N}\\n[]|\\[[xX]\\])*${RALPH_DONE}\\b`, 'mu').test(decode(f));
 
 export async function runRalph(args, ctx) {
   const task = String(args.task || '').trim();
@@ -195,14 +200,12 @@ export async function runRalph(args, ctx) {
   const file = String(args.progress_file || 'PROGRESS.md').replace(/^\/?workspace\//, '').replace(/^\//, '');
   const max = Math.max(1, Math.min(20, Number(args.max_rounds) || 5));
   const steps = Math.max(3, Math.min(20, Number(args.steps_per_round) || 15));
+  // from the job before: "Done" came back at once, and no helper had looked at this one (decision 768)
+  if (saysDone(w.files[file])) return { ok: false, result: `Not started: ${file} already says ${RALPH_DONE}, from an earlier job. Give another progress_file for this one, or take that line out of ${file} to go on with the same job.`, display: { error: 'already done', path: file } };
   const log = [];
   let finished = false;
   for (let round = 1; round <= max; round++) {
     if (ctx.signal?.aborted || ctx.overLimit?.()) break; // …or the reply has used what one may (decision 630)
-    if (decode(w.files[file]).includes(RALPH_DONE)) {
-      finished = true;
-      break;
-    }
     ctx.onStatus?.(`Ralph loop · helper ${round}/${max}`);
     const onStep = (s) => ctx.onStatus?.(`Ralph loop · helper ${round}/${max} · step ${s.length}: ${s.at(-1)?.name || ''}`);
     let r;
@@ -210,11 +213,15 @@ export async function runRalph(args, ctx) {
       r = await ctx.delegate(ralphPrompt(task, file, round, max), ctx.signal, { mode: 'full', maxSteps: steps, onStep });
     } catch (e) {
       if (e?.name === 'AbortError' || ctx.signal?.aborted) break;
-      log.push({ round, text: `failed: ${e?.message || e}`, steps: 0 });
+      // a helper model without tools: the next helper would be refused as well
+      const no = e?.noTools && `${e.noTools} ralph_loop needs helpers with tools: do the job yourself, piece by piece. The user can choose another helper model in Settings.`;
+      if (no && !log.length) return { ok: false, result: no, display: { error: 'the helper model has no tools' } };
+      log.push({ round, text: no || `failed: ${e?.message || e}`, steps: 0 });
+      if (no) break;
       continue;
     }
     log.push({ round, text: String(r.text || '').trim().slice(0, 600), steps: (r.steps || []).length, limit: !!r.stoppedAtLimit });
-    if (decode(w.files[file]).includes(RALPH_DONE)) {
+    if (saysDone(w.files[file])) {
       finished = true;
       break;
     }
@@ -271,6 +278,8 @@ export const schedulePrompt = () => '- To do something later (check a long job i
 /** The answer of a quiet scheduled check that found nothing to report. */
 export const QUIET_TOKEN = 'NOTHING_NEW';
 export const isNothingNew = (text) => /^[\s*_`'"“”]*NOTHING[_ ]NEW[\s.*_`'"“”]*$/i.test(String(text || ''));
+/** The words of a check's reply that count: without the app's own note in front of an agent's ("a new session: …"), which made nothing new of it news (decision 731). */
+export const checkWords = (m) => (m?.acpParts?.length ? lastWords(m.acpParts) : m?.content);
 /**
  * A quiet check the app was closed during (the check takes its message back out only when its run ends): the index
  * of its message when nothing came after it but a reply that never finished, or one that found nothing new; else -1.
@@ -283,8 +292,21 @@ export function unfinishedQuietCheck(messages = []) {
   const last = after.at(-1);
   if (!last) return i;
   if (!after.every((x) => x.role === 'assistant') || last.error) return -1;
-  return last.streaming || isNothingNew(last.content) ? i : -1;
+  if (after.some((x) => x.rounds?.some((r) => r.steer))) return -1; // words of yours were steered into it: it stays, as when it ends
+  return last.streaming || isNothingNew(checkWords(last)) ? i : -1;
 }
+/**
+ * What a check that was cut off had already done, or begun, that may have changed something (decision 745): it runs once
+ * more, and would send the same message again without knowing. → [{ name, arguments }]
+ */
+export function cutCheckDid(messages = []) {
+  const calls = messages.flatMap((m) => m.rounds || []).flatMap((r) => r?.calls || []);
+  const may = (c) => (c.began && !c.reads) || ((c.result != null || c.unsure) && c.status !== 'running' && (['run_script', 'android_intent'].includes(c.name) || isWriteCall(c.name, argsOf(c.arguments))));
+  return calls.filter(may).slice(-10).map((c) => ({ name: c.name, arguments: String(c.arguments || '').slice(0, 500) }));
+}
+/** …and what the model is told of it when the check runs again. */
+export const cutCheckNote = (did) =>
+  did?.length ? `\n\n[This check had begun before, and Chronicle was closed in the middle of it. Nobody was told anything yet, and it had already called: ${did.map((c) => `${c.name} ${c.arguments}`).join('; ')}. Look first whether that took effect, and do not do it a second time. A value it saved then may be newer than what the user knows.]` : '';
 /** A run of a task, kept on it (the last 10): { at, result }. */
 export function recordRun(t, result, at = Date.now()) {
   if (t) t.history = [...(t.history || []), { at, result: String(result).slice(0, 200) }].slice(-10);
@@ -307,7 +329,8 @@ export function firstRun(args, now = Date.now()) {
   if (hm) {
     const d = new Date(now);
     d.setHours(Number(hm[1]), Number(hm[2]), 0, 0);
-    if (d.getTime() <= now) d.setDate(d.getDate() + 1);
+    // (the time set again: today may not have it, tomorrow does)
+    if (d.getTime() <= now) d.setFullYear(d.getFullYear(), d.getMonth(), d.getDate() + 1), d.setHours(Number(hm[1]), Number(hm[2]));
     return d.getTime();
   }
   const t = new Date(at.replace(' ', 'T')).getTime();
@@ -320,13 +343,63 @@ export function firstRun(args, now = Date.now()) {
   return t;
 }
 
+/** The minute of the day asked for in `at`, when that first day does not have it (see moveOn) – else undefined. */
+export function askedClock(at, next) {
+  const m = /^(?:\d{4}-\d{1,2}-\d{1,2}[ T])?(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(String(at || '').trim());
+  const clock = m && m[1] * 60 + Number(m[2]);
+  return m && clock !== minuteOf(next) ? clock : undefined;
+}
+const minuteOf = (t) => new Date(t).getHours() * 60 + new Date(t).getMinutes();
+/** A moment as the clock on the wall shows it here: "2026-12-30T08:00:00". clock: another minute of that day (see moveOn). */
+export function wallText(t, clock = minuteOf(t)) {
+  const d = new Date(t);
+  const n = (x) => String(x).padStart(2, '0');
+  return `${d.getFullYear()}-${n(d.getMonth() + 1)}-${n(d.getDate())}T${n(Math.floor(clock / 60))}:${n(clock % 60)}:${n(d.getSeconds())}`;
+}
+/**
+ * A task that repeats every so many whole days belongs to a day and a time on the clock, not to a moment (decision 733): a daily
+ * 08:00 is at 08:00 wherever the phone is. t.wall = { time, at }: the next run's, and the t.next it was noted for (another t.next:
+ * somebody gave it a new time). After a journey t.next is worked out again from it. So each date has its one run: none twice when
+ * the clock goes back (that date is done), none left out when it jumps past the time: then it is due at once – but when that date
+ * is over too and today's run comes within a day and a half of the one before (Honolulu to Auckland: 25 hours), that one is it.
+ * (Not later than that: a 23:30 task would lose a run by one hour to the east at 23:10.) → t was changed
+ */
+export function keepLocal(t, now = Date.now()) {
+  if (t.when || !Number.isFinite(t.next) || !(t.every > 0) || t.every % 1440) return delete t.wall && false;
+  if (t.wall?.at !== t.next || !Number.isFinite(new Date(t.wall.time).getTime())) return (t.wall = { time: wallText(t.next, t.clock), at: t.next }), true;
+  const next = new Date(t.wall.time).getTime();
+  // (the hour that comes twice when the clocks go back: both are this time)
+  if (next === t.next || wallText(t.next) === t.wall.time || Math.floor(next / 1000) === Math.floor(t.next / 1000)) return false;
+  const before = t.next - t.every * 60000; // the run before this one
+  t.next = t.wall.at = next;
+  const [, h, m] = /T(\d\d):(\d\d)/.exec(t.wall.time);
+  if (minuteOf(next) === h * 60 + Number(m)) delete t.clock;
+  else t.clock = h * 60 + Number(m);
+  if (next <= now) {
+    const later = moveOn(t, now);
+    if (wallText(later.next).slice(0, 10) === wallText(now).slice(0, 10) && later.next - before <= t.every * 90000) {
+      Object.assign(t, later);
+      t.wall = { time: wallText(t.next, t.clock), at: t.next };
+    }
+  }
+  return true;
+}
+/**
+ * A repeating task's next run → { next, clock }. clock (minutes of the day) only when that day does not have its time: the
+ * night the clocks go forward, a daily 02:30 runs at 03:30, and at 02:30 again from the day after (decision 720: 03:30 for good).
+ */
+function moveOn(t, now) {
+  const mine = t.clock ?? minuteOf(t.next);
+  const next = nextRun(t.next, t.every, now, mine);
+  return { next, clock: t.every % 1440 || minuteOf(next) === mine ? undefined : mine };
+}
 /** When a repeating task runs next, after `now`. Whole days go by the calendar: a daily 08:00 stays at 08:00 when the clocks change (decision 650). */
-export function nextRun(next, every, now = Date.now()) {
+export function nextRun(next, every, now = Date.now(), clock = minuteOf(next)) {
   const p = every * 60000;
   const n = Math.max(1, Math.ceil((now + 1 - next) / p));
   if (every % 1440) return next + n * p;
   const d = new Date(next);
-  const at = (k) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + k * (every / 1440), d.getHours(), d.getMinutes(), d.getSeconds()).getTime();
+  const at = (k) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + k * (every / 1440), Math.floor(clock / 60), clock % 60, d.getSeconds()).getTime();
   return at(n) > now ? (n > 1 && at(n - 1) > now ? at(n - 1) : at(n)) : at(n + 1);
 }
 
@@ -349,9 +422,10 @@ export function pauseTask(t) {
 }
 /** ▶ again. A repeating one goes on at its own times; a one-off whose time has passed needs a new one: → { ok, why }. */
 export function resumeTask(t, now = Date.now()) {
+  if (t.wall) keepLocal(t, now); // its day and time, also after a journey (decision 733)
   if (!t.when && t.next <= now) {
     if (!t.every) return { ok: false, why: 'Its time passed while it was paused – give it a new time.' };
-    t.next = nextRun(t.next, t.every, now);
+    Object.assign(t, moveOn(t, now));
   }
   delete t.paused;
   return { ok: true };
@@ -364,7 +438,11 @@ export function changeTask(t, c) {
   const set = (k, v) => (v == null || v === false || v === '' || v === 0 ? delete t[k] : (t[k] = v));
   if (c.prompt !== undefined && !t.recipe) t.prompt = String(c.prompt).trim().slice(0, 4000) || t.prompt;
   if (!t.when) {
-    if (c.next !== undefined) t.next = c.next;
+    if (c.next !== undefined) {
+      t.next = c.next;
+      if (c.clock == null) delete t.clock;
+      else t.clock = c.clock; // (0 is midnight)
+    }
     if (c.every !== undefined) set('every', c.every ? Math.max(5, Math.round(c.every)) : 0);
     if (c.left !== undefined || c.every !== undefined) set('left', t.every && Number(c.left ?? t.left) > 0 ? Math.floor(Number(c.left ?? t.left)) : undefined);
     if (c.quiet !== undefined) set('quiet', !!c.quiet);
@@ -432,7 +510,10 @@ async function manageTask(action, t, args, ctx) {
   if (has('prompt')) c.prompt = args.prompt;
   if (has('every_minutes')) c.every = Math.max(0, Number(args.every_minutes) || 0);
   if (has('times')) c.left = Number(args.times);
-  if (has('at') || has('in_minutes')) c.next = firstRun({ at: args.at, in_minutes: args.in_minutes });
+  if (has('at') || has('in_minutes')) {
+    c.next = firstRun({ at: args.at, in_minutes: args.in_minutes });
+    if (!has('in_minutes')) c.clock = askedClock(args.at, c.next);
+  }
   else if (c.every && !t.every) c.next = Math.max(t.next, Date.now() + 60000);
   if (typeof args.quiet === 'boolean') c.quiet = args.quiet;
   if (typeof args.vibrate === 'boolean') c.buzz = args.vibrate;
@@ -490,6 +571,7 @@ export function runScheduleTool(args, ctx) {
   const every = Number(args.every_minutes) > 0 ? Math.max(5, Number(args.every_minutes)) : 0; // 0: once, as in edit (decision 650)
   if (s.list().length >= 20) throw new Error('This chat already has 20 scheduled tasks – cancel some first.');
   const t = { id: 'st_' + Math.random().toString(36).slice(2, 8), prompt: prompt.slice(0, 4000), next: firstRun(args), every: every || undefined, left: every && Number(args.times) > 0 ? Math.floor(Number(args.times)) : undefined, quiet: args.quiet === true || undefined, ...(args.vibrate === false ? { buzz: false } : {}), created: Date.now() };
+  if (args.in_minutes == null || args.in_minutes === '') t.clock = askedClock(args.at, t.next);
   Object.assign(t, args.model ? changeTask({}, taskModel(args.model, s)) : {}); // decision 611: a model of its own
   const clamped =
     taskNote(args) +
@@ -565,8 +647,9 @@ export function takeDue(tasks, now = Date.now()) {
     if (t.every && (looks || t.left == null || t.left > 1)) {
       // missed several while closed: run once, then on at its own times (decision 603: from now on, a daily 08:00 task
       // moved for good to the hour the app was opened again)
-      const next = nextRun(t.next, t.every, now);
-      keep.push({ ...t, next, left: t.left == null ? undefined : looks ? t.left : t.left - 1 });
+      const on = { ...t, ...moveOn(t, now), left: t.left == null ? undefined : looks ? t.left : t.left - 1 };
+      if (on.wall) keepLocal(on, now); // the new date at once: a journey may begin before the next look
+      keep.push(on);
     }
   }
   return { due, keep };

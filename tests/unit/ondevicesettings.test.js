@@ -94,6 +94,9 @@ describe('make_image: a chat model draws with the phone', () => {
     expect(r2.result).toMatch(/seed 99/);
     expect(r2.result).toMatch(/saved in this chat's workspace as images\/image-99\.png/); // decision 308
     expect(r2.display.shown[0].path).toBe('images/image-99.png');
+    // the chat's own copy can be a smaller one: shown under its own name, while the file named is the exact one
+    const r2b = await runTool(call({ prompt: 'a knight' }), { ...ctx2, chatPic: async (x, name) => ({ url: x.url.replace('png', 'jpeg'), name: name.replace('.png', '.jpg') }) });
+    expect(r2b.display).toMatchObject({ path: 'images/image-99.png', shown: [{ url: 'data:image/jpeg;base64,AA', name: 'image-99.jpg', path: 'images/image-99.png' }] });
     // decision 310: the sampler, a start picture with how much to change, and 4× – said in the result
     const ctx3 = { makeImage: async (o) => ((asked = o), { url: 'data:image/jpeg;base64,AA', seed: 5, width: 2048, height: 2048, steps: 20, cfg: 7.5, sampler: 'euler_a', change: 0.3, upscaled: true, model: 'Anything V5', seconds: 30, saved: 'images/image-5-4x.jpg' }) };
     const r3 = await runTool(call({ prompt: 'the fox, at night', sampler: 'euler_a', start_from: 'images/image-7.png', change: 0.3, upscale: true }), ctx3);

@@ -10,17 +10,31 @@ import android.os.Bundle;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.RemoteInput;
 
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
  * A tap on a notification button, or text typed into its reply box (reply to a chat, answer a question, allow / deny a
- * tool call). The answer goes to the app if it is running; otherwise it waits in a small queue that the app reads when
- * it next starts. The notification then shows what was sent, so the reply box stops spinning.
+ * tool call). The answer goes to the app if it is running, and waits in a small queue (NotifAnswers) that the app reads
+ * when it next starts, until the app has kept it. The notification then shows what was sent, so the reply box stops spinning.
  */
 public class NotifActionReceiver extends BroadcastReceiver {
     static final String KEY_TEXT = "ocm_reply";
     static final String PREFS = "ocm_notif_actions";
+
+    static NotifAnswers.Store store(Context ctx) {
+        SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        return new NotifAnswers.Store() {
+            @Override
+            public String get() {
+                return p.getString("queue", "[]");
+            }
+
+            @Override
+            public void set(String queue) {
+                p.edit().putString("queue", queue).apply();
+            }
+        };
+    }
 
     @Override
     public void onReceive(Context ctx, Intent intent) {
@@ -60,15 +74,12 @@ public class NotifActionReceiver extends BroadcastReceiver {
             o.put("at", System.currentTimeMillis());
         } catch (Exception ignored) {
         }
-        if (!KeepAlivePlugin.deliver(o)) {
-            SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-            try {
-                JSONArray q = new JSONArray(p.getString("queue", "[]"));
-                q.put(o);
-                p.edit().putString("queue", q.toString()).apply();
-            } catch (Exception ignored) {
-            }
+        // written down also when the app is there: it can be closed before the words are in the chat (decision 745)
+        try {
+            NotifAnswers.add(store(ctx), o);
+        } catch (Exception ignored) {
         }
+        KeepAlivePlugin.deliver(o);
         // show what happened instead of the buttons
         GenerationService.channels(ctx);
         String shown = text != null && !text.isEmpty() ? "You: " + text : "You chose: " + action;

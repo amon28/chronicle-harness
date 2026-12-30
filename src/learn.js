@@ -1,11 +1,12 @@
 // /learn (decision 609): what you corrected in a chat, as up to three proposals – a rule for this workspace, a memory, or
 // an edit of a skill – each shown as a diff and kept only when you tap Approve. Pure; app/learn-ui.js asks and shows.
-import { dropReferenceLeaks } from './memory.js';
+import { dropReferenceLeaks, sameFact as same } from './memory.js';
 import { withoutThoughts } from './localllm.js';
 import { splitQuotes } from './quotes.js';
 import { addToAgentsMd } from './remember.js';
 import { editSkill } from './skills.js';
 import { stripChoices } from './choices.js';
+import { wordsOf } from './notices.js';
 
 const MOST = 3;
 const KIND_TEXT = {
@@ -32,9 +33,9 @@ export function learnTranscript(messages, { max = 24000 } = {}) {
   const out = [];
   let used = 0;
   for (const m of [...messages].reverse()) {
-    if (m.hidden || m.scheduled || m.fromApp || m.greeting || !String(m.content || '').trim()) continue;
+    if (m.hidden || m.scheduled || m.fromApp || m.greeting || !wordsOf(m).trim()) continue;
     const { own, quoted } = m.role === 'user' ? splitQuotes(m.content) : { own: '', quoted: [] };
-    const t = m.role === 'user' ? `USER: ${quoted.map((q) => `[about these words of the chat: “${q.slice(0, 300)}”] `).join('')}${own.slice(0, 3000)}` : `ASSISTANT: ${stripChoices(m.content).slice(0, 700)}`;
+    const t = m.role === 'user' ? `USER: ${quoted.map((q) => `[about these words of the chat: “${q.slice(0, 300)}”] `).join('')}${own.slice(0, 3000)}` : `ASSISTANT: ${stripChoices(wordsOf(m)).slice(0, 700)}`;
     if (used + t.length > max) break;
     used += t.length;
     out.unshift(t);
@@ -65,7 +66,6 @@ export function parseLearn(out) {
 }
 
 const one = (t) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, 300);
-const same = (a, b) => a.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() === b.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
 /**
  * What can be offered of them, each with what it changes: [{ kind, why, before, after, text?, name?, edit? }].

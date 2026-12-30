@@ -59,8 +59,9 @@ test('a reply stopped before it reached Claude Code: the same session goes on, a
   await app.fill('#input', 'echo two (stopped)');
   await app.click('#send-btn');
   await expect(reply).toContainText('starting Claude Code', { timeout: 15000 });
+  await app.waitForTimeout(400); // a tap in the same moment as Send is not Stop (decision 709)
   await app.click('#send-btn'); // ■ Stop
-  await expect(reply).toContainText('stopped before it was sent', { timeout: 15000 });
+  await expect(reply).toContainText('Stopped before it was sent', { timeout: 15000 });
   await app.evaluate(() => {
     globalThis.__releaseHealth();
     globalThis.__holdHealth = null;

@@ -19,16 +19,18 @@ import { workDir, readFile as readChatFile } from '../shellfs.js';
 import { canUseShell, shellStatus } from '../shell.js';
 import { getPrompt, listPrompts, serverOffers, slug } from '../mcp.js';
 import { anchorPopover, guardBack, guardForm, newChat, openDrawer, openSheet, persist, placeAbove } from './chatlist.js';
+import { comes, waitsFor } from './sides.js';
 import { $, appMode, chatPersona, convIsRp, currentModel, effortOptions, el, enabledTools, fmtTokens, groupMembers, hooks, isGroup, personas, pref, rpPersonaFlag, state, supportsImages, toast, toolsOn, uid, userName } from './core.js';
 import { avatarEl } from '../personas.js';
 import { autoGrow, impersonate, input, send } from './engine.js';
 import { modHost } from './modhost.js';
-import { askText, chooseOne } from './choose.js';
+import { askText, chooseOne, confirmSheet } from './choose.js';
 import { openSettings } from './settings.js';
 import { fillPresetPage } from './rppresets-ui.js';
 import { setupFence } from './fence.js';
 import { loadWs, openFiles, openWsFile, setPreviewButton, setViewing, wsMem } from './extras.js';
 import { renderMessages, updateContextChip } from './render.js';
+import { speedSwitch } from '../speedswitch.js';
 import { mapEffort } from '../ccmodels.js';
 import './ccmodels-ui.js';
 import './phoneagent-ui.js';
@@ -328,8 +330,10 @@ $('#snip-save').onclick = () => {
   saveSettings(state.settings);
   openSnippets();
 };
-$('#snip-delete').onclick = () => {
-  state.settings.snippets = state.settings.snippets.filter((x) => x.id !== snipDraft.id);
+$('#snip-delete').onclick = async () => {
+  const { id, cmd } = snipDraft;
+  if (!(await confirmSheet(`Delete the snippet /${cmd}?`, 'Its text goes. This cannot be undone.'))) return;
+  state.settings.snippets = state.settings.snippets.filter((x) => x.id !== id);
   saveSettings(state.settings);
   openSnippets();
 };
@@ -345,7 +349,7 @@ input.addEventListener('keydown', (e) => {
   // Enter sends on hardware keyboards; on touch devices Enter inserts a newline.
   if (e.key === 'Enter' && !e.shiftKey && !fence.takesEnter() && (pref('enterSends') || !matchMedia('(pointer: coarse)').matches)) {
     e.preventDefault();
-    send();
+    $('#send-btn').click(); // (with its rule for a second tap)
   }
 });
 $('#drawer-new').onclick = () => {
@@ -386,52 +390,73 @@ $('#cmp-attach').onclick = () => attachFrom(false);
 // decision 567: Android's file picker lists Drive and the folders but not the gallery; its photo picker has the phone's
 // pictures and albums, and Google Photos where that is set up
 $('#cmp-gallery').onclick = () => attachFrom(true);
+/** What is picked or recorded goes into the chat's own folder: not before the chat you came back to is there (decision 750). */
+const stillOpening = () => waitsFor(state.current) && (toast('Your chat is being opened – try again in a moment'), true);
 async function attachFrom(photos) {
   closeCompose();
+  if (stillOpening()) return;
   if (!canPickForChat()) return $(photos ? '#photo-input' : '#file-input').click();
   if (!state.current) newChat();
   const conv = state.current;
+  const over = comes(conv);
   const mb = (n) => (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + ' MB';
   try {
     const got = await pickForChat(`${workDir(conv.id)}/uploads`, { photos, inline: MAX_FILE_BYTES, onProgress: (done, total, name) => toast(`Copying ${name || 'it'} into the chat's folder… ${mb(done)}${total > 0 ? ` of ${mb(total)}` : ''}`, 4000) });
-    if (!got.length || state.current !== conv) return;
+    if (!got.length) return; // (you may be in another chat by now: they are for the one you picked them in, decision 750)
     const small = got.filter((f) => !f.copied).map((f) => new File([f.data], f.name, { type: f.mime || '' }));
     const big = got.filter((f) => f.copied);
     const reach = big.length ? await linuxReach(conv) : null;
     const placed = [];
     for (const f of big) placed.push(...((await bigScan(conv, f)) || [folderFileAttachment({ name: f.name, size: f.size }, reach)]));
-    if (state.current === conv || !hooks.keepAttached?.(conv, ...placed)) state.pending.push(...placed);
+    putInto(conv, placed);
     if (big.length) {
       renderAttachments();
       toast(`${big.map((f) => `${f.name} (${mb(f.size)})`).join(', ')} ${big.length === 1 ? 'is' : 'are'} in this chat's folder (uploads/)`, 4500);
     }
-    if (small.length) await attachFiles(small);
+    if (small.length) await attachFiles(small, conv);
   } catch (e) {
     toast(e?.message || String(e), 5000);
+  } finally {
+    over();
   }
+}
+/** Files and videos that are in this chat's own folder: attached there, wherever you are by now. Another chat cannot open them. */
+function putInto(conv, list) {
+  if (state.current === conv) state.pending.push(...list);
+  else if (list.length && !hooks.keepAttached?.(conv, ...list)) toast('The big file stays in the chat you left – attach it here again', 4000);
 }
 // the camera (decision 229): a photo is attached like a picked picture; a video is recorded into the chat's folder
 $('#cmp-photo').onclick = async () => {
   closeCompose();
+  const conv = state.current;
+  const over = comes(conv);
   try {
     const f = await takePhoto();
-    if (f) await attachFiles([f]);
+    if (f) await attachFiles([f], conv || state.current); // (a notification can have opened another chat meanwhile: decision 750)
   } catch (e) {
     const why = cameraError(e);
     if (why) toast(why, 4000);
+  } finally {
+    over();
   }
 };
 $('#cmp-video').onclick = async () => {
   closeCompose();
+  if (stillOpening()) return;
   if (!state.current) newChat();
+  const conv = state.current;
+  const over = comes(conv);
   try {
-    const v = await recordVideo(state.current.id);
+    const v = await recordVideo(conv.id);
     if (!v) return;
-    state.pending.push(videoAttachment(v, { hasLinux: (await linuxReach(state.current)).hasLinux }));
+    const att = videoAttachment(v, { hasLinux: (await linuxReach(conv)).hasLinux });
+    putInto(conv, [att]);
     renderAttachments(); // the chip says it is there: no toast over it (decision 264)
   } catch (e) {
     const why = cameraError(e);
     if (why) toast(why, 4500);
+  } finally {
+    over();
   }
 };
 $('#cmp-impersonate').onclick = () => (closeCompose(), impersonate());
@@ -513,15 +538,16 @@ async function bigScan(conv, f) {
     return null; // not a PDF pdf.js can open: the plain note about the file
   }
 }
-export async function attachFiles(picked) {
+/** conv: the chat they are for (reading a big one takes a moment). */
+export async function attachFiles(picked, conv = state.current) {
   const errors = [];
-  const conv = state.current; // the chat they are for: reading a big one takes a moment
+  const over = comes(conv); // (also when nothing else was done in it yet)
   attaching++;
   renderAttachments();
   for (const f of picked) {
     try {
       // a binary data file is refused only in a chat without tools: with them it goes to the workspace (decision 275)
-      const att = await readAttachment(f, { allowImages: !!hooks.ccShown?.() || supportsImages(hooks.chatModel()), tools: !state.current || toolsOn(state.current), scans: true });
+      const att = await readAttachment(f, { allowImages: !!hooks.ccShown?.() || supportsImages(hooks.chatModel()), tools: !conv || toolsOn(conv), scans: true });
       const list = att.kind === 'scan' ? await askScan(conv, att) : [att];
       // you went to another chat meanwhile: it waits in the chat it was picked for (decision 603)
       if (state.current === conv || !hooks.keepAttached?.(conv, ...list)) state.pending.push(...list);
@@ -532,6 +558,7 @@ export async function attachFiles(picked) {
   }
   if (errors.length) toast(errors.join('\n'), 3500 + 1500 * errors.length);
   attaching--;
+  over();
   renderAttachments();
 }
 
@@ -635,6 +662,7 @@ function quoteChip(q, onRemove) {
 }
 
 function renderAttachments() {
+  hooks.attachedChanged?.(); // decision 750
   setTimeout(() => hooks.updateSend?.(), 0);
   const a = $('#attachments');
   a.innerHTML = '';
@@ -742,10 +770,13 @@ let modelNews = cache('modelNews');
 const isNew = (m) => !!modelNews?.fresh?.[m.id];
 
 let goRetries = 0; // OpenCode's model list asked again after it did not come
+let listWhy = ''; // decision 764: why there is no list ('' : it is being asked for, or it came)
 let refreshSeq = 0; // decision 502: the latest refresh asked for – an older one that answers after it is not used
+const notCome = (m) => `The list of models did not come: ${m}.${/^HTTP 40[13]/.test(m) ? ' Is the API key right?' : /^HTTP/.test(m) ? '' : ' Is there a connection?'}`;
 async function refreshModels(silent) {
   let fresh = false;
   const mine = ++refreshSeq;
+  let why = '';
   try {
     let models = await listModels(state.settings);
     // a newer refresh was asked for meanwhile (a Save after another, a slow endpoint): its list is the one that counts –
@@ -754,11 +785,12 @@ async function refreshModels(silent) {
     // OpenCode did not answer this time (decision 193): its models from the last good list stay, and nobody is switched
     // away from one – they were never "no longer available", only not fetched
     const failed = new Set(models.failedProviders || []);
-    const partial = !!models.goFailed || failed.size > 0;
+    const zenFailed = models.zenFailed;
+    const partial = !!models.goFailed || !!zenFailed || failed.size > 0;
     if (partial) {
       // a name typed for an endpoint and since taken out of it goes, though the endpoint did not answer (decision 507)
       const typedNow = (m) => String(state.settings.providers?.find((p) => p.id === m.providerId)?.models || '').split(',').map((x) => x.trim()).includes(m.apiModel);
-      const keep = (m) => (models.goFailed && !m.source) || (m.source === 'custom' && failed.has(m.providerId) && !(m.typed && !typedNow(m)));
+      const keep = (m) => (models.goFailed && !m.source) || (zenFailed && m.source === 'zen') || (m.source === 'custom' && failed.has(m.providerId) && !(m.typed && !typedNow(m)));
       const kept = state.models.filter(keep);
       // a provider that did not answer gives only stand-ins for its typed-in ids (named by the bare id, abilities
       // guessed): the last good entry for the same id wins over them, so "Claude Opus 5.5" does not turn into "claude-opus-5-5"
@@ -793,9 +825,17 @@ async function refreshModels(silent) {
         toast(`${old?.name || sel} is no longer available – switched to ${rep.name}`, 4500);
       }
     }
+    const own = (state.settings.providers || []).filter((p) => p.enabled !== false && p.baseUrl && (!partial || failed.has(p.id))).map((p) => p.name || p.baseUrl);
+    if (!state.models.length && own.length) why = partial ? `${own.join(', ')} did not answer with a list of models. Is it running, and are its address and key right?` : `${own.join(', ')} lists no models. Type their names in its settings (Account & models › Custom endpoints).`;
+    // the free models did not come, or a list came with nothing in it: “Loading models…” stood there for these too
+    else if (!state.models.length && (state.settings.apiKey || state.settings.prefs?.zenFree === true)) why = zenFailed ? notCome(zenFailed) : 'The list of models came, but it is empty.';
   } catch (e) {
     if (!silent) toast('Could not load models: ' + e.message);
+    if (mine !== refreshSeq) return;
+    why = notCome(e.message || 'no answer');
+    if (goRetries < 3) setTimeout(() => refreshModels(true), [10000, 30000, 90000][goRetries++]); // with a Go key alone it was never asked again
   }
+  listWhy = why;
   if (!state.settings.model && state.models.length) {
     state.settings.model = (DEFAULT_MODELS.map((id) => state.models.find((m) => m.id === id)).find(Boolean) || state.models[0]).id;
     saveSettings(state.settings);
@@ -804,7 +844,7 @@ async function refreshModels(silent) {
   $('#model-btn').classList.toggle('has-new', fresh && newCount > 0);
   updateModelUI();
   renderModelList();
-  if (!state.current?.messages.length) renderMessages();
+  if (fresh && !state.current?.messages.length) renderMessages(); // (nothing came: the start screen stays as it is, with the keyboard in its search)
 }
 
 let modelFilter = 'all';
@@ -917,9 +957,44 @@ function renderModelFilters() {
   }
 }
 
+// Each letter in the search draws the whole list again. With some hundred models (OpenRouter as an own endpoint) that
+// takes longer than typing one: the rows off screen are not laid out (style.css), and the letter is shown first.
+const quickPicker = speedSwitch({ id: 'picker-short-list', group: 'chats', name: 'Search a long model list without delay' });
+const LONG_LIST = 150; // a shorter list is drawn as it was: nothing to gain there
+const longList = () => state.models.length > LONG_LIST && quickPicker();
+let searchF = 0;
+let searchT = 0;
+function noSearch() {
+  cancelAnimationFrame(searchF);
+  clearTimeout(searchT);
+}
+function searchModels() {
+  noSearch();
+  if (!longList()) return renderModelList();
+  searchF = requestAnimationFrame(() => (searchT = setTimeout(renderModelList))); // (a wait of 100 ms made the list later, not the letters sooner)
+}
+
+let listOf = ''; // the chip and the search the list was drawn for
+const rowKey = (r) => r.dataset.id || r.querySelector('.model-title')?.textContent; // (Claude Code's and other agents' rows have no id)
 function renderModelList() {
-  const q = $('#model-search').value.trim().toLowerCase();
+  noSearch();
   const list = $('#model-list');
+  const q = $('#model-search').value.trim().toLowerCase();
+  const quick = longList();
+  // the same list again (a ☆, more models): a row keeps the height it had, or the list would move under your finger –
+  // the browser only guesses the height of a row that was not laid out yet
+  const had = new Map();
+  if (quick && listOf === `${modelFilter}|${q}`) for (const r of list.querySelectorAll('.model-item')) had.set(rowKey(r), r.getBoundingClientRect().height);
+  list.classList.toggle('quick', quick);
+  drawModelList(list, q);
+  listOf = `${modelFilter}|${q}`;
+  if (!had.size) return;
+  const css = getComputedStyle(list.querySelector('.model-item') || list); // its frame is not part of the height a row is given
+  const frame = ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth'].reduce((n, k) => n + parseFloat(css[k]), 0);
+  for (const r of list.querySelectorAll('.model-item')) if (had.get(rowKey(r)) > frame) r.style.containIntrinsicHeight = `auto ${had.get(rowKey(r)) - frame}px`;
+}
+
+function drawModelList(list, q) {
   list.innerHTML = '';
   const filters = modelFilters();
   if (!filters[modelFilter] || (modelFilter === 'claude' ? !hooks.ccModelCount?.() && !state.models.some(isClaudeModel) : agentHere(modelFilter) ? !agentHere(modelFilter).modelCount() : modelFilter !== 'all' && modelFilter !== 'fav' && !(modelFilter === 'local' && hooks.onDevicePossible?.()) && !state.models.some(filters[modelFilter][1]) && !(CC_TOO.has(modelFilter) && (hooks.ccModelCount?.() || agentModels())))) modelFilter = 'all';
@@ -988,7 +1063,14 @@ function renderModelList() {
   const byName = (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true });
   const models = state.models.filter((m) => filters[modelFilter][1](m) && (!q || m.name.toLowerCase().includes(q) || m.id.includes(q)));
   if (!models.length && !cc.rows.length) {
-    list.append(el('p', 'hint pad', state.models.length ? 'No matches.' : 'Loading models…'));
+    // decision 764: it said "Loading models…" for ever, with nothing to load from and after the list had failed
+    const s = state.settings;
+    const none = !s.apiKey && s.prefs?.zenFree !== true && !(s.providers || []).some((p) => p.enabled !== false && p.baseUrl);
+    list.append(el('p', 'hint pad', state.models.length ? 'No matches.' : none ? 'No models yet. Settings › Account & models has every way to get one: a key, your own endpoint, or a model on this phone.' : listWhy || 'Loading models…'));
+    if (state.models.length || !(none || listWhy)) return;
+    const go = el('button', 'ghost-btn', none ? 'Open settings' : 'Try again');
+    go.onclick = none ? () => (openSheet('#model-sheet', false), openSettings('account')) : () => ((listWhy = ''), renderModelList(), refreshModels(true));
+    list.append(go);
     return;
   }
   if (modelFilter === 'free')
@@ -1000,6 +1082,7 @@ function renderModelList() {
       continue;
     }
     const b = el('button', 'model-item' + (m.id === (shownModel()?.id || state.settings.model) ? ' active' : ''));
+    b.dataset.id = m.id;
     const top = el('div', 'model-top');
     top.append(el('span', 'model-title', m.name));
     if (m.id === (shownModel()?.id || state.settings.model)) top.append(el('span', 'check', '✓'));
@@ -1062,7 +1145,7 @@ function openModels() {
 }
 hooks.renderModelList = () => renderModelList();
 $('#model-btn').onclick = openModels;
-$('#model-search').addEventListener('input', renderModelList);
+$('#model-search').addEventListener('input', searchModels);
 
 export { attaching, fileChip, hideSlash, openModels, refreshModels, renderAttachments, updateModelUI, updateSlash };
 

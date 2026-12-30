@@ -54,7 +54,7 @@ test('a new persona in a Claude Code chat: the session is copied with the new pr
   // a copy of the whole session (its 2 earlier turns kept), the message alone – not the chat as text
   await expect(reply).toContainText(`forked from ${sid} with 2 earlier turns`, { timeout: 30000 });
   await expect(reply).toContainText('prompt lines: 1');
-  await expect(reply).toContainText('the session was copied with the new setup – it keeps the conversation');
+  await expect(reply).toContainText('The session was copied with the new setup. It keeps the conversation');
   await expect(reply).not.toContainText('given the chat so far');
   await idle();
   const copy = /Echo from (s\d+)/.exec(await reply.innerText())[1];

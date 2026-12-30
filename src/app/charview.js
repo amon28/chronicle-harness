@@ -5,6 +5,7 @@ import { hydrateRich, renderMarkdown } from '../markdown.js';
 import { unfenceHtml } from '../richhtml.js';
 import { openSheet } from './chatlist.js';
 import { $, el, hooks, lorebookById, mdOpts, toast } from './core.js';
+import { firstToSee } from '../readable.js';
 import { sourceSite } from '../reimport.js';
 import { setChatPersona } from './render.js';
 
@@ -88,25 +89,13 @@ async function openCharacter(p) {
   body.append(chat, row);
   // ⟳ downloaded from a site: look whether there is a newer version (nothing changes until you tap Update)
   const src = hooks.cardSource?.(p);
+  const re = el('div', 'cv-reimport');
   if (src) {
     const site = sourceSite(src);
-    const re = el('div', 'cv-reimport');
     const btn = el('button', 'ghost-btn', `Checking ${site}…`);
     btn.disabled = true;
     const status = el('div', 'hint');
     re.append(btn, status);
-    if (p.reimportUndo) {
-      const undo = el('button', 'ghost-btn small', '↩ Undo the last update');
-      undo.onclick = async () => {
-        if (hooks.undoReimport?.(p)) {
-          hooks.renderPersonaLists?.();
-          await openCharacter(p);
-          toast(`${p.name} is back to how it was`);
-        }
-      };
-      re.append(undo);
-    }
-    body.append(re);
     const update = async (force = false) => {
       btn.disabled = true;
       btn.textContent = 'Updating…';
@@ -132,7 +121,8 @@ async function openCharacter(p) {
           btn.textContent = `⟳ Update from ${site}`;
           btn.disabled = false;
           btn.onclick = () => update();
-          status.textContent = all.length ? `Changed there: ${all.join(', ')}` : `The text is the same; you can still take the picture from ${site}.`;
+          const mine = hooks.overwrites?.(p, chk) || []; // decision 746: your words are named before they go
+          status.textContent = all.length ? `Changed there: ${all.join(', ')}${mine.length ? `. It overwrites what you changed: ${mine.join(', ')}` : ''}` : `The text is the same; you can still take the picture from ${site}.`;
         } else {
           btn.textContent = `✓ Same as on ${site}`;
           status.textContent = p.reimportedAt ? `Last updated ${new Date(p.reimportedAt).toLocaleDateString()}` : '';
@@ -154,8 +144,22 @@ async function openCharacter(p) {
       });
   }
 
+  if (p.reimportUndo) {
+    // also for one updated from a file, which has no page to look at (decision 746)
+    const undo = el('button', 'ghost-btn small', '↩ Undo the last update');
+    undo.onclick = async () => {
+      if (hooks.undoReimport?.(p)) {
+        hooks.renderPersonaLists?.();
+        await openCharacter(p);
+        toast(`${p.name} is back to how it was`);
+      }
+    };
+    re.append(undo);
+  }
+  if (re.firstChild) body.append(re);
+
   // the blurb: the creator's notes if there are any, else the description; clamped with Show more
-  const blurb = String(c.creator_notes || c.description || p.description || '').trim();
+  const blurb = firstToSee([c.creator_notes, c.description, p.description]); // notes that are only a <style> show nothing (decision 747)
   if (blurb) {
     const wrap = el('div', 'cv-summary clamped');
     wrap.append(rich(blurb));

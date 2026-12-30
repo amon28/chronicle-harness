@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { runSubagent, helperToolDefs, helperMayUse, runsInParallel, helperMode } from '../../src/subagent.js';
 import { runDelegate, delegateDefs } from '../../src/delegate.js';
 import { toolDefs } from '../../src/tools.js';
@@ -92,14 +92,13 @@ describe('helper agents with tools', () => {
     expect(m.seen[1].messages.at(-1).content).toContain('not available to a helper');
   });
 
-  it('stops at its step limit and asks for a final answer without tools', async () => {
+  it('stops at its step limit and asks for a final answer', async () => {
     const loop = { toolCalls: [call('list_files', {})] };
     const m = scripted([loop, loop, { content: 'partial answer' }]);
     const r = await runSubagent({ task: 't', mode: 'read', tools: [{ type: 'function', function: { name: 'list_files' } }], maxSteps: 2, chat: m.chat, runTool: async () => ({ ok: true, result: '[]' }) });
     expect(r.steps.length).toBe(2);
     expect(r.stoppedAtLimit).toBe(true);
     expect(r.text).toBe('partial answer');
-    expect(m.seen.at(-1).tools).toBeUndefined();
     expect(m.seen.at(-1).messages.at(-1).content).toContain('final answer');
   });
 
@@ -125,6 +124,13 @@ describe('helper agents with tools', () => {
 });
 
 describe('delegate tool with a helper mode', () => {
+  it('a project agent on a model without tools: leave the agent out, for its own file asks for them', async () => {
+    const delegate = async () => { throw Object.assign(new Error('Call again with tools "none".'), { noTools: 'Gemma cannot use tools yet.' }); };
+    const r = await runDelegate({ task: 'x', agent: 'fixer', tools: 'none' }, { agents: [{ name: 'fixer', tools: 'full', prompt: 'p' }], delegate });
+    expect(r.ok).toBe(false);
+    expect(r.result).toMatch(/^Gemma cannot use tools yet\..*fixer.*leave "agent" out/);
+    await expect(runDelegate({ task: 'x', tools: 'read' }, { delegate })).rejects.toThrow('Call again with tools "none"');
+  });
   it('offers tools and max_steps', () => {
     const p = delegateDefs()[0].function.parameters.properties;
     expect(p.tools.enum).toEqual(['none', 'read', 'full']);
@@ -166,5 +172,137 @@ describe('delegate tool with a helper mode', () => {
     expect(snaps[0]).toBe('waiting,waiting'); // both planned, listed as waiting
     expect(snaps).toContain('running,waiting');
     expect(snaps.at(-1)).toBe('error,not run');
+  });
+});
+
+describe('the speed switch helper-loop', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const off = () => vi.stubGlobal('localStorage', { getItem: (k) => (k === 'speed:helper-loop' ? '0' : null) });
+  const defs = ['list_files', 'fetch_url'].map((name) => ({ type: 'function', function: { name } }));
+  const look = () => ({ toolCalls: [call('list_files', {})] });
+  const ended = (replies, o = {}) => {
+    const m = scripted(replies);
+    return runSubagent({ task: 't', mode: 'read', tools: defs, maxSteps: 1, chat: m.chat, runTool: async () => ({ ok: true, result: '[]' }), ...o }).then((r) => ({ r, seen: m.seen }));
+  };
+
+  it('the last request starts as the ones before it: same tools, same messages', async () => {
+    const { r, seen } = await ended([look(), { content: 'half' }]);
+    expect(seen.length).toBe(2);
+    expect(seen[1].tools).toBe(seen[0].tools);
+    expect(seen[1].messages.slice(0, 2)).toEqual(seen[0].messages);
+    expect(r).toMatchObject({ text: 'half', stoppedAtLimit: true });
+  });
+  it('a last answer that calls a tool, or has no words, does not count: asked once more without tools', async () => {
+    for (const last of [{ content: 'Let me check one more file.', toolCalls: [call('list_files', {})] }, { content: ' ', toolCalls: [call('list_files', {})] }, { content: '' }]) {
+      const { r, seen } = await ended([look(), last, { content: 'FINDINGS: a, b, c' }]);
+      expect(seen.map((x) => !!x.tools)).toEqual([true, true, false]);
+      expect(seen[2].messages).toEqual(seen[1].messages);
+      expect(r).toMatchObject({ text: 'FINDINGS: a, b, c', stoppedAtLimit: true });
+      expect(r.steps.length).toBe(1); // the tool it called all the same was not run
+    }
+  });
+  it('a last request that fails: again without tools when it was refused, not when the provider is down', async () => {
+    const failing = async (message) => {
+      const tried = [];
+      const chat = async (q) => {
+        tried.push(!!q.tools);
+        if (tried.length === 1) return look();
+        if (q.tools) throw new Error(message);
+        return { content: 'without' };
+      };
+      return { tried, text: await ended([], { chat }).then((x) => x.r.text, (e) => e.message) };
+    };
+    for (const m of ['HTTP 400 – too long', 'HTTP 404 – no endpoint supports tool use']) expect(await failing(m)).toEqual({ tried: [true, true, false], text: 'without' });
+    for (const m of ['HTTP 503 – down', 'HTTP 401 – key', 'HTTP 429 – slow down', 'Network error']) expect(await failing(m)).toEqual({ tried: [true, true], text: m });
+  });
+  it('at the spending limit it is asked once, without tools', async () => {
+    const { r, seen } = await ended([look(), { content: 'so far' }], { maxSteps: 8, overLimit: () => '$1' });
+    expect(seen.map((x) => !!x.tools)).toEqual([true, false]);
+    expect(r).toMatchObject({ text: 'so far', stoppedAtLimit: true });
+  });
+  it('cancelled during the last request: not asked again', async () => {
+    const ac = new AbortController();
+    let n = 0;
+    const chat = async () => {
+      if (++n === 1) return look();
+      ac.abort();
+      throw new Error('Cancelled');
+    };
+    await expect(ended([], { chat, signal: ac.signal })).rejects.toThrow('Cancelled');
+    expect(n).toBe(2);
+  });
+  it('switched off: the last request goes without tools', async () => {
+    off();
+    const { r, seen } = await ended([look(), { content: 'half' }]);
+    expect(seen.map((x) => !!x.tools)).toEqual([true, false]);
+    expect(r.text).toBe('half');
+  });
+
+  // tools that take a while: which ran at the same time, and what the helper read
+  const slow = async (calls, o = {}) => {
+    const m = scripted([{ content: '', toolCalls: calls }]);
+    let now = 0;
+    let most = 0;
+    const log = [];
+    const snaps = [];
+    const rounds = [];
+    const p = runSubagent({
+      task: 't',
+      mode: 'read',
+      tools: defs,
+      chat: m.chat,
+      afterRound: async (d) => void rounds.push(d.map((x) => `${x.call.id}:${x.res.result}`)), // as the delegate tool gives it
+      onStep: (st) => snaps.push(st.map((x) => x.status).join(',')),
+      runTool: async (c) => {
+        most = Math.max(most, ++now);
+        log.push(`+${c.id}`);
+        await new Promise((r) => setTimeout(r, JSON.parse(c.arguments).ms ?? 5));
+        o.during?.(c);
+        now--;
+        log.push(`-${c.id}`);
+        if (JSON.parse(c.arguments).fails) throw new Error('boom');
+        return { ok: true, result: `got ${c.id}` };
+      },
+      ...o,
+    });
+    const err = await p.then(() => null, (e) => e);
+    return { err, most, log, snaps, rounds, read: m.seen[1]?.messages.filter((x) => x.role === 'tool').map((x) => `${x.tool_call_id}:${x.content}`) };
+  };
+  const pages = (n) => Array.from({ length: n }, (_, i) => call('fetch_url', { ms: 30 - i * 4 }, `p${i}`));
+
+  it('page reads of one step run together, four at most, and are read in the order they were called', async () => {
+    const x = await slow(pages(6));
+    expect(x.most).toBe(4);
+    expect(x.snaps[0]).toBe('waiting,waiting,waiting,waiting,waiting,waiting');
+    expect(x.snaps).toContain('running,running,running,running,waiting,waiting');
+    expect(x.snaps.at(-1)).toBe('done,done,done,done,done,done');
+    expect(x.log.indexOf('-p3')).toBeLessThan(x.log.indexOf('-p0')); // ready first, still told in order:
+    expect(x.read).toEqual([0, 1, 2, 3, 4, 5].map((i) => `p${i}:got p${i}`));
+    expect(x.rounds).toEqual([x.read]);
+  });
+  it('one that fails does not stop the others', async () => {
+    const x = await slow([call('fetch_url', { fails: true }, 'a'), call('read_file', {}, 'b')]);
+    expect(x.read).toEqual(['a:Error: boom', 'b:got b']);
+    expect(x.snaps.at(-1)).toBe('error,done');
+  });
+  it('doctor and the rest go alone, in their place', async () => {
+    const x = await slow([call('read_file', {}, 'a'), call('grep_files', {}, 'b'), call('doctor', {}, 'c'), call('web_search', {}, 'd'), call('screenshot_page', {}, 'e'), call('use_skill', {}, 'f')]);
+    expect(x.log).toEqual(['+a', '+b', '-a', '-b', '+c', '-c', '+d', '-d', '+e', '-e', '+f', '-f']);
+  });
+  it('a cancel lets the running ones end and starts no other', async () => {
+    const ac = new AbortController();
+    const x = await slow(pages(6), { signal: ac.signal, during: () => ac.abort() });
+    expect(x.err?.message).toBe('Cancelled');
+    expect(x.log.filter((l) => l[0] === '+')).toEqual(['+p0', '+p1', '+p2', '+p3']);
+    expect(x.snaps.at(-1)).toBe('done,done,done,done,not run,not run');
+  });
+  it('one after another: helpers with full tools, the side chat, a job without afterRound, and switched off', async () => {
+    expect((await slow(pages(3), { mode: 'full' })).most).toBe(1);
+    expect((await slow(pages(3), { start: [{ role: 'user', content: 'q' }] })).most).toBe(1);
+    expect((await slow(pages(3), { afterRound: undefined })).most).toBe(1);
+    off();
+    const x = await slow(pages(3));
+    expect(x.most).toBe(1);
+    expect(x.read).toEqual(['p0:got p0', 'p1:got p1', 'p2:got p2']);
   });
 });

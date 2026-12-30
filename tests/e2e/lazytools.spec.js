@@ -83,3 +83,39 @@ test.describe('the lighter tool set', () => {
     expect(String(after.messages.find((m) => m.role === 'tool' && String(m.content).includes('Loaded run_script')).content)).toContain('Code mode:');
   });
 });
+
+test.describe('a search word that fits many tools', () => {
+  const search = async (app, request) => {
+    await app.fill('#input', 'hello');
+    await app.click('#send-btn');
+    await finished(app);
+    const before = await lastRequest(request);
+    await app.fill('#input', 'DOCALLS [["load_tools",{"query":"app"}]]');
+    await app.click('#send-btn');
+    await finished(app);
+    await app.fill('#input', 'thanks');
+    await app.click('#send-btn');
+    await finished(app);
+    const after = await lastRequest(request);
+    const loaded = full(after).filter((n) => !full(before).includes(n));
+    return { before, after, loaded, told: after.messages.filter((m) => m.role === 'tool').map((m) => m.content).join('\n') };
+  };
+  test('loads the 5 best at most, names the others; they load by name', async ({ app, request }) => {
+    const r = await search(app, request);
+    expect(r.loaded.length).toBeGreaterThan(0);
+    expect(r.loaded.length).toBeLessThanOrEqual(5);
+    const again = await search(app, request); // the same words: nothing more
+    expect(again.loaded).toEqual([]);
+    expect(again.told).toContain(`Already loaded: ${r.loaded[0]}`);
+    const others = /(\d+) more matches, not loaded: ([^.]+)\./.exec(r.told);
+    expect(Number(others[1])).toBeGreaterThan(5);
+    const next = others[2].split(', ')[7];
+    await app.fill('#input', `DOCALLS [["load_tools",{"names":["${next}"]}]]`);
+    await app.click('#send-btn');
+    await finished(app);
+    await app.fill('#input', 'thanks');
+    await app.click('#send-btn');
+    await finished(app);
+    expect(full(await lastRequest(request)).at(-1)).toBe(next);
+  });
+});

@@ -1,0 +1,241 @@
+From 0d19bc17f5215b82f1f3dcc37580a98b8a039570 Mon Sep 17 00:00:00 2001
+From: Sylirre <sylirre@termux.dev>
+Date: Tue, 22 Dec 2026 14:59:45 +0000
+Subject: [PATCH] syscall: make readlink(2) in place of the tracee
+
+Many programs resolve paths themselves, with one readlink(2) for each
+component: realpath(1), the compilers, the scripts that look for their
+own directory.  Most of these components aren't symbolic links.  PRoot
+stopped the tracee twice for each of these calls, to translate the path
+at the start and the content of the link at the end.
+
+Make readlink(2) and readlinkat(2) in PRoot at the first stop, under the
+same conditions as the stat(2) family: PRoot has no privileges, the
+translated path isn't in "/proc", and the call works or fails because
+there is no such file or because it isn't a link.  The kernel reports
+all the other errors itself, bad sizes and bad addresses included.
+
+There is one more condition.  A procfs may be mounted elsewhere than on
+"/proc", and its links "self" and "thread-self" contain the PID of the
+process that reads them.  The tracee thus still makes the call if the
+content of the link starts with a digit.
+
+On x86_64, with the options of proot-distro, readlink(2) takes 29% less
+time on a file that isn't a link and 12% less on a link.  GCC stops
+17143 times instead of 28660 to compile five files, and takes about 8%
+less time.
+
+The suite passes on x86_64, with and without seccomp, and it gives the
+same results as before on two phones, with Android 14 (kernel 4.19) and
+Android 15 (kernel 5.15).  The test now compares what 27 more calls
+report on links, files, missing files, small buffers, bad arguments and
+"/proc".  For four root filesystems, find(1), ls(1) and Python see the
+same files, owners, sizes and links as before.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/syscall/early_exit.c | 58 ++++++++++++++++++++++++++-
+ tests/early_exit.c       | 87 ++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 144 insertions(+), 1 deletion(-)
+
+diff --git a/src/syscall/early_exit.c b/src/syscall/early_exit.c
+index 54ea10c..e503be8 100644
+--- a/src/syscall/early_exit.c
++++ b/src/syscall/early_exit.c
+@@ -25,13 +25,14 @@
+ #include <sys/syscall.h>      /* SYS_*, */
+ #include <sys/uio.h>          /* process_vm_writev(2), */
+ #include <sys/utsname.h>      /* uname(2), */
++#include <ctype.h>            /* isdigit(3), */
+ #include <errno.h>            /* errno, E*, */
+ #include <limits.h>           /* PATH_MAX, */
+ #include <stdbool.h>          /* bool, */
+ #include <stdint.h>           /* uint64_t, */
+ #include <stdio.h>            /* snprintf(3), */
+ #include <string.h>           /* strncmp(3), */
+-#include <unistd.h>           /* syscall(2), getres*id(2), */
++#include <unistd.h>           /* syscall(2), getres*id(2), readlink(2), */
+ #include <talloc.h>           /* talloc_*, */
+ 
+ #include "build.h"            /* HAVE_PROCESS_VM, */
+@@ -174,6 +175,47 @@ static bool make_fstat_for(const Tracee *tracee, int fd, word_t address, word_t
+ 	return make_stat_for(tracee, path, 0, address, result) && *result == 0;
+ }
+ 
++/**
++ * Make readlink(2) on the host @path in place of @tracee, @address is
++ * where it expects the content of the link, @size bytes at most.  See
++ * make_syscall_for() about @result and the returned value.
++ */
++static bool make_readlink_for(const Tracee *tracee, const char *path,
++			word_t address, int size, word_t *result)
++{
++	char referee[PATH_MAX];
++	ssize_t length;
++
++	/* The kernel has to report bad sizes.  */
++	if (size <= 0)
++		return false;
++
++	length = readlink(path, referee, sizeof(referee));
++	if (length < 0) {
++		/* See make_stat_for().  */
++		if (errno != EINVAL && errno != ENOENT && errno != ENOTDIR)
++			return false;
++
++		*result = (word_t) -errno;
++		return true;
++	}
++
++	/* This may be "self" or "thread-self" in a procfs which isn't
++	 * mounted on "/proc": they lead to the process that asks.  */
++	if (length == 0 || isdigit((unsigned char) referee[0]))
++		return false;
++
++	if (length > size)
++		length = size;
++
++	/* The kernel has to report bad addresses.  */
++	if (!write_result(tracee, address, referee, length))
++		return false;
++
++	*result = length;
++	return true;
++}
++
+ /**
+  * Make the syscall @tracee is entering in its place, and put its result
+  * in @result.  Its arguments are translated already.  This function
+@@ -221,6 +263,18 @@ static bool make_syscall_for(const Tracee *tracee, word_t *result)
+ 					 peek_reg(tracee, CURRENT, SYSARG_3), result);
+ 	}
+ 
++	case PR_readlink:
++		return is_unprivileged()
++			&& get_translated_path(tracee, path, SYSARG_1)
++			&& make_readlink_for(tracee, path, peek_reg(tracee, CURRENT, SYSARG_2),
++					     peek_reg(tracee, CURRENT, SYSARG_3), result);
++
++	case PR_readlinkat:
++		return is_unprivileged()
++			&& get_translated_path(tracee, path, SYSARG_2)
++			&& make_readlink_for(tracee, path, peek_reg(tracee, CURRENT, SYSARG_3),
++					     peek_reg(tracee, CURRENT, SYSARG_4), result);
++
+ 	case PR_uname: {
+ 		struct utsname utsname;
+ 
+@@ -285,6 +339,8 @@ bool finish_syscall_at_enter(Tracee *tracee, int status)
+ 	case PR_getcwd:
+ 	case PR_lstat:
+ 	case PR_newfstatat:
++	case PR_readlink:
++	case PR_readlinkat:
+ 	case PR_stat:
+ 	case PR_uname:
+ 		break;
+diff --git a/tests/early_exit.c b/tests/early_exit.c
+index 51b06e4..2701c78 100644
+--- a/tests/early_exit.c
++++ b/tests/early_exit.c
+@@ -129,6 +129,92 @@ static void working_directory(void)
+ 	CALL("chdir, read-only path", SYS_chdir, read_only, 0, 0, 0);
+ }
+ 
++/* The arguments of readlinkat(2), 32-bit systems may not have
++ * readlink(2) either.  */
++static void check_readlink(const char *what, int fd, const char *path, int size)
++{
++	static char content[PATH_MAX + 1];
++	long result;
++
++	memset(content, 'x', sizeof(content));
++	result = call(what, SYS_readlinkat, fd, (long) path, (long) content, size);
++	show(what, result);
++	if (result >= 0 && result < PATH_MAX - 1) {
++		/* The character that follows has to be there still, but
++		 * PRoot ends the absolute paths it translates.  */
++		content[result + (content[0] == '/' ? 0 : 1)] = '\0';
++		printf("  %s\n", content);
++	}
++#ifdef SYS_readlink
++	if (fd == AT_FDCWD) {
++		static char content2[PATH_MAX + 1];
++
++		memset(content2, 'x', sizeof(content2));
++		if (call(what, SYS_readlink, (long) path, (long) content2, size, 0) != result
++		    || (result > 0 && memcmp(content, content2, result) != 0))
++			printf("%s: NOT THE SAME WITH READLINK\n", what);
++	}
++#endif
++}
++
++static void links(void)
++{
++	char path[PATH_MAX];
++	char *read_only;
++	int fd, dir, itself;
++
++	mkdir("directory", 0755);
++	close(open("target", O_CREAT | O_WRONLY, 0644));
++	show("symlink", symlink("target", "link"));
++	show("symlink", symlink("/dev/null", "absolute"));
++	show("symlink", symlink("loop", "loop"));
++	show("symlink", symlink("directory", "directory-link"));
++	show("symlink", symlink("12345", "digits"));
++
++	check_readlink("readlink", AT_FDCWD, "link", PATH_MAX);
++	check_readlink("readlink, absolute link", AT_FDCWD, "absolute", PATH_MAX);
++	check_readlink("readlink, loop", AT_FDCWD, "loop", PATH_MAX);
++	check_readlink("readlink, digits", AT_FDCWD, "digits", PATH_MAX);
++	check_readlink("readlink, through a link", AT_FDCWD, "directory-link/../link", PATH_MAX);
++	check_readlink("readlink, larger buffer", AT_FDCWD, "link", 7);
++	check_readlink("readlink, exact buffer", AT_FDCWD, "link", 6);
++	check_readlink("readlink, small buffer", AT_FDCWD, "link", 3);
++	check_readlink("readlink, no buffer", AT_FDCWD, "link", 0);
++	check_readlink("readlink, negative size", AT_FDCWD, "link", -1);
++	check_readlink("readlink, file", AT_FDCWD, "target", PATH_MAX);
++	check_readlink("readlink, directory", AT_FDCWD, "directory", PATH_MAX);
++	check_readlink("readlink, link/", AT_FDCWD, "directory-link/", PATH_MAX);
++	check_readlink("readlink, no file", AT_FDCWD, "missing", PATH_MAX);
++	check_readlink("readlink, file/file", AT_FDCWD, "target/file", PATH_MAX);
++	check_readlink("readlink, empty path", AT_FDCWD, "", PATH_MAX);
++	check_readlink("readlink, bad path", AT_FDCWD, BAD_POINTER, PATH_MAX);
++
++	read_only = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++	CALL("readlink, bad buffer", SYS_readlinkat, AT_FDCWD, "link", BAD_POINTER, 100);
++	CALL("readlink, bad buffer, file", SYS_readlinkat, AT_FDCWD, "target", BAD_POINTER, 100);
++	CALL("readlink, read-only memory", SYS_readlinkat, AT_FDCWD, "link", read_only, 100);
++
++	fd = open("target", O_RDONLY);
++	dir = open("directory", O_RDONLY | O_DIRECTORY);
++	itself = open("link", O_PATH | O_NOFOLLOW);
++	check_readlink("readlinkat", dir, "../link", PATH_MAX);
++	check_readlink("readlinkat, no directory", fd, "link", PATH_MAX);
++	check_readlink("readlinkat, bad descriptor", 999, "link", PATH_MAX);
++	check_readlink("readlinkat, link itself", itself, "", PATH_MAX);
++
++	snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
++	check_readlink("readlink, /proc/self/fd", AT_FDCWD, path, PATH_MAX);
++	check_readlink("readlink, /proc/self/exe", AT_FDCWD, "/proc/self/exe", PATH_MAX);
++
++	memset(path, 0, sizeof(path));
++	call("readlink, /proc/self", SYS_readlinkat, AT_FDCWD, (long) "/proc/self", (long) path, 100);
++	printf("readlink, /proc/self: %s process\n", atoi(path) == getpid() ? "same" : "OTHER");
++
++	close(fd);
++	close(dir);
++	close(itself);
++}
++
+ /* The kernel fills in this structure.  */
+ typedef struct stat64 Stat;
+ 
+@@ -401,6 +487,7 @@ int main(int argc, char *argv[])
+ 	}
+ 	else {
+ 		working_directory();
++		links();
+ 		heap();
+ 		system_name();
+ 	}

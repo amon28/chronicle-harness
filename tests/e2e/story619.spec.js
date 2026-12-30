@@ -79,6 +79,19 @@ const phoneVoice = () => {
 const heard = (app, name, e) => app.evaluate(([n, x]) => globalThis.__say(n, x), [name, e]);
 const lastCall = (app) => app.evaluate(() => globalThis.__calls.at(-1));
 
+test('the talk translator does not say half a sentence when the connection ends (decision 715)', async ({ app }) => {
+  await app.addInitScript(phoneVoice);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await app.route('**/chat/completions', (route) => (route.request().method() === 'POST' ? route.fulfill({ status: 200, headers: { 'access-control-allow-origin': '*', 'content-type': 'text/event-stream' }, body: 'data: {"choices":[{"delta":{"content":"No tome"}}]}\n\n' }) : route.continue()));
+  await app.evaluate(() => document.querySelector('#open-interp').click());
+  await app.locator('#interp-mine .interp-mic').click();
+  await expect.poll(() => lastCall(app)).toEqual(['live', 'en-US', true]);
+  await heard(app, 'liveResult', { text: 'do not take these with milk' });
+  await expect(app.locator('#interp-sheet')).toContainText('cut short');
+  expect(await app.evaluate(() => globalThis.__calls.filter((c) => c[0] === 'speak'))).toEqual([]);
+});
+
 test('the talk translator hears one side, shows and says it to the other, and keeps nothing unless told to', async ({ app, request }) => {
   await app.addInitScript(phoneVoice);
   await app.reload();

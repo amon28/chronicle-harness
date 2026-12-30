@@ -15,6 +15,8 @@ export function howToGoOn(conv, msg, { resumable = false } = {}) {
   if (msg.cut?.reason !== 'closed' && msg.error !== CLOSED_ERROR) return '';
   // a command you ran yourself is never run again for you; one that wrote first was not asked for
   if (msg.shellOut || msg.proactive) return '';
+  // /council: its answers are there (two at least that were finished), and are merged from their own button. Started over it would be one model's reply (decision 732)
+  if ((msg.council?.answers || []).filter((a) => a.text?.trim() && !a.error && !a.busy).length > 1) return '';
   if (msg.reviewOf != null) return 'retry';
   const text = String(msg.content || '').trim();
   if (conv.acp) return text || msg.acpParts?.some((p) => p.t !== 'text') ? 'continue' : 'retry';

@@ -96,17 +96,48 @@ export function loadToolsDef(deferred) {
     function: {
       name: 'load_tools',
       description: `More tools are available but not loaded yet (to keep requests small). Call load_tools with the names you need (or a search word that matches names and descriptions); their full definitions are added and you can call them from your next step on. Available:\n${lines}`,
-      parameters: { type: 'object', properties: { names: { type: 'array', items: { type: 'string' }, description: 'Exact tool names' }, query: { type: 'string', description: 'Or: load every tool whose name or description contains this' } } },
+      parameters: { type: 'object', properties: { names: { type: 'array', items: { type: 'string' }, description: 'Exact tool names' }, query: { type: 'string', description: `Or: a word to search names and descriptions for. The ${SEARCH_LOADS} best matches are loaded, the others are named` } } },
     },
   };
 }
 
-/** → { names: [...] to load, missing: [...] } */
-export function pickToLoad(args, deferred) {
+/** How well a tool fits a search word: 1 its name, 2 a word of its name, 3 in its name, 4 a word of its first line, 5 of its description, 6 in it, 0 not. */
+function fits(d, q) {
+  const name = nameOf(d).toLowerCase();
+  const text = String(d.function?.description || '').toLowerCase();
+  const word = (t) => t.split(/[^\p{L}\p{N}\p{M}]+/u).includes(q);
+  return name === q ? 1 : word(name) ? 2 : name.includes(q) ? 3 : word(summary(d).toLowerCase()) ? 4 : word(text) ? 5 : text.includes(q) ? 6 : 0;
+}
+/** What a search found besides, said to the model: by name, so it can ask for the one it needs. */
+export function moreFound(more = []) {
+  if (!more.length) return '';
+  const shown = more.slice(0, 40);
+  return ` ${more.length} more match${more.length === 1 ? '' : 'es'}, not loaded: ${shown.join(', ')}${more.length > shown.length ? ` and ${more.length - shown.length} others (search with a more exact word)` : ''}. Load the ones you need by name.`;
+}
+
+/** One search loads this many tools at most: 'app' fits 22, 'a' all 44, and each would go with every later request. */
+export const SEARCH_LOADS = 5;
+/**
+ * → { names: [...] to load, missing: [...] }, and more: what a search found besides, over its limit; already: asked for,
+ * and loaded before. held: every tool that waits or waited (the best of all count: the same search again
+ * would load the next five each time).
+ */
+export function pickToLoad(args, deferred, held = deferred) {
   const all = deferred.map(nameOf);
+  const loaded = new Set(held.map(nameOf).filter((n) => !all.includes(n)));
   const want = (Array.isArray(args?.names) ? args.names : []).map(String);
   const names = new Set(want.filter((n) => all.includes(n)));
+  const already = new Set(want.filter((n) => loaded.has(n)));
   const q = String(args?.query || '').toLowerCase().trim();
-  if (q) for (const d of deferred) if (nameOf(d).toLowerCase().includes(q) || String(d.function?.description || '').toLowerCase().includes(q)) names.add(nameOf(d));
-  return { names: [...names], missing: want.filter((n) => !all.includes(n)) };
+  let more = [];
+  if (q) {
+    const found = held.filter((d) => !names.has(nameOf(d)) && !already.has(nameOf(d))).map((d) => ({ n: nameOf(d), fit: fits(d, q) })).filter((x) => x.fit);
+    found.sort((a, b) => a.fit - b.fit || a.n.localeCompare(b.n));
+    // where names fit, tools that only mention the word are named, not loaded
+    const byName = found.filter((x) => x.fit <= 3).length;
+    const best = found.slice(0, byName > 1 ? Math.min(SEARCH_LOADS, byName) : SEARCH_LOADS);
+    for (const { n } of best) (loaded.has(n) ? already : names).add(n);
+    more = found.slice(best.length).map((x) => x.n).filter((n) => !loaded.has(n));
+  }
+  return { names: [...names], missing: want.filter((n) => !all.includes(n) && !loaded.has(n)), ...(more.length ? { more } : {}), ...(already.size ? { already: [...already] } : {}) };
 }

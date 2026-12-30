@@ -5,7 +5,7 @@
 # POST /mcp with one JSON-RPC message: a request waits for the server's answer (JSON), a notification gets 202.
 # When the server asks the user something while a tool runs (elicitation), that tool's answer becomes an event stream:
 # the question first, the result at the end; the app posts the user's answer as a message of its own. How far a tool is
-# (progress) goes the same way. The app calls a request off with notifications/cancelled.
+# (progress) goes the same way, and that its tools changed. The app calls a request off with notifications/cancelled.
 # GET /health answers 200 while the server is running. Server stderr goes to this process's stderr.
 import json, subprocess, sys, threading, os, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -24,6 +24,7 @@ cmd = args if len(args) > 1 else ["/bin/sh", "-c", args[0]]
 child = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=opts["--cwd"] or None, bufsize=0)
 lock = threading.Lock()
 waiting = {}  # id -> [event, response, tool call?, questions and progress of the server not sent on yet]
+changed = []  # the server said its tools changed: told with the call that runs, or the next one
 asked = set()  # ids of the server's questions the app has and has not answered
 
 def reader():
@@ -58,11 +59,23 @@ def reader():
                 if w and w[2] and len(w[3]) < 20:
                     w[3].append(m)
                     w[0].set()
+            elif isinstance(m, dict) and m.get("method") == "notifications/tools/list_changed":
+                changed[:] = [m]
+                for w in [w for w in list(waiting.values()) if w[2]][-1:]:
+                    w[0].set()
             elif isinstance(m, dict) and m.get("method") and mid is not None:
                 # any other request from the server (sampling, roots…): not supported – answer so it does not hang
                 send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "not supported by this client"}})
     for w in list(waiting.values()):
         w[0].set()
+
+def news(w):
+    if w[3]:
+        return w[3].pop(0)
+    try:
+        return changed.pop() if w[2] else None
+    except IndexError:  # none, or another call that runs told it
+        return None
 
 def send(obj):
     data = (json.dumps(obj) + "\n").encode()
@@ -135,16 +148,19 @@ class H(BaseHTTPRequestHandler):
         mine = []  # the questions sent on for this call
         streams = False
         try:
-            while w[1] is None and child.poll() is None:
+            while (w[1] is None or (w[2] and changed)) and child.poll() is None:
                 if any(q in asked for q in mine):
                     until = time.time() + limit  # the user is thinking: the server's time does not run
                 left = until - time.time()
                 if left <= 0:
                     break
-                w[0].wait(min(left, 15))
+                if w[1] is None:
+                    w[0].wait(min(left, 15))
                 w[0].clear()
-                while w[3]:
-                    q = w[3].pop(0)
+                while True:
+                    q = news(w)
+                    if q is None:
+                        break
                     if not streams:
                         streams = True
                         self.send_response(200)

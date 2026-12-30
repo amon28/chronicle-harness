@@ -6,7 +6,7 @@ import { persist } from './chatlist.js';
 import { $, effortOptions, hooks, pref, state, toast } from './core.js';
 import { CC_MODEL, isCcModel } from '../api.js';
 import { agentModelValue, agentOfModel } from '../phoneagents.js';
-import { fillSamplerBox, isRpConv } from './engine.js';
+import { fillSamplerBox, isRpConv, readSamplerBox, samplerKeys } from './engine.js';
 import { shareBytes } from './extras.js';
 import { askText, chooseOne, confirmSheet } from './choose.js';
 import { openSettings } from './settings.js';
@@ -106,30 +106,44 @@ export function fillPresetPage(id = editing) {
   $('#pref-rp-names').checked = !!val('rpNames');
   fillSamplerBox('rps', v.samplers || {});
   fillModelSelects(v);
+  hooks.formShows?.([...PRESET_FIELD_IDS, ...presetPage()]);
 }
 
 const same = (k, a, b) => (k === 'rpNoteDepth' ? Number(a ?? 4) === Number(b ?? 4) : k === 'rpNames' ? !!a === !!b : k === 'rpNoteRole' ? (a || 'system') === (b || 'system') : String(a ?? '') === String(b ?? ''));
 
+/** The fields of this page beside the PRESET_FIELDS (which Settings knows): the samplers, the model and its effort. */
+export const presetPage = () => [...samplerKeys().map((k) => `#rps-${k}`), '#rp-preset-model', '#rp-preset-effort'];
+const PRESET_FIELD_IDS = ['#pref-rp-main', '#pref-phi', '#pref-rp-note', '#pref-rp-note-depth', '#pref-rp-note-role', '#pref-rp-prefill', '#pref-rp-imp', '#pref-rp-names'];
+
 /**
- * After Settings read its form (the RP fields went into settings.prefs and the samplers into rpSamplers):
- * when a preset is being edited, they belong to it – Standard keeps what it had.
+ * Settings saves what was changed in its form: prefs = the changed settings, changed(field) for the fields of this page.
+ * When a preset is being edited, the roleplay ones go into it, and Standard keeps what it had. → the prefs left to save
  */
-export function capturePreset(prefsBefore, samplersBefore) {
+export function capturePreset(prefs, changed) {
   const p = presetById(S(), editing);
-  if (!p) return;
-  for (const k of PRESET_FIELDS) {
-    if (k in following && same(k, S().prefs[k], following[k])) delete p[k]; // still Standard's: it keeps following it
-    else p[k] = S().prefs[k];
-    if (prefsBefore[k] === undefined) delete S().prefs[k];
-    else S().prefs[k] = prefsBefore[k];
+  const own = samplerKeys().filter((k) => changed(`#rps-${k}`));
+  if (own.length) {
+    const at = p ? 'samplers' : 'rpSamplers';
+    const now = readSamplerBox('rps') || {};
+    const out = { ...((p || S())[at] || {}) };
+    for (const k of own) {
+      if (now[k] === undefined) delete out[k];
+      else out[k] = now[k];
+    }
+    (p || S())[at] = Object.keys(out).length ? out : undefined;
   }
-  p.samplers = S().rpSamplers;
-  S().rpSamplers = samplersBefore;
-  const model = $('#rp-preset-model').value || '';
-  // a model that is not in the list right now offers no efforts on the page: its own is kept, not read as "default"
-  const away = model && model === p.model && !offered(model);
-  p.effort = away ? p.effort || '' : $('#rp-preset-effort').value || '';
-  p.model = model;
+  if (!p) return prefs;
+  const rest = { ...prefs };
+  for (const k of PRESET_FIELDS) {
+    if (!(k in prefs)) continue;
+    if (k in following && same(k, prefs[k], following[k])) delete p[k]; // still Standard's: it keeps following it
+    else p[k] = prefs[k];
+    delete rest[k];
+  }
+  // (an effort its model does not offer now, or a model not in the list: kept as long as neither is changed)
+  if (changed('#rp-preset-model') || changed('#rp-preset-effort')) p.effort = $('#rp-preset-effort').value || '';
+  if (changed('#rp-preset-model')) p.model = $('#rp-preset-model').value || '';
+  return rest;
 }
 
 // what the roleplay_presets tool works with (decision 261): the presets, Standard's values, and saving a changed list

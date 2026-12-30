@@ -6,6 +6,8 @@
  */
 import { encodeVec, decodeVec, cosine } from './embed.js';
 import { stripChoices } from './choices.js';
+import { roundWords, wordsOf } from './notices.js';
+import { wordAt } from './wordedge.js';
 
 const hash32 = (s) => {
   let h = 2166136261;
@@ -27,7 +29,7 @@ function chunkOf(m) {
 /** What of a message is worth indexing (its text and its tool rounds' text), or '' when too short. */
 export function chunkText(m) {
   if (!m || m.hidden || m.greeting || m.streaming || m.error) return '';
-  const t = stripChoices([m.content || '', ...(m.rounds || []).map((r) => r.content || '')].join('\n')).replace(/\s+/g, ' ').trim();
+  const t = stripChoices([wordsOf(m), ...(m.rounds || []).map((r, i) => roundWords(m, i))].join('\n')).replace(/\s+/g, ' ').trim();
   return t.length >= 24 ? t.slice(0, 1000) : '';
 }
 export const keyOf = (m, text) => `${m.at || 0}:${hash32(text)}`;
@@ -188,7 +190,12 @@ export async function pastWords(convs, query, { store, embed, max = 3, min = 0.3
 }
 
 const escRx = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const nameRx = (n) => new RegExp(`(?<![\\p{L}\\p{N}])${escRx(n)}(?![\\p{L}\\p{N}])`, 'iu');
+const nameRx = (n) => {
+  const rx = new RegExp(escRx(n), 'giu');
+  return { test: (text) => wordAt(text, rx, { line: false }) >= 0 };
+};
+/** Long enough to be a name: two letters where one is a syllable or a word (민수, 東京: decision 718), else three. */
+const longEnough = (n) => n.length >= (/^[\p{sc=Han}\p{sc=Hangul}\p{sc=Hiragana}\p{sc=Katakana}ー]+$/u.test(n) ? 2 : 3);
 /**
  * Roleplay recall by name: older messages (before `before`) that mention a name or thing from the story's own lists
  * (lorebook keys, scene-sheet values, character and persona names) which the last messages (`query`) mention too.
@@ -198,7 +205,9 @@ const nameRx = (n) => new RegExp(`(?<![\\p{L}\\p{N}])${escRx(n)}(?![\\p{L}\\p{N}
 export function nameHits(messages, { before, names = [], query = '', max = 3 }) {
   if (!before || !names.length) return [];
   const q = String(query || '');
-  const want = [...new Set(names.map((n) => String(n || '').trim()).filter((n) => n.length >= 3 && n.length <= 40))].filter((n) => nameRx(n).test(q));
+  const want = [...new Set(names.map((n) => String(n || '').trim()).filter((n) => longEnough(n) && n.length <= 40))]
+    .map((n) => ({ n, rx: nameRx(n) })) // made once: not for every message again
+    .filter((w) => w.rx.test(q));
   if (!want.length) return [];
   const older = [];
   for (let i = 0; i < Math.min(before, messages.length); i++) {
@@ -206,11 +215,11 @@ export function nameHits(messages, { before, names = [], query = '', max = 3 }) 
     if (t) older.push({ i, text: t });
   }
   if (!older.length) return [];
-  const df = new Map(want.map((n) => [n, older.filter((o) => nameRx(n).test(o.text)).length]));
-  const useful = want.filter((n) => df.get(n) > 0 && (df.get(n) <= 2 || df.get(n) / older.length <= 0.4));
+  const df = new Map(want.map(({ n, rx }) => [n, older.filter((o) => rx.test(o.text)).length]));
+  const useful = want.filter(({ n }) => df.get(n) > 0 && (df.get(n) <= 2 || df.get(n) / older.length <= 0.4));
   const out = [];
   for (const o of older) {
-    const hit = useful.filter((n) => nameRx(n).test(o.text));
+    const hit = useful.filter((w) => w.rx.test(o.text)).map((w) => w.n);
     if (hit.length) out.push({ i: o.i, text: o.text, names: hit, score: hit.reduce((s, n) => s + Math.log(1 + older.length / df.get(n)), 0) });
   }
   return out.sort((a, b) => b.score - a.score || b.i - a.i).slice(0, max);

@@ -2,6 +2,7 @@
 // to api.elevenlabs.io, and only when this engine is picked. The audio is kept while the app is open, so hearing the
 // same words again costs nothing.
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import { b64FromBytes as b64, bytesFromB64 } from './bytes64.js';
 
 export const ELEVEN = 'elevenlabs';
 export const ELEVEN_LABEL = 'ElevenLabs (online, your own key)';
@@ -23,17 +24,21 @@ export const elevenReady = () => !!conf().key;
 /** An ElevenLabs voice id – not the name of one of the phone's voices. */
 export const isElevenVoice = (v) => /^[A-Za-z0-9]{16,40}$/.test(String(v || ''));
 
-const unB64 = (s) => Uint8Array.from(atob(String(s).replace(/^data:[^,]*,/, '')), (c) => c.charCodeAt(0));
-async function ask(path, { json = null, bytes = false } = {}) {
+const unB64 = (s) => bytesFromB64(String(s).replace(/^data:[^,]*,/, ''));
+/**
+ * One request. json: a body to POST; form: [{ name, value } | { name, file: Uint8Array, as: its name, type }] as a form with files;
+ * bytes: a sound comes back; wait: ms an answer may take. → what came back; throws what went wrong, in words.
+ */
+export async function elevenAsk(path, { json = null, form = null, bytes = false, method = json || form ? 'POST' : 'GET', wait = 60000 } = {}) {
   const { key } = conf();
   if (!key) throw new Error('Add your ElevenLabs API key in Settings › Voice');
   const headers = { 'xi-api-key': key, ...(json ? { 'Content-Type': 'application/json' } : {}) };
-  const method = json ? 'POST' : 'GET';
   let status;
   let data;
   try {
     if (Capacitor.isNativePlatform()) {
-      const r = await CapacitorHttp.request({ method, url: API + path, headers, ...(json ? { data: json } : {}), responseType: bytes ? 'blob' : 'text', connectTimeout: 15000, readTimeout: 60000 });
+      const parts = form?.map((f) => (f.file ? { key: f.name, value: b64(f.file), type: 'base64File', fileName: String(f.as || 'sound').replace(/[^\w.-]+/g, '_'), contentType: f.type || 'application/octet-stream' } : { key: f.name, value: String(f.value), type: 'string' }));
+      const r = await CapacitorHttp.request({ method, url: API + path, headers: { ...headers, ...(form ? { 'Content-Type': 'multipart/form-data' } : {}) }, ...(json ? { data: json } : {}), ...(form ? { data: parts, dataType: 'formData' } : {}), responseType: bytes ? 'blob' : 'text', connectTimeout: 15000, readTimeout: wait });
       status = r.status;
       data = r.data;
       if (bytes && status === 200) data = unB64(data);
@@ -45,7 +50,9 @@ async function ask(path, { json = null, bytes = false } = {}) {
         }
       }
     } else {
-      const r = await fetch(API + path, { method, headers, ...(json ? { body: JSON.stringify(json) } : {}) });
+      const body = form && new FormData();
+      for (const f of form || []) f.file ? body.append(f.name, new Blob([f.file], { type: f.type || 'application/octet-stream' }), f.as || 'sound') : body.append(f.name, String(f.value));
+      const r = await fetch(API + path, { method, headers, ...(json ? { body: JSON.stringify(json) } : form ? { body } : {}) });
       status = r.status;
       data = bytes && r.ok ? new Uint8Array(await r.arrayBuffer()) : await r.text();
     }
@@ -70,11 +77,27 @@ export function elevenError(status, body) {
   if (/missing_permissions/.test(code)) return `ElevenLabs: this API key may not do that (${String(said || '').slice(0, 120)})`;
   if (status === 401) return 'ElevenLabs did not accept the API key';
   if (status === 429) return 'ElevenLabs is busy – too many requests at once';
-  if (status === 404) return 'ElevenLabs does not know this voice any more – pick another in Settings › Voice';
+  if (status === 404 && (!said || /voice/i.test(`${code} ${said}`))) return 'ElevenLabs does not know this voice any more – pick another';
+  if (status === 413) return 'ElevenLabs: the file is too large';
   return `ElevenLabs: ${String(said || `error ${status}`).slice(0, 200)}`;
 }
 
+/** A file ElevenLabs gave an address for: read without the key, which is not for whoever keeps it. */
+export async function elevenFile(url, { bytes = true } = {}) {
+  if (!/^https:\/\//.test(url)) throw new Error('ElevenLabs gave no address for the file');
+  if (Capacitor.isNativePlatform()) {
+    const r = await CapacitorHttp.request({ method: 'GET', url, responseType: bytes ? 'blob' : 'text', connectTimeout: 15000, readTimeout: 300000 });
+    if (r.status < 200 || r.status >= 300) throw new Error(`The file could not be fetched (error ${r.status})`);
+    return bytes ? bytesFromB64(r.data) : String(r.data);
+  }
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`The file could not be fetched (error ${r.status})`);
+  return bytes ? new Uint8Array(await r.arrayBuffer()) : r.text();
+}
+const ask = elevenAsk;
 let voicesOf = { key: '', list: null };
+/** A voice was made, added or deleted: the list is read again. */
+export const elevenVoicesChanged = () => (voicesOf = { key: '', list: null });
 /** → [{ name: id, label, lang, network }] in the shape of the phone's voices. */
 export async function elevenVoices() {
   const { key } = conf();
@@ -85,7 +108,7 @@ export async function elevenVoices() {
     const r = await ask(`/v2/voices?page_size=100${next ? `&next_page_token=${encodeURIComponent(next)}` : ''}`);
     for (const v of r.voices || []) {
       const about = [v.labels?.gender, v.labels?.accent, v.category === 'cloned' || v.category === 'professional' ? 'cloned' : ''].filter(Boolean).join(', ');
-      out.push({ name: v.voice_id, label: v.name + (about ? ` (${about})` : ''), lang: '', network: true });
+      out.push({ name: v.voice_id, label: v.name + (about ? ` (${about})` : ''), lang: '', network: true, called: v.name, category: v.category || '', preview: v.preview_url || '' });
     }
     next = r.has_more ? r.next_page_token : '';
     if (!next) break;
@@ -93,10 +116,13 @@ export async function elevenVoices() {
   voicesOf = { key, list: out };
   return out;
 }
-export const elevenModels = async () => (await ask('/v1/models')).filter((m) => m.can_do_text_to_speech).map((m) => [m.model_id, m.name]);
+export const elevenModelList = async () => (await ask('/v1/models')).filter((m) => m.can_do_text_to_speech);
+export const elevenModels = async () => (await elevenModelList()).map((m) => [m.model_id, m.name]);
+/** The account: { character_count, character_limit, tier… }, or null when the key may not read it. */
+export const elevenAccount = () => ask('/v1/user/subscription').catch(() => null);
 /** → "1,200 of 10,000 credits used", or '' when the key may not read it. */
-export async function elevenUsage() {
-  const u = await ask('/v1/user/subscription').catch(() => null);
+export async function elevenUsage(u = null) {
+  u ||= await elevenAccount();
   return u?.character_limit ? `${u.character_count.toLocaleString('en-US')} of ${u.character_limit.toLocaleString('en-US')} credits used` : '';
 }
 
@@ -137,10 +163,11 @@ export const elevenVoiceOr = async (voice) => (isElevenVoice(voice) ? voice : (a
 
 /**
  * Say it: the next piece is made while one plays. onEnd('done' | 'stopped'). → stop()
- * onHeld(): Android stopped the sound (a call, another player, the headphones pulled out).
+ * onHeld(): Android stopped the sound (a call, another player, the headphones pulled out); onBack(): and lets it play on.
+ * onLast(): its last piece plays.
  * Rejects (through onFail) when the first piece cannot be made; later failures end it as 'error'.
  */
-export function elevenSpeak(text, { voice, rate = 1, onEnd, onFail, onHeld }) {
+export function elevenSpeak(text, { voice, rate = 1, onEnd, onFail, onHeld, onBack, onLast }) {
   let audio = null;
   let on = true;
   let started = false;
@@ -165,8 +192,21 @@ export function elevenSpeak(text, { voice, rate = 1, onEnd, onFail, onHeld }) {
       await new Promise((res, rej) => {
         audio.onended = res;
         audio.onerror = () => rej(new Error('ElevenLabs: the sound could not be played'));
-        audio.onpause = () => (!on ? res() : !audio.ended && onHeld?.()); // it pauses at its end too
-        audio.play().then(() => (started = true), rej);
+        let held = false;
+        audio.onpause = () => {
+          if (!on) return res();
+          if (audio.ended) return; // it pauses at its end too
+          held = true;
+          onHeld?.();
+        };
+        audio.onplaying = () => {
+          if (held && on) onBack?.();
+          held = false;
+        };
+        audio.play().then(() => {
+          started = true;
+          if (on && i === pieces.length - 1) onLast?.();
+        }, rej);
       });
     }
     finish('done');

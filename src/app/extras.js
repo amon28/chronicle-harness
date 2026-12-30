@@ -7,10 +7,12 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 import { saveSettings, cache } from '../store.js';
 import { copyImageToClipboard } from '../clip.js';
 import { fmtBytes } from '../files.js';
+import { freeSpace } from '../freeroom.js';
 import { buildTree, filterFiles, sorter, ago } from '../filetree.js';
+import { memEdits } from './memedit.js';
 import { applyTidy, memoryBlock, modelRows, newMemory, pickLearnModel, shortenMemories, tidyMemories, undoTidy, clip, hiddenMemory, isStale, GLOBAL } from '../memory.js';
 import { ensureVectors, hasTestEmbedder, loadEmbedder } from '../embed.js';
-import { canUsePhoneFolder, listFolder, pickFolder, readPhoneFile, writePhoneFile, saveToDownloads, saveAsOnPhone } from '../phonefolder.js';
+import { canUsePhoneFolder, listFolder, pickFolder, readPhoneFile, writePhoneFile, saveToDownloads, saveAsOnPhone, ONE_MESSAGE } from '../phonefolder.js';
 import { buildPreview, previewKind, previewLabel } from '../preview.js';
 import { highlightFile } from '../filehl.js';
 import { talkChat, talkers } from '../talk.js';
@@ -18,17 +20,18 @@ import { closeInfo } from './info.js';
 import { TOOL_GROUPS } from '../toolset.js';
 import { sandbox, getWorkspace, saveWorkspace, wsPut, wsDelete, wsList, deleteWorkspace, looksText, bytesToText, cleanPath, onWorkspaceDropped, setWorkspaceBusy, workspaceSummaries } from '../sandbox.js';
 import { wsKey } from '../shellfs.js';
-import { anchorPopover, anySheetOpen, chatsIn, closeSheetAsked, namedWorkspaces, namedWs, newChat, newWorkspace, openDrawer, openSheet, persist, placeAbove, removeWorkspace, renameWorkspace, selectConv, useWorkspace, wsLabel } from './chatlist.js';
-import { askText, chooseOne } from './choose.js';
+import { anchorPopover, anySheetOpen, chatsIn, closeSheetAsked, sheetMayLeave, namedWorkspaces, namedWs, newChat, newWorkspace, openDrawer, openSheet, persist, placeAbove, removeWorkspace, renameWorkspace, selectConv, useWorkspace, wsLabel } from './chatlist.js';
+import { askText, chooseOne, confirmSheet } from './choose.js';
 import { CC_MODEL, isAgentModel, isCcModel } from '../api.js';
 import { agentModelValue, agentOfModel } from '../phoneagents.js';
 import { renderMarkdown as mdRender } from '../markdown.js';
-import { $, convIsRp, copyText, hooks, currentModel, defaultPersona, el, enabledTools, isGroup, mdOpts, personaById, personas, pref, state, toast, toolsOn } from './core.js';
+import { $, convIsRp, copyText, hooks, currentModel, defaultPersona, el, enabledTools, isGroup, mdOpts, personaById, personas, pref, rpPersonaFlag, state, toast, toolsOn } from './core.js';
 import { appUnlocked, chatShut } from './lock-ui.js';
 import { KeepAlive, stopStream } from './engine.js';
 import { draft } from './personas-ui.js';
 import { IMG_EXT, closeArt, closeFind, lazySrc, mimeOf, openContextSheet, openHtmlPreview, setChatPersona, updateContextChip, updateHeader, wsBlobUrl } from './render.js';
 import { openSettings, setPage, showSettingsPage } from './settings.js';
+import { b64FromBytes as bytesToBase64 } from '../bytes64.js';
 
 // ---------- agent: tools chip & workspace files ----------
 // every chat's file list as last loaded; each update is announced, so what is on screen can follow it (a path in a
@@ -460,18 +463,6 @@ async function openWsFile(path, convId = state.current.id) {
   openSheet('#preview-sheet', true);
 }
 
-function bytesToBase64(bytes) {
-  let s = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-  return btoa(s);
-}
-
-/** Free room on the phone in bytes, 0 when it is not known (a browser). */
-async function freeSpace() {
-  const Store = globalThis.__ocmModelStore || (Capacitor.isNativePlatform() ? registerPlugin('ModelStore') : null);
-  const d = await Store?.device?.().catch(() => null);
-  return d?.freeBytes > 0 ? d.freeBytes : 0;
-}
 /**
  * Share a file that is produced in pieces (big backups): producer(sink) calls sink(bytes) for each piece. need: about how
  * many bytes it will take – checked before anything is written (decision 614: it ran until the phone was full).
@@ -512,9 +503,21 @@ async function shareStream(name, producer, { need = 0 } = {}) {
   return res;
 }
 
+/** A big file is in the app's cache first: said before anything is written. times: how often it is on the phone then. */
+async function roomToSend(bytes, times) {
+  const need = bytes.length * times + (16 << 20);
+  const free = await freeSpace();
+  if (free && free < need) throw new Error(`not enough room on the phone: it needs about ${fmtBytes(need)}, and ${fmtBytes(free)} is free`);
+}
 async function shareBytes(name, bytes) {
   const base = name.split('/').pop();
   if (Capacitor.isNativePlatform()) {
+    if (bytes.length > ONE_MESSAGE) {
+      await roomToSend(bytes, 1);
+      return void (await shareStream(name, async (sink) => {
+        for (let i = 0; i < bytes.length; i += 4 << 20) await sink(bytes.subarray(i, i + (4 << 20)));
+      }));
+    }
     const { Filesystem, Directory } = await import('@capacitor/filesystem');
     const { Share } = await import('@capacitor/share');
     const r = await Filesystem.writeFile({ path: `share/${base}`, data: bytesToBase64(bytes), directory: Directory.Cache, recursive: true });
@@ -544,6 +547,7 @@ async function saveBytes(name, bytes, how = 'download') {
     a.remove();
     return toast(`Downloaded ${base}`);
   }
+  if (bytes.length > ONE_MESSAGE) await roomToSend(bytes, how === 'as' ? 1 : 2); // (as: maybe onto a card or into a cloud)
   if (how === 'as') {
     const r = await saveAsOnPhone(base, mimeOf(base), bytes);
     if (r?.saved) toast(`Saved ${r.name}`);
@@ -669,7 +673,7 @@ function openImageViewer(src, name = 'image.jpg') {
 $('#ws-share-all').onclick = async () => {
   const w = await loadWs(state.current.id);
   const files = wsList(w);
-  if (!files.length) return;
+  if (!files.length) return toast('No files yet'); // these buttons said nothing at all with nothing there (decision 764)
   const { zipSync } = await import('fflate');
   const zip = zipSync(Object.fromEntries(files.map((f) => [f.path, w.files[f.path].data])));
   try {
@@ -714,7 +718,12 @@ function addCcOptions(sel, value) {
     sel.append(g);
   }
 }
-hooks.fillJobModels = () => fillLearnModelSelect();
+/** The jobs' lists changed. (What you changed on the page a moment ago is saved before they are filled again, decision 760.) */
+hooks.fillJobModels = () => {
+  hooks.flushSettings?.();
+  fillLearnModelSelect();
+  hooks.formShows?.();
+};
 function fillFallbackSelect() {
   const sel = $('#pref-fallback');
   sel.innerHTML = '';
@@ -776,6 +785,7 @@ function fillLearnModelSelect() {
 }
 
 let memFilter = 'all';
+let memAll = false; // every row, not just the newest 200
 function scopeLabel(scope) {
   if ((scope || GLOBAL) === GLOBAL) return '🌐 Global';
   const p = personaById(scope);
@@ -799,14 +809,17 @@ function openMemory(scope) {
   $('#mem-smart').checked = pref('smartMemory');
   renderTidyUndo();
   memFilter = typeof scope === 'string' ? scope : 'all';
+  memAll = false;
   fillScopeSelect($('#mem-filter'), memFilter, true);
   fillScopeSelect($('#mem-new-scope'), memFilter === 'all' ? GLOBAL : memFilter, false);
   renderMemoryList();
   openDrawer(false);
   openSheet('#memory-sheet', true);
 }
-$('#mem-filter').onchange = (e) => {
-  memFilter = e.target.value;
+$('#mem-filter').onchange = async (e) => {
+  const to = e.target.value;
+  if (!(await sheetMayLeave($('#memory-sheet')))) return void (e.target.value = memFilter); // an edit it would hide
+  memFilter = to;
   $('#mem-new-scope').value = memFilter === 'all' ? GLOBAL : memFilter;
   renderMemoryList();
 };
@@ -816,7 +829,11 @@ function setPref(k, v) {
   saveSettings(state.settings);
 }
 
-hooks.memoryChanged = () => $('#memory-sheet').classList.contains('open') && renderMemoryList(); // an assistant saved or forgot one while the list is open
+/** Before one memory is deleted, in this list and in This chat (decision 709: one tap beside ✎ did it). */
+const askForgetMemory = (m) => confirmSheet('Delete this memory?', `“${m.text.length > 200 ? m.text.slice(0, 200).trimEnd() + '…' : m.text}” This cannot be undone.`);
+
+const listEdits = memEdits('#memory-sheet');
+hooks.memoryChanged = () => $('#memory-sheet').classList.contains('open') && !listEdits.typing() && renderMemoryList(); // an assistant saved or forgot one while the list is open
 function renderMemoryList() {
   const list = $('#mem-list');
   list.innerHTML = '';
@@ -829,7 +846,8 @@ function renderMemoryList() {
     list.append(el('p', 'hint pad', memFilter === GLOBAL ? 'No global memories yet. Add facts every persona should know, like your name or how you like answers.' : 'Nothing yet. Chat normally and each persona will remember things like your name, work, projects and preferences – or add one below.'));
     return;
   }
-  [...mems].reverse().forEach((m) => {
+  // the newest 200: each tap on Pin, Delete or Save draws the list again
+  [...mems].reverse().slice(0, memAll ? Infinity : 200).forEach((m) => {
     const of = m.conv && state.convs.find((c) => c.id === m.conv);
     const row = el('div', 'mem-item');
     if (of && chatShut(of)) {
@@ -857,34 +875,45 @@ function renderMemoryList() {
     }
     const edit = el('button', 'mem-btn', '✎');
     edit.setAttribute('aria-label', 'Edit memory');
-    edit.onclick = () => {
+    const openEdit = () => {
       const ta = el('textarea', 'field');
-      ta.value = m.text;
+      const was = m.text;
+      ta.value = was;
       ta.rows = 2;
+      // a chat's notes (several bullets, up to 650 characters) are not cut to a fact's 300 (decision 511 – saving
+      // one, even only to move it to another persona, cut its later bullets off)
+      ta.maxLength = m.kind === 'event' ? 900 : 300;
       const sc = el('select', 'field');
       fillScopeSelect(sc, m.scope || GLOBAL, false);
       const save = el('button', 'primary-btn small', 'Save');
       save.onclick = () => {
-        const v = ta.value.trim();
+        const v = ta.value.trim().slice(0, ta.maxLength);
+        listEdits.close(m);
         if (v) {
-          // a chat's notes (several bullets, up to 650 characters) are not cut to a fact's 300 (decision 511 – saving
-          // one, even only to move it to another persona, cut its later bullets off)
-          const max = m.kind === 'event' ? 900 : 300;
-          if (v.slice(0, max) !== m.text) delete m.vec;
-          m.text = v.slice(0, max);
-          m.scope = sc.value;
-          m.updatedAt = Date.now();
-        } else state.settings.memories = state.settings.memories.filter((x) => x !== m);
+          const now = listEdits.stored(m);
+          // left as it was, it stays what it is now: a reply can have taught it something meanwhile (decision 716)
+          if (v !== was.trim() && v !== now.text) {
+            delete now.vec;
+            now.text = v;
+          }
+          // moved to someone else, it is theirs in every chat: one roleplay's id on it kept it from all of them (decision 709)
+          if (m.kind !== 'event' && sc.value !== (now.scope || GLOBAL)) (delete now.conv, (now.source = 'manual'));
+          now.scope = sc.value;
+          now.updatedAt = Date.now();
+        } else state.settings.memories = state.settings.memories.filter((x) => x.id !== m.id);
         saveSettings(state.settings);
         renderMemoryList();
       };
       body.replaceChildren(ta, sc, save);
-      ta.focus();
+      listEdits.open(m, body, [ta, sc]);
+      return ta;
     };
+    edit.onclick = () => openEdit().focus();
     const del = el('button', 'mem-btn', '×');
     del.setAttribute('aria-label', 'Delete memory');
-    del.onclick = () => {
-      state.settings.memories = state.settings.memories.filter((x) => x !== m);
+    del.onclick = async () => {
+      if (!(await askForgetMemory(m))) return;
+      state.settings.memories = state.settings.memories.filter((x) => x !== m && x.id !== m.id);
       saveSettings(state.settings);
       renderMemoryList();
     };
@@ -898,8 +927,14 @@ function renderMemoryList() {
       renderMemoryList();
     };
     row.append(body, ...(m.kind === 'event' ? [] : [pin]), edit, del);
+    if (listEdits.has(m)) openEdit();
     list.append(row);
   });
+  if (!memAll && mems.length > 200) {
+    const more = el('button', 'ghost-btn small', `Show all ${mems.length}`);
+    more.onclick = () => ((memAll = true), renderMemoryList());
+    list.append(more);
+  }
 }
 
 $('#open-memory').onclick = openMemory;
@@ -924,7 +959,7 @@ $('#mem-smart').onchange = async (e) => {
   st.textContent = 'Downloading the model…';
   e.target.disabled = true;
   try {
-    const embed = await loadEmbedder((pct) => (st.textContent = `Downloading the model… ${pct}%`));
+    const embed = await loadEmbedder((pct) => (st.textContent = `Downloading the model… ${pct}%`), 'Smart memory was switched on');
     st.textContent = 'Learning your existing memories…';
     if (await ensureVectors(state.settings.memories, embed)) saveSettings(state.settings);
     setPref('smartMemory', true);
@@ -940,6 +975,7 @@ $('#mem-smart').onchange = async (e) => {
 $('#mem-limit').onchange = (e) => {
   setPref('memLimit', Number(e.target.value) || 0);
   renderMemoryList();
+  if (!pref('memLimit') && state.settings.memories.length > 200) toast('All of them can cost many tokens: choose a persona below to see how many');
 };
 $('#mem-add').onclick = () => {
   const v = $('#mem-new').value.trim();
@@ -964,11 +1000,12 @@ $('#mem-shorten').onclick = async () => {
   try {
     for (let i = 0; i < long.length; i += 12) {
       const batch = long.slice(i, i + 12);
+      const sent = new Map(batch.map((m) => [m.id, m.text]));
       status.textContent = `Shortening ${Math.min(i + 12, long.length)} / ${long.length}…`;
       const res = await shortenMemories(state.settings, { model, items: batch.map((m) => ({ id: m.id, text: m.text, notes: m.kind === 'event' })), sessionId: 'shorten-' + Date.now() });
       for (const r of res) {
         const m = batch.find((x) => x.id === r.id);
-        if (!m) continue;
+        if (!m || m.text !== sent.get(m.id)) continue; // yours, written while it was asked, stays (decision 716)
         const t = r.text.trim();
         if (!t) state.settings.memories = state.settings.memories.filter((x) => x !== m);
         else m.text = m.kind === 'event' ? t.split('\n').slice(0, 5).map((l) => '- ' + clip(l.replace(/^[-•\s]+/, ''), 130)).join('\n') : clip(t, 160);
@@ -976,8 +1013,8 @@ $('#mem-shorten').onclick = async () => {
         m.updatedAt = Date.now();
         done++;
       }
+      saveSettings(state.settings); // (also when the next ones fail)
     }
-    saveSettings(state.settings);
     const after = long.reduce((n, m) => n + (state.settings.memories.includes(m) ? m.text.length : 0), 0);
     status.textContent = `Shortened ${done}: ~${Math.round(before / 4)} → ~${Math.round(after / 4)} tokens.`;
   } catch (e) {
@@ -1066,9 +1103,18 @@ $('#mem-tidy-undo').onclick = () => {
 $('#mem-clear').onclick = () => {
   const scoped = memFilter !== 'all';
   const n = scoped ? state.settings.memories.filter((m) => (m.scope || GLOBAL) === memFilter).length : state.settings.memories.length;
-  if (!n || !confirm(scoped ? `Delete all ${n} memories of ${scopeLabel(memFilter)}?` : 'Forget everything? All memories of all personas will be deleted.')) return;
+  if (!n) return toast('No memories to delete');
+  if (!confirm(scoped ? `Delete all ${n} memories of ${scopeLabel(memFilter)}?` : 'Forget everything? All memories of all personas will be deleted.')) return;
   state.settings.memories = scoped ? state.settings.memories.filter((m) => (m.scope || GLOBAL) !== memFilter) : [];
+  // what 🧹 Tidy up took away is forgotten with them: its Undo brought those back (decision 716)
+  const u = state.settings.tidyUndo;
+  if (u) {
+    u.removed = scoped ? (u.removed || []).filter((m) => (m.scope || GLOBAL) !== memFilter) : [];
+    u.updated = (u.updated || []).filter((x) => state.settings.memories.some((m) => m.id === x.id));
+    if (!u.removed.length && !u.updated.length) delete state.settings.tidyUndo;
+  }
   saveSettings(state.settings);
+  renderTidyUndo();
   renderMemoryList();
 };
 
@@ -1131,23 +1177,32 @@ hooks.pinPersona = async (p) => {
 
 $('#pe-pin').onclick = () => hooks.pinPersona(personaById(draft.id));
 
-/** The chat you last had with this character, or a new one. → false: there is no such character (any more) */
+/** Where a new chat with this persona belongs: the other side keeps the chat you had open there (decision 750). */
+export const sideFor = (pid) => (personaById(pid) ? (rpPersonaFlag(personaById(pid)) ? 'rp' : 'chat') : undefined);
+/** Every open sheet closes; an editor with something not saved asks first (decision 766: a tapped notification or shortcut threw it away). → false: you go on with it */
+async function closeSheets() {
+  for (let x, n = 0; (x = anySheetOpen()) && n < 20; n++) if (!(await closeSheetAsked(x))) return false;
+  return true;
+}
+/** The chat you last had with this character, or a new one. → false: there is no such character (any more), or its chat did not open */
 export async function openTalk(pid) {
   if (!personaById(pid)) return false;
-  document.querySelectorAll('.sheet.open').forEach((x) => openSheet('#' + x.id, false));
+  if (anySheetOpen() && !(await closeSheets())) return false;
   openDrawer(false);
   const c = talkChat(state.convs, pid, convIsRp);
   if (c && c.id === state.current?.id) return true;
-  if (c) await selectConv(c.id);
-  else {
-    newChat();
+  if (c) {
+    await selectConv(c.id);
+    return state.current?.id === c.id; // (its unlock was cancelled, or you went elsewhere meanwhile: nothing is put into the chat that is open now)
+  } else {
+    newChat({ side: sideFor(pid) });
     setChatPersona(pid);
   }
   return true;
 }
 
 globalThis.__ocmDeepLink = (url) => handleDeepLink(url); // tests (and the self-test) open links this way
-function handleDeepLink(url) {
+async function handleDeepLink(url) {
   if (handleRedirect(url)) return; // an MCP sign-in coming back
   let u;
   try {
@@ -1163,10 +1218,12 @@ function handleDeepLink(url) {
   if (what === 'open') {
     const id = u.searchParams.get('conv');
     const c = id && state.convs?.find?.((x) => x.id === id);
-    if (c && c.id !== state.current?.id) {
-      document.querySelectorAll('.sheet.open').forEach((x) => openSheet('#' + x.id, false));
+    const reply = c && u.searchParams.has('reply'); // its "reply ready" notification (decision 700)
+    if (c && (c.id !== state.current?.id || reply) && anySheetOpen() && !(await closeSheets())) return;
+    if (reply) hooks.openReply?.(c.id, Number(u.searchParams.get('reply')) || 0);
+    if (c && (c.id !== state.current?.id || reply)) {
       openDrawer(false);
-      selectConv(c.id);
+      if (c.id !== state.current?.id) selectConv(c.id);
     }
     KeepAlive?.clear({ id: id || undefined }).catch(() => {});
     return;
@@ -1174,10 +1231,10 @@ function handleDeepLink(url) {
   if (what === 'captions') return void hooks.openCaptions?.(true); // their quick-settings tile (decision 654)
   if (what === 'talk') return void openTalk(u.searchParams.get('persona')); // a character's conversation (decision 610)
   if (what !== 'new') return;
-  document.querySelectorAll('.sheet.open').forEach((x) => openSheet('#' + x.id, false));
+  if (anySheetOpen() && !(await closeSheets())) return;
   openDrawer(false);
-  newChat({ focus: true });
   const pid = u.searchParams.get('persona');
+  newChat({ focus: true, side: sideFor(pid) });
   if (pid && personaById(pid)) setChatPersona(pid);
   // the microphone waits for the app lock (decision 610)
   if (u.searchParams.get('voice') === '1' && !$('#mic-btn').hidden) setTimeout(() => appUnlocked().then(() => $('#mic-btn').click()), 500);
@@ -1207,7 +1264,6 @@ if (Capacitor.isNativePlatform()) {
       if (closeInfo()) return; // an ⓘ bubble
       if (hooks.closeWho?.()) return; // who's who (decision 523)
       if (closeArt()) return;
-      if (!$('#find-bar').hidden) return closeFind();
       const sheet = anySheetOpen();
       if (sheet?.id === 'settings-sheet' && setPage) return showSettingsPage(null);
       // a sheet with a list and an editor: back to the list first (decision 303)
@@ -1217,6 +1273,7 @@ if (Capacitor.isNativePlatform()) {
       const gallery = document.querySelector('.pic-gallery'); // the pictures in a chat (decision 416), under a picture opened from it
       if (gallery) return gallery.remove();
       if (document.body.classList.contains('drawer-open')) return openDrawer(false);
+      if (!$('#find-bar').hidden) return closeFind(); // under the sheets and the drawer (decision 719)
       if (state.stream) return stopStream();
       App.minimizeApp();
     });
@@ -1235,9 +1292,12 @@ function appBuild() {
   buildP ||= import('@capacitor/app').then(({ App }) => App.getInfo()).then((i) => Number(i.build) || 0).catch(() => 0);
   return buildP;
 }
+hooks.appBuild = appBuild;
 async function latestRelease() {
   const token = (state.settings.ghToken || '').trim();
-  const r = await fetch(RELEASE_API, { headers: { Accept: 'application/vnd.github+json', ...(token ? { Authorization: `Bearer ${token}` } : {}) } });
+  const r = await fetch(RELEASE_API, { headers: { Accept: 'application/vnd.github+json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, signal: AbortSignal.timeout(15000) }).catch((e) => {
+    throw e?.name === 'TimeoutError' ? new Error('GitHub did not answer – try again') : e; // it stayed at "Checking…" (decision 709)
+  });
   if (r.status === 404 || r.status === 401) throw new Error(token ? 'GitHub refused the token (it needs read access to the repo’s contents)' : 'the repository is private – add a GitHub token below, or make the repo public');
   if (r.status === 403 || r.status === 429) throw new Error('GitHub is rate-limiting update checks – try again later' + (token ? '' : ' (a token avoids this)'));
   if (!r.ok) throw new Error(`GitHub said ${r.status}`);
@@ -1266,6 +1326,7 @@ async function checkForUpdate({ manual = false } = {}) {
   try {
     const rel = await latestRelease();
     cache('updateCheckedAt', Date.now());
+    if (!rel.build) throw new Error('the release does not say which build it is'); // (it read as "up to date")
     if (!mine) {
       status.textContent = `Latest Android build is #${rel.build}. (This is the web version.)`;
       return;
@@ -1325,7 +1386,7 @@ function showUpdateBanner(rel, msg) {
 $('#update-check').onclick = () => checkForUpdate({ manual: true });
 setTimeout(() => checkForUpdate(), 4000);
 document.addEventListener('visibilitychange', () => !document.hidden && checkForUpdate()); // a build finished while the app was in the background
-setTimeout(() => pref('smartMemory') && loadEmbedder().catch(() => {}), 6000);
+setTimeout(() => pref('smartMemory') && loadEmbedder(null, 'the app started with Smart memory on').catch(() => {}), 6000);
 
 export { openExternal };
-export { openTextViewer, setPreviewButton, showPreviewText, appBuild, fillLearnModelSelect, loadWs, openFiles, openImageViewer, openMemory, openWsFile, setPref, setViewing, shareBytes, freeSpace, shareStream, updateFilesChip, updateShortcuts, updateToolsChip, viewing, wsCacheSync, wsMem };
+export { askForgetMemory, openTextViewer, setPreviewButton, showPreviewText, appBuild, fillLearnModelSelect, loadWs, openFiles, openImageViewer, openMemory, openWsFile, setPref, setViewing, shareBytes, freeSpace, shareStream, updateFilesChip, updateShortcuts, updateToolsChip, viewing, wsCacheSync, wsMem };

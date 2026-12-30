@@ -6,6 +6,11 @@
     <string name="custom_url_scheme">dev.chronicle.app</string>
     <string name="tile_label">New chat</string>
     <string name="tile_captions">Live captions</string>
+    <string name="tile_cable">Share internet over the cable</string>
+    <string name="tile_on">On</string>
+    <string name="tile_off">Off</string>
+    <string name="tile_nobody">No computer on the cable</string>
+    <string name="tile_starting">Starting…</string>
     <string name="widget_new">✎  New chat</string>
     <string name="widget_voice">🎤</string>
     <string name="widget_label">Chronicle quick chat</string>

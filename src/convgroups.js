@@ -1,8 +1,12 @@
 // The chat list by time, like a chat app's drawer: Today, Yesterday, 7 Days, 30 Days, then months, then years.
 // Pure (the clock and the locale are passed in), so it is tested with a fixed "now".
 
+/** A message's time in ms, or 0: also one an older file wrote as a date. */
+export const timeOf = (at) => clock(at) || (typeof at === 'string' ? clock(Date.parse(at)) : 0);
 /** When a chat was last used: its last change, or when it was made. */
-export const convTime = (c) => Number(c?.updatedAt) || Number(c?.createdAt) || 0;
+export const convTime = (c) => clock(c?.updatedAt) || clock(c?.createdAt) || 0;
+/** A time in ms that is one, or 0: a file from elsewhere may hold any number, and one such chat ended the whole list (decision 720). */
+export const clock = (t) => (Number(t) > 0 && Number(t) <= 8.64e15 ? Number(t) : 0);
 
 const DAY_NAMES = ['Today', 'Yesterday', '7 Days', '30 Days'];
 const midnight = (y, m, d) => new Date(y, m, d).getTime(); // local time: a DST day is still one day

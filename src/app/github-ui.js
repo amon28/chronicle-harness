@@ -118,10 +118,11 @@ function render() {
 }
 
 /** t: a token string (pasted) or a tokenSet from the device flow (a GitHub App's comes with a refresh token). */
-async function connected(t, via) {
+async function connected(t, via, cancelled) {
   const set = typeof t === 'string' ? { token: t, refresh: '', expiresAt: 0, refreshExpiresAt: 0 } : t;
   const u = await githubUser(set.token);
   const repos = tokenKind(set.token) === 'app' ? await appRepos(set.token).catch(() => []) : [];
+  if (cancelled?.()) return; // in the moment GitHub was asked (decision 709)
   S.githubToken = set.token;
   S.githubRefresh = set.refresh || '';
   S.githubExpiresAt = set.expiresAt || 0;
@@ -155,7 +156,7 @@ async function openOnGithub(url, code) {
 }
 
 $('#gh-signin').onclick = async () => {
-  if (signing) return;
+  if (signing && !signing.cancelled) return;
   const id = clientId();
   if (!id) {
     $('#gh-client-id').closest('details').open = true;
@@ -166,6 +167,7 @@ $('#gh-signin').onclick = async () => {
   const me = (signing = { cancelled: false });
   try {
     const start = await deviceStart(id);
+    if (me.cancelled) return; // a token was pasted meanwhile
     $('#gh-code').textContent = start.user_code;
     $('#gh-code-box').hidden = false;
     $('#gh-wait').textContent = 'Waiting for you to approve…';
@@ -174,13 +176,26 @@ $('#gh-signin').onclick = async () => {
     copyText(start.user_code).catch(() => {});
     openOnGithub(start.verification_uri, start.user_code);
     const token = await devicePoll(id, start, { cancelled: () => me.cancelled });
-    await connected(token, 'device');
+    if (me.cancelled) return; // GitHub gave it in the moment you cancelled
+    // approved, and no connection just now: the token is good, so its name is asked for again
+    for (let i = 0; ; i++) {
+      try {
+        await connected(token, 'device', () => me.cancelled);
+        break;
+      } catch (e) {
+        if (i > 4 || me.cancelled || /^GitHub /.test(e?.message)) throw e;
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+    }
   } catch (e) {
     if (!me.cancelled) toast(String(e.message || e));
   } finally {
-    if (signing === me) signing = null;
-    $('#gh-code-box').hidden = true;
-    closeSigninBrowser();
+    // a cancelled one ends a little later: by then the box may show the next one's code (decision 709)
+    if (signing === me) {
+      signing = null;
+      $('#gh-code-box').hidden = true;
+      closeSigninBrowser();
+    }
   }
 };
 $('#gh-code-cancel').onclick = () => {
@@ -195,6 +210,7 @@ $('#gh-pat-save').onclick = async () => {
   try {
     await connected(t, 'token');
     $('#gh-pat').value = '';
+    if (signing) $('#gh-code-cancel').onclick(); // a code that still waits is not needed any more (decision 732)
   } catch (e) {
     toast(String(e.message || e));
   }

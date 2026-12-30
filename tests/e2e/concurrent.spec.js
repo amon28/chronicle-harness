@@ -63,7 +63,9 @@ test('a chat in a shut folder that finishes elsewhere marks the folder and its t
   await folder.locator('.folder-title').click(); // shut it
   await expect(app.locator('.conv-item.in-folder')).toHaveCount(0);
   await expect(folder.locator('.run-spin')).toBeVisible(); // writing, seen on the shut folder
-  // go to Roleplay while it works
+  // go to Roleplay while it works, from another chat (the one left open there would be opened again: decision 750)
+  await app.click('#drawer-new');
+  await app.click('#menu-btn');
   await app.click('.mode-tab[data-mode="rp"]');
   await app.evaluate(() => document.getElementById('scrim').click());
   await expect(app.locator('#menu-btn')).toHaveClass(/has-dot/, { timeout: 15000 });

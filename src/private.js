@@ -76,7 +76,7 @@ export function maskCodes(text) {
 // ---------- which apps ----------
 
 /** Apps whose notifications carry codes and passwords: never offered, never read. */
-export const BLOCKED_APP = /authenticator|authy|bitwarden|1password|onepassword|lastpass|keepass|dashlane|nordpass|enpass|proton\.pass|\.bank\b|banking|\.bank\.|paypal|revolut|n26|monzo/i;
+export const BLOCKED_APP = /authenticator|authy|bitwarden|1password|onepassword|lastpass|keepass|dashlane|nordpass|enpass|proton\.pass|bank|paypal|revolut|n26|monzo|\.chase\.|wellsfargo|\.bofa\b|\.citi\.|citibanamex|capitalone|americanexpress|\.usaa\.|hsbc|barclay|santander|sparkasse|starfinanz|\.dkb\.|(?:^|\.)ing\.|comdirect|\bbunq|\.bbva\.|venmo|squareup\.cash|transferwise|gcash|paymaya/i;
 /** Messaging apps: offered, but marked, and never ticked for the user. */
 export const MESSAGING_APP = /whatsapp|telegram|signal|thoughtcrime|messenger|facebook\.orca|android\.apps\.messaging|samsung\.android\.messaging|android\.mms|discord|slack|viber|threema|wechat|tencent\.mm|line\.android|skype|teams|element|matrix|instagram|snapchat|kakao/i;
 export const appBlocked = (pkg) => BLOCKED_APP.test(String(pkg || ''));

@@ -11,6 +11,7 @@ public class MainActivity extends BridgeActivity {
         // prompt ran (and was paid for) again, a share was offered again (decision 606). A new link still arrives:
         // it comes to onNewIntent.
         if (getIntent() != null && Launch.again(savedInstanceState != null, getIntent().getFlags())) setIntent(new android.content.Intent(this, MainActivity.class));
+        cableKey(getIntent());
         // This screen can be started by any app, so the self-test (it runs the shell and every tool) needs a key only
         // adb can leave: a file in the app's folder under Android/data, which other apps cannot write to.
         //   adb shell touch /sdcard/Android/data/dev.chronicle.app/files/selftest.key
@@ -39,6 +40,7 @@ public class MainActivity extends BridgeActivity {
         } catch (Throwable ignored) {
         }
         registerPlugin(SelfTestPlugin.class);
+        registerPlugin(SecondCopyPlugin.class); // decision 758
         registerPlugin(FileModePlugin.class);
         registerPlugin(GoStreamPlugin.class);
         registerPlugin(IntentsPlugin.class);
@@ -68,6 +70,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LanEnginePlugin.class);
         registerPlugin(LlamaPlugin.class);
         registerPlugin(LocalApiPlugin.class); // the phone's models for programs in Linux (decision 620)
+        registerPlugin(CablePlugin.class); // the USB cable to a computer (decision 693)
         registerPlugin(LockPlugin.class); // app lock and locked chats (decision 610)
         registerPlugin(AsrPlugin.class); // speech to text on the phone (decision 421)
         registerPlugin(NeuVoicePlugin.class); // a voice made on this phone (decision 655)
@@ -153,6 +156,24 @@ public class MainActivity extends BridgeActivity {
     private void closeCookies() {
         java.net.CookieHandler.setDefault(null);
         if (getBridge() != null && getBridge().getWebView() != null) getBridge().getWebView().removeJavascriptInterface("CapacitorCookiesAndroidInterface");
+    }
+
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {
+        cableKey(intent);
+        super.onNewIntent(intent);
+    }
+
+    /** pc-files.py's question over the cable (decision 693) brings its one-time key beside the link, as Android may log a link: joined here, for the page. */
+    private static void cableKey(android.content.Intent i) {
+        try {
+            android.net.Uri u = i == null ? null : i.getData();
+            if (u == null || !"chronicle".equals(u.getScheme()) || !"pc".equals(u.getHost()) || u.getQueryParameter("cable") == null || u.getQueryParameter("k") != null) return;
+            String k = i.getStringExtra("k");
+            if (k != null && k.matches("[0-9a-f]{32}")) i.setData(u.buildUpon().appendQueryParameter("k", k).build());
+        } catch (RuntimeException ignored) {
+            // another app's odd extras: no key, so nothing is asked
+        }
     }
 
     private boolean fromHistory() {

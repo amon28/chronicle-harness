@@ -1,5 +1,5 @@
 # 05. Codex, Antigravity, PC agents, MCP, keys for agents, packs
-Tested: 24 December 2026, on the app as of decision 649 (the code lines named below are of that day). What stands under Findings was fixed in decision 650; “odd” rows are as they were, unless they say fixed.
+Tested: 24 December 2026, on the app as of decision 649 (the code lines named below are of that day). What stands under Findings was fixed in decision 650; “odd” rows are as they were, unless they say fixed. Again on 28 December 2026 (decision 723): what changed since 650, and MCP servers that fail, move or change (rows 40 on, F11 on).
 
 Files: src/codex.js, src/antigravity.js, src/phoneagents.js, src/app/phoneagent-ui.js, src/app/acp-ui.js (parts not about Claude Code), src/acp.js, scripts/acp-bridge.py, src/mcp.js, src/mcpauth.js, src/mcpask.js, src/mcpapp.js, src/mcpmanage.js, src/mcpregistry.js, src/mcpstdio.js, src/app/mcpapps-ui.js, src/app/settings.js (MCP, OpenCode on PC), src/agentkeys.js, src/app/keys-ui.js, src/packs.js, src/claudeplugin.js, src/app/packs-ui.js, src/hooks.js, src/app/rules-ui.js (hooks), src/app/github-ui.js, src/app/pcfiles-ui.js, src/app/automation.js
 
@@ -43,10 +43,11 @@ Files: src/codex.js, src/antigravity.js, src/phoneagents.js, src/app/phoneagent-
 | Add (JS) | registry result | confirm, ask required or secret values, add, test |
 | `mcp-url`, `mcp-name`, `mcp-token`, `mcp-headers` | Add a server | http(s) address = remote server; anything else = command run in Linux |
 | `mcp-add` | Add a server | saves and runs Test |
-| checkbox (JS) | each server | on/off; off stops a local server's bridge |
+| checkbox (JS) | each server | on/off; off stops a local server's bridge, and a reply under way calls it no more |
 | Test (JS) | each server | reconnects, lists tools |
 | Sign in / Sign out (JS) | each server | OAuth with PKCE |
-| 🗑 (JS) | each server | removes at once (no confirm) and stops its bridge |
+| ✏ (JS), `mcp-edit-stop` | each server | the form below holds it; Save & test keeps its id and tool switches (another address: not its sign-in, trust and pages) / leave without saving |
+| 🗑 (JS) | each server | asks, removes it and stops its bridge |
 | `.mcp-trust` (JS) | after Test | trust its read-only labels |
 | `.mcp-pages` (JS) | after Test | show the server's own pages in chats |
 | one switch per tool (JS) | after Test | tool on/off |
@@ -126,7 +127,7 @@ Files: src/codex.js, src/antigravity.js, src/phoneagents.js, src/app/phoneagent-
 | 18 | Key in backups and settings | without keys | held | test `agentkeys.test.js:75` |
 | 19 | Key asked by agent | close the form, delete, switch off | held | test `agentkeys597.spec.js:48` |
 | 20 | Key hosts changed after "Allow in this chat" | the chat's OK stays for the new host | odd: no new question | read `src/agentkeys.js:306`, `src/app/keys-ui.js:123` |
-| 21 | Restored backup with `Weather` while `weather` exists | name merge is case-sensitive, lookup is not; the empty one wins | odd | read `src/backup.js:337` |
+| 21 | Restored backup with `Weather` while `weather` exists | name merge is case-sensitive, lookup is not; the empty one wins | fixed (709); was odd | read `src/backup.js:337` |
 | 22 | Codex auto-approval | `cd` + `cat auth.json`, globs, `env`, `grep -r` in .config | held (they ask) | tried here (throwaway probe of `codexPick`) |
 | 23 | Codex auto-approval | `printenv`, `cat /tmp/.ocm-keys-codex.sh` | odd: run without a question; prints ticked Linux keys, which decision 597 says agents can read | tried here |
 | 24 | Codex permission questions | which need none | held | test `codex.spec.js:136` |
@@ -137,14 +138,36 @@ Files: src/codex.js, src/antigravity.js, src/phoneagents.js, src/app/phoneagent-
 | 29 | Picture made, then Stop | kept | held | test `agy595.spec.js:230` |
 | 30 | MCP server Codex cannot start | notice, not a reply | held | test `agents644.spec.js:133` |
 | 31 | Switch agent off while it replies | connection closed, reply ends with an error, question dropped | held (not run) | read `src/acp.js:close`, `src/app/acp-ui.js` finally block |
-| 32 | Restart on the card while replying | ends the reply without asking | odd | read `src/app/phoneagent-ui.js` start() |
+| 32 | Restart on the card while replying | ends the reply without asking | fixed (709); was odd | read `src/app/phoneagent-ui.js` start() |
 | 33 | Server redirect or different origin for old SSE | refused | held (not run) | read `src/mcp.js` openOld |
 | 34 | Pack with names you already have | yours kept, listed | held (not run) | read `src/packs.js` installPack |
 | 35 | Pack with hidden characters, commands | shown, servers added off | held | test `packs.spec.js:5` |
-| 36 | `Https://…` typed in MCP address | treated as a command (check is case-sensitive) | odd | read `src/app/settings.js:841` |
-| 37 | 🗑 on MCP server, PC agent, PC, automation app | gone at once with token or secret, no confirm or Undo | odd | read `src/app/settings.js`, `acp-ui.js`, `automation.js` |
-| 38 | GitHub Cancel, then Sign in at once | tap ignored until the old poll wakes; a token already in flight still signs in | odd | read `src/github.js:119`, `src/app/github-ui.js` |
+| 36 | `Https://…` typed in MCP address | treated as a command (check was case-sensitive) | fixed since; was odd | read `src/app/settings.js:841` |
+| 37 | 🗑 on MCP server, PC agent, PC, automation app | gone at once with token or secret, no confirm or Undo | fixed (709); was odd | read `src/app/settings.js`, `acp-ui.js`, `automation.js` |
+| 38 | GitHub Cancel, then Sign in at once | tap ignored until the old poll wakes; a token already in flight still signs in | fixed (709); was odd | read `src/github.js:119`, `src/app/github-ui.js` |
 | 39 | Real Codex, Antigravity, PC agent, GitHub, camera, phone Linux | | not tried (needs a phone and accounts) | |
+| 40 | MCP server sends requests on (307/308, also 301–303) | same host, other host, back to http, in a circle, to a sign-in page, to a page that is down | BROKE on Android, fixed (F11) | tried here `mcp723.test.js`, `GoStreamRedirectTest.java` (on the computer, not Android's own HTTP) |
+| 41 | MCP server that hangs | Stop while “connecting to MCP servers…” | BROKE, fixed (F12) | tried here `agents723.spec.js` |
+| 42 | “Allow for this chat” on an MCP tool | does it hold only for the server and the tool it was given for | BROKE, fixed (F13) | tried here `agents723.spec.js`, `mcp723.test.js` |
+| 43 | Test while a reply connects, Test twice | the second threw the session of the first away | BROKE, fixed (F14) | tried here `mcp723.test.js` |
+| 44 | New address that does not answer | the old one's tools were still offered | BROKE, fixed (F14) | tried here `mcp723.test.js` |
+| 45 | Answers out of shape | content that is text or one part, a null part, a tool named 7, `result: null`, JSON over several `data:` lines, two messages on them | BROKE, fixed (F15) | tried here `mcp723.test.js` |
+| 46 | Tools that change while a server runs | `list_changed`, also after the app was started again | BROKE, fixed (F16) | tried here `mcpask.test.js` (the real bridge), `mcp723.test.js` |
+| 47 | Command of a local server edited after the app was opened again, or while it starts | the old program ran on | BROKE, fixed (F17) | tried here `mcpstdio.test.js` |
+| 48 | `manage_mcp` while you add or remove a server in Settings | its question open meanwhile | BROKE, fixed (F18) | tried here `mcpmanage.test.js` |
+| 49 | Switch off or delete a server while a reply uses it | next call in the same reply | BROKE, fixed (F19) | tried here `mcpgone723.test.js` |
+| 50 | Own key header (`X-Api-Key`) changed while Claude Code's chat runs | the session kept the old key | BROKE, fixed (F20) | tried here `agents723.spec.js` |
+| 51 | Install of Codex or Antigravity | one look at it unanswered | BROKE, fixed (F21) | tried here `agents723.spec.js` |
+| 52 | Chat deleted with a background helper at work | the helper went on | BROKE, fixed (F22) | tried here `cccrossagent.spec.js` |
+| 53 | Sign-in finished or renewed after the address was changed | the token went to the new address | BROKE, fixed (F23) | tried here `mcpauth.spec.js`, `mcp723.test.js` |
+| 54 | Expired session (404), 401 renewed once, a timed-out call not repeated, questions after Stop | | held | read `src/mcp.js`; tests `mcpcalls.test.js`, `mcpask.test.js`, `mcp620.test.js` |
+| 55 | MCP Apps: “Show its pages” after the server was switched off meanwhile | nothing happens on the tap | not tried | read `src/app/mcpapps-ui.js` |
+| 56 | Codex, Antigravity: two chats | both send while the bridge is gone and Linux is slow | BROKE, fixed (F24) | tried here `agents731.spec.js` |
+| 57 | Codex, Antigravity: model | another one picked in the middle of a chat | BROKE, fixed (F25): the reply did not say which | tried here `agents731.spec.js` |
+| 58 | Antigravity | app closed in a reply, then Retry or Edit | BROKE, fixed (F26) | tried here `agents731.spec.js` |
+| 59 | Codex, Antigravity: Stop | at each stage of a reply, then Send at once, then Retry | held | tried here, stand-ins |
+| 60 | Codex, Antigravity: questions | two chats ask at once and one is stopped; words of your own as the answer; Stop on the card | held | tried here, stand-ins |
+| 61 | Codex, Antigravity: steering, thinking | into a step and into an open question; level changed and put back | held | tried here, stand-ins |
 
 Existing specs run here (`codex antigravity agy agents mcp packs hooks acp`): 54 passed. Unit files of the area: 26 files, 229 passed.
 
@@ -234,9 +257,59 @@ Fix: require http or https. Repro: `agents650.spec.js` "OpenCode on my PC…". C
 Severity: low. `https://` with no name throws in `mcp-add` (`new URL`), no message.
 Fix: try/catch and a toast. Repro: `agents650.spec.js` "adding an MCP server with a broken address…". Confirmed.
 
+### F11. A server that sends requests on to another address could not be used on Android
+**Fixed (decision 723).** Severity: medium (many Python servers answer `/mcp` with a 307 to `/mcp/`). Android does not follow a POST; the app said "unexpected response".
+Now followed on the same host (or from http to https there); to another host it is not, and the message names the new address. The keys stay where they belong. The new address is remembered only when the server answered there: a sign-in page or one that is down was asked until the app was started again.
+On a phone set to Turkish the session of a server was lost (`Mcp-Session-Id` in small letters is another word there): fixed.
+
+### F12. Stop did nothing while a reply waited for an MCP server
+**Fixed (decision 723).** Severity: medium (up to 15 s a request, minutes for a local server that installs itself).
+
+### F13. “Allow for this chat” holds only for the server and tool it was given for
+**Fixed (decision 723).** Severity: high. The OK now also keeps whose tool it was: the server, its address with the path (not a key in it), or its command, and the tool's own name; an OK from before counts for the server that has the name now. This is looked at when the call is made, not when the tools were listed: an address changed while a reply runs is asked about, and a call allowed for the old address is not sent to the new one. "Send data to …" likewise.
+
+### F14. Two connections at once, and the tools of an earlier address
+**Fixed (decision 723).** Severity: low. Two are one now; a remembered list says which address it is from.
+
+### F15. Answers out of shape stopped more than their own server
+**Fixed (decision 723).** Severity: medium. A tool whose name is a number and that has no description made `mcpToolDefs` throw, so no server's tools came through. Two messages on `data:` lines with no empty line between them are read, too.
+
+### F16. A local server's new tools were not seen for ten minutes
+**Fixed (decision 723).** Severity: low. `mcp-bridge` dropped `notifications/tools/list_changed`; and the app dropped it, from any server, when its tool list was one kept from an earlier run.
+
+### F17. An edited command went on running the old program
+**Fixed (decision 723).** Severity: medium. The bridge from before the app was opened again still answered to the same secret, and was not stopped either when the server was removed.
+
+### F18. `manage_mcp` wrote back an old list of servers
+**Fixed (decision 723).** Severity: medium. A server you added while its question was open was lost, a removed one came back.
+
+### F19. A server switched off or deleted was still called by the reply under way
+**Fixed (decision 723).** Severity: medium. A local one was even started again.
+
+### F20. A changed key header did not reach a running agent chat
+**Fixed (decision 723).** Severity: low. Only `Authorization` was compared.
+
+### F21. An install was said to have stopped while it ran on
+**Fixed (decision 723).** Severity: low. Linux is busy during an install, and one unanswered look counted as the end. Claude Code's own card (`claudecode-ui.js`) reads it the same way: not changed here.
+
+### F22. The helpers of a deleted chat worked on
+**Fixed (decision 723).** Severity: medium (they cost money).
+
+### F23. A sign-in could go to another address
+**Fixed (decision 723).** Severity: medium, rare: the address edited while the sign-in page was open, or while the token was renewed.
+
+### F24. Two Codex or Antigravity chats start the bridge twice
+**Fixed (decision 731).** Severity: medium. The second start ended the first chat's reply. As area 04, F21.
+
+### F25. A reply of Codex or Antigravity does not say which model wrote it
+**Fixed (decision 731).** Severity: low. The label was only "Codex"; since decision 589.
+
+### F26. After the app was closed in a reply, Retry or Edit in Antigravity keeps the old answer
+**Fixed (decision 731).** Severity: medium. The session was copied whole, with the unfinished answer in it, and Antigravity was not told that it was taken out.
+
 ## Not covered
 - Real Codex, Antigravity, PC agents, GitHub, registry, OAuth providers; camera QR; anything in a real Linux on a phone.
 - MCP Apps pages, elicitation forms, the old SSE transport and protocol 2026-07-28: unit tests run, not attacked further.
 - GitHub card and SSH key: read, and only lightly. Automation links were not run (read only).
-- Agent chats with branch/fork, locked chats, and two chats of one agent at once: not tried.
+- Agent chats with branch/fork, locked chats: not tried. Codex or Antigravity in a chat that was made a group afterwards: read only.
 - The browser's typing of a saved password: area 09.

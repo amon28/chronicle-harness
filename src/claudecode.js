@@ -8,10 +8,13 @@
 //
 // The bridge listens on 127.0.0.1 only, on a free port, with a fresh random secret that lives in this module's
 // memory: it is sent on the bridge's stdin, so it is in no command line, file, log, setting or backup.
+import { FINISH_DPKG } from './pkg.js';
 import bridgeBody from '../scripts/acp-bridge.py?raw';
 import { runShell } from './shell.js';
 import { httpRequest } from './api.js';
 import { agentEnvLines, keysFile, keysFileCmd } from './agentkeys.js';
+import { speedSwitch } from './speedswitch.js';
+import { QUIET } from './ccmodels.js';
 
 /** The program's packages (npm). The adapter was @zed-industries/claude-agent-acp, before that …/claude-code-acp. */
 export const CLI_PKG = '@anthropic-ai/claude-code';
@@ -25,6 +28,9 @@ export const DIR = '/root/.cache/chronicle-claude';
 export const SHELL_ID = 'claude-code';
 export const AGENT_ID = 'acp_claude_phone';
 export const AGENT_NAME = 'Claude Code'; // the same name as in the model picker and the replies (it was "Claude Code (phone)")
+
+/** On: a Claude Code seen before is started without asking first what is installed, and that question starts one node, not three. */
+export const fastStart = speedSwitch({ id: 'cc-fast-start', group: 'agents', name: 'Start Claude Code without checking it first' });
 
 const b64 = (s) => btoa(String.fromCharCode(...new TextEncoder().encode(String(s))));
 /** A path into a command without ever being command text (the files browser does the same). */
@@ -116,6 +122,7 @@ export function installScript() {
     // Debian's own Node is too old for Claude Code, so Node comes from nodejs.org (checked against its SHA256SUMS)
     '  export DEBIAN_FRONTEND=noninteractive',
     '  echo "apt-get install ca-certificates curl xz-utils python3 ripgrep git procps"',
+    `  ${FINISH_DPKG}`,
     '  apt-get update -q >/dev/null || { echo "@@FAIL apt-get update (no connection?)"; exit 1; }',
     '  apt-get install -y -q --no-install-recommends ca-certificates curl xz-utils python3 ripgrep git procps || { echo "@@FAIL apt"; exit 1; }',
     '  nv=$(node --version 2>/dev/null || echo none); major=$(echo "$nv" | sed -n "s/^v\\([0-9]*\\).*/\\1/p")',
@@ -172,35 +179,45 @@ export function installCmd({ dir = DIR } = {}) {
   ].join('\n');
 }
 
+/** $S: how the install in $D stands. Looked at once more when it is not alive: it may have ended just now. */
+export const INSTALL_STATE = [
+  'ended() { [ -f "$D/install.exit" ] && S="exit $(cat "$D/install.exit")"; }',
+  'ended || if [ -f "$D/install.pid" ] && kill -0 "$(cat "$D/install.pid")" 2>/dev/null; then S=running; else ended || S=none; fi',
+].join('\n');
 /** The last part of the install log and whether it is still running. */
 export function installPollCmd({ bytes = 8000, dir = DIR } = {}) {
   return [
     '# ocm-claude poll',
     `D='${dir}'`,
+    // before the log: when it ends in between, the log would be without its end, and a good install "failed" (decision 724)
+    INSTALL_STATE,
     'echo "@@LOG"',
     `tail -c ${Math.max(500, bytes | 0)} "$D/install.log" 2>/dev/null`,
     'echo',
     'echo "@@STATE"',
-    'if [ -f "$D/install.exit" ]; then echo "exit $(cat "$D/install.exit")"; elif [ -f "$D/install.pid" ] && kill -0 "$(cat "$D/install.pid")" 2>/dev/null; then echo running; else echo none; fi',
+    'echo "$S"',
   ].join('\n');
 }
 
 /**
  * What is installed and whether Claude Code is signed in – without reading its credentials: `claude auth status
  * --json` answers, and only loggedIn and the method's kind leave Linux (no e-mail, no organisation, no token).
+ * one: a single node start prints Node's version, the sign-in and the settings (each start costs, under proot).
  */
-export function statusCmd({ dir = DIR } = {}) {
+export function statusCmd({ dir = DIR, one = fastStart() } = {}) {
   return [
     '# ocm-claude status',
     `D='${dir}'`,
-    'echo "@@NODE $(node --version 2>/dev/null)"',
+    ...(one ? [] : ['echo "@@NODE $(node --version 2>/dev/null)"']),
     'command -v claude >/dev/null 2>&1 && echo "@@CLAUDE $(claude --version 2>/dev/null | head -n 1)"',
     `command -v ${ACP_BIN} >/dev/null 2>&1 && echo "@@ACP yes"`,
     'command -v python3 >/dev/null 2>&1 && echo "@@PY yes"',
     // a tiny filter in Node: the full JSON never leaves Linux
-    'if command -v claude >/dev/null 2>&1; then claude auth status --json 2>/dev/null | node -e \'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);const k=(v)=>String(v||"").replace(/[^\\w.-]/g,"").slice(0,24);console.log("@@AUTH "+(j.loggedIn?"yes":"no")+" "+(k(j.authMethod)||"-")+" "+(k(j.apiKeySource)||"-"))}catch{console.log("@@AUTH unknown")}})\' 2>/dev/null; fi',
+    ...(one ? [`F=${CC_SETTINGS}; { command -v claude >/dev/null 2>&1 && claude auth status --json 2>/dev/null; } | node -e ${q(STATUS_READ)} "$F" 2>/dev/null`] : [
+    `if command -v claude >/dev/null 2>&1; then claude auth status --json 2>/dev/null | node -e ${q(`let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{${AUTH_READ}})`)} 2>/dev/null; fi`,
     // Claude Code's idle compaction (decision 492) and memory (498) settings: only those values leave Linux
-    `F=${CC_SETTINGS}; if [ -f "$F" ] && command -v node >/dev/null 2>&1; then node -e ${q(IDLE_READ)} "$F" 2>/dev/null; fi`,
+    `F=${CC_SETTINGS}; if command -v node >/dev/null 2>&1; then node -e ${q(`${QUIET_READ}if(require("fs").existsSync(process.argv[1])){${IDLE_READ}}`)} "$F" 2>/dev/null; fi`,
+    ]),
     'if [ -f "$D/install.pid" ] && [ ! -f "$D/install.exit" ] && kill -0 "$(cat "$D/install.pid")" 2>/dev/null; then echo "@@INSTALLING"; fi',
     'if [ -f "$D/bridge.pid" ] && P=$(cat "$D/bridge.pid") && [ -d "/proc/$P" ] && tr "\\0" " " < "/proc/$P/cmdline" 2>/dev/null | grep -q acp-bridge; then echo "@@RUNNING $P $(cat "$D/port" 2>/dev/null)"; fi',
     'echo "@@END"',
@@ -211,9 +228,15 @@ export function statusCmd({ dir = DIR } = {}) {
 /** Claude Code's user settings file in Linux (its CLAUDE_CONFIG_DIR when one is set). */
 const CC_SETTINGS = '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"';
 const q = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
+// what may leave Linux of `claude auth status --json`: signed in or not, and the kind
+const AUTH_READ = 'try{const j=JSON.parse(s);const k=(v)=>String(v||"").replace(/[^\\w.-]/g,"").slice(0,24);console.log("@@AUTH "+(j.loggedIn?"yes":"no")+" "+(k(j.authMethod)||"-")+" "+(k(j.apiKeySource)||"-"))}catch{console.log("@@AUTH unknown")}';
 // "on" / "off" as set in the file, "default" when it is not (Claude Code's default: on), "unreadable" for bad JSON –
 // for idle compaction (492) and Claude's own memory (498)
 const IDLE_READ = 'const fs=require("fs");const v=(j,k)=>j&&j[k]===false?"off":j&&j[k]===true?"on":"default";try{const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8")||"{}");console.log("@@IDLECOMPACT "+v(j,"idleCompaction"));console.log("@@AUTOMEMORY "+v(j,"autoMemoryEnabled"))}catch{console.log("@@IDLECOMPACT unreadable");console.log("@@AUTOMEMORY unreadable")}';
+// a setting with which Claude Code lists fewer models (decision 736, ccmodels.js QUIET): only its name and place leave Linux
+const QUIET_READ = `{let j={},bad=0;try{j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")||"{}")}catch(e){bad=e.code!=="ENOENT"}if(bad)console.log("@@QUIET unreadable");const s=(j&&j.env)||{};for(const [k,any] of ${JSON.stringify(Object.entries(QUIET))}){const v=String((k in s?s[k]:process.env[k])??"");if(any?v:/^(1|true|yes|on)$/i.test(v)){console.log("@@QUIET "+k+" "+(k in s?"settings":"env"));break}}}`;
+// all that the status asks of Node in one start: its version, the sign-in's filter (the answer comes on stdin) and the settings
+const STATUS_READ = `console.log("@@NODE "+process.version);let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{${AUTH_READ}${QUIET_READ}if(require("fs").existsSync(process.argv[1])){${IDLE_READ}}})`;
 // sets or clears one key (argv[3]), keeping everything else in the file; a file that is not JSON is left alone
 const SET_WRITE = [
   'const fs=require("fs"),f=process.argv[1],on=process.argv[2]==="on",k=process.argv[3];let j={};',
@@ -268,6 +291,8 @@ export function parseStatus(out) {
       s.authMethod = method && method !== '-' ? method : source && source !== '-' ? source : '';
     } else if (m[1] === 'IDLECOMPACT') s.idleCompact = ['on', 'off', 'default', 'unreadable'].includes(v) ? v : 'unreadable';
     else if (m[1] === 'AUTOMEMORY') s.autoMemory = ['on', 'off', 'default', 'unreadable'].includes(v) ? v : 'unreadable';
+    else if (m[1] === 'QUIET' && v.trim() === 'unreadable') s.quietUnread = true; // its settings could not be read: not known, not "none"
+    else if (m[1] === 'QUIET') s.quiet = { name: v.split(/\s+/)[0], where: v.split(/\s+/)[1] || 'env' };
     else if (m[1] === 'INSTALLING') s.installing = true;
     else if (m[1] === 'RUNNING') {
       const [pid, port] = v.split(/\s+/);
@@ -299,7 +324,7 @@ export function parseInstall(out) {
   const vi = log.lastIndexOf('@@VERSIONS');
   if (vi >= 0) for (const l of log.slice(vi).split('\n').slice(1)) if (/^(claude|claude-agent-acp|node) /.test(l)) versions[l.split(' ')[0]] = l.slice(l.indexOf(' ') + 1).trim();
   const state = st === 'running' ? 'running' : exit == null ? 'none' : exit === '0' && /@@DONE/.test(log) ? 'done' : nodeOld != null ? 'node-old' : 'failed';
-  return { log, state, exit: exit == null ? null : Number(exit), versions, nodeOld: nodeOld ?? null };
+  return { log, state, answered: i >= 0, exit: exit == null ? null : Number(exit), versions, nodeOld: nodeOld ?? null };
 }
 
 /** Stop the bridge started before (by its pid file) and everything in its session: the adapter and Claude Code. */
@@ -519,11 +544,16 @@ export async function chatCwd(chatDir) {
 /** A command in the Claude Code shell (with its bind): for the skills sync. */
 const sh = claude.exec;
 export const ccExec = (cmd, { exec = runShell, timeoutMs = 120000 } = {}) => sh(exec, cmd, timeoutMs);
+let installs = 0; // begun in this app run
+/** A status that was asked for before an install began says nothing about what that install leaves. */
+export const beforeInstall = (s) => s?.installs != null && s.installs !== installs;
 export async function readStatus({ exec = runShell } = {}) {
+  const asked = installs;
   const r = await sh(exec, statusCmd(), 30000);
-  return parseStatus(r?.output);
+  return { ...parseStatus(r?.output), installs: asked };
 }
 export async function startInstall({ exec = runShell } = {}) {
+  installs++;
   const r = await sh(exec, installCmd(), 30000);
   if (!/@@STARTED/.test(String(r?.output || ''))) throw new Error('The install did not start: ' + String(r?.output || '').slice(-300));
 }
@@ -552,7 +582,7 @@ export const SIGN_IN_HINT = 'Claude Code is not signed in. Open the 🐧 termina
  */
 export function ccErrorText(e) {
   const own = String(e?.message || e || '').trim();
-  const why = e?.data?.startupFailureReason || e?.data?.reason || '';
+  const why = e?.data?.startupFailureReason || e?.data?.reason || (typeof e?.data?.details === 'string' ? e.data.details : '');
   const said = [own, why && !own.includes(why) ? `(${why})` : ''].filter(Boolean).join(' ').slice(0, 800);
   if (!isAuthError(e)) return `Claude Code in Linux: ${said || 'it failed without saying why'}`;
   return !said || /^auth(entication)? required\.?$/i.test(said) ? SIGN_IN_HINT : `${SIGN_IN_HINT}\n\nClaude Code said: ${said}`;

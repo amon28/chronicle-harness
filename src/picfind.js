@@ -1,7 +1,9 @@
 // "Find my pictures" (decision 619): the pictures in your chats, found by the words that go with them – what was asked for,
 // the caption, who drew or sent it, the chat's name. Only text is searched: no model looks at a picture. Pure.
 import { isPrivateChat } from './privatechat.js';
+import { withoutBraces } from './outfits.js';
 import { picTags } from './rppics.js';
+import { tailOf, versionsOf } from './versions.js';
 
 const plain = (s) =>
   String(s || '')
@@ -49,7 +51,7 @@ export function chatPics(conv, messages, name = () => '') {
     const tags = m.pics ? new Map(picTags(m.content).map((t) => [t.key, t])) : null;
     for (const [key, p] of Object.entries(m.pics || {})) {
       const t = tags.get(key);
-      add(p?.url, t?.caption || t?.prompt, 'made', { at: p?.at, seed: p?.seed }, `${t?.prompt || ''} ${[].concat(p?.who || []).join(' ')}`);
+      add(p?.url, t?.caption || withoutBraces(t?.prompt), 'made', { at: p?.at, seed: p?.seed }, `${t?.prompt || ''} ${[].concat(p?.who || []).join(' ')}`);
     }
     for (const r of m.rounds || []) for (const c of r?.calls || []) if (c?.display?.shown?.length) shown(c.display, askedIn(c), c.name === 'make_image');
     for (const d of m.shownImages || []) shown(d, m.imagined?.prompt, !!m.imagined || (d?.shown || []).some((s) => Number.isFinite(seedIn(s?.name))));
@@ -57,9 +59,11 @@ export function chatPics(conv, messages, name = () => '') {
   return out;
 }
 
-/** The seeds of every picture in these messages, those of the other versions of a reply too. */
+/** Messages, their versions, and the messages kept with a version (an edit, a retry). */
+const withVersions = (list) => (list || []).flatMap((m) => [m, ...versionsOf(m).flatMap((v) => [v, ...withVersions(tailOf(v))])]);
+/** The seeds of every picture in these messages, in all their versions. */
 export function seedsIn(messages) {
-  const all = (messages || []).flatMap((m) => [m, ...(Array.isArray(m?.alts) ? m.alts : [])]);
+  const all = withVersions(messages);
   return new Set(chatPics({}, all.map((m) => (m && typeof m === 'object' ? { ...m, role: 'assistant' } : null))).flatMap((p) => (p.seed != null ? [p.seed] : [])));
 }
 
@@ -69,7 +73,7 @@ export function seedsIn(messages) {
  * seed alone also fits its pictures of every other chat and the portraits made in its editor (decision 621).
  */
 export function madeInChat(records, id, messages) {
-  const from = (messages || []).flatMap((m) => [m, ...(Array.isArray(m?.alts) ? m.alts : [])]).filter((m) => m && typeof m === 'object');
+  const from = withVersions(messages).filter((m) => m && typeof m === 'object');
   const made = from.flatMap((m) => chatPics({}, [{ ...m, role: 'assistant' }]).filter((p) => p.seed != null && p.at));
   return (records || []).filter((r) => (r.chat != null ? r.chat === id : made.some((p) => p.seed === r.params?.seed && r.at > p.at - 2 * 60000 && r.at < p.at + 30 * 60000)));
 }

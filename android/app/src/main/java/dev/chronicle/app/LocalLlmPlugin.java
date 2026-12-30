@@ -36,8 +36,10 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Text models on the phone with Google's LiteRT-LM (decisions 292, 294, 295): a .litertlm model downloaded by
@@ -47,7 +49,8 @@ import java.util.concurrent.ThreadLocalRandom;
  * message to the history it already holds, only that message is sent (with this turn's context, when it changed).
  * Anything else – an edit, a retry, another chat – starts the conversation again from the history. A one-off request
  * (a title, a memory note) runs in a conversation of its own and leaves the chat's alone when the engine allows two.
- * The model is let go when Android trims the app's memory in the background (after the reply, if one is running).
+ * Once the app was left, the model is let go when memory is low or after 10 minutes (KeepLoaded; after the reply, if
+ * one is running).
  *
  * JS: LocalLlm.load({ name, backend, maxTokens, draft }) · chat({ id, key, oneShot, system, context, history:
  * [{role, content}], prompt, temperature, topK, topP, maxOutput, draft }) with events "token" {id, text},
@@ -56,7 +59,8 @@ import java.util.concurrent.ThreadLocalRandom;
  */
 @CapacitorPlugin(name = "LocalLlm")
 public class LocalLlmPlugin extends Plugin {
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    // (what still comes after the plugin's end is dropped: refused, it would end Capacitor's thread, and the app, with an error)
+    private final ExecutorService worker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), new ThreadPoolExecutor.DiscardPolicy());
     private final Object lock = new Object(); // conv, closing it and cancelling it: never at once (a freed handle crashes natively)
     private Engine engine;
     private String loadedName = "";
@@ -78,20 +82,73 @@ public class LocalLlmPlugin extends Plugin {
     private String convContext = "";
     private final List<String[]> convSeen = new ArrayList<>(); // [role, text] the conversation holds
     private final Set<String> cancelled = ConcurrentHashMap.newKeySet();
+    private final Set<String> queued = ConcurrentHashMap.newKeySet(); // chat ids waiting for the worker or running
     private volatile String activeId = "";
     private volatile boolean busy = false;
     private volatile boolean trimPending = false;
+    // for the app's model log, as in LlamaPlugin: the load a request needed, and the last time Android had it let go
+    private JSObject loadLog = new JSObject();
+    private volatile JSObject gone = null;
+    private volatile String trimWhy = "";
+    private volatile JSObject kept = null; // the last time it stayed when Android put the app away { at, free }
+    private volatile long loadedSize = 0; // of its files, 0: no model in memory
+    private KeepLoaded keep;
     private ComponentCallbacks2 memWatch;
+
+    // decision 684: how long the model stays once the app was left
+    private final KeepLoaded.Engine stay = new KeepLoaded.Engine() {
+        @Override
+        public long size() {
+            return loadedSize;
+        }
+
+        @Override
+        public boolean busy() {
+            return busy;
+        }
+
+        @Override
+        public void letGo() {
+            worker.execute(() -> {
+                String why = keep.due();
+                if (why == null) {
+                    keep.look(); // used again meanwhile, or the app is back
+                    return;
+                }
+                trimWhy = why;
+                releaseForAndroid();
+            });
+        }
+
+        @Override
+        public void kept(long free) {
+            kept = new JSObject().put("at", System.currentTimeMillis()).put("free", free);
+        }
+    };
+
+    @Override
+    protected void handleOnStop() {
+        super.handleOnStop();
+        keep.left();
+    }
+
+    @Override
+    protected void handleOnStart() {
+        super.handleOnStart();
+        keep.back();
+    }
 
     @Override
     public void load() {
+        keep = KeepLoadedReceiver.watch(getContext(), 1, stay, worker);
         memWatch = new ComponentCallbacks2() {
             @Override
             public void onTrimMemory(int level) {
-                // the app went to the background and Android is short of memory: a model is the first thing to go
-                if (level < ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) return;
+                String why = keep.trim(level);
+                if (why == null) return;
+                trimWhy = why;
                 if (busy) trimPending = true; // after the reply
-                else worker.execute(LocalLlmPlugin.this::release);
+                else worker.execute(LocalLlmPlugin.this::releaseForAndroid);
             }
 
             @Override
@@ -99,8 +156,9 @@ public class LocalLlmPlugin extends Plugin {
 
             @Override
             public void onLowMemory() {
+                trimWhy = "Android said the phone is short of memory";
                 if (busy) trimPending = true;
-                else worker.execute(LocalLlmPlugin.this::release);
+                else worker.execute(LocalLlmPlugin.this::releaseForAndroid);
             }
         };
         getContext().registerComponentCallbacks(memWatch);
@@ -109,7 +167,13 @@ public class LocalLlmPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         if (memWatch != null) getContext().unregisterComponentCallbacks(memWatch);
+        KeepLoadedReceiver.end(keep);
+        // the page that asked is gone: a reply being written stops, one whose model still loads or that waits does not
+        // begin (decision 708, as in LlamaPlugin)
+        cancelled.addAll(queued);
+        stopReply("");
         worker.execute(this::release);
+        worker.shutdown(); // a request that comes now is dropped: it would load the model for nobody
         super.handleOnDestroy();
     }
 
@@ -126,6 +190,17 @@ public class LocalLlmPlugin extends Plugin {
         }
     }
 
+    private void releaseForAndroid() {
+        if (engine != null) gone = new JSObject().put("at", System.currentTimeMillis()).put("name", loadedName).put("why", trimWhy);
+        release();
+    }
+
+    private void tell(JSObject d) {
+        d.put("loadLog", loadLog);
+        if (gone != null) d.put("gone", gone);
+        if (kept != null) d.put("kept", kept);
+    }
+
     private void release() {
         closeConv();
         try {
@@ -133,6 +208,7 @@ public class LocalLlmPlugin extends Plugin {
         } catch (Exception ignored) {
         }
         engine = null;
+        loadedSize = 0;
         loadedName = "";
         loadedBackend = "";
         askedBackend = "";
@@ -177,6 +253,10 @@ public class LocalLlmPlugin extends Plugin {
         if (!f.exists()) throw new IllegalStateException(NOT_DOWNLOADED);
         boolean sameBackend = backend.equals(loadedBackend) || backend.equals(askedBackend) || "auto".equals(backend);
         if (engine != null && name.equals(loadedName) && sameBackend && maxTokens == loadedTokens && draft == askedDraft) return loadedBackend + loadedNote;
+        String why = engine == null ? "" : LlamaPlugin.differs("model", loadedName, name) + LlamaPlugin.differs("chat length", loadedTokens, maxTokens) + LlamaPlugin.differs("draft head", askedDraft, draft)
+            + (sameBackend ? "" : LlamaPlugin.differs("runs on", askedBackend, backend));
+        final long from = System.currentTimeMillis();
+        loadLog = new JSObject().put("at", from).put("because", why.replaceAll(", $", ""));
         release();
         File cache = new File(getContext().getCacheDir(), "litertlm");
         cache.mkdirs();
@@ -228,10 +308,12 @@ public class LocalLlmPlugin extends Plugin {
             loadedDraft = false;
         }
         loadedName = name;
+        loadedSize = Math.max(1, f.length());
         loadedTokens = maxTokens;
         askedDraft = draft;
         askedBackend = backend;
         loadedNote = "cpu".equals(backend) || "gpu".equals(loadedBackend) ? "" : gpuCrashed ? " (the GPU stopped the app last time – on the CPU)" : gpuError != null ? " (the GPU refused: " + gpuError.getMessage() + ")" : "";
+        loadLog.put("ms", System.currentTimeMillis() - from);
         return loadedBackend + loadedNote;
     }
 
@@ -244,6 +326,7 @@ public class LocalLlmPlugin extends Plugin {
         worker.execute(() -> {
             try {
                 String used = loadEngine(name, backend, maxTokens, draft);
+                keep.used();
                 JSObject r = new JSObject();
                 r.put("backend", used);
                 call.resolve(r);
@@ -268,6 +351,8 @@ public class LocalLlmPlugin extends Plugin {
         r.put("loaded", loadedName);
         r.put("backend", loadedBackend);
         r.put("draft", loadedDraft);
+        if (gone != null) r.put("gone", gone);
+        if (kept != null) r.put("kept", kept);
         r.put("busy", busy);
         call.resolve(r);
     }
@@ -277,6 +362,12 @@ public class LocalLlmPlugin extends Plugin {
         String id = call.getString("id", "");
         // remembered: a request still loading or waiting its turn stops as soon as it would start
         if (!id.isEmpty()) cancelled.add(id);
+        stopReply(id);
+        call.resolve();
+    }
+
+    /** The reply being written, or only `id`. */
+    private void stopReply(String id) {
         synchronized (lock) {
             try {
                 if (busy && (id.isEmpty() || id.equals(activeId))) {
@@ -286,7 +377,6 @@ public class LocalLlmPlugin extends Plugin {
             } catch (Exception ignored) {
             }
         }
-        call.resolve();
     }
 
     private static Message toMessage(String role, String text) {
@@ -338,10 +428,12 @@ public class LocalLlmPlugin extends Plugin {
             JSONObject o = h.optJSONObject(i);
             if (o != null) history.add(new String[] { o.optString("role", "user"), o.optString("content", "") });
         }
+        queued.add(id);
         call.resolve();
         worker.execute(() -> {
             busy = true;
             activeId = id;
+            loadLog = new JSObject();
             boolean stopped = false;
             boolean loadFailed = false;
             try {
@@ -492,15 +584,18 @@ public class LocalLlmPlugin extends Plugin {
                 d.put("id", id);
                 d.put("message", e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
                 if (loadFailed) d.put("load", true);
+                tell(d);
                 notifyListeners("error", d);
             } finally {
+                queued.remove(id);
                 cancelled.remove(id);
                 busy = false;
                 activeId = "";
                 if (trimPending) {
                     trimPending = false;
-                    release();
+                    releaseForAndroid();
                 }
+                keep.used();
             }
         });
     }
@@ -529,6 +624,7 @@ public class LocalLlmPlugin extends Plugin {
             d.put("prefillTokens", bench.getLastPrefillTokenCount());
             d.put("ttft", bench.getTimeToFirstTokenInSecond());
         }
+        tell(d);
         notifyListeners("done", d);
     }
 }

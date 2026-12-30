@@ -3,6 +3,7 @@
 // app/overview-ui.js, the player app/reader-ui.js.
 import { voiceFor } from './interpreter.js';
 import { isReadable } from './readaloud.js';
+import { wordsOf } from './notices.js';
 
 export const HOSTS = ['Mia', 'Leo'];
 export const LENGTHS = [
@@ -19,7 +20,7 @@ export function chatText(messages, name = (m) => (m.role === 'user' ? 'User' : '
   return (messages || [])
     .filter((m) => isReadable(m) && !m.hidden && !m.overview)
     .map((m) => {
-      const t = String(m.content)
+      const t = wordsOf(m)
         .replace(/<think>[\s\S]*?(<\/think>|$)/gi, '')
         .replace(/```(\w*)[^\n]*\n([\s\S]*?)(```|$)/g, (x, lang, code) => (x.length < 200 ? x : `[${lang || 'code'}, ${code.split('\n').length} lines]`))
         .trim();

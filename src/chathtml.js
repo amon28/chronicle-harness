@@ -4,6 +4,7 @@
 import { withPicSlots } from './rppics.js';
 import { stripStage } from './stages.js';
 import { voiceAsText } from './voicetag.js';
+import { wordsOf } from './notices.js';
 
 const esc = (s) =>
   String(s ?? '')
@@ -44,10 +45,10 @@ export function chatHtml(conv, { title = 'Chat', user = 'User', nameOf = () => '
   const rows = [];
   let n = 0;
   for (const m of conv?.messages || []) {
-    if ((m.role !== 'user' && m.role !== 'assistant') || typeof m.content !== 'string' || !m.content.trim()) continue;
+    if ((m.role !== 'user' && m.role !== 'assistant') || typeof m.content !== 'string' || !wordsOf(m).trim()) continue;
     const who = m.role === 'user' ? user : nameOf(m);
     n += Object.values(m.pics || {}).filter((p) => p?.url).length;
-    rows.push(`<article class="${m.role}"><h2>${esc(who)}</h2>\n${messageHtml(m.content, m.role === 'assistant' ? m.pics : {})}</article>`);
+    rows.push(`<article class="${m.role}"><h2>${esc(who)}</h2>\n${messageHtml(wordsOf(m), m.role === 'assistant' ? m.pics : {})}</article>`);
   }
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">

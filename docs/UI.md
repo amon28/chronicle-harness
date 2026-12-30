@@ -48,7 +48,7 @@ Paths are under `src/app/` unless shown otherwise. `idx` is `index.html`.
 
 ### Settings (`#settings-sheet`, settings.js)
 
-Settings has a menu with search (`#set-search`; it opens the fold a setting is in), shortcuts to sheets (Mods, Scheduled tasks, Image Studio, Transcribe) and these pages:
+Settings has a menu with search (`#set-search`; it opens the fold a setting is in), shortcuts to sheets (Mods, Scheduled tasks, Image Studio, Voice Studio, Transcribe) and these pages:
 
 | Page | Holds |
 |---|---|
@@ -60,11 +60,11 @@ Settings has a menu with search (`#set-search`; it opens the fold a setting is i
 | Memory | use, learn, episodes, learn model, cross recall |
 | Tools & agent | add-ons & permissions first, then tool switches, phone, asking first, helper models; rare options in folds (`.pc-adv.set-fold`) under Fine-tuning. A new switch goes to its group; a rare one into a fold, not to the end of the page |
 | Connections | MCP, terminal, Keys for agents (`#keys-sheet`, form `#key-sheet`, keys-ui.js; also opened by an agent's request through `hooks.askAgentKey`), GitHub, OpenCode on PC, PC agents, PC files, automation |
-| Voice | read-aloud, and the talk translator's button. The engine, voice and narrator (`#vs-narrator`) are set through `setPref`; `#vs-eleven` and `#vs-neu` show with their engine; `#vs-neu-clone` opens `#clone-sheet` (clone-ui.js); `#vs-tune` holds the sliders of the voice picked (`neuTune`) |
+| Voice | first the buttons of the talk translator and live captions, then read-aloud. The engine, voice and narrator (`#vs-narrator`) are set through `setPref`; `#vs-eleven` and `#vs-neu` show with their engine; `#vs-neu-clone` opens `#clone-sheet` (clone-ui.js); `#vs-tune` holds the sliders of the voice picked (`neuTune`) |
 | Notifications | scheduled tasks, done notices, a cut-off reply going on by itself, proactive messages, quiet hours, home-screen widgets |
 | Appearance | theme, icons, accent, tint, backgrounds, text size, code display |
 | Prompts | every built-in prompt, with tabs and search |
-| Data | backup (with a tick for the picture history), Export chats… and Import chats… (`#many-sheet`), auto-backup, app lock (`#lock-box`, only on Android; the choice is kept by AppLock.java, not in the prefs), storage, error log, perf trace, usage, updates, clear all |
+| Data | in the order of use (decision 748): export backup (with a tick for the picture history), auto-backup, restore, Export chats… and Import chats… (`#many-sheet`), move to another app, app lock (`#lock-box`, only on Android; the choice is kept by AppLock.java, not in the prefs), storage, error log, perf trace, usage, updates, clear all, and last the closed box of speed switches (`#speed-box`; its rows are built when it opens, the search reads their list) |
 
 Settings opens from many places:
 - the side menu;
@@ -99,6 +99,7 @@ Settings opens from many places:
 | `#overview-sheet` | message ⋯ › Audio overview…, the file viewer, Retry under a script | what it is about, length, model, the two voices (`overviewModel`, `overviewMinutes`, `overviewVoiceA`, `overviewVoiceB`; overview-ui.js, decision 619) |
 | `#interp-sheet` (full) | the Transcribe page, Settings › Voice | the talk translator: `talkMine`, `talkTheirs`, `talkAuto`, `talkSpeak`, `talkOnline`; its model is Transcribe's `asrTrModel` (interpreter-ui.js, decision 619) |
 | `#cap-sheet` | the Transcribe page, Settings › Voice, the talk translator's options | live captions: `capModel`, `capLang`, `capDrafts`, and their translation `capTo`, `capTrModel`, `capBoth`, the text kept `capSave`; their quick-settings tile is CaptionTileService.java, what it starts with CaptionStart.java; the box over other apps is Android's own window (captions-ui.js, CaptionService.java, CaptionBox.java) |
+| `#voice-studio` | the settings menu, Settings › Voice (NeuTTS) | words said by a voice of the phone: `voiceStudio` (the draft, voice, strength, quality), the lines in `voiceLines` (store.js); it borrows `#vs-tune` and `#vs-lift` while open (voicestudio-ui.js, src/voicestudio.js, decision 664) |
 | `#od-history-sheet` | Image Studio › 🕘 History, Storage, "Pictures in this chat" › 🔍 All chats | pictures made on the phone and, once you search, those in chats (imagehistory.js, src/picfind.js) |
 | `#rules-sheet` | Roleplay presets (regex), Tools (hooks, permissions) | rules of three kinds |
 | `#pulls-sheet` | Files › Git › Pull requests (`#git-pulls`) | the open pull requests of the repository; a row → `#pull-sheet` (its page: text, checks, comments with tick boxes, `#pull-ask`, `#pull-follow`), "Open a pull request" → `#pullnew-sheet` (pulls-ui.js, decision 618) |
@@ -359,6 +360,7 @@ hand-roll the same things:
 3. **"The model" is `modelFor(conv, persona)`.** Thinking choices come from `effortOptions` / `effortFor`.
 4. **Dialogs go through choose.js. Prefs go through `setPref`.** A pref belongs in Settings, or is at least findable
    by Settings search.
+   A page starts with what is used often; a long list, or what is rarely changed, goes into a closed fold below it.
 5. **Sub-sheets stack on top of the sheet that opened them.** A sheet holding a list and an editor steps back to the
    list on Back.
 6. **Reuse the classes in §2.** Before adding a row, tab or card style, use one that exists. Use the colour tokens.

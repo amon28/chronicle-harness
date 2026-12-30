@@ -51,7 +51,8 @@ test.describe('a guard', () => {
     await expect(last(app)).toContainText('Blocked by a mod – Lock: deleting is off');
     await expect(last(app)).toContainText('failed on this one: my guard has a bug');
     await expect(last(app)).toContainText('ask2.txt'); // both written, the second without asking; the list of files ran
-    await expect(app.locator('.tool-card', { hasText: 'blocked by Lock' }).first()).toBeAttached();
+    await app.locator('.tool-group > summary').last().click(); // the cards are built when the box is opened
+    await expect(app.locator('.tool-card', { hasText: 'blocked by Lock' }).first()).toBeVisible();
     // what was allowed can be taken back
     await app.click('#grants-btn');
     await expect(app.locator('#grants-items')).toContainText('Lock: do not ask again about “writes”');
@@ -164,6 +165,165 @@ test.describe('values kept with a reply', () => {
         ),
       )
       .toBe(false);
+  });
+});
+
+test.describe('a panel that takes 0.4 s to draw', () => {
+  test.use({ appSettings: { prefs: { checkWork: false } } });
+  const WAIT = 'const slow = () => new Promise((r) => setTimeout(r, 400));\n';
+  const logs = (app, id) => app.evaluate((id) => globalThis.__ocmMods.modHost.instance(id).logs.map((x) => x.slice(9)), id);
+  const run = (app, cmd) => app.evaluate((c) => globalThis.__ocmMods.modHost.runCommand(c, '', {}, null), cmd);
+  /** Runs the command while the panel is being drawn again: right after that drawing has read the value. */
+  const meanwhile = async (app, id, cmd) => {
+    const n = (await logs(app, id)).length;
+    await run(app, 'again');
+    await expect.poll(async () => (await logs(app, id)).length, { intervals: [20] }).toBeGreaterThan(n);
+    await run(app, cmd);
+  };
+
+  test('shows a change that came from elsewhere while it was being drawn', async ({ app }) => {
+    await install(
+      app,
+      { id: 'slow', name: 'Slow', permissions: ['storage', 'panel', 'commands'] },
+      `${WAIT}mod.panel({ name: 'Purse', pin: true, render: async (about) => { const s = await mod.state.get(about); mod.log('draw'); await slow(); return 'In the purse: ' + (s ? s.gold : 0); } });
+      mod.command({ name: 'earn', run: () => mod.state.set({ gold: 6 }) });
+      mod.command({ name: 'again', run: () => mod.refresh('Purse') });`,
+    );
+    const strip = app.locator('.mod-strip');
+    await expect(strip).toContainText('In the purse: 0');
+    await meanwhile(app, 'slow', 'earn');
+    await expect(strip).toContainText('In the purse: 6', { timeout: 4000 });
+    await app.waitForTimeout(1500);
+    expect(await logs(app, 'slow')).toEqual(['draw', 'draw', 'draw']); // once more, and no more
+    // the same for its page under Mod panels
+    await app.evaluate(() => globalThis.__ocmMods.modHost.runCommand('again', '', {}, null));
+    await app.evaluate(() => document.querySelector('#cm-panels').click());
+    await app.locator('#panel-list button', { hasText: 'Purse' }).click();
+    await expect(app.locator('#panel-body')).toContainText('In the purse: 6');
+  });
+
+  test('that sets its own value at each drawing is not drawn round and round, nor are two of them', async ({ app }) => {
+    const panel = (name, end = '') => `mod.panel({ name: '${name}', pin: true, render: async (about) => { mod.log('${name}'); await slow(); const n = ((await mod.state.get()) || 0) + 1; await mod.state.set(n, about); await slow(); ${end} return '${name} ' + n; } });`;
+    await install(app, { id: 'one', name: 'One', permissions: ['storage', 'panel', 'commands'] }, `${WAIT}${panel('A', 'mod.state.set(n + 0.5);')}\nmod.command({ name: 'again', run: () => mod.refresh('A') });\nmod.command({ name: 'zero', run: () => mod.state.set(100) });`);
+    await expect(app.locator('.mod-strip')).toContainText('A 1');
+    await app.waitForTimeout(2000);
+    expect(await logs(app, 'one')).toEqual(['A']);
+    // a change from elsewhere in the middle of it: one drawing more, and it ends there
+    await meanwhile(app, 'one', 'zero');
+    await app.waitForTimeout(3500);
+    expect(await logs(app, 'one')).toEqual(['A', 'A', 'A']);
+    await install(app, { id: 'two', name: 'Two', permissions: ['storage', 'panel'] }, `${WAIT}${panel('B')}\n${panel('C')}`);
+    await expect(app.locator('.mod-strip', { hasText: /C \d/ })).toBeVisible();
+    await app.waitForTimeout(2500);
+    expect((await logs(app, 'two')).sort()).toEqual(['B', 'C']);
+  });
+
+  test('keeps what is typed in it when its own tap, or its own drawing, changed the value', async ({ app }) => {
+    await install(
+      app,
+      { id: 'form', name: 'Form', permissions: ['storage', 'panel'] },
+      `${WAIT}mod.panel({ name: 'Form', pin: true, render: async () => { mod.log('draw'); await slow(); await mod.state.set({ opened: Date.now() }); return { html: '<input id="t"><button id="b">Add</button><script>b.onclick = () => panel.call(1).then((n) => { b.textContent = "Added " + n; });</script>' }; }, onMessage: async (n) => { await slow(); await mod.state.set({ n }); await slow(); return n; } });`,
+    );
+    const page = app.frameLocator('.mod-strip .mod-page').frameLocator('iframe');
+    await page.locator('#t').fill('half a sentence');
+    await app.waitForTimeout(1200);
+    await expect(page.locator('#t')).toHaveValue('half a sentence');
+    await page.locator('#b').click();
+    await expect(page.locator('#b')).toHaveText('Added 1');
+    await app.waitForTimeout(1200);
+    await expect(page.locator('#t')).toHaveValue('half a sentence');
+    expect(await logs(app, 'form')).toEqual(['draw']);
+  });
+
+  /** A page with a text field and a button, whose onMessage is the given code; every drawing is in the log. */
+  const FORM = (onMessage, wait = '') => `mod.panel({ name: 'Form', pin: true, render: async (about) => { const v = await mod.state.get(about); mod.log('draw'); ${wait} return { html: '<input id="t"><button id="b">value ' + v + '</button><script>b.onclick = () => panel.call(1).then((n) => { b.textContent = n; });</script>' }; }, onMessage: async (n) => { ${onMessage} } });
+    mod.command({ name: 'again', run: () => mod.refresh('Form') });`;
+  const typeAndTap = async (app) => {
+    const page = app.frameLocator('.mod-strip .mod-page').frameLocator('iframe');
+    await page.locator('#t').fill('half a sentence');
+    await page.locator('#b').click();
+    return page;
+  };
+
+  test('that sets its value through the mod’s own service, or an event, is drawn once', async ({ app }) => {
+    const add = 'const add = async () => { const n = ((await mod.state.get()) || 0) + 1; await mod.state.set(n); return n; };\n';
+    const panel = (set) => `mod.panel({ name: 'Tally', pin: true, render: async () => { mod.log('draw'); ${set} return 'done'; } });`;
+    await install(app, { id: 'tally', name: 'Tally', permissions: ['storage', 'panel', 'share'] }, `${WAIT}${add}mod.provide('tally', { add });\n${panel(`let t; while (!(t = await mod.use('tally'))) await slow(); await t.add();`)}`);
+    await install(app, { id: 'other', name: 'Other', permissions: ['share'] }, `mod.on('mod:drawn', () => mod.emit('bump', 1));`);
+    await install(app, { id: 'event', name: 'Event', permissions: ['storage', 'panel', 'share'] }, `${WAIT}${add}mod.on('mod:bump', add);\n${panel(`mod.emit('drawn', 1); await slow();`)}`);
+    await expect(app.locator('.mod-strip', { hasText: 'done' })).toHaveCount(2);
+    await app.waitForTimeout(3000);
+    expect([await logs(app, 'tally'), await logs(app, 'event')]).toEqual([['draw'], ['draw']]);
+  });
+
+  test('a page that is answering your tap stays when something else changes the value meanwhile', async ({ app }) => {
+    await install(app, { id: 'ask', name: 'Ask', permissions: ['storage', 'panel', 'commands'] }, `${FORM(`await new Promise((r) => setTimeout(r, 1500)); return 'Answer ' + n;`)}\nmod.command({ name: 'earn', run: () => mod.state.set(6) });`);
+    const page = await typeAndTap(app);
+    await app.waitForTimeout(300);
+    await run(app, 'earn');
+    await expect(page.locator('#b')).toHaveText('Answer 1');
+    await expect(page.locator('#t')).toHaveValue('half a sentence');
+    expect(await logs(app, 'ask')).toEqual(['draw']);
+  });
+
+  test('a page whose tap waits for something the app cannot follow keeps what is typed', async ({ app }) => {
+    // a wait that is neither one of the app's calls nor a timer, and other calls of the mod answered meanwhile
+    const wait = `const end = Date.now() + 800; while (Date.now() < end) await new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); });`;
+    await install(app, { id: 'blob', name: 'Blob', permissions: ['storage', 'panel', 'commands'] }, `${FORM(`${wait} await mod.state.set(7); await new Promise((r) => setTimeout(r, 400)); return 'Answer ' + n;`)}\nmod.command({ name: 'look', run: () => mod.state.get().then(() => null) });`);
+    const page = await typeAndTap(app);
+    for (let i = 0; i < 5; i++) await run(app, 'look');
+    await expect(page.locator('#b')).toHaveText('Answer 1');
+    await app.waitForTimeout(800);
+    await expect(page.locator('#t')).toHaveValue('half a sentence');
+    expect(await logs(app, 'blob')).toEqual(['draw']);
+  });
+
+  test('a page whose tap waited in the mod’s own queue behind a command keeps what is typed', async ({ app }) => {
+    await install(
+      app,
+      { id: 'queue', name: 'Queue', permissions: ['storage', 'panel', 'commands'] },
+      `let line = Promise.resolve(); const inTurn = (f) => (line = line.then(f, f));
+      ${FORM(`return inTurn(async () => { const v = (await mod.state.get()) || 0; await mod.state.set(v + 1); return 'Added ' + n; });`)}
+      mod.command({ name: 'hold', run: () => inTurn(async () => { mod.log('hold'); await new Promise((r) => setTimeout(r, 1500)); await mod.state.get(); }) });`,
+    );
+    const page = app.frameLocator('.mod-strip .mod-page').frameLocator('iframe');
+    await expect(page.locator('#b')).toHaveText('value null');
+    await app.evaluate(() => void globalThis.__ocmMods.modHost.runCommand('hold', '', {}, null));
+    await expect.poll(() => logs(app, 'queue')).toContain('hold');
+    await typeAndTap(app);
+    await expect(page.locator('#b')).toHaveText('Added 1');
+    await app.waitForTimeout(800);
+    await expect(page.locator('#t')).toHaveValue('half a sentence');
+    expect(await logs(app, 'queue')).toEqual(['draw', 'hold']);
+  });
+
+  test('a tap while the page is being drawn again: the newest value is there in the end', async ({ app }) => {
+    await install(app, { id: 'both', name: 'Both', permissions: ['storage', 'panel', 'commands'] }, FORM(`await mod.state.set(n); return 'Answer ' + n;`, 'await new Promise((r) => setTimeout(r, 1000));'));
+    const page = app.frameLocator('.mod-strip .mod-page').frameLocator('iframe');
+    await expect(page.locator('#b')).toHaveText('value null');
+    await run(app, 'again');
+    await expect.poll(async () => (await logs(app, 'both')).length, { intervals: [20] }).toBe(2);
+    await page.locator('#b').click();
+    await expect(page.locator('#b')).toHaveText('value 1', { timeout: 6000 });
+    await app.waitForTimeout(1500);
+    await expect(page.locator('#b')).toHaveText('value 1');
+    expect(await logs(app, 'both')).toEqual(['draw', 'draw', 'draw']);
+  });
+
+  test('is not drawn for ever, even where the app takes its own change for another’s', async ({ app }) => {
+    // it waits for something the app cannot follow, while a timer of the mod asks the app all the time
+    await install(
+      app,
+      { id: 'mixed', name: 'Mixed', permissions: ['storage', 'panel'] },
+      `setInterval(() => mod.state.get(), 5);
+      mod.panel({ name: 'Mixed', pin: true, render: async () => { mod.log('draw'); const end = Date.now() + 100; while (Date.now() < end) await new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); }); await mod.state.set(Math.random()); await new Promise((r) => setTimeout(r, 50)); return 'done'; } });`,
+    );
+    await expect(app.locator('.mod-strip')).toContainText('done');
+    await app.waitForTimeout(5000);
+    const n = (await logs(app, 'mixed')).length;
+    expect(n).toBeLessThan(8);
+    await app.waitForTimeout(2000);
+    expect((await logs(app, 'mixed')).length).toBe(n);
   });
 });
 

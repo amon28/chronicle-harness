@@ -14,8 +14,6 @@ import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 
 /** Opens the Chub browser screen and returns what was downloaded (as base64) or the page links to import. */
@@ -24,41 +22,91 @@ public class ChubBrowserPlugin extends Plugin {
 
     /** The plugin while a browser screen is open and the app listens for items as they come (open with live: true). */
     private static volatile ChubBrowserPlugin live;
+    private static volatile ChubBrowserPlugin loaded;
 
-    /** A downloaded file, sent to the app now. false when the app is not listening (then it goes back on close). */
-    static boolean deliverFile(File f) {
+    @Override
+    public void load() {
+        loaded = this;
+    }
+
+    private CardInbox inbox() {
+        return new CardInbox(new File(getContext().getFilesDir(), "card-inbox"));
+    }
+
+    /** One item of the inbox as the page gets it: { id, at, tap, name, base64 } or { id, at, tap, link } (tap: when it was tapped, 0: not known). */
+    private JSObject item(String id) throws Exception {
+        CardInbox.Item it = CardInbox.item(id);
+        if (it == null) throw new Exception("no such download");
+        byte[] b = inbox().read(id);
+        JSObject o = new JSObject();
+        o.put("id", id);
+        o.put("at", it.at);
+        o.put("tap", it.tap);
+        if (it.link) o.put("link", new String(b, java.nio.charset.StandardCharsets.UTF_8));
+        else {
+            o.put("name", it.name);
+            o.put("base64", Base64.encodeToString(b, Base64.NO_WRAP));
+        }
+        return o;
+    }
+
+    /** Something that lies in the inbox, sent to the app now. false when the app is not listening (then it goes back on close). */
+    static boolean deliver(String id) {
         ChubBrowserPlugin p = live;
         if (p == null) return false;
         try {
-            JSObject o = new JSObject();
-            o.put("name", f.getName().replaceFirst("^\\d+-", ""));
-            o.put("base64", Base64.encodeToString(readAll(f), Base64.NO_WRAP));
-            p.notifyListeners("item", o);
-            f.delete();
-            return true;
+            p.notifyListeners("item", p.item(id));
+            return true; // it stays in the inbox until the app says it is stored (decision 746)
         } catch (Exception e) {
             return false;
         }
     }
 
-    /** A character page to import, sent to the app now. */
-    static boolean deliverLink(String url) {
-        ChubBrowserPlugin p = live;
-        if (p == null) return false;
-        JSObject o = new JSObject();
-        o.put("link", url);
-        p.notifyListeners("item", o);
-        return true;
+    /** A download that ended after its screen was closed lies in the inbox. */
+    static void late() {
+        ChubBrowserPlugin p = loaded;
+        if (p != null) p.notifyListeners("left", new JSObject());
     }
 
-    private static byte[] readAll(File f) throws Exception {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        try (FileInputStream in = new FileInputStream(f)) {
-            byte[] buf = new byte[32768];
-            int n;
-            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+    /** What came in and was never stored: { items: [{ id, at, name | link }] }, without the files themselves. */
+    @PluginMethod
+    public void pending(PluginCall call) {
+        JSArray items = new JSArray();
+        for (CardInbox.Item it : inbox().left()) {
+            try {
+                JSObject o;
+                if (it.link) o = item(it.id);
+                else {
+                    o = new JSObject();
+                    o.put("id", it.id);
+                    o.put("at", it.at);
+                    o.put("tap", it.tap);
+                    o.put("name", it.name);
+                }
+                items.put(o);
+            } catch (Exception ignored) {
+            }
         }
-        return out.toByteArray();
+        JSObject r = new JSObject();
+        r.put("items", items);
+        call.resolve(r);
+    }
+
+    @PluginMethod
+    public void read(PluginCall call) {
+        try {
+            inbox().tried(call.getString("id", "")); // (only what is left over comes this way; asking what is there does not count)
+            call.resolve(item(call.getString("id", "")));
+        } catch (Exception e) {
+            call.reject("That download is gone");
+        }
+    }
+
+    /** Stored, or answered: the inbox need not keep it. */
+    @PluginMethod
+    public void done(PluginCall call) {
+        inbox().done(call.getString("id", ""));
+        call.resolve();
     }
 
     /** The app's answer about an item (imported, failed), shown in the open browser screen's message bar. */
@@ -87,26 +135,13 @@ public class ChubBrowserPlugin extends Plugin {
         JSArray items = new JSArray();
         Intent d = result.getData();
         if (d != null) {
-            ArrayList<String> files = d.getStringArrayListExtra("files");
-            if (files != null) {
-                for (String path : files) {
+            ArrayList<String> ids = d.getStringArrayListExtra("items");
+            if (ids != null) {
+                for (String id : ids) {
                     try {
-                        File f = new File(path);
-                        JSObject o = new JSObject();
-                        o.put("name", f.getName().replaceFirst("^\\d+-", ""));
-                        o.put("base64", Base64.encodeToString(readAll(f), Base64.NO_WRAP));
-                        items.put(o);
-                        f.delete();
+                        items.put(item(id));
                     } catch (Exception ignored) {
                     }
-                }
-            }
-            ArrayList<String> links = d.getStringArrayListExtra("links");
-            if (links != null) {
-                for (String l : links) {
-                    JSObject o = new JSObject();
-                    o.put("link", l);
-                    items.put(o);
                 }
             }
         }

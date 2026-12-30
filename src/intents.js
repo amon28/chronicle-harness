@@ -128,7 +128,8 @@ export function buildIntent(a, opts = {}) {
     case 'timer': {
       const sec = Number(a.seconds);
       if (!Number.isInteger(sec) || sec < 1 || sec > 86400) throw new Error('timer needs seconds, 1 to 86400');
-      const fmt = sec >= 3600 ? `${Math.floor(sec / 3600)} h ${Math.round((sec % 3600) / 60)} min` : sec >= 60 ? `${Math.floor(sec / 60)} min${sec % 60 ? ` ${sec % 60} s` : ''}` : `${sec} s`;
+      const mins = Math.round(sec / 60); // rounded first: 1:59:30 read "1 h 60 min" (decision 709)
+      const fmt = sec >= 3600 ? `${Math.floor(mins / 60)} h${mins % 60 ? ` ${mins % 60} min` : ''}` : sec >= 60 ? `${Math.floor(sec / 60)} min${sec % 60 ? ` ${sec % 60} s` : ''}` : `${sec} s`;
       return { intent: { action: 'android.intent.action.SET_TIMER', extras: { 'android.intent.extra.alarm.LENGTH': sec, ...(a.title ? { 'android.intent.extra.alarm.MESSAGE': text(a.title, 100) } : {}) } }, summary: `Start a ${fmt} timer${a.title ? ` (“${text(a.title, 60)}”)` : ''}?` };
     }
     case 'share': {

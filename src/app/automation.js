@@ -5,9 +5,11 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 import { $, el, hooks, personaById, state, toast, uid } from './core.js';
 import { saveSettings } from '../store.js';
 import { newChat, openDrawer, openSheet } from './chatlist.js';
+import { sideFor } from './extras.js';
 import { setChatPersona } from './render.js';
 import { autoGrow, input, send } from './engine.js';
-import { askText } from './choose.js';
+import { askText, confirmSheet } from './choose.js';
+import { wordsOf } from '../notices.js';
 
 const Automation = globalThis.__ocmAutomation || (Capacitor.isNativePlatform() ? registerPlugin('Automation') : null);
 const callers = () => (state.settings.automation ||= []);
@@ -44,12 +46,12 @@ hooks.automationRun = async (u) => {
   }
   document.querySelectorAll('.sheet.open').forEach((x) => openSheet('#' + x.id, false));
   openDrawer(false);
-  newChat();
+  const pid = u.searchParams.get('persona');
+  newChat({ side: sideFor(pid) });
   const conv = state.current;
   delete conv.permMode; // another app started this run, nobody is here: the default ⚡ Bypass for new chats is not for it
   conv.title = `🤖 ${caller.name}: ${(prompt || recipe).slice(0, 40)}`;
   conv.automation = { caller: caller.name, at: Date.now() };
-  const pid = u.searchParams.get('persona');
   if (pid && personaById(pid)) setChatPersona(pid);
   saveSettings(state.settings);
   try {
@@ -58,13 +60,14 @@ hooks.automationRun = async (u) => {
       const ok = await hooks.runRecipe(conv, recipe, u.searchParams.get('args') || '');
       if (!ok) throw new Error(`The recipe ${recipe} stopped`);
     } else {
+      hooks.putAside?.(); // what you had typed waits for your next new chat
       input.value = prompt;
       autoGrow();
       send();
     }
     const last = await finished(conv, from);
     if (last.error) throw new Error(String(last.error).split('\n')[0]);
-    back({ ok: true, text: last.content || '', chat: conv.id });
+    back({ ok: true, text: wordsOf(last), chat: conv.id });
   } catch (e) {
     back({ ok: false, error: e.message, chat: conv.id });
   }
@@ -84,7 +87,8 @@ function renderCallers() {
     const copy = el('button', 'act', 'Copy link');
     copy.onclick = () => navigator.clipboard?.writeText(`chronicle://run?token=${c.token}&prompt=`).then(() => toast('Copied – add your prompt after prompt=')).catch(() => toast(link));
     const rm = el('button', 'act', 'Revoke');
-    rm.onclick = () => {
+    rm.onclick = async () => {
+      if (!(await confirmSheet(`Revoke “${c.name}”?`, 'Its link stops working at once. To let it in again you add it anew and copy the new link into it.', 'Revoke'))) return;
       state.settings.automation = callers().filter((x) => x !== c);
       saveSettings(state.settings);
       renderCallers();

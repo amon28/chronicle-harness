@@ -1,5 +1,6 @@
 import { test, expect, send } from './helpers.js';
 import { fileURLToPath } from 'node:url';
+import { IMAGE_MODELS } from '../../src/ondevice.js';
 
 const openStorage = async (app) => {
   await app.click('#menu-btn');
@@ -151,7 +152,7 @@ test('moving picked things to a folder, and a deleted chat takes its Claude Code
     };
     globalThis.__ocmPhoneFolder = {
       pick: async () => ({ uri: 'content://sdcard/tree/Backup', name: 'Backup' }),
-      write: async ({ uri, path, base64, append }) => (st.written.push({ uri, path, text: atob(base64), append: !!append }), { name: path.split('/').pop() }),
+      write: async ({ uri, path, base64, append, size }) => (st.written.push({ uri, path, text: atob(base64), append: !!append, size }), { name: path.split('/').pop() }),
       remove: async () => ({}),
     };
   });
@@ -196,7 +197,8 @@ test('moving picked things to a folder, and a deleted chat takes its Claude Code
   const file = st.written.find((w) => /^Chronicle\/Chats\/.+\.chronicle\.json$/.test(w.path));
   expect(file).toBeTruthy();
   expect(file.text).toContain('A message worth keeping');
-  await expect(page.locator('summary', { hasText: 'Chats (0)' })).toBeVisible();
+  expect(file.size).toBe(file.text.length); // half of it, when the app is closed, is known for half
+  await expect(page.locator('summary', { hasText: 'Chats (0)' })).toHaveCount(1); // (the open chat is gone: Settings may be shut by now)
   // the chat's own Claude Code folder went with it
   const id = chatId || (await app.evaluate(() => null));
   if (id) expect(st.removed).toContainEqual(['claude', `-chats-${id.replace(/[^a-zA-Z0-9]/g, '-')}`]);
@@ -290,6 +292,47 @@ test.describe('chats that work in a workspace of your own', () => {
     }));
     expect(ids).toContain(id);
   });
+});
+
+// it said "Deleted" while the phone's side went on downloading into a file that was gone
+test('a model still being downloaded stays, and why is said', async ({ app }) => {
+  const DIT = IMAGE_MODELS.find((x) => x.files); // a model of several files: its folder has a row while they come in
+  await app.addInitScript((dit) => {
+    const GB = 1024 ** 3;
+    const st = (globalThis.__stg = { removed: [] });
+    globalThis.__ocmModelStore = {
+      list: async () => ({ models: [] }),
+      // as ModelStorePlugin.remove does
+      remove: async ({ name }) => {
+        if (name === 'run.gguf' || name === dit) throw new Error('it is still being downloaded');
+        st.removed.push(name);
+      },
+      temp: async () => ({ bytes: 0, items: [] }),
+      device: async () => ({}),
+      addListener: async () => ({ remove() {} }),
+      usage: async () => ({
+        total: 30 * GB,
+        free: 12 * GB,
+        linux: { installed: false },
+        areas: { models: [{ name: 'run.gguf.part', bytes: GB }, { name: 'half.gguf.part', bytes: GB }, { name: dit, bytes: GB, folder: true }], cache: [], other: [], claude: [], chatFolders: [] },
+      }),
+    };
+  }, DIT.file || DIT.id);
+  await app.reload();
+  await app.waitForSelector('body[data-ready="1"]');
+  await openStorage(app);
+  const line = (text) => app.locator('.set-page[data-page="storage"] .storage-row', { hasText: text });
+  await expect(line('run.gguf')).toBeVisible();
+  await app.evaluate(() => document.querySelectorAll('.set-page[data-page="storage"] .storage-group').forEach((x) => (x.open = true)));
+  for (const n of ['run.gguf', 'half.gguf', DIT.name]) await line(n).locator('input').check();
+  app.on('dialog', (d) => d.accept());
+  await app.click('#stg-delete');
+  await expect(app.locator('body')).toContainText('Deleted 1 of 3');
+  await expect(app.locator('body')).toContainText('it is still being downloaded');
+  await expect(line('half.gguf')).toHaveCount(0);
+  await expect(line('run.gguf')).toBeVisible();
+  await expect(line(DIT.name)).toBeVisible();
+  expect(await app.evaluate(() => globalThis.__stg.removed)).toEqual(['half.gguf']);
 });
 
 // decision 625: Antigravity and Codex were counted in "Your files in Linux's home folder"

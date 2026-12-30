@@ -14,6 +14,7 @@
 // Pure: the commands are text, run by the caller in the Claude Code shell; tests run them with a real sh.
 import { SKILL_NAME, withNewer } from './skills.js';
 import { sha256Hex } from './hash.js';
+import { b64FromBytes } from './bytes64.js';
 
 export const SKILLS_DIR = '/root/.claude/skills';
 export const AGENTS_SKILLS_DIR = '/root/.agents/skills'; // Codex and Antigravity (decision 643)
@@ -22,12 +23,7 @@ export const MARKER = '.chronicle-skill';
 const MAX_CMD = 400000; // bytes of file text per write command (the shell reads the command from a pipe, no ARG_MAX)
 const MAX_DESC = 1024;
 
-const b64 = (s) => {
-  const bytes = new TextEncoder().encode(String(s));
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
-};
+const b64 = (s) => b64FromBytes(new TextEncoder().encode(String(s)));
 const q = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 
 /** A skill file's path inside its folder, or null when it cannot be written safely (absolute, .., our marker…). */

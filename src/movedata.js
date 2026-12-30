@@ -2,6 +2,7 @@
 // what an ordinary backup leaves out: each chat's git history and search index (IndexedDB), and the app's own
 // lists kept on this phone (usage history, learned model abilities). The Linux home folder (/root) goes as a second
 // file, a .tar.gz packed inside Linux – without Claude Code's sign-in, which never leaves Linux (decision 167).
+import { b64FromBytes as bytesToB64 } from './bytes64.js';
 
 /** Values with bytes, Maps and Sets as JSON (git objects are bytes). */
 export function encodeValue(v) {
@@ -27,11 +28,6 @@ export function decodeValue(text) {
     return x;
   });
 }
-function bytesToB64(u) {
-  let s = '';
-  for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode.apply(null, u.subarray(i, i + 32768));
-  return btoa(s);
-}
 function b64ToBytes(b) {
   const s = atob(b);
   const u = new Uint8Array(s.length);
@@ -39,8 +35,8 @@ function b64ToBytes(b) {
   return u;
 }
 
-/** The app's own lists kept on this phone (localStorage): what is worth moving – not caches, logs or flags. */
-const LOCAL_SKIP = /^ocm\.(settings|settingsInIdb|cache\.|errlog|mcpTools|modeljobs|wsSummary)/;
+/** The app's own lists kept on this phone (localStorage): what is worth moving – not caches, logs or flags, nor which backups in the folder are whole (backupmarks.js) or which went to a computer (pcbackup.js). */
+const LOCAL_SKIP = /^ocm\.(settings|settingsInIdb|backupMarks|backupPc|cache\.|errlog|modellog|mcpTools|modeljobs|wsSummary)/;
 export function localEntries(ls = globalThis.localStorage) {
   const out = {};
   try {
@@ -83,19 +79,20 @@ const q = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 export function packHomeCmd({ home = '/root', dir = MOVE_DIR } = {}) {
   const ex = HOME_EXCLUDES.map((e) => `--exclude=${q(e)}`).join(' ');
   return [
-    `D=${q(dir)}; H=${q(home)}; mkdir -p "$D"; rm -f "$D/home.exit" "$D/linux-home.tar.gz"`,
+    `D=${q(dir)}; H=${q(home)}; mkdir -p "$D"; rm -f "$D/home.exit" "$D/pid" "$D/linux-home.tar.gz"`,
     // GNU tar exits 1 when a file changed while it was read (a log being written): the file is still good. A file
     // that cannot be read at all (a broken link loop) is skipped and named in the log, not a reason to give up on
     // the whole home folder (--ignore-failed-read; GNU tar only – busybox tar has no such option)
-    `setsid nohup sh -c 'cd "$1" && F=""; tar --version 2>/dev/null | grep -q GNU && F="--ignore-failed-read --warning=no-file-changed"; tar -czpf "$0/linux-home.tar.gz" $F ${ex.replace(/'/g, "'\\''")} . ; echo $? > "$0/home.exit"' "$D" "$H" > "$D/home.log" 2>&1 < /dev/null &`,
+    // (a packing that failed leaves nothing: on a full phone there was no room to write that it had ended)
+    `setsid nohup sh -c 'echo $$ > "$0/pid"; cd "$1" && F=""; tar --version 2>/dev/null | grep -q GNU && F="--ignore-failed-read --warning=no-file-changed"; tar -czpf "$0/linux-home.tar.gz" $F ${ex.replace(/'/g, "'\\''")} . ; r=$?; [ $r -gt 1 ] && rm -f "$0/linux-home.tar.gz"; echo $r > "$0/home.exit"' "$D" "$H" > "$D/home.log" 2>&1 < /dev/null &`,
     'echo "@@STARTED"',
   ].join('\n');
 }
 /** Unpack a home archive into /root in the background. */
 export function unpackHomeCmd(file = HOME_TAR, { home = '/root', dir = MOVE_DIR } = {}) {
   return [
-    `D=${q(dir)}; mkdir -p "$D"; rm -f "$D/home.exit"`,
-    `setsid nohup sh -c 'cd "$2" && tar -xzpf "$1" --no-same-owner ; r=$?; rm -f "$1"; echo $r > "$0/home.exit"' "$D" ${q(file)} ${q(home)} > "$D/home.log" 2>&1 < /dev/null &`,
+    `D=${q(dir)}; mkdir -p "$D"; rm -f "$D/home.exit" "$D/pid"`,
+    `setsid nohup sh -c 'echo $$ > "$0/pid"; cd "$2" && tar -xzpf "$1" --no-same-owner ; r=$?; rm -f "$1"; echo $r > "$0/home.exit"' "$D" ${q(file)} ${q(home)} > "$D/home.log" 2>&1 < /dev/null &`,
     'echo "@@STARTED"',
   ].join('\n');
 }
@@ -103,8 +100,12 @@ export function unpackHomeCmd(file = HOME_TAR, { home = '/root', dir = MOVE_DIR 
 export function homeStatusCmd({ dir = MOVE_DIR } = {}) {
   return [
     `D=${q(dir)}`,
+    // before the size: when it ends in between, the size would be the one of before
+    'E=; [ -s "$D/home.exit" ] && E=$(cat "$D/home.exit")',
+    // it never says its end: Android stopped it, or the disk is so full that not even this could be written (decision 717)
+    'P=$(cat "$D/pid" 2>/dev/null); if [ -z "$E" ] && [ -n "$P" ] && ! kill -0 "$P" 2>/dev/null; then E=$(cat "$D/home.exit" 2>/dev/null); [ -n "$E" ] || { [ -f "$D/home.exit" ] && E=228 || E=137; }; fi',
     'S=$(wc -c < "$D/linux-home.tar.gz" 2>/dev/null || echo 0)',
-    'if [ -f "$D/home.exit" ]; then echo "@@EXIT $(cat "$D/home.exit") $S"; echo "@@SKIPPED $(grep -c "Cannot" "$D/home.log" 2>/dev/null)"; grep "Cannot" "$D/home.log" 2>/dev/null | head -n 5; tail -n 5 "$D/home.log" 2>/dev/null | grep -v "Cannot"; else echo "@@RUN $S"; fi; true',
+    'if [ -n "$E" ]; then echo "@@EXIT $E $S"; echo "@@SKIPPED $(grep -c "Cannot" "$D/home.log" 2>/dev/null)"; grep "Cannot" "$D/home.log" 2>/dev/null | head -n 5; tail -n 5 "$D/home.log" 2>/dev/null | grep -v "Cannot"; else echo "@@RUN $S"; fi; true',
   ].join('\n');
 }
 /** → { done, ok, bytes, skipped (files that could not be read and were left out), skippedNames, log } */
@@ -113,9 +114,9 @@ export function parseHomeStatus(out) {
   const ex = /@@EXIT (\d+) (\d+)/.exec(t);
   if (ex) {
     const lines = t.split('\n').slice(1).filter((l) => !/^@@SKIPPED/.test(l));
+    const why = { 137: 'Android stopped it. Keep the app open and try again', 228: 'there is not enough free space on the phone' }[ex[1]];
     const skippedNames = lines.map((l) => /^tar: (?:\.\/)?(.+?): Cannot /.exec(l)?.[1]).filter(Boolean);
-    return { done: true, ok: Number(ex[1]) <= 1, bytes: Number(ex[2]), skipped: Number(/@@SKIPPED (\d+)/.exec(t)?.[1] || 0), skippedNames, log: lines.join('\n').trim().slice(-600) };
+    return { done: true, ok: Number(ex[1]) <= 1, bytes: Number(ex[2]), skipped: Number(/@@SKIPPED (\d+)/.exec(t)?.[1] || 0), skippedNames, log: why || lines.join('\n').trim().slice(-600) };
   }
   return { done: false, ok: false, bytes: Number(/@@RUN (\d+)/.exec(t)?.[1] || 0), log: '' };
 }
-export const cleanHomeCmd = () => `rm -rf ${q(MOVE_DIR)}`;

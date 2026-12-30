@@ -9,8 +9,9 @@ import { isErrorText, logError } from '../errorlog.js';
 import { setRpGlobal } from '../memory.js';
 import { lockNameOf } from '../chatlock.js';
 import { canSpeak } from '../speech.js';
-import { loadSettings, saveSettings, cache, setSaveErrorHandler, setSecretsLostHandler } from '../store.js';
-import { renderMarkdown as mdRender, tappedPics } from '../markdown.js';
+import { loadSettings, saveSettings, settingsBack, cache, setSaveErrorHandler, setSecretsLostHandler } from '../store.js';
+import { onRoom } from '../freeroom.js';
+import { drawnMath, renderMarkdown as mdRender, tappedPics } from '../markdown.js';
 import { ensureSnippets } from '../snippets.js';
 import { cardPrompt } from '../cards.js';
 import { addNewBuiltins, ensurePersonas } from '../personas.js';
@@ -25,9 +26,10 @@ const canUseDevice = () => !!globalThis.__ocmDevice || Capacitor.isNativePlatfor
 const canUsePhoneCtl = () => !!globalThis.__ocmPhone || Capacitor.isNativePlatform();
 import { canControlBrowser } from '../browsercontrol.js';
 import { canUseShell } from '../shell.js';
-import { applyToolset, personaToolset } from '../toolset.js';
+import { TOOL_GROUPS, applyToolset, personaToolset } from '../toolset.js';
 import { privateFlags } from '../private.js';
 import { pcList } from '../pcfiles.js';
+import { textCache } from '../textcache.js';
 /** notifications, texts & calls, place triggers: each on Android (or with its test stand-in) and switched on. */
 const privateOn = () => privateFlags(state.settings, { notify: !!globalThis.__ocmNotify || Capacitor.isNativePlatform(), messages: !!globalThis.__ocmMessages || Capacitor.isNativePlatform(), geofence: !!globalThis.__ocmGeofence || Capacitor.isNativePlatform() });
 
@@ -137,11 +139,26 @@ const toolsOn = (conv = state.current) => conv?.tools ?? chatPersona(conv)?.tool
 /** A persona's tools: from its tool kits when it has any (decision 453), else its own groups and single picks. */
 const personaTools = (p) => personaToolset(p, state.settings.toolKits);
 const enabledTools = (conv = state.current) => applyToolset(enabledToolsAll(conv), personaTools(chatPersona(conv)).toolset);
+// the switches of the groups in Settings (decision 699)
+const GROUP_PREFS = { web: 'toolWeb', python: 'toolPython', shell: 'toolShell', browser: 'toolBrowser', preview: 'toolPreview', image: 'toolImage', delegate: 'toolDelegate', creator: 'toolCreate', phone: 'toolPhone', intents: 'toolIntents', device: 'toolDevice', phonectl: 'toolPhoneCtl' };
+/** Which tool groups YOU switched off for this chat: in its persona, or in Settings – not what is only not set up (no computer, no picture model). */
+function groupsOff(conv = state.current) {
+  const all = enabledToolsAll(conv);
+  const p = chatPersona(conv);
+  const t = personaTools(p);
+  const there = (k) => (k === 'mcp' ? state.settings.mcpServers.some((s) => s.enabled !== false) : k === 'mods' ? !!state.settings.mods?.length : Array.isArray(all[k]) ? all[k].length : all[k]);
+  return {
+    name: p?.name || '',
+    kits: !!t.kits.length,
+    persona: TOOL_GROUPS.map(([k]) => k).filter((k) => t.toolset?.[k] === false && there(k)),
+    settings: [...Object.keys(GROUP_PREFS).filter((k) => !all[k] && !pref(GROUP_PREFS[k])), ...(all.private ? [] : ['private'])],
+  };
+}
 const enabledToolsAll = (conv = state.current) => ({ web: pref('toolWeb'), python: pref('toolPython'), files: true, phone: canUsePhoneFolder() && pref('toolPhone'), pc: pcList(state.settings).length ? pcList(state.settings) : false, intents: canOpenApps() && pref('toolIntents'), voice: canSpeak() && pref('voiceClips'), device: canUseDevice() && pref('toolDevice'), phonectl: canUsePhoneCtl() && pref('toolPhoneCtl'), private: privateOn(), skills: (state.settings.agentSkills || []).filter((k) => k.enabled !== false), delegate: pref('toolDelegate'), helperCopies: pref('toolDelegate') && pref('helperCopies'), creator: pref('toolCreate'), browser: canControlBrowser() && pref('toolBrowser'), shell: canUseShell() && pref('toolShell'), preview: canControlBrowser() && pref('toolPreview'), modAuthor: !!(pref('modTools') || chatPersona(conv)?.modTools), autonomy: true, memoryTool: memoryOn(conv), goal: conv?.goal || null, planMode: !!conv?.planMode, plan: conv?.plan || null, advisor: !!pref('advisorModel') && (state.models.some((m) => m.id === pref('advisorModel')) || (isCcModel(pref('advisorModel')) && !!hooks.ccJobModels?.().length)), claudecode: (pref('toolClaudeCode') && hooks.ccTaskInfo?.(conv)) || false, ...Object.fromEntries(PHONE_AGENTS.map((a) => [a.tool, (pref(a.prefs.tool) && hooks.phoneAgents?.[a.id]?.taskInfo(conv)) || false])), image: pref('toolImage') !== false && !!hooks.canMakeImage?.() && (hooks.imageChoices?.() || true) });
 
 // ---------- preferences ----------
 const pref = (k) => state.settings.prefs?.[k] ?? PREF_DEFAULTS[k];
-const PREF_DEFAULTS = { neuTune: {}, neuLift: {}, neuAct: true, capModel: '', capLang: '', capDrafts: true, capTo: '', capTrModel: '', capBoth: false, capSave: false, sendGuard: true, helperCopies: false, voiceProgress: false, voiceWork: false, showAgyUsage: true, agyJobs: false, agySysPersona: false, agyCompactAt: '', codexCompactAt: 0, codexMemories: false, showCodexUsage: true, codexJobs: false, codeCheck: true, ciFollow: true, voicePause: '1800', elevenModel: '', voiceClips: false, rpAboutYou: false, livingEvery: '4', ccIdleAgent: true, ccIdleRp: false, thinking: 'stream', compactStyle: 'both', checkWork: true, shellGuard: true, bypassDefault: false, advisorModel: '', textSize: 'm', enterSends: false, showStats: true, showTimes: true, updateCheck: true, notifyDone: true, autoResume: true, proactive: false, proactiveCap: 3, quietFrom: '22:00', quietTo: '08:00', autoContinue: true, ttsAuto: false, ttsDialogue: true, ttsSkipActions: false, ttsRate: 1, ttsEngine: '', ttsVoice: '', episodes: true, episodeEvery: 16, highlight: true, useMemory: true, learn: true, learnEvery: 3, crossRecall: false, learnModel: 'auto', tools: true, toolWeb: true, toolPython: true, maxSteps: 20, wrapUp: true, leanTools: 'auto', pyTimeout: 120, codeCollapse: 20, codeWrap: false, searchProvider: 'auto', autoTitle: true, autoCompact: true, compactAt: 0.8, outputStyle: 'default', showGoUsage: true, showClaudeUsage: true, perfTrace: false, memLimit: 12, smartMemory: false, toolPhone: true, toolIntents: true, toolDevice: true, toolPhoneCtl: true, modTools: false, fallbackModel: '', toolDelegate: true, toolClaudeCode: false, lazyTools: true, toolCreate: true, toolImage: true, dailyBudgetM: 0, toolBrowser: false, tracker: false, trackerFields: '', autoTurns: '10', suggestNext: false, livingLore: false, toolShell: false, toolPreview: true, helperModel: 'auto', agentMode: 'ask', ctxLimitRp: 0, ctxLimitOther: 0, storyMemory: true, storyEvery: 16, storyModel: 'auto', userName: '', theme: 'system', iconPack: 'line', accent: '', toolsRp: false, mode: 'chat', rpColors: true, rpAction: '', rpQuote: '', tint: true, chatBg: 'none', rpBg: 'none', bgDim: 72, rpImpersonate: '', rpNames: false, rpNoEmoji: false, rpChoices: false, rpPics: 'tap', webPics: 'show', rpPortraits: 'avatar', ccRpRepeat: '10', asrLang: '', asrModel: '', asrTimes: false, asrTo: 'English', asrTrModel: '', asrKind: 'talk', asrWords: '', asrBackend: 'cpu', asrBackendLlama: 'cpu', asrBackendNpu: 'npu', rpPrefill: '', rpNote: '', rpNoteDepth: 4, rpNoteRole: 'system', rpTrim: false, rpFixMarks: true, rpLore: true, rpRecall: true, shotHours: 24, rpNameLinks: true, autoResumeAgents: false, ttsNarrator: null, continueCut: false, cardsRemind: '', councilModels: [], councilJudge: '', recapModel: '', talkMine: '', talkTheirs: 'Spanish', talkAuto: false, talkSpeak: true, talkOnline: false, overviewModel: '', overviewMinutes: 5, overviewVoiceA: null, overviewVoiceB: null };
+const PREF_DEFAULTS = { voiceStudio: null, neuTune: {}, neuLift: {}, neuAct: true, capModel: '', capLang: '', capDrafts: true, capTo: '', capTrModel: '', capBoth: false, capSave: false, sendGuard: true, helperCopies: false, voiceProgress: false, voiceWork: false, showAgyUsage: true, agyJobs: false, agySysPersona: false, agyCompactAt: '', codexCompactAt: 0, codexMemories: false, showCodexUsage: true, codexJobs: false, codeCheck: true, ciFollow: true, voicePause: '1800', elevenModel: '', voiceClips: false, rpAboutYou: false, livingEvery: '4', ccIdleAgent: true, ccIdleRp: false, thinking: 'stream', compactStyle: 'both', checkWork: true, shellGuard: true, bypassDefault: false, advisorModel: '', textSize: 'm', enterSends: false, showStats: true, showTimes: true, updateCheck: true, notifyDone: true, autoResume: true, proactive: false, proactiveCap: 3, quietFrom: '22:00', quietTo: '08:00', autoContinue: true, ttsAuto: false, ttsDialogue: true, ttsSkipActions: false, ttsRate: 1, ttsEngine: '', ttsVoice: '', episodes: true, episodeEvery: 16, highlight: true, useMemory: true, learn: true, learnEvery: 3, crossRecall: false, learnModel: 'auto', tools: true, toolWeb: true, toolPython: true, maxSteps: 20, wrapUp: true, leanTools: 'auto', pyTimeout: 120, codeCollapse: 20, codeWrap: false, searchProvider: 'auto', autoTitle: true, autoCompact: true, compactAt: 0.8, outputStyle: 'default', showGoUsage: true, showClaudeUsage: true, perfTrace: false, memLimit: 12, smartMemory: false, toolPhone: true, toolIntents: true, toolDevice: true, toolPhoneCtl: true, modTools: false, fallbackModel: '', toolDelegate: true, toolClaudeCode: false, lazyTools: true, toolCreate: true, toolImage: true, dailyBudgetM: 0, toolBrowser: false, tracker: false, trackerFields: '', autoTurns: '10', suggestNext: false, livingLore: false, toolShell: false, toolPreview: true, helperModel: 'auto', agentMode: 'ask', ctxLimitRp: 0, ctxLimitOther: 0, storyMemory: true, storyEvery: 16, storyModel: 'auto', userName: '', theme: 'system', iconPack: 'line', accent: '', toolsRp: false, mode: 'chat', rpColors: true, rpAction: '', rpQuote: '', tint: true, chatBg: 'none', rpBg: 'none', bgDim: 72, rpImpersonate: '', rpNames: false, rpNoEmoji: false, rpChoices: false, rpPics: 'tap', rpPicEvery: 'fit', webPics: 'show', rpPortraits: 'avatar', ccRpRepeat: '10', asrLang: '', asrModel: '', asrTimes: false, asrTo: 'English', asrTrModel: '', asrKind: 'talk', asrWords: '', asrBackend: 'cpu', asrBackendLlama: 'cpu', asrBackendNpu: 'npu', rpPrefill: '', rpNote: '', rpNoteDepth: 4, rpNoteRole: 'system', rpTrim: false, rpFixMarks: true, rpLore: true, rpRecall: true, shotHours: 24, rpNameLinks: true, autoResumeAgents: false, ttsNarrator: null, continueCut: false, keepAwake: true, cardsRemind: '', councilModels: [], councilJudge: '', recapModel: '', talkMine: '', talkTheirs: 'Spanish', talkAuto: false, talkSpeak: true, talkOnline: false, overviewModel: '', overviewMinutes: 5, overviewVoiceA: null, overviewVoiceB: null };
 // The roleplay colours were stored even when never changed (the Settings form saves every field), as the dark theme's
 // values – on the light theme those are unreadable (2.4:1 and 1.8:1). Those two values count as "not picked".
 const OLD_RP_DEFAULTS = { rpAction: '#9aa4b2', rpQuote: '#f0b35a' };
@@ -224,6 +241,11 @@ const defaultPersona = () => (appMode === 'rp' ? defaultRpPersona() : defaultCha
 const chatPersona = (conv = state.current) => personaById(conv?.personaId) || defaultPersona();
 const isGroup = (conv = state.current) => !!conv?.group?.members?.length;
 const groupMembers = (conv = state.current) => (conv?.group?.members || []).map(personaById).filter(Boolean);
+/** Someone who spoke in a group and was deleted since: their words are nobody else's (decision 730: the group's first member's, on screen and in the story's summary). */
+const GONE = { name: 'Someone', avatar: { emoji: '👤', bg: '#64748b' } };
+/** Who said this reply: { name, avatar… } – the chat's persona when it does not say. */
+const speakerIn = (conv, m) => personaById(m?.personaId) || (isGroup(conv) && m?.personaId ? GONE : chatPersona(conv));
+const saidBy = (conv, m) => speakerIn(conv, m)?.name || 'Assistant';
 /** The character card as used in this chat: the persona's card with this chat's own overrides on top. */
 const cardFor = (p, conv = state.current) => {
   const base = p?.card || {};
@@ -234,13 +256,39 @@ const chatPrompt = (conv = state.current) => (conv?.systemPrompt != null ? conv.
 
 // a failed save (storage full, IndexedDB unavailable) must never be silent
 let saveErrShown = 0;
-setSecretsLostHandler(() => setTimeout(() => toast('🔑 Your saved API keys could not be unlocked on this device (e.g. after restoring to a new phone). Please enter them again in Settings.', 8000), 1500));
-setSaveErrorHandler((e) => {
-  if (Date.now() - saveErrShown < 10000) return;
+let fullSaid = false;
+/** Your settings are in the database, but this start could not read them (decision 760): once more, by itself, then said. */
+function unreadSettings({ shut }) {
+  try {
+    if (!shut && !sessionStorage.getItem('ocm_unread')) {
+      sessionStorage.setItem('ocm_unread', '1');
+      return location.reload();
+    }
+  } catch {
+    /* no storage: said */
+  }
+  if (Date.now() - saveErrShown < 60000) return;
   saveErrShown = Date.now();
+  const text = shut ? 'Your settings cannot be read right now, so the app looks new. They are still there, and come back at a start that can read them. What you add until then is kept.' : 'Your settings could not be read, so this is not how you left the app. Nothing is saved over them: close the app and open it again.';
+  setTimeout(() => toast(`⚠️ ${text}`, 12000), 1500);
+}
+if (settingsBack()) setTimeout(() => toast('Your settings can be read again and are back, with what you added meanwhile.', 9000), 2500);
+setSecretsLostHandler(() => setTimeout(() => toast('🔑 Your saved API keys could not be read just now. Close the app fully and open it again. If they are still missing, enter them again in Settings.', 8000), 1500));
+setSaveErrorHandler((e) => {
+  if (e?.unread) return unreadSettings(e);
+  // (e.full: it is saved by itself once there is room, and that is said: here every 3 minutes is enough, decision 751)
+  if (!e?.full) fullSaid = false; // (that is not over with more room)
+  if (Date.now() - saveErrShown < (!e?.full ? 10000 : fullSaid ? 180000 : 60000)) return; // (a minute: the room comes and goes a little while Chromium tidies up)
+  saveErrShown = Date.now();
+  fullSaid = !!e?.full;
   const full = /quota|full|space/i.test(String(e?.name) + String(e?.message));
-  setTimeout(() => toast(full ? '⚠️ Phone storage is full – your last changes could not be saved. Free some space or delete big chats/files.' : `⚠️ Could not save your changes: ${e?.message || e}`, 7000), 0);
+  setTimeout(() => toast(e?.full ? '⚠️ Phone storage is full – your last changes could not be saved yet. Free some space or delete big chats/files, and keep the app open: they are saved by themselves then.' : full ? '⚠️ Phone storage is full – your last changes could not be saved. Free some space or delete big chats/files.' : `⚠️ Could not save your changes: ${e?.message || e}`, e?.full ? 9000 : 7000), 0);
 });
+onRoom(() => {
+  if (!fullSaid) return;
+  fullSaid = false;
+  toast('There is room on the phone again: your last changes are saved.', 5000);
+}, true);
 
 // ---------- helpers ----------
 const TOAST_OK = /\b(saved|copied|added|imported|exported|updated|installed|restored|undone|deleted|removed|created|made|moved|renamed|sent|done|ready|forked)\b/i;
@@ -328,8 +376,16 @@ function toast(msg, ms = 2600) {
 const picsMayTell = (c) => !!c?.readOut && !!c.readMine && pref('sendGuard') !== false;
 const mdOpts = (streaming) => ({ highlight: pref('highlight'), streaming, collapseLines: Number(pref('codeCollapse')) || 0, wrap: pref('codeWrap'), rp: pref('rpColors') && convIsRp(state.current), ...((pref('webPics') === 'tap' || picsMayTell(state.current)) && { webPics: 'tap', tapped: tappedPics() }) }); // tapped: in the cache's key, so a picture you loaded is not a button again
 // finished messages render the same every time (switching chats, retries, scrolling) – keep the HTML
-const mdCache = new Map();
+const mdCache = textCache();
+// The formulas are put in after the cache: drawn, one is far longer than its TeX. Only in the chat's own messages, where
+// hydrateRich draws the rest: a reply being written says true or false, a finished one is a message of this chat. The side
+// chat, the tries and a mod's panel have no hydrateRich, and would show some formulas drawn and some as TeX for good.
 const renderMarkdown = (text, streaming) => {
+  const html = undrawn(text, streaming);
+  if (typeof streaming !== 'boolean' && !(html.includes(' data-tex="') && state.current?.messages?.some((m) => m.content === text))) return html;
+  return drawnMath(html, streaming === true ? 20 : 0);
+};
+const undrawn = (text, streaming) => {
   const opts = mdOpts(streaming);
   if (streaming || !text || text.length > 60000) return mdRender(text, opts);
   const key = JSON.stringify(opts) + '\u0000' + text;
@@ -337,10 +393,6 @@ const renderMarkdown = (text, streaming) => {
   if (html === undefined) {
     html = mdRender(text, opts);
     mdCache.set(key, html);
-    if (mdCache.size > 400) mdCache.delete(mdCache.keys().next().value);
-  } else {
-    mdCache.delete(key);
-    mdCache.set(key, html); // most recently used last
   }
   return html;
 };
@@ -368,6 +420,16 @@ const supportsImages = (m) => {
   const o = m?.id != null ? state.settings?.visionOverride?.[m.id] : undefined;
   return typeof o === 'boolean' ? o : listedImages(m);
 };
+/**
+ * Does nobody say whether this model reads pictures (decision 715)? Not its list, not your 👁, and its own endpoint's
+ * Vision switch is off, as it is when nobody touched it. Then a picture is sent, and what the model says to it is learned.
+ */
+const picturesUnsure = (id) => {
+  const m = state.models.find((x) => x.id === id);
+  return !!m?.switches?.vision && !listedImages(m) && typeof state.settings?.visionOverride?.[id] !== 'boolean';
+};
+/** Is it known that it cannot? Your 👁 or its list says so – or, where they say nothing, it refused them within the week. */
+const readsTextOnly = (m) => (picturesUnsure(m?.id) ? Date.now() - (state.settings.noPictures?.[m.id] || 0) < 7 * 86400000 : !supportsImages(m));
 /**
  * The 🧠 levels a model takes, as OpenCode's list gives them. "off" too for an OpenCode Go model that can switch its
  * thinking off (reasoning.toggle) and runs on the Anthropic-style API – the way OpenCode's own client switches it off
@@ -416,4 +478,4 @@ function fmtUsage(u) {
   return parts.join(' · ');
 }
 
-export { chatById, openChats, cardFor, iconOnly, personaTools, $, ACCENTS, rpColor, PREF_DEFAULTS, appMode, applyPrefs, chatPersona, chatPrompt, convIsRp, copyText, currentModel, defaultChatPersona, defaultPersona, defaultRpPersona, effortOptions, el, enabledTools, enabledToolsAll, fmtTokens, fmtUsage, groupMembers, hooks, isGroup, lorebookById, mdOpts, memoryOn, personaById, personas, pref, renderMarkdown, rpPersonaFlag, setAppMode, state, supportsImages, toast, toolsOn, uid, userName, userPersona, userPersonaById, userPersonaLabel };
+export { saidBy, speakerIn, chatById, openChats, cardFor, iconOnly, personaTools, $, ACCENTS, rpColor, PREF_DEFAULTS, appMode, applyPrefs, chatPersona, chatPrompt, convIsRp, copyText, currentModel, defaultChatPersona, defaultPersona, defaultRpPersona, effortOptions, el, groupsOff, enabledTools, enabledToolsAll, fmtTokens, fmtUsage, groupMembers, hooks, isGroup, lorebookById, mdOpts, memoryOn, personaById, personas, picturesUnsure, pref, readsTextOnly, renderMarkdown, rpPersonaFlag, setAppMode, state, supportsImages, toast, toolsOn, uid, userName, userPersona, userPersonaById, userPersonaLabel };

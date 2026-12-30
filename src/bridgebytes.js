@@ -1,8 +1,9 @@
 // Bytes from the native side: small answers come as base64, big ones as the path of a cache file (see BigBytes.java),
 // read straight from there instead of as a huge string in a message.
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import { bytesFromB64 } from './bytes64.js';
 
-const fromB64 = (s) => Uint8Array.from(atob(String(s || '')), (c) => c.charCodeAt(0));
+const fromB64 = (s) => bytesFromB64(String(s || ''));
 const folder = Capacitor.isNativePlatform() ? registerPlugin('Folder') : null;
 /** The page has the bytes: the cache file goes now (the native side deletes only files in cache/bridge). Tests: __ocmReleaseBytes. */
 const release = (path) => {

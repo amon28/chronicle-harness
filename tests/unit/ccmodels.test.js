@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { AcpClient, readUpdate } from '../../src/acp.js';
-import { ccModelEntries, ccModelFor, ccModelId, ccValueOf, effortStep, isCcModelId, mapEffort, mergeModelCache, modelStep, parseResetText, parseUsageMarkdown, readConfig, routeToClaudeCode, usageSummary, withEarlierTurns } from '../../src/ccmodels.js';
+import { ccModelEntries, ccModelFor, ccModelId, ccNameOf, ccValueOf, effortStep, isCcModelId, keptModels, mapEffort, mergeModelCache, modelStep, parseResetText, parseUsageMarkdown, quietIn, quietText, readConfig, routeToClaudeCode, runsModel, usageSummary, withEarlierTurns } from '../../src/ccmodels.js';
 
 // Claude Code as models in the picker (decision 165). Fixtures have the shapes @agentclientprotocol/claude-agent-acp
 // 0.107.0 builds (session-config-options.js buildConfigOptions, session-model.js buildModelConfigOption,
@@ -291,4 +291,57 @@ describe("Claude Code's own /usage text (decision 481)", async () => {
     expect(parseUsageAnswer('Usage is not available for API-key sign-ins.', NOW2)).toBeNull();
     expect(parseUsagePlain('', NOW2)).toBeNull();
   });
+});
+
+// decision 736: with DISABLE_TELEMETRY Claude Code fetches no feature flags and lists only the models built into it. The
+// rows are what 2.1.358 with claude-agent-acp 0.120.1 answered (no sign-in, an API server of our own); the longer list is
+// that one with two rows of a plan's.
+describe('a list that became shorter', () => {
+  const rows = [['default', 'Default (recommended)', 'Opus 5.6'], ['opus', 'Opus 5.6', 'Opus 5.6 · For complex work'], ['fable', 'Fable 5.2', 'Fable 5.2 · For your toughest challenges'], ['haiku', 'Haiku 5.5', 'Haiku 5.5 · Fastest']];
+  const more = [...rows, ['mythos', 'Mythos 5.2', 'Mythos 5.2'], ['claude-opus-5-5', 'Opus 5.5', 'Opus 5.5 · Previous']];
+  const list = (l, current = 'default') => [{ id: 'model', category: 'model', type: 'select', currentValue: current, options: l.map(([value, name, description]) => ({ value, name, description })) }];
+  const keep = { keep: true };
+  it('what it left out is remembered, and comes back into the list by itself', () => {
+    const full = mergeModelCache(null, list(more), keep);
+    expect(full.lost).toBeUndefined();
+    const short = mergeModelCache(full, list(rows), keep);
+    expect(short.models.map((m) => m.value)).toEqual(['default', 'opus', 'fable', 'haiku']);
+    expect(keptModels(short).map((m) => m.name)).toEqual(['Mythos 5.2', 'Opus 5.5']);
+    expect(keptModels(mergeModelCache(short, list(rows), keep)).length).toBe(2); // again shorter: still known
+    expect(mergeModelCache(short, list(more), keep).lost).toBeUndefined();
+    expect(mergeModelCache(full, list(rows)).lost).toBeUndefined(); // the other agents: as it was
+  });
+  it('one that runs by name is listed under its bare id by the adapter: it keeps its name', () => {
+    const short = mergeModelCache(mergeModelCache(null, list(more), keep), list(rows), keep);
+    const now = mergeModelCache(short, list([...rows, ['claude-opus-5-5', 'claude-opus-5-5'], ['claude-haiku-4-5-20251001', 'claude-haiku-4-5-20251001']], 'claude-opus-5-5'), keep);
+    expect(now.models.at(-2)).toMatchObject({ value: 'claude-opus-5-5', name: 'Opus 5.5' });
+    expect(now.models.at(-1).name).toBe('Haiku 4.5');
+    expect(keptModels(now).map((m) => m.value)).toEqual(['mythos']);
+  });
+  it('a phone whose kept list was already overwritten: models that were used or are favourites are still known', () => {
+    const cache = { models: mergeModelCache(null, list(rows)).models, effort: { default: [], 'claude-opus-5-5': ['low'], opus: ['low'] } };
+    expect(keptModels(cache, ['mythos', 'fable']).map((m) => m.name)).toEqual(['Opus 5.5', 'Mythos']);
+    expect(keptModels({ ...cache, refused: ['claude-opus-5-5'] })).toEqual([]);
+    expect(keptModels({ ...cache, effort: { 'claude-fable-5-2': [] } })).toEqual([]); // listed as "fable"
+    expect(keptModels(null, ['mythos'])).toEqual([]);
+  });
+  it('asks by name only where that is wanted, and knows a model under its other name', () => {
+    expect(modelStep(list(rows), 'mythos')).toBeNull();
+    expect(modelStep(list(rows), 'mythos', { byName: true })).toEqual(['model', 'mythos']);
+    expect(modelStep(list(rows, 'opus'), 'opus', { byName: true })).toBeNull();
+    expect(modelStep(list([['x', 'X']]), 'default', { byName: true })).toBeNull(); // no name of a model
+    expect(runsModel(list(rows, 'fable'), 'claude-fable-5-2')).toBe(true);
+    expect(runsModel(list(rows, 'fable'), 'claude-fable-5-1')).toBe(false);
+    expect(runsModel(list(rows), 'claude-opus-5-5')).toBe(false);
+  });
+  it('which settings do it: the first two with any value, the others when they say yes', () => {
+    expect(quietIn({ DISABLE_TELEMETRY: '0' })).toBe('DISABLE_TELEMETRY');
+    expect(quietIn({ DISABLE_TELEMETRY: 1 })).toBe('DISABLE_TELEMETRY');
+    expect(quietIn({ DISABLE_TELEMETRY: '', DO_NOT_TRACK: '0' })).toBe('');
+    expect(quietIn({ DO_NOT_TRACK: 'true' })).toBe('DO_NOT_TRACK');
+    expect(quietIn(undefined)).toBe('');
+    expect(quietText({ name: 'DISABLE_TELEMETRY', where: 'settings' }, 2)).toBe('DISABLE_TELEMETRY is set in Claude Code’s settings.json, so Claude Code lists only the models built into it. The ones it leaves out are still here and are asked for by name.');
+    expect(quietText({ name: 'DO_NOT_TRACK', where: 'app' })).toMatch(/in your saved variables.*Others of your plan may be missing\.$/);
+  });
+  it('names', () => expect(['claude-opus-5-5', 'mythos', 'opus[1m]', 'claude-haiku-4-5-20251001', 'my/model'].map(ccNameOf)).toEqual(['Opus 5.5', 'Mythos', 'Opus (1M)', 'Haiku 4.5', 'my/model']));
 });

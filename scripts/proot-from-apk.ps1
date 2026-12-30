@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Android only lets an app execute files that ship inside the APK as lib*.so, so the shell needs proot
-  as native libraries. CI builds them with scripts/fetch-proot.sh (needs bash, ar and patchelf). This
+  as native libraries. CI builds them with scripts/fetch-proot.sh (Linux and the NDK). This
   script takes the same four files out of an APK that CI already built - the published "latest" release,
   or any APK you point it at - so a local Windows build has a working shell too.
 
@@ -96,4 +96,8 @@ if ($missing) {
   Write-Warning "Not found in the APK: $($missing -join ', '). Was it built without proot (scripts/fetch-proot.sh)?"
   exit 1
 }
+# an APK from before decision 668 has a proot that leaves its programs running when it is killed
+$text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes((Join-Path $out 'libproot.so')))
+$tag = [regex]::Match((Get-Content (Join-Path $PSScriptRoot 'fetch-proot.sh') -Raw), '(?m)^TAG=v(\S+)').Groups[1].Value
+if (-not $text.Contains("$tag-chronicle3")) { Write-Warning "This APK has another proot than scripts/fetch-proot.sh builds ($tag-chronicle3). Take a newer APK." }
 Write-Host "proot ready in $out - a local build now has a working shell."

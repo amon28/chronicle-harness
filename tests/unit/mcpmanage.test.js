@@ -33,6 +33,26 @@ beforeEach(() => {
   ];
 });
 
+describe('manage_mcp while you change the servers yourself (decision 723)', () => {
+  // Settings puts another list in place when a server is removed, and adds to it
+  const meanwhile = (go) => runMcpManageTool('manage_mcp', go.args, { ...ctx(), ask: async (q, opts) => (go.change(), opts[0]) });
+  const other = { id: 'mcp_2', name: 'other', url: 'https://other.example/mcp' };
+  const ids = () => settings.mcpServers.map((x) => x.name);
+  it('adds to the list as it is then', async () => {
+    settings.mcpServers.push(other);
+    await meanwhile({ args: { action: 'add', name: 'new', url: 'https://new.example/mcp' }, change: () => (settings.mcpServers = settings.mcpServers.filter((x) => x !== other)) });
+    expect(ids()).toEqual(['notes', 'new']);
+  });
+  it('removes from the list as it is then', async () => {
+    settings.mcpServers.push(other);
+    await meanwhile({ args: { action: 'remove', name: 'other' }, change: () => (settings.mcpServers = settings.mcpServers.filter((x) => x.name !== 'notes')) });
+    expect(ids()).toEqual([]);
+  });
+  it('does not say it changed a server that is gone by then', async () => {
+    await expect(meanwhile({ args: { action: 'disable', name: 'notes' }, change: () => (settings.mcpServers = []) })).rejects.toThrow(/removed meanwhile/);
+  });
+});
+
 describe('manage_mcp', () => {
   it('list shows each server without its secrets', async () => {
     const r = await call({ action: 'list' });

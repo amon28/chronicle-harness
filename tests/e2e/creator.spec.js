@@ -32,7 +32,8 @@ test('declining adds nothing', async ({ app }) => {
   await app.click('#send-btn');
   await app.click('#ask-skip');
   await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 20000 });
-  const saved = await app.evaluate(async () => {
+  // the safety copy of the reply (kv 'live:…') holds the question's words and goes only once the chat is saved
+  const saved = () => app.evaluate(async () => {
     const db = await new Promise((res) => {
       const r = indexedDB.open('chronicle');
       r.onsuccess = () => res(r.result);
@@ -42,7 +43,7 @@ test('declining adds nothing', async ({ app }) => {
       q.onsuccess = () => res(JSON.stringify(q.result));
     });
   });
-  expect(saved).not.toContain('Mira');
+  await expect.poll(saved).not.toContain('Mira');
 });
 
 test('asking to change the Persona Maker updates it instead of making a second one', async ({ app }) => {

@@ -5,9 +5,12 @@ import { shellOnly } from './shellfs.js';
 import { parsePatch, applyHunks } from './patch.js';
 import { repoMap } from './repomap.js';
 import { findSymbol, formatSymbol, langOf } from './findsymbol.js';
-import { applyEdits, editPreview, sliceLines, globFiles, grepFiles, formatGrep, markSeen, seenState, checkSyntaxLocal, pythonFile } from './codeedit.js';
+import { applyEdits, editPreview, sliceLines, globFiles, formatGrep, markSeen, seenState, checkSyntaxLocal, pythonFile } from './codeedit.js';
+import { grepWithLimit } from './greplimit.js';
 import { canUseShell, shellStatus, runShell, plain } from './shell.js';
 import { lineDiff, collapseDiff } from './diff.js';
+import { b64FromBytes } from './bytes64.js';
+import { maskKeys, realEdits, unmaskIn } from './agentkeys.js';
 
 const fn = (name, description, properties, required = []) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
 
@@ -91,6 +94,23 @@ const textOf = (w, p) => {
   return f && looksText(f.data) ? bytesToText(f.data) : null;
 };
 
+const BOM = '\ufeff';
+/**
+ * A file's text to change part of it → { bom, text }, or null (not text). One in another encoding (an old Windows or
+ * Japanese file) is refused: saved again as UTF-8, every ä in it was gone for good (decision 768, as pc_edit does since 274).
+ */
+function toChange(w, p) {
+  const f = w.files[p];
+  if (!f || !looksText(f.data)) return null;
+  let text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(f.data);
+  } catch {
+    throw new Error(`${p} is not UTF-8 text, so nothing was changed: it would be saved in another encoding and lose its special letters. Change it with run_python, reading and writing it the same way: open(path, encoding='utf-8', errors='surrogateescape', newline='') when only some bytes in it are bad (a log), or its own encoding for an old file, e.g. encoding='cp1252'. Or save it as UTF-8 first if the user wants that.`);
+  }
+  return text.startsWith(BOM) ? { bom: BOM, text: text.slice(1) } : { bom: '', text };
+}
+
 /**
  * A name is a file or a folder, never both. The workspace is a flat map and would take "docs" next to "docs/a.md",
  * but the shell's /workspace and Python's cannot hold that: the file would never reach them. → '' or why p cannot be
@@ -107,20 +127,15 @@ export function inTheWay(w, p, gone = new Set()) {
 
 /** The diff for the tool card: [{ t: ' ' | '+' | '-' | '…', s }], unchanged stretches folded, kept small. */
 export function cardDiff(before, after, max = 80) {
-  const ops = collapseDiff(lineDiff(before, after), 2).map((o) => ({ t: o.t, s: o.s.length > 300 ? o.s.slice(0, 300) + '…' : o.s }));
+  const ops = collapseDiff(lineDiff(before, after), 2).map((o) => ({ t: o.t, s: o.s.length > 300 ? maskKeys(o.s).slice(0, 300) + '…' : o.s })); // hidden before it is cut: half a key at the cut is not recognised
   return ops.length > max ? [...ops.slice(0, max), { t: '…', s: `${ops.length - max} more diff lines` }] : ops;
 }
 
 // ---------- the syntax check ----------
-const b64 = (s) => {
-  const bytes = new TextEncoder().encode(s);
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
-};
+const b64 = (s) => b64FromBytes(new TextEncoder().encode(s));
 const PY_CHECK = (path) => `import ast,sys\ntry:\n    ast.parse(sys.stdin.read(), ${JSON.stringify(path)})\nexcept SyntaxError as e:\n    print('Python: %s (line %s)' % (e.msg, e.lineno)); sys.exit(1)`;
 
-/** → '' or the problem. Python goes to Pyodide when it is already running for this chat, else to the Linux shell. */
+/** → '' or the problem. Python goes to Pyodide when it is already running for this chat, else to the Linux shell: one for all chats (one per chat stayed for as long as the app, decision 710). */
 export async function checkSyntax(path, text, ctx, w) {
   try {
     if (!pythonFile(path)) return await checkSyntaxLocal(path, text);
@@ -132,7 +147,7 @@ export async function checkSyntax(path, text, ctx, w) {
     }
     if (canUseShell() && (await shellStatus()).installed) {
       const cmd = `command -v python3 >/dev/null 2>&1 || exit 0\necho ${b64(text)} | base64 -d | python3 -c ${shq(PY_CHECK(path))}`;
-      const r = await runShell(cmd, { id: 'chat:' + (ctx.convId || 'main') + ':check', timeoutMs: 20000 });
+      const r = await runShell(cmd, { id: 'check', timeoutMs: 20000 });
       return plain(r.output || '').trim().split('\n').find((l) => l.startsWith('Python:')) || '';
     }
   } catch {
@@ -175,12 +190,12 @@ export async function runCodeTool(name, args, ctx, w) {
   if (name === 'edit_file') {
     const p = cleanPath(args.path);
     if (!p) throw new Error('path is required');
-    const before = textOf(w, p);
+    const { bom, text: before = null } = toChange(w, p) || {};
     if (before == null) throw new Error(w.files[p] ? `${p} is not a text file.` : `File not found: ${p}. Use write_file to create it (or glob_files to find the right name).`);
     const state = seenState(w, p);
     const edits = Array.isArray(args.edits) && args.edits.length ? args.edits : args.old_text != null ? [{ old_text: args.old_text, new_text: args.new_text ?? '', replace_all: args.replace_all }] : [];
-    const { text, replaced, notes } = applyEdits(before, edits, p, { loose: true });
-    wsPut(w, p, text, { by: 'the assistant' });
+    const { text, replaced, notes } = applyEdits(before, realEdits(edits, before), p, { loose: true });
+    wsPut(w, p, bom + text, { by: 'the assistant' });
     markSeen(w, p);
     const problem = await checkSyntax(p, text, ctx, w);
     const changedBy = state === 'changed' ? `\n(Note: ${p} had been changed by ${w.files[p]?.by && w.files[p].by !== 'the assistant' ? 'someone else' : 'another step'} since you last read it; your old_text still matched.)` : '';
@@ -190,37 +205,55 @@ export async function runCodeTool(name, args, ctx, w) {
   if (name === 'grep_files') {
     const dir = cleanPath(args.path || '');
     const { files, skipped } = searchable(wsList(w).filter(under(dir)), dir, args.glob);
-    const r = grepFiles(files, (p) => textOf(w, p), { pattern: args.pattern, literal: !!args.literal, ignoreCase: !!args.ignore_case, context: args.context, max: Math.max(1, Math.min(500, Number(args.max_results) || 100)), glob: args.glob || '', mode: args.output });
-    for (const h of r.hits) markSeen(w, h.path);
-    for (const c of r.counts) markSeen(w, c.path); // it has seen this version: a later change by the shell or Python is then caught by write_file
-    return { ok: true, result: formatGrep(r, args.pattern) + skippedNote(skipped), display: { path: args.glob || dir || String(args.pattern), count: r.mode === 'lines' ? r.hits.length : r.files } };
+    // the files as they are now: the search may take a moment, and one may change meanwhile
+    const was = new Map(files.map((f) => [f.path, w.files[f.path].data]));
+    const bytesOf = (p) => (looksText(was.get(p)) ? was.get(p) : null);
+    const read = (p) => (bytesOf(p) ? bytesToText(was.get(p)) : null);
+    const opts = { pattern: args.pattern, literal: !!args.literal, ignoreCase: !!args.ignore_case, context: args.context, max: Math.max(1, Math.min(500, Number(args.max_results) || 100)), glob: args.glob || '', mode: args.output };
+    const r = await grepWithLimit(files, bytesOf, read, opts, { signal: ctx?.signal });
+    // it has seen this version: a later change by the shell or Python is then caught by write_file
+    for (const p of new Set([...r.hits, ...r.counts].map((x) => x.path))) {
+      // unless it knows a newer one by now: the side chat or a script of its own can write while this searches
+      if (w.files[p]?.data === was.get(p) || seenState(w, p) !== 'same') markSeen(w, p, was.get(p));
+    }
+    const lineOf = new Map(); // a long line is cut in the search: a key at the cut is hidden first
+    for (const h of r.hits) {
+      if (h.text.length < 300) continue;
+      if (!lineOf.has(h.path)) lineOf.set(h.path, read(h.path)?.split('\n') || []);
+      h.text = maskKeys(lineOf.get(h.path)[h.line - 1] ?? h.text).replace(/\r$/, '').slice(0, 300);
+    }
+    return { ok: true, result: formatGrep(r, args.pattern, undefined, maskKeys) + skippedNote(skipped), display: { path: args.glob || dir || String(args.pattern), count: r.mode === 'lines' ? r.hits.length : r.files } };
   }
   if (name === 'apply_patch') {
     const ops = parsePatch(args.patch);
     // work everything out first; nothing is written unless every file applies
     const planned = [];
+    const notes = [];
     for (const o of ops) {
       const p = cleanPath(o.path);
       if (!p) throw new Error(`Bad path in the patch: ${o.path}`);
       // decision 505: the same file in two sections – each was worked out from the file as it is, and the second write
       // replaced the first; now the second section goes on from the first one's result
+      const real = (held) => (o.hunks || []).forEach((h) => h.forEach((l) => (l.s = unmaskIn(l.s, held))));
       const prev = planned.find((x) => x.op !== 'delete' && (x.to || x.p) === p);
       if (prev) {
         if (o.op !== 'update' || o.moveTo || (prev.to && prev.to !== prev.p)) throw new Error(`The patch was not applied: ${p} is in it twice. Put all of its changes in one "*** Update File: ${p}" section.`);
-        prev.after = applyHunks(prev.after, o.hunks, p);
+        real(prev.after);
+        prev.after = applyHunks(prev.after, o.hunks, p, notes);
         continue;
       }
-      const before = textOf(w, p);
+      const { bom, text: before = null } = (o.op === 'update' ? toChange(w, p) : { text: textOf(w, p) }) || {};
       if (o.op === 'add') {
         if (w.files[p] && !o.unified) throw new Error(`${p} already exists – use "*** Update File: ${p}" to change it.`);
-        planned.push({ op: 'add', p, before, after: o.lines.join('\n') + (o.lines.length ? '\n' : '') });
+        planned.push({ op: 'add', p, before, after: unmaskIn(o.lines.join('\n') + (o.lines.length ? '\n' : ''), before) });
       } else if (o.op === 'delete') {
         if (!w.files[p]) throw new Error(`Cannot delete ${p}: it does not exist.`);
         planned.push({ op: 'delete', p, before });
       } else {
         if (before == null) throw new Error(w.files[p] ? `${p} is not a text file.` : `Cannot update ${p}: it does not exist (use "*** Add File").`);
         const to = o.moveTo ? cleanPath(o.moveTo) : p;
-        planned.push({ op: 'update', p, to, before, after: applyHunks(before, o.hunks, p) });
+        real(before);
+        planned.push({ op: 'update', p, to, bom, before, after: applyHunks(before, o.hunks, p, notes) });
       }
     }
     // a file where a folder is (or under a file) would never reach the shell: refused before anything is written,
@@ -242,16 +275,17 @@ export async function runCodeTool(name, args, ctx, w) {
         continue;
       }
       const dest = x.to || x.p;
-      wsPut(w, dest, x.after, { by: 'the assistant' });
+      const was = x.to && x.to !== x.p ? w.files[x.p] : null; // a script moved by the patch stays executable
+      wsPut(w, dest, (x.bom || '') + x.after, { by: 'the assistant', ...(typeof was?.mode === 'number' ? { mode: was.mode } : was?.exec ? { exec: true } : {}) });
       if (x.to && x.to !== x.p) wsDelete(w, x.p);
       markSeen(w, dest);
       files.push(dest);
       const problem = await checkSyntax(dest, x.after, ctx, w);
-      lines.push(`${x.op === 'add' ? 'added' : x.to !== x.p ? `updated ${x.p} → moved to` : 'updated'} ${dest}${problem ? ` ⚠ syntax: ${problem}` : ''}${shellOnlyNote(dest)}`);
+      lines.push(`${x.op === 'add' ? 'added' : x.to !== x.p ? `updated ${x.p} → moved to` : x.after === x.before ? 'nothing to change in' : 'updated'} ${dest}${problem ? ` ⚠ syntax: ${problem}` : ''}${shellOnlyNote(dest)}`);
       diff = diff.concat([{ t: '…', s: dest }], cardDiff(x.before || '', x.after, 40));
     }
     const bad = lines.some((l) => l.includes('⚠ syntax'));
-    return { ok: !bad, result: `Patch applied (${planned.length} file${planned.length === 1 ? '' : 's'}):\n${lines.join('\n')}${bad ? '\nThe files are saved as patched, but this step counts as FAILED until they parse: fix them with edit_file.' : ''}`, display: { path: files[0] || planned[0]?.p, files, diff: diff.slice(0, 120) } };
+    return { ok: !bad, result: `Patch applied (${planned.length} file${planned.length === 1 ? '' : 's'}):\n${lines.concat(notes).join('\n')}${bad ? '\nThe files are saved as patched, but this step counts as FAILED until they parse: fix them with edit_file.' : ''}`, display: { path: files[0] || planned[0]?.p, files, diff: diff.slice(0, 120) } };
   }
   if (name === 'move_file') {
     const from = cleanPath(args.from);
@@ -271,10 +305,11 @@ export async function runCodeTool(name, args, ctx, w) {
     }
     const clash = moves.filter(([, d]) => w.files[d]).map(([, d]) => d);
     if (clash.length && !args.overwrite) throw new Error(`${clash.slice(0, 3).join(', ')}${clash.length > 3 ? ' …' : ''} already exist${clash.length === 1 ? 's' : ''} – pass overwrite: true to replace`);
+    const from0 = new Map(moves.map(([src]) => [src, w.files[src]])); // a/a → a: one's new name can be another's old one (decision 768)
+    if (!args.copy) for (const [src] of moves) wsDelete(w, src);
     for (const [src, dst] of moves) {
-      const f = w.files[src];
+      const f = from0.get(src);
       wsPut(w, dst, f.data, { by: 'the assistant', ...(typeof f.mode === 'number' ? { mode: f.mode } : f.exec ? { exec: true } : {}) }); // a 600 stays a 600
-      if (!args.copy) wsDelete(w, src);
       markSeen(w, dst);
     }
     const what = moves.length === 1 ? `${from} → ${to}` : `${moves.length} files from ${from}/ to ${to}/`;
@@ -291,7 +326,7 @@ export async function runCodeTool(name, args, ctx, w) {
   if (name === 'repo_map') {
     const dir = cleanPath(args.path || '');
     const list = wsList(w).filter(under(dir));
-    const r = repoMap(list.map((f) => f.path), (p) => textOf(w, p), { maxFiles: Math.max(10, Math.min(1000, Number(args.max_files) || 200)) });
+    const r = repoMap(list.map((f) => f.path), (p) => textOf(w, p), { maxFiles: Math.max(10, Math.min(1000, Number(args.max_files) || 200)), hide: maskKeys });
     return { ok: true, result: r.text, display: { path: dir || '/workspace', count: r.files } };
   }
   if (name === 'find_symbol') {
@@ -318,9 +353,9 @@ export async function writeFileTool(args, ctx, w) {
   outsideWorkspace(args.path);
   const p = cleanPath(args.path);
   if (!p) throw new Error('path is required');
-  const content = String(args.content ?? '');
   const existed = w.files[p];
   const before = existed && looksText(existed.data) ? bytesToText(existed.data) : null;
+  const content = unmaskIn(String(args.content ?? ''), before);
   const state = seenState(w, p);
   if (state === 'changed' && !args.overwrite && before !== content) {
     const by = existed.by && existed.by !== 'the assistant' ? existed.by : 'something else';
@@ -349,13 +384,14 @@ export function readFileTool(args, w, notText) {
   const f = w.files[p];
   if (!f) throw new Error(`File not found: ${p}. Use list_files or glob_files to see what exists.`);
   if (!looksText(f.data)) return notText(p, f);
-  const text = bytesToText(f.data);
+  const real = bytesToText(f.data);
   markSeen(w, p);
   if (args.start_line != null || args.end_line != null) {
-    const s = sliceLines(text, args.start_line, args.end_line);
+    const s = sliceLines(real, args.start_line, args.end_line, maskKeys);
     const more = s.to < s.total ? `\n… [lines ${s.to + 1}-${s.total} not shown; call read_file with start_line=${s.to + 1}]` : '';
-    return { ok: true, result: `${p} lines ${s.from}-${s.to} of ${s.total}:\n${s.text}${more}`, display: { path: p, chars: text.length } };
+    return { ok: true, result: `${p} lines ${s.from}-${s.to} of ${s.total}:\n${s.text}${more}`, display: { path: p, chars: real.length } };
   }
+  const text = maskKeys(real); // before it is cut: a part that began or ended inside a saved key showed the rest of it (decision 768)
   const off = Math.max(0, Number(args.offset) || 0);
   const max = Math.max(200, Math.min(40000, Number(args.max_chars) || 12000));
   const chunk = text.slice(off, off + max);

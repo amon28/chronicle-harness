@@ -24,6 +24,8 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <dirent.h>
+#include <fcntl.h>
+#include <set>
 #include <utime.h>
 #include <unistd.h>
 #include <cstdio>
@@ -98,6 +100,8 @@ struct Engine {
     common_speculative_init_result_ptr spec_init; // the MTP context (shares the model's weights)
     llama_context *ctx_dft = nullptr;
     common_speculative *spec = nullptr;
+    int spec_n = 0;    // how many tokens ahead the head is set up to guess now
+    int spec_most = 0; // and the most its contexts were made for
     common_context_seq_rm_type rm = COMMON_CONTEXT_SEQ_RM_TYPE_PART;
     std::vector<llama_token> cached; // the tokens whose memory the model holds (sequence 0)
     std::vector<std::unique_ptr<common_prompt_checkpoint>> ckpts;
@@ -109,6 +113,7 @@ struct Engine {
         std::vector<std::unique_ptr<common_prompt_checkpoint>> ckpts;
         bool held = false;
     } stash;
+    bool side_left = false; // what is in memory now is what a side request read, not a chat: never kept
     int n_ctx = 4096;
     int n_batch = 512;
     std::string backend = "cpu"; // where it runs: "cpu", "gpu (<device>)", or the CPU with why the GPU was not used
@@ -121,6 +126,7 @@ struct Engine {
     std::string splits = ""; // how many pieces each step is split into (more than 1: some of it on the CPU)
     std::string cpu_parts = ""; // on the NPU (decision 429): what its CPU pieces take and give back, by tensor name
     std::string stream = ""; // run from storage (decision 436): why, "" when it is in memory
+    bool table_in_file = false; // on the GPU or the NPU: Gemma 4's per-layer table is read from the file, not copied
     // run from storage (decision 440): each layer's expert weights, by layer, seen in the step before – when a layer's
     // router has picked its experts, the kernel is asked to read those experts' slices of them all at once
     std::vector<std::vector<const ggml_tensor *>> experts;
@@ -149,6 +155,36 @@ struct Engine {
     }
 
     llama_memory_t mem() const { return llama_get_memory(ctx); }
+
+    // llama.cpp's MTP loop guesses as many tokens as the head was set up for, whatever a request asks: asked for 2 of 4,
+    // it ran the head 4 times and threw 2 guesses away. So the head is set up again when the count changes – the
+    // contexts and the weights stay, and so does the row it goes on from. The n-gram map starts empty; generate() gives
+    // it the chat (what it had learned of refused guesses is gone). The words are the same either way
+    void guess_count(int n) {
+        if (!spec || !ctx_dft || n <= 0) return; // 0: the head is not asked, so nothing is run for nothing
+        n = std::min(n, spec_most);
+        if (n == spec_n) return;
+        std::vector<uint8_t> state;
+        common_speculative_get_state(spec, 0, state);
+        common_speculative_free(spec); // first: the next one hangs its sampler on the same context
+        spec = nullptr;
+        for (int want : {n, spec_n}) { // should it fail, once more as it was; then the replies come without guesses
+            params.speculative.draft.n_max = want;
+            try {
+                spec = common_speculative_init(params.speculative, 1);
+            } catch (const std::exception &x) {
+                ELOG("MTP, %d ahead: %s", want, x.what());
+            }
+            if (!spec) continue;
+            spec_n = want;
+            common_speculative_set_state(spec, 0, state);
+            return;
+        }
+        // as when it could not be set up at load: its memory would fall behind the chat's
+        spec_init.reset();
+        ctx_dft = nullptr;
+        helper = false;
+    }
 
     void forget() {
         llama_memory_clear(mem(), true);
@@ -198,32 +234,33 @@ struct Engine {
     // keeps them (with swa_full they are all still there). The app uses one sequence, so the two hold the same chat
     llama_seq_id stash_seq(llama_context *c) const { return llama_model_n_swa(llama_get_model(c)) > 0 ? -1 : 0; }
 
-    void set_aside() {
+    /** false: the chat is not set aside, so the side request writes over it. */
+    bool set_aside() {
         stash = {};
-        if (cached.empty()) return;
+        if (cached.empty()) return true;
         // the most it may copy (decision 438): 192 MB, or a quarter of what the phone has free when that is more – at
         // 16 bits an 8B model's chat passes 192 MB at about 1.5K tokens
         const size_t cap = std::max(STASH_MAX, mem_available() / 4);
         size_t n = llama_state_seq_get_size_ext(ctx, stash_seq(ctx), 0);
-        // a big model's long chat: copying its memory aside could cost more RAM than the phone has spare – the side
-        // request then just runs, and the chat is read again after it
-        if (n == 0 || n > cap) return;
+        // a big model's long chat: copying its memory aside could cost more RAM than the phone has spare – generate()
+        // then keeps it in the storage, as for another chat (decision 562)
+        if (n == 0 || n > cap) return false;
         stash.tgt.resize(n);
-        if (llama_state_seq_get_data_ext(ctx, stash.tgt.data(), n, stash_seq(ctx), 0) != n) return;
+        if (llama_state_seq_get_data_ext(ctx, stash.tgt.data(), n, stash_seq(ctx), 0) != n) return false;
         if (ctx_dft) {
             size_t m = llama_state_seq_get_size_ext(ctx_dft, stash_seq(ctx_dft), 0);
             if (n + m > cap) {
                 stash = {};
-                return;
+                return false;
             }
             stash.dft.resize(m);
-            if (llama_state_seq_get_data_ext(ctx_dft, stash.dft.data(), m, stash_seq(ctx_dft), 0) != m) return;
+            if (llama_state_seq_get_data_ext(ctx_dft, stash.dft.data(), m, stash_seq(ctx_dft), 0) != m) return false;
         }
         if (spec) common_speculative_get_state(spec, 0, stash.spec);
         stash.cached = cached;
         stash.ckpts = std::move(ckpts);
         ckpts.clear();
-        stash.held = true;
+        return stash.held = true;
     }
 
     void put_back() {
@@ -298,8 +335,10 @@ static std::string *g_cap = nullptr;
 // "## SPLIT #3: CPU # 2 inputs: [name (size)] …", one line in several log calls
 static std::string *g_split_cap = nullptr;
 static bool g_in_split = false;
+static std::atomic<bool> g_table_in_file{false}; // llama.cpp said it leaves the per-layer table in the file
 static void capture(const char *text) {
     if (!text) return;
+    if (strstr(text, "lazy read enabled")) g_table_in_file = true;
     std::lock_guard<std::mutex> l(g_cap_lock);
     if (g_cap && (strstr(text, "Flash Attention") || strstr(text, "splits =")) && g_cap->size() < 4096) *g_cap += text;
     if (!g_split_cap) return;
@@ -497,7 +536,9 @@ void *npu_device(std::string &why) {
 }
 
 /** What the phone has free now (MemAvailable), in bytes, or 0 when it cannot be read. */
+size_t mem_available_said = 0;
 static size_t mem_available() {
+    if (mem_available_said) return mem_available_said; // the checks (host-test)
     FILE *f = fopen("/proc/meminfo", "r");
     if (!f) return 0;
     char line[256];
@@ -508,21 +549,17 @@ static size_t mem_available() {
     return kb * 1024;
 }
 
-/**
- * Why the GPU should not be tried for this file, or "" (decision 309 review): llama.cpp's OpenCL backend ends the app
- * (an assert, not an error) when the GPU runs out of memory part way through a load, so a model that will not fit is
- * kept on the CPU up front. The GPU shares the phone's memory: the weights plus room for the context and the copies
- * made while loading must fit in both what the GPU reports and what the phone has free. Not counted (decision 434): the
- * tables llama.cpp keeps on the CPU and reads from the file as needed – Gemma 4's per-layer embeddings are 1.8 of the
- * 3.2 GB of a Q4_K E2B.
- */
-size_t cpu_kept_bytes(const std::string &path) {
+// what of a model stays on the CPU: all of it, and Gemma 4's per-layer table alone
+struct OnCpu {
+    size_t all = 0, layers = 0;
+};
+static OnCpu tables_on_cpu(const std::string &path) {
     size_t n = 0, table = 0;
     bool output = false;
     for (const std::string &file : model_files(path)) { // a split model's tables can be in any of its parts (decision 612)
         gguf_init_params gp = {/*.no_alloc =*/ true, /*.ctx =*/ nullptr};
         gguf_context *g = gguf_init_from_file(file.c_str(), gp);
-        if (!g) return 0;
+        if (!g) return {};
         const int64_t ple = gguf_find_tensor(g, "per_layer_token_embd.weight");
         if (ple >= 0) n += gguf_get_tensor_size(g, ple);
         const int64_t te = gguf_find_tensor(g, "token_embd.weight");
@@ -531,8 +568,19 @@ size_t cpu_kept_bytes(const std::string &path) {
         gguf_free(g);
     }
     // the token table too when the model has its own output table – else that is a copy of it, on the device
-    return output ? n + table : n;
+    return {output ? n + table : n, n};
 }
+
+/**
+ * Why the GPU should not be tried for this file, or "" (decision 309 review): llama.cpp's OpenCL backend ends the app
+ * (an assert, not an error) when the GPU runs out of memory part way through a load, so a model that will not fit is
+ * kept on the CPU up front. The GPU shares the phone's memory: the weights plus room for the context and the copies
+ * made while loading must fit in both what the GPU reports and what the phone has free. Not counted (decision 434): the
+ * tables llama.cpp keeps on the CPU and reads from the file as needed – Gemma 4's per-layer embeddings are 1.8 of the
+ * 3.2 GB of a Q4_K E2B. That is so only when it is asked for (LoadOpts.lazy_table): else that table is copied into the
+ * phone's memory, so it is counted there (phone_need_bytes).
+ */
+size_t cpu_kept_bytes(const std::string &path) { return tables_on_cpu(path).all; }
 
 std::vector<std::string> model_files(const std::string &path) {
     int no = 0, count = 0;
@@ -575,22 +623,39 @@ double device_need_bytes(size_t on_dev, bool npu) {
     return npu ? (double) on_dev * 2.0 + gb : (double) on_dev * 1.15 + gb / 2;
 }
 
-static std::string gpu_wont_fit(const std::string &path, ggml_backend_dev_t gpu) {
+double phone_need_bytes(size_t on_dev, size_t copied, bool npu, size_t left) {
+    if (!npu) return device_need_bytes(on_dev, false) + (double) copied;
+    // the NPU's sum was measured with the table copied (decision 460), so most of it is in there already
+    const double with_copy = device_need_bytes(on_dev, true);
+    // left in the file, it is not: on the owner's phone (26 December 2026) an E2B then left 1.9 GB more free, and its table
+    // is 1.8. Half a GB is kept back, as only that one model was measured
+    if (left) return std::min(with_copy, std::max(with_copy - (double) left, device_need_bytes(on_dev, false)) + 0.5 * 1024 * 1024 * 1024);
+    return std::max(with_copy, device_need_bytes(on_dev, false) + (double) copied);
+}
+
+/**
+ * in_file: the per-layer table is not counted; else it is copied into the phone's memory, and counted there.
+ * asked: it was asked for in the file, so the NPU's sum, which has the copy in it, goes down by it.
+ */
+static std::string gpu_wont_fit(const std::string &path, ggml_backend_dev_t gpu, const OnCpu &kept, bool in_file, bool asked = false) {
     const size_t all = (size_t) model_bytes(path);
     if (!all) return "";
     // what stays on the CPU, read from the file as it is needed (decision 434): not on the GPU or the NPU
-    const size_t kept = cpu_kept_bytes(path);
-    const size_t on_dev = all > kept ? all - kept : all;
+    const size_t on_dev = all > kept.all ? all - kept.all : all;
     size_t dev_free = 0, dev_total = 0;
     ggml_backend_dev_memory(gpu, &dev_free, &dev_total);
     size_t avail = mem_available();
-    size_t room = dev_free;
-    if (avail && (!room || avail < room)) room = avail;
-    const double need = device_need_bytes(on_dev, is_npu(gpu));
-    if (!room || need <= (double) room) return "";
+    // the device's own memory holds only what goes there; the phone's also the table, when it is copied
+    const double on_it = device_need_bytes(on_dev, is_npu(gpu));
+    const double in_all = phone_need_bytes(on_dev, in_file ? 0 : kept.layers, is_npu(gpu), in_file && asked ? kept.layers : 0);
+    const bool phone_short = avail && in_all > (double) avail;
+    const bool dev_short = dev_free && on_it > (double) dev_free;
+    if (!phone_short && !dev_short) return "";
     char why[200];
     // the phone's free memory or the device's own, whichever was less (434: the NPU's said "the GPU")
-    const bool phone = avail && avail <= dev_free;
+    const bool phone = phone_short && (!dev_short || avail <= dev_free);
+    const double need = phone ? in_all : on_it;
+    const size_t room = phone ? avail : dev_free;
     snprintf(why, sizeof(why), "it needs about %.1f GB and %s has about %.1f GB free now – closing other apps or an image model frees some", need / 1073741824.0,
              phone ? "the phone" : is_npu(gpu) ? "the NPU" : "the GPU", room / 1073741824.0);
     return why;
@@ -652,6 +717,24 @@ static void read_capture(Engine *e, const std::string &t) {
     }
 }
 
+/**
+ * A load on the GPU or the NPU: with the per-layer table left in the file when asked, and if that fails, once more with
+ * it copied, as before – when there is room for the copy.
+ */
+static Engine *load_dev(const std::string &path, LoadOpts o, ggml_backend_dev_t dev, const OnCpu &kept, std::string &err, int sessions = 1) {
+    o.lazy_table = o.lazy_table && kept.layers;
+    Engine *e = load_on(path, o, dev, err, sessions);
+    if (e || !o.lazy_table) return e;
+    ELOG("load with the per-layer table in the file failed (%s), copying it", err.c_str());
+    const std::string skip = gpu_wont_fit(path, dev, kept, false);
+    if (!skip.empty()) {
+        err += "; with its table copied " + skip;
+        return nullptr;
+    }
+    o.lazy_table = false;
+    return load_on(path, o, dev, err, sessions);
+}
+
 Engine *load(const std::string &path, const LoadOpts &o, std::string &err) {
     // the NPU (decision 427): as the GPU, with its own words – too big, would not take it, or none here
     if (o.npu) {
@@ -662,7 +745,9 @@ Engine *load(const std::string &path, const LoadOpts &o, std::string &err) {
             if (e) e->backend = "cpu (" + why + ")";
             return e;
         }
-        std::string skip = gpu_wont_fit(path, npu);
+        const OnCpu kept = tables_on_cpu(path);
+        // (switched off, the check is as it was: it leaves the copied table out)
+        std::string skip = gpu_wont_fit(path, npu, kept, true, o.lazy_table);
         if (!skip.empty()) {
             Engine *e = load_on(path, o, nullptr, err);
             if (e) e->backend = "cpu (too big for the NPU: " + skip + ")";
@@ -673,13 +758,13 @@ Engine *load(const std::string &path, const LoadOpts &o, std::string &err) {
         for (size_t i = 0; i < ggml_backend_dev_count(); i++) have += is_npu(ggml_backend_dev_get(i)) ? 1 : 0;
         // what stays on the CPU (Gemma 4's per-layer table, decision 434) is not on the NPU: not counted (decision 437)
         const size_t all = (size_t) model_bytes(path);
-        const size_t on_npu = all - std::min(all, cpu_kept_bytes(path));
+        const size_t on_npu = all - std::min(all, kept.all);
         const int sessions = on_npu ? npu_sessions_for(on_npu, have) : 1;
-        Engine *e = load_on(path, o, npu, err, sessions);
+        Engine *e = load_dev(path, o, npu, kept, err, sessions);
         // a phone whose NPU will not open more than one session: one, the backend mapping the weights as it goes
         if (!e && sessions > 1) {
             ELOG("NPU load across %d sessions failed (%s), trying one", sessions, err.c_str());
-            e = load_on(path, o, npu, err, 1);
+            e = load_dev(path, o, npu, kept, err, 1);
         }
         if (e) return e;
         why = err;
@@ -690,14 +775,15 @@ Engine *load(const std::string &path, const LoadOpts &o, std::string &err) {
     }
     ggml_backend_dev_t gpu = o.gpu ? gpu_device() : nullptr;
     if (gpu) {
-        std::string skip = gpu_wont_fit(path, gpu);
+        const OnCpu kept = tables_on_cpu(path);
+        std::string skip = gpu_wont_fit(path, gpu, kept, true);
         if (!skip.empty()) {
             ELOG("not on the GPU: %s", skip.c_str());
             Engine *e = load_on(path, o, nullptr, err);
             if (e) e->backend = "cpu (too big for the GPU: " + skip + ")";
             return e;
         }
-        Engine *e = load_on(path, o, gpu, err);
+        Engine *e = load_dev(path, o, gpu, kept, err);
         if (e) return e;
         // the GPU could not take it (an unsupported type, a buffer it refused): the CPU, saying why
         std::string why = err;
@@ -802,13 +888,17 @@ static Engine *load_on(const std::string &path, const LoadOpts &o, ggml_backend_
             }
         }
     }
-    if (gpu) {
-        char d[160] = {0};
-        if (devs.size() > 2) snprintf(d, sizeof(d), "npu (%s, %zu sessions)", ggml_backend_dev_description(gpu), devs.size() - 1);
-        else snprintf(d, sizeof(d), "%s (%s)", is_npu(gpu) ? "npu" : "gpu", ggml_backend_dev_description(gpu));
-        e->backend = d;
-    }
+    // Gemma 4's per-layer table (1.8 of the 3.2 GB of an E2B) stays on the CPU. Left to itself, llama.cpp copies it into
+    // memory here: neither the GPU nor the NPU takes a mapped file, which turns mapping off for the whole file. ON maps
+    // the table alone, and each step asks the kernel for its tokens' rows; Android can drop those pages at any time
+    if (gpu && o.lazy_table) mp.lazy_mode = LLAMA_LAZY_MODE_ON;
+    g_table_in_file = false;
     e->model = llama_model_load_from_file(path.c_str(), mp);
+    if (gpu) {
+        e->table_in_file = g_table_in_file; // as llama.cpp said, not as asked
+        const std::string more = (devs.size() > 2 ? ", " + std::to_string(devs.size() - 1) + " sessions" : "") + (e->table_in_file ? ", its word table read from the file" : "");
+        e->backend = std::string(is_npu(gpu) ? "npu" : "gpu") + " (" + ggml_backend_dev_description(gpu) + more + ")";
+    }
     if (!e->model) {
         err = "llama.cpp could not load this file (not a GGUF it knows, or too big for the memory free now)";
         return nullptr;
@@ -906,6 +996,7 @@ static Engine *load_on(const std::string &path, const LoadOpts &o, ggml_backend_
             p.speculative.draft.ctx_dft = e->spec_init->context();
             e->ctx_dft = p.speculative.draft.ctx_dft;
             if (e->ctx_dft) e->spec = common_speculative_init(p.speculative, 1);
+            e->spec_n = e->spec_most = p.speculative.draft.n_max;
         } catch (const std::exception &x) {
             ELOG("MTP: %s", x.what());
         }
@@ -961,7 +1052,8 @@ static Engine *load_on(const std::string &path, const LoadOpts &o, ggml_backend_
 // the model had read, and the chat was read from its first word again – minutes for a long roleplay on the CPU. It is kept
 // in the app's cache folder instead: "<n>.chat" (what it was made with, the tokens, the checkpoints, the head's memory)
 // and "<n>.mem" (llama.cpp's own file of the memory). The chat file is written last, under another name first, so a pair
-// that was cut short is never read.
+// that was cut short is never read. Both are forced to the storage before the copy they replace goes, and the chat file
+// ends with a checksum of both: a phone that lost its power can leave a file of the right size with holes in it (690).
 
 static const char KEEP_MAGIC[8] = {'C', 'H', 'K', 'E', 'E', 'P', '0', '1'};
 static const int KEEP_FILES = 4;
@@ -971,10 +1063,33 @@ static const size_t KEEP_MIN = 512;                          // a chat shorter t
 
 static const std::string KEEP_BUILD = "|" __DATE__ " " __TIME__;
 
+// The kept chats' folder is one engine's at a time (decision 690): Android can make the screen anew, and the app then has
+// two for a while – each took the other's half written files for leftovers. Taken on the plugins' workers only (keep,
+// swap_chats, keep_in, forget_kept), never by a Stop, and nothing in it waits for another lock of the app.
+static std::recursive_mutex g_keep_lock;
+
+/** A checksum (four sums side by side, as fast as the memory is read): against holes and lost pages, not against people. */
+static uint64_t sum_of(const void *data, size_t n, uint64_t h) {
+    const uint64_t A = 0x9E3779B185EBCA87ull, B = 0xC2B2AE3D27D4EB4Full;
+    const uint8_t *p = (const uint8_t *) data;
+    const auto mix = [&](uint64_t v, uint64_t w) { return v += w * B, v = v << 31 | v >> 33, v * A; };
+    uint64_t v[4] = {h ^ A, h ^ B, h + n, h}, w[4];
+    size_t i = 0;
+    for (; i + 32 <= n; i += 32) {
+        memcpy(w, p + i, 32);
+        for (int k = 0; k < 4; k++) v[k] = mix(v[k], w[k]);
+    }
+    memset(w, 0, 32);
+    if (i < n) memcpy(w, p + i, n - i);
+    for (int k = 0; k < 4; k++) h = mix(h, mix(v[k], w[k]));
+    return h;
+}
+
 struct File {
     FILE *f;
     uint64_t left = 0; // what is still unread: no length in the file is believed beyond it
     bool ok = true;
+    uint64_t sum = 0; // of all that was written or read, piece by piece: they are the same pieces both ways
     File(const std::string &p, const char *mode) : f(fopen(p.c_str(), mode)) {
         struct stat st;
         if (f && fstat(fileno(f), &st) == 0) left = (uint64_t) st.st_size;
@@ -983,11 +1098,17 @@ struct File {
     ~File() {
         if (f) fclose(f);
     }
-    void put(const void *p, size_t n) { ok = ok && (n == 0 || fwrite(p, 1, n, f) == n); }
+    void put(const void *p, size_t n) {
+        ok = ok && (n == 0 || fwrite(p, 1, n, f) == n);
+        if (ok && n) sum = sum_of(p, n, sum);
+    }
     void get(void *p, size_t n) {
         ok = ok && n <= left && (n == 0 || fread(p, 1, n, f) == n);
         if (ok) left -= n;
+        if (ok && n) sum = sum_of(p, n, sum);
     }
+    /** It could not be opened or read just now (too many files open, …): that says nothing about what is in it. */
+    bool unread() const { return !f || ferror(f); }
     template <class T> void put(const T &v) { put(&v, sizeof(T)); }
     template <class T> T get() {
         T v{};
@@ -1022,6 +1143,32 @@ static void drop_kept(const std::string &base) {
     unlink((base + ".mem").c_str());
 }
 
+/** A whole file's checksum. Just written or about to be read, it is in the phone's file cache: read from storage once. */
+static bool file_sum(const std::string &path, uint64_t &sum) {
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    std::vector<uint8_t> buf(1 << 20);
+    sum = 0;
+    size_t have = 0;
+    for (ssize_t n = 1; n > 0;) {
+        n = read(fd, buf.data() + have, buf.size() - have);
+        if (n < 0) return close(fd), false;
+        have += (size_t) n;
+        if (have == buf.size() || n == 0) sum = sum_of(buf.data(), have, sum), have = 0; // the same pieces however it was read
+    }
+    close(fd);
+    return true;
+}
+
+/** What was written to this file, or a folder's names, are on the storage when this returns. */
+static bool to_storage(const std::string &path) {
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    const bool ok = fsync(fd) == 0;
+    close(fd);
+    return ok;
+}
+
 /** What comes first in a chat file: enough to tell whether it helps. */
 static bool read_head(File &f, Kept &k) {
     char magic[8] = {0};
@@ -1036,7 +1183,10 @@ static bool read_head(File &f, Kept &k) {
     return f.ok;
 }
 
-/** The chats kept, the newest first; what is broken or half written goes. */
+/** Surely not there, not only out of reach just now. */
+static bool is_gone(const std::string &path, struct stat &st) { return stat(path.c_str(), &st) != 0 && errno == ENOENT; }
+
+/** The chats kept, the newest first; what was read and is broken, or is half written, goes. */
 static std::vector<Kept> kept_chats(const std::string &dir) {
     std::vector<Kept> out;
     DIR *d = opendir(dir.c_str());
@@ -1048,15 +1198,17 @@ static std::vector<Kept> kept_chats(const std::string &dir) {
         const size_t dot = n.find('.');
         if (dot == std::string::npos || dot == 0) continue;
         const std::string base = dir + "/" + n.substr(0, dot), end = n.substr(dot);
-        if (end == ".part" || (end == ".mem" && access((base + ".chat").c_str(), F_OK) != 0)) unlink((dir + "/" + n).c_str());
+        struct stat a = {}, b = {};
+        if (end == ".part" || (end == ".mem" && is_gone(base + ".chat", a))) unlink((dir + "/" + n).c_str());
         if (end != ".chat") continue;
         Kept k;
         k.base = base;
-        struct stat a, b;
-        bool ok = stat((base + ".chat").c_str(), &a) == 0 && stat((base + ".mem").c_str(), &b) == 0;
+        bool ok = !is_gone(base + ".mem", b);
         if (ok) {
+            if (stat((base + ".chat").c_str(), &a) != 0 || b.st_ino == 0) continue; // out of reach just now
             File f(base + ".chat", "rb");
             ok = read_head(f, k) && k.mem_bytes == (uint64_t) b.st_size;
+            if (!ok && f.unread()) continue;
             k.bytes = (uint64_t) a.st_size + (uint64_t) b.st_size;
             k.at = a.st_mtime;
         }
@@ -1065,6 +1217,11 @@ static std::vector<Kept> kept_chats(const std::string &dir) {
     }
     std::sort(out.begin(), out.end(), [](const Kept &a, const Kept &b) { return a.at != b.at ? a.at > b.at : a.base > b.base; });
     return out;
+}
+
+/** Of no use to any chat any more: its model was deleted, or an app before this one kept it. */
+static bool of_no_use(const Kept &k) {
+    return access(k.key.substr(0, k.key.find(':')).c_str(), F_OK) != 0 || k.key.size() < KEEP_BUILD.size() || k.key.compare(k.key.size() - KEEP_BUILD.size(), std::string::npos, KEEP_BUILD) != 0;
 }
 
 static size_t same_start(const std::vector<llama_token> &a, const std::vector<llama_token> &b) {
@@ -1106,11 +1263,54 @@ void keep_in(Engine *e, const std::string &dir) {
     // everything the memory's bytes depend on; the build's own time stands for the version of llama.cpp in it
     e->keep_key = file_mark(e->params.model.path) + "|" + (e->helper ? file_mark(e->params.speculative.draft.mparams.path) : "") + "|" + std::to_string(e->n_ctx) + "|" + e->kv + "|" + e->fa + "|" +
                   e->backend.substr(0, 3) + "|" + (e->ctx_dft ? "head" : "") + "|" + std::to_string(e->ngram) + "|" + llama_print_system_info() + KEEP_BUILD;
+    // what an app that ended in the middle of a save left there, and the chats of deleted models: they stayed until the
+    // next long chat (decision 690). Once, at the first model that loads: then its folder, and so the others', is there
+    std::lock_guard<std::recursive_mutex> l(g_keep_lock);
+    static std::set<std::string> cleaned;
+    if (!cleaned.insert(dir).second) return;
+    for (auto &k : kept_chats(dir)) if (of_no_use(k)) drop_kept(k.base);
 }
 
-bool keep(Engine *e) {
-    if (!e || !e->ctx || e->keep_dir.empty() || e->cached.size() < KEEP_MIN || e->cached == e->kept) return false;
+void forget_kept(const std::string &dir) {
+    std::lock_guard<std::recursive_mutex> l(g_keep_lock);
+    std::vector<std::string> names;
+    if (DIR *d = opendir(dir.c_str())) {
+        while (dirent *x = readdir(d)) if (x->d_name[0] != '.') names.push_back(x->d_name);
+        closedir(d);
+    }
+    for (auto &n : names) unlink((dir + "/" + n).c_str());
+}
+
+static double ms_since(std::chrono::steady_clock::time_point t) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+}
+
+/** A save between its two halves: no other engine is in the folder, and what it wrote goes with it unless it was finished. */
+struct Keeping {
+    std::unique_lock<std::recursive_mutex> lock{g_keep_lock};
+    std::string dir, base;
+    std::vector<std::string> old; // what goes once this one is on the storage
+    std::unique_ptr<File> chat;   // its ".part", still open: the checksums come last
+    size_t wrote = 0, tokens = 0;
+    double ms = 0;
+    bool done = false;
+    ~Keeping() {
+        if (done || base.empty()) return;
+        chat.reset();
+        unlink((base + ".part").c_str());
+        drop_kept(base);
+        ELOG("the chat's memory was not kept: it could not be written");
+    }
+    bool whole() const { // (llama.cpp does not look at the file's close: with the storage full in its last bytes it says all was written)
+        struct stat mem;
+        return wrote > 0 && stat((base + ".mem").c_str(), &mem) == 0 && (uint64_t) mem.st_size == wrote;
+    }
+};
+
+Keeping *keep_begin(Engine *e) {
+    if (!e || !e->ctx || e->side_left || e->keep_dir.empty() || e->cached.size() < KEEP_MIN || e->cached == e->kept) return nullptr;
     try {
+        auto w = std::make_unique<Keeping>();
         mkdir(e->keep_dir.c_str(), 0700);
         const size_t n = llama_state_seq_get_size_ext(e->ctx, e->stash_seq(e->ctx), 0);
         const size_t m = e->ctx_dft ? llama_state_seq_get_size_ext(e->ctx_dft, e->stash_seq(e->ctx_dft), 0) : 0;
@@ -1118,60 +1318,83 @@ bool keep(Engine *e) {
         for (auto &k : e->ckpts) c += k->size();
         const uint64_t need = (uint64_t) n + m + c + e->cached.size() * sizeof(llama_token) * 2;
         struct statvfs v;
-        if (n == 0 || need > KEEP_BYTES || statvfs(e->keep_dir.c_str(), &v) != 0 || (uint64_t) v.f_bavail * v.f_frsize < need + KEEP_FREE) return false;
-        // the same chat kept earlier goes (this one went on from it), then the oldest until this one fits
+        if (n == 0 || need > KEEP_BYTES || statvfs(e->keep_dir.c_str(), &v) != 0 || (uint64_t) v.f_bavail * v.f_frsize < need + KEEP_FREE) return nullptr;
+        // the same chat kept earlier goes (this one went on from it), then the oldest until this one fits – but only once
+        // this one is written: a save cut short (the app closed, the storage full) left the chat with no copy at all
+        const auto t0 = std::chrono::steady_clock::now();
         uint64_t sum = need;
         int count = 1;
         for (auto &k : kept_chats(e->keep_dir)) {
             const bool same = k.key == e->keep_key && (same_start(k.toks, e->cached) * 10 >= k.toks.size() * 9 || moved_on(k.toks, e->cached));
-            const bool gone = access(k.key.substr(0, k.key.find(':')).c_str(), F_OK) != 0 // its model was deleted
-                || k.key.size() < KEEP_BUILD.size() || k.key.compare(k.key.size() - KEEP_BUILD.size(), std::string::npos, KEEP_BUILD) != 0; // an app before this one
-            if (same || gone || count >= KEEP_FILES || sum + k.bytes > KEEP_BYTES) {
+            if (of_no_use(k)) {
                 drop_kept(k.base);
+                continue;
+            }
+            if (same || count >= KEEP_FILES || sum + k.bytes > KEEP_BYTES) {
+                w->old.push_back(k.base);
                 continue;
             }
             sum += k.bytes;
             count++;
         }
         const auto now = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-        const std::string base = e->keep_dir + "/" + std::to_string((long long) now), part = base + ".part";
-        const size_t wrote = llama_state_seq_save_file(e->ctx, (base + ".mem").c_str(), e->stash_seq(e->ctx), e->cached.data(), e->cached.size());
-        bool ok = wrote > 0;
-        if (ok) {
-            File f(part, "wb");
-            if (f.ok) {
-                f.put(KEEP_MAGIC, 8);
-                f.put_list(e->keep_key);
-                f.put_list(file_mark(e->mmproj));
-                f.put_list(e->cached);
-                std::vector<int64_t> at;
-                for (auto &k : e->ckpts) at.push_back(k->n_tokens);
-                f.put_list(at);
-                f.put((int32_t) llama_memory_seq_pos_min(e->mem(), 0));
-                f.put((uint64_t) wrote);
-                std::vector<uint8_t> dft(m), spec;
-                if (m && llama_state_seq_get_data_ext(e->ctx_dft, dft.data(), m, e->stash_seq(e->ctx_dft), 0) != m) f.ok = false;
-                if (e->spec) common_speculative_get_state(e->spec, 0, spec);
-                f.put_list(dft);
-                f.put_list(spec);
-                for (auto &k : e->ckpts) {
-                    f.put((int32_t) k->pos_min);
-                    f.put((int32_t) k->pos_max);
-                    f.put_list(k->data_tgt);
-                    f.put_list(k->data_dft);
-                    f.put_list(k->data_spec);
-                }
-                f.ok = f.ok && fflush(f.f) == 0;
-            }
-            ok = f.ok;
+        w->dir = e->keep_dir;
+        w->base = e->keep_dir + "/" + std::to_string((long long) now);
+        w->tokens = e->cached.size();
+        w->wrote = llama_state_seq_save_file(e->ctx, (w->base + ".mem").c_str(), e->stash_seq(e->ctx), e->cached.data(), e->cached.size());
+        if (!w->whole()) return nullptr;
+        w->chat = std::make_unique<File>(w->base + ".part", "wb");
+        File &f = *w->chat;
+        if (!f.ok) return nullptr;
+        f.put(KEEP_MAGIC, 8);
+        f.put_list(e->keep_key);
+        f.put_list(file_mark(e->mmproj));
+        f.put_list(e->cached);
+        std::vector<int64_t> at;
+        for (auto &k : e->ckpts) at.push_back(k->n_tokens);
+        f.put_list(at);
+        f.put((int32_t) llama_memory_seq_pos_min(e->mem(), 0));
+        f.put((uint64_t) w->wrote);
+        std::vector<uint8_t> dft(m), spec;
+        if (m && llama_state_seq_get_data_ext(e->ctx_dft, dft.data(), m, e->stash_seq(e->ctx_dft), 0) != m) f.ok = false;
+        if (e->spec) common_speculative_get_state(e->spec, 0, spec);
+        f.put_list(dft);
+        f.put_list(spec);
+        for (auto &k : e->ckpts) {
+            f.put((int32_t) k->pos_min);
+            f.put((int32_t) k->pos_max);
+            f.put_list(k->data_tgt);
+            f.put_list(k->data_dft);
+            f.put_list(k->data_spec);
         }
-        ok = ok && rename(part.c_str(), (base + ".chat").c_str()) == 0;
-        if (!ok) {
-            unlink(part.c_str());
-            drop_kept(base);
-            return false;
-        }
-        e->kept = e->cached;
+        if (!f.ok || fflush(f.f) != 0) return nullptr;
+        w->ms = ms_since(t0);
+        return w.release();
+    } catch (const std::exception &x) {
+        ELOG("the chat's memory was not kept: %s", x.what());
+        return nullptr;
+    }
+}
+
+bool keep_end(Keeping *k) {
+    std::unique_ptr<Keeping> w(k);
+    if (!w) return false;
+    try {
+        const auto t0 = std::chrono::steady_clock::now();
+        const std::string mem = w->base + ".mem", part = w->base + ".part", chat = w->base + ".chat";
+        uint64_t sum = 0;
+        if (!file_sum(mem, sum) || !to_storage(mem)) return false;
+        File &f = *w->chat;
+        f.put(sum);
+        f.put(uint64_t(f.sum));
+        if (!f.ok || fflush(f.f) != 0) return false;
+        w->chat.reset();
+        // on the storage, whole, under its name, and the name too (a power cut keeps none of this order by itself): only
+        // then the copy from before may go
+        if (!to_storage(part) || rename(part.c_str(), chat.c_str()) != 0 || !to_storage(w->dir) || !w->whole()) return false;
+        w->done = true;
+        for (auto &b : w->old) drop_kept(b);
+        ELOG("a chat's memory kept: %zu tokens, %.1f MB, %.0f ms, then %.0f ms until it was on the storage", w->tokens, (double) w->wrote / 1048576, w->ms, ms_since(t0));
         return true;
     } catch (const std::exception &x) {
         ELOG("the chat's memory was not kept: %s", x.what());
@@ -1179,15 +1402,21 @@ bool keep(Engine *e) {
     }
 }
 
+bool keep(Engine *e) {
+    if (!keep_end(keep_begin(e))) return false;
+    e->kept = e->cached;
+    return true;
+}
+
 void keep_not(Engine *e) {
     if (e) e->kept = e->cached;
 }
 
-/** The kept chat into the model's memory, in place of what is there. */
-static bool bring_back(Engine *e, const Kept &k) {
+/** The kept chat into the model's memory, in place of what is there. broken: its files were read and are not what was written. */
+static bool bring_back(Engine *e, const Kept &k, bool &broken) {
     File f(k.base + ".chat", "rb");
     Kept h;
-    if (!f.ok || !read_head(f, h)) return false;
+    read_head(f, h);
     std::vector<uint8_t> dft, spec;
     f.get_list(dft);
     f.get_list(spec);
@@ -1201,7 +1430,14 @@ static bool bring_back(Engine *e, const Kept &k) {
         f.get_list(c->data_spec);
         ck.push_back(std::move(c));
     }
-    if (!f.ok || (int) h.toks.size() > e->n_ctx) return false;
+    // (one without checksums was cut off: the key holds the build's time, so none from before them is ever taken)
+    const auto mem = f.get<uint64_t>(), read = f.sum, chat = f.get<uint64_t>();
+    uint64_t sum = 0;
+    if (f.unread()) return false;
+    broken = !f.ok || f.left || chat != read;
+    if (broken || !file_sum(k.base + ".mem", sum)) return false;
+    broken = sum != mem;
+    if (broken || (int) h.toks.size() > e->n_ctx) return false;
     e->forget();
     std::vector<llama_token> t(h.toks.size());
     size_t nt = 0;
@@ -1237,23 +1473,34 @@ static size_t worth(const Engine *e, const Kept &k, const std::vector<llama_toke
 /** Before a chat is read: another chat's memory is kept, and this one's brought back when it was. true: brought back. */
 static bool swap_chats(Engine *e, const std::vector<llama_token> &toks) {
     if (e->keep_dir.empty()) return false;
+    std::lock_guard<std::recursive_mutex> l(g_keep_lock);
     const size_t have = same_start(e->cached, toks);
     // mostly another chat (an edit or a new version of a reply keeps most of it)
     if (have * 2 < e->cached.size() && !moved_on(e->cached, toks)) keep(e);
     if (have + KEEP_MIN / 2 >= toks.size()) return false;
     const std::string vision = file_mark(e->mmproj);
-    const Kept *best = nullptr;
-    size_t most = have + KEEP_MIN / 2;
     auto all = kept_chats(e->keep_dir);
-    for (auto &k : all) {
-        if (k.key != e->keep_key || (has_pictures(k.toks) && k.vision != vision)) continue;
-        const size_t w = worth(e, k, toks);
-        if (w > most) most = w, best = &k;
+    for (;;) {
+        const Kept *best = nullptr;
+        size_t most = have + KEEP_MIN / 2;
+        for (auto &k : all) {
+            if (k.key != e->keep_key || (has_pictures(k.toks) && k.vision != vision)) continue;
+            const size_t w = worth(e, k, toks);
+            if (w > most) most = w, best = &k;
+        }
+        if (!best) return false;
+        const auto t0 = std::chrono::steady_clock::now();
+        bool broken = false;
+        if (bring_back(e, *best, broken)) {
+            ELOG("a chat's memory brought back: %zu tokens, %.1f MB, %.0f ms", e->cached.size(), (double) best->bytes / 1048576, ms_since(t0));
+            return true;
+        }
+        // whole files that could not be taken now (no memory, too many files open) are not at fault, nor would another do better
+        ELOG("a kept chat could not be read%s", broken ? ": thrown away" : "");
+        if (!broken) return false;
+        drop_kept(best->base);
+        all.erase(all.begin() + (best - all.data())); // an older one of the same chat may still be whole
     }
-    if (!best) return false;
-    if (bring_back(e, *best)) return true;
-    drop_kept(best->base);
-    return false;
 }
 
 void free_engine(Engine *e) { delete e; }
@@ -1278,9 +1525,15 @@ static void use_threads(Engine *e, bool reading) {
     if (e->spec_init && e->spec_init->context()) llama_set_n_threads(e->spec_init->context(), write, n);
 }
 
-void set_threads(Engine *e, int n_threads) {
+void set_threads(Engine *e, int n_threads, int n_threads_batch) {
     if (!e || !e->ctx || n_threads < 1) return;
     e->params.cpuparams.n_threads = n_threads; // the next reply is written with it (generate sets the counts)
+    if (n_threads_batch > 0) {
+        const int read = e->backend.rfind("npu", 0) == 0 ? n_threads : n_threads_batch; // as load_on
+        // the vision file has its count from when it was loaded: it loads again with the next picture
+        if (read != e->params.cpuparams_batch.n_threads && e->mctx) mtmd_free(e->mctx), e->mctx = nullptr;
+        e->params.cpuparams_batch.n_threads = read;
+    }
     use_threads(e, false);
 }
 
@@ -1349,7 +1602,7 @@ static bool vision_ready(Engine *e) {
     // only when it fits beside the model: OpenCL out of memory closes the app instead of failing (as for the model itself)
     if (mp.use_gpu) {
         ggml_backend_dev_t gpu = gpu_device();
-        if (gpu && !gpu_wont_fit(e->mmproj, gpu).empty()) mp.use_gpu = false;
+        if (gpu && !gpu_wont_fit(e->mmproj, gpu, tables_on_cpu(e->mmproj), false).empty()) mp.use_gpu = false;
         mp.device = gpu; // decision 565: else the first that calls itself a GPU, which is the NPU once that was used
     }
     mp.n_threads = std::max(1, (int) e->params.cpuparams_batch.n_threads);
@@ -1456,7 +1709,7 @@ std::string generate(Engine *e, const std::vector<ChatMsg> &chat, const GenOpts 
     // a Stop that came before this started (after arm()) counts: the flag is cleared when the request is over
     std::string out;
     try {
-        if (g.side) e->set_aside();
+        if (g.side && !e->set_aside()) keep(e);
         out = generate_inner(e, chat, g, on_text);
         if (g.side) e->put_back();
     } catch (const std::exception &x) {
@@ -1547,6 +1800,7 @@ static std::string generate_inner(Engine *e, const std::vector<ChatMsg> &chat_in
                " – too long for this model's " + std::to_string(e->n_ctx) + "\",\"tooLong\":true}";
     }
 
+    e->guess_count(g.draft_exact ? g.draft : e->spec_most);
     const bool brought = !g.side && swap_chats(e, toks); // decision 562
 
     // the model reads everything but the last token now; that one starts the reply loop
@@ -1560,6 +1814,7 @@ static std::string generate_inner(Engine *e, const std::vector<ChatMsg> &chat_in
     // the last token starts the reply: a picture never ends the prompt (the template's turn markers follow it)
     for (auto &m : tk.media)
         if (m.at + m.n > n_pre) return "{\"error\":\"a picture ended the chat\"}";
+    if (!e->stash.held) e->side_left = g.side; // from here on the memory is this request's (held: what was in it comes back)
     const size_t reused = lcp < e->cached.size() ? e->roll_back(lcp) : lcp;
     for (size_t i = e->ckpts.size(); i-- > 0;)
         if (e->ckpts[i]->n_tokens > (int64_t) reused) e->ckpts.erase(e->ckpts.begin() + (long) i);
@@ -1887,7 +2142,7 @@ std::string info(Engine *e) {
     llama_model_meta_val_str(e->model, "general.architecture", arch, sizeof(arch));
     return "{\"desc\":\"" + json_escape(desc) + "\",\"ctxTrain\":" + std::to_string(llama_model_n_ctx_train(e->model)) + ",\"ctx\":" + std::to_string(e->n_ctx) +
            ",\"params\":" + std::to_string(llama_model_n_params(e->model)) + ",\"template\":" + (e->tmpls && common_chat_templates_was_explicit(e->tmpls.get()) ? "true" : "false") +
-           ",\"mtp\":" + (e->ctx_dft ? "true" : "false") + ",\"ngram\":" + std::to_string(e->ngram) + ",\"swa\":" + (llama_model_n_swa(e->model) > 0 ? "true" : "false") + ",\"memory\":\"" + memory_name(e->rm) + "\",\"kv\":\"" + e->kv + "\",\"fa\":\"" + json_escape(e->fa) + "\",\"splits\":\"" + json_escape(e->splits) + "\",\"cpuParts\":\"" + json_escape(e->cpu_parts) + "\",\"stream\":\"" + json_escape(e->stream) + "\",\"prefetched\":" + std::to_string(e->prefetched) + ",\"helper\":" + (e->helper ? "true" : "false") + ",\"ownHead\":" + (e->own_head ? "true" : "false") + ",\"helperWhy\":\"" + json_escape(e->helper_why) + "\",\"vision\":" + (e->mctx ? "true" : "false") + ",\"visionWhy\":\"" + json_escape(e->vision_why) + "\",\"arch\":\"" + json_escape(arch) + "\",\"nEmbd\":" + std::to_string(llama_model_n_embd(e->model)) + ",\"backend\":\"" + json_escape(e->backend) + "\"}";
+           ",\"mtp\":" + (e->ctx_dft ? "true" : "false") + ",\"ngram\":" + std::to_string(e->ngram) + ",\"swa\":" + (llama_model_n_swa(e->model) > 0 ? "true" : "false") + ",\"memory\":\"" + memory_name(e->rm) + "\",\"kv\":\"" + e->kv + "\",\"fa\":\"" + json_escape(e->fa) + "\",\"splits\":\"" + json_escape(e->splits) + "\",\"cpuParts\":\"" + json_escape(e->cpu_parts) + "\",\"stream\":\"" + json_escape(e->stream) + "\",\"tableInFile\":" + (e->table_in_file ? "true" : "false") + ",\"prefetched\":" + std::to_string(e->prefetched) + ",\"helper\":" + (e->helper ? "true" : "false") + ",\"ownHead\":" + (e->own_head ? "true" : "false") + ",\"helperWhy\":\"" + json_escape(e->helper_why) + "\",\"vision\":" + (e->mctx ? "true" : "false") + ",\"visionWhy\":\"" + json_escape(e->vision_why) + "\",\"arch\":\"" + json_escape(arch) + "\",\"nEmbd\":" + std::to_string(llama_model_n_embd(e->model)) + ",\"backend\":\"" + json_escape(e->backend) + "\"}";
 }
 
 } // namespace chronicle

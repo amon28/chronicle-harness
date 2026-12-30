@@ -56,6 +56,9 @@ public class BrowserPlugin extends Plugin {
         final java.util.ArrayDeque<JSObject> console = new java.util.ArrayDeque<>();
         long pumpUntil;
         boolean pumping;
+        Runnable pumpRun;
+        /** When its hidden pages may rest; there from the first page on. */
+        BrowserRest rest;
         Bitmap pump;
         WebView web;
         FrameLayout holder;
@@ -214,6 +217,7 @@ public class BrowserPlugin extends Plugin {
         if (s.web == null) {
             s.web = makeWeb(s, a);
             s.tabs.add(s.web);
+            s.rest = new BrowserRest(restingOf(s), restOn);
             s.holder = new FrameLayout(a);
             ViewGroup root = a.findViewById(android.R.id.content);
             s.holder.addView(s.web, new FrameLayout.LayoutParams(s.widthPx, s.heightPx));
@@ -868,7 +872,10 @@ public class BrowserPlugin extends Plugin {
                 return;
             }
             awake(s);
+            final BrowserRest rest = s.rest;
+            rest.busy(call); // it does not rest while the script has not answered
             s.web.evaluateJavascript(js, value -> {
+                rest.done(call);
                 JSObject r = new JSObject();
                 r.put("value", value == null ? "null" : value);
                 call.resolve(r);
@@ -893,6 +900,7 @@ public class BrowserPlugin extends Plugin {
                 return;
             }
             awake(s);
+            s.rest.busy(call); // up to a minute, as long as the PDF may take
             android.print.PrintAttributes.MediaSize size = "letter".equalsIgnoreCase(paper) ? android.print.PrintAttributes.MediaSize.NA_LETTER : android.print.PrintAttributes.MediaSize.ISO_A4;
             if (landscape) size = size.asLandscape();
             final android.print.PrintAttributes attrs = new android.print.PrintAttributes.Builder()
@@ -1117,13 +1125,19 @@ public class BrowserPlugin extends Plugin {
                     if (in != null) {
                         byte[] buf = new byte[65536];
                         int n;
-                        while ((n = in.read(buf)) > 0) {
-                            if (out.size() + n > max) {
-                                cut = true;
-                                break;
+                        try {
+                            while ((n = in.read(buf)) > 0) {
+                                if (out.size() + n > max) {
+                                    cut = true;
+                                    break;
+                                }
+                                out.write(buf, 0, n);
                             }
-                            out.write(buf, 0, n);
+                        } catch (Exception e) {
+                            out.drop();
+                            throw e;
                         }
+                        if (cut) out.drop();
                         in.close();
                     }
                     JSObject r = new JSObject();
@@ -1207,6 +1221,50 @@ public class BrowserPlugin extends Plugin {
         call.resolve();
     }
 
+    /**
+     * What the phone's connection can do now (decision 697), for a page that did not come: { online, login: a Wi-Fi login page
+     * waits, valid: Android reached the internet through it, found: the name, ms: how long looking it up took }.
+     */
+    @PluginMethod
+    public void netWhy(final PluginCall call) {
+        final String host = call.getString("host", "");
+        final JSObject r = new JSObject();
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getContext().getSystemService(android.content.Context.CONNECTIVITY_SERVICE);
+            android.net.Network n = cm.getActiveNetwork();
+            android.net.NetworkCapabilities c = n == null ? null : cm.getNetworkCapabilities(n);
+            r.put("online", c != null);
+            if (c == null) {
+                call.resolve(r);
+                return;
+            }
+            r.put("login", c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL));
+            r.put("valid", c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED));
+        } catch (RuntimeException e) {
+            // the name is looked up all the same
+        }
+        final long t0 = android.os.SystemClock.elapsedRealtime();
+        final java.util.concurrent.atomic.AtomicBoolean said = new java.util.concurrent.atomic.AtomicBoolean();
+        final java.util.function.Consumer<Boolean> say = (found) -> {
+            if (!said.compareAndSet(false, true)) return;
+            r.put("found", (boolean) found);
+            r.put("ms", android.os.SystemClock.elapsedRealtime() - t0);
+            call.resolve(r);
+        };
+        Thread t = new Thread(() -> {
+            boolean ok = false;
+            try {
+                ok = !host.isEmpty() && java.net.InetAddress.getAllByName(host).length > 0;
+            } catch (Exception ignored) {
+                // not found, or nobody answered: ms tells which
+            }
+            say.accept(ok);
+        }, "net-why");
+        t.setDaemon(true);
+        t.start();
+        ui.postDelayed(() -> say.accept(false), 6000); // Android's own lookup can take half a minute
+    }
+
     @PluginMethod
     public void status(final PluginCall call) {
         // asking must not create a page (it would count towards the limit of open pages)
@@ -1279,6 +1337,8 @@ public class BrowserPlugin extends Plugin {
      */
     private void awake(final Sess s) {
         if (s.web == null) return;
+        final boolean wasSlow = s.rest.slow();
+        s.rest.used(); // first of all: a resting page is woken before anything is asked of it
         // on screen (you are watching, or a handoff): Android lays it out and draws it. Laying it out by hand at the
         // hidden size here put it at the top of the watch screen, over the Close bar – a blank page you could not
         // close, after a moment of the page.
@@ -1298,9 +1358,15 @@ public class BrowserPlugin extends Plugin {
         // animations and transitions stand still and requestAnimationFrame never fires. Drawing it into a tiny bitmap
         // gives it frames – in front as well as in the background – for a few seconds after every action.
         s.pumpUntil = android.os.SystemClock.uptimeMillis() + 5000;
-        if (s.pumping) return;
+        if (s.pumping) {
+            if (wasSlow) { // the next frame now, not up to 100 ms from now
+                ui.removeCallbacks(s.pumpRun);
+                ui.post(s.pumpRun);
+            }
+            return;
+        }
         s.pumping = true;
-        ui.post(new Runnable() {
+        s.pumpRun = new Runnable() {
             @Override
             public void run() {
                 // on the user's screen Android draws it itself: drawing it again here 30 times a second (with the whole
@@ -1316,9 +1382,69 @@ public class BrowserPlugin extends Plugin {
                     s.web.draw(c);
                 } catch (Throwable ignored) {
                 }
-                ui.postDelayed(this, 32);
+                ui.postDelayed(this, s.rest.frame());
             }
+        };
+        ui.post(s.pumpRun);
+    }
+
+    /** The pages of the assistant's browser rest when nothing uses them (src/browserrest.js, off at first). */
+    private boolean restOn;
+
+    @PluginMethod
+    public void rest(final PluginCall call) {
+        final boolean on = Boolean.TRUE.equals(call.getBoolean("on", false));
+        getActivity().runOnUiThread(() -> {
+            restOn = on;
+            for (Sess s : sessions.values()) if (s.rest != null) s.rest.set(on);
+            call.resolve();
         });
+    }
+
+    private BrowserRest.Page restingOf(final Sess s) {
+        return new BrowserRest.Page() {
+            @Override
+            public long now() {
+                return android.os.SystemClock.uptimeMillis();
+            }
+
+            @Override
+            public void later(Runnable r, long ms) {
+                ui.postDelayed(r, ms);
+            }
+
+            @Override
+            public boolean gone() {
+                return s.web == null;
+            }
+
+            @Override
+            public boolean shown() {
+                return s.overlay != null;
+            }
+
+            @Override
+            public boolean loading() {
+                if (s.pendingOpen != null) return true;
+                for (WebView t : s.tabs) if (t.getProgress() < 100) return true;
+                return false;
+            }
+
+            @Override
+            public boolean sound() {
+                android.media.AudioManager am = (android.media.AudioManager) getContext().getSystemService(android.content.Context.AUDIO_SERVICE);
+                return am != null && am.isMusicActive();
+            }
+
+            // never pauseTimers(): that stops every WebView of the app, the chat too
+            @Override
+            public void pause(boolean on) {
+                for (WebView t : s.tabs) {
+                    if (on) t.onPause();
+                    else t.onResume();
+                }
+            }
+        };
     }
 
     /**
@@ -1802,6 +1928,7 @@ public class BrowserPlugin extends Plugin {
                 call.reject("Already showing");
                 return;
             }
+            s.rest.used(); // awake before you see it
             s.viewing = Boolean.TRUE.equals(call.getBoolean("view", false));
             s.pendingShow = call;
             Activity a = getActivity();
@@ -2335,6 +2462,7 @@ public class BrowserPlugin extends Plugin {
             if (s.web != null) s.web.setLayerType(View.LAYER_TYPE_SOFTWARE, null); // hidden again: drawn for captures
         } catch (Exception ignored) {
         }
+        if (s.rest != null) s.rest.used(); // what you did there may still be going on
         boolean touched = s.userTouched;
         s.userTouched = false;
         if (c != null) {

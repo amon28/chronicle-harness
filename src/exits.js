@@ -8,7 +8,20 @@ const QUIET = new Set([1, 10, 11, 15, 16]);
 const LEVEL = (i) => (i <= 100 ? 'in front' : i <= 125 ? 'in the background, with its notification' : i <= 230 ? 'visible or playing' : i <= 300 ? 'working in the background' : 'in the background');
 const mb = (kb) => (kb > 0 ? (kb >= 1048576 ? `${(kb / 1048576).toFixed(1)} GB` : `${Math.round(kb / 1024)} MB`) : '');
 
+// Android 17's limit on the memory of one app: a reason of its own since 17 QPR2, before that OTHER with these words
+const overLimit = (e) => e.reason === 17 || (e.reason === 13 && /MemoryLimiter/i.test(String(e.desc || '')));
+/** What helps against it, only what fits: how it ran, and the on-device model there, when one was (its record, or null). */
+function less(e, l) {
+  let s = '';
+  // an app on the screen (100, or 200 behind a dialog) has the higher limit
+  if (e.importance > 100 && e.importance !== 200) s += ' Android allows an app less memory while it is not on the screen.';
+  if (l) s += ' A smaller on-device model needs less.';
+  if (l?.phase === 'in memory') s += ' Models › Keep a model loaded after its reply can let it go sooner.';
+  return s;
+}
+
 function why(e) {
+  if (overLimit(e)) return 'Android closed it because it used more memory than Android allows one app';
   switch (e.reason) {
     case 3:
       return 'Android closed it to free memory';
@@ -101,6 +114,15 @@ export function dreamDoing(d) {
   return { what, text: ` The image engine was ${what}.${mem}` };
 }
 
+/** The app's own newest end in Android's record, whatever it was: { at, why } or null (for the model log). */
+export function lastEnd(r) {
+  const own = (Array.isArray(r?.exits) ? r.exits : []).filter((e) => e?.at > 0 && !String(e.process || '').includes(':'));
+  const e = own.sort((a, b) => b.at - a.at)[0];
+  if (!e) return null;
+  const quiet = { 1: 'it ended itself', 10: 'you closed it', 11: 'you or Android stopped it', 15: 'its package was changed', 16: 'it was updated' };
+  return { at: e.at, why: quiet[e.reason] || why(e) };
+}
+
 const ALSO = 15000; // Android's record of the crash comes a moment after the app noted its trace
 
 /**
@@ -143,6 +165,7 @@ export function exitNotes(r, seen = 0, fmt = (t) => new Date(t).toLocaleString()
     let full = doing ? text.replace(/\.?$/, '.') + doing.text : text;
     if (drawing) full = full.replace(/\.?$/, '.') + drawing.text;
     if (at) full = `${full.replace(/\.?$/, '.')} Where: ${at}.`;
+    if (overLimit(e)) full = full.replace(/\.?$/, '.') + less(e, doing && l);
     items.push({ at: e.at, text: full });
     if (drawing && d.phase !== 'loaded') told.push(`Chronicle closed while the image engine was ${drawing.what}: ${why(e)}.${drawing.text.replace(/^ The image engine was [^.]*\./, '')} More in the error log.`);
     // said at once too: a reply that ended with the app is otherwise only in the error log

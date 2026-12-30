@@ -31,5 +31,7 @@ test('browser upload: a workspace file goes into the page’s file field', async
   await app.locator('#ask-options button', { hasText: 'Send it' }).click();
   await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 25000 });
   await expect(app.locator('.msg.assistant').last()).toContainText('attached 1 file');
+  await app.locator('.tool-group > summary').last().click(); // the cards are built when the box is opened
+  await app.locator('.tool-card summary').last().click();
   await expect(app.locator('.tool-card').last()).toContainText('got cv.txt 5B');
 });

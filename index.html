@@ -192,6 +192,7 @@
           <button class="set-item" id="go-sched"><span class="set-ico">⏰</span><span class="set-txt"><b>Scheduled tasks</b><small>What the assistant will do later</small></span><span class="chev">›</span></button>
           <div class="set-group">On-device studio</div>
           <button class="set-item" id="open-studio"><span class="set-ico">🖼</span><span class="set-txt"><b>Image Studio</b><small>Make pictures on this phone – prompt, size, from a picture</small></span><span class="chev">›</span></button>
+          <button class="set-item" id="open-voice-studio"><span class="set-ico">🗣</span><span class="set-txt"><b>Voice Studio</b><small>Words, voices, effects and music as sound files: on this phone, or with ElevenLabs</small></span><span class="chev">›</span></button>
           <button class="set-item" id="open-transcribe"><span class="set-ico">🎙</span><span class="set-txt"><b>Transcribe audio</b><small>A recording or video → text on this phone, then translate it</small></span><span class="chev">›</span></button>
           <div class="set-group">App</div>
           <button class="set-item" data-page="voice"><span class="set-ico">🔊</span><span class="set-txt"><b>Voice</b><small>Read aloud, dictation, voice mode</small></span><span class="chev">›</span></button>
@@ -388,6 +389,17 @@
             <option value="auto">Drawn by themselves after each reply</option>
             <option value="off">Off (the model is not asked for them)</option>
           </select>
+          <div id="rp-pic-every-row">
+            <label class="label" for="pref-rp-pic-every">How often pictures come <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>The app counts the replies since the last picture and tells the model when one is due. A picture before its turn is taken out of the reply. One you ask for always comes, and so does a photo you ask a character to send. Scene backgrounds are not counted. For one chat: ⋮ › Chat settings.</span></label>
+            <select id="pref-rp-pic-every" class="field">
+              <option value="fit">When it fits the story</option>
+              <option value="1">In every reply</option>
+              <option value="3">About every 3 replies</option>
+              <option value="5">About every 5 replies</option>
+              <option value="10">About every 10 replies</option>
+              <option value="ask">Only when I ask</option>
+            </select>
+          </div>
           <label class="label" for="pref-rp-portraits">😊 Expression portraits <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Draw a portrait for each mood in a character's 🎨 Look in pictures. A reply then shows the one that fits what the character does and says (read from the reply itself, no extra model call).</span></label>
           <select id="pref-rp-portraits" class="field">
             <option value="avatar">As the reply's picture</option>
@@ -474,7 +486,7 @@
           <label class="toggle"><input id="pref-learn" type="checkbox" /> <span>Learn about me from conversations</span></label>
           <label class="label" for="pref-learn-every">Learn about me</label>
           <select id="pref-learn-every" class="field"><option value="1">After every reply</option><option value="3">Every 3 messages</option><option value="6">Every 6 messages</option></select>
-          <p class="hint">Chats with assistants: one request reads your messages since the last check. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>“Remember…”, “forget…” and “my name is…” are learned right away. Roleplays learn after every reply.</span></p>
+          <p class="hint">One request reads your messages since the last check. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>“Remember…”, “forget…” and “my name is…” are learned right away. Group chats learn after every reply.</span></p>
           <label class="toggle"><input id="pref-episodes" type="checkbox" /> <span>Let each persona remember what happened <span class="dim">(their own notes from past chats, also in groups)</span></span></label>
           <label class="hint inline">Update their notes every <select id="pref-episode-every" class="field"><option value="8">8 messages</option><option value="16">16 messages</option><option value="32">32 messages</option></select></label>
           <label class="label">Model used for learning</label>
@@ -679,8 +691,15 @@
           </details>
           <details id="pcf-box" class="git-box conn-card">
             <summary><span class="b-ico">🗂</span><span class="b-txt"><b>Files on my PC</b><small>Let the assistant read – and, if you allow it, save – files in folders you share</small></span><span class="chev">›</span></summary>
-            <p class="hint">On the computer, run <code>python3 pc-files.py ~/Documents</code> with the folders to share (add <code>--write</code> to let it save files; it never deletes). It prints a QR code to scan here, or an address and a secret to type. With Tailscale on the computer, the QR code holds its Tailscale address too: the app uses the home-network one at home and the Tailscale one away. <code>--autostart</code> keeps it running from every log-in; <code>--full</code> gives full control (every file, and commands – asked first). <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Only the folders you name are reachable, nothing above them, and hidden files (.git, .env, .ssh…) are left out. Saving follows the chat's mode: in Review the app asks you before each save, in Read-only nothing is saved. Use it on your own Wi-Fi, or over Tailscale/WireGuard from elsewhere – anyone with the address and the secret can read those folders. Stop the script when you are done. Python 3.8 or newer, nothing to install.</span></p>
+            <p class="hint">On the computer, run <code>python3 pc-files.py ~/Documents</code> with the folders to share (add <code>--write</code> to let it save files; it never deletes yours). It prints a QR code to scan here, or an address and a secret to type. With <code>--cable</code> and a USB cable no Wi-Fi is needed: the phone asks whether to connect the computer, and from then on it connects by itself. With Tailscale on the computer, the QR code holds its Tailscale address too: the app uses the home-network one at home and the Tailscale one away. <code>--autostart</code> keeps it running from every log-in; <code>--full</code> gives full control (every file, and commands – asked first). <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Only the folders you name are reachable, nothing above them, and hidden files (.git, .env, .ssh…) are left out. Saving follows the chat's mode: in Review the app asks you before each save, in Read-only nothing is saved. Use it on your own Wi-Fi, or over Tailscale/WireGuard from elsewhere – anyone with the address and the secret can read those folders. Stop the script when you are done. Python 3.8 or newer, nothing to install.<br /><br /><b>USB cable:</b> the phone needs USB debugging (Settings › About phone, tap Build number seven times, then Developer options › USB debugging) and the computer Google's adb; <code>pc-files.py --cable-check</code> says what is missing. The cable is used first, then your Wi-Fi, then Tailscale. The secret is not sent over the cable: the computer proves that it knows it. Without USB debugging, USB tethering works too: a computer you connected before is looked for on that network only.</span></p>
             <div id="pcf-list" class="persona-list"></div>
+            <p id="pcf-cable" class="hint" role="status" hidden></p>
+            <label class="toggle"><input id="pcf-share" type="checkbox" /> <span>Share internet over the cable<small class="t-hint">Off by default. A computer on the USB cable that runs <code>pc-files.py --cable-internet</code> can use this phone's internet, mobile data too. Only web traffic to public addresses is passed on, never to this phone or your home network.</small></span></label>
+            <p id="pcf-share-state" class="hint" role="status" hidden></p>
+            <button id="pcf-tile" type="button" class="ghost-btn small" hidden>➕ Add this switch to Quick Settings</button>
+            <label class="label" for="pcf-limit">Mobile data limit <span class="dim">(MB, 0 = no limit)</span></label>
+            <input id="pcf-limit" class="field num wide" type="number" inputmode="numeric" min="0" max="9999999" step="50" value="500" />
+            <p class="hint">Counted from switching on until switching off. You are told at 80%; at the limit sharing stops. Wi-Fi does not count. Your carrier may count a little more.</p>
             <div class="row gap-sm wrap">
               <button id="pcf-scan" class="primary-btn" hidden>📷 Scan the QR</button>
               <button id="pcf-pick" class="ghost-btn">🖼 QR from a picture</button>
@@ -705,6 +724,8 @@
 
         <!-- 🔊 Voice -->
         <section class="set-page" data-page="voice" hidden>
+          <button id="vs-interp" type="button" class="ghost-btn block btn-2line"><span class="b-ico">🌍</span><span class="b-txt"><b>Talk translator</b><small>Two people, two languages, one phone between them</small></span><span class="chev">›</span></button>
+          <button id="vs-captions" type="button" class="ghost-btn block btn-2line"><span class="b-ico">💬</span><span class="b-txt"><b>Live captions</b><small>What a video in any app says, written in a box over it (test version)</small></span><span class="chev">›</span></button>
           <label class="toggle"><input id="pref-voice-clips" type="checkbox" /> <span>Spoken voice messages <span class="dim">(characters and agents may send words said by their voice, as a playable message)</span></span></label>
           <label class="toggle"><input id="pref-tts-auto" type="checkbox" /> <span>Read new replies aloud automatically</span></label>
           <label class="toggle"><input id="pref-tts-actions" type="checkbox" /> <span>Skip *actions* <span class="dim">(the text between single asterisks)</span></span></label>
@@ -721,6 +742,7 @@
             <label class="label" for="vs-eleven-model">Model</label>
             <select id="vs-eleven-model" class="field"></select>
             <p class="hint">The words that are read aloud go to ElevenLabs and use your credits there. Without a connection or credits, the phone's own voice reads instead.</p>
+            <button id="vs-eleven-studio" type="button" class="ghost-btn small">🗣 Voice Studio</button>
           </div>
           <div id="vs-neu" hidden>
             <p class="hint">A voice made on this phone, by Neuphonic: nothing said leaves it, and it works without a connection. Free to use, also commercially below US$1 million a year. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>English, German, French, Spanish, Portuguese, Italian, Korean and Chinese. A voice sounds best in its own language. Words in another language, and anything it cannot say, are read by the phone's own voice.<br>The model stays in memory for five minutes after its last word (about 200 MB).<br>NeuTTS reports usage counts to its maker by default; in Chronicle that part is left out of the engine.</span></p>
@@ -734,6 +756,7 @@
             <p id="vs-neu-note" class="hint" aria-live="polite"></p>
             <div class="row gap-sm wrap">
               <button id="vs-neu-clone" type="button" class="ghost-btn small" hidden>🎙 Clone a voice</button>
+              <button id="vs-neu-studio" type="button" class="ghost-btn small" hidden>🗣 Voice Studio</button>
               <button id="vs-neu-forget" type="button" class="ghost-btn small danger" hidden>🗑 Delete its files</button>
             </div>
           </div>
@@ -772,8 +795,6 @@
           <label class="toggle"><input id="pref-voice-work" type="checkbox" /> <span>Go on listening while an agent works<small class="t-hint">What you say waits for its reply, like a message you type meanwhile; it is shown for 3 seconds first, so you can drop it. “Stop” ends the work. After about a minute without words it waits for a tap. Off: it listens only after a tap.</small></span></label>
           <label class="toggle"><input id="pref-voice-progress" type="checkbox" /> <span>Say what an agent is doing<small class="t-hint">While it works for longer: “Reading files”, “Running a command” – one short line now and then, never a file’s name. Off by default.</small></span></label>
           <p class="hint">Hold 🎤 (or type <code>/voice</code>) for voice mode: a hands-free conversation. While an agent works you can go on talking: it gets your words after its reply, or at once with ↪, and “stop” ends its work. Each character can have its own voice in 🎭 Personas.</p>
-          <button id="vs-interp" type="button" class="ghost-btn block btn-2line"><span class="b-ico">🌍</span><span class="b-txt"><b>Talk translator</b><small>Two people, two languages, one phone between them</small></span><span class="chev">›</span></button>
-          <button id="vs-captions" type="button" class="ghost-btn block btn-2line"><span class="b-ico">💬</span><span class="b-txt"><b>Live captions</b><small>What a video in any app says, written in a box over it (test version)</small></span><span class="chev">›</span></button>
         </section>
 
         <!-- 🔔 Notifications & background -->
@@ -783,6 +804,7 @@
           <label class="toggle"><input id="pref-auto-resume" type="checkbox" /> <span>Try again when my OpenCode Go allowance resets <span class="dim">(after a usage-limit error)</span></span></label>
           <label class="toggle"><input id="pref-auto-resume-agents" type="checkbox" /> <span>Send my message again when my Claude Code, Antigravity or Codex limit resets <span class="dim">(by itself, once per reset; off: the error offers it)</span></span></label>
           <label class="toggle"><input id="pref-continue-cut" type="checkbox" /> <span>Continue a cut-off reply by itself <span class="dim">(when Android closed the app in the middle of it: on the next start, once, if that was under 2 hours ago. Off: the app asks)</span></span></label>
+          <label class="toggle"><input id="pref-keep-awake" type="checkbox" /> <span>Keep the phone awake while an agent works <span class="dim">(with the screen off the work goes on instead of sleeping; ends with the work, while it waits for your answer, and at 15% battery)</span></span></label>
           <label class="toggle"><input id="pref-proactive" type="checkbox" /> <span>Characters can message me first <span class="dim">(only in chats where you allow it – “This chat” › “Can write first”)</span></span></label>
           <div id="proactive-opts" class="row gap-sm wrap">
             <label class="dim">Quiet hours <input id="pref-quiet-from" type="time" class="field small" /> to <input id="pref-quiet-to" type="time" class="field small" /></label>
@@ -868,6 +890,7 @@
         <!-- 💾 Data -->
         <section class="set-page" data-page="storage" hidden>
           <div class="stg-head"><p id="stg-total" class="hint">Measuring…</p><button id="stg-refresh" type="button" class="icon-btn stg-icon" aria-label="Measure again" title="Measure again">↻</button></div>
+          <div id="stg-room" class="stg-room" role="status" hidden><span></span><button id="stg-view" type="button" class="ghost-btn small"></button></div>
           <div id="stg-groups"></div>
           <div id="stg-bar" class="stg-bar" hidden>
             <span id="stg-sel" class="dim"></span>
@@ -878,30 +901,13 @@
           <p class="hint">Everything (chats, files, personas, memories, settings) is stored only on this phone. Uninstalling the app deletes it – export a backup first.</p>
           <div class="row gap">
             <button id="backup-export" class="primary-btn">⤴ Export backup</button>
-            <button id="backup-import" class="ghost-btn">⤵ Restore…</button>
           </div>
-          <input id="backup-file" type="file" accept=".zip,application/zip" hidden />
-          <div class="row gap st-row">
-            <button id="chats-export" class="ghost-btn">⤴ Export chats…</button>
-            <button id="st-import" class="ghost-btn">⤵ Import chats…</button>
-          </div>
-          <p class="hint">Some chats as one file, with their files if you like. Import also reads SillyTavern chats and the data export of ChatGPT or Claude.</p>
-          <input id="st-file" type="file" accept=".jsonl,.json,.txt,.zip,application/jsonl,application/json,application/zip,text/plain" multiple hidden />
           <label class="toggle"><input id="backup-keys" type="checkbox" /> <span>Include API keys in the backup</span></label>
           <label class="toggle" id="backup-pics-row" hidden><input id="backup-pics" type="checkbox" /> <span>Include the picture history<small class="t-hint">The pictures kept in the Image Studio: <span class="hist-size"></span>. Pictures in chats are always in the backup.</small></span></label>
-          <div id="move-box" class="autobackup">
-            <h3 class="section">Move to another app or phone</h3>
-            <p class="hint">Everything, to set up again somewhere else: chats, files, personas, memories, settings <b>with your API keys and sign-ins</b>, each chat's git history and search index, and your usage history – plus, if Linux is set up, your Linux home folder (/root: projects, SSH keys, tools' settings) as a second file. Not in it: Claude Code's sign-in (sign in again there) and Linux's installed programs (set up Linux and Claude Code again). On the new app: Restore the zip with <b>Replace</b>, set up Linux, then Import Linux home.</p>
-            <label class="toggle small" id="move-pics-row" hidden><input id="move-pics" type="checkbox" /> <span>With the picture history (<span class="hist-size"></span>)</span></label>
-            <div class="row gap wrap">
-              <button id="move-export" class="primary-btn">📦 Export everything</button>
-              <button id="move-linux-import" class="ghost-btn">🐧 Import Linux home…</button>
-            </div>
-            <p id="move-status" class="hint" aria-live="polite"></p>
-          </div>
+          <p id="backup-status" class="hint"></p>
           <div id="autobackup-box" class="autobackup" hidden>
             <h3 class="section">Automatic backup</h3>
-            <p class="hint">Saves a backup zip (without API keys) into a phone folder you pick, when you open the app and it's due. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Only files named <code>chronicle-backup-…zip</code> are ever removed.</span></p>
+            <p class="hint">Saves a backup zip (without API keys) into a phone folder you pick, when you open the app and it's due. Not in it: git made in a chat's Linux folder, and files over 32 MB there. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Only files named <code>chronicle-backup-…zip</code> are ever removed.</span></p>
             <div class="row gap-sm wrap">
               <button id="ab-pick" class="ghost-btn">📱 Choose folder…</button>
               <span id="ab-folder" class="phone-name"></span>
@@ -919,10 +925,54 @@
               </select>
             </div>
             <button id="ab-now" class="ghost-btn small" hidden>Back up now</button>
+            <button id="ab-check" class="ghost-btn small" hidden>🔎 Check a backup…</button>
             <button id="ab-sync" class="ghost-btn small" hidden>🔄 Merge newest backup from folder</button>
             <p id="ab-status" class="hint"></p>
+            <div id="ab-pc-box" hidden>
+              <label class="toggle"><input id="ab-pc" type="checkbox" /> <span>Also copy it to a computer<small class="t-hint">Each new backup goes to a computer from “Files on my PC” when it can be reached, not over mobile data. Switching this on sends nothing yet: the first copy goes with the next backup, or when you tap “Copy now”. The newest 3 stay there. <b>It is not encrypted</b>, not on its way over the Wi-Fi and not on the computer: whoever can read along there, or open that folder, can read all your chats (locked ones too), files, characters and memories. API keys and sign-ins are not in it.</small></span></label>
+              <div id="ab-pc-more" hidden>
+                <div class="row gap-sm">
+                  <select id="ab-pc-which" class="field" aria-label="Which computer"></select>
+                  <input id="ab-pc-dir" class="field" aria-label="Folder on the computer" autocomplete="off" spellcheck="false" />
+                </div>
+                <button id="ab-pc-now" class="ghost-btn small" hidden>Copy now</button>
+                <p id="ab-pc-status" class="hint" aria-live="polite"></p>
+              </div>
+            </div>
           </div>
-          <p id="backup-status" class="hint"></p>
+          <h3 class="section">Restore &amp; chat files</h3>
+          <div class="row gap">
+            <button id="backup-import" class="ghost-btn">⤵ Restore…</button>
+          </div>
+          <input id="backup-file" type="file" accept=".zip,application/zip" hidden />
+          <button id="ck-open" class="ghost-btn small" aria-expanded="false" aria-controls="ck-box">🔎 Check a backup…</button>
+          <div id="ck-box" class="autobackup" hidden>
+            <p class="hint">Reads all of a backup and says whether it is complete and what is in it. Nothing is restored, and nothing is changed.</p>
+            <select id="ck-which" class="field" aria-label="Which backup"></select>
+            <div class="row gap-sm wrap">
+              <button id="ck-go" class="primary-btn">Check</button>
+              <button id="ck-stop" class="ghost-btn" hidden>Stop</button>
+            </div>
+            <input id="ck-file" type="file" accept=".zip,application/zip" hidden />
+            <p id="ck-status" class="hint" aria-live="polite"></p>
+            <div id="ck-out" class="ck-out" hidden><b id="ck-head"></b><ul id="ck-lines"></ul></div>
+          </div>
+          <div class="row gap st-row">
+            <button id="chats-export" class="ghost-btn">⤴ Export chats…</button>
+            <button id="st-import" class="ghost-btn">⤵ Import chats…</button>
+          </div>
+          <p class="hint">Some chats as one file, with their files if you like. Import also reads SillyTavern chats and the data export of ChatGPT or Claude.</p>
+          <input id="st-file" type="file" accept=".jsonl,.json,.txt,.zip,application/jsonl,application/json,application/zip,text/plain" multiple hidden />
+          <div id="move-box" class="autobackup">
+            <h3 class="section">Move to another app or phone</h3>
+            <p class="hint">Everything, to set up again somewhere else: chats, files, personas, memories, settings <b>with your API keys and sign-ins</b>, each chat's git history and search index, and your usage history – plus, if Linux is set up, your Linux home folder (/root: projects, SSH keys, tools' settings) as a second file and, if you want, the chats' Linux folders (git projects made there with their commits, files over 32 MB) as a third. Not in it: Claude Code's sign-in (sign in again there) and Linux's installed programs (set up Linux and Claude Code again), and in the chats' folders node_modules, virtual environments and caches. On the new app: Restore the zip with <b>Replace</b>, set up Linux, then Import Linux home, once for each of the two other files.</p>
+            <label class="toggle small" id="move-pics-row" hidden><input id="move-pics" type="checkbox" /> <span>With the picture history (<span class="hist-size"></span>)</span></label>
+            <div class="row gap wrap">
+              <button id="move-export" class="primary-btn">📦 Export everything</button>
+              <button id="move-linux-import" class="ghost-btn">🐧 Import Linux home…</button>
+            </div>
+            <p id="move-status" class="hint" aria-live="polite"></p>
+          </div>
           <div id="lock-box" class="autobackup" hidden>
             <h3 class="section">🔒 App lock</h3>
             <label class="toggle"><input id="lock-on" type="checkbox" /> <span>Open Chronicle with your fingerprint, face or screen lock</span></label>
@@ -969,6 +1019,13 @@
           <p id="update-status" class="hint"></p>
           <h3 class="section">Danger zone</h3>
           <button id="clear-all" class="danger-btn">Delete all chats</button>
+          <details id="speed-box" class="pc-adv set-fold own-section" hidden>
+            <summary>Speed switches (advanced) <span id="speed-sum" class="dim"></span></summary>
+            <p class="hint">New, faster ways of doing something. Turn one off if something goes wrong with it: the way before is still there.</p>
+            <input id="speed-search" class="field" type="search" placeholder="Search speed switches" aria-label="Search speed switches" autocomplete="off" />
+            <button id="speed-reset" type="button" class="ghost-btn small">↺ Back to defaults</button>
+            <div id="speed-list"></div>
+          </details>
         </section>
 
         <button id="save-settings" class="primary-btn set-done">Done</button>
@@ -1105,7 +1162,7 @@
           <h2>🧾 Error log</h2>
           <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
         </div>
-        <p class="hint">What went wrong, newest first – also errors nothing on screen showed. Only on this phone: the error text, never your messages or what a tool was given. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>The newest 500 are kept. Copy or Export it to send it along when something breaks; the assistant's doctor tool shows the latest ones too.</span></p>
+        <p class="hint">What went wrong, newest first – also errors nothing on screen showed. Only on this phone: the error text, never your messages or what a tool was given. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>The newest 500 are kept. Copy or Export it to send it along when something breaks; the assistant's doctor tool shows the latest ones too. “Local models” is no list of errors: it says when a model on this phone was loaded into memory or let go, and why (the newest 200).</span></p>
         <div id="errlog-filters" class="model-filters"></div>
         <div id="errlog-list" class="errlog-list"></div>
         <div class="row gap-sm wrap">
@@ -1230,7 +1287,7 @@
         <div class="label">Logs</div>
         <pre id="mod-detail-logs" class="mod-code"></pre>
         <div class="label">Source</div>
-        <textarea id="mod-detail-code" class="field mono mod-code" rows="16" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Source"></textarea>
+        <div id="mod-detail-edit" data-guard style="display: grid"><textarea id="mod-detail-code" class="field mono mod-code" rows="16" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Source"></textarea></div>
         <div class="row gap-sm wrap">
           <button id="mod-detail-save" class="primary-btn small" disabled>Install my changes</button>
           <button id="mod-detail-restart" class="ghost-btn small">↻ Restart</button>
@@ -2005,6 +2062,10 @@
         </div>
         <!-- decision 619 -->
         <label class="toggle" id="chat-routine-row" hidden><input id="chat-routine" type="checkbox" /> <span>🗓 Their day goes along <span class="dim">(where they are now, from the character editor › Their day)</span></span></label>
+        <div id="chat-pic-row" hidden>
+          <label class="label" for="chat-pic-every">🖼 How often pictures come <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>For this chat only. One you ask for always comes, and so does a photo you ask a character to send.</span></label>
+          <select id="chat-pic-every" class="field"></select>
+        </div>
         <label class="label" for="chat-proactive">Can write first <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>When you have been quiet – needs Settings › Notifications &amp; background › Characters can message me first.</span></label>
         <select id="chat-proactive" class="field">
           <option value="">No</option>
@@ -2054,6 +2115,12 @@
           <details class="lore-adv"><summary>Edit the steps</summary><textarea id="goal-steps-text" class="field" rows="4" placeholder="One step per line"></textarea></details>
           <button id="goal-plan" class="ghost-btn small">✨ Break it into steps</button>
         </details>
+        <!-- decision 753 -->
+        <details id="wear-box" class="pc-adv" hidden>
+          <summary>👗 Outfits <span id="wear-sum" class="dim"></span></summary>
+          <p class="hint">What each one wears in the pictures from now on. The story changes it by itself; what you pick here counts until it does.</p>
+          <div id="wear-list"></div>
+        </details>
         <details id="tracker-box" class="pc-adv">
           <summary>📊 Scene tracker</summary>
           <p class="hint">A short sheet of facts – time, place, what everyone wears, mood – updated after each reply and sent with every message, so details stay consistent. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>You can edit it. Fields are set in Settings › Roleplay.</span></p>
@@ -2084,7 +2151,7 @@
         <details class="pc-adv sampler-box" id="chat-samplers"><summary>🎛 Sampler settings <span class="dim">(this chat)</span></summary></details>
         <div id="chat-lore" class="chat-lore" hidden></div>
         <button id="lore-suggest" class="ghost-btn block" hidden>✨ Suggest lore entries from this chat</button>
-        <details id="chat-card-box" class="pc-adv card-box" hidden>
+        <details id="chat-card-box" class="pc-adv card-box" data-guard hidden>
           <summary>🎭 Character definitions <span class="dim">(this chat only)</span></summary>
           <p class="hint">Change anything about the character for this chat – the character itself stays as it is. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Changes apply from the next message. A cleared field stays empty for this chat.</span></p>
           <label class="label">Greeting <span class="dim">(replaces the first message while it's still the only one)</span></label>
@@ -2112,7 +2179,7 @@
             <button id="cc-reset" class="ghost-btn">Reset to the character</button>
           </div>
         </details>
-        <details id="chat-prompt-box" class="pc-adv">
+        <details id="chat-prompt-box" class="pc-adv" data-guard>
           <summary id="chat-prompt-sum">System prompt for this chat</summary>
           <p class="hint" id="chat-prompt-hint"></p>
           <textarea id="chat-prompt" class="field mono" rows="8"></textarea>
@@ -2238,6 +2305,19 @@
         <button id="persona-restore" class="ghost-btn small">Restore built-in personas</button>
         <input id="card-file" type="file" accept=".png,.json,.charx,image/png,application/json,application/zip,application/octet-stream" multiple hidden />
         <p class="hint">Character cards: PNG, JSON or .charx (Character Card V1/V2/V3, as used by SillyTavern and similar apps). <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden><code>{{char}}</code> and <code>{{user}}</code> are filled in automatically.</span></p>
+      </div>
+    </div>
+
+    <!-- characters that are there more than once (decision 746) -->
+    <div id="copies-sheet" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2>Characters that are here twice</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <p class="hint">The same name and the same card. Tick the ones to remove. Their chats and memories, those of locked chats too, go to the one that stays.</p>
+        <div id="copies-list" class="persona-list"></div>
+        <button id="copies-go" class="primary-btn block" disabled>Tick what to remove</button>
       </div>
     </div>
 
@@ -2981,6 +3061,92 @@
               <button type="button" class="icon-btn interp-type" aria-label="Type instead">⌨</button>
             </div>
           </section>
+      </div>
+    </div>
+
+    <!-- The Voice Studio (decision 664) -->
+    <div id="voice-studio" class="sheet" aria-hidden="true">
+      <div class="sheet-card">
+        <div class="sheet-head">
+          <h2>🗣 Voice Studio</h2>
+          <button class="icon-btn small" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <label class="label" for="vst-by">Made by</label>
+        <select id="vst-by" class="field"><option value="here">NeuTTS – on this phone</option><option value="eleven">ElevenLabs – online, with your key</option></select>
+        <p id="vst-by-note" class="hint"></p>
+        <div id="ves-need" class="asr-get" hidden>
+          <label class="label" for="ves-key">ElevenLabs API key <span class="dim">(elevenlabs.io › Developers › API keys)</span></label>
+          <input id="ves-key" class="field" type="password" placeholder="sk_…" autocomplete="off" spellcheck="false" />
+          <p class="hint">The same key as in Settings › Voice. It is sent only to api.elevenlabs.io.</p>
+        </div>
+        <p id="ves-used" class="hint" aria-live="polite" hidden></p>
+        <div id="vst-tools" class="chips" role="group" aria-label="What to do"></div>
+        <div id="vst-get" class="asr-get" hidden>
+          <b>The voice is not on this phone yet</b>
+          <p id="vst-get-note" class="hint" aria-live="polite"></p>
+          <div id="vst-files">
+            <p class="hint"><b>1.</b> Open NeuTTS’s page on Hugging Face, sign in, accept the terms, and download these two files (79 MB):<br><code>neutts-backbone-q8_0.gguf</code><br><code>neutts-decoder-q8_0.gguf</code><br><b>2.</b> Come back and pick both files here.</p>
+            <div class="row gap-sm wrap">
+              <button id="vst-page" type="button" class="ghost-btn small">🌐 Open its page</button>
+              <button id="vst-pick" type="button" class="ghost-btn small">📂 Pick the files</button>
+            </div>
+          </div>
+        </div>
+        <div id="vst-main" hidden>
+          <label class="label" for="vst-voice">Voice</label>
+          <select id="vst-voice" class="field"></select>
+          <p id="vst-voice-note" class="hint"></p>
+          <button id="vst-clone" type="button" class="ghost-btn small">🎙 Clone a voice</button>
+          <div id="vst-tune"></div>
+          <details id="ves-how" class="vst-fold" hidden>
+            <summary>Model and how the voice sounds</summary>
+            <label class="label" for="ves-model">Model</label>
+            <select id="ves-model" class="field"></select>
+            <p id="ves-model-note" class="hint"></p>
+            <label class="cl-slide vst-strong"><span class="dim">Steady</span><input id="ves-stability" type="range" min="0" max="1" step="0.05" /><span class="cl-num"></span></label>
+            <label class="cl-slide vst-strong"><span class="dim">Likeness</span><input id="ves-similarity" type="range" min="0" max="1" step="0.05" /><span class="cl-num"></span></label>
+            <label class="cl-slide vst-strong"><span class="dim">Style</span><input id="ves-style" type="range" min="0" max="1" step="0.05" /><span class="cl-num"></span></label>
+            <label class="cl-slide vst-strong"><span class="dim">Pace</span><input id="ves-speed" type="range" min="0.7" max="1.2" step="0.05" /><span class="cl-num"></span></label>
+            <p class="hint">Less steady: more feeling, and more chance of odd results. v3 and v4 know three steps of it: free, natural, steady.</p>
+            <label class="toggle"><input id="ves-boost" type="checkbox" /> <span>Speaker boost<small class="t-hint">Closer to the speaker, a little slower to make</small></span></label>
+            <label class="label" for="ves-lang">Language</label>
+            <select id="ves-lang" class="field"></select>
+            <label class="label" for="ves-format">Sound file</label>
+            <select id="ves-format" class="field"></select>
+            <button id="ves-reset" type="button" class="ghost-btn small">↶ Back to normal</button>
+          </details>
+          <label class="label" for="vst-text">What it says</label>
+          <textarea id="vst-text" class="field" rows="7" maxlength="5000" placeholder="Good evening. [excited] You will not believe what happened today! [pause 1] [soft] But keep it to yourself."></textarea>
+          <div id="vst-marks" class="vst-marks" role="group" aria-label="How it is said, put at the cursor"></div>
+          <p id="vst-cannot" class="hint" aria-live="polite"></p>
+          <div class="row gap-sm wrap">
+            <button id="vst-file" type="button" class="ghost-btn small">📄 Text from…</button>
+            <button id="vst-feel" type="button" class="ghost-btn small">✨ Add feelings</button>
+            <button id="vst-unfeel" type="button" class="ghost-btn small" hidden>↶ As it was</button>
+          </div>
+          <label id="vst-people-row" class="toggle" hidden><input id="vst-people" type="checkbox" /> <span>Each person has their own voice<small class="t-hint">A line that begins with a name and a colon is said by that person; the name itself is not read</small></span></label>
+          <div id="vst-cast" class="vst-cast" hidden></div>
+          <details class="vst-fold">
+            <summary>Words said another way</summary>
+            <textarea id="vst-saidas" class="field" rows="3" maxlength="4000" aria-label="Words said another way" placeholder="SQL = sequel&#10;Nguyen = win"></textarea>
+            <p class="hint">One on each line: how it is written = how to say it. Your text stays as it is.</p>
+          </details>
+          <div class="row gap-sm wrap vst-go">
+            <button id="vst-make" type="button" class="primary-btn">▶ Say it</button>
+            <span id="vst-long" class="dim"></span>
+          </div>
+          <p id="vst-status" class="hint" aria-live="polite"></p>
+          <p id="vst-marks-help" class="hint">A mark counts from where it stands to the next one; with words selected, only for them. Without marks the words tell how they are said. <button type="button" class="info-btn" aria-label="More about this" aria-expanded="false">i</button><span class="info-text" hidden>Marks you may know from ElevenLabs work too: [whispers], [shouting], [crying], and [pause 2] for two seconds.<br>^ after the letters that go high raises that word once: dayli^ght.<br>NeuTTS has no switch for feelings. A mark takes the recording of that manner when your voice has one, and changes melody, pace and pauses. It cannot laugh, sigh or cough.</span></p>
+          <p id="ves-marks-help" class="hint" hidden>With v3 and v4 any mark works, not only these: [laughs], [sighs], [sarcastic], [strong French accent], [door creaks]. The older models know only the pauses.</p>
+          <label id="vst-strong-row" class="cl-slide vst-strong"><span class="dim">How strong</span><input id="vst-strong" type="range" min="0.5" max="3" step="0.25" /><span id="vst-strong-num" class="cl-num"></span></label>
+          <label id="vst-best-row" class="toggle"><input id="vst-best" type="checkbox" /> <span>Best quality<small class="t-hint">Says each part up to 4 times unheard and keeps the best, with finer sound: about 8 times slower to make</small></span></label>
+        </div>
+        <div id="ves-page" hidden></div>
+        <div id="vst-lines" hidden>
+          <h3 class="section">Your lines</h3>
+          <p class="hint">Everything made here. Say the same words again for another try: it sounds a little different each time.</p>
+          <div id="vst-list"></div>
+        </div>
       </div>
     </div>
 

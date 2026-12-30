@@ -25,6 +25,56 @@ public class StorageSizeTest {
         assertEquals(0, ModelStorePlugin.sizeOf(new File(d, "missing")));
     }
 
+    /** Decision 759: a download in four ranges is as long as the whole file from the start; deleted it gives back only what came in. */
+    @Test
+    public void aHalfDownloadCountsWhatCameIn() throws Exception {
+        File d = Files.createTempDirectory("half").toFile();
+        File part = new File(d, "big.gguf.part");
+        try (java.io.RandomAccessFile f = new java.io.RandomAccessFile(part, "rw")) {
+            f.setLength(100_000_000);
+        }
+        SplitDownload.write(part, 100_000_000, new long[][] { { 0, 50_000_000, 3_000_000 }, { 50_000_000, 100_000_000, 51_000_000 } });
+        long ranges = SplitDownload.rangesOf(part).length();
+        assertEquals(4_000_000 + ranges, ModelStorePlugin.sizeOf(d));
+        assertEquals(4_000_000, ModelStorePlugin.sizeOf(part));
+        Files.write(new File(d, "one.part").toPath(), new byte[777]); // one connection: all of it is there
+        assertEquals(4_000_777 + ranges, ModelStorePlugin.sizeOf(d));
+    }
+
+    /** Decision 751: 64 MB that are given back when the phone is full, and not to the program that is still filling it. */
+    @Test
+    public void theSpareRoomIsGivenBackInTime() throws Exception {
+        long mb = 1L << 20;
+        assertTrue(ModelStorePlugin.spareGoes(50 * mb, 50 * mb, 1000));
+        assertTrue(ModelStorePlugin.spareGoes(0, 0, 100));
+        assertFalse(ModelStorePlugin.spareGoes(0, 3 * mb, 100)); // it may not have been refused yet
+        assertFalse(ModelStorePlugin.spareGoes(3 * mb, 20 * mb, 200)); // something writes: it would take this too
+        assertFalse(ModelStorePlugin.spareGoes(60 * mb, 60 * mb, 1000));
+        assertFalse(ModelStorePlugin.spareGoes(-1, -1, 1000)); // Android does not say
+        File f = new File(Files.createTempDirectory("spare").toFile(), "spare");
+        java.util.concurrent.atomic.AtomicLong free = new java.util.concurrent.atomic.AtomicLong(390 * mb);
+        ModelStorePlugin.spare(f, free::get);
+        assertFalse(f.exists()); // not plenty: not made
+        free.set(2000 * mb);
+        ModelStorePlugin.spare(f, free::get);
+        for (int i = 0; i < 400 && f.length() < 64 * mb; i++) Thread.sleep(50);
+        assertEquals(64 * mb, f.length());
+        Thread.sleep(300);
+        ModelStorePlugin.asked = System.nanoTime(); // the page asks
+        java.util.concurrent.atomic.AtomicInteger looks = new java.util.concurrent.atomic.AtomicInteger();
+        long[] seen = { 90 * mb, 60 * mb, 30 * mb, 2 * mb, 0, 0 };
+        long[] left = new long[seen.length];
+        ModelStorePlugin.spare(f, () -> {
+            int i = Math.min(looks.getAndIncrement(), seen.length - 1);
+            left[i] = f.length();
+            return seen[i];
+        });
+        for (int i = 0; i < 200 && f.exists(); i++) Thread.sleep(20);
+        assertFalse(f.exists());
+        assertEquals(64 * mb, left[3]); // (still there while it fell)
+        assertEquals(64 * mb, left[4]);
+    }
+
     /** Decision 516: a chat's Claude Code project takes its sessions' checkpoints, logs, settings and to-dos with it – no one else's. */
     @Test
     public void claudeExtrasAreOnlyThisProjectsSessions() throws Exception {
@@ -112,5 +162,17 @@ public class StorageSizeTest {
         assertFalse(ModelStorePlugin.sameBytes(new java.io.ByteArrayInputStream(a), new java.io.ByteArrayInputStream(b)));
         assertFalse(ModelStorePlugin.sameBytes(new java.io.ByteArrayInputStream(a), new java.io.ByteArrayInputStream(new byte[199_999])));
         assertTrue(ModelStorePlugin.sameBytes(new java.io.ByteArrayInputStream(new byte[0]), new java.io.ByteArrayInputStream(new byte[0])));
+    }
+
+    /** Decision 717: Go makes its module cache read-only. (Root may delete it anyway: then this says nothing.) */
+    @Test
+    public void aReadOnlyFolderGoesToo() throws Exception {
+        File chat = Files.createTempDirectory("chat").toFile();
+        File mod = new File(chat, "go/pkg/mod/x@v1");
+        mod.mkdirs();
+        Files.write(new File(mod, "x.go").toPath(), new byte[3]);
+        assertTrue(mod.setWritable(false, false));
+        ModelStorePlugin.wipe(chat);
+        assertFalse(chat.exists());
     }
 }

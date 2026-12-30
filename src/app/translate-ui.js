@@ -2,13 +2,15 @@
 // The other files reach it through hooks, so a chat without it runs as before.
 import { $, chatPersona, el, groupMembers, hooks, pref, state, toast, userName } from './core.js';
 import { persist } from './chatlist.js';
-import { messageNode, msgNode, renderMessages } from './render.js';
+import { messageNode, msgNode } from './render.js';
 import { TRANSLATE_TO } from '../asr.js';
-import { streamChat } from '../api.js';
+import { streamJob } from '../wholejobs.js';
 import { stripChoices } from '../choices.js';
 import { learnCandidates } from '../memory.js';
 import { canCallModel } from '../models.js';
+import { cutOff } from '../transient.js';
 import { isPlainText, keepTr, langName, translateText, trOf, trOn } from '../translate.js';
+import { wordsOf } from '../notices.js';
 
 const showOriginal = new WeakSet(); // messages whose original you asked for
 const running = new Map(); // message → its translation being made
@@ -16,7 +18,7 @@ const failed = new WeakMap(); // message → why it could not be translated
 
 hooks.trOn = trOn;
 /** What a message shows: your side of it when there is one, else what is in the chat. */
-hooks.shownText = (m) => (!showOriginal.has(m) && trOf(m)?.text) || m?.content || '';
+hooks.shownText = (m) => (!showOriginal.has(m) && trOf(m)?.text) || wordsOf(m);
 /** The words you wrote, for editing the message. */
 hooks.myWords = (m) => (m?.role === 'user' && trOf(m)?.text) || m?.content || '';
 
@@ -37,10 +39,10 @@ async function translate(conv, text, to, from, before) {
     const ask = (messages, i) =>
       new Promise((resolve, reject) => {
         let out = '';
-        streamChat(state.settings, { model, sessionId: `${conv.id}-translate-${i}`, temperature: 0.2, kind: 'helper', messages, ...(local ? { samplers: { max_tokens: 2048 } } : {}) }, {
+        streamJob(state.settings, state.models, { model, sessionId: `${conv.id}-translate-${i}`, temperature: 0.2, kind: 'helper', messages, ...(local ? { samplers: { max_tokens: 2048 } } : {}) }, {
           onContent: (t) => (out += t),
           onReasoning: () => {},
-          onDone: (reason) => (/length|max_tokens/i.test(String(reason || '')) ? reject(new Error('the translation was cut short')) : resolve(out)),
+          onDone: (reason) => (cutOff(reason) ? reject(new Error('the translation was cut short')) : resolve(out)),
           onError: reject,
         });
       });
@@ -62,8 +64,8 @@ hooks.translateMine = async (conv, text, was) => {
   const { mine, theirs } = conv.translate;
   const content = chip || (trOf(was)?.text === text && trOf(was).lang === mine ? was.content : '');
   if (content) return { content, mine };
-  const last = [...conv.messages].reverse().find((m) => m.role === 'assistant' && m.content);
-  return { content: await translate(conv, text, theirs, mine, stripChoices(last?.content || '').slice(-600)), mine };
+  const last = [...conv.messages].reverse().find((m) => m.role === 'assistant' && wordsOf(m).trim());
+  return { content: await translate(conv, text, theirs, mine, stripChoices(wordsOf(last)).slice(-600)), mine };
 };
 let picked = null;
 hooks.choicePicked = (conv, content, text) => (picked = { conv, content, text });
@@ -76,17 +78,17 @@ const redraw = (conv, m) => {
 };
 /** A finished reply in your language, kept with it. Asked twice, it is made once. → true when there is one */
 function translateReply(conv, m, { again = false } = {}) {
-  if (!trOn(conv) || !m || m.streaming || m.error || m.shellOut || !isPlainText(stripChoices(m.content || ''))) return Promise.resolve(false);
+  if (!trOn(conv) || !m || m.streaming || m.error || m.shellOut || !isPlainText(stripChoices(wordsOf(m)))) return Promise.resolve(false);
   if (trOf(m) && !again) return Promise.resolve(true);
   if (running.has(m)) return running.get(m);
   failed.delete(m);
   const { mine, theirs } = conv.translate;
-  const content = m.content;
+  const content = wordsOf(m);
   const job = (async () => {
     try {
       const before = [...conv.messages.slice(0, conv.messages.indexOf(m))].reverse().find((x) => x.role === 'user')?.content;
       const text = await translate(conv, content, mine, theirs, typeof before === 'string' ? before.slice(-600) : '');
-      if (m.content !== content) return false; // continued, edited or swiped meanwhile
+      if (wordsOf(m) !== content) return false; // continued, edited or swiped meanwhile
       keepTr(m, text, mine);
       showOriginal.delete(m);
       if (m.alts?.[m.altIndex ?? 0]) m.alts[m.altIndex ?? 0].tr = m.tr;
@@ -111,7 +113,7 @@ hooks.trRow = (m) => {
   const conv = state.current;
   const tr = trOf(m);
   const on = trOn(conv);
-  if (m.streaming || (!tr && (!on || m.role === 'user' || !isPlainText(stripChoices(m.content || ''))))) return null;
+  if (m.streaming || (!tr && (!on || m.role === 'user' || !isPlainText(stripChoices(wordsOf(m)))))) return null;
   const row = el('div', 'tr-row');
   const link = (label, fn) => {
     const b = el('button', 'act tr-act', label);
@@ -162,7 +164,7 @@ function change() {
   if (on && !ready) toast(mine && mine === theirs ? 'Pick two different languages' : 'Pick both languages first');
   persist();
   render();
-  renderMessages();
+  hooks.redrawChat();
   // the last thing said, so you can answer it; older ones have a Translate button
   const last = conv.messages.at(-1);
   if (trOn(conv) && last?.role === 'assistant' && !state.runs.has(conv.id)) translateReply(conv, last);

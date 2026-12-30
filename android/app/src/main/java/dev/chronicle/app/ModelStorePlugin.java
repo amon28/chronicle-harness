@@ -39,16 +39,19 @@ import java.util.zip.ZipInputStream;
  * .part file and an HTTP Range request), checked against the catalogue's size and SHA-256, a zip unpacked into its
  * folder. Models live in the app's own external files folder (no permission; removed with the app).
  *
- * JS: ModelStore.device() · download({ id, url, name, size, sha256, unzip, unpacked? }) with events "progress" {id, done, total}
- * and "finished" {id, ok, path?, error?} · cancel({ id }) · list() · remove({ name }) · path({ name })
+ * JS: ModelStore.device() · download({ id, url, name, size, sha256, unzip, unpacked?, unmetered? }) with events "progress"
+ * {id, done, total}, "waiting" {id, for: 'network' | 'unmetered' | ''} and "finished" {id, ok, path?, error?, unmetered?}
+ * (unmetered: it began on such a network and does not go on over another; handed on to a model's next file) · cancel({ id }) · list() · remove({ name }) · path({ name })
  */
 @CapacitorPlugin(name = "ModelStore")
 public class ModelStorePlugin extends Plugin {
     // static: a download goes on when the app's screen – and this plugin with it – is made anew after a renderer crash.
     // The new one could not pause it, and starting it again said "already downloading" (decision 606)
     private static final ExecutorService pool = Executors.newFixedThreadPool(2);
+    // those begun on a metered network have two places of their own: what waits for Wi-Fi (half an hour, perhaps) is not in their way
+    private static final ExecutorService meteredPool = Executors.newFixedThreadPool(2);
     private static final Map<String, Run> running = new ConcurrentHashMap<>();
-    // decision 565: asked for and waiting for one of the two places; a Pause ends one there and then
+    // decision 565: asked for and waiting for its place; a Pause ends one there and then
     private static final Map<String, Waiting> waiting = new ConcurrentHashMap<>();
     private static final Map<String, HttpURLConnection> conns = new ConcurrentHashMap<>(); // so Pause does not wait for the next read
     private static volatile ModelStorePlugin current; // the screen there is now: every download reports to it
@@ -56,11 +59,13 @@ public class ModelStorePlugin extends Plugin {
     static final class Run {
         final AtomicBoolean stop = new AtomicBoolean(false);
         final String path;
+        final DownloadNet net;
         ModelStorePlugin by; // the screen that asked for it last
 
-        Run(String path, ModelStorePlugin by) {
+        Run(String path, ModelStorePlugin by, DownloadNet net) {
             this.path = path;
             this.by = by;
+            this.net = net;
         }
 
         /** Asked for again by a screen made since: from now on it is that one's. false = the same screen asks twice. */
@@ -74,6 +79,81 @@ public class ModelStorePlugin extends Plugin {
     @Override
     public void load() {
         current = this;
+        long n = freeNow();
+        if (spareGoes(n, n, 1000)) spareFile().delete(); // before the page opens its database
+    }
+
+    // 64 MB of the app's own, given back when the phone is nearly full (decision 751). Another app can fill the phone to the last byte (a
+    // video, a download); Chromium throws its whole database away when it tidies up in just that moment, and reading alone makes it tidy up
+    static final long SPARE = 64L << 20;
+    static final long SPARE_GOES = 56L << 20; // before the app stops saving (48, freeroom.js)
+    static final long SPARE_COMES = 400L << 20;
+    private static final AtomicBoolean sparing = new AtomicBoolean(false);
+    static volatile long asked; // when the page last wanted to know
+
+    private File spareFile() {
+        return new File(getContext().getNoBackupFilesDir(), "spare");
+    }
+
+    /**
+     * Given back now? was: the free room ms ago. While it still falls, what writes there would take this too: then only at the end, when
+     * that has been refused (two looks at the same number).
+     */
+    static boolean spareGoes(long free, long was, long ms) {
+        return free >= 0 && free < SPARE_GOES && (was - free) * 1000 <= (1L << 20) * Math.max(1, ms);
+    }
+
+    /** Plenty of room: it is made (again), in the background. Not much: a thread looks, the oftener the less there is, as long as the page asks. */
+    static void spare(File f, java.util.function.LongSupplier free) {
+        long now = free.getAsLong();
+        boolean there = f.length() > 0;
+        if (now < 0 || (now < SPARE_COMES ? !there : f.length() >= SPARE) || !sparing.compareAndSet(false, true)) return;
+        Thread t = new Thread(() -> {
+            try {
+                if (now >= SPARE_COMES) {
+                    try (FileOutputStream out = new FileOutputStream(f)) {
+                        byte[] none = new byte[1 << 20]; // (written, not only made that long: that would take no room)
+                        for (long n = 0; n < SPARE; n += none.length) out.write(none);
+                    }
+                    return;
+                }
+                long was = now, at = System.nanoTime();
+                while (was >= 0 && was < SPARE_COMES && System.nanoTime() - asked < 30_000_000_000L) {
+                    Thread.sleep(Math.max(100, Math.min(2000, was / (200 << 10))));
+                    long n = free.getAsLong(), t1 = System.nanoTime();
+                    if (spareGoes(n, was, (t1 - at) / 1_000_000)) {
+                        f.delete();
+                        return;
+                    }
+                    was = n;
+                    at = t1;
+                }
+            } catch (Exception e) {
+                f.delete(); // half made, or the disk said no
+            } finally {
+                sparing.set(false);
+            }
+        });
+        t.setPriority(now >= SPARE_COMES ? Thread.MIN_PRIORITY : Thread.NORM_PRIORITY);
+        t.start();
+    }
+
+    /** How big the storage is that they are on; -1 when Android does not say. */
+    private long sizeOfAll() {
+        try {
+            return new StatFs(getContext().getFilesDir().getPath()).getTotalBytes();
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    /** Free room where the app's chats and files are; -1 when Android does not say. */
+    private long freeNow() {
+        try {
+            return new StatFs(getContext().getFilesDir().getPath()).getAvailableBytes();
+        } catch (Exception e) {
+            return -1;
+        }
     }
 
     @Override
@@ -155,6 +235,17 @@ public class ModelStorePlugin extends Plugin {
     static File inDir(Context ctx, String name) {
         if (name == null || !name.matches("[A-Za-z0-9._-]{1,160}") || name.startsWith(".")) throw new IllegalArgumentException("bad model name");
         return new File(dir(ctx), name);
+    }
+
+    /** Free room where the app's chats and files are (decision 751); asked often, so nothing else. → { freeBytes, totalBytes (decision 759): -1 when Android does not say } */
+    @PluginMethod
+    public void free(PluginCall call) {
+        JSObject r = new JSObject();
+        asked = System.nanoTime();
+        spare(spareFile(), this::freeNow);
+        r.put("freeBytes", freeNow());
+        r.put("totalBytes", sizeOfAll());
+        call.resolve(r);
     }
 
     @PluginMethod
@@ -266,12 +357,9 @@ public class ModelStorePlugin extends Plugin {
         return n.endsWith(".part") || n.endsWith(".part" + SplitDownload.SUFFIX) || n.endsWith(".part" + SplitDownload.SUFFIX + ".tmp");
     }
 
-    private static void wipe(File f) {
-        if (f.isDirectory() && !java.nio.file.Files.isSymbolicLink(f.toPath())) {
-            File[] fs = f.listFiles();
-            if (fs != null) for (File c : fs) wipe(c);
-        }
-        f.delete();
+    /** As Linux's own folders are deleted: a read-only one (Go's module cache in a chat's folder) stayed with all in it. */
+    static void wipe(File f) {
+        Trees.delete(f);
     }
 
     // ---------- Settings › Storage (decision 514): what the app keeps on the phone, and taking some of it away ----------
@@ -284,7 +372,10 @@ public class ModelStorePlugin extends Plugin {
             java.nio.file.Files.walkFileTree(f.toPath(), new java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
                 @Override
                 public java.nio.file.FileVisitResult visitFile(java.nio.file.Path p, java.nio.file.attribute.BasicFileAttributes a) {
-                    if (a.isRegularFile()) n[0] += a.size();
+                    if (!a.isRegularFile()) return java.nio.file.FileVisitResult.CONTINUE;
+                    // decision 759: a split download is as long as the whole file from the start; only what came in takes room
+                    long came = p.toString().endsWith(".part") ? SplitDownload.partBytes(p.toFile()) : 0;
+                    n[0] += came > 0 ? came : a.size();
                     return java.nio.file.FileVisitResult.CONTINUE;
                 }
 
@@ -436,9 +527,7 @@ public class ModelStorePlugin extends Plugin {
                     if (n == null || n.isEmpty() || n.contains("/") || n.contains("\\") || n.equals(".") || n.equals("..")) continue;
                     File f = new File(base, n);
                     if (!base.equals(f.getParentFile())) continue;
-                    String p = f.getAbsolutePath();
-                    boolean busy = busyUnder(f) || busyPaths.contains(p.replaceAll("\\.part$", ""));
-                    if (busy) {
+                    if (busy(f)) {
                         kept.put(n);
                         continue;
                     }
@@ -594,6 +683,12 @@ public class ModelStorePlugin extends Plugin {
         return false;
     }
 
+    /** A download is still writing this: the file, something in the folder, or its ".part" and a split one's progress. */
+    private static boolean busy(File f) {
+        String owner = downloadOwner(f.getAbsolutePath());
+        return busyUnder(f) || (owner != null && busyPaths.contains(owner));
+    }
+
     /**
      * The file a link in `root` stands for (decision 559). Under proot every hard link is a link to a hidden .l2s. file
      * (git's objects, npm's files), so a folder copied without its links came out broken – and the original was deleted.
@@ -730,6 +825,11 @@ public class ModelStorePlugin extends Plugin {
             call.reject(e.getMessage());
             return;
         }
+        // the download would go on without its file, and fail at its end
+        if (busy(f)) {
+            call.reject("it is still being downloaded");
+            return;
+        }
         // not on the plugin thread (decision 411): a model of several GB takes seconds to delete, and every other plugin
         // call of the app waited behind it; whatever fails is answered, never a crash
         new Thread(() -> {
@@ -802,7 +902,8 @@ public class ModelStorePlugin extends Plugin {
                 }
                 File[] sh = new File(getContext().getCacheDir(), "share").listFiles();
                 if (sh != null) for (File f : sh) {
-                    if (shareLeft(f.getName(), f.lastModified(), System.currentTimeMillis())) found.add(new Left(f, "share", null));
+                    // (not the folder save/: a file on its way to “Save as…”, FolderPlugin.clearExports)
+                    if (f.isFile() && shareLeft(f.getName(), f.lastModified(), System.currentTimeMillis())) found.add(new Left(f, "share", null));
                 }
                 JSArray items = new JSArray();
                 long bytes = 0, freed = 0;
@@ -880,7 +981,10 @@ public class ModelStorePlugin extends Plugin {
     public void cancel(PluginCall call) {
         String id = call.getString("id", "");
         Run run = running.get(id);
-        if (run != null) run.stop.set(true);
+        if (run != null) {
+            run.stop.set(true);
+            run.net.changed(); // a wait for the network ends at once
+        }
         Waiting w = waiting.get(id);
         if (w != null && waiting.remove(id, w)) { // it never began: its turn in the queue does nothing
             busyPaths.remove(w.path);
@@ -925,13 +1029,18 @@ public class ModelStorePlugin extends Plugin {
         final Run going = id == null ? null : running.get(id);
         if (going != null && going.takenOver(target.getAbsolutePath(), this)) {
             call.resolve(); // it goes on, and says so here from now on
+            // said here once: while it waits nothing comes in that would say it
+            if (size > 0) progress(id, SplitDownload.partBytes(new File(target.getAbsolutePath() + ".part")), size);
+            going.net.tapped(call.getBoolean("unmetered"));
             return;
         }
         if (id == null || going != null) {
             call.reject("already downloading");
             return;
         }
-        final Run run = new Run(target.getAbsolutePath(), this);
+        final Run run = new Run(target.getAbsolutePath(), this, new DownloadNet(getContext(), (what) -> waits(id, what)));
+        // what counts is the network at the tap, not when its turn comes; a model's next file goes by the first one's
+        run.net.begin(call.getBoolean("unmetered"));
         final AtomicBoolean stop = run.stop;
         synchronized (tempLock) {
             // its .part and .unzip are not temporary while it runs (decision 321); two into one file would mix (565)
@@ -944,11 +1053,11 @@ public class ModelStorePlugin extends Plugin {
         final Waiting turn = new Waiting(target.getAbsolutePath());
         waiting.put(id, turn);
         call.resolve();
-        pool.execute(() -> {
+        places(run.net.unmetered()).execute(() -> {
             if (!waiting.remove(id, turn)) return; // paused while it waited
             JSObject end = new JSObject();
             end.put("id", id);
-            final PowerManager.WakeLock wake = awake("download");
+            run.net.open(awake("download"));
             try {
                 File part = new File(target.getAbsolutePath() + ".part");
                 // already here (it finished while the app was not listening): nothing to fetch again
@@ -981,7 +1090,7 @@ public class ModelStorePlugin extends Plugin {
                 boolean many = size >= SplitDownload.MIN_SIZE && have < size;
                 if (many) {
                     try {
-                        SplitDownload.fetch(url, part, size, split != null ? split : SplitDownload.plan(have, size, SplitDownload.STREAMS), stop, conns, id, (d) -> progress(id, d, size));
+                        SplitDownload.fetch(url, part, size, split != null ? split : SplitDownload.plan(have, size, SplitDownload.STREAMS), stop, conns, id, (d) -> progress(id, d, size), run.net);
                     } catch (SplitDownload.NoRanges e) {
                         many = false; // the server sends only whole files (it removed what was there): one connection
                         have = 0;
@@ -1000,6 +1109,7 @@ public class ModelStorePlugin extends Plugin {
                 }
                 long done = have;
                 if (!many && (size == 0 || have < size)) {
+                    SplitDownload.untilAllowed(run.net, stop);
                     HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
                     c.setConnectTimeout(30000);
                     c.setReadTimeout(60000);
@@ -1038,6 +1148,10 @@ public class ModelStorePlugin extends Plugin {
                         long lastEmit = 0;
                         while ((n = in.read(b)) > 0) {
                             if (stop.get()) throw new InterruptedException("cancelled");
+                            if (!run.net.allowed()) {
+                                c.disconnect(); // it does not wait: a small file, or a server that sends no parts
+                                throw new SplitDownload.Metered();
+                            }
                             out.write(b, 0, n);
                             if (!sha.isEmpty()) md.update(b, 0, n);
                             done += n;
@@ -1096,7 +1210,8 @@ public class ModelStorePlugin extends Plugin {
                 end.put("ok", false);
                 end.put("error", e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
             } finally {
-                if (wake != null && wake.isHeld()) wake.release();
+                run.net.close();
+                if (run.net.unmetered() != null) end.put("unmetered", run.net.unmetered());
                 busyPaths.remove(target.getAbsolutePath());
                 running.remove(id);
                 conns.remove(id);
@@ -1143,6 +1258,21 @@ public class ModelStorePlugin extends Plugin {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /**
+     * Two run at a time, also while they wait for a network: the next in the queue would only wait too, or use up its
+     * tries without one; and when the network comes, no more than two go on.
+     */
+    static ExecutorService places(Boolean unmetered) {
+        return Boolean.FALSE.equals(unmetered) ? meteredPool : pool;
+    }
+
+    private static void waits(String id, int what) {
+        JSObject w = new JSObject();
+        w.put("id", id);
+        w.put("for", what == SplitDownload.Net.UNMETERED ? "unmetered" : what == SplitDownload.Net.NETWORK ? "network" : "");
+        say("waiting", w);
     }
 
     private void progress(String id, long done, long total) {

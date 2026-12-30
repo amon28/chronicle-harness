@@ -43,9 +43,10 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -62,11 +63,11 @@ public class NeuVoicePlugin extends Plugin {
     private static final long IDLE_MS = 5 * 60000, FOCUS_MS = 1500;
     private static final int KEEP_CLIPS = 40;
 
-    private final ScheduledExecutorService work = Executors.newSingleThreadScheduledExecutor((r) -> new Thread(() -> {
+    private final ScheduledExecutorService work = new ScheduledThreadPoolExecutor(1, (r) -> new Thread(() -> {
         // the engine's own threads take this over: before what runs in the background, not before the screen
         Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY);
         r.run();
-    }, "neutts"));
+    }, "neutts"), new ThreadPoolExecutor.DiscardPolicy()); // asked for after the end: dropped (decision 722)
     private final Handler main = new Handler(Looper.getMainLooper());
     // only on the work thread
     private long model = 0;
@@ -382,24 +383,29 @@ public class NeuVoicePlugin extends Plugin {
     }
 
 
-    /** { pieces, voice, lang }, as for say → { data: base64 WAV }: a voice message, kept so the same words are not made twice. */
+    /**
+     * { pieces, voice, lang, take, keep }, as for say → { data: base64 WAV }: a voice message, kept so the same words are not made twice.
+     * take: another try, which sounds different; keep false: the app keeps the sound itself (decision 664).
+     */
     @PluginMethod
     public void clip(PluginCall call) {
         final String lang = call.getString("lang", "en");
+        final int take = call.getInt("take", 0);
+        final boolean keep = Boolean.TRUE.equals(call.getBoolean("keep", true));
         work.execute(() -> {
             try {
                 final List<NeuTalk.Piece> words = pieces(call);
                 words.removeIf((p) -> !NeuTalk.sayable(p.text));
                 File dir = new File(getContext().getCacheDir(), "voice");
-                byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(utf8("neutts 658\n" + lang + "\n" + words));
+                byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(utf8("neutts 658\n" + lang + "\n" + words + (take > 0 ? "\ntake " + take : "")));
                 StringBuilder s = new StringBuilder("neu-");
                 for (int i = 0; i < 12; i++) s.append(String.format("%02x", h[i]));
                 File f = new File(dir, s + ".wav");
-                if (f.length() > 44) {
+                if (keep && f.length() > 44) {
                     f.setLastModified(System.currentTimeMillis());
                     given(call, Files.readAllBytes(f.toPath()));
                 } else if (words.isEmpty()) throw new IOException("Nothing to say");
-                else clipOn(call, words, utf8(lang), java.nio.ByteBuffer.wrap(h).getLong(), new ArrayList<>(), f);
+                else clipOn(call, words, utf8(lang), java.nio.ByteBuffer.wrap(h).getLong(), new ArrayList<>(), keep ? f : null);
             } catch (Throwable e) {
                 call.reject(why(e));
             }
@@ -429,6 +435,10 @@ public class NeuVoicePlugin extends Plugin {
                 return;
             }
             final byte[] wav = NeuTalk.wav(done);
+            if (f == null) {
+                given(call, wav);
+                return;
+            }
             final File dir = f.getParentFile();
             dir.mkdirs();
             final File part = new File(dir, f.getName() + ".part");
@@ -715,9 +725,12 @@ public class NeuVoicePlugin extends Plugin {
         private final java.io.ByteArrayOutputStream kept = new java.io.ByteArrayOutputStream(HZ * 2 * 8);
         private volatile boolean on = true;
 
+        private final int most;
+
         @android.annotation.SuppressLint("MissingPermission")
-        Recording() throws IOException {
+        Recording(int seconds) throws IOException {
             super("neutts-mic");
+            most = seconds;
             int least = android.media.AudioRecord.getMinBufferSize(HZ, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
             // the source without the phone's own noise filter and level control, which would become part of the voice
             mic = new android.media.AudioRecord(android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION, HZ, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(least, HZ));
@@ -732,7 +745,7 @@ public class NeuVoicePlugin extends Plugin {
             byte[] b = new byte[HZ / 10 * 2];
             try {
                 mic.startRecording();
-                while (on && kept.size() < LONGEST * HZ * 2) {
+                while (on && kept.size() < most * HZ * 2) {
                     int n = mic.read(b, 0, b.length);
                     if (n <= 0) break;
                     synchronized (kept) { kept.write(b, 0, n); }
@@ -764,7 +777,7 @@ public class NeuVoicePlugin extends Plugin {
         halt(null);
         try {
             if (recording != null) recording.end();
-            Recording r = new Recording();
+            Recording r = new Recording(Math.min(300, Math.max(1, call.getInt("seconds", LONGEST))));
             recording = r;
             r.start();
             call.resolve();

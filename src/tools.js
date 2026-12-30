@@ -1,6 +1,7 @@
 // Tools the model can call in agent mode, and how they run.
 import { AUDIO_EXT } from './voicetag.js';
 import { cleanMaskAreas, SAMPLERS, SCHEDULES } from './ondevice.js';
+import { b64FromBytes } from './bytes64.js';
 const IMAGE_SAMPLERS = SAMPLERS.map(([k]) => k); // decision 435: Anima Turbo's newer ones too
 import { imageChoicesText, parseLoraArgs } from './imagechoices.js';
 import { loraLine, MAX_LORAS } from './loras.js';
@@ -14,6 +15,7 @@ import { callTool as mcpCall, runResourceTool, toolPage } from './mcp.js';
 import { keepResult } from './mcpapp.js';
 import { keyDefs, keysPrompt, maskResult, runApiRequest, runKeysTool } from './agentkeys.js';
 import { lanDefs, lanHostOf, runLanTool } from './lan.js';
+import { hostOf, isHome } from './egress.js';
 import { PERMISSION_TOOLS } from './permissions.js';
 import { sandbox, wsPut, wsList, wsDelete, cleanPath, shotName, conflictText } from './sandbox.js';
 import { P } from './prompts.js';
@@ -32,6 +34,7 @@ import { finishSurface } from './surface.js';
 import { sha256Hex, shortHash } from './hash.js';
 import { delegateDefs, delegatePrompt, runDelegate } from './delegate.js';
 import { runStartChat, startChatDefs, startChatPrompt } from './startchat.js';
+import { offLine } from './toolset.js';
 import { ANTIGRAVITY, claudeCodeDefs, claudeCodePrompt, CODEX, runClaudeCodeTool } from './cctask.js';
 import { modAuthorDefs, modAuthorPrompt, runModAuthorTool } from './modtools.js';
 import { skillDefs as agentSkillDefs, skillsPrompt, runSkillTool } from './skills.js';
@@ -64,13 +67,11 @@ const fn = (name, description, properties, required = []) => ({
   function: { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } },
 });
 
+/** deep_research's report into the chat's files; asked again, it does not replace the earlier one (decision 768). */
+export const reportSaver = (w) => (path, text) => wsPut(w, w.files[path] ? shotName(w, path.replace(/\.md$/, ''), 'md', { bare: true }) : path, text, { by: 'deep_research' });
+const sameData = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 const SKILL_NAME = /^[a-z][a-z0-9_]{1,40}$/;
-const b64 = (s) => {
-  const bytes = new TextEncoder().encode(s);
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
-};
+const b64 = (s) => b64FromBytes(new TextEncoder().encode(s));
 
 /** Saved Python tools ("skills") → tool definitions named tool_<name>. */
 export function skillDefs(skills) {
@@ -430,24 +431,26 @@ export function toolsSystemPrompt(enabled, fileCount, phoneFolder, phoneMode, la
   // every group, with where it is turned on (decision 270: only six were named, all under one path – the phone ones,
   // the PC and private data were never said to be off, so the model claimed it had no such ability at all)
   const T = 'Tools & agent';
+  const own = new Set(enabled.off?.persona || []); // switched off in the persona: said below, with that place (decision 699)
   const offNow = [
-    [!enabled.web, 'web search', `${T} › Tools`],
-    [!enabled.python, 'Python', `${T} › Tools`],
-    [!enabled.shell, 'the Linux shell', `${T} › Agent behaviour`],
-    [!enabled.browser, 'browser control', `${T} › Agent behaviour`],
-    [!enabled.preview, 'page previews', `${T} › Agent behaviour`],
-    [!enabled.delegate, 'helper agents (delegate)', `${T} › Agent behaviour`],
-    [!enabled.creator, 'creating personas', `${T} › Agent behaviour`],
-    [!enabled.phone, 'the linked phone folder', `${T} › Phone`],
-    [!enabled.intents, 'opening other apps, alarms, timers, text and email drafts', `${T} › Phone › Other apps`],
-    [!enabled.device, 'calendar, contacts, location and places', `${T} › Phone › Phone data`],
-    [!enabled.phonectl, 'battery, network, Wi-Fi, flashlight, volume, clipboard', `${T} › Phone › Phone status & controls`],
-    [!enabled.private, 'texts, call log, notifications and place triggers', `${T} › Phone › Sensitive phone access`],
-    [!enabled.pc, 'files on the user\'s PC', 'Connections › Files on my PC'],
+    [!enabled.web, 'web search', `${T} › Tools`, 'web'],
+    [!enabled.python, 'Python', `${T} › Tools`, 'python'],
+    [!enabled.shell, 'the Linux shell', `${T} › Agent behaviour`, 'shell'],
+    [!enabled.browser, 'browser control', `${T} › Agent behaviour`, 'browser'],
+    [!enabled.preview, 'page previews', `${T} › Agent behaviour`, 'preview'],
+    [!enabled.delegate, 'helper agents (delegate)', `${T} › Agent behaviour`, 'delegate'],
+    [!enabled.creator, 'creating personas', `${T} › Agent behaviour`, 'creator'],
+    [!enabled.phone, 'the linked phone folder', `${T} › Phone`, 'phone'],
+    [!enabled.intents, 'opening other apps, alarms, timers, text and email drafts', `${T} › Phone › Other apps`, 'intents'],
+    [!enabled.device, 'calendar, contacts, location and places', `${T} › Phone › Phone data`, 'device'],
+    [!enabled.phonectl, 'battery, network, Wi-Fi, flashlight, volume, clipboard', `${T} › Phone › Phone status & controls`, 'phonectl'],
+    [!enabled.private, 'texts, call log, notifications and place triggers', `${T} › Phone › Sensitive phone access`, 'private'],
+    [!enabled.pc, 'files on the user\'s PC', 'Connections › Files on my PC', 'pc'],
   ]
-    .filter((x) => x[0])
+    .filter((x) => x[0] && !own.has(x[3]))
     .map((x) => `${x[1]} (Settings › ${x[2]})`);
   if (offNow.length && !enabled.helper) lines.push(`- Switched off right now: ${offNow.join('; ')}. A chat can also switch groups with 🛠, and a persona's tool set can leave some out. If the task really needs one, tell the user where to turn it on rather than working around it or saying you cannot do it at all.`);
+  if (own.size && !enabled.helper) lines.push(offLine({ ...enabled.off, settings: [] }));
   if (enabled.picked?.length) lines.push(`- This persona also has these single tools from groups that are otherwise off: ${enabled.picked.join(', ')} – use them when they fit.`);
   if ((enabled.skills || []).some((k) => k.name === 'chronicle-playbook')) lines.push('- For a task with more than a few steps, or when unsure how to approach something here, read the chronicle-playbook skill first: it says which tool fits which job.');
   if (fileCount) lines.push('- The workspace already has files in it – list_files shows them.'); // no count: a number that changes with every write would spoil the prompt cache
@@ -692,10 +695,10 @@ async function pictureBytes(p, ctx, w) {
 async function shellImage(abs, ctx) {
   if (!canUseShell()) return { why: 'outside /workspace, and there is no Linux shell here to read it from' };
   const q = "'" + abs.replace(/'/g, "'\\''") + "'";
-  const r = await runShell(`f=${q}; if [ ! -f "$f" ]; then echo NOFILE; elif [ $(wc -c < "$f") -gt 8000000 ]; then echo TOOBIG; else base64 "$f" | tr -d '\\n'; echo; echo B64END; fi`, { id: 'chat:' + (ctx.convId || 'main') + ':view', timeoutMs: 30000 }).catch((e) => ({ output: 'ERR ' + (e?.message || e) }));
+  const r = await runShell(`f=${q}; if [ ! -f "$f" ]; then echo NOFILE; elif [ $(wc -c < "$f") -gt 8000000 ]; then echo TOOBIG; else base64 "$f" | tr -d '\\n'; echo; echo B64END; fi`, { id: 'view', timeoutMs: 30000 }).catch((e) => ({ output: 'ERR ' + (e?.message || e) }));
   const out = String(r.output || '');
-  if (/NOFILE/.test(out)) return { why: 'not found in the shell either' };
-  if (/TOOBIG/.test(out)) return { why: 'bigger than 8 MB' };
+  if (/^NOFILE/m.test(out)) return { why: 'not found in the shell either' };
+  if (/^TOOBIG/m.test(out)) return { why: 'bigger than 8 MB' };
   const m = /^([A-Za-z0-9+/=]+)\s*B64END/m.exec(out);
   if (!m) return { why: 'could not be read from the shell' };
   const bin = atob(m[1]);
@@ -959,7 +962,7 @@ async function runToolInner(call, ctx) {
         // handed to Exa or the page renderer, which could not reach them and should not be told them
         const lanAllow = (await ctx.lanIps?.().catch(() => [])) || [];
         const onLan = (u) => lanAllow.includes(lanHostOf(u));
-        if (mode === 'exa' && !urls.some(onLan) && !Object.keys(opts0Headers(args)).length) {
+        if (mode === 'exa' && !urls.some((u) => onLan(u) || isHome(hostOf(u))) && !Object.keys(opts0Headers(args)).length) {
           // decision 458: Exa reads the start of each page as text – what it cannot do is said, not the same start
           // given back as if it were what was asked
           const cannot = [Number(args.offset) > 0 && 'offset', args.format && args.format !== 'text' && `format ${args.format}`, args.render && args.render !== 'auto' && `render ${args.render}`].filter(Boolean);
@@ -1128,7 +1131,7 @@ async function runToolInner(call, ctx) {
         return {
           ok: true,
           result: `Made a ${r.width}×${r.height} picture${from} with ${r.model} on the phone (${r.seconds} s, ${r.steps} steps, CFG ${r.cfg}${r.cfgSteps ? ` on the first ${r.cfgSteps} steps` : ''}, ${r.samplerName || (r.sampler === 'euler_a' ? 'Euler a' : r.sampler || 'DPM++ 2M')}${r.schedule && !/_karras$/.test(r.sampler || '') ? ` on the ${r.schedule} schedule` : ''}, seed ${r.seed}${r.loras?.length ? `, LoRA ${loraLine(r.loras)}` : ''}${r.upscaled ? ', made 4× sharper' : ''}).${r.triggersAdded?.length ? ` Trigger words added to the prompt: ${r.triggersAdded.join(', ')}.` : ''}${r.loraNote ? ` LoRA: ${r.loraNote}.` : ''} It is shown to the user under your reply now – do not describe it as if they cannot see it, and do not paste a link.${r.saved ? ` It is saved in this chat's workspace as ${r.saved}.` : ''}${r.upscaleNote ? ` ${r.upscaleNote}` : ''}${r.notUsed?.length ? ` Not used as asked: ${r.notUsed.join('; ')}.` : ''} For a variation of it, call again with seed ${r.seed} and a changed prompt; to change it, call with start_from ${r.saved || 'its path'}.`,
-          display: { path: r.saved || name, shown: [{ url: r.url, name, path: r.saved || '' }], caption: `${prompt.slice(0, 200)} · ${r.width}×${r.height} · seed ${r.seed}` },
+          display: { path: r.saved || name, shown: [{ ...((await ctx.chatPic?.(r, name)) || { url: r.url, name }), path: r.saved || '' }], caption: `${prompt.slice(0, 200)} · ${r.width}×${r.height} · seed ${r.seed}` },
         };
       }
       case 'show_image': {
@@ -1172,7 +1175,14 @@ async function runToolInner(call, ctx) {
         if (bytes.length > 20e6) return { ok: false, result: `Not sent: ${p} is bigger than 20 MB. Make it shorter or an mp3.`, display: { error: 'too big' } };
         // played from the chat's files: one from elsewhere is copied there
         let file = cleanPath(p);
-        if (w && w.files[file]?.data !== bytes) file = wsPut(w, `audio/${p.split('/').pop()}`, bytes);
+        if (w && w.files[file]?.data !== bytes) {
+          // under a name of its own: another take with the same name replaced the sound of the reply before (decision 768)
+          const [, stem, ext] = /^(.*?)(\.\w+)$/.exec(p.split('/').pop());
+          const free = (n) => `audio/${stem}${n > 1 ? `-${n}` : ''}${ext}`;
+          let n = 1;
+          while (w.files[free(n)] && !sameData(w.files[free(n)].data, bytes)) n++;
+          file = wsPut(w, free(n), bytes);
+        }
         if (!w) return { ok: false, result: 'Not sent: this chat has no files to keep the sound in.', display: { error: 'no workspace' } };
         return { ok: true, result: `Sent: ${p.split('/').pop()} is under your reply, with a player. Do not paste its path as well.`, display: { path: p, clip: { path: file, name: p.split('/').pop() } } };
       }
@@ -1291,7 +1301,7 @@ async function runToolInner(call, ctx) {
         }
         if (call.name === 'roleplay_presets' || call.name === 'test_roleplay_reply' || call.name === 'list_personas' || call.name === 'read_persona' || call.name === 'picture_settings' || call.name === 'edit_persona' || call.name === 'edit_lorebook' || call.name === 'save_character' || call.name === 'save_lorebook' || call.name === 'read_stage' || call.name === 'save_stage' || call.name === 'save_persona') return await runCreatorTool(call.name, args, ctx, { shrinkImage, imageFile: (p) => personaPicture(p, ctx, w), imageBytes: (p) => pictureBytes(p, ctx, w) });
         if (call.name === 'deep_research')
-          return await runDeepResearch({ ...args }, { ...ctx, saveReport: w ? (path, text) => wsPut(w, path, text, { by: 'deep_research' }) : null }, async (name, a) => {
+          return await runDeepResearch({ ...args }, { ...ctx, saveReport: w ? reportSaver(w) : null }, async (name, a) => {
             // its searches and page reads follow your permissions like any other call
             const b = ctx.gate ? await ctx.gate(name, JSON.stringify(a), 'deep_research') : null;
             if (b) return { ok: false, result: b.msg };
@@ -1440,11 +1450,16 @@ async function runToolInner(call, ctx) {
         }
         // MCP server tools
         const route = ctx.mcpRoute?.[call.name];
+        // switched off or removed since the reply began: not called, nor its program started again (decision 723)
+        const mine = ctx.settings?.mcpServers;
+        const nowOf = (sv) => (mine ? mine.find((x) => x.id === sv.id && x.enabled !== false) : sv);
         if (route?.resources) {
-          const r = await runResourceTool(route.resources, args, { signal: ctx.signal }); // decision 620
+          const r = await runResourceTool(route.resources.filter(nowOf), args, { signal: ctx.signal }); // decision 620
           return { ok: r.ok, result: clip(r.text), display: { path: args.uri || 'list' } };
         }
         if (route) {
+          const now = nowOf(route.server);
+          if (!now || now.disabledTools?.includes(route.tool)) return { ok: false, result: `Not run: the user has switched off or removed ${now ? `the tool ${route.tool}` : `the MCP server ${route.server.name}`} meanwhile. Do without it.`, display: { error: 'switched off' } };
           ctx.onStatus?.(`Calling ${route.server.name}…`);
           // its server may ask the user something (decision 612) – where a question can be asked at all: no helper, no scheduled run
           const r = await mcpCall(route.server, route.tool, args, { elicit: ctx.ask && ctx.elicit ? (q) => (ctx.onStatus?.(`${route.server.name} asks you something…`), ctx.elicit(q)) : null, signal: ctx.signal, onProgress: (t) => t && ctx.onStatus?.(`${route.server.name}: ${t}`) });

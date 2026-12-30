@@ -3,6 +3,7 @@ import { $, el, hooks, pref, state, toast } from './core.js';
 import { canSpeak, installVoices, listVoices, setVoiceFallback, speak } from '../speech.js';
 import { CLONE_LANGS } from '../voiceclone.js';
 import { Neu, cleanTune, NEU_TUNE, NEU_VOICES, neuFigures, neuLast, NEUTTS, NEUTTS_FILES, NEUTTS_PAGE, neuStatus, neuVoices, setNeuAct, setNeuLifts, setNeuTunes } from '../neutts.js';
+import { modelFreed } from '../modellog.js';
 import { cleanLift, LIFT_UP, liftCount, liftSample } from '../neulift.js';
 import { confirmSheet } from './choose.js';
 import { fmtBytes } from '../files.js';
@@ -90,7 +91,7 @@ $('#vs-eleven-model').addEventListener('change', () => setPref('elevenModel', $(
 async function fillNeu(note = '') {
   const s = await neuStatus(true);
   $('#vs-neu-get').hidden = s.ready || !s.engine;
-  $('#vs-neu-clone').hidden = !s.ready;
+  $('#vs-neu-clone').hidden = $('#vs-neu-studio').hidden = !s.ready;
   $('#vs-neu-forget').hidden = !(s.backbone || s.decoder);
   const has = s.backbone ? NEUTTS_FILES[0] : s.decoder ? NEUTTS_FILES[1] : '';
   $('#vs-neu-note').textContent = note || (s.ready ? `Ready (${fmtBytes(s.bytes)}). ▶ Test this voice also measures how fast this phone makes it.` : !s.engine ? 'This build of the app has no NeuTTS engine.' : has ? `${has} is here; the other one is still missing.` : '');
@@ -123,6 +124,7 @@ hooks.neuVoicesChanged = () => $('#vs-engine').value === NEUTTS && fill(NEUTTS, 
 $('#vs-neu-forget').onclick = async () => {
   if (!(await confirmSheet('Delete NeuTTS’s model files?', 'The phone’s own voice reads until you pick them again. Voices you cloned stay.', 'Delete'))) return;
   await Neu.forget().catch((e) => toast(e.message));
+  modelFreed('voice', 'its files were deleted');
   fill(NEUTTS, pref('ttsVoice'));
 };
 setNeuTunes(() => pref('neuTune'));
@@ -134,7 +136,25 @@ $('#vs-act').onchange = () => {
   testNeu(`${lively} ${sad}`);
 };
 // how the voice picked is spoken, kept with the voice wherever it is used (decision 657)
-const tuned = () => $('#vs-voice').value || NEU_VOICES[0].name;
+// – or the one of the Voice Studio, while its page shows the same two folds (decision 664)
+let studio = '';
+const nowVoice = () => studio || $('#vs-voice').value;
+const tuned = () => nowVoice() || NEU_VOICES[0].name;
+hooks.tuneIn = (host, name) => {
+  studio = name;
+  host.append($('#vs-tune'), $('#vs-lift'));
+  $('#vs-tune').hidden = $('#vs-lift').hidden = false;
+  fillTune();
+  fillLift();
+};
+hooks.tuneBack = () => {
+  if (!studio) return;
+  studio = '';
+  $('#vs-act-row').before($('#vs-tune'), $('#vs-lift'));
+  $('#vs-tune').hidden = $('#vs-lift').hidden = $('#vs-act-row').hidden;
+  fillTune();
+  fillLift();
+};
 function setTune(t) {
   const all = { ...pref('neuTune') };
   delete all[tuned()];
@@ -233,10 +253,10 @@ const SAMPLES = {
 };
 const langOf = (voice) => CLONE_LANGS.find((l) => l.code === (neuVoices().find((v) => v.name === voice)?.lang || 'en')) || CLONE_LANGS[0];
 export const sampleFor = (voice) => SAMPLES[neuVoices().find((v) => v.name === voice)?.lang] || SAMPLES.en;
-function testNeu(words = sampleFor($('#vs-voice').value)) {
+function testNeu(words = sampleFor(nowVoice())) {
   const before = neuLast();
   speak(words, {
-    voice: $('#vs-voice').value || null,
+    voice: nowVoice() || null,
     engine: NEUTTS,
     rate: Number(pref('ttsRate')) || 1,
     onEnd: () => {

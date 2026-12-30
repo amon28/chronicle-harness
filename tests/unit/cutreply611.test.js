@@ -20,6 +20,13 @@ describe('a reply the closed app cut off (decision 611)', () => {
     expect(howToGoOn({ messages: [m, { role: 'user' }] }, m)).toBe(''); // you went on already
     for (const x of [{ role: 'assistant', content: 'a', cut: { reason: 'length' } }, { role: 'assistant', content: 'a', error: 'No network' }, cut({ streaming: true }), cut({ shellOut: true }), cut({ proactive: true }), { role: 'assistant', content: 'a' }]) expect(howToGoOn(chat(x), x)).toBe('');
   });
+  it('/council with answers to merge: from its own button, not as one model’s reply (decision 732)', () => {
+    const of = (...answers) => ({ role: 'assistant', content: '', error: CLOSED_ERROR, council: { answers } });
+    const go = (m) => howToGoOn(chat(m), m);
+    expect(go(of({ text: 'Tea.' }, { text: 'Coffee.' }))).toBe('');
+    expect(go(of({ text: 'Tea.' }, { text: '' }))).toBe('retry');
+    expect(go(of({ text: 'Tea.' }, { text: 'Cof', error: 'No network' }))).toBe('retry');
+  });
   it('by itself: once for a message of yours, and only soon after', () => {
     const m = cut({ content: 'a' });
     const c = chat(m);

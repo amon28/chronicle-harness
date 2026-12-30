@@ -5,6 +5,8 @@
 //   chat history (+ Character's Note / Author's Note / world info injected at a depth) →
 //   post-history instructions (card, {{original}} = default) → group nudge.
 
+import { speedSwitch } from './speedswitch.js';
+
 export const DEFAULT_MAIN = "Write {{char}}'s next reply in a fictional chat between {{char}} and {{user}}.";
 export const RP_GUIDE = `Stay in character as {{char}} at all times. Write only {{char}}'s actions, dialogue and thoughts – never speak, act or decide for {{user}}. Be descriptive and immersive, keep the story moving, and stay consistent with the character, the scenario and earlier events.`;
 export const IMPERSONATE_PROMPT = "[Write the next message from {{user}}'s point of view, in first person, matching {{user}}'s voice and the chat's style so far. Write only {{user}}'s words and actions – nothing for {{char}} – and no commentary.]";
@@ -67,6 +69,10 @@ const ago = (ms) => {
  * firstMessage, charPrompt, charInstruction, depthPrompt, original, lastMessage, lastUserMessage,
  * lastCharMessage, idleMs, group, seed }
  */
+// a card's own fields may hold {{char}} and {{user}} themselves (decision 718: {{description}} in a prompt was sent with them).
+// ctx.inField: in such a field another one stays as it is (they multiplied), and no variable is changed: the field has its
+// own place in the prompt, where it counts once
+const FIELDS = new Set(['persona', 'description', 'personality', 'scenario', 'charfirstmessage', 'charprompt', 'charinstruction', 'chardepthprompt', 'mesexamplesraw', 'mesexamples']);
 const splitVar = (arg) => String(arg).split('::').map((x, i) => (i === 0 ? x.trim() : x));
 
 export function expandMacros(text, ctx = {}) {
@@ -176,7 +182,7 @@ export function expandMacros(text, ctx = {}) {
     if (vm) {
       const store = vm[2] ? ctx.globalVars : ctx.vars;
       const [vname, ...rest] = splitVar(arg || '');
-      if (!store || !vname) return '';
+      if (!store || !vname || (ctx.inField && vm[1] !== 'get')) return '';
       const cur = store[vname];
       if (vm[1] === 'get') return cur == null ? '' : String(cur);
       if (vm[1] === 'set') store[vname] = rest.join('::');
@@ -189,7 +195,7 @@ export function expandMacros(text, ctx = {}) {
       return '';
     }
     if (k === 'trim') return '\u0000TRIM\u0000';
-    if (k in simple && simple[k] != null) return String(simple[k]);
+    if (k in simple && simple[k] != null) return !FIELDS.has(k) ? String(simple[k]) : ctx.inField ? m : expandMacros(String(simple[k]), { ...ctx, inField: true });
     if (k in simple) return '';
     return m; // unknown macro: leave as is
   });
@@ -226,9 +232,18 @@ function esc(s) {
   return String(s || '\u0000').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+/**
+ * On a message: what stands before it is the same next turn, so a request for Claude gets a cache point there
+ * (anthropic.js, withCacheMarks in api.js). A symbol: copies of the message keep it, and it is never sent or saved.
+ */
+export const POINT_BEFORE = Symbol('cache point before');
+const pointBeforeNotes = speedSwitch({ id: 'claude-depth-point', group: 'models', name: 'Claude: reuse more of a roleplay with notes in it' });
+
 /** Insert {role, content} injections into a message list at "depth" (0 = after the last message). */
 export function injectAtDepth(history, injections) {
   const out = [...history];
+  let top = 0; // notes above the whole history (deeper than the chat is long): they stay where they are
+  let moving = -1; // the first note with history before it: it stands somewhere else next turn
   // deeper first so indexes of shallower ones stay correct
   for (const inj of [...injections].sort((a, b) => b.depth - a.depth)) {
     if (!inj.content?.trim()) continue;
@@ -236,6 +251,26 @@ export function injectAtDepth(history, injections) {
     // never split an assistant tool call from its tool results
     while (at > 0 && out[at]?.role === 'tool') at--;
     out.splice(at, 0, { role: inj.role || 'system', content: inj.content });
+    if (at <= top) top++;
+    else if (moving < 0) moving = at;
+  }
+  if (moving > 0 && pointBeforeNotes()) {
+    const at = steadyPlace(history, moving - top, out[moving]);
+    if (at) out[top + at] = { ...out[top + at], [POINT_BEFORE]: true };
   }
   return out;
+}
+
+/**
+ * The last place at or before a note where the history before it keeps its text next turn; 0: none. Not between two
+ * messages of one side: in a group they become one text (mergeSameRole) as soon as the note no longer parts them, and a
+ * note of that side is joined to the message before it.
+ */
+function steadyPlace(history, at, note) {
+  const plain = (m) => typeof m?.content === 'string' && !m.tool_calls && (m.role === 'user' || m.role === 'assistant');
+  const joined = (a, b) => plain(a) && plain(b) && a.role === b.role;
+  if (!joined(history[at - 1], note) && !joined(history[at - 1], history[at])) return at;
+  do at--;
+  while (at > 0 && joined(history[at - 1], history[at]));
+  return at;
 }

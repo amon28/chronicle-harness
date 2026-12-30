@@ -9,6 +9,16 @@ import org.junit.Test;
 /** Decision 345: only an end of the app the GPU may have caused keeps a model off it. */
 public class GpuExitTest {
     @Test
+    public void aKillByTheMemoryLimiterIsKnownByItsDescriptionToo() {
+        assertEquals(GpuExit.MEMORY_LIMITER, GpuExit.reasonOf(GpuExit.OTHER, "MemoryLimiter:AnonSwap"));
+        assertEquals("among other words", GpuExit.MEMORY_LIMITER, GpuExit.reasonOf(GpuExit.OTHER, "killed: MemoryLimiter:AnonSwap 4096 MB"));
+        assertEquals(GpuExit.MEMORY_LIMITER, GpuExit.reasonOf(17, null));
+        assertEquals(GpuExit.OTHER, GpuExit.reasonOf(GpuExit.OTHER, null));
+        assertEquals(GpuExit.OTHER, GpuExit.reasonOf(GpuExit.OTHER, "too many cached"));
+        assertEquals("only OTHER is read again", GpuExit.LOW_MEMORY, GpuExit.reasonOf(GpuExit.LOW_MEMORY, "MemoryLimiter"));
+    }
+
+    @Test
     public void aNativeCrashTheEnginesOwnExitOrAHangIsPutDownToTheGpu() {
         assertTrue(GpuExit.blamesGpu(GpuExit.CRASH_NATIVE, 6));
         assertTrue("the OpenCL backend's exit(1) when the driver refuses a kernel", GpuExit.blamesGpu(GpuExit.EXIT_SELF, 1));
@@ -26,7 +36,9 @@ public class GpuExitTest {
         assertFalse(GpuExit.blamesGpu(GpuExit.PACKAGE_UPDATED, 0));
         assertFalse(GpuExit.blamesGpu(GpuExit.CRASH, 0));
         assertFalse(GpuExit.blamesGpu(GpuExit.OTHER, 0));
+        assertFalse("over Android 17's memory limit for one app", GpuExit.blamesGpu(17, 0));
         assertEquals("out of memory", GpuExit.reasonWords(GpuExit.LOW_MEMORY, 0));
+        assertEquals("over Android's memory limit for one app", GpuExit.reasonWords(17, 0));
         assertEquals("a fatal signal (11)", GpuExit.reasonWords(GpuExit.SIGNALED, 11));
     }
 

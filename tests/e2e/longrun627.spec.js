@@ -28,6 +28,7 @@ test.describe('a short rate limit', () => {
     await app.fill('#input', 'SHORTLIMIT hello');
     await app.click('#send-btn');
     await expect(app.locator('.msg.assistant').last()).toContainText('going on by itself', { timeout: 15000 });
+    await app.waitForTimeout(400); // a tap in the same moment as Send is not Stop (decision 709)
     await app.click('#send-btn');
     await expect(app.locator('body')).not.toHaveClass(/streaming/, { timeout: 1500 });
   });

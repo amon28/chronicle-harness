@@ -33,7 +33,6 @@ import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -61,9 +60,9 @@ public class ChubBrowserActivity extends Activity {
     private TextView title;
     private TextView importPage;
     private ProgressBar bar;
-    private final ArrayList<String> files = new ArrayList<>();
-    private final ArrayList<String> links = new ArrayList<>();
-    private boolean finished = false;
+    private final ArrayList<String> items = new ArrayList<>(); // handed back when the screen closes: the app was not listening
+    private final CardTaps taps = new CardTaps(); // one tap, one card (decision 746)
+    private volatile boolean finished = false;
     private TextView banner;
     // a browser's own buttons (decision 448): back, forward, reload (stop while a page loads), the site's first page
     private TextView navBack, navFwd, navReload;
@@ -125,10 +124,17 @@ public class ChubBrowserActivity extends Activity {
         importPage.setOnClickListener(v -> {
             String u = web.getUrl();
             if (u == null) return;
-            if (ChubBrowserPlugin.deliverLink(u)) toast("Importing this character…");
-            else {
-                links.add(u);
-                finishWithResult();
+            long now = System.currentTimeMillis();
+            if (finished || !taps.page(u, now)) return; // tapped twice: one import (decision 746)
+            try {
+                String id = inbox().link(u, now);
+                if (ChubBrowserPlugin.deliver(id)) toast("Importing this character…");
+                else {
+                    items.add(id);
+                    finishWithResult();
+                }
+            } catch (Exception e) {
+                toast("Couldn't import this page: " + e.getMessage());
             }
         });
         top.addView(close, new LinearLayout.LayoutParams(dp(48), dp(48)));
@@ -207,7 +213,7 @@ public class ChubBrowserActivity extends Activity {
                     int comma = dataUrl.indexOf(',');
                     byte[] bytes = Base64.decode(dataUrl.substring(comma + 1), Base64.DEFAULT);
                     String m = mime != null && !mime.isEmpty() ? mime : dataUrl.substring(5, dataUrl.indexOf(';'));
-                    saveBytes(bytes, URLUtil.guessFileName("download", null, m));
+                    saveBytes(bytes, URLUtil.guessFileName("download", null, m), true, 0);
                 } catch (Exception e) {
                     toast("Couldn't read that download");
                 }
@@ -218,7 +224,7 @@ public class ChubBrowserActivity extends Activity {
                     int comma = dataUrl.indexOf(',');
                     byte[] bytes = Base64.decode(dataUrl.substring(comma + 1), Base64.DEFAULT);
                     String m = mime != null && !mime.isEmpty() ? mime : "application/octet-stream";
-                    saveBytes(bytes, name != null && !name.isEmpty() ? name : URLUtil.guessFileName("download", null, m));
+                    saveBytes(bytes, name != null && !name.isEmpty() ? name : URLUtil.guessFileName("download", null, m), true, 0);
                 } catch (Exception e) {
                     toast("Couldn't read that download");
                 }
@@ -226,7 +232,7 @@ public class ChubBrowserActivity extends Activity {
 
             @JavascriptInterface
             public void armDownload() {
-                armedAt = System.currentTimeMillis();
+                taps.armed(pageUrl, System.currentTimeMillis());
             }
 
             @JavascriptInterface
@@ -242,13 +248,17 @@ public class ChubBrowserActivity extends Activity {
             WebViewCompat.addWebMessageListener(web, "OcmPort", origins(), (view, msg, origin, mainFrame, reply) -> {
                 final String data = msg.getData();
                 if (data == null) return;
+                // at once, not in a thread: the page's own request for the card can be a moment behind the tap
+                if (data.equals("{\"k\":\"arm\"}")) {
+                    bridge.armDownload();
+                    return;
+                }
                 new Thread(() -> {
                     try {
                         org.json.JSONObject o = new org.json.JSONObject(data);
                         String k = o.optString("k");
                         if ("blob".equals(k)) bridge.onBlob(o.optString("d"), o.optString("m"));
                         else if ("file".equals(k)) bridge.onFile(o.optString("d"), o.optString("m"), o.optString("n"));
-                        else if ("arm".equals(k)) bridge.armDownload();
                         else if ("fail".equals(k)) bridge.onFail(o.optString("w"));
                     } catch (Exception ignored) {
                     }
@@ -328,7 +338,7 @@ public class ChubBrowserActivity extends Activity {
                     final String referer = view.getUrl();
                     final String ua = view.getSettings().getUserAgentString();
                     final String dl = u.toString();
-                    new Thread(() -> download(dl, ua, referer, nm)).start();
+                    if (taps.start(dl, System.currentTimeMillis())) download(dl, ua, referer, nm);
                     return true;
                 }
                 if (scheme.startsWith("http") && mine) return false;
@@ -379,7 +389,8 @@ public class ChubBrowserActivity extends Activity {
                     final String referer = "https://chub.ai/";
                     final String dl = u.toString();
                     // only when the user asked for it: they just tapped a Download / PNG control (opening a character page also loads its picture)
-                    if (System.currentTimeMillis() - armedAt < 6000) new Thread(() -> download(dl, ua, referer, nm)).start();
+                    // – and once for one tap, whatever else the page loads or loads again (decision 746)
+                    if (taps.asked(dl, System.currentTimeMillis())) download(dl, ua, referer, nm);
                 }
                 return null;
             }
@@ -401,9 +412,9 @@ public class ChubBrowserActivity extends Activity {
             }
         });
 
-        // remember when the user last touched the page, so only requests that follow a tap count as "download"
+        // what follows belongs to a new tap
         web.setOnTouchListener((v, ev) -> {
-            if (ev.getAction() == android.view.MotionEvent.ACTION_UP) lastTap = System.currentTimeMillis();
+            if (ev.getAction() == android.view.MotionEvent.ACTION_UP) taps.tapped();
             return false;
         });
 
@@ -414,14 +425,14 @@ public class ChubBrowserActivity extends Activity {
                 int comma = url.indexOf(',');
                 try {
                     byte[] b = url.contains(";base64") ? Base64.decode(url.substring(comma + 1), Base64.DEFAULT) : Uri.decode(url.substring(comma + 1)).getBytes("UTF-8");
-                    saveBytes(b, URLUtil.guessFileName("download", disposition, mime));
+                    saveBytes(b, URLUtil.guessFileName("download", disposition, mime), true, 0);
                 } catch (Exception e) {
                     toast("Couldn't read that download");
                 }
             } else {
                 final String name = URLUtil.guessFileName(url, disposition, mime);
                 final String referer = web.getUrl();
-                new Thread(() -> download(url, ua, referer, name)).start();
+                if (taps.start(url, System.currentTimeMillis())) download(url, ua, referer, name);
             }
         });
 
@@ -510,6 +521,7 @@ public class ChubBrowserActivity extends Activity {
     }
 
     private void notePage(String url) {
+        pageUrl = url == null ? "" : url;
         try {
             Uri u = Uri.parse(url == null ? "" : url);
             pageHost = "https".equals(u.getScheme()) && u.getHost() != null ? u.getHost().toLowerCase(Locale.ROOT) : "";
@@ -518,8 +530,7 @@ public class ChubBrowserActivity extends Activity {
         }
     }
 
-    private volatile long lastTap = 0;
-    private volatile long armedAt = 0; // set by the page hook when a Download / PNG button is tapped
+    private volatile String pageUrl = ""; // the page shown: whose Download button was tapped
     private volatile String userAgent = "";
     private volatile String adPageHost = ""; // the page shown, for the ad blocker (decision 533) – pageHost above is for the message listeners
 
@@ -548,7 +559,16 @@ public class ChubBrowserActivity extends Activity {
         });
     }
 
+    private CardInbox inbox() {
+        return new CardInbox(new File(getFilesDir(), "card-inbox"));
+    }
+
     private void download(String url, String ua, String referer, String name) {
+        long tap = taps.tapOf(CardTaps.whosePicture(url), System.currentTimeMillis()); // now: a later tap is another one, however slow this is
+        new Thread(() -> download(url, ua, referer, name, tap, true)).start();
+    }
+
+    private void download(String url, String ua, String referer, String name, long tap, boolean again) {
         try {
             HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
             c.setRequestProperty("User-Agent", ua);
@@ -566,28 +586,34 @@ public class ChubBrowserActivity extends Activity {
                     out.write(buf, 0, n);
                     if (out.size() > MAX_BYTES) throw new Exception("too large");
                 }
-                saveBytes(out.toByteArray(), name);
+                taps.done(url, System.currentTimeMillis());
+                saveBytes(out.toByteArray(), name, false, tap);
             }
         } catch (Exception e) {
-            toast("Download failed: " + e.getMessage());
+            CardTaps.Next next = taps.failed(url);
+            // the page asked for it a second time while this ran: that one was not started, so it is done now
+            if (next == CardTaps.Next.AGAIN && again && taps.start(url, System.currentTimeMillis())) download(url, ua, referer, name, tap, false);
+            else if (next != CardTaps.Next.QUIET) toast("Download failed: " + e.getMessage());
         }
     }
 
-    private synchronized void saveBytes(byte[] bytes, String name) {
-        if (finished || bytes.length > MAX_BYTES) return;
+    private synchronized void saveBytes(byte[] bytes, String name, boolean fromPage, long tap) {
+        if (bytes.length > MAX_BYTES) return;
+        long now = System.currentTimeMillis();
+        if (!taps.fresh(bytes, now, fromPage)) return; // this tap has brought it already (decision 746)
+        if (tap == 0) tap = taps.tapOf(CardTaps.whoseCard(bytes), now); // a file the page made: the tap for this character
         try {
-            File dir = new File(getCacheDir(), "chub");
-            dir.mkdirs();
-            File f = new File(dir, System.currentTimeMillis() + "-" + name.replaceAll("[^\\w.\\-]+", "_"));
-            try (FileOutputStream o = new FileOutputStream(f)) {
-                o.write(bytes);
+            String id = inbox().file(bytes, name, now, tap);
+            if (finished) {
+                ChubBrowserPlugin.late(); // the screen was closed while it came
+                return;
             }
             // the app imports it now and says how it went in the message bar; the screen stays open for more
-            if (ChubBrowserPlugin.deliverFile(f)) {
+            if (ChubBrowserPlugin.deliver(id)) {
                 toast("Importing " + name + "…");
                 return;
             }
-            files.add(f.getAbsolutePath());
+            items.add(id);
             toast("Got " + name + " – importing…");
             runOnUiThread(this::finishWithResult); // the app is not listening: hand it back by closing
         } catch (Exception e) {
@@ -601,8 +627,7 @@ public class ChubBrowserActivity extends Activity {
         String u = web != null ? web.getUrl() : null;
         if (u != null) getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("last_" + site, u).apply(); // reopen here next time
         Intent r = new Intent();
-        r.putStringArrayListExtra("files", files);
-        r.putStringArrayListExtra("links", links);
+        r.putStringArrayListExtra("items", items);
         setResult(RESULT_OK, r);
         finish();
     }

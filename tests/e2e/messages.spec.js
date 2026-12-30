@@ -97,6 +97,8 @@ test('send with nothing typed in a group lets the next member speak', async ({ a
   await app.fill('#input', 'hi both');
   await app.click('#send-btn');
   await app.waitForFunction(() => document.querySelectorAll('.msg.assistant').length === 2 && !document.body.classList.contains('streaming'));
+  await app.waitForTimeout(500); // between two speakers the page is not writing for a moment; and a second tap within 0.3 s does nothing (709)
+  await app.waitForFunction(() => !document.body.classList.contains('streaming'));
   await app.click('#send-btn'); // empty → the next speaker in the order
   await app.waitForFunction(() => document.querySelectorAll('.msg.assistant').length === 3 && !document.body.classList.contains('streaming'));
   await expect(app.locator('.msg.assistant').last()).toContainText('Assistant speaking.'); // wrapped around to the first member

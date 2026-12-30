@@ -120,8 +120,9 @@ export const dueCount = (decks, now = Date.now()) => (decks || []).reduce((n, d)
 /**
  * The daily reminder for Android's wake plan (wakeplan.js): the next time of day `at` ('18:30') when a card is due.
  * null when it is off, or nothing is due then. The count is what is due at that moment, as far as known now.
+ * done: { day, at } the last one shown – not a second time on that date after a journey to the west (decision 733).
  */
-export function cardReminder(decks, at, now = Date.now()) {
+export function cardReminder(decks, at, now = Date.now(), done = null) {
   const m = /^(\d{1,2}):(\d{2})$/.exec(at || '');
   if (!m || !decks?.length) return null;
   for (let k = 0; k < 370; k++) {
@@ -129,10 +130,19 @@ export function cardReminder(decks, at, now = Date.now()) {
     d.setDate(d.getDate() + k);
     d.setHours(Number(m[1]), Number(m[2]), 0, 0);
     if (d.getTime() <= now) continue;
+    if (done?.at === at && (done.day === dayOf(d.getTime()) || done.day === dayOf(d.getTime(), 1))) continue; // (or the date before: over the date line)
     const n = dueCount(decks, d.getTime());
     if (n) return { at: d.getTime(), convId: '', kind: 'cards', title: '🎓 Flashcards', body: `${n} card${n === 1 ? '' : 's'} due today – tap to practise.` };
   }
   return null;
+}
+
+/** The last one shown: also one Android showed by itself, the page closed or frozen then. planned: { at, day, time }, what it was given. */
+export const cardsDone = (planned, at, now, done) => (planned?.time === at && planned.at < now - 10 * 60000 ? { day: planned.day, at } : done);
+/** Is it time for it: just now, or up to ten minutes ago; moved: the time zone changed since the last look, which can jump over it – then any time today. */
+export function cardsNow(decks, at, now = Date.now(), done = null, moved = false) {
+  const r = cardReminder(decks, at, moved ? Math.min(new Date(now).setHours(0, 0, 0, 0) - 1, now - 10 * 60000) : now - 10 * 60000, done);
+  return r && r.at <= now ? r : null;
 }
 
 // ---------- out and back ----------

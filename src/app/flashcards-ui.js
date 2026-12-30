@@ -2,7 +2,7 @@
 // today's practice. When a card comes again is worked out in src/flashcards.js. Decks are in the settings (state.settings.decks),
 // so they are in every backup.
 import { hydrateRich, richBlocks } from '../markdown.js';
-import { addCards, cardReminder, daysText, dayOf, deckWith, decksCsv, dueCards, dueCount, gradeCard, newDeck, nextDays, parseCards } from '../flashcards.js';
+import { addCards, cardReminder, cardsDone, cardsNow, daysText, dayOf, deckWith, decksCsv, dueCards, dueCount, gradeCard, newDeck, nextDays, parseCards } from '../flashcards.js';
 import { saveSettings } from '../store.js';
 import { openSheet } from './chatlist.js';
 import { askText, chooseOne, confirmSheet } from './choose.js';
@@ -267,7 +267,8 @@ function editCard(d, c) {
   );
   if (c)
     acts.append(
-      button('ghost-btn danger', 'Delete', () => {
+      button('ghost-btn danger', 'Delete', async () => {
+        if (!(await confirmSheet('Delete this card?', `“${c.q.replace(/\s+/g, ' ').slice(0, 160)}” and what you learned of it go. This cannot be undone.`))) return;
         d.cards = d.cards.filter((x) => x !== c);
         d.updatedAt = Date.now();
         save();
@@ -335,17 +336,33 @@ $('#cards-back').onclick = () => view?.back?.();
 $('#open-cards').onclick = () => openCards();
 
 // ---------- the reminder while the app is running (Android shows it by itself when the app is closed) ----------
+const cardsShown = (at, now) => cardsDone(state.settings.cardsPlanned, at, now, state.settings.cardsReminded) || null;
 /** For the wake plan: the next reminder, or null. */
-hooks.cardReminder = () => (KeepAlive ? cardReminder(state.settings.decks, pref('cardsRemind')) : null);
+hooks.cardReminder = () => {
+  const at = pref('cardsRemind');
+  return KeepAlive ? cardReminder(state.settings.decks, at, Date.now(), cardsShown(at, Date.now())) : null;
+};
+let cardsLook = null; // the last look: when, and the time zone then
 /** Every half minute, and when Android wakes the app: is it time? Once a day, and only when something is due. */
 hooks.remindCards = () => {
   const at = pref('cardsRemind');
   if (!at || !KeepAlive || !state.settings.decks?.length) return;
   const now = Date.now();
-  const r = cardReminder(state.settings.decks, at, now - 10 * 60000); // just now, or up to ten minutes ago
-  if (!r || r.at > now || state.settings.cardsRemindedAt === r.at) return;
-  state.settings.cardsRemindedAt = r.at;
-  saveSettings(state.settings);
+  const zone = new Date(now).getTimezoneOffset();
+  // (after a longer sleep Android's own copy went along with the journey, and has shown it)
+  const moved = !!cardsLook && cardsLook.zone !== zone && now - cardsLook.at < 120000;
+  cardsLook = { at: now, zone };
+  let done = cardsShown(at, now);
+  const r = cardsNow(state.settings.decks, at, now, done, moved);
+  if (r) done = { day: dayOf(r.at), at }; // (at: another time given by you that day counts)
+  const next = cardReminder(state.settings.decks, at, now, done);
+  const planned = next && { at: next.at, day: dayOf(next.at), time: at };
+  if (JSON.stringify([done, planned]) !== JSON.stringify([state.settings.cardsReminded || null, state.settings.cardsPlanned || null])) {
+    Object.assign(state.settings, { cardsReminded: done, cardsPlanned: planned });
+    delete state.settings.cardsRemindedAt;
+    saveSettings(state.settings);
+  }
+  if (!r) return;
   if (!document.hidden) return void toast(`🎓 ${r.body.replace(' – tap to practise', ' – /cards to practise')}`, 5000);
   KeepAlive.notify({ id: 'cards', kind: 'cards', title: r.title, body: r.body, uri: 'chronicle://open?wake=cards' }).catch(() => {});
 };

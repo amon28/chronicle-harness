@@ -5,11 +5,12 @@ import { collapseDiff, lineDiff } from '../diff.js';
 import { getWorkspace, recordCheckpoint, sessionChanges, snapshotFiles, wsDelete, wsPut } from '../sandbox.js';
 import { attemptMessages, attemptNote, attemptState, clashes, parseBest, sizeOf } from '../tries.js';
 import { chooseOne, confirmSheet } from './choose.js';
-import { deleteChat, messagesLoaded, openSheet, persist, selectConv } from './chatlist.js';
+import { chatDeleted, deleteChat, loadConvs, messagesLoaded, openSheet, persist, selectConv } from './chatlist.js';
 import { $, convIsRp, el, fmtTokens, hooks, isGroup, renderMarkdown, state, toast, toolsOn } from './core.js';
 import { updateFilesChip } from './extras.js';
 import { chatTitle } from './lock-ui.js';
 import { changesCard, contextNow, renderMessages } from './render.js';
+import { wordsOf } from '../notices.js';
 
 const chat = (id) => state.convs.find((c) => c.id === id) || null;
 const diff = (a, b) => collapseDiff(lineDiff(a, b), 2);
@@ -69,7 +70,7 @@ async function goOn(conv) {
   stopped.delete(conv.id);
   try {
     for (const id of conv.tries?.list || []) {
-      if (stopped.has(conv.id) || !conv.tries) break;
+      if (stopped.has(conv.id) || !conv.tries || chatDeleted(conv.id)) break; // (deleted: nobody waits for the rest)
       if (stateOf(id, conv) !== 'waiting') continue;
       const c = chat(id);
       if (!messagesLoaded(c)) await hooks.loadMessages?.(c);
@@ -139,14 +140,17 @@ setInterval(paint, 1500); // a question waiting for you, a chat deleted
 
 function stopAll(conv) {
   stopped.add(conv.id);
-  for (const id of conv.tries?.list || []) state.runs.get(id)?.cancel?.();
+  for (const id of conv.tries?.list || []) {
+    if (!state.runs.has(id)) continue;
+    state.stopped.add(id); // as its own Stop button does: half made, it passed for "✓ done" and could be taken (decision 732)
+    state.runs.get(id).cancel?.();
+  }
   paint();
 }
 
 /** What each did, next to the others. */
 async function compare(conv) {
-  const box = $('#tries-list');
-  box.innerHTML = '';
+  const cards = []; // put in at once: a second tap while the files are read made each card twice (decision 732)
   $('#tries-task').textContent = conv.tries.task;
   for (const [i, id] of conv.tries.list.entries()) {
     const c = chat(id);
@@ -159,7 +163,7 @@ async function compare(conv) {
     const steps = (says?.rounds || []).reduce((n, r) => n + (r.calls?.length || 0), 0);
     card.append(el('h3', null, `Try ${i + 1}`), el('div', 'hint', [files.length ? `${files.length} file${files.length === 1 ? '' : 's'} changed` : 'no files changed', steps ? `${steps} tool step${steps === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ')));
     const words = el('div', 'md try-says');
-    words.innerHTML = renderMarkdown(String(says?.content || '(no words)').slice(0, 6000));
+    words.innerHTML = renderMarkdown((wordsOf(says) || '(no words)').slice(0, 6000));
     card.append(words);
     if (files.length) card.append(changesCard(files));
     const row = el('div', 'row gap-sm wrap');
@@ -169,8 +173,9 @@ async function compare(conv) {
     see.onclick = () => (openSheet('#tries-sheet', false), selectConv(id));
     row.append(...(conv.tries.taken ? [] : [take]), see);
     card.append(row);
-    box.append(card);
+    cards.push(card);
   }
+  $('#tries-list').replaceChildren(...cards);
   openSheet('#tries-sheet', true);
 }
 
@@ -214,6 +219,12 @@ async function finish(conv) {
   if (!v) return; // closed: they stay as they are, with the strip
   conv.tries = null; // not deleted: a chat with nothing else in it would not be saved (chatlist.js persist), and they would be back
   await persist(conv);
-  if (v === 'delete') for (const [i, c] of left.entries()) await deleteChat(c, { reload: i === left.length - 1 });
+  if (v === 'delete') {
+    // one the database refuses stays in the list, and the others go all the same (decision 720)
+    const kept = [];
+    for (const c of left) await deleteChat(c, { reload: false }).catch((e) => kept.push(`“${chatTitle(c)}” could not be deleted: ${e.message}`));
+    await loadConvs();
+    if (kept.length) toast(kept.join('\n'), 7000);
+  }
   paint();
 }

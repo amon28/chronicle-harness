@@ -1,6 +1,7 @@
 // Find a persona/character by what the user or the model calls it: id, exact name, then a unique partial match
 // (“Vega” finds “Vega Okonkwo”, “maker” finds “Persona Maker”).
-const norm = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+// (\p{M}: the vowel signs of Hindi, Thai… – without them different names were the same, decision 716; not the invisible mark of an emoji, as in “Vega ❤️”)
+const norm = (s) => String(s || '').replace(/[\ufe00-\ufe0f]/g, '').normalize('NFC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
 
 /** → { persona } on a clear match, { candidates } when several fit, {} when none do. */
 export function findPersona(list, query) {

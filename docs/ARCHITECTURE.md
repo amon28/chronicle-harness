@@ -80,6 +80,8 @@ src/surface.js  surface=, bytes=, ms=, proof= on every result
 | Roleplay | `src/rp.js` (macros), `src/lore.js` (lorebooks), `src/cards.js` (character cards) |
 | Android Keystore for API keys | `android/.../SecureStorePlugin.java` |
 | Background generation + notifications | `android/.../GenerationService.java`, `KeepAlivePlugin.java` |
+| Awake for work with the screen off | `src/awake.js` (is there work), `syncAwake` in `src/app/engine.js`, `android/.../WorkLock.java` |
+| The step a closed app cut off | `src/cutstep.js`, `hooks.saveSteps` in `src/app/chatlist.js` |
 | App lock, locked chats | `android/.../AppLock.java` (cover, prompt), `LockRule.java` (when), `src/chatlock.js`, `src/app/lock-ui.js` |
 | API client, SSE parsing | `src/api.js` |
 | Native streaming HTTP (bypasses WebView CORS) | `android/app/src/main/java/dev/chronicle/app/GoStreamPlugin.java` |

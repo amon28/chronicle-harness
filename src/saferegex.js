@@ -14,8 +14,10 @@ export function runsAway(source, flags = '') {
   let bad = false;
   try {
     const rx = new RegExp(src, flags.replace(/[gy]/g, ''));
+    // (signs and other letters too: (-+)+$ froze on a line of dashes, decision 718)
+    const own = [...new Set(src.replace(/\\(?:[pP]\{[^}]*\}|u\{[^}]*\}|[a-z0-9])/gi, '').match(/[^a-z0-9\s()[\]{}^$?\\]/giu) || [])].slice(0, 12);
     // what the repeated parts may be made of: the pattern's own letters, and one of each common kind
-    const units = [...new Set(['a', 'A', '0', ' ', '\n', '_', '*', '"', '.', 'a ', ...(src.match(/[a-z0-9]/gi) || []).slice(0, 12)])];
+    const units = [...new Set(['a', 'A', '0', ' ', '\n', '_', '*', '"', '.', 'a ', ...(src.match(/[a-z0-9]/gi) || []).slice(0, 12), ...own])];
     bad = units.some((u) => ['\u0001', '!'].some((end) => slow(rx, u, end)));
   } catch {
     /* not a pattern: whoever uses it says so */

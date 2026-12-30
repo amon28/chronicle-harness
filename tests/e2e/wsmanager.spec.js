@@ -79,7 +79,7 @@ test('a file can be kept on the phone: Download into Download/Chronicle, or Save
     globalThis.__saved = [];
     globalThis.__ocmPhoneFolder = {
       saveToDownloads: async (o) => (globalThis.__saved.push({ how: 'downloads', ...o }), { name: o.name, folder: 'Download/Chronicle' }),
-      saveAs: async (o) => (globalThis.__saved.push({ how: 'as', ...o }), { saved: true, name: o.name }),
+      saveCached: async (o) => (globalThis.__saved.push(o), { saved: true, name: o.name }),
     };
   });
   await app.click('#menu-btn');
@@ -94,6 +94,8 @@ test('a file can be kept on the phone: Download into Download/Chronicle, or Save
   expect(saved.map((s) => s.how)).toEqual(['downloads', 'as']);
   expect(saved[0]).toMatchObject({ name: 'todo.txt', mime: 'text/plain' });
   expect(atob(saved[0].data)).toBe('milk');
+  // while Android asks where to, the file itself is not in the message (it would count as the app's saved state)
+  expect(saved[1]).toEqual({ how: 'as', name: 'todo.txt', mime: 'text/plain', size: 4, path: expect.stringMatching(/^share\/save\//) });
 });
 
 // Decision 278: a picture opens in a full-screen viewer – see-through black, centred, buttons below, zoomable

@@ -53,3 +53,30 @@ test.describe('set to Allow', () => {
     await expect(app.locator('#ask-sheet')).not.toHaveClass(/open/);
   });
 });
+
+// Decision 680: the page can be typed in before the chats are read; a tap on Send then threw an error and sent nothing
+test('Send tapped before the app is up: sent once, as soon as it is', async ({ app }) => {
+  await app.addInitScript(() => {
+    // the chats take a while to read
+    globalThis.__late = new Promise((r) => (globalThis.__go = r));
+    const done = Object.getOwnPropertyDescriptor(IDBTransaction.prototype, 'oncomplete');
+    Object.defineProperty(IDBTransaction.prototype, 'oncomplete', {
+      ...done,
+      set(f) {
+        done.set.call(this, this.objectStoreNames.contains('conversations') ? (e) => globalThis.__late.then(() => f.call(this, e)) : f);
+      },
+    });
+  });
+  await app.reload();
+  await app.fill('#input', 'hello');
+  await app.waitForFunction(() => document.querySelector('#send-btn').onclick);
+  await app.click('#send-btn');
+  await app.click('#send-btn');
+  expect(await app.evaluate(() => document.body.dataset.ready)).toBeUndefined();
+  await expect(app.locator('#input')).toHaveValue('hello');
+  await app.evaluate(() => globalThis.__go());
+  await expect(app.locator('.msg.assistant')).toHaveCount(1);
+  await expect(app.locator('.msg.user')).toHaveCount(1);
+  await expect(app.locator('.msg.user')).toContainText('hello');
+  await expect(app.locator('#input')).toHaveValue('');
+});

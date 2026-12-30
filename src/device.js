@@ -61,15 +61,17 @@ export function eventLine(e) {
   return `${day(s)} ${hm(s)}–${same ? hm(en) : `${day(en)} ${hm(en)}`} · ${e.title || '(no title)'}${e.location ? ` · @ ${e.location}` : ''}${e.calendar ? ` · [${e.calendar}]` : ''}${e.notes ? `\n    ${e.notes.replace(/\s+/g, ' ').slice(0, 200)}` : ''}`;
 }
 
+/** A PC's screen is kept with the PC's id (decision 712), which is not shown. */
+export const okName = (what) => String(what).replace(/^(screen of .*) #\S+$/, '$1');
 const allowed = new Set(); // `${chat}:${what}` the user said yes to in this app run
 // …and kept with the chat itself (ctx.deviceOks, decision 270): the OK was asked again after every app restart
 async function okOnce(ctx, what, question, yes) {
   const key = `${ctx.convId || ''}:${what}`;
   if (allowed.has(key) || ctx.deviceOks?.has(what)) return null;
-  if (!ctx.ask) return { ok: false, result: `Reading the ${what} needs the user's OK, which is not available here.`, display: { error: 'unavailable' } };
+  if (!ctx.ask) return { ok: false, result: `Reading the ${okName(what)} needs the user's OK, which is not available here.`, display: { error: 'unavailable' } };
   ctx.onStatus?.('waiting for your OK…');
   const ans = await ctx.ask(question, [yes, 'Not now'], ctx.signal);
-  if (ans !== yes) return { ok: false, result: `The user said no (${ans}).`, display: { error: 'declined', path: what } };
+  if (ans !== yes) return { ok: false, result: `The user said no (${ans}).`, display: { error: 'declined', path: okName(what) } };
   allowed.add(key);
   ctx.deviceOks?.add(what);
   return null;

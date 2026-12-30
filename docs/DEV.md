@@ -31,7 +31,8 @@ The machine needs three things that a fresh install does not have:
    `sdk.dir=C:/Users/<you>/AppData/Local/Android/Sdk`.
 
 3. **The proot libraries.** `android/app/src/main/jniLibs/arm64-v8a/` is gitignored and CI fills it with
-   `scripts/fetch-proot.sh` (which needs bash, `ar` and `patchelf`). The on-device image engine
+   `scripts/fetch-proot.sh` (Linux only: bash, make, `ar`, `readelf`, pip and the NDK; it builds proot from a pinned source with
+   `scripts/proot/chronicle.patch` in 15 seconds, and checks every file by SHA-256). The on-device image engine
    (`libstable_diffusion_core.so`, local-dream via Off Grid AI) goes there too: `scripts/fetch-sd.sh` (bash + curl;
    pinned and SHA-256 checked). On Windows, take the four `.so` out
    of the APK CI already built:

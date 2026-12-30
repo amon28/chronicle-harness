@@ -27,7 +27,8 @@ test('Claude Code in Linux: install, sign in yourself in the terminal, start on 
         if (head === '# ocm-claude install') return { output: '@@STARTED\n', exit: 0 };
         if (head === '# ocm-claude poll') {
           cc.polls++;
-          if (cc.polls < 3) return { output: '@@LOG\n== Linux packages\napk add nodejs npm\n== npm install -g @anthropic-ai/claude-code\n\n@@STATE\nrunning\n', exit: 0 };
+          if (cc.polls === 2) return { output: '', exit: null }; // Linux is busy: one look gets no answer (decision 721)
+          if (cc.polls < 4) return { output: '@@LOG\n== Linux packages\napk add nodejs npm\n== npm install -g @anthropic-ai/claude-code\n\n@@STATE\nrunning\n', exit: 0 };
           cc.installed = true;
           return { output: '@@LOG\n== npm install -g @anthropic-ai/claude-code\nadded 3 packages\n@@VERSIONS\nclaude 2.1.325 (Claude Code)\nclaude-agent-acp 0.107.0\nnode v22.11.0\n@@DONE\n\n@@STATE\nexit 0\n', exit: 0 };
         }

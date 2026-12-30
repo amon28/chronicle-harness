@@ -6,6 +6,8 @@
 // user in Settings (or signed in there); what it lists hides values in commands and addresses.
 import { serverNamed, slug } from './mcp.js';
 import { stopBridge } from './mcpstdio.js';
+import { headerLines } from './mcpregistry.js';
+import { looksSecret } from './secretsout.js';
 
 const fn = (name, description, properties, required = []) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
 
@@ -39,10 +41,6 @@ async function approve(ctx, summary, yes) {
 }
 const declined = (answer) => ({ ok: false, result: `The user said no (${answer}). Ask what to change, then try again.`, display: { error: 'declined' } });
 
-/** Does this piece of an address or command look like a key (long, letters and digits or both cases mixed) and not a name? */
-const looksSecret = (p) =>
-  /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(p) ||
-  p.split(/[-_.~%+]/).some((x) => (/[a-z]/i.test(x) && /\d/.test(x) && (x.length >= 16 || (x.length >= 10 && /\d\D+\d/.test(x)))) || (x.length >= 20 && /[a-z]/.test(x) && /[A-Z]/.test(x)) || x.length >= 32);
 /** A command or address as it may be shown: values of environment settings and of key/token-like parameters hidden. */
 export function masked(s) {
   let t = String(s || '');
@@ -85,6 +83,10 @@ export async function runMcpManageTool(name, args, ctx) {
   if (!mm) return { ok: false, result: 'Managing MCP servers is not available here.', display: { error: 'unavailable' } };
   const s = mm.settings();
   const list = (s.mcpServers ||= []);
+  // your OK can take a while: another server added or removed in Settings meanwhile stays so (decision 723)
+  const still = (sv) => {
+    if (!(s.mcpServers || []).includes(sv)) throw new Error(`${sv.name} was removed meanwhile, so nothing was changed`);
+  };
   const action = String(args.action || 'list');
   const find = () => {
     const k = String(args.name || '').trim().toLowerCase();
@@ -166,7 +168,7 @@ export async function runMcpManageTool(name, args, ctx) {
       if (opt.kind !== 'remote' && !mm.canShell?.()) throw new Error('That option runs a package in the built-in Linux, which is not set up (Settings › Connections › Linux terminal). Pick a remote option, or ask the user to set up Linux first.');
       const id = 'mcp_' + mm.uid().slice(0, 8);
       if (opt.kind === 'remote') {
-        const headers = vars.filter((v) => values[v.name]).map((v) => `${v.name}: ${values[v.name]}`).join('\n');
+        const headers = headerLines(opt, values);
         sv = { id, name: (h.title || reg.split('/').pop()).slice(0, 24), url: opt.url, ...(headers ? { headers } : {}), registry: h.name };
       } else {
         const q = (x) => `'${String(x).replace(/'/g, "'\\''")}'`;
@@ -201,7 +203,7 @@ export async function runMcpManageTool(name, args, ctx) {
     const no = await approve(ctx, `Add the MCP server “${sv.name}” – ${what}?${runs}\n\nAdd only servers you trust${sv.registry ? ' (the registry lists servers; it does not check them)' : ''}. ${on ? 'It is switched on at once.' : 'It is added switched off.'}`, 'Add it');
     if (no) return declined(no);
     sv.enabled = on;
-    list.push(sv);
+    (s.mcpServers ||= []).push(sv);
     mm.commit();
     let tested = '';
     if (on) {
@@ -225,6 +227,7 @@ export async function runMcpManageTool(name, args, ctx) {
     if ((sv.enabled !== false) === on) return { ok: true, result: `${sv.name} is already ${on ? 'on' : 'off'}.`, display: { path: sv.name } };
     const no = await approve(ctx, on ? `Switch on the MCP server “${sv.name}”? ${where(sv)}` : `Switch off the MCP server “${sv.name}”? Its tools are no longer offered.`, on ? 'Switch it on' : 'Switch it off');
     if (no) return declined(no);
+    still(sv);
     sv.enabled = on;
     mm.commit();
     if (!on) stopBridge(sv);
@@ -249,6 +252,7 @@ export async function runMcpManageTool(name, args, ctx) {
     if (bad.length) throw new Error(`${sv.name} has no tool ${bad.join(', ')} – its tools: ${known.join(', ')}`);
     const no = await approve(ctx, `Change the tools of “${sv.name}”?${dis.length ? `\nSwitch off: ${dis.join(', ')}` : ''}${en.length ? `\nSwitch on: ${en.join(', ')}` : ''}`, 'Change them');
     if (no) return declined(no);
+    still(sv);
     dis.forEach((n) => off.add(n));
     en.forEach((n) => off.delete(n));
     sv.disabledTools = [...off];
@@ -264,6 +268,7 @@ export async function runMcpManageTool(name, args, ctx) {
     const t = args.trusted !== false;
     const no = await approve(ctx, t ? `Trust the “read-only” labels of “${sv.name}”? Its tools marked read-only then run in plan mode and side by side with other reads. MCP says to trust such labels only from servers you trust.` : `Stop trusting the read-only labels of “${sv.name}”?`, t ? 'Trust them' : 'Stop');
     if (no) return declined(no);
+    still(sv);
     sv.trusted = t;
     mm.commit();
     return { ok: true, result: `${sv.name}: read-only labels ${t ? 'trusted' : 'not trusted'}.`, display: { path: sv.name } };
@@ -273,7 +278,8 @@ export async function runMcpManageTool(name, args, ctx) {
     const sv = find();
     const no = await approve(ctx, `Remove the MCP server “${sv.name}”? ${where(sv)}${sv.pack ? `\n(It came with the pack ${sv.pack}.)` : ''}${sv.oauth?.access ? '\nIts sign-in is removed too.' : ''}`, 'Remove it');
     if (no) return declined(no);
-    s.mcpServers = list.filter((x) => x !== sv);
+    still(sv);
+    s.mcpServers = s.mcpServers.filter((x) => x !== sv);
     mm.commit();
     stopBridge(sv);
     await reload();

@@ -19,10 +19,10 @@ import {
   Repeat, Replace, Save, ScrollText, Search, Settings, Shield, SlidersHorizontal, Smartphone, Sparkles, Square,
   SquareCheck, SquareTerminal, Star, Stethoscope, Target, Toolbox, Trash2, TriangleAlert, Type, Undo2, Upload, User,
   ClipboardList, Users, VenetianMask, Volume2, Webhook, WifiOff, Wrench, WrapText, X, Zap, AudioLines, Smile,
-  AlarmClock, Scissors, Rewind, Play, Share, Import,
+  AlarmClock, Scissors, Rewind, Play, Share, Import, Shirt,
   Wifi, MapPin, BatteryMedium, Mail, Phone,
   Ghost, Orbit, Timer, Feather, ReceiptText, Radio, Music, SlidersVertical, Dices, Brush, Tag, ArrowUp, LockOpen, CreditCard, Pause,
-  BellOff, Vibrate, House, Mountain, PartyPopper, Keyboard,
+  BellOff, Vibrate, House, Mountain, PartyPopper, Keyboard, Speech,
 } from 'lucide';
 
 const svg = (node) =>
@@ -41,14 +41,14 @@ const MAP = {
   '🧠': Brain, '⚡': Zap, '✨': Sparkles, '🎯': Target, '💡': Lightbulb, '🎓': GraduationCap,
   '🛡': Shield, '🔐': LockKeyhole, '🔒': Lock, '🔑': KeyRound, '⛔': Ban, '👁': Eye, '🙈': EyeOff, '🕶': Glasses,
   '🔍': Search, '🔎': Search, '🧭': Compass, '🗺': MapIcon, '🤝': Handshake,
-  '🔊': Volume2, '🎙': AudioLines, '🎤': Mic, '📷': Camera, '📸': Camera, '🖼': Image, '🎬': Clapperboard, '🎨': Palette, '🎛': SlidersHorizontal,
+  '🔊': Volume2, '🎙': AudioLines, '🎤': Mic, '🗣': Speech, '📷': Camera, '📸': Camera, '🖼': Image, '🎬': Clapperboard, '🎨': Palette, '🎛': SlidersHorizontal,
   '📊': ChartColumn, '🔤': Type, '📌': Pin, '📦': Package, '📎': Paperclip, '💾': Save, '📤': Upload, '📥': Download,
   '🗑': Trash2, '🧹': BrushCleaning, '♻': Recycle, '✏': Pencil, '✎': Pencil, '✍': PenLine, '➕': Plus,
   '🔔': Bell, '⏳': Hourglass, '🕘': Clock, '🗓': Calendar, '⏹': CircleStop, '⭐': Star, '⚙': Settings, '☰': Menu,
   '❓': CircleHelp, '⚠': TriangleAlert, '✓': Check, '✗': X, '✕': X, '☑': SquareCheck, '☐': Square, '↗': ExternalLink,
   '↻': RefreshCw, '🔄': RefreshCw, '↶': Undo2, '↪': Redo2,
   // these have no text glyph in Android's font: left alone they show as colour emoji among the line icons
-  '⏰': AlarmClock, '✂': Scissors, '⏪': Rewind, '▶': Play, '⬇': Download, '⤴': Share, '⤵': Import,
+  '⏰': AlarmClock, '✂': Scissors, '👗': Shirt, '⏪': Rewind, '▶': Play, '⬇': Download, '⤴': Share, '⤵': Import,
   // decision 595: labels added since, which stayed colour emoji in every pack (👻 temporary chat, 🪐 Antigravity…)
   '👻': Ghost, '🪐': Orbit, '⏱': Timer, '🪶': Feather, '🧾': ReceiptText, '🕒': Clock, '📡': Radio, '🎵': Music, '🎚': SlidersVertical,
   '🎲': Dices, '🖌': Brush, '🏷': Tag, '⬆': ArrowUp, '🔓': LockOpen, '💳': CreditCard, '⏸': Pause, '🔕': BellOff, '📳': Vibrate,

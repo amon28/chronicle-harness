@@ -17,6 +17,7 @@ vi.mock('../../src/api.js', () => ({
 vi.mock('../../src/sandbox.js', () => ({ cleanPath: (p) => p, looksText: () => true, bytesToText: (b) => new TextDecoder().decode(b), wsPut: () => '' }));
 
 const { runPcTool, pcHealth, pcDefs, pcPrompt, findItem } = await import('../../src/pcfiles.js');
+const { okName } = await import('../../src/device.js');
 const { isWriteCall } = await import('../../src/planmode.js');
 const { CC_TOOLS } = await import('../../src/cctools.js');
 
@@ -228,6 +229,19 @@ describe('the window as text', () => {
     // another chat's numbers are not this one's (decision 650)
     await expect(run({ action: 'click', element: 1, look: 'none' }, ctx('auto', { convId: 'r9' }))).rejects.toThrow('no element 1');
   });
+  it('the phone left home, so the look came over the other address: its numbers and pixels still count (decision 712)', async () => {
+    const before = inputs().length;
+    const home = 'http://127.0.0.1:9'; // nobody answers there now
+    const away = { ...pc, id: 'pc-away', url: home, urls: [home, pc.url] };
+    const c = (convId) => ctx('auto', { convId, settings: { pcFiles: [away] } });
+    await run({ action: 'read' }, c('r3'));
+    expect(away.url).toBe(pc.url);
+    await run({ action: 'click', element: 1, look: 'none' }, c('r3'));
+    away.url = home;
+    await run({ action: 'screenshot' }, c('r4'));
+    await run({ action: 'click', x: 100, y: 50, look: 'none' }, c('r4'));
+    expect(inputs().slice(before).map((i) => [i.x, i.y])).toEqual([[30, 40], [201, 101]]);
+  });
   it('steps run in order in one call and stop at the first that fails', async () => {
     const before = inputs().length;
     const r = await run({ steps: [{ action: 'click', target: 'File' }, { action: 'type', target: 'File name', text: 'a.txt' }, { action: 'key', keys: 'enter' }], look: 'none' });
@@ -266,6 +280,60 @@ describe('the window as text', () => {
     } finally {
       set(UI.items);
     }
+  });
+  it('a number is one of the look that was shown, not of a look the app took meanwhile to find a word (decision 712)', async () => {
+    const ui = join(fake, 'ui.json');
+    const set = (items) => {
+      writeFileSync(ui + '.new', JSON.stringify({ ...UI, items }));
+      renameSync(ui + '.new', ui);
+    };
+    const c = ctx('auto', { convId: 'n1' });
+    try {
+      expect((await run({ action: 'read' }, c)).result).toContain('[2] MenuItem "Edit"');
+      set([thing('Button', 'Delete all', 1, 1), ...UI.items]); // the window has one thing more at its top now
+      const before = inputs().length;
+      await run({ steps: [{ action: 'click', target: 'File' }, { action: 'click', element: 2 }], look: 'none' }, c);
+      await run({ action: 'click', element: 1, look: 'none' }, c);
+      expect(inputs().slice(before).map((i) => i.x)).toEqual([30, 80, 30]); // File, Edit, File – not “Delete all”
+      // numbers that are said because a word fits several are those of that look
+      await expect(run({ action: 'click', target: 'close' }, c)).rejects.toThrow(/\[7\] Button "Close tab"; \[8\] Button "Close window"/);
+      await run({ action: 'click', element: 7, look: 'none' }, c);
+      expect(inputs().at(-1).x).toBe(10);
+      // …and only those: 1 was “File” in the last read, and is “Delete all” in this look, which was not said
+      await expect(run({ action: 'click', element: 1, look: 'none' }, c)).rejects.toThrow('There is no element 1 in the last read (2 in it)');
+    } finally {
+      set(UI.items);
+    }
+  });
+  it('Stop during the look that finds a click by word: nothing is clicked or typed any more (decision 712)', async () => {
+    const stop = new AbortController();
+    const was = globalThis.__ocmPcHttp;
+    globalThis.__ocmPcHttp = async (url, { method = 'GET', headers = {}, body = null } = {}) => {
+      const a = await fetch(url, { method, headers, body });
+      const text = await a.text();
+      if (url.endsWith('/ui')) stop.abort();
+      return { status: a.status, headers: {}, body: text };
+    };
+    const before = inputs().length;
+    try {
+      await expect(run({ action: 'type', target: 'File name', text: 'a.txt', look: 'none' }, ctx('auto', { convId: 'stop1', signal: stop.signal }))).rejects.toThrow(/Stopped/);
+      expect(inputs()).toHaveLength(before);
+    } finally {
+      globalThis.__ocmPcHttp = was;
+    }
+  });
+  it('the OK for a screen is for that computer, not for the next one of the same name (decision 712)', async () => {
+    const kept = [];
+    let asked = 0;
+    const c = (id) => ctx('ask', { convId: 'same-name', settings: { pcFiles: [{ ...pc, id }] }, deviceOks: { has: (w) => kept.includes(w), add: (w) => kept.push(w) }, ask: async () => (asked++, 'Allow for this chat') });
+    await run({ action: 'read' }, c('pc_1'));
+    await run({ action: 'read' }, c('pc_1'));
+    expect(asked).toBe(1);
+    await run({ action: 'read' }, c('pc_2'));
+    expect(asked).toBe(2);
+    expect(kept.map(okName)).toEqual([`screen of ${pc.name}`, `screen of ${pc.name}`]); // what 🔓 shows
+    const no = await run({ action: 'read' }, { ...c('pc_3'), ask: async () => 'Not now' });
+    expect(no.display.path).toBe(`screen of ${pc.name}`);
   });
   it('words that fit several are asked about; a button wins over a text, the window over the taskbar', () => {
     expect(findItem(UI.items, 'close').many).toHaveLength(2);

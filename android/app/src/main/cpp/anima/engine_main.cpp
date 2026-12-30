@@ -7,7 +7,8 @@
 //      [, "guide":<grey floats file>, "guideBin":<guide.bin>, "guideStrength":1, "guideEnd":0.5]   (decision 359)
 //      [, "init":<RGB planes floats file>, "encBin":<enc.bin>, "change":0.6 [, "mask":<floats file, 1 = redraw>]]   (decision 493)
 //      [, "loras":[{"path":<.safetensors>,"strength":1}, …]]   (decision 369: the size's slot graph)
-//      [, "cfg":3, "negative":…, "cfgSteps":0]}   (decisions 365, 372: CFG on the first cfgSteps steps only; 0: all)
+//      [, "cfg":3, "negative":…, "cfgSteps":0]   (decisions 365, 372: CFG on the first cfgSteps steps only; 0: all)
+//      [, "swapOne":true]}   (the speed switch swap-one-piece: a new prompt lets one drawing piece go, not all)
 //   ← {"ev":"slots","id","done","total"} (decision 369: LoRA slots being filled) · {"ev":"progress","id","step","total"} · {"ev":"preview","id","step","w","h"} (RGBA in previewOut)
 //   ← {"ev":"done","id","w","h","cut","msText","msLoad","msDraw","msNpu","msDecode"[,"lora"]} (RGBA in out) · {"ev":"error","id","message"}
 //   → {"op":"cancel","id"} (that picture stops after its step, or never starts; no id: the one being made)
@@ -146,6 +147,7 @@ int main(int argc, char **argv) {
             r.negative = job.value("negative", "");
             r.cfgSteps = std::max(0, std::min(job.value("cfgSteps", 0), r.steps)); // decision 372
             r.previewEvery = job.value("previewEvery", 0);
+            r.swapOne = job.value("swapOne", false);
             r.guidePath = job.value("guide", "");
             r.guideBin = job.value("guideBin", "");
             r.guideStrength = job.value("guideStrength", 1.0f);

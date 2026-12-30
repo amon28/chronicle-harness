@@ -9,6 +9,8 @@ export const FILE_STORE = 'wsfiles';
 export const MSG_STORE = 'messages';
 export const CK = '\u0000ck'; // the workspace record's checkpoints are a record of their own: id + CK
 export const KV_STORE = 'kv';
+// when a chat, the settings… changed last: "cp:<key>" in KV_STORE, written in the same moment as the thing itself, for the second copy (decision 758)
+export const COPY_MARK = 'cp:';
 // a chat's picture in KV_STORE, "pic:<id>" (decision 486): its fingerprint and its kind. The Image Studio's history keeps
 // its files under "pic:" too, with ids of its own that never look like this – what lists "pic:" keys has to tell them
 // apart, in the backup's worker as well (decision 604)

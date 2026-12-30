@@ -31,8 +31,10 @@ test('browser control: open a page, type into a field, click a button, and close
   await app.fill('#input', 'BROWSEME greet me');
   await app.click('#send-btn');
   await app.waitForFunction(() => !document.body.classList.contains('streaming'), null, { timeout: 25000 });
+  await app.locator('.tool-group > summary').last().click(); // the cards are built when the box is opened
   await expect(app.locator('.tool-card', { hasText: 'Browser' })).toHaveCount(3);
   // the last page read shows the page changed by the click
+  await app.locator('.tool-card summary').last().click();
   await expect(app.locator('.tool-card').last()).toContainText('Hello Ada');
   await expect.poll(() => app.evaluate(() => globalThis.__browserClosed)).toBe(true);
 });

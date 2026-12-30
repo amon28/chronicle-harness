@@ -39,11 +39,12 @@ final class WidgetText {
             return new WidgetText(u.length() == 1 ? "1 new reply" : u.length() + " new replies", s.toString(), u.length() == 1 ? u.optJSONObject(0).optString("conv") : "", 0);
         }
         JSONArray t = empty ? null : data.optJSONArray("tasks");
+        WidgetText next = null;
         for (int i = 0; t != null && i < t.length(); i++) {
             JSONObject o = t.optJSONObject(i);
-            if (o == null || o.optLong("at") <= now) continue;
-            return new WidgetText(o.optString("title"), o.optString("what"), o.optString("conv"), o.optLong("at"));
+            long at = o == null ? 0 : LocalTimes.at(o, java.time.ZoneId.systemDefault()); // a daily one: its time of day here, which can change their order (decision 733)
+            if (at > now && (next == null || at < next.at)) next = new WidgetText(o.optString("title"), o.optString("what"), o.optString("conv"), at);
         }
-        return new WidgetText("Next task", "Nothing is planned", "", 0);
+        return next != null ? next : new WidgetText("Next task", "Nothing is planned", "", 0);
     }
 }

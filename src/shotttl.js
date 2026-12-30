@@ -5,6 +5,8 @@
 // the message too. Both go once they are older than the time set in Settings › Data (a day by default; "keep" keeps
 // them). A screenshot moved out of output/screenshots/ is a kept file like any other.
 
+import { tailOf, versionsOf } from './versions.js';
+
 export const SHOT_DIR = 'output/screenshots/';
 const HOUR = 3600 * 1000;
 /** The time a screenshot is kept, in ms (0: kept). hours: the setting. */
@@ -27,7 +29,8 @@ export function expiredShots(files, ttl, now = Date.now()) {
 /**
  * The pictures tool calls showed the model (browser screenshots, view_images), kept inside the messages, dropped once the
  * message is older than ttl – not while it is being written. The call keeps how many it had (imagesGone), so the prompt
- * can say they are not there any more. → how many were dropped
+ * can say they are not there any more. A reply's other versions go by their own time, and so do the messages kept with a
+ * version: a message edited or retried a moment ago is young, what it put aside is not. → how many were dropped
  */
 export function expireCallImages(messages, ttl, now = Date.now()) {
   if (!(ttl > 0)) return 0;
@@ -41,10 +44,19 @@ export function expireCallImages(messages, ttl, now = Date.now()) {
         delete c.images;
       }
   };
-  for (const m of messages || []) {
-    if (!m || m.streaming || !(m.at > 0) || m.at + ttl > now) continue;
-    each(m.rounds);
-    for (const alt of m.alts || []) if (alt && alt !== m) each(alt.rounds);
-  }
+  const old = (at) => at > 0 && at + ttl <= now;
+  const walk = (list) => {
+    for (const m of list || []) {
+      if (!m || typeof m !== 'object') continue;
+      const due = !m.streaming && old(m.at);
+      if (due) each(m.rounds);
+      const shown = m.alts?.[m.altIndex ?? 0]; // the message's own place: it can share its steps with the reply being written
+      for (const v of versionsOf(m)) {
+        if (v === shown ? due : old(v.at || m.at)) each(v.rounds);
+        walk(tailOf(v));
+      }
+    }
+  };
+  walk(messages);
   return n;
 }

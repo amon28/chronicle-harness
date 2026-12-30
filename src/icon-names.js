@@ -16,7 +16,7 @@ export default {
   '🔐': ['lock', 'lock-key'], '🔒': ['lock', 'lock'], '🔑': ['key', 'key'], '⛔': ['block', 'prohibit'], '👁': ['visibility', 'eye'],
   '🙈': ['visibility-off', 'eye-slash'], '🕶': ['eyeglasses', 'sunglasses'], '🔍': ['search', 'magnifying-glass'],
   '🔎': ['search', 'magnifying-glass'], '🧭': ['explore', 'compass'], '🗺': ['map', 'map-trifold'], '🤝': ['handshake', 'handshake'],
-  '🔊': ['volume-up', 'speaker-high'], '🎙': ['graphic-eq', 'waveform'], '🎤': ['mic', 'microphone'], '📷': ['photo-camera', 'camera'],
+  '🔊': ['volume-up', 'speaker-high'], '🎙': ['graphic-eq', 'waveform'], '🎤': ['mic', 'microphone'], '🗣': ['record-voice-over', 'user-sound'], '📷': ['photo-camera', 'camera'],
   '📸': ['photo-camera', 'camera'], '🖼': ['image', 'image'], '🎬': ['movie', 'film-slate'], '🎨': ['palette', 'palette'],
   '🎛': ['tune', 'sliders-horizontal'], '📊': ['bar-chart', 'chart-bar'], '🔤': ['text-fields', 'text-aa'], '📌': ['push-pin', 'push-pin'],
   '📦': ['package-2', 'package'], '📎': ['attach-file', 'paperclip'], '💾': ['save', 'floppy-disk'], '📤': ['upload', 'upload-simple'],

@@ -15,7 +15,7 @@ const fake = () => {
   };
 };
 
-test('automatic backup writes a zip into the chosen phone folder and keeps only the newest few', async ({ app }) => {
+test('automatic backup writes a zip into the chosen phone folder and keeps only the newest few known to be whole', async ({ app }) => {
   await app.addInitScript(fake);
   await app.reload();
   await app.waitForSelector('body[data-ready="1"]');
@@ -33,12 +33,14 @@ test('automatic backup writes a zip into the chosen phone folder and keeps only 
   await app.selectOption('#ab-keep', '3');
   await app.click('#ab-now');
   await expect(app.locator('#ab-status')).toContainText('Last backup');
+  // the ones from before are not whole: they do not count, and stay until there are three that are
+  expect(await app.evaluate(() => Object.keys(globalThis.__disk).length)).toBe(6);
+  for (let i = 0; i < 2; i++) expect(await app.evaluate(() => globalThis.__ocmAutoBackup.backupNow())).toBe(true);
   const names = await app.evaluate(() => Object.keys(globalThis.__disk).sort());
   expect(names).toContain('my-notes.txt'); // never touched
   const mine = names.filter((n) => n.startsWith('chronicle-backup-'));
   expect(mine).toHaveLength(3);
-  expect(mine).not.toContain('chronicle-backup-2024-01-01-0900.zip');
-  expect(mine).not.toContain('chronicle-backup-2024-01-02-0900.zip');
+  expect(mine.filter((n) => n.includes('-2024-'))).toEqual([]);
   const newest = mine.at(-1);
   expect(await app.evaluate((n) => globalThis.__disk[n].length, newest)).toBeGreaterThan(100); // a real zip
 });
@@ -144,4 +146,77 @@ test('the automatic backup is made in a worker: every chat (both ways of saving)
   expect(strFromU8(zip['workspaces/bk1/notes.md'])).toBe('# notes\n');
   expect(JSON.parse(strFromU8(zip['workspaces.json'])).bk0['src/main.py'].mtime).toBe(Date.UTC(2026, 0, 2));
   await expect(app.locator('#ab-status')).toContainText(`${data.conversations.length} chats`);
+});
+
+// a backup that Android cuts in the middle: the file used to count as a good one and to push the good ones out
+test('a backup cut off by closing the app is said, deleted at the next one, and costs no good backup', async ({ app }) => {
+  const { zipSync, unzipSync, strToU8 } = await import('fflate');
+  const good = zipSync({ 'backup.json': strToU8(JSON.stringify({ app: 'chronicle', version: 1, settings: {}, conversations: [] })) });
+  // the folder outlives the page, as the phone's does
+  const disk = new Map([1, 2, 3, 4, 5].map((d) => [`chronicle-backup-2024-01-0${d}-0900.zip`, Buffer.from(good)]));
+  disk.set('my-notes.txt', Buffer.from('mine'));
+  let writes = 0;
+  let stopAt = 2;
+  await app.exposeFunction('__disk', (op, path, base64, append) => {
+    if (op === 'list') return { entries: [...disk].map(([n, b]) => ({ path: n, name: n, isDir: false, size: b.length })) };
+    if (op === 'read') return { base64: disk.get(path).toString('base64') };
+    if (op === 'remove') return { ok: disk.delete(path) };
+    if (++writes === stopAt) return new Promise(() => {}); // the app is closed here
+    const b = Buffer.from(base64, 'base64');
+    disk.set(path, append ? Buffer.concat([disk.get(path), b]) : b);
+    return {};
+  });
+  await app.addInitScript(() => {
+    globalThis.__ocmPhoneFolder = {
+      pick: async () => ({ uri: 'content://fake', name: 'Backups' }),
+      list: () => globalThis.__disk('list'),
+      read: ({ path }) => globalThis.__disk('read', path),
+      write: ({ path, base64, append }) => globalThis.__disk('write', path, base64, append),
+      remove: ({ path }) => globalThis.__disk('remove', path),
+      exists: async () => ({ exists: false }),
+    };
+  });
+  const dataPage = async () => {
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    await app.click('#menu-btn');
+    await app.click('#open-settings');
+    await app.click('.set-item[data-page="data"]');
+  };
+  await dataPage();
+  await app.evaluate(
+    () =>
+      new Promise((res) => {
+        const big = new Uint8Array(3 << 20);
+        for (let i = 0; i < big.length; i += 65536) crypto.getRandomValues(big.subarray(i, i + 65536));
+        const q = indexedDB.open('chronicle');
+        q.onsuccess = () => {
+          const t = q.result.transaction('workspaces', 'readwrite');
+          t.objectStore('workspaces').put({ id: 'w1', files: { 'big.bin': { data: big, mtime: 1 } } });
+          t.oncomplete = () => res();
+        };
+      }),
+  );
+  await app.click('#ab-pick');
+  await app.selectOption('#ab-keep', '3');
+  await app.click('#ab-now');
+  await expect.poll(() => writes).toBe(2);
+  expect(disk.size).toBe(7);
+  const cut = [...disk.keys()].at(-1);
+  await dataPage();
+  await expect(app.locator('#ab-status')).toContainText('The last backup was cut off before it was done');
+  // Merge takes the newest that opens
+  let asked = '';
+  app.once('dialog', (d) => ((asked = d.message()), d.dismiss()));
+  await app.click('#ab-sync');
+  await expect.poll(() => asked).toContain('Merge “chronicle-backup-2024-01-05-0900.zip”');
+  await expect.poll(() => disk.has(cut)).toBe(false);
+  stopAt = 0;
+  await app.click('#ab-now');
+  await expect(app.locator('#ab-status')).toContainText('Last backup');
+  // the old ones were read and are whole, so they count: the two newest of them, the new one, and the file that is not ours
+  await expect.poll(() => disk.size).toBe(4); // looked at after the new one is written
+  expect([...disk.keys()].slice(0, 3)).toEqual(['chronicle-backup-2024-01-04-0900.zip', 'chronicle-backup-2024-01-05-0900.zip', 'my-notes.txt']);
+  for (const [n, b] of disk) if (n.endsWith('.zip')) expect(Object.keys(unzipSync(new Uint8Array(b)))).toContain('backup.json');
+  expect(disk.get('my-notes.txt').toString()).toBe('mine');
 });

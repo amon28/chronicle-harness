@@ -203,3 +203,9 @@ test('↪ Steer ends the round as Stop does: the next member does not speak befo
   const order = await app.evaluate(() => [...document.querySelectorAll('.msg')].map((m) => (m.classList.contains('user') ? 'U:' + m.innerText.slice(0, 12) : 'A')));
   expect(order.join('|')).toMatch(/^U[^|]*\|A\|U:Everyone[^|]*\|A\|U:Wait/); // one reply between, not two
 });
+
+test('the words of a member since deleted are told as Someone’s, not as the first member’s (decision 730)', async ({ app }) => {
+  await openGroup(app, 22063, {}, { messages: [{ role: 'user', content: 'Hello you two.', at: 1 }, { role: 'assistant', content: 'We are closed.', personaId: 'p_gone', model: 'glm-5.3', at: 2 }] });
+  await say(app, 'Mind the door. show-prompt', 3);
+  expect(/MESSAGE<<([\s\S]*)>>/.exec(await msgs(app).nth(1).innerText())[1]).toContain('Someone: We are closed.');
+});

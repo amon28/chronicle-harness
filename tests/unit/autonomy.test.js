@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { repeatGuard, runGoalTool, goalPrompt, goalNudge, runRalph, RALPH_DONE, firstRun, takeDue, runScheduleTool } from '../../src/autonomy.js';
+import { unfinishedQuietCheck, repeatGuard, runGoalTool, goalPrompt, goalNudge, runRalph, RALPH_DONE, firstRun, takeDue, runScheduleTool } from '../../src/autonomy.js';
 
 describe('repeat guard', () => {
   it('stops the third identical call that keeps getting the same answer', () => {
@@ -66,6 +66,20 @@ describe('Ralph loop', () => {
     expect(r.result).toMatch(/^Done/);
     expect(r.result).toMatch(/Helper 3 \(1 steps\): did piece 3/);
   });
+  it('stops at once, with the reason, where the helper model cannot use tools', async () => {
+    let n = 0;
+    const no = () => { n++; throw Object.assign(new Error('Gemma: no tools. Call again with tools "none".'), { noTools: 'Gemma cannot use tools yet.' }); };
+    const r = await runRalph({ task: 'x', max_rounds: 5 }, { workspace: { files: {} }, delegate: async () => no() });
+    expect(n).toBe(1);
+    expect(r.ok).toBe(false);
+    expect(r.result).toMatch(/^Gemma cannot use tools yet\..*do the job yourself/);
+    expect(r.result).not.toMatch(/Not finished|"none"/); // it has no such choice
+    // the model was changed in the middle: what was done until then is still told
+    let k = 0;
+    const later = await runRalph({ task: 'x', max_rounds: 5 }, { workspace: { files: {} }, delegate: async () => (k++ ? no() : { text: 'did one piece', steps: [] }) });
+    expect(k).toBe(2);
+    expect(later.result).toMatch(/did one piece[\s\S]*Gemma cannot use tools yet/);
+  });
   it('reports an unfinished job honestly', async () => {
     const w = { files: {} };
     const r = await runRalph({ task: 'x', max_rounds: 2 }, { workspace: w, delegate: async () => ({ text: 'tried', steps: [] }) });
@@ -130,4 +144,10 @@ describe('a repeating task missed for days (decision 603)', () => {
     expect(takeDue([{ id: 'x', next: opened, every: 60 }], opened).keep[0].next).toBe(opened + 3600000);
     expect(takeDue([{ id: 'x', next: opened - 3 * 3600000, every: 60 }], opened).keep[0].next).toBe(opened + 3600000);
   });
+});
+
+it('a quiet check you steered words into is kept when the app was closed in it', () => {
+  const check = (rounds) => [{ role: 'user', content: '⏰ check', scheduled: true, quiet: true }, { role: 'assistant', content: '', streaming: true, rounds }];
+  expect(unfinishedQuietCheck(check([{ calls: [] }]))).toBe(0);
+  expect(unfinishedQuietCheck(check([{ calls: [], steer: 'please also book the table' }, { calls: [] }]))).toBe(-1);
 });

@@ -273,10 +273,12 @@ async function check() {
   }
   const qnn = read('scripts/fetch-qnn.sh');
   jobs.push(async () => ({ section: 'Engines and native code', name: 'Qualcomm AI Runtime (QNN headers)', url: 'https://softwarecenter.qualcomm.com/catalog/item/Qualcomm_AI_Runtime_Community', what: 'building the Anima Turbo engine', pinned: shellVar(qnn, 'VER'), latest: '', status: 'manual', note: 'Qualcomm has no public version list; it must match the runtime local-dream ships', where: 'scripts/fetch-qnn.sh' }));
-  jobs.push(() => safe({ section: 'Engines and native code', name: 'proot, libtalloc, libandroid-shmem (Termux)', url: 'https://github.com/termux/termux-packages', what: 'the Linux shell (Claude Code, Python)', pinned: 'not pinned', where: 'scripts/fetch-proot.sh' }, async () => {
+  const prootTag = read('scripts/fetch-proot.sh').match(/^TAG=v(.+)$/m)?.[1] || '?';
+  jobs.push(() => safe({ section: 'Engines and native code', name: 'proot, libtalloc, libandroid-shmem (Termux)', url: 'https://github.com/termux/termux-packages', what: 'the Linux shell (Claude Code, Python)', pinned: `${prootTag} / 2.6.0 / 0.7`, where: 'scripts/fetch-proot.sh' }, async () => {
     const idx = await (await get('https://packages.termux.dev/apt/termux-main/dists/stable/main/binary-aarch64/Packages')).text();
     const ver = (p) => idx.match(new RegExp(`^Package: ${p}\\n(?:.+\\n)*?Version: (.+)$`, 'm'))?.[1] || '?';
-    return { status: 'unpinned', latest: ['proot', 'libtalloc', 'libandroid-shmem'].map(ver).join(' / '), note: 'each build fetches the newest' };
+    const latest = ['proot', 'libtalloc', 'libandroid-shmem'].map(ver).join(' / ');
+    return { status: latest === `${prootTag} / 2.6.0 / 0.7` ? 'current' : 'newer', latest, note: 'with a patch (scripts/proot): if the newer one has upstream f19f447, take that part out' };
   }));
 
   // Android libraries

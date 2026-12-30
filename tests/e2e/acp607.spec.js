@@ -43,6 +43,7 @@ test('Retry on a reply it carried on with carries on again – your last message
   await say(app, 'echo hello');
   await expect(last(app)).toContainText('Echo from s', { timeout: 60000 });
   await idle(app);
+  await app.waitForTimeout(350); // (the stand-in can answer within 0.3 s of Send: a tap then is the second half of a double tap, decision 709)
   await app.click('#send-btn'); // nothing typed: carry on
   await expect(last(app)).toContainText('CARRY-ON in', { timeout: 30000 });
   await idle(app);

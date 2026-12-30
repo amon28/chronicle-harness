@@ -169,11 +169,13 @@ describe('a tool call whose server asks something', () => {
 });
 
 /** A server with only the transport before: GET /sse says where to post, every answer comes on that stream. */
-async function oldServer(endpoint = '/messages?s=1') {
+async function oldServer(endpoint = '/messages?s=1', { tight = false, restless = false } = {}) {
   const seen = [];
   let stream = null;
   let call = null;
-  const say = (o) => stream.write(`event: message\r\ndata: ${JSON.stringify(o)}\r\n\r\n`);
+  // (tight: a note before each, with no empty line between the two)
+  const NOTE = `data: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/message', params: {} })}\r\n`;
+  const say = (o) => stream.write(`event: message\r\n${tight ? NOTE : ''}data: ${JSON.stringify(o)}\r\n\r\n`);
   const url = await listen((req, r, m) => {
     seen.push(`${req.method} ${req.url}${m?.method ? ` ${m.method}` : ''}${req.headers.authorization ? ' +token' : ''}`);
     if (req.url === '/sse' && req.method === 'GET') {
@@ -184,6 +186,7 @@ async function oldServer(endpoint = '/messages?s=1') {
     if (!req.url.startsWith('/messages')) return r.writeHead(405).end('Method Not Allowed');
     r.writeHead(202).end('Accepted');
     if (m.method === 'initialize') say({ jsonrpc: '2.0', id: m.id, result: { ...HELLO, protocolVersion: '2024-11-05' } });
+    if (restless && m.method === 'notifications/initialized') say({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
     if (m.method === 'tools/list') say({ jsonrpc: '2.0', id: m.id, result: { tools: [{ name: 'book', inputSchema: { type: 'object' } }] } });
     if (m.method === 'tools/call') (call = m.id), say({ jsonrpc: '2.0', id: 'q1', method: 'elicitation/create', params: { message: 'Where to?', requestedSchema: FORM } });
     if (m.result) say({ jsonrpc: '2.0', id: call, result: text(`got ${m.result.action}`) });
@@ -202,6 +205,27 @@ describe('a server with only the old SSE transport', () => {
     await new Promise((r) => setTimeout(r, 50));
     expect((await callTool(server, 'book', {})).text).toContain('got decline');
     expect(seen.filter((x) => x.startsWith('GET')).length).toBe(2);
+  });
+  it('answers that share an event with another message are read (decision 723)', async () => {
+    const { server } = await oldServer(undefined, { tight: true });
+    expect((await listTools(server, { force: true })).map((t) => t.name)).toEqual(['book']);
+    expect((await callTool(server, 'book', {}, { elicit: async () => ({ action: 'accept', content: { city: 'Oslo' } }) })).text).toContain('got accept');
+  });
+  it('one that says its tools changed at every start is not started again for every message (decision 723)', async () => {
+    const { seen, server } = await oldServer(undefined, { restless: true });
+    for (let i = 0; i < 5; i++) {
+      await listTools(server);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(seen.filter((x) => x.startsWith('GET')).length).toBeLessThan(3);
+  });
+  it('given another address and key while its question is open: the new key does not go to the old address (decision 723)', async () => {
+    const { seen, server } = await oldServer();
+    await listTools(server, { force: true });
+    const before = seen.length;
+    const r = callTool(server, 'book', {}, { elicit: async () => ((server.url = 'http://127.0.0.1:9/sse'), (server.token = 'NEW'), { action: 'accept', content: { city: 'Oslo' } }) });
+    await expect(r).rejects.toThrow();
+    expect(seen.slice(before).map((x) => x.split(' ').slice(2).join(' '))).toEqual(['tools/call +token']);
   });
   it('is not used when it wants your requests, with your token, sent elsewhere', async () => {
     const other = [];
@@ -279,6 +303,40 @@ for line in sys.stdin:
         await new Promise((r) => setTimeout(r, 25));
       }
       expect(n).toBe('1');
+    } finally {
+      p.kill();
+    }
+  });
+  it('says that its tools changed, with the call it belongs to or the next one (decision 723)', async () => {
+    const NEWS = `
+import json, sys
+def out(o): print(json.dumps(o), flush=True)
+have = ["add"]
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get("method") == "initialize": out({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": "2025-06-18"}})
+    elif m.get("method") == "tools/list": out({"jsonrpc": "2.0", "id": m["id"], "result": {"tools": [{"name": n, "inputSchema": {"type": "object"}} for n in have]}})
+    elif m.get("method") == "tools/call":
+        name = m["params"]["name"]
+        say = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
+        done = {"jsonrpc": "2.0", "id": m["id"], "result": {"content": [{"type": "text", "text": "done"}]}}
+        if name != "plain": have.append("new%d" % len(have))
+        for o in {"add": [say, done], "late": [done, say], "plain": [done]}[name]: out(o)
+`;
+    const port = 22077;
+    const p = spawn('python3', [fileURLToPath(new URL('../../src/toolkit/mcp-bridge', import.meta.url)), '--port', String(port), '--secret', 's', '--', 'python3', '-c', NEWS], { stdio: 'ignore' });
+    try {
+      const up = () => httpRequest(`http://127.0.0.1:${port}/health`, { headers: { Authorization: 'Bearer s' } }).then((r) => r.status === 200, () => false);
+      for (let i = 0; i < 100 && !(await up()); i++) await new Promise((r) => setTimeout(r, 50));
+      const server = { id: 'br3', name: 'Local', url: `http://127.0.0.1:${port}/mcp`, token: 's' };
+      const names = async () => (await listTools(server)).map((t) => t.name);
+      expect(await names()).toEqual(['add']);
+      expect((await callTool(server, 'add', {})).text).toBe('done');
+      expect(await names()).toEqual(['add', 'new1']);
+      expect((await callTool(server, 'late', {})).text).toBe('done');
+      await new Promise((r) => setTimeout(r, 100));
+      expect((await callTool(server, 'plain', {})).text).toBe('done');
+      expect(await names()).toEqual(['add', 'new1', 'new2']);
     } finally {
       p.kill();
     }

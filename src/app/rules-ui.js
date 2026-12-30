@@ -4,6 +4,7 @@ import { applyRegexScripts, compileFind, newRegexScript } from '../regexscripts.
 import { HOOK_EVENTS, matcherOf, newHook } from '../hooks.js';
 import { PERMISSION_TOOLS } from '../permissions.js';
 import { openSheet } from './chatlist.js';
+import { confirmSheet } from './choose.js';
 import { $, el, personas, state } from './core.js';
 
 const KINDS = {
@@ -78,7 +79,11 @@ function head(r, i) {
   h.append(check('On', r.enabled !== false, (v) => (r.enabled = v)), input(r.name, (v) => (r.name = v), { placeholder: 'Name (for you)' }));
   const del = el('button', 'icon-btn small', '🗑');
   del.title = 'Delete';
-  del.onclick = () => {
+  del.onclick = async () => {
+    // an empty one just added goes without a question
+    const own = r.name || r.find || r.command;
+    if (own && !(await confirmSheet(`Delete ${r.name ? `“${r.name}”` : kind === 'regex' ? 'this script' : 'this hook'}?`, 'This cannot be undone. (Its switch turns it off and keeps it.)'))) return;
+    if (list()[i] !== r) return;
     list().splice(i, 1);
     save();
     render();

@@ -50,6 +50,8 @@ test('export everything, then bring it all back with Replace; the Linux home goe
   expect(JSON.parse(strFromU8(files['extra/local.json']))['ocm.usageLog']).toBe('[{"t":42}]');
   await expect(app.locator('#move-status')).toContainText('Everything exported', { timeout: 20000 });
   await expect(app.locator('#move-status')).toContainText('Linux home folder: chronicle-linux-home-');
+  // (this Linux does not know the question about the chats' Linux folders – movechats.spec.js: the rest is exported all the same)
+  await expect(app.locator('#move-status')).toContainText('The chats\' Linux folders could not be looked at');
   const ex = await app.evaluate(() => globalThis.__exported);
   expect(ex[0].guest || ex[0]).toBeTruthy();
   const cmds = await app.evaluate(() => globalThis.__cmds.join('\n'));

@@ -4,6 +4,7 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { cardPicHashes, cardPicText } from './cardpics.js';
 import { MOOD_NAMES } from './rpmoods.js';
+import { b64FromBytes, bytesFromB64 } from './bytes64.js';
 
 const MAX_PIC = 40e6; // one picture, unpacked
 const MAX_ALL = 250e6; // all of them: a phone holds them in memory once
@@ -30,13 +31,9 @@ export function picKind(b) {
 }
 const bytesOf = (url) => {
   const m = /^data:[^,]*;base64,(.*)$/s.exec(String(url || ''));
-  return m ? Uint8Array.from(atob(m[1]), (c) => c.charCodeAt(0)) : null;
+  return m ? bytesFromB64(m[1]) : null;
 };
-const urlOf = (b, mime) => {
-  let bin = '';
-  for (let i = 0; i < b.length; i += 0x8000) bin += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
-  return `data:${mime};base64,${btoa(bin)}`;
-};
+const urlOf = (b, mime) => `data:${mime};base64,${b64FromBytes(b)}`;
 
 /**
  * The file. json: the card (personaToCard with keepPics), pics: { icon: url, portraits: { mood: url }, cast: { key: url },

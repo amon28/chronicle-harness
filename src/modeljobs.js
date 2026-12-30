@@ -37,6 +37,8 @@ export function startJob({ conv, model = '', task = '', tools = 'none', backgrou
 }
 
 export const getJob = (id) => jobs.get(String(id || '').trim()) || null;
+/** How many run now, in all chats (decision 666: they can outlive the reply that started them). */
+export const liveCount = () => [...jobs.values()].filter(live).length;
 export const jobsOf = (conv) => [...jobs.values()].filter((j) => j.conv === conv).sort((a, b) => b.seq - a.seq);
 
 /** Something the helper did: a tool step ("edit_file painter_gen.js"), or text it wrote. */

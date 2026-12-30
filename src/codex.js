@@ -3,7 +3,8 @@
 // Antigravity. The same rules as theirs: the sign-in is Codex's own, done by the user in the 🐧 terminal; Chronicle never
 // reads, copies or shows it (~/.codex/auth.json is on every "never" list the others' files are on), and asks only
 // `codex login status`, of which it takes the exit code. It always runs as itself, the whole program.
-import { bridgeUrl, cleanCwd, makeBridge, NODE_DIST, NODE_MIN, parseInstall } from './claudecode.js';
+import { FINISH_DPKG } from './pkg.js';
+import { bridgeUrl, cleanCwd, INSTALL_STATE, makeBridge, NODE_DIST, NODE_MIN, parseInstall } from './claudecode.js';
 import { runShell } from './shell.js';
 import { SECRET_PATH } from './permissions.js';
 import { shellDanger, shellReadOnly } from './shellguard.js';
@@ -27,6 +28,7 @@ export function codexInstallScript() {
     'else',
     '  export DEBIAN_FRONTEND=noninteractive',
     '  echo "apt-get install ca-certificates curl xz-utils python3 ripgrep git procps"',
+    `  ${FINISH_DPKG}`,
     '  apt-get update -q >/dev/null || { echo "@@FAIL apt-get update (no connection?)"; exit 1; }',
     '  apt-get install -y -q --no-install-recommends ca-certificates curl xz-utils python3 ripgrep git procps || { echo "@@FAIL apt"; exit 1; }',
     // Debian's own Node is too old: Node's own build, checked against its checksums (as for Claude Code)
@@ -77,11 +79,13 @@ export function codexPollCmd({ dir = CODEX_DIR } = {}) {
   return [
     '# ocm-codex poll',
     `D='${dir}'`,
+    // before the log: when it ends in between, the log would be without its end, and a good install "failed" (decision 724)
+    INSTALL_STATE,
     'echo "@@LOG"',
     'tail -c 8000 "$D/install.log" 2>/dev/null',
     'echo',
     'echo "@@STATE"',
-    'if [ -f "$D/install.exit" ]; then echo "exit $(cat "$D/install.exit")"; elif [ -f "$D/install.pid" ] && kill -0 "$(cat "$D/install.pid")" 2>/dev/null; then echo running; else echo none; fi',
+    'echo "$S"',
   ].join('\n');
 }
 /** Installed (Codex and its adapter), and signed in or not: of the sign-in only the command's exit code is looked at. */

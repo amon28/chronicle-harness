@@ -61,7 +61,8 @@ hooks.syncTriggers = (force = false) => {
 let pulling = false;
 /** The events Android kept for the triggers → onto their tasks (rate-limited), then the scheduler runs them. */
 hooks.pullTriggers = async () => {
-  if (pulling || (!Notify?.takeEvents && !Geofence?.takeEvents)) return;
+  // before the chats are read no task would be found, and what Android kept was taken and lost (decision 730): the first look, 8 s after the start, takes it
+  if (pulling || !document.body.dataset.ready || (!Notify?.takeEvents && !Geofence?.takeEvents)) return;
   pulling = true;
   try {
     const p = priv();
@@ -154,7 +155,7 @@ async function notifySection(box) {
   sec.append(restricted, el('div', 'row gap-sm wrap'));
   sec.lastChild.append(button('App info', () => call(Notify, 'openAppInfo'), 'priv-app-info'));
   sec.append(el('h3', 'section', 'Apps the assistant may read'));
-  sec.append(el('p', 'hint', 'Apps that have shown a notification since access was on. None is ticked for you; messaging apps are marked – their notifications carry other people’s messages. Banking, authenticator and password apps are never offered.'));
+  sec.append(el('p', 'hint', 'Apps that have shown a notification since access was on. None is ticked for you; messaging apps are marked – their notifications carry other people’s messages. Banking, authenticator and password apps it recognises are never offered; leave any other one unticked.'));
   const list = el('div', 'priv-apps');
   list.id = 'priv-apps';
   const r = await call(Notify, 'apps');

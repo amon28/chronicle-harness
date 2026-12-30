@@ -1,5 +1,5 @@
 # 12. Mods, settings and look
-Tested: 24 December 2026, on the app as of decision 649 (the code lines named below are of that day). What stands under Findings was fixed in decision 650; “odd” rows are as they were, unless they say fixed.
+Tested: 24 December 2026, on the app as of decision 649 (the code lines named below are of that day). What stands under Findings was fixed in decision 650; “odd” rows are as they were, unless they say fixed. Tested again on 28 December 2026 (decision 713): tries 48 to 62, findings F15 to F19.
 
 Files: src/mods.js, src/modshim.js, src/modtheme.js, src/modstate.js, src/modtools.js, src/jail.js, src/runscript.js (frameChannel), src/app/mods-ui.js, src/app/modparts-ui.js, src/app/modhost.js, src/app/settings.js, src/app/settings-search.js, src/settingsearch.js, src/app/core.js (applyPrefs, toast), src/app/render.js (applyChatArt), src/app/engine.js (notices), src/proactive.js, src/app/widgets-ui.js, src/widgetdata.js, src/chartblock.js, src/app/chart-ui.js, src/markdown.js (mermaid), src/app/extras.js (Back button), src/style.css, src/main.js, src/boot.js, src/away.js, src/pluginguard.js, index.html
 
@@ -32,7 +32,7 @@ Files: src/mods.js, src/modshim.js, src/modtheme.js, src/modstate.js, src/modtoo
 | Close / `mi-cancel` / Back | mod-install-sheet | Declines; the assistant that asked is told |
 | `mi-code-box`, its summary "Show the whole code" | mod-install-sheet | The whole code as text |
 | `mi-go` | mod-install-sheet | Install or Update; starts it (one that was off stays off) |
-| Close | mod-detail-sheet | Closes; an unsaved edit is dropped |
+| Close | mod-detail-sheet | Closes; asks first when the code was edited and not saved (713) |
 | `mod-detail-code` | mod-detail-sheet | The source, can be edited |
 | `mod-detail-save` | mod-detail-sheet | Edited code through the install screen; asks first when the id changed |
 | `mod-detail-restart` | mod-detail-sheet | Runs the stored code again; refuses for one switched off |
@@ -55,6 +55,14 @@ Files: src/mods.js, src/modshim.js, src/modtheme.js, src/modstate.js, src/modtoo
 | `go-mods`, `go-sched` | menu | Open Mods, Scheduled tasks |
 | `open-studio`, `open-transcribe` | menu | Open Image Studio, Transcribe audio |
 
+### Speed switches (`settings-sheet`, 💾 Data)
+| Control | Where | What it does |
+|---|---|---|
+| `speed-box` | Data, last | Closed box of the speed switches; its line says how many are not at their default (748) |
+| `speed-list` rows | in the box | One switch for each speed-up (src/speedswitch.js), by subject; built when the box opens. The search of Settings reads their list (713, 748) |
+| `speed-search` | in the box | Shows only the switches with these words |
+| `speed-reset` | in the box | Back to defaults: asks with the number, then removes only what is not at its default |
+
 ### Notifications & background (`settings-sheet:notify`)
 | Control | Read at | What it does |
 |---|---|---|
@@ -63,6 +71,7 @@ Files: src/mods.js, src/modshim.js, src/modtheme.js, src/modstate.js, src/modtoo
 | `pref-auto-resume` | engine.js:1599 | Tries a Go reply again when the allowance resets |
 | `pref-auto-resume-agents` | engine.js:1616 | The same for Claude Code, Antigravity, Codex |
 | `pref-continue-cut` | cutreply-ui.js:61 | Goes on with a reply Android cut off |
+| `pref-keep-awake` | engine.js (`syncAwake`) | Keeps the processor awake while something works (666) |
 | `pref-proactive` | engine.js:4948, 4969 | Characters may write first, in chats that allow it |
 | `pref-quiet-from`, `pref-quiet-to` | engine.js:4920 | No such message in these hours; over midnight works; emptied = 22:00 / 08:00 |
 | `pref-proactive-cap` | engine.js:4952 | At most so many a day, all chats together |
@@ -119,9 +128,9 @@ Files: src/mods.js, src/modshim.js, src/modtheme.js, src/modstate.js, src/modtoo
 | 31 | notices | Locked chat | held: "A locked chat", no words | read `src/chatlock.js:27` |
 | 32 | quiet hours, daily cap | Over midnight, from = to, asleep | held | read `src/proactive.js:17` |
 | 33 | widget | Temporary and locked chats, no chat yet | held | read `src/widgetdata.js:15`, test `widgetdata.test.js` |
-| 34 | widget | Its character was deleted | odd: says "Open Chronicle once to fill this" for good | read `WidgetText.java:29` |
+| 34 | widget | Its character was deleted | fixed (709); was odd: says "Open Chronicle once to fill this" for good | read `WidgetText.java:29` |
 | 35 | background | "The persona's picture" on a fresh install, reload | held | tried here |
-| 36 | background | "My photo…" and no photo picked | odd: the list says My photo, nothing is shown; "Change photo" is there | tried here |
+| 36 | background | "My photo…" and no photo picked | fixed (709); was odd: the list says My photo, nothing is shown; "Change photo" is there | tried here |
 | 37 | background | Unreadable photo; photo for roleplay only | held | test `mods605.spec.js:143` |
 | 38 | theme | "Follow system", phone goes dark: charts, maps, code | held for charts and code; suspected for maps (see F12) | read `src/app/chart-ui.js:13`, `src/style.css:427`, `src/app/map-ui.js:35` |
 | 39 | theme | The same with a mermaid diagram | BROKE, fixed (F12) | tried here |
@@ -133,6 +142,21 @@ Files: src/mods.js, src/modshim.js, src/modtheme.js, src/modstate.js, src/modtoo
 | 45 | Back | Guide over Mods over Settings page, menu, drawer, then leave | held | kept test |
 | 46 | Back | Full terminal, voice mode | BROKE, fixed (F13) | tried here |
 | 47 | Back | While a reply is written | odd, on purpose: it stops the reply | `docs/DECISIONS.md:7512` |
+| 48 | settings search | A speed switch, before Data was ever opened, then tapped | BROKE, fixed (F15) | test `mods713.spec.js` |
+| 49 | mod buttons | Pressed again while at work, the mod showing a status meanwhile | BROKE, fixed (F16) | test `mods713.spec.js` |
+| 50 | mod buttons | Tapped while the status changes all the time | BROKE, fixed (F16) | test `mods713.spec.js` |
+| 51 | parts | A mod installed or switched off while a reply is written | BROKE, fixed (F17) | test `mods713.spec.js` |
+| 52 | mod source | Edited, then Close, a tap outside or Back | BROKE, fixed (F18) | test `mods713.spec.js` |
+| 53 | slash command of a mod | Slow; another chat opened, words typed, Send tapped again meanwhile | BROKE, fixed (F19) | test `mods713.spec.js` |
+| 54 | userMessage hook | Slow; more words typed after Send | BROKE, fixed (F19) | test `mods713.spec.js` |
+| 55 | tools | Two mods whose tool names come out alike | held: each has its own name | tried here |
+| 56 | app notices (694) | 60,000 made-up replies: notices, tools, emoji, right-to-left, `$&`, code, blank lines; then edited | held: no word lost, no notice counted as words | tried here |
+| 57 | settings | Every field is filled and read under the same name | held | tried here (script) |
+| 58 | mobile data limit (702) | Typed, then Back or Close with the field in use | held: kept | tried here |
+| 59 | sandbox, install question | Code since 650: nothing changed there; `save_mod` always comes to the install screen | held | read, tests of `mods.spec.js`, `mods650.spec.js` run again |
+| 60 | tool groups (699), Quick Settings tile (701) | – | held | read, specs run again |
+| 61 | mod.chat.send, insert | From a hook of a chat in the background | on purpose: acts on the chat on screen | `docs/MODS.md` |
+| 62 | mod code | An unclosed `<!--` and then `<script` in a string | suspected: may not start | read, not run |
 
 ## Findings
 Repro tests are in `tests/e2e/mods650.spec.js`; each name starts with its number.
@@ -234,6 +258,14 @@ Cause: `src/app/extras.js:1183` knows sheets, the finder and pictures, not `pty-
 Severity: low (only a mod that cheats or changes built-ins). Confirmed: `F14 a mod that sends broken parts…`.
 Actual: an error nobody sees; `save_mod` waits for ever.
 Cause: `allowedParts` reads `b.place` of `null` (`src/mods.js:132`) after the start timer was cleared (`:361`). Fix: drop entries that are not objects, and end in `fail()` on any error there.
+
+### F15 to F19 (tested again, decision 713)
+Repro tests: `tests/e2e/mods713.spec.js`. All **fixed (decision 713)**.
+- **F15**, low: the settings search did not find the speed switches before Data had been opened, and a tap on one found later went nowhere (the rows are drawn anew).
+- **F16**, medium: each status a mod shows drew its buttons beside the message box anew. One at work could be pressed twice, and a tap was lost.
+- **F17**, low: a mod installed or switched off while a reply was written did not show on the messages above it, or left dead buttons there.
+- **F18**, medium: edited code of a mod was dropped without a question.
+- **F19**, medium (touches sending): while a mod's slash command was at work, Send did nothing in any chat, and at its end the box was overwritten, also that of another chat. Words typed after Send while a hook read the message were wiped.
 
 ## Not covered
 - On a real phone: everything native (notices, widgets, battery and exact-alarm buttons, status bar colour, Back itself, a looping mod in the WebView).

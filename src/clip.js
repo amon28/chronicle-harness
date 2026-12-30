@@ -1,5 +1,6 @@
 // Pictures on the clipboard: the browser's paste event covers some keyboards; the phone's clipboard is read natively.
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import { b64FromBytes, bytesFromB64 } from './bytes64.js';
 
 const native = Capacitor.isNativePlatform() ? registerPlugin('Clip') : null;
 /** Tests can install globalThis.__ocmClip = { hasImage(): {has, stamp}, readImages(): {images:[{mime, base64}]} } */
@@ -17,8 +18,7 @@ export async function clipboardHasImage() {
 /** [{mime, base64}] → File[] */
 export function filesFromBase64(images) {
   return images.map((im, i) => {
-    const bin = atob(im.base64);
-    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    const bytes = bytesFromB64(im.base64);
     const ext = (im.mime.split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/[^\w]/g, '');
     return new File([bytes], `pasted-${Date.now()}${i ? '-' + i : ''}.${ext}`, { type: im.mime });
   });
@@ -36,13 +36,8 @@ export async function readClipboardImages() {
  * take). Throws when it cannot.
  */
 export async function copyImageToClipboard(bytes, name = 'image.png') {
-  const b64 = () => {
-    let s = '';
-    for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-    return btoa(s);
-  };
   const im = impl();
-  if (im?.copyImage) return im.copyImage({ base64: b64(), name: String(name).split('/').pop() });
+  if (im?.copyImage) return im.copyImage({ base64: b64FromBytes(bytes), name: String(name).split('/').pop() });
   if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') throw new Error('this browser cannot copy pictures');
   let blob = new Blob([bytes], { type: /\.png$/i.test(name) ? 'image/png' : 'application/octet-stream' });
   if (blob.type !== 'image/png') {

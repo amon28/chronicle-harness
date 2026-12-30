@@ -4,6 +4,10 @@
 // No keys or tokens, and no workspace files (Export chats as a .zip can have those: chatzip.js). Pure: the app passes its
 // lists in.
 
+import { clock, timeOf } from './convgroups.js';
+import { memoriesNoted } from './memory.js';
+import { settledMessages } from './versions.js';
+
 export const CHAT_EXPORT_FORMAT = 'chronicle-chat';
 export const CHAT_EXPORT_VERSION = 1;
 
@@ -14,7 +18,7 @@ const SECRET = /^(api_?key|apiKeys?|exaKey|ghToken|githubToken|githubRefresh|git
 // here (as a fork: "Allow for this chat" was said for that chat), the workspace it works in (another chat's, or one you
 // named, on this phone), and the list state (pinned, archived, folder). temp: a temporary chat is never saved, so its
 // imported copy was nowhere (decision 604)
-const LOCAL_ONLY = ['phoneFolder', 'git', 'acp', 'ci', 'schedules', 'schedDone', 'resumeAt', 'silenceUntil', 'allowedTools', 'keyOks', 'sendOks', 'guardOks', 'deviceOks', 'lanGrant', 'workspace', 'temp', 'automation', 'pinned', 'pinnedAt', 'archived', 'folderId', 'streaming', 'live', 'tries'];
+const LOCAL_ONLY = ['phoneFolder', 'git', 'acp', 'ci', 'schedules', 'schedDone', 'schedGoing', 'resumeAt', 'silenceUntil', 'allowedTools', 'okFrom', 'keyOks', 'sendOks', 'guardOks', 'deviceOks', 'lanGrant', 'workspace', 'temp', 'automation', 'pinned', 'pinnedAt', 'archived', 'folderId', 'streaming', 'live', 'tries'];
 const MSG_LOCAL = ['streaming', 'live', 'attempt'];
 /**
  * Takes out of a chat what is not the story, in place – also of one read from a file: that may come from anyone. A file
@@ -60,7 +64,7 @@ export function chatPersonaIds(conv) {
  */
 export function buildChatExport(conv, ctx = {}) {
   const chat = dropLocal(scrub(JSON.parse(JSON.stringify(conv))));
-  chat.messages = (chat.messages || []).filter((m) => !m.streaming).map((m) => {
+  chat.messages = settledMessages(chat.messages || []).map((m) => {
     for (const k of MSG_LOCAL) delete m[k];
     return m;
   });
@@ -136,7 +140,7 @@ export function parseChatExport(text) {
 }
 
 // what makes two characters "the same": everything that shapes how it plays, not ids, pictures or bookkeeping
-const IGNORE = new Set(['id', 'builtin', 'shipped', 'hasArt', 'art', 'avatar', 'lorebookId', 'stageId', 'createdAt', 'updatedAt', 'lastUsed', 'order', 'usedByChat', 'reimportedAt', 'reimportUndo', 'sourcePicHash', 'lastModels', 'noMemory']);
+const IGNORE = new Set(['id', 'builtin', 'shipped', 'hasArt', 'art', 'avatar', 'lorebookId', 'stageId', 'createdAt', 'updatedAt', 'lastUsed', 'order', 'usedByChat', 'reimportedAt', 'reimportUndo', 'sourcePicHash', 'imported', 'lastModels', 'noMemory']);
 const stable = (v) => {
   if (Array.isArray(v)) return '[' + v.map(stable).join(',') + ']';
   if (v && typeof v === 'object')
@@ -167,7 +171,9 @@ export function changedCharacters(data, personas = []) {
 }
 
 /** A message of a file somebody else may have changed: its words are text or a list of parts, or the chat could not be opened (decision 650). */
-const readable = (m) => (m.content == null || typeof m.content === 'string' || Array.isArray(m.content) ? m : { ...m, content: typeof m.content === 'object' ? JSON.stringify(m.content) : String(m.content) });
+const readable = (m) => withTime(m.content == null || typeof m.content === 'string' || Array.isArray(m.content) ? m : { ...m, content: typeof m.content === 'object' ? JSON.stringify(m.content) : String(m.content) });
+/** …and its time is one, or it has none (decision 720). */
+const withTime = ({ at, ...m }) => (timeOf(at) ? { ...m, at: timeOf(at) } : m);
 
 /**
  * Plan an import, without changing anything. ctx: { personas, userPersonas, lorebooks, newId(), newPersonaId(),
@@ -266,8 +272,8 @@ export function planChatImport(data, ctx) {
     id: newConvId,
     title: String(src.title || 'Imported chat').slice(0, 80),
     titleSource: src.titleSource || 'user',
-    createdAt: Number(src.createdAt) || now,
-    updatedAt: Number(src.updatedAt) || Number(src.createdAt) || now,
+    createdAt: clock(src.createdAt) || now,
+    updatedAt: clock(src.updatedAt) || clock(src.createdAt) || now,
     personaId: pid(src.personaId),
     messages: src.messages.filter((m) => m && typeof m === 'object').map(readable).map((m) => {
       const x = { ...m, ...(m.personaId ? { personaId: pid(m.personaId) } : {}) };
@@ -279,9 +285,12 @@ export function planChatImport(data, ctx) {
   };
   if (!conv.personaId) delete conv.personaId;
   if (conv.group?.members) conv.group = { ...conv.group, members: conv.group.members.map(pid) };
+  for (const k of ['mainId', 'sceneId']) if (conv.group?.[k]) conv.group[k] = pid(conv.group[k]); // its main character and its scenario card (decision 763)
   if (Array.isArray(conv.lorebookIds)) conv.lorebookIds = conv.lorebookIds.map((id) => bookMap.get(id) || id).filter((id) => bookMap.has(id) || lorebooks.some((b) => b.id === id) || out.addLorebooks.some((b) => b.id === id));
   if (userPersonaId) conv.userPersonaId = userPersonaId;
   else delete conv.userPersonaId;
+  // what was set for somebody to wear (decision 753) names their id
+  if (Array.isArray(src.wear)) conv.wear = src.wear.slice(-60).filter((e) => e && typeof e === 'object').map((e) => ({ ...e, who: e.who === up?.id && userPersonaId ? userPersonaId : pid(e.who) }));
   delete conv.forkOf; // the chat it was forked from is not on this phone
   // its memories and living lorebook have new ids: the replies that made them name those, or undoing one here changed the
   // original's (decision 604)
@@ -291,6 +300,8 @@ export function planChatImport(data, ctx) {
     if (m.id) ids.set(m.id, id);
     return { ...scrub(m), id, conv: conv.id, ...(m.scope && map.has(m.scope) ? { scope: map.get(m.scope) } : {}) };
   });
+  // (one a reply dropped is not in the list: it is this chat's own too, decision 725)
+  for (const m of memoriesNoted(conv.messages)) if (m?.id && m.conv === data.chat.id && !ids.has(m.id)) ids.set(m.id, ctx.newMemoryId());
   for (const [id, to] of map) ids.set(id, to);
   conv.messages = withOwnIds(conv.messages, ids);
   out.conv = conv;

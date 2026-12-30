@@ -129,5 +129,11 @@ test.describe('the PC in Review', () => {
     await app.locator('#ask-options button', { hasText: 'Allow for this chat' }).click();
     await finished(app);
     await expect(app.locator('#grants-btn')).toBeVisible({ timeout: 4000 });
+    await app.click('#grants-btn');
+    await expect(app.locator('#grants-items .grant-text')).toHaveText(['screen of Desk']); // kept with the PC's id, which is not shown (712)
+    await app.click('#grants-items .grant-x');
+    await expect(app.locator('#grants-btn')).toBeHidden();
+    await calls(app, [['pc_screen', { pc: 'Desk', action: 'read' }]]);
+    await expect(app.locator('#ask-options button', { hasText: 'Allow for this chat' })).toBeVisible(); // asked again
   });
 });

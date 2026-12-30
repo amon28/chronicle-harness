@@ -70,6 +70,53 @@ test('a [voice: …] line is a voice message: real waveform, plays, pauses, jump
   if (process.env.SHOT) await app.screenshot({ path: process.env.SHOT });
 });
 
+test.describe('in a voice paid by the character', () => {
+  test.use({ appSettings: { elevenKey: 'k', prefs: { ttsEngine: 'elevenlabs', ttsVoice: '21m00Tcm4TlvDq8ikWAM' } } });
+  test('no sound is asked for before a tap: guessed bars until then, its own after', async ({ app }) => {
+    let asked = 0;
+    const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' };
+    let sound = null;
+    await app.route('https://api.elevenlabs.io/**', async (r) => {
+      if (r.request().method() === 'OPTIONS') return r.fulfill({ status: 204, headers: cors });
+      asked++;
+      return r.fulfill({ headers: { ...cors, 'content-type': 'audio/mpeg' }, body: sound });
+    });
+    const t = Date.now();
+    const lines = Array.from({ length: 12 }, (_, i) => `${'Some words between them. '.repeat(20)}\n\n[voice: "Message number ${i}, call me when you can."]`);
+    await open(app, { id: 'vc', title: 'Voice note', createdAt: t, updatedAt: t, messages: [{ role: 'user', content: 'hi', at: t }, { role: 'assistant', content: lines.join('\n\n'), at: t }] });
+    sound = Buffer.from(await app.evaluate(async () => (await globalThis.__ocmSpeech.clip({})).data), 'base64');
+    const look = async () => {
+      await app.click('#menu-btn');
+      await app.click('.conv-title:has-text("Voice note")');
+      await expect(app.locator('.voice-clip')).toHaveCount(12);
+      for (let i = 0; i < 12; i++) {
+        await app.locator('.voice-clip').nth(i).scrollIntoViewIfNeeded();
+        await app.waitForTimeout(60);
+      }
+    };
+    await look();
+    await app.reload();
+    await app.waitForSelector('body[data-ready="1"]');
+    await look();
+    const clip = app.locator('.voice-clip').last();
+    await expect(clip.locator('.vc-time')).toHaveText(/^~0:/);
+    expect(asked).toBe(0);
+    await clip.locator('.vc-play').click();
+    await expect(clip).toHaveClass(/playing/);
+    await expect(clip).not.toHaveClass(/playing/, { timeout: 6000 });
+    const loud = () => clip.locator('.vc-wave i').nth(30).evaluate((x) => parseInt(x.style.height));
+    expect(await loud()).toBeGreaterThan(80);
+    expect(asked).toBe(1);
+    // drawn anew: the sound made before is used, without a request
+    await app.click('#menu-btn');
+    await app.click('#drawer-new');
+    await expect(app.locator('.voice-clip')).toHaveCount(0);
+    await look();
+    await expect(clip.locator('.vc-time')).toHaveText('0:02');
+    expect(asked).toBe(1);
+  });
+});
+
 test.describe('an agent', () => {
   test.use({ appSettings: { model: 'kimi-k3', prefs: { tools: true, toolWeb: false, toolPython: false } } });
   test('sends a sound file with send_audio: a player with its waveform, spoken messages off', async ({ app, request }) => {

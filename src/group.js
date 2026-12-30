@@ -1,7 +1,7 @@
 // Group chats: several personas in one conversation.
 import { streamChat } from './api.js';
 import { P } from './prompts.js';
-
+import { memberLine } from './readable.js';
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -38,6 +38,9 @@ export function withoutOwnName(text, names) {
   return n ? String(text || '').replace(new RegExp(`^\\s*(?:\\[(?:${n})\\]\\s*:|(\\*\\*|__)(?:${n})(?::\\1|\\1\\s*:)|(?:${n})\\s*:)[ \\t]*\\n*`, 'iu'), '') : text;
 }
 
+/** Their short description with their own name in it: {{char}} is whoever the prompt is for, so a card's “{{char}} is a miller” was said of another one (decision 718). */
+const aboutOf = (p, text) => String(text || '').replace(/\{\{char\}\}|<BOT>/gi, () => p.card?.nickname || p.name);
+
 /** Extra system prompt that tells a member it's in a group. */
 export function groupBlock(me, members, scenario, lead = null, scene = null) {
   const others = members.filter((p) => p.id !== me.id);
@@ -47,7 +50,7 @@ export function groupBlock(me, members, scenario, lead = null, scene = null) {
   const focus = notes.length ? `\n${notes.join('\n')}\n` : '';
   return P('group_block', {
     name: me.name,
-    others: others.length ? ' and these other participants:\n' + others.map((p) => `- ${p.name}${p.description ? ` – ${p.description}` : ''}`).join('\n') : '',
+    others: others.length ? ' and these other participants:\n' + others.map((p) => [p, aboutOf(p, memberLine(p, p.description))]).map(([p, about]) => `- ${p.name}${about ? ` – ${about}` : ''}`).join('\n') : '',
     focus,
     scenario: scenario?.trim() ? `\nScenario / group instructions:\n${scenario.trim()}\n` : '',
   });
@@ -58,7 +61,7 @@ export function groupBlock(me, members, scenario, lead = null, scene = null) {
  * addressed, who is in the scene, who would naturally react). Resolves personas (may be empty).
  */
 export function pickSpeakers(settings, { model, members, history, sessionId, lead = null, scene = null, user = 'User' }) {
-  const roster = members.map((p) => `- ${p.name}${scene?.id === p.id ? ' (SCENARIO / NARRATOR)' : lead?.id === p.id ? ' (MAIN CHARACTER)' : ''}: ${(p.description || p.card?.description || p.prompt || '').slice(0, 160).replace(/\s+/g, ' ')}`).join('\n');
+  const roster = members.map((p) => `- ${p.name}${scene?.id === p.id ? ' (SCENARIO / NARRATOR)' : lead?.id === p.id ? ' (MAIN CHARACTER)' : ''}: ${aboutOf(p, memberLine(p, p.description || p.card?.description, 160) || p.prompt).replace(/\{\{user\}\}|<USER>/gi, () => user).slice(0, 160).replace(/\s+/g, ' ')}`).join('\n');
   const rules = scene ? P('group_rules_scene', { scene: scene.name, players: members.filter((p) => p.id !== scene.id).map((p) => p.name).join(', ') || 'none', username: user }) : lead ? P('group_rules_rp', { lead: lead.name, username: user }) : P('group_rules_chat');
   return new Promise((resolve) => {
     let out = '';

@@ -25,16 +25,21 @@ public class WakeReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context c, Intent intent) {
         String a = intent.getAction();
-        if (Intent.ACTION_BOOT_COMPLETED.equals(a) || "android.intent.action.MY_PACKAGE_REPLACED".equals(a) || "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED".equals(a)) {
-            // after a restart, an update, or when exact alarms were just allowed: set the alarms again (exact now)
+        if (Intent.ACTION_TIMEZONE_CHANGED.equals(a) || Intent.ACTION_BOOT_COMPLETED.equals(a) || "android.intent.action.MY_PACKAGE_REPLACED".equals(a) || "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED".equals(a)) {
+            // after a restart, an update, a journey, or when exact alarms were just allowed: set the alarms again (exact now)
+            JSONArray here = LocalTimes.inZone(SchedulerPlugin.readPlan(c), System.currentTimeMillis(), java.time.ZoneId.systemDefault()); // (switched off in one zone, on in another: at the start too)
+            c.getSharedPreferences(SchedulerPlugin.PREFS, Context.MODE_PRIVATE).edit().putString("plan", here.toString()).apply();
             SchedulerPlugin.arm(c);
+            InfoWidget.refresh(c); // its next task says a time of day
+            if (Intent.ACTION_TIMEZONE_CHANGED.equals(a)) return;
             GeofencePlugin.rearm(c); // place triggers: Android forgets proximity alerts on a restart and an update
             return;
         }
         long now = System.currentTimeMillis();
         // a notification or place trigger fired (Triggers.fire): its one item is due now, and the plan stays as it is
         final boolean trigger = Triggers.ACTION.equals(a);
-        JSONArray plan = trigger ? Triggers.dueFrom(intent) : SchedulerPlugin.readPlan(c);
+        // (inZone: the alarm may ring before Android tells of the new time zone)
+        JSONArray plan = trigger ? Triggers.dueFrom(intent) : LocalTimes.inZone(SchedulerPlugin.readPlan(c), now, java.time.ZoneId.systemDefault());
         JSONArray due = new JSONArray();
         JSONArray rest = new JSONArray();
         for (int k = 0; k < plan.length(); k++) {
@@ -44,12 +49,12 @@ public class WakeReceiver extends BroadcastReceiver {
             else rest.put(o);
         }
         if (!trigger) c.getSharedPreferences(SchedulerPlugin.PREFS, Context.MODE_PRIVATE).edit().putString("plan", rest.toString()).apply();
+        // the next run of a repeating task is set here: with no page (decision 276), or with one that stays frozen in the
+        // background, it would stop. Before the hand-over: a page that runs replaces the whole plan
+        if (!trigger) rearmRepeats(c, due, rest, now);
         final long token = due.length() > 0 ? SchedulerPlugin.wake(due) : 0;
         if (due.length() > 0 && token == 0) {
             for (int k = 0; k < due.length(); k++) notifyDue(c, due.optJSONObject(k));
-            // the page is not there to plan the next run of a repeating task: set it here, so it is said again next
-            // time instead of stopping (decision 276); the page replaces the whole plan once it runs
-            if (!trigger) rearmRepeats(c, due, rest, now);
         } else if (due.length() > 0) {
             // handed to the page – but a page frozen in the background never runs it: no answer in a few seconds, the
             // notifications go out. The broadcast is kept open meanwhile (goAsync): once onReceive returns Android may
@@ -82,7 +87,12 @@ public class WakeReceiver extends BroadcastReceiver {
             if (!("task".equals(kind) || "cards".equals(kind)) || !(every >= 5)) continue; // cards: the daily flashcards reminder (decision 616)
             try {
                 JSONObject next = new JSONObject(o.toString());
-                next.put("at", now + (long) (every * 60000));
+                if (o.has("left")) { // “3 times”: this was one of them
+                    int left = o.optInt("left") - 1;
+                    if (left < 1) continue;
+                    next.put("left", left);
+                }
+                LocalTimes.moveOn(next, every, now, java.time.ZoneId.systemDefault());
                 rest.put(next);
                 changed = true;
             } catch (Exception ignored) {

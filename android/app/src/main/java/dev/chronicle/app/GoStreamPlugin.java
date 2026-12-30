@@ -61,8 +61,9 @@ public class GoStreamPlugin extends Plugin {
             h0 = "";
         }
         final java.util.Set<String> allow = lan.contains(h0) ? lan : java.util.Collections.emptySet();
+        final boolean manual = call.getBoolean("manual", false); // a redirect is answered as it is (MCP, decision 723)
         call.resolve();
-        pool.execute(() -> run(id, url, headers, body, guard, 0, allow));
+        pool.execute(() -> run(id, url, headers, body, guard, 0, allow, manual));
     }
 
     /**
@@ -127,9 +128,14 @@ public class GoStreamPlugin extends Plugin {
                 BigBytes out = new BigBytes(getContext()); // past a few MB it goes to a file, not into the message
                 if (in != null) {
                     byte[] buf = new byte[65536];
-                    for (int n; (n = in.read(buf)) > 0; ) {
-                        out.write(buf, 0, n);
-                        if (out.size() > 100L * 1024 * 1024) throw new Exception("The answer is bigger than 100 MB");
+                    try {
+                        for (int n; (n = in.read(buf)) > 0; ) {
+                            out.write(buf, 0, n);
+                            if (out.size() > 100L * 1024 * 1024) throw new Exception("The answer is bigger than 100 MB");
+                        }
+                    } catch (Exception e) {
+                        out.drop();
+                        throw e;
                     }
                     in.close();
                 }
@@ -208,12 +214,16 @@ public class GoStreamPlugin extends Plugin {
     }
 
     private void run(String id, String url, JSObject headers, String body, boolean guard, int hops, java.util.Set<String> allow) {
+        run(id, url, headers, body, guard, hops, allow, false);
+    }
+
+    private void run(String id, String url, JSObject headers, String body, boolean guard, int hops, java.util.Set<String> allow, boolean manual) {
         HttpURLConnection conn = null;
         try {
             URL target = new URL(url);
             if (guard) requirePublic(target, allow);
             conn = (HttpURLConnection) target.openConnection();
-            if (guard) conn.setInstanceFollowRedirects(false); // followed by hand below, checking every hop
+            if (guard || manual) conn.setInstanceFollowRedirects(false); // guard: followed by hand below, checking every hop
             if (hops == 0) active.put(id, conn);
             else if (active.replace(id, conn) == null) return; // cancelled while being redirected
             conn.setConnectTimeout(30000);
@@ -266,7 +276,7 @@ public class GoStreamPlugin extends Plugin {
             // the headers, for an error too (decision 476: an MCP server's 401 says in WWW-Authenticate how to sign in)
             JSObject hdrs = new JSObject();
             for (Map.Entry<String, java.util.List<String>> h : conn.getHeaderFields().entrySet()) {
-                if (h.getKey() != null && h.getValue() != null && !h.getValue().isEmpty()) hdrs.put(h.getKey().toLowerCase(), h.getValue().get(0));
+                if (h.getKey() != null && h.getValue() != null && !h.getValue().isEmpty()) hdrs.put(h.getKey().toLowerCase(java.util.Locale.ROOT), h.getValue().get(0));
             }
             if (status >= 400) {
                 InputStream es = conn.getErrorStream();
