@@ -9,6 +9,7 @@ import { STATE_DUMP, STATE_LOAD } from './pagestate.js';
 import { bridgeBytes } from './bridgebytes.js';
 import { PIN_VH, UNPIN_VH, FREEZE_WINDOW, THAW_WINDOW } from './vhpin.js';
 import { PAGE_SCRIPT } from './pagescript.js';
+import { REST, SPOT, WINDOW } from './tapspot.js';
 import { readAll } from './readall.js';
 import { speedOn } from './speedswitch.js';
 import { effectOf, sameText, challengeOf } from './browsereffect.js';
@@ -60,7 +61,7 @@ const OPTIONAL = ['key', 'tabs', 'switchTab', 'closeTab', 'route', 'cookieJar', 
 const bind = (raw, id) => {
   if (!raw) return raw;
   const w = (m) => (o = {}) => raw[m]({ ...o, id });
-  return { open: w('open'), eval: w('eval'), screenshot: w('screenshot'), close: w('close'), ...(raw.show ? { show: w('show') } : {}), ...(raw.status ? { status: w('status') } : {}), ...(raw.tap ? { tap: w('tap') } : {}), ...(raw.pdf ? { pdf: w('pdf') } : {}), ...(raw.fetchFile ? { fetchFile: w('fetchFile') } : {}), ...Object.fromEntries(OPTIONAL.filter((m) => raw[m]).map((m) => [m, w(m)])) };
+  return { open: w('open'), eval: w('eval'), screenshot: (o = {}) => raw.screenshot({ ...o, window: WINDOW, id }), close: w('close'), ...(raw.show ? { show: w('show') } : {}), ...(raw.status ? { status: w('status') } : {}), ...(raw.tap ? { tap: (o = {}) => raw.tap({ ...o, spot: SPOT(o.x, o.y, o.kind !== 'hover'), rest: REST, id }) } : {}), ...(raw.pdf ? { pdf: w('pdf') } : {}), ...(raw.fetchFile ? { fetchFile: w('fetchFile') } : {}), ...Object.fromEntries(OPTIONAL.filter((m) => raw[m]).map((m) => [m, w(m)])) };
 };
 /** The browser for one chat (or one preview), bound to its id. */
 export const browserFor = (id) => bind(impl(), String(id || 'main'));
@@ -380,6 +381,7 @@ export async function captureFrame(api, { full = false } = {}) {
         const across = shot.cssAcross || shot.viewCssWidth; // a page wider than its window is drawn as wide as it is (decision 614)
         if (full && dims?.sw && across > shot.viewCssWidth + 2) notes.push(`the page is ${dims.sw} CSS px wide, wider than its window (${shot.viewCssWidth}): the picture shows ${across >= dims.sw - 2 ? 'all of it' : `the left ${across} px`}`);
         else if (full && dims?.sw && shot.viewCssWidth && dims.sw > shot.viewCssWidth + 2) notes.push(`the page is ${dims.sw} CSS px wide but the window shows ${shot.viewCssWidth}: the picture covers the left ${shot.viewCssWidth} px only (whatever is further right is cut off – scroll sideways, or look at the desktop view)`);
+        if (!full && (shot.left || shot.top)) notes.push(`the page's window is bigger than what shows of it: the picture's left top corner is at x ${shot.left || 0}, y ${shot.top || 0} of it. For mouse: x = ${shot.left || 0} + how far right the point is in the picture (0 to 1) × ${shot.viewCssWidth || '?'}, and y = ${shot.top || 0} + that many CSS px down at the same scale`);
         if (shot.method === 'viewport-unscrolled') notes.push("the page is scrolled, but this phone's browser could only draw it from the top: the picture may show the top of the page rather than where it is scrolled to – read the text instead, or scroll to the top and use a full_page screenshot");
         return { shot, blank: false, verdict: 'ok', message: [...notes, snapNote(snap), await tallNotes(api, shot, dims), await animNote(api)].filter(Boolean).join('; ') };
       }
@@ -985,6 +987,28 @@ export function mergeConsole(page, native) {
  * waited for and tapped ONCE more; only then is it clicked by script, and the note says why and what that means.
  * → the note for the result.
  */
+const aimed = (api) => run(api, 'window.__ocmAim?window.__ocmB.aimed():JSON.stringify({gone:true})').then((r) => r ?? { gone: true }, () => ({ gone: true }));
+/** What the touch came to. A click that a busy page is late with is waited for: a second tap would press it twice. */
+async function landed(api) {
+  for (let i = 0; i < 5; i++) {
+    const r = await run(api, 'window.__ocmAim&&window.__ocmAim.touched?window.__ocmB.aimed(true):JSON.stringify({over:true})').catch(() => null);
+    if (!r?.touched || r.hit || r.took || r.on || r.aside) break;
+    await sleep(100);
+  }
+  return aimed(api);
+}
+/** The check is over whatever happened: left on, it would hold back your own finger. */
+const disarm = (api) => run(api, 'window.__ocmB&&window.__ocmB.disarm?window.__ocmB.disarm():1').catch(() => {});
+/** The touch did its work: the click came, the page took the touch for itself, or it began there and no click followed. Never once more then. */
+const done = (got) => !!(got?.gone || got?.hit || got?.took || got?.touched);
+/** What was hit instead (decision 772), in words; at: where the touch was sent. '' = nothing known. */
+const hitInstead = (got, at) => {
+  if (!got?.on) return '';
+  const off = got.at && (Math.abs(got.at[0] - at.x) > 3 || Math.abs(got.at[1] - at.y) > 3) ? `it came to ${got.at[0]},${got.at[1]} instead of ${Math.round(at.x)},${Math.round(at.y)}, ` : '';
+  return `the touch hit ${got.on} instead (${off}and was stopped there: that was not pressed)`;
+};
+/** The touch arrived where it was sent, and what came of it. */
+const arrived = (got) => (got.on ? `: the click went to ${got.on}, which was there at that moment or around it` : got.took ? ': it reached the element, and the page took the touch for itself (no click follows then)' : ': it reached the element, but no click followed within half a second') + '. Look at what changed before you tap again.';
 async function realClick(api, target, count) {
   const scriptClick = () => pg(api, `window.__ocmB.click(${target},${JSON.stringify({ dbl: count > 1 })})`);
   if (!api.tap) {
@@ -1003,7 +1027,7 @@ async function realClick(api, target, count) {
     let moved = false;
     for (let i = 0; i < 6; i++) {
       await sleep(i ? 120 : 60);
-      const b = await look(`window.__ocmB.where(${target})`);
+      const b = await look(`window.__ocmB.where(${target},{arm:true})`);
       if (same(a, b)) return { ...b, moving: false, moved };
       moved = true;
       a = b;
@@ -1018,52 +1042,114 @@ async function realClick(api, target, count) {
     try {
       await api.tap({ x: a.x, y: a.y, vw: a.vw, count });
     } catch (e) {
+      await disarm(api);
+      if (/^Another page/.test(e?.message || '')) throw e; // what was meant is not here any more: nothing on the new page is pressed for it
       return { failed: String(e?.message || e) };
     }
     await sleep(80);
-    return (await run(api, 'window.__ocmAim?window.__ocmB.aimed():JSON.stringify({gone:true})').catch(() => ({ gone: true }))) ?? { gone: true };
+    return landed(api);
+  };
+  // the touch was on it, but the phone gave the click to what is beside it: that was not pressed. The very element that was touched gets one from script,
+  // unless the page went on at the touch already: then something else may stand there now
+  const beside = async (got) => {
+    const how = `The touch reached the element, but the phone gave the click to ${got.aside} beside it, as it does for a finger next to a button. That was held back (not pressed)`;
+    if (got.hit) return `${how}. So only one of the two clicks of this double click arrived. Look at what changed before you do it again.`;
+    const r = got.anew ? null : await pg(api, `window.__ocmB.clickTouched(${JSON.stringify({ dbl: count > 1 })})`).catch(() => null);
+    return r?.done ? `${how}, and the element itself was clicked from script instead (activation:false). If nothing changed, it does not react to clicks.` : `${how}. The page changed the element at the touch already, so it was not clicked again. Look at what changed before you tap again.`;
   };
   const tappedNote = (got, how) => {
     if (got?.gone) return `Tapped with a real touch${how} (the page moved on).`;
+    if (!got.hit) return `Tapped with a real touch${how}${arrived(got)}`;
     return `Tapped with a real touch${how} (activation:${got.active ? 'true' : 'false'} at the moment of the click${got.trusted ? ', the click event was trusted' : ''}).${got.copied != null ? ` The page copied ${JSON.stringify(got.copied)} (to its own clipboard, not the phone's – read it with get property:clipboard).` : ''}`;
   };
   let a = await steady();
+  if (a.disabled) {
+    // greyed out: a tap would arrive and do nothing. A moment for a page that is just about to enable it, then the click says so
+    await sleep(600);
+    a = await steady();
+    if (a.disabled) {
+      await scriptClick(); // (throws, and says that it is greyed out)
+      return 'Clicked by script (activation:false): it was greyed out until that moment.';
+    }
+  }
   let why = blocker(a);
+  let blind = false;
   if (!why) {
     const got = await tryTap(a);
-    if (got?.gone || got?.hit) return tappedNote(got, a.moved ? ' after waiting for it to stop moving' : '');
+    if (got?.aside) return beside(got);
+    if (done(got)) return tappedNote(got, a.moved ? ' after waiting for it to stop moving' : '');
     // the touch did not reach it: find out why, from where it is now
     const now = await look(`window.__ocmB.where(${target})`).catch(() => null);
-    why = got?.failed ? `the tap was refused (${got.failed})` : (now && blocker(now)) || (now && !same(a, now) ? 'it was still moving (animating, or the layout shifted) when it was tapped' : a.moving ? 'it was still moving (animating, or the layout shifting) and never held still' : 'the touch landed on its middle but the element did not get the click (the page may handle touches itself)');
+    why = got?.failed ? `the tap was refused (${got.failed})` : (now && blocker(now)) || (now && !same(a, now) ? 'it was still moving (animating, or the layout shifted) when it was tapped' : a.moving ? 'it was still moving (animating, or the layout shifting) and never held still' : '');
+    const hit = hitInstead(got, a);
+    if (hit) why = why ? `${why}; ${hit}` : hit;
+    // no touch seen, and there is a frame of another site: it may have gone in there, where nothing can stop it. Not again
+    if (!got?.failed && got?.seen === false && (got.frames || got.late)) blind = true;
+    why ||= got?.late ? 'the page was busy for too long to see where the touch went' : blind ? 'no touch came to this page – it may have gone into a frame from another site' : 'the touch landed on its middle but the element did not get the click (the page may handle touches itself)';
   }
   // once more: into view again, held still, then a second real tap – unless something will stop it for sure
   const first = why;
   const tappedFirst = taps > 0;
   a = await steady();
-  why = blocker(a);
+  why = blocker(a) || (blind ? first : '');
   if (!why) {
     const got = await tryTap(a);
     const fix = [/off screen/.test(first) ? 'scrolling it into view' : '', a.moved || /moving/.test(first) ? 'waiting for it to stop moving' : ''].filter(Boolean).join(' and ') || 'trying again';
-    if (got?.gone || got?.hit) return tappedNote(got, ` after ${fix} (${tappedFirst ? 'the first tap missed' : 'at first it could not be tapped'}: ${first})`);
-    why = got?.failed ? `the tap was refused (${got.failed})` : first;
+    if (got?.aside) return beside(got);
+    if (done(got)) return tappedNote(got, ` after ${fix} (${tappedFirst ? 'the first tap missed' : 'at first it could not be tapped'}: ${first})`);
+    why = got?.failed ? `the tap was refused (${got.failed})` : hitInstead(got, a) || first;
   }
   // still no: do the click by script so the action happens, and say what that cannot do
-  await scriptClick();
+  await scriptClick(); // (it switches the check off too)
   const said = a.covered && /^covered by /.test(why) ? `${a.covered} is on top of it – if this click changed nothing, close that first: its close/accept button, or press Escape` : why;
   return `The real tap did not reach this element: ${said}${first !== why ? ` (before that: ${first})` : ''}. ${taps ? `It was tapped ${taps === 1 ? 'once' : 'twice'}, after scrolling it into view and waiting for it to hold still, without reaching it` : 'It was not tapped (a touch there would not have reached it)'}, so it was clicked from script instead (activation:false – a copy-to-clipboard button may not work that way, nor fullscreen, popups or audio that need a real tap; the chronicle-harness skill explains the browser).`;
+}
+/** mouse kind click: a real touch at a point, and what it hit. It is kept from anything that is not at that point (decision 772). */
+async function mouseClick(api, x, y) {
+  let miss = '';
+  for (let i = 0; i < 2; i++) {
+    const at = (await run(api, `window.__ocmB.aimAt(${x},${y})`).catch(() => null)) || {};
+    if (at.none) throw new Error(`There is nothing at ${x},${y}: that point is outside the page view (its window is ${at.w}×${at.h} CSS px)`);
+    try {
+      await api.tap({ x, y, vw: (await pageDims(api))?.w || 0 });
+    } catch (e) {
+      await disarm(api);
+      throw e;
+    }
+    await sleep(40);
+    const got = at.name ? await landed(api) : {};
+    if (got.stopped && !got.touched) {
+      miss = hitInstead(got, { x, y });
+      continue;
+    }
+    if (!at.name || got.gone) return 'Tapped with a real touch.';
+    if (got.seen === false) return at.frame ? `Tapped with a real touch, inside ${at.name} (what it hit in there is not known here).` : `A real touch was sent to ${x},${y} (${at.name}), but the page ${got.late ? 'was busy for too long to say what it hit' : 'saw none'}${got.frames ? ' – it may have gone into a frame from another site' : ''}.`;
+    return `Tapped with a real touch: it hit ${got.name || at.name}${got.took ? ', and the page took the touch for itself' : got.on && got.on !== got.name ? `; the click went to ${got.on}` : ''}.`;
+  }
+  await pg(api, `window.__ocmB.mouse(${x},${y},"click")`);
+  return `The real tap did not reach ${x},${y}: ${miss}. It was tried twice, then the point was clicked from script instead (activation:false).`;
 }
 /** eval gesture:true – a real tap on a transparent spot the page cannot see, so the script runs with user activation. */
 async function gestureTap(api) {
   if (!api.tap) return 'Note: gesture:true is not available here (no real input); the script ran without user activation.';
-  const p = await pg(api, "(function(){var d=document.createElement('div');d.id='__ocmG';d.style.cssText='position:fixed;left:0;top:0;width:24px;height:24px;z-index:2147483647;background:transparent';d.addEventListener('click',function(e){e.stopPropagation();e.preventDefault()},true);(document.body||document.documentElement).appendChild(d);return JSON.stringify({x:12,y:12,vw:innerWidth})})()");
+  // in the corner of what shows of the page, so that nothing moves for it; in an open dialog, when nothing else can be tapped
+  await pg(api, "(function(){var v=window.visualViewport||{},d=document.createElement('div');d.id='__ocmG';d.style.cssText='position:fixed;left:'+(v.offsetLeft||0)+'px;top:'+(v.offsetTop||0)+'px;width:24px;height:24px;z-index:2147483647;background:transparent';d.addEventListener('click',function(e){e.stopPropagation();e.preventDefault()},true);var m=[];try{m=[].slice.call(document.querySelectorAll('dialog:modal'))}catch(e){}m.unshift(document.body||document.documentElement);do{m.pop().appendChild(d);var r=d.getBoundingClientRect()}while(m.length&&document.elementFromPoint(r.left+12,r.top+12)!==d);return '1'})()");
+  let miss = '';
   try {
-    await api.tap(p);
-    await sleep(60);
+    const p = await pg(api, "window.__ocmB.aim({selector:'#__ocmG'},{scroll:false})");
+    const why = p.covered ? `covered by ${p.covered}` : p.off || p.zero ? 'there was no free place' : '';
+    if (why) miss = `it was not tapped: ${why}`;
+    else {
+      await api.tap({ x: p.x, y: p.y, vw: p.vw });
+      await sleep(60);
+      miss = hitInstead(await aimed(api), p);
+    }
   } finally {
+    await disarm(api);
     await run(api, "(function(){var d=document.getElementById('__ocmG');if(d)d.remove();return 1})()");
   }
   const active = await run(api, 'JSON.stringify(!!(navigator.userActivation&&navigator.userActivation.isActive))');
-  return `Ran after a real tap (activation:${active ? 'true' : 'false'}).`;
+  return `Ran ${/^it was not/.test(miss) ? 'without' : 'after'} a real tap (activation:${active ? 'true' : 'false'}${miss ? ` – ${miss}` : ''}).`;
 }
 
 async function runBrowserNow(args, ctx, gen) {
@@ -1333,17 +1419,25 @@ async function runAction(args, ctx, S, api, N) {
     } else if (action === 'hover') {
       // a real mouse move over the element, so CSS :hover applies (menus that open on hover); events by script too
       let real = false;
+      let missed = '';
       if (api.tap) {
         try {
-          const aim = await pg(api, `window.__ocmB.aim(${T(args)})`);
+          const aim = await pg(api, `window.__ocmB.aim(${T(args)},{look:true})`);
           await api.tap({ x: aim.x, y: aim.y, vw: aim.vw, kind: 'hover' });
-          real = true;
+          let o = null;
+          for (let i = 0; i < 6 && !o?.over; i++) {
+            await sleep(60); // (the page hears of it with its next frame)
+            o = await run(api, `window.__ocmB.over(${T(args)})`).catch(() => null);
+            if (!o) break;
+          }
+          real = o?.over !== false; // (no answer: as until now)
+          if (!real && o.on) missed = ` The real mouse pointer was over ${o.on} instead.`;
         } catch {
           /* fall back to events only */
         }
       }
       if (!real) await pg(api, `window.__ocmB.hover(${T(args)})`);
-      actNote = real ? 'Hovered with a real mouse pointer (CSS :hover applies).' : 'Hovered by script events (CSS :hover does not apply this way).';
+      actNote = real ? 'Hovered with a real mouse pointer (CSS :hover applies).' : `Hovered by script events (CSS :hover does not apply this way).${missed}`;
       await sleep(400);
     } else if (action === 'focus' || action === 'scroll_into_view') {
       await pg(api, `window.__ocmB.${action === 'focus' ? 'focus' : 'reveal'}(${T(args)})`);
@@ -1389,8 +1483,7 @@ async function runAction(args, ctx, S, api, N) {
     } else if (action === 'mouse') {
       const kind = String(args.kind || 'click');
       if (kind === 'click' && api.tap) {
-        await api.tap({ x: Number(args.x) || 0, y: Number(args.y) || 0, vw: (await pageDims(api))?.w || 0 });
-        actNote = 'Tapped with a real touch.';
+        actNote = await mouseClick(api, Number(args.x) || 0, Number(args.y) || 0);
       } else await pg(api, `window.__ocmB.mouse(${Number(args.x) || 0},${Number(args.y) || 0},${JSON.stringify(kind)})`);
       if (kind === 'click') actNote = [actNote, await settleNav(api, 500, S)].filter(Boolean).join('\n');
       else await settle(api, 500);
@@ -1638,7 +1731,7 @@ async function runAction(args, ctx, S, api, N) {
       {
         const cb = await contentBottom(api);
         // a full capture, or a screen this phone could only draw from the top: the picture starts at the top of the page
-        const fromTop = args.full_page || shot.method === 'viewport-unscrolled' ? cb?.b : cb ? cb.b - (cb.sy || 0) : 0;
+        const fromTop = args.full_page || shot.method === 'viewport-unscrolled' ? cb?.b : cb ? cb.b - (cb.sy || 0) - (shot.top || 0) : 0;
         const cut = cb?.w ? await cropToContent(bytes, shot.height, Math.ceil(fromTop * pxPerCss(shot, cb.w))) : null;
         if (cut) {
           capNote = [capNote, `the page's content ends above the bottom of the screen: the picture is cut there (the screen is ${shot.height}px tall)`].filter(Boolean).join('; ');
@@ -1651,7 +1744,7 @@ async function runAction(args, ctx, S, api, N) {
       const saved = ctx.saveShot ? ctx.saveShot(bytes) : '';
       const images = tiles.map((u, i) => ({ path: `browser${tiles.length > 1 ? ` (part ${i + 1} of ${tiles.length})` : ''}`, url: u }));
       const snap = await run(api, 'window.__ocmB.snapshot()');
-      const where = saved ? ` Saved as ${saved} (${shot.width}×${shot.height}px${tiles.length > 1 ? `, the whole picture in this one file – shown to you in ${tiles.length} parts` : ''}).` : '';
+      const where = saved ? ` Saved as ${saved} (${shot.width}×${shot.height}px${shot.cssAcross ? `, showing ${shot.cssAcross} CSS px across` : ''}${tiles.length > 1 ? `, the whole picture in this one file – shown to you in ${tiles.length} parts` : ''}).` : '';
       if (args.full_page && snap.pageHeight > snap.viewHeight * 1.5 && !shot.tall) snap.note = 'Note: this page scrolls inside itself, so the full-page screenshot may show only the visible screen. Use scroll and screenshot again, or read with full:true.';
       if (!ctx.vision) {
         if (!ctx.describeImages) throw new Error("This model can't see images and no vision model is available.");

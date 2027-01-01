@@ -14,7 +14,7 @@ vi.mock('@capacitor/core', async (orig) => {
     await page.step();
     return r();
   };
-  return { ...real, Capacitor: { ...real.Capacitor, isNativePlatform: () => true, getPlatform: () => 'web', isPluginAvailable: () => false }, registerPlugin: (n) => (n === 'SecureStore' ? { get: step(secureStore(H.box).get), set: step(secureStore(H.box).set) } : new Proxy({}, { get: () => async () => ({}) })) };
+  return { ...real, Capacitor: { ...real.Capacitor, isNativePlatform: () => true, getPlatform: () => 'web', isPluginAvailable: () => false }, registerPlugin: (n) => (n === 'SecureStore' ? { get: step(secureStore(H.box).get), last: secureStore(H.box).last, set: step(secureStore(H.box).set) } : new Proxy({}, { get: () => async () => ({}) })) };
 });
 
 const never = new Promise(() => {});
@@ -201,5 +201,56 @@ it('no key is lost, whatever fails and whenever it is closed', async () => {
     await Promise.race([run(i, log), new Promise((_, rej) => wait(() => rej(new Error(`run ${i} hangs\n${log.join('\n')}`)), 2000))]).catch((e) => failed.push(e.message.length > 9000 ? e.message.slice(0, 9000) : e.message));
   }
   if (process.env.MODEL_RUNS) console.log(`${failed.length} of ${runs} failed\n` + failed.slice(0, 4).join('\n\n'));
+  expect(failed.slice(0, 1).join()).toBe('');
+}, 600000);
+
+/** Decision 771: only this – a few starts, each with some of Android's keys away, and one key typed at each. The last one typed counts, whatever could be read when. */
+async function order(seed) {
+  const r = rnd(seed);
+  dbName = '-order' + seed;
+  H.box = keyBox();
+  const ls = new Map();
+  globalThis.localStorage = { getItem: (k) => ls.get(k) ?? null, setItem: (k, v) => void ls.set(k, String(v)), removeItem: (k) => void ls.delete(k) };
+  const log = [];
+  let want = {};
+  let S;
+  const start = async () => {
+    newProcess(H.box);
+    H.page = newPage();
+    vi.resetModules();
+    S = await import('../../src/store.js');
+    return S.initSettings();
+  };
+  const starts = 4 + Math.floor(r() * 7);
+  const often = r() < 0.5 ? 1 : 0.4;
+  for (let i = 0; i < starts; i++) {
+    const away = new Map();
+    const refuses = i && r() < 0.15;
+    H.box.can = (by, how) => (refuses && how !== 'get' ? 'throws' : (away.has(by) || away.set(by, i && r() < 0.55 ? 'none' : 'ok'), away.get(by)));
+    let s = await start();
+    log.push(`start ${i + 1} has ${JSON.stringify(keysIn(s))} away ${JSON.stringify([...away])}${refuses ? ' refuses' : ''}`);
+    if (r() < 0.5) await S.saveSettings((s = { ...s, language: String(i) }));
+    for (const k of i ? [['exaKey', 'p:a', 'm:b'][Math.floor(r() * 3)]] : ['exaKey', 'p:a', 'm:b']) {
+      if (i && r() > often) continue;
+      s = withKey(s, k, (want[k] = `${k}=${i}`));
+      await S.saveSettings(s);
+      log.push(`  ${want[k]}`);
+    }
+    H.page.kill();
+  }
+  H.box.can = () => 'ok';
+  const s = await start();
+  await S.saveSettings(s);
+  const has = Object.fromEntries(Object.entries(keysIn(s)).filter(([, v]) => v));
+  H.page.kill();
+  if (Object.keys(want).some((k) => has[k] !== want[k])) throw new Error(`run ${seed}: ${JSON.stringify(has)}, not ${JSON.stringify(want)}\n${log.join('\n')}`);
+}
+
+it('of the keys that come back, the last one typed counts (771)', async () => {
+  const runs = Number(process.env.MODEL_RUNS) || 150;
+  const from = Number(process.env.MODEL_FROM) || 1;
+  const failed = [];
+  for (let i = from; i < from + runs; i++) await order(i).catch((e) => failed.push(e.message));
+  if (process.env.MODEL_RUNS) console.log(`${failed.length} of ${runs} failed (order)\n` + failed.slice(0, 2).join('\n\n'));
   expect(failed.slice(0, 1).join()).toBe('');
 }, 600000);

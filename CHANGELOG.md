@@ -2,6 +2,18 @@
 
 The newest version is at the top. Install it from the [latest release](https://github.com/amon28/chronicle-harness/releases/tag/latest): it goes over the version you have, and your chats stay. The build number is in Settings, under App updates. Some older versions have no number here, because it was not written down.
 
+## 1 January 2027
+
+**Fixed**
+- **The keyboard no longer opens by itself while an agent uses the browser.** What you are typing stays in your message, and no letter goes to the agent's page.
+- **An agent's taps land in the right place while you type.** With your keyboard open, its taps and screenshots of a web page were too low by about the keyboard's height. And when a tap does miss, or Android gives it to a button right beside the words that were meant, that other thing is not pressed, and the agent is told what it would have hit.
+- **A changed API key stays changed.** In a very rare case, when Android did not give the app its saved keys at several starts in a row, an older key could come back in place of a newer one.
+- **The preview of a web page an agent made** works again when the app cannot open the page in the usual way. Before, it only said “No page is open”.
+
+**Good to know**
+- On a part of a web page that comes from another site, the app cannot see where an agent's tap lands. A miss there cannot be stopped.
+- Only tested on a computer so far: the repair of the saved keys. Android's key store cannot be made to fail on a real phone.
+
 ## 30 December 2026 · build 523595
 
 **New**

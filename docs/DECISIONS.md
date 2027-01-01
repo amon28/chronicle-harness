@@ -10558,7 +10558,7 @@ An item that fails stays ticked, so it can be tried again. A new **↻ Measure a
 
 ## 545. A shut folder shows its chats' marks; a dot on the Chats / Roleplay tab; what to write between tool calls
 
-**Asked (2 screenshots: Muse Ember 1.1 as Remielle, "Got one thread open, Proxy~ *leans over your shoulder* – let me read a few more…" before each Browser / Read file step):** "when a chat replied but it is in a folder there is no circle. muse ember still has the problem. The only model that talks after every tool call. Not sure if other harness is like this with ember"
+**Asked (2 screenshots: Muse Ember 1.1, a line like "One page is open. Let me read a few more…" before each Browser / Read file step):** "when a chat replied but it is in a folder there is no circle. muse ember still has the problem. The only model that talks after every tool call. Not sure if other harness is like this with ember"
 
 **Found:**
 - A shut folder's header showed only its name and count. A chat inside that replied, asked or was writing had its mark on its own row, and that row isn't drawn while the folder is shut. So the dot on ☰ led to a list with no mark in it.
@@ -15183,6 +15183,93 @@ A file that holds a saved key or the token is shown to the model with `[key …]
 **Known, left:** Rewind puts back only the words, left so on the owner's word. ✎ on another message while an edit is open still ends the first edit without asking. A file attached to an edit is not kept when the app is killed before you change its words. A run started from outside by automation (Tasker) closes open editors without asking: nobody may be there to answer. Something shared to a character while an editor asks: “Keep editing” shows the usual share sheet over it, so it is not lost; when two things are shared that way one after the other, “Discard” to the second closes the first one's sheet. A drawn portrait can count as a change of its editor, so that a link asks although you typed nothing. ✎ tapped again while the edit is being sent (translated) leaves the old words in the box.
 
 **Not tested:** a phone; real providers, models, engines, microphone and speaker.
+
+## 769. A hidden page of the browser tool opened the phone's keyboard (round 11)
+
+**Asked:** The keyboard sometimes opens by itself while an agent uses the browser. A hidden page must never open or close it, never take the focus, and get no letter of yours; it must still get real taps and keys; on your screen the keyboard works as usual.
+
+**Checked first (Android's and Chromium's code):** the suspicion was right. The hidden page sits in the same window as the chat, 20,000 pixels to the left. A real tap on a text field makes WebView ask Android for the focus and then for the keyboard. More ways did harm:
+- the focus alone: typed letters went to the hidden page, with or without a keyboard;
+- a tap on a list, a date or a colour field opened Android's own window over your screen, which closes your keyboard;
+- an arrow key or Tab that the page had no use for: WebView gave the focus to the view next to it, which is the chat's.
+
+**Now** (`AgentPage.java`):
+- The hidden page is refused Android's focus, an input connection and the way to the view next to it; the place it sits in lets nothing inside have the focus.
+- The page itself is told that it has the focus. Without that it would fire no focus events, and could not write its clipboard. Android's keyboard is not told. Of several tabs only the one in use has it, and it is told again after another page has loaded.
+- Lists, dates and colours open nothing while the page is hidden; the page hears that nothing was picked. The assistant sets such fields with `select` and `type`. On a tablet a list is another kind of window; closed as well (found in review).
+- On your screen all of this is off. When you leave the page, its keyboard closes, and what had the focus before has it again.
+- WebView up to 91 (2021) closes the app itself when a colour field finds no window to open in. The emulator showed it with WebView 83; the review found that 91 does so too. There, and only for colour fields, the window opens as before.
+- A question box or a file picker of a hidden tab, while another tab is on your screen, is answered as on a hidden page.
+
+**How it was checked:** the emulator test (`scripts/kbtest/`): Android 11 (WebView 83) and Android 16 (WebView 133), with Google's keyboard, the app's real Java and a small page in the chat's place. Fifteen ways to use a hidden page (14 on WebView 83), each with the keyboard closed and while letters are typed; then the page on screen, and hidden again; lists, dates and taps on a tablet's screen too.
+- The code before: 42 and 52 checks fail. The keyboard opens, letters are missing in the chat's field ("ab" of "abcdef"), and some of them are in the page.
+- The code now: all pass (135 and 142).
+- Unit tests read the Java so that nobody makes a page that takes the focus again. Java, browser unit and browser end-to-end tests pass. Reviewed twice; three faults found and repaired (tablet lists, question boxes of hidden tabs, colour fields on WebView 91).
+
+**On the phone** (Android 15): passes. **Not checked:** other keyboards than Google's, the whole app's page together with this (too slow in the emulator here).
+
+**Seen on the way:** the page preview's second way did not work; see 770.
+
+## 770. The page preview's second way never drew anything (round 11)
+
+When the workspace cannot be served, `preview_page` draws the page as one document (`renderHtml`). Since 15 November (180) only `open` made a page in the browser's list. So the drawn page was in no list: the next step said "No page is open", the preview failed, and nobody closed that page. Now a page drawn from HTML counts as well. A look or a tap still makes none.
+
+**Tests:** `BrowserRouteTest` (Java) failed before and passes now. The emulator test of 769 draws a page, reads it, takes its picture and closes it.
+
+## 771. An older API key could take the place of a newer one (round 11)
+
+**Found by** a random Java test (`nothingSavedIsEverLost`) that failed once in many runs. Its steps hung on the clock, so it took another way now and then. It was not only the test:
+
+- **An older key over a newer one.** Android cannot always read your saved keys. What it could not read waits, and is put together with the others later (767): what was missing was filled in. With three texts, and the one in the middle unreadable for longest, the oldest one's key filled the gap. When the newer one could be read, the gap was closed already, and the newer key was dropped for good. It takes two starts without Android's key store, one after the other, and one that gets only a part of it.
+- **Two keys with one name.** Each new key in Android's key store was named after the time. Two with the same time are one: the second takes the first one's place, and what that one encrypted can never be read again. On a phone that needs a clock set back to the very millisecond.
+
+**Now:** each key gets a number when it is typed or restored: one more than the last (`at`, inside the encrypted text). Of two keys for the same place, the higher number counts, always. The plugin keeps the last number (`last`) in the same file and the same write as the texts, not encrypted: it must be there at just those starts that cannot read them. It says nothing about a key. When the key store refuses a save and the keys go with the settings, their numbers go along (`keysAt`), and the plugin keeps the last number then too. A key from before 771 has none: the present one counts, as until now; one that fills a gap counts less than any with a number. Keys typed while your settings could not be read (760) get theirs when they are taken over: yours count. A new key in the key store gets a random name.
+
+**Tried first, and not kept**, both after a review: (1) the time each key was typed: with the phone's clock behind, the key you just typed could be lost for good. (2) a mark on a key that only filled a gap: with an older key inside a text that itself waited, the older one came back in 2 of 600 random runs.
+
+**Tests:** the Java test goes the same way each time now, and a key that is replaced is really lost in it, as on Android: three tests failed before. With names of their own but the old rule, 30,000 runs still found the first fault. `keptkeys767.test.js` has the sequences themselves: 4 of them fail with the old code, and the reviews' own ones for the two repairs that were not kept. `keysmodel767.test.js` has a second random test, only for the order, with refused saves in it: with the old rule about 1 run of 20 failed, now none.
+
+**Known, and left** (each needs several bad starts in a row; the last two ended the same way before 771):
+- an app version from before 771 put over this one in between: a key typed there has no number, and an older one with a number may count more;
+- an update while two or more texts from before 771 already wait: neither has a number, so the one that can be read first stays;
+- a start that cannot read the settings, but shows an older main key that filled a gap: it is saved beside yours, and may be taken over as if typed.
+
+**Third review:** no new fault; 0 of 2,950 random runs, also with the app closed at any step.
+
+**Not tested:** the key store of a real phone failing this way. It cannot be made to.
+
+## 772. With your keyboard open, the agent's taps and pictures of a hidden page were too low (round 11)
+
+**Asked** (seen on the phone, 525766 and 523595): with your keyboard open, a tap of the agent at 100,40 came to 343, and a click on the password field hit the date field; pictures were shifted too. With the keyboard closed 5 of 5 were right.
+
+**Checked first:** the guess was right, and there is a second cause. Since version 140 WebView takes two things off the part of a page that shows (the "visual viewport"): what the keyboard covers, and what of the page lies below the app's window. Scrolling a field into view then moves that part. Taps and pictures were counted from the page's window, as if nothing was moved. The second cause does it without a keyboard too, when the page is taller than the app's window.
+
+**Now:**
+- A hidden page is told that there is no keyboard, no bar and no camera hole (`AgentPage.java`), and it sits so far above the window that no page reaches its lower end. On your screen it hears the truth, also when the keyboard is already open.
+- Right before a tap, mouse move or picture the page is asked where the part that shows begins (`src/tapspot.js`, `PageView.java`). A point outside that part is brought into it first; the page's own scroll stays. So it is right for a page that is zoomed in, or wider than the screen, too. A zoomed page is photographed whole at its normal size.
+- A page that does not say within 4 seconds where the point is, is not tapped. Nor is a page that loaded just before the touch: what was meant is not on it.
+- **A tap is judged by where it arrives** (`arm` in `src/pagescript.js`). Within 3 px, or up to 12 px on the very thing that was meant, it counts. Anywhere else it is stopped before the page gets it, and the tool says what it would have hit, and where. This holds for the second try too, and in frames of the same site and web components. A frame of another site cannot be watched: if no touch came to the page and there is such a frame, there is no second tap.
+- Once a tap has begun on the right thing it is never repeated, even if no click follows. Before, a button that is made anew when touched, or whose words take no touch, was pressed three times.
+- **A finger is wide.** When a touch comes to plain words, Android gives its click to a button a few px away (the emulator: touch at 200,200, click at 200,206). When the agent clicks an element, that click is held back, the element gets one click from script, and the tool says so. If the page already changed the element at the touch, it gets none. Its own label, tick box or button is no stranger; a Delete button inside a card that was meant is one. A tap at a point (`mouse`) is left as it is for your own finger, and the tool names the button.
+- The check ends after every action, and after 3 seconds at the latest, so it never holds back your own finger. If your finger is on the page first, the tap waits for it and is looked at anew.
+
+**Tests:** the emulator test with the app's own tool (`scripts/kbtest`, `points`) and a real keyboard: the code before fails on WebView 145 as on the phone (100,40 came to 385; with the keyboard closed to 82). `tapspot772.spec.js` sends taps to the wrong place on purpose. `PageViewTest` has the numbers from the phone.
+
+**Found in review and repaired** (four looks, 31 points; each has a test in `tapspot772.spec.js` if it can be had without a phone). The ones worth knowing:
+- The check judged by the element at first. Touches far off on a large element counted as right, and a page that draws itself anew every moment had its right taps stopped. Now the place decides.
+- It could stay on after a tap that was refused, and then held back your own finger.
+- It did not look into frames and web components, so a miss there was pressed twice.
+- Then, in the repairs: a frame with padding or drawn smaller was worked out wrongly; a page busy for over 3 seconds was pressed twice; a page that loaded just before the touch got the touch.
+- In the third look: the click of a wide finger still reached a button inside the card that was meant, one half of a double click, and a button beside words that the page makes anew at the touch.
+- In the fourth: that repair was too strict. The click by script began at the outer element, so a button inside it, a list row that is listened to higher up, or an svg icon got nothing. It now begins where the finger was, also in the older click by script after two misses.
+
+**On the phone** (Android 15): fields, a screenshot and a page on the screen pass, all with the keyboard open.
+
+**Known, and left:**
+- A page that listens on its whole window before anything else can hear the start of a touch that missed. The click is stopped there too, so only a page that acts on the bare start of a touch notices it.
+- A tap that was right but whose click never came is not repeated. The tool says so, and the agent looks first.
+- A click that is held back becomes one from script, where the clipboard or a popup may refuse. This can also meet a button made of plain elements (`role=button`) with a tooltip on its words.
+- Inside a frame of another site nobody can see where a tap arrives. It is aimed like the others.
 
 ## 729. What tonight's changes do together: sending, stopping and storing at the same moment
 

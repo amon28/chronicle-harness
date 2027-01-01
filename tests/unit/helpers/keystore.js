@@ -1,6 +1,6 @@
 // SecureStorePlugin.java and Android's key store, for tests (decision 767): the same steps, call by call. It outlives the page.
 // box.can(alias, 'get' | 'set'): 'ok', 'none' (longer than the plugin waits), or 'throws'; box.sets: writes to the file, by name.
-export const keyBox = () => ({ file: new Map(), aliases: new Set(), made: 0, sets: [], can: () => 'ok', known: new Set(), given: new Set() });
+export const keyBox = () => ({ last: 0, file: new Map(), aliases: new Set(), made: 0, sets: [], can: () => 'ok', known: new Set(), given: new Set() });
 /** The app's process begins anew: what the plugin had in memory is gone. */
 export const newProcess = (box) => Object.assign(box, { known: new Set(), given: new Set() });
 const FIRST = 'ocm_secrets_v1';
@@ -27,7 +27,11 @@ export const secureStore = (box) => ({
       }
     return { value, ...(kept.length && { kept }) };
   },
-  async set({ name, value, merged, into }) {
+  async last() {
+    return { n: box.last };
+  },
+  async set({ name, value, merged, into, n = 0 }) {
+    box.last = Math.max(box.last, n);
     if (value == null) {
       const lost = [...(box.known.has(name) || !box.file.has(name) ? [] : [box.file.get(name)]), ...(box.file.get(name + ':kept') || []).filter((t) => !box.given.has(t))];
       if (into && lost.length) box.file.set(into + ':kept', [...lost, ...(box.file.get(into + ':kept') || [])]);

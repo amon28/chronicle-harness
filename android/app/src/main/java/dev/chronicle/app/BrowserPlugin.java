@@ -66,6 +66,8 @@ public class BrowserPlugin extends Plugin {
         volatile long lastUsed;
         PluginCall pendingShow;
         LinearLayout overlay;
+        /** What had the focus when the page came on your screen: it has it again afterwards. */
+        View hadFocus;
         /**
          * Every window of this browser, the page first: a window the page opens (window.open, a target=_blank link,
          * a "Sign in with Google" popup) is a tab of its own, linked to its opener (window.opener), hidden or on screen.
@@ -183,8 +185,8 @@ public class BrowserPlugin extends Plugin {
     private Sess sess(PluginCall call) {
         String id = call.getString("id", "main");
         Sess x = sessions.get(id);
-        if (x == null && !"open".equals(call.getMethodName())) {
-            // only opening a page makes (and makes room for) a session: an eval, a tap or a download for a chat whose
+        if (x == null && !"open".equals(call.getMethodName()) && !"renderHtml".equals(call.getMethodName())) {
+            // only opening a page, or drawing one from HTML (770), makes (and makes room for) a session: an eval, a tap or a download for a chat whose
             // page is gone must not close another chat's page – it gets an empty one ("No page is open")
             return new Sess();
         }
@@ -218,11 +220,11 @@ public class BrowserPlugin extends Plugin {
             s.web = makeWeb(s, a);
             s.tabs.add(s.web);
             s.rest = new BrowserRest(restingOf(s), restOn);
-            s.holder = new FrameLayout(a);
+            s.holder = AgentPage.holder(a);
             ViewGroup root = a.findViewById(android.R.id.content);
             s.holder.addView(s.web, new FrameLayout.LayoutParams(s.widthPx, s.heightPx));
-            s.holder.setTranslationX(-20000f); // off-screen, but still laid out so it can be drawn
             root.addView(s.holder, new FrameLayout.LayoutParams(s.widthPx, s.heightPx));
+            focusPage(s.web, true);
         } else {
             sizeWeb(s, s.heightPx);
         }
@@ -234,10 +236,21 @@ public class BrowserPlugin extends Plugin {
         s.web.getSettings().setUseWideViewPort(!mobile);
     }
 
+    /** Decision 769: which hidden page has the focus, as far as the pages know. Android's own stays where it is. */
+    private static void focusPage(WebView w, boolean on) {
+        if (w instanceof AgentPage) ((AgentPage) w).focusPage(on);
+    }
+
+    private android.view.inputmethod.InputMethodManager keyboard() {
+        return (android.view.inputmethod.InputMethodManager) getContext().getSystemService(android.content.Context.INPUT_METHOD_SERVICE);
+    }
+
     /** A browser window with everything the assistant's page has: its settings, protections, dialogs and file picker. */
     @SuppressLint("SetJavaScriptEnabled")
     private WebView makeWeb(final Sess s, Activity a) {
-        final WebView w = new WebView(a);
+        final WebView[] self = new WebView[1];
+        final AgentPage w = new AgentPage(a, () -> s.overlay != null && self[0].getParent() == s.overlay);
+        self[0] = w;
         WebSettings ws = w.getSettings();
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
@@ -329,28 +342,28 @@ public class BrowserPlugin extends Plugin {
             // (watching, handoff) Android's normal box is shown.
             @Override
             public boolean onJsAlert(WebView v, String url, String message, android.webkit.JsResult r) {
-                if (s.overlay != null) return false;
+                if (!w.hidden()) return false;
                 r.confirm();
                 return true;
             }
 
             @Override
             public boolean onJsConfirm(WebView v, String url, String message, android.webkit.JsResult r) {
-                if (s.overlay != null) return false;
+                if (!w.hidden()) return false;
                 r.confirm();
                 return true;
             }
 
             @Override
             public boolean onJsPrompt(WebView v, String url, String message, String def, android.webkit.JsPromptResult r) {
-                if (s.overlay != null) return false;
+                if (!w.hidden()) return false;
                 r.confirm(def == null ? "" : def);
                 return true;
             }
 
             @Override
             public boolean onJsBeforeUnload(WebView v, String url, String message, android.webkit.JsResult r) {
-                if (s.overlay != null) return false;
+                if (!w.hidden()) return false;
                 r.confirm();
                 return true;
             }
@@ -359,7 +372,7 @@ public class BrowserPlugin extends Plugin {
             public boolean onShowFileChooser(WebView v, android.webkit.ValueCallback<android.net.Uri[]> cb, FileChooserParams p) {
                 String[] types = p.getAcceptTypes();
                 String accept = types == null ? "" : android.text.TextUtils.join(",", types);
-                if (s.overlay == null || pickLauncher == null) {
+                if (w.hidden() || pickLauncher == null) {
                     // the assistant is driving: it attaches workspace files with action "upload" instead
                     s.chooserAsked = accept.isEmpty() ? "any file" : accept;
                     cb.onReceiveValue(null);
@@ -459,6 +472,12 @@ public class BrowserPlugin extends Plugin {
                 return null;
             }
 
+            // a key the hidden page has no use for is not passed on to the app (Android makes others of some: Back, Search)
+            @Override
+            public void onUnhandledKeyEvent(WebView v, android.view.KeyEvent e) {
+                if (!((AgentPage) v).hidden()) super.onUnhandledKeyEvent(v, e);
+            }
+
             // what is left of the ads on the page (empty boxes, "Advertisement" labels): hidden by the lists' CSS
             @Override
             public void onPageCommitVisible(WebView v, String url) {
@@ -470,6 +489,7 @@ public class BrowserPlugin extends Plugin {
 
             @Override
             public void onPageStarted(WebView v, String url, Bitmap icon) {
+                ((AgentPage) v).keepFocus();
                 s.mainHost = hostOf(url) == null ? "" : hostOf(url);
                 s.pageHosts.put(v, s.mainHost);
                 if (s.loopback && isLoopback(s.mainHost)) s.localPorts.add(portOf(android.net.Uri.parse(url)));
@@ -493,6 +513,7 @@ public class BrowserPlugin extends Plugin {
 
             @Override
             public void onPageFinished(WebView v, String url) {
+                ((AgentPage) v).keepFocus();
                 if (v == s.web) finishOpen(s, null);
             }
 
@@ -1449,7 +1470,8 @@ public class BrowserPlugin extends Plugin {
 
     /**
      * A real tap: a touch the page cannot tell from a finger (isTrusted, and it gives the page user activation, so
-     * clipboard writes, fullscreen, popups and audio work). x, y are CSS pixels of the viewport; vw is innerWidth.
+     * clipboard writes, fullscreen, popups and audio work). x, y are CSS pixels of the viewport; vw is innerWidth;
+     * spot: asked of the page right before, where the part of it that shows begins (src/tapspot.js).
      */
     @PluginMethod
     public void tap(final PluginCall call) {
@@ -1464,66 +1486,115 @@ public class BrowserPlugin extends Plugin {
                 return;
             }
             awake(s);
-            // the scale the page is drawn at, as for screenshots (decision 477: width / innerWidth was off on a page wider
-            // than the window – the tap landed up and to the left)
-            final float sc = drawScale(s);
-            final float k = sc > 0 ? sc : vw > 0 ? (float) (s.web.getWidth() / vw) : s.web.getResources().getDisplayMetrics().density;
-            final float px = (float) (x * k), py = (float) (y * k);
-            if (px < 0 || py < 0 || px > s.web.getWidth() || py > s.web.getHeight()) {
-                call.reject("That point is outside the page view (" + Math.round(px) + "," + Math.round(py) + " in a " + s.web.getWidth() + "×" + s.web.getHeight() + " view)");
-                return;
-            }
-            if ("hover".equals(call.getString("kind", "tap"))) {
-                // a mouse pointer moving onto the point: Chromium sets :hover and sends pointerover/mouseover
-                long t0 = android.os.SystemClock.uptimeMillis();
-                for (int a : new int[] { android.view.MotionEvent.ACTION_HOVER_ENTER, android.view.MotionEvent.ACTION_HOVER_MOVE }) {
-                    android.view.MotionEvent.PointerProperties pp = new android.view.MotionEvent.PointerProperties();
-                    pp.id = 0;
-                    pp.toolType = android.view.MotionEvent.TOOL_TYPE_MOUSE;
-                    android.view.MotionEvent.PointerCoords pc = new android.view.MotionEvent.PointerCoords();
-                    pc.x = px;
-                    pc.y = py;
-                    android.view.MotionEvent ev = android.view.MotionEvent.obtain(t0, android.os.SystemClock.uptimeMillis(), a, 1, new android.view.MotionEvent.PointerProperties[] { pp }, new android.view.MotionEvent.PointerCoords[] { pc }, 0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_MOUSE, 0);
-                    s.web.dispatchGenericMotionEvent(ev);
-                    ev.recycle();
-                }
-                JSObject r = new JSObject();
-                r.put("ok", true);
-                call.resolve(r);
-                return;
-            }
-            tapAt(s, px, py, count, () -> {
-                JSObject r = new JSObject();
-                r.put("ok", true);
-                r.put("x", px);
-                r.put("y", py);
-                call.resolve(r);
-            });
+            askTouch(s, call, x, y, vw, count, android.os.SystemClock.uptimeMillis() + 15000);
         }));
+    }
+
+    /** Asks the page where the point is, then touches there: that page only, and not into a touch of the user's that began meanwhile. */
+    private void askTouch(final Sess s, final PluginCall call, final double x, final double y, final double vw, final int count, final long until) {
+        final WebView asked = s.web;
+        askPage(s, call.getString("spot", ""), 4000, at -> {
+            if (at == null) {
+                call.reject("The page is busy and did not say where that point is: it was not tapped");
+            } else if (at == PageView.GONE || s.web == null || s.web != asked) {
+                call.reject("Another page is there now: nothing on it was tapped. Read it again");
+            } else if (userBusy(s) && android.os.SystemClock.uptimeMillis() < until) {
+                asked.evaluateJavascript(call.getString("rest", "0"), null); // the finger on it is the user's: nothing is held back
+                whenUserIdle(s, until, () -> {
+                    if (s.web == null) call.reject("No page is open");
+                    else askTouch(s, call, x, y, vw, count, until);
+                });
+            } else {
+                touch(s, call, at, x, y, vw, count);
+            }
+        });
+    }
+
+    /** One question to the page about its view. Nothing asked: as if nothing was moved. No answer in time: null. */
+    private void askPage(final Sess s, final String js, final long ms, final java.util.function.Consumer<PageView> then) {
+        if (js == null || js.isEmpty()) {
+            then.accept(PageView.UNKNOWN);
+            return;
+        }
+        final boolean[] fired = { false };
+        final java.util.function.Consumer<PageView> go = v -> {
+            if (fired[0]) return;
+            fired[0] = true;
+            then.accept(v);
+        };
+        s.web.evaluateJavascript(js, v -> go.accept("null".equals(v) ? PageView.GONE : PageView.of(v)));
+        ui.postDelayed(() -> go.accept(null), ms);
+    }
+
+    private void touch(final Sess s, final PluginCall call, final PageView at, final double x, final double y, final double vw, final int count) {
+        if (s.web == null) {
+            call.reject("No page is open");
+            return;
+        }
+        // the scale the page is drawn at, as for screenshots (decision 477: width / innerWidth was off on a page wider
+        // than the window – the tap landed up and to the left)
+        final float sc = drawScale(s);
+        final float k = sc > 0 ? sc : vw > 0 ? (float) (s.web.getWidth() / vw) : s.web.getResources().getDisplayMetrics().density;
+        final float px = at.x(x, k), py = at.y(y, k);
+        if (px < 0 || py < 0 || px > s.web.getWidth() || py > s.web.getHeight()) {
+            call.reject("That point is outside the page view (" + Math.round(px) + "," + Math.round(py) + " in a " + s.web.getWidth() + "×" + s.web.getHeight() + " view)");
+            return;
+        }
+        if ("hover".equals(call.getString("kind", "tap"))) {
+            // a mouse pointer moving onto the point: Chromium sets :hover and sends pointerover/mouseover
+            long t0 = android.os.SystemClock.uptimeMillis();
+            for (int a : new int[] { android.view.MotionEvent.ACTION_HOVER_ENTER, android.view.MotionEvent.ACTION_HOVER_MOVE }) {
+                android.view.MotionEvent.PointerProperties pp = new android.view.MotionEvent.PointerProperties();
+                pp.id = 0;
+                pp.toolType = android.view.MotionEvent.TOOL_TYPE_MOUSE;
+                android.view.MotionEvent.PointerCoords pc = new android.view.MotionEvent.PointerCoords();
+                pc.x = px;
+                pc.y = py;
+                android.view.MotionEvent ev = android.view.MotionEvent.obtain(t0, android.os.SystemClock.uptimeMillis(), a, 1, new android.view.MotionEvent.PointerProperties[] { pp }, new android.view.MotionEvent.PointerCoords[] { pc }, 0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_MOUSE, 0);
+                s.web.dispatchGenericMotionEvent(ev);
+                ev.recycle();
+            }
+            JSObject r = new JSObject();
+            r.put("ok", true);
+            call.resolve(r);
+            return;
+        }
+        tapAt(s, s.web, px, py, count, () -> {
+            JSObject r = new JSObject();
+            r.put("ok", true);
+            r.put("x", px);
+            r.put("y", py);
+            call.resolve(r);
+        });
     }
 
     /** The assistant's tap waits while the user's finger is on the page on screen (they are closing a popup…), up to a limit. */
     private void whenUserIdle(final Sess s, final long until, final Runnable go) {
-        if (s.overlay != null && (s.userDown || android.os.SystemClock.uptimeMillis() - s.userTouchAt < 1500) && android.os.SystemClock.uptimeMillis() < until) {
+        if (userBusy(s) && android.os.SystemClock.uptimeMillis() < until) {
             ui.postDelayed(() -> whenUserIdle(s, until, go), 300);
             return;
         }
         go.run();
     }
 
-    private void tapAt(final Sess s, final float px, final float py, final int left, final Runnable done) {
+    private static boolean userBusy(Sess s) {
+        return s.overlay != null && (s.userDown || android.os.SystemClock.uptimeMillis() - s.userTouchAt < 1500);
+    }
+
+    /** On that page only: a tab that it opens with the first half of the touch does not get the second. */
+    private void tapAt(final Sess s, final WebView web, final float px, final float py, final int left, final Runnable done) {
         final long t0 = android.os.SystemClock.uptimeMillis();
         android.view.MotionEvent down = android.view.MotionEvent.obtain(t0, t0, android.view.MotionEvent.ACTION_DOWN, px, py, 0);
         down.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
         s.synthTouch = true;
         try {
-            s.web.dispatchTouchEvent(down);
+            web.dispatchTouchEvent(down);
         } finally {
             s.synthTouch = false;
         }
         down.recycle();
         ui.postDelayed(() -> {
-            if (s.web == null) {
+            if (s.web == null || !s.tabs.contains(web)) {
                 done.run();
                 return;
             }
@@ -1532,12 +1603,12 @@ public class BrowserPlugin extends Plugin {
             up.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
             s.synthTouch = true;
             try {
-                s.web.dispatchTouchEvent(up);
+                web.dispatchTouchEvent(up);
             } finally {
                 s.synthTouch = false;
             }
             up.recycle();
-            if (left > 1) ui.postDelayed(() -> tapAt(s, px, py, left - 1, done), 90);
+            if (left > 1 && s.web == web) ui.postDelayed(() -> tapAt(s, web, px, py, left - 1, done), 90);
             else ui.postDelayed(done, 60);
         }, 45);
     }
@@ -1557,42 +1628,60 @@ public class BrowserPlugin extends Plugin {
                 return;
             }
             awake(s);
-            final int vh = s.h(); // the window as it is drawn now (on the user's screen: the room it has there)
-            int h = vh;
-            int want = 0;
-            int across = s.w();
-            if (full) {
-                float d = s.web.getResources().getDisplayMetrics().density;
-                double vw = call.getDouble("vw", 0.0);
-                // CSS px → view px at the scale the WebView really draws at. Not width / innerWidth: a page wider than
-                // the window reports a wider innerWidth but is drawn at the normal scale (cut at the right edge), so
-                // that ratio made the picture too short and lost the bottom of wide pages.
-                float sc = drawScale(s);
-                double k = sc > 0 ? sc : (vw > 0 ? s.w() / vw : d);
-                int content = clipCss > 0 ? (int) Math.round(clipCss * k) : Math.round(s.web.getContentHeight() * (sc > 0 ? sc : d));
-                want = content;
-                h = Math.min(Math.max(vh, content), vh * 4);
-                // wide: how wide the document is (CSS px). A page wider than the window (a big table) was cut at the
-                // window's right edge; now the picture is as wide as the page (decision 614)
-                double wide = call.getDouble("wide", 0.0) * k;
-                if (wide > s.w() + 2 * k) across = (int) Math.min(Math.round(wide), s.w() * 5L);
-            }
-            final int fh = h, fwant = want, fw = across;
-            if (kick && s.overlay == null) { // (on screen it draws anyway, and must stay fast)
-                s.web.setLayerType(View.LAYER_TYPE_NONE, null);
-                s.web.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
-            }
-            // A tall picture, or the screen of a scrolled page: first the whole document drawn at the normal window
-            // size. This WebView draws from the top of the document whatever the scroll position (with whole-document
-            // drawing on), so nothing needs resizing: what the page measures never changes, and a scrolled screen is
-            // cut out of the drawing. Only if it does not paint below the window is the window stretched instead.
-            final int sy = s.web.getScrollY();
-            if ((full && (h > vh || fw > s.w())) || (!full && sy > 0)) {
-                afterPaint(s, kick ? 350 : 32, () -> captureDoc(s, call, full, fw, fh, fwant, sy, kick));
-                return;
-            }
-            resizeAndCapture(s, call, fh, fwant, kick, "viewport");
+            final WebView asked = s.web;
+            // (a page that is busy for a second is drawn as if nothing was moved; so is another one that came in front)
+            askPage(s, call.getString("window", ""), 1000, win -> picture(s, call, win == null || s.web != asked ? PageView.UNKNOWN : win, full, clipCss, kick));
         });
+    }
+
+    private void picture(final Sess s, final PluginCall call, final PageView win, final boolean full, final double clipCss, final boolean kick) {
+        if (s.web == null) {
+            call.reject("No page is open");
+            return;
+        }
+        final PageView.Cut now = cutOf(s, win);
+        final int vh = now.h; // the window as it is drawn now (on the user's screen: the room it has there)
+        int h = vh;
+        int want = 0;
+        int across = now.w;
+        if (full) {
+            float d = s.web.getResources().getDisplayMetrics().density;
+            double vw = call.getDouble("vw", 0.0);
+            // CSS px → view px at the scale the WebView really draws at. Not width / innerWidth: a page wider than
+            // the window reports a wider innerWidth but is drawn at the normal scale (cut at the right edge), so
+            // that ratio made the picture too short and lost the bottom of wide pages.
+            float sc = drawScale(s);
+            double k = sc > 0 ? sc : (vw > 0 ? s.w() / vw : d);
+            int content = clipCss > 0 ? (int) Math.round(clipCss * k) : Math.round(s.web.getContentHeight() * (sc > 0 ? sc : d));
+            want = content;
+            h = Math.min(Math.max(vh, content), vh * 4);
+            // wide: how wide the document is (CSS px). A page wider than the window (a big table) was cut at the
+            // window's right edge; now the picture is as wide as the page (decision 614)
+            double wide = call.getDouble("wide", 0.0) * k;
+            if (wide > now.w + 2 * k) across = (int) Math.min(Math.round(wide), now.w * 5L);
+        }
+        final int fh = h, fwant = want, fw = across;
+        if (kick && s.overlay == null) { // (on screen it draws anyway, and must stay fast)
+            s.web.setLayerType(View.LAYER_TYPE_NONE, null);
+            s.web.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+        }
+        // A tall picture, or the screen of a scrolled page: first the whole document drawn at the normal window
+        // size. This WebView draws from the top of the document whatever the scroll position (with whole-document
+        // drawing on), so nothing needs resizing: what the page measures never changes, and a scrolled screen is
+        // cut out of the drawing. Only if it does not paint below the window is the window stretched instead.
+        if (full ? h > vh || fw > now.w || now.z < 1f : !now.plain()) {
+            // (the window's place is looked at again once it is painted: a scroll may have been on its way)
+            afterPaint(s, kick ? 350 : 32, () -> {
+                if (s.web == null) call.reject("No page is open");
+                else captureDoc(s, call, full, fw, fh, fwant, cutOf(s, win), kick);
+            });
+            return;
+        }
+        resizeAndCapture(s, call, fh, fwant, kick, "viewport");
+    }
+
+    private static PageView.Cut cutOf(Sess s, PageView win) {
+        return win.cut(s.w(), s.h(), s.web.getScrollX(), s.web.getScrollY(), drawScale(s), s.web.getResources().getDisplayMetrics().density);
     }
 
     /** Run when what the page shows now has reached the view, plus a moment (or after a second whatever happens). */
@@ -1739,38 +1828,38 @@ public class BrowserPlugin extends Plugin {
         return empty * 50 < seen;
     }
 
-    private void captureDoc(final Sess s, final PluginCall call, final boolean full, final int across, final int h, final int want, final int sy, final boolean kick) {
-        if (s.web == null) {
-            call.reject("No page is open");
-            return;
-        }
+    private void captureDoc(final Sess s, final PluginCall call, final boolean full, final int pageW, final int h, final int want, final PageView.Cut cut, final boolean kick) {
         final int vw = s.w(), vh = s.h();
-        int tall = full ? h : sy + vh;
-        if (tall <= vh * 8) {
+        final int across = full ? pageW : cut.x + cut.w; // what is drawn, from the page's corner
+        int tall = full ? h : cut.y + cut.h;
+        if (tall <= vh * 8 / cut.z) {
             try {
                 // drawn straight at the size it is sent at: a tall desktop page at the phone's full density was
                 // hundreds of MB before it was scaled down
-                float k = outScale(s);
+                float k = outScale(s) * cut.z;
                 // a page wider than the window: at most 2600 px across and 24 million in all, or it would not fit in memory
                 if (across > vw) k = (float) Math.min(k, Math.min(2600.0 / across, Math.sqrt(24e6 / ((double) across * tall))));
                 Bitmap big = Bitmap.createBitmap(Math.round(across * k), Math.max(1, Math.round(tall * k)), Bitmap.Config.ARGB_8888);
                 Canvas cv = new Canvas(big);
                 cv.scale(k, k);
                 drawPage(s, cv);
-                if (paintedBelow(big, Math.round(vh * k))) {
+                boolean wide = across <= vw || paintedRight(big, Math.round(vw * k));
+                if (paintedBelow(big, Math.round(vh * k)) && (full || wide)) {
                     Bitmap out = big;
                     int drawn = across;
-                    if (across > vw && !paintedRight(big, Math.round(vw * k))) {
+                    if (!wide) {
                         // this WebView did not draw beyond its window: the part it did draw, and the caller says so
                         out = Bitmap.createBitmap(big, 0, 0, Math.round(vw * k), big.getHeight());
                         big.recycle();
                         drawn = vw;
                     }
                     if (!full) {
-                        out = Bitmap.createBitmap(big, 0, Math.round(sy * k), big.getWidth(), Math.min(big.getHeight() - Math.round(sy * k), Math.round(vh * k)));
-                        big.recycle();
+                        int x = Math.round(cut.x * k), y = Math.round(cut.y * k);
+                        out = Bitmap.createBitmap(big, x, y, Math.min(big.getWidth() - x, Math.round(cut.w * k)), Math.min(big.getHeight() - y, Math.round(cut.h * k)));
+                        if (out != big) big.recycle();
+                        drawn = cut.w;
                     }
-                    deliver(s, call, out, drawn, full ? h : vh, want, full ? "document" : "document-scrolled");
+                    deliver(s, call, out, drawn, full ? h : cut.h, want, full ? "document" : "document-scrolled", cut);
                     return;
                 }
                 big.recycle();
@@ -1832,17 +1921,17 @@ public class BrowserPlugin extends Plugin {
                 s.web.layout(0, 0, s.widthPx, s.heightPx);
             }
         }
-        deliver(s, call, bmp, s.w(), h, want, method);
+        deliver(s, call, bmp, s.w(), h, want, method, null);
     }
 
     /** Pictures are checked, scaled and turned into JPEG here, one at a time – not on the UI thread, which must stay free for the user's finger. */
     private final java.util.concurrent.ExecutorService shots = java.util.concurrent.Executors.newSingleThreadExecutor();
 
-    /** A drawn picture to the caller: blank check, unpainted black bottom cut off, wide pages scaled, JPEG. across: how many view px wide the drawn part is. */
-    private void deliver(final Sess s, final PluginCall call, final Bitmap drawn, final int across, final int h, final int want, final String method) {
+    /** A drawn picture to the caller: blank check, unpainted black bottom cut off, wide pages scaled, JPEG. across: how many view px wide the drawn part is. cut: what of the page (null: the view as it is). */
+    private void deliver(final Sess s, final PluginCall call, final Bitmap drawn, final int across, final int h, final int want, final String method, final PageView.Cut cut) {
         // what only the view can say is read here, on the UI thread; the rest (every pixel is looked at, a multi-megapixel
         // JPEG is made, then base64) took hundreds of ms of it per screenshot – while the user watched, taps were late
-        final int viewW = s.w(), viewH = s.h();
+        final int viewW = cut != null ? cut.w : s.w(), viewH = cut != null ? cut.h : s.h();
         final float outK = outScale(s), sc = drawScale(s);
         final Runnable work = () -> {
             Bitmap bmp = drawn;
@@ -1856,14 +1945,14 @@ public class BrowserPlugin extends Plugin {
                 // the picture may already be drawn at its output size (captureDoc): measure in its own px
                 float pre = (float) bmp.getWidth() / across;
                 int hp = bmp.getHeight(), screenP = Math.round(viewH * pre);
-                if (!blank && hp > screenP) {
+                if (!blank && h > viewH && hp > screenP) {
                     int t = blackTail(bmp);
                     int top = bmp.getPixel(bmp.getWidth() / 2, 1) & 0xffffff;
                     if (t >= screenP / 8 && t < hp && top != 0) {
                         tail = Math.round(t / pre); // in view px, like the rest below
-                        Bitmap cut = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), hp - t);
+                        Bitmap shorter = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), hp - t);
                         bmp.recycle();
-                        bmp = cut;
+                        bmp = shorter;
                     }
                 }
                 // a wide (desktop) page: at most 2 px per CSS px. The phone's own density (3.25 here) made a 1280-wide
@@ -1888,6 +1977,10 @@ public class BrowserPlugin extends Plugin {
                 r.put("blackTail", Math.round(tail * scaleOut));
                 r.put("cut", want > h ? want - h : 0);
                 r.put("method", method);
+                if (cut != null && "document-scrolled".equals(method)) {
+                    r.put("left", cut.left);
+                    r.put("top", cut.top);
+                }
                 // how to read the picture: px per CSS px, and how many CSS px wide the window shows
                 if (sc > 0) {
                     r.put("pxPerCss", sc * scaleOut);
@@ -1975,6 +2068,7 @@ public class BrowserPlugin extends Plugin {
                 bar.addView(done);
             }
             s.overlay.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            s.hadFocus = a.getCurrentFocus();
             s.holder.removeView(s.web);
             s.overlay.addView(s.web, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
             root.addView(s.overlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -2082,12 +2176,15 @@ public class BrowserPlugin extends Plugin {
             w.setVisibility(View.VISIBLE);
             w.setLayerType(View.LAYER_TYPE_NONE, null);
             s.overlay.addView(w, at, lp);
+            focusPage(old, false);
             w.requestFocus();
         } else {
             if (old != null) old.setVisibility(View.INVISIBLE);
             if (w.getParent() == null) s.holder.addView(w, new FrameLayout.LayoutParams(s.widthPx, s.heightPx));
             w.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
             w.setVisibility(View.VISIBLE);
+            if (old != null) focusPage(old, false);
+            focusPage(w, true);
         }
         s.web = w;
         awake(s);
@@ -2445,6 +2542,14 @@ public class BrowserPlugin extends Plugin {
         s.userDown = false;
         // every step by itself: whatever state the page is in, the screen must go away
         LinearLayout ov = s.overlay;
+        View before = s.hadFocus;
+        s.hadFocus = null;
+        boolean had = ov != null && ov.hasFocus();
+        try {
+            // the keyboard that is open for the page goes with it
+            if (ov != null && s.web != null && s.web.getParent() == ov && keyboard().isActive(s.web)) keyboard().hideSoftInputFromWindow(s.web.getWindowToken(), 0);
+        } catch (Exception ignored) {
+        }
         s.overlay = null;
         try {
             if (ov != null && s.web != null && s.web.getParent() == ov) ov.removeView(s.web);
@@ -2460,6 +2565,11 @@ public class BrowserPlugin extends Plugin {
         }
         try {
             if (s.web != null) s.web.setLayerType(View.LAYER_TYPE_SOFTWARE, null); // hidden again: drawn for captures
+        } catch (Exception ignored) {
+        }
+        try {
+            focusPage(s.web, true);
+            if (had && before != null && before.isAttachedToWindow()) before.requestFocus();
         } catch (Exception ignored) {
         }
         if (s.rest != null) s.rest.used(); // what you did there may still be going on

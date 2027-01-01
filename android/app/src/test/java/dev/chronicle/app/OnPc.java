@@ -46,7 +46,7 @@ final class OnPc {
             Map<String, Object> m = saved.computeIfAbsent(name, k -> new ConcurrentHashMap<>());
             return (SharedPreferences) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] { SharedPreferences.class }, (p, how, a) -> {
                 switch (how.getName()) {
-                    case "getString": return m.getOrDefault((String) a[0], a[1]);
+                    case "getString": case "getLong": return m.getOrDefault((String) a[0], a[1]);
                     case "contains": return m.containsKey((String) a[0]);
                     case "getAll": return new HashMap<>(m);
                     case "edit": return editor(m);
@@ -59,7 +59,7 @@ final class OnPc {
             Map<String, Object> next = new HashMap<>();
             return (SharedPreferences.Editor) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] { SharedPreferences.Editor.class }, (p, how, a) -> {
                 switch (how.getName()) {
-                    case "putString": next.put((String) a[0], a[1]); return p;
+                    case "putString": case "putLong": next.put((String) a[0], a[1]); return p;
                     case "remove": next.put((String) a[0], null); return p;
                     case "commit":
                     case "apply":

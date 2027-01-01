@@ -184,6 +184,25 @@ the decisions point there). You do not need to go through it.
 
 (8k: tried on a phone (Snapdragon 8 Elite), chronicle-523431, and a Windows PC with pc-files.py 15.)
 
+(8m: tried on a phone (Snapdragon 8 Elite), chronicle-526070.)
+
+8m. Round 11, the last part (decision 772), chronicle-526070; about 5 minutes in all.
+   1. Install it over the app you have. Let an agent open a web page with a form and fill in fields low on the page, while your keyboard is open and you type.
+      Each field gets the right text, nothing else is pressed, and every letter is in your message. Before, it hit the field above or below.
+   2. Keep the keyboard open and ask the agent for a screenshot of that page: its top is at the top of the picture, and nothing is shifted or missing.
+   3. Let the agent hand you a page (a sign-in), and tap a field low on it: the keyboard opens, and the field is above it, not behind it.
+
+(8l: tried on a phone (Snapdragon 8 Elite), chronicle-525766.)
+
+8l. Round 11 (decisions 769–771), chronicle-525766; each under 3 minutes.
+   1. Install it over the app you have. Your chats are there, and every API key is still in Settings and answers (771).
+   2. Change an API key: put one wrong letter at its end and save. Close the app fully (swipe it away), open it again: a chat with that provider says the key
+      is wrong, so the changed one is in use. Put the right key back, close fully, open again: the chat answers. (771)
+   3. Write something long in a chat while an agent there fills in a form on a web page with the browser tool. The keyboard stays as it is, and every letter is
+      in your message. Then the same with the keyboard closed: it does not open by itself (769).
+   4. Let the agent open a page with a sign-in and hand it to you: tap a field, the keyboard opens and types into the page. Done: the keyboard closes (769).
+   5. Ask an agent for a small web page, and to look at it with the page preview: its picture is in the chat (770; the second way itself cannot be forced).
+
 8k. Round 10 (decisions 761–768), chronicle-523431; each under 3 minutes. Check 4 is the same as 8h.5.
    1. Install it over the app you have. Settings › Connections and your providers: every API key is still there, and a chat with a paid model answers. Swipe
       the app away, open it, look once more (767).

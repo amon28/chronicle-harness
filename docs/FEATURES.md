@@ -2,7 +2,7 @@
 
 Chronicle is an Android app (Capacitor + vanilla JS) for **chat, roleplay and AI agents**. It is built around an OpenCode Go subscription and also works with any OpenAI-compatible endpoint. Everything runs on the phone; data is stored on the device (IndexedDB, with keys in the Android Keystore).
 
-This file lists what exists (30 December 2026). [`CHANGELOG.md`](../CHANGELOG.md) says what each version brought. The last section lists known limits, what was only tested on a computer, and things that are not built.
+This file lists what exists (1 January 2027). [`CHANGELOG.md`](../CHANGELOG.md) says what each version brought. The last section lists known limits, what was only tested on a computer, and things that are not built.
 
 ---
 
@@ -197,7 +197,7 @@ This file lists what exists (30 December 2026). [`CHANGELOG.md`](../CHANGELOG.md
 - `web_search`: Bing, Brave, Google and DuckDuckGo merged, with Exa as a fallback. Mods can add search sources.
 - `fetch_url`.
 - `screenshot_page`.
-- `browser`: a hidden WebView driven like Playwright, one per chat.
+- `browser`: a hidden WebView driven like Playwright, one per chat. It leaves your keyboard and what you type alone. A tap that would land on something else than was meant is stopped, and the model is told what it would have hit (not inside a frame of another site).
   - Selectors (css, text=, role=, label=, xpath), real taps with user activation, hover, type, press, drag, wait_for, get, query_all, eval.
   - Console, network, dialogs, storage, cookies, downloads, PDF export, frames and shadow DOM.
   - A full read of virtualised pages, and steps (several actions in one call).
@@ -335,5 +335,5 @@ This file lists what exists (30 December 2026). [`CHANGELOG.md`](../CHANGELOG.md
 - **Scheduled tasks and proactive messages** need the app: Android wakes it (AlarmManager), but if Android has closed it, a notification asks you to open it. There is no server.
 - **App lock and locked chats** are a lock on the app's door, not encryption: the files are stored as before, backups hold them readable, and the assistant's Linux tools could read a locked chat's files. A browser has no prompt, so there locked chats simply open.
 - **Only tested on a computer so far**, with stand-ins for the phone: the Voice Studio and its ElevenLabs tools; chats coming back from the second copy after a real loss; the warning about a full phone; a phone that is really full; the key store failing; a text model that stays loaded; long jobs with the screen off; a watch with the screen off; Restore › Replace with a real backup; TalkBack on the app's small notes; USB tethering and two phones on the cable; updating `pc-files.py` on a Mac or on Linux.
-- **Tried on one phone only** (Snapdragon 8 Elite) and Windows computers: the USB cable, internet over the cable with its tile and limit, big files to the computer, backups on a computer, “Check a backup”, updating `pc-files.py`, outfits, how often pictures come, Faster Linux, daily tasks after a change of time zone.
+- **Tried on one phone only** (Snapdragon 8 Elite) and Windows computers: the USB cable, internet over the cable with its tile and limit, big files to the computer, backups on a computer, “Check a backup”, updating `pc-files.py`, outfits, how often pictures come, an agent in the browser while you type, Faster Linux, daily tasks after a change of time zone.
 - **Testing in general:** many native parts (browser, shell, widget, folder sync) are only checked with stand-ins and a device self-test, not continuously on real phones.

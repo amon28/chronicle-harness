@@ -31,6 +31,8 @@ public class SecureStorePlugin extends Plugin {
     private static final String PREFS = "ocm_secure";
     /** After a name: what was there and could not be read, a text a line, the newest first. */
     private static final String KEPT = ":kept";
+    /** The last number the page gave a key (decision 771), as it is: it must be there when the texts cannot be read. */
+    private static final String LAST = "last";
     /** Which key is used for saving, when it is not the first one. */
     private static final String NOW = "key";
 
@@ -67,7 +69,9 @@ public class SecureStorePlugin extends Plugin {
         return getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
-    /** { value } – and { kept }: what an earlier start could not read, and can be read now. The page puts it together, and saves with `merged`. */
+    /**
+     * { value } – and { kept }: what an earlier start could not read, and can be read now. The page puts it together, and saves with `merged`.
+     */
     @PluginMethod
     public void get(PluginCall call) {
         String name = call.getString("name", "secrets");
@@ -100,6 +104,13 @@ public class SecureStorePlugin extends Plugin {
             // e.g. restored from a cloud backup on a new phone: the keystore key isn't there any more
             call.reject("Could not decrypt the saved keys: " + e.getMessage(), "DECRYPT_FAILED");
         }
+    }
+
+    @PluginMethod
+    public void last(PluginCall call) {
+        JSObject r = new JSObject();
+        r.put("n", prefs().getLong(LAST, 0));
+        call.resolve(r);
     }
 
     /** Of the kept texts, those the page did not get. */
@@ -138,6 +149,7 @@ public class SecureStorePlugin extends Plugin {
     public void set(PluginCall call) {
         String name = call.getString("name", "secrets");
         String value = call.getString("value");
+        long last = Math.max(call.getData().optLong("n"), prefs().getLong(LAST, 0));
         try {
             SharedPreferences.Editor next = prefs().edit();
             if (value == null) {
@@ -155,7 +167,7 @@ public class SecureStorePlugin extends Plugin {
                         if (k == null && !prefs().getAll().isEmpty()) { // something was encrypted with one
                             if (n < 3) throw new Exception("their key is not in Android's key store");
                             // gone (a new phone), or still only away: the new one gets a name of its own, so the old one can come back
-                            next.putString(NOW, at = ALIAS + "_" + System.currentTimeMillis());
+                            next.putString(NOW, at = ALIAS + "_" + java.util.UUID.randomUUID()); // (the time is no name: the clock may be set back, 771)
                         }
                         if (k == null) k = make(at);
                         c = Cipher.getInstance("AES/GCM/NoPadding");
@@ -175,11 +187,13 @@ public class SecureStorePlugin extends Plugin {
                     if (!left.isEmpty()) next.putString(name + KEPT, left);
                     else next.remove(name + KEPT);
                 }
+                if (last > 0) next.putLong(LAST, last);
                 if (!next.putString(name, out).commit()) throw new Exception("write failed");
                 known.add(name);
             }
             call.resolve();
         } catch (Exception e) {
+            if (last > 0) prefs().edit().putLong(LAST, last).commit(); // (the page keeps them with its settings, numbers too)
             call.reject("Could not save the keys securely: " + e.getMessage(), "ENCRYPT_FAILED");
         }
     }

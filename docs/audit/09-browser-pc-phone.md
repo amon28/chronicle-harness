@@ -44,7 +44,7 @@ Files: src/browsercontrol.js, src/pagescript.js, src/previewpage.js, src/tools.j
 | `share-sheet`: `share-preview`, `share-actions`, `share-here` | shared from another app | What came; what to do with it (read / summarize / translate / just open…); into the open chat instead of a new one (not in my list of sheets, looked at only) |
 | `grants-btn` 🔓 and "Take back" | chat | What was allowed in this chat |
 | `browser` open, read, back, forward, reload, close, tabs, viewport | tool | Opens a page in a hidden browser of this chat (cookies are shared by all chats) and gives it back as text with numbered elements |
-| `browser` click, dblclick, right_click, hover, focus, check, uncheck, select, press, keyboard_type, type, mouse, drag, scroll, scroll_into_view, dispatch_event | tool | Acts on the page. `type` with `secret` types a saved password only on its own site |
+| `browser` click, dblclick, right_click, hover, focus, check, uncheck, select, press, keyboard_type, type, mouse, drag, scroll, scroll_into_view, dispatch_event | tool | Acts on the page. `type` with `secret` types a saved password only on its own site. A hidden page leaves your keyboard and the focus alone, and opens no list, date or colour window (769) |
 | `browser` upload, download | tool | A chat file into a page; a file into /workspace |
 | `browser` wait_for, get, query_all, content, eval, console, network, screenshot, pdf | tool | Waits, looks, runs a script, takes pictures |
 | `browser` dialog, block, storage, cookies, route, http_auth, state | tool | Page dialogs, blocking, storage, cookies, made-up answers, HTTP sign-in, save/load a sign-in as a file (asked every time) |

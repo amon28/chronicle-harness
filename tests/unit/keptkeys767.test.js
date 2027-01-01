@@ -9,7 +9,7 @@ vi.mock('@capacitor/core', async (orig) => {
   const never = new Promise(() => {});
   // (a page that is gone calls nothing any more; H.cut: Android closes the app right before this call)
   const from = (page, fn) => async (a) => (page !== H.page || (H.cut?.(a) && ++H.page) ? never : fn(a));
-  return { ...real, Capacitor: { ...real.Capacitor, isNativePlatform: () => true, getPlatform: () => 'web', isPluginAvailable: () => false }, registerPlugin: (n) => (n === 'SecureStore' ? { get: from(H.page, secureStore(H.box).get), set: from(H.page, secureStore(H.box).set) } : new Proxy({}, { get: () => async () => ({}) })) };
+  return { ...real, Capacitor: { ...real.Capacitor, isNativePlatform: () => true, getPlatform: () => 'web', isPluginAvailable: () => false }, registerPlugin: (n) => (n === 'SecureStore' ? { get: from(H.page, secureStore(H.box).get), last: secureStore(H.box).last, set: from(H.page, secureStore(H.box).set) } : new Proxy({}, { get: () => async () => ({}) })) };
 });
 const m = new Map();
 let S, proto, was;
@@ -154,4 +154,156 @@ it('a restore that did not fit, while older keys wait to be put together', async
   H.full = 0;
   H.hidden = false;
   expect(all(await start())).toEqual(['top', 'typed', ['key-a', 'key-b']]);
+});
+
+// Decision 771. Three texts of the same keys, and the one in the middle cannot be read for longest: its key is newer than the oldest one's.
+const begin = async () => {
+  newProcess(H.box);
+  return start();
+};
+const type = async (what) => {
+  const s = await begin();
+  await S.saveSettings({ ...s, ...what });
+};
+const three = async () => {
+  away(true);
+  let s = await start();
+  await S.saveSettings({ ...s, apiKey: 'second' }); // typed anew at a start that could not read 'top'
+  away(true, H.box.file.get('secrets').by);
+  s = await start();
+  await S.saveSettings({ ...s, elevenKey: 'voice' }); // …and that one cannot be read at this start
+  s = await start(); // 'top' can be read again, 'second' not yet
+  expect([s.apiKey, s.elevenKey]).toEqual(['top', 'voice']);
+  await S.saveSettings({ ...s, language: 'en' });
+  return S.loadSettings();
+};
+const inPeace = async () => {
+  away(false);
+  await start();
+  await vi.waitFor(() => expect(kept()).toEqual([]));
+  const s = await start();
+  return s;
+};
+
+it('an older key is not put over a newer one that could not be read yet', async () => {
+  await three();
+  const n = H.box.sets.length;
+  await start(); // the same again: nothing new to save, and nothing forgotten
+  await S.saveSettings(S.loadSettings());
+  expect(H.box.sets.length).toBe(n);
+  const s = await inPeace();
+  expect([s.apiKey, s.elevenKey, s.providers.map((p) => p.apiKey)]).toEqual(['second', 'voice', ['key-a', 'key-b']]);
+});
+
+it('…but one you type over it counts, and one you restore, also when it is the same', async () => {
+  let s = await three();
+  await S.saveSettings({ ...s, apiKey: 'third' });
+  expect((await inPeace()).apiKey).toBe('third');
+  H.box = keyBox();
+  await start();
+  await S.saveSettings({ apiKey: 'top', providers: [], mcpServers: [] });
+  s = await three();
+  await S.saveRestoredSettings({ ...s, apiKey: 'top' }, 'replace');
+  expect((await inPeace()).apiKey).toBe('top');
+});
+
+it('a restore that did not fit, and a save the key store refused, leave it so', async () => {
+  await three();
+  H.full = 1;
+  await expect(S.saveRestoredSettings({ apiKey: 'other', providers: [] }, 'replace')).rejects.toThrow('quota');
+  H.full = 0;
+  expect((await inPeace()).apiKey).toBe('second');
+  H.box = keyBox();
+  await start();
+  await S.saveSettings({ apiKey: 'top', providers: [], mcpServers: [] });
+  const s = await three();
+  H.box.can = (by, how) => (how === 'set' ? 'throws' : 'ok');
+  await S.saveSettings({ ...s, elevenKey: 'other voice' });
+  await S.saveSettings({ ...S.loadSettings(), language: 'de' }); // (every save of that page says it)
+  expect(S.secureStorageActive()).toBe(false); // (the keys are with the settings now)
+  away(true);
+  expect(await start()).not.toHaveProperty('keysAt');
+  await S.saveSettings(S.loadSettings());
+  const now = await inPeace();
+  expect([now.apiKey, now.elevenKey]).toEqual(['second', 'other voice']);
+});
+
+it('the clock has no part in it: a key typed while it is years behind stays', async () => {
+  away(true);
+  const s = await start();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2020, 0, 1));
+  await S.saveSettings({ ...s, apiKey: 'second', providers: [{ ...s.providers[0], apiKey: 'new-a' }, s.providers[1]] });
+  clock.mockRestore();
+  const now = await inPeace();
+  expect([now.apiKey, now.providers.map((p) => p.apiKey)]).toEqual(['second', ['new-a', 'key-b']]);
+});
+
+it('a key typed beside settings that could not be read, then two starts without the key store', async () => {
+  await S.saveSettings({ ...S.loadSettings(), apiKey: '', elevenKey: '' });
+  await S.saveSettings({ ...S.loadSettings(), apiKey: 'top' });
+  H.hidden = true;
+  let s = await start();
+  await S.saveSettings({ ...s, apiKey: 'two' });
+  H.hidden = false;
+  H.box.can = () => (H.box.known.has('secrets:new') && !H.box.known.has('secrets') ? 'none' : 'ok');
+  s = await start();
+  expect(s.apiKey).toBe('two');
+  await S.saveSettings(s);
+  away(true);
+  s = await start();
+  await S.saveSettings(s);
+  expect((await inPeace()).apiKey).toBe('two');
+});
+
+it('…and when all can be read at the start after a refused save', async () => {
+  const s = await three();
+  H.box.can = (by, how) => (how === 'set' ? 'throws' : 'ok');
+  await S.saveSettings({ ...s, elevenKey: 'other voice' });
+  const now = await inPeace();
+  expect([now.apiKey, now.elevenKey]).toEqual(['second', 'other voice']);
+});
+
+it('an older key that waited in a newer text does not come back over a newer one', async () => {
+  const by = () => H.box.file.get('secrets').by;
+  const gone = (...list) => (H.box.can = (a) => (list.includes(a) ? 'none' : 'ok'));
+  const zero = by();
+  gone(zero);
+  await type({ apiKey: 'newer' });
+  const one = by();
+  gone(zero, one);
+  await type({ elevenKey: 'a' });
+  gone(one);
+  expect((await begin()).apiKey).toBe('top');
+  await S.saveSettings({ ...S.loadSettings(), language: 'de' });
+  const mid = by();
+  gone(mid);
+  await type({ elevenKey: 'b' });
+  expect((await begin()).apiKey).toBe('newer');
+  await S.saveSettings({ ...S.loadSettings(), language: 'en' });
+  const s = await inPeace();
+  expect([s.apiKey, s.elevenKey]).toEqual(['newer', 'b']);
+});
+
+it('what you restore counts, also when a save was still under way', async () => {
+  const s = await three();
+  const saving = S.saveSettings({ ...s, elevenKey: 'c' });
+  await S.saveRestoredSettings({ ...s, apiKey: 'top' }, 'replace');
+  await saving;
+  expect((await inPeace()).apiKey).toBe('top');
+});
+
+it('keys from before there were numbers: nothing is written at a quiet start, and the later text counts', async () => {
+  const old = () => {
+    const f = H.box.file.get('secrets');
+    const { at: _, ...sec } = JSON.parse(f.text);
+    f.text = JSON.stringify(sec);
+    H.box.last = 0;
+  };
+  old();
+  const n = H.box.sets.length;
+  await start();
+  await S.saveSettings({ ...S.loadSettings(), language: 'de' });
+  expect(H.box.sets.length).toBe(n);
+  await three(); // ('top' is from before)
+  expect((await inPeace()).apiKey).toBe('second');
 });

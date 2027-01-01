@@ -24,6 +24,8 @@ You don't need Claude at all: any OpenAI-compatible provider works, and the app 
 
 ## What's new
 
+**1 January 2027:** an agent that uses the browser leaves your keyboard alone, and its taps land in the right place while you type.
+
 **30 December 2026:** a second copy of your chats that comes back by itself, a warning before the phone is too full, the Voice Studio, outfits in roleplay, your computer on the USB cable, and backups on your computer. [`CHANGELOG.md`](CHANGELOG.md) has this and every earlier version in plain words.
 
 ## What it does

@@ -601,11 +601,56 @@ export function mergeSecrets(s, sec) {
   for (const k of s.agentKeys || []) if (!k.value && sec.agentKeys?.[k.id]) k.value = sec.agentKeys[k.id];
   return s;
 }
-/** What an earlier start could not read (decision 767) fills what is missing now: a key you typed since then counts. */
-function withKept(now, old) {
-  const all = { ...old, ...now };
-  for (const [k, v] of Object.entries(old)) if (v && typeof v === 'object') all[k] = { ...v, ...now?.[k] };
+/** Every key in these secrets: [where it is, its value]. */
+const eachKey = ({ at: _, ...sec }) => Object.entries(sec).flatMap(([k, v]) => (v && typeof v === 'object' ? Object.entries(v).map(([id, x]) => [`${k}/${id}`, x]) : v ? [[k, v]] : []));
+/**
+ * Two texts of keys as one: what is missing now is filled in, and of two for the same place the one typed later counts:
+ * each has a number (`at`, decision 771), higher than any before it. One without (from before 771): the one now counts.
+ */
+function withOlder(now, old) {
+  const all = { ...now, at: { ...now.at } };
+  const mine = new Set(eachKey(now).map(([where]) => where));
+  for (const [where, v] of eachKey(old)) {
+    const n = old.at?.[where];
+    if (mine.has(where) && !(n > now.at?.[where])) continue;
+    const [k, ...id] = where.split('/');
+    if (id.length) all[k] = { ...all[k], [id.join('/')]: v };
+    else all[k] = v;
+    all.at[where] = n;
+  }
   return all;
+}
+let numbers = new Map(); // of the keys this page read or saved: [where, value] → its number (undefined: from before there were any)
+let highest = 0; // the last number given. The plugin has it too, beside the texts: it can be read when they cannot
+const sameKey = (where, v) => JSON.stringify([where, v]);
+const noteNumbers = (sec) => {
+  for (const [where, v] of eachKey(sec)) {
+    numbers.set(sameKey(where, v), sec.at?.[where]);
+    highest = Math.max(highest, sec.at?.[where] || 0);
+  }
+};
+/** The numbers of the keys to be saved: one that was not there at the last save gets the next. → { at (null: none has one), done } */
+function numbered(secrets) {
+  const was = numbers;
+  const next = new Map();
+  const at = {};
+  let last = highest;
+  for (const [where, v] of eachKey(secrets)) {
+    const id = sameKey(where, v);
+    const n = was.has(id) ? was.get(id) : (last = highest + 1);
+    next.set(id, n);
+    if (n !== undefined) at[where] = n;
+  }
+  highest = last;
+  return { at: Object.keys(at).length ? at : null, done: () => numbers === was && (numbers = next) }; // (not when a restore began meanwhile: its keys are all new)
+}
+/** The settings with their keys. Those the key store had refused are in the settings as they are, with their numbers (`keysAt`). */
+function withSecrets({ keysAt, ...s }, sec) {
+  if (!keysAt) return mergeSecrets(s, sec);
+  const { secrets, clean } = splitSecrets(s);
+  const all = withOlder({ ...secrets, at: keysAt }, sec || {});
+  noteNumbers(all);
+  return mergeSecrets(clean, all);
 }
 const regained = new Set(); // under these names there were such ones: until they are saved together
 const secretsAt = () => (beside ? 'secrets:new' : 'secrets');
@@ -613,17 +658,20 @@ async function readSecrets() {
   if (!secureOk) return null;
   try {
     const name = secretsAt();
+    highest = Math.max(highest, (await Promise.resolve(SecureStore.last?.()).catch(() => null))?.n || 0);
     regained.delete(name);
     secretsJson = null; // (not those of the other name: the same ones were then not saved under this one)
     const r = await SecureStore.get({ name });
     secretsJson = r?.value ?? null;
     if (!r?.value) return null;
     let all = JSON.parse(r.value);
-    for (const old of r.kept || []) all = withKept(all, JSON.parse(old));
+    for (const old of r.kept || []) all = withOlder(all, JSON.parse(old));
+    if (r.kept?.length) for (const [where] of eachKey(all)) if (where in all.at) all.at[where] ??= 0; // (a filling from before 771: any with a number is newer)
     if (r.kept?.length) {
       regained.add(name);
       secretsJson = null;
     }
+    if (!beside) noteNumbers(all); // (those typed beside yours have none: yours count. The ones that are taken over get theirs then)
     return all;
   } catch (e) {
     if (/DECRYPT/i.test(e?.code || e?.message || '')) setTimeout(() => onSecretsLost?.(e), 0);
@@ -782,7 +830,7 @@ export async function initSettings(onBack) {
   const typed = await readBeside();
   if (left && s) {
     beside = false;
-    [s, back] = [mergeSecrets(s, await readSecrets()), true];
+    [s, back] = [withSecrets(s, await readSecrets()), true];
     s = mergeSecrets(withAdded(s, left, TOP_SECRETS), typed); // (what was added may be in s already, and its key not: could not be read then, and closed before all was saved, 767)
   } else if (left) [s, made, beside, secretsJson] = [left.s, left.made, hidden, hidden ? secretsJson : null];
   if (!s) {
@@ -803,7 +851,7 @@ export async function initSettings(onBack) {
     }
   }
   settingsCache = { ...defaults, ...(s || {}) };
-  if (!left) mergeSecrets(settingsCache, await readSecrets());
+  if (!left) settingsCache = withSecrets(settingsCache, await readSecrets());
   setOwnKeys(splitSecrets(settingsCache).secrets);
   // a local MCP server's bridge secret lives with the keys: if they were lost (decision 273), it gets a new one rather
   // than none – a bridge started with an empty secret would answer anything on the phone
@@ -866,19 +914,28 @@ export function saveSettings(s) {
       }
       try {
         let toStore = snap;
-        if (secureOk) {
+        const plain = () => {
+          const { at, done } = beside ? {} : numbered(splitSecrets(snap).secrets);
+          done?.();
+          return at ? { ...snap, keysAt: at } : snap;
+        };
+        if (SecureStore && !secureOk) toStore = plain();
+        else if (secureOk) {
           const { secrets, clean } = splitSecrets(snap);
-          const json = JSON.stringify(secrets);
+          const { at, done } = beside ? {} : numbered(secrets);
+          const json = JSON.stringify(at ? { ...secrets, at } : secrets);
           try {
             if (json !== secretsJson) {
               const name = secretsAt();
-              await SecureStore.set({ name, value: json, ...(regained.has(name) && { merged: true }) });
+              await SecureStore.set({ name, value: json, n: highest, ...(regained.has(name) && { merged: true }) });
               regained.delete(name);
               secretsJson = json;
             }
+            done?.();
             toStore = clean;
           } catch {
             secureOk = false; // couldn't encrypt → keep the keys with the settings rather than lose them
+            toStore = plain();
           }
         }
         if (beside) await putPlain((v) => kvPut(BESIDE, v, false, FEW), (left = { s: toStore, made: made || [] }));
@@ -916,6 +973,8 @@ export async function saveRestoredSettings(s, mode) {
   if (apart) regained.clear(); // (what is put back below is only the newer of them)
   const keys = apart && secureOk ? await SecureStore.get({ name: 'secrets' }).catch(() => null) : null;
   const secure = secureOk;
+  const old = numbers;
+  if (mode !== 'merge') numbers = new Map(); // (the backup's are the latest, also one that is the same as before)
   const again = restored; // the backup's are there from the first try
   const write = (x) => {
     restored = false;
@@ -926,6 +985,7 @@ export async function saveRestoredSettings(s, mode) {
   await write(s);
   if (!saveError || again) return;
   const e = saveError;
+  numbers = old;
   if (secure) [secureOk, secretsJson] = [true, null]; // tried again, else the keys would be the backup's or in the database
   if (before) await write(before); // the keys are written apart, and may be the backup's by now
   else if (keys?.value) await SecureStore.set({ name: 'secrets', value: keys.value }).catch(() => {});

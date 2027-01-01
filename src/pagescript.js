@@ -28,9 +28,14 @@ var D=document;
 function frameDocs(){var o=[];[].forEach.call(document.querySelectorAll('iframe,frame'),function(f){try{var d=f.contentDocument;if(d&&d.body&&f.getBoundingClientRect().width>2)o.push(d)}catch(e){}});return o;}
 /** Open shadow roots under a document or root (web components), nested ones too. */
 function shadowRoots(root){var o=[],all=root.querySelectorAll('*'),n=Math.min(all.length,8000);for(var i=0;i<n;i++){var sr=all[i].shadowRoot;if(sr){o.push(sr);o=o.concat(shadowRoots(sr));}}return o;}
+/** A frame's inside on the window it stands in: its corner (border and padding count), and how much it is drawn larger or smaller. */
+function frameAt(f){var r=f.getBoundingClientRect(),s=(f.ownerDocument.defaultView||window).getComputedStyle(f),kx=r.width/f.offsetWidth||1,ky=r.height/f.offsetHeight||1;return {x:r.left+kx*(f.clientLeft+(parseFloat(s.paddingLeft)||0)),y:r.top+ky*(f.clientTop+(parseFloat(s.paddingTop)||0)),kx:kx,ky:ky};}
+/** A point of a frame's window in the page's own window (frames in frames too). */
+function outOf(w,x,y){for(var i=0;w!==window&&i<20;i++){var f=null;try{f=w.frameElement;}catch(e){}if(!f)break;var b=frameAt(f);x=b.x+b.kx*x;y=b.y+b.ky*y;w=f.ownerDocument.defaultView;}return [x,y];}
+/** What is at a point of the page's window: the innermost, through web components and frames of the same site. */
+function deepAt(x,y){var d=document,e=d.elementFromPoint(x,y);for(var i=0;e&&i<40;i++){var n=null;if(e.shadowRoot)n=e.shadowRoot.elementFromPoint(x,y);else if(/^I?FRAME$/i.test(e.tagName)){var c=null;try{c=e.contentDocument;}catch(z){}if(c){var b=frameAt(e);x=(x-b.x)/b.kx;y=(y-b.y)/b.ky;n=c.elementFromPoint(x,y);}}if(!n||n===e)break;e=n;}return e;}
 /** Where an element is in the main view (a frame's element is offset by the frame's position). */
-function rectOf(e){var r=e.getBoundingClientRect(),d=e.ownerDocument,x=0,y=0;if(d!==document){var f=d.defaultView&&d.defaultView.frameElement;if(f){var fr=f.getBoundingClientRect();x=fr.left+f.clientLeft;y=fr.top+f.clientTop;}}
- return {left:r.left+x,top:r.top+y,right:r.right+x,bottom:r.bottom+y,width:r.width,height:r.height};}
+function rectOf(e){var r=e.getBoundingClientRect(),d=e.ownerDocument;if(d===document||!d.defaultView)return r;var a=outOf(d.defaultView,r.left,r.top),b=outOf(d.defaultView,r.right,r.bottom);return {left:a[0],top:a[1],right:b[0],bottom:b[1],width:b[0]-a[0],height:b[1]-a[1]};}
 var SEL='a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=option],[role=radio],[role=combobox],[role=slider],[role=treeitem],[role=searchbox],[role=textbox],[role=switch],[tabindex="0"],[onclick],[contenteditable=true]';
 function vis(e){var r=e.getBoundingClientRect();if(r.width<2||r.height<2)return false;var s=(e.ownerDocument.defaultView||window).getComputedStyle(e);return s.visibility!=='hidden'&&s.display!=='none'&&s.opacity!=='0';}
 function clean(t){return String(t||'').replace(/\\s+/g,' ').trim();}
@@ -197,12 +202,68 @@ if(!window.__ocmHooks){window.__ocmHooks=1;window.__ocmLog=window.__ocmLog||[];w
   var k;this.addEventListener('loadstart',function(){k=inS()});this.addEventListener('loadend',function(){inE(k);window.__ocmNet.push({t:Date.now(),m:m,u:uu.slice(0,200),s:self.status});if(window.__ocmNet.length>300)window.__ocmNet.shift();});return X.apply(this,[m,uu].concat([].slice.call(arguments,2)));};}
 /* where an element is for a real tap, and what would make the tap miss it: off screen, hidden, no size, or another
     element on top (named tag#id.class "text"); l/t/w/h is its box, so two looks a moment apart tell if it still moves */
-function whereOf(e){var W=e.ownerDocument.defaultView||window,fe=W!==window&&W.frameElement;
-  var r=rectOf(e),x=r.left+r.width/2,y=r.top+r.height/2,off=x<0||y<0||x>innerWidth||y>innerHeight,h=off?null:document.elementFromPoint(x,y);if(fe&&h===fe){var ir=e.getBoundingClientRect();h=e.ownerDocument.elementFromPoint(ir.left+ir.width/2,ir.top+ir.height/2);}
-  var rn=e.getRootNode&&e.getRootNode();if(!off&&rn&&rn.host&&rn.elementFromPoint){var sr2=e.getBoundingClientRect();h=rn.elementFromPoint(sr2.left+sr2.width/2,sr2.top+sr2.height/2)||h;}
+/* (a link broken over two lines has its middle beside it: then the middle of its largest part counts) */
+function whereOf(e){var W=e.ownerDocument.defaultView||window,r=rectOf(e);
+  function out(x,y){return x<0||y<0||x>innerWidth||y>innerHeight;}
+  var x=r.left+r.width/2,y=r.top+r.height/2,off=out(x,y),h=off?null:deepAt(x,y),cr=e.getClientRects();
+  if(cr.length>1&&!(h&&holds(e,h))){var b=[].slice.call(cr).sort(function(m,n){return n.width*n.height-m.width*m.height;})[0],c=outOf(W,b.left+b.width/2,b.top+b.height/2),h2=out(c[0],c[1])?null:deepAt(c[0],c[1]);if(h2&&holds(e,h2)){x=c[0];y=c[1];h=h2;off=false;}}
   var cs=W.getComputedStyle(e),hid=cs.display==='none'?'display:none':cs.visibility==='hidden'?'visibility:hidden':cs.opacity==='0'?'opacity:0':'';
-  var cov=h&&h!==e&&!e.contains(h)&&!h.contains(e)?nameOf(popupOf(h)||h):'';
-  return {x:x,y:y,vw:innerWidth,vh:innerHeight,l:Math.round(r.left),t:Math.round(r.top),w:Math.round(r.width),h:Math.round(r.height),zero:r.width<1||r.height<1,off:off,hidden:hid,covered:cov,self:nameOf(e)};}
+  var cov=h&&!holds(e,h)&&!holds(h,e)?nameOf(popupOf(h)||h):'';
+  return {x:x,y:y,vw:innerWidth,vh:innerHeight,l:Math.round(r.left),t:Math.round(r.top),w:Math.round(r.width),h:Math.round(r.height),zero:r.width<1||r.height<1,off:off,hidden:hid,covered:cov,self:nameOf(e),disabled:greyed(e),top:h};}
+/* is b in a, also through the edges of web components and frames? */
+function holds(a,b){for(var n=b;n;n=n.parentNode||n.host||(n.defaultView&&n.defaultView!==window&&n.defaultView.frameElement))if(n===a)return true;return false;}
+/* greyed out, also for the words in a button that is */
+function greyed(e){var c=e.closest?e.closest('button,input,select,textarea,fieldset,option')||e:e;return !!(c.matches&&c.matches(':disabled'));}
+/* what a click on it is for: the button, link or field it belongs to */
+function knobOf(e){for(var n=e;n;n=n.parentNode||n.host)if(n.nodeType===1&&n.matches(SEL+',label'))return n;return null;}
+/* every window of this page that can be looked into: its own, and frames of the same site, in web components and in each other too. blind: how many frames cannot */
+function windowsOf(){var o=[window],blind=0;for(var i=0;i<o.length&&i<60;i++){var d=o[i].document;[d].concat(shadowRoots(d)).forEach(function(r){[].forEach.call(r.querySelectorAll('iframe,frame'),function(f){var w=null;try{w=f.contentDocument&&f.contentWindow;}catch(x){}if(w)o.push(w);else if(f.getBoundingClientRect().width>1)blind++;});});}return {all:o,docs:o.map(function(w){return w.document;}),blind:blind};}
+/* is the frame it is in turned or slanted? Then its points cannot be worked out */
+function turned(w){for(var i=0;w!==window&&i<20;i++){var f=null;try{f=w.frameElement;}catch(e){}if(!f)return false;var v=f.ownerDocument.defaultView;for(var n=f;n&&n.nodeType===1;n=n.parentElement){var m=/^matrix3?d?[(]([^)]*)/.exec(v.getComputedStyle(n).transform||'');if(m){var q=m[1].split(',').map(Number);if(q.length>6||Math.abs(q[1])>0.001||Math.abs(q[2])>0.001)return true;}}w=v;}return false;}
+/* A real touch is on its way to the point x, y (e: what is meant there; none: whatever is there; top: what lies there now). What does it
+   reach? (decision 772) From SPOT on (start), until aimed; it lets go by itself after 3 s. A touch that arrives somewhere else, or on something
+   that has come over e, is kept from the page: nothing is pressed, and what it would have hit is named. Once it has begun in the right place,
+   nothing is held back any more but a click that goes to something beside it. live: it still waits for its touch. late: it had let go before one came. */
+/* a click by script; an svg has no click() */
+function press1(e){if(e.click)e.click();else fire(e,['click'],{});}
+/* where a real click on e would begin: what lies in its middle (a list is often listened to above its rows), but no button or link of its own inside it */
+function under(e){var t=whereOf(e).top,n=t&&t!==e&&holds(e,t)&&knobOf(t);return t&&t!==e&&holds(e,t)&&(!n||n===e||holds(n,e))?t:e;}
+function disarm(){var A=window.__ocmAim;if(A){A.live=false;if(A.off)A.off();}}
+function arm(e,x,y,top){disarm();
+  var W=windowsOf(),A={e:e,top:top,x:x,y:y,n0:(window.__ocmClip||{}).n||0,due:0,live:true,off:null,docs:W.docs},ws=W.all,knob=top&&knobOf(top);
+  function fresh(){A.clicked=A.trusted=A.active=A.seen=A.touched=A.stopped=A.late=false;A.name=A.on=A.aside='';A.at=null;A.evs=[];}
+  function its(o,pth){return !!e&&(pth.indexOf(e)>=0||holds(e,o));}
+  /* the field that the words' label belongs to */
+  function own(t,f){var l=t&&t.closest&&t.closest('label');return !!(l&&l.control&&l.control===f);}
+  /* the very thing that was meant: a few px beside the point are no miss then */
+  function same(o,pth){return its(o,pth)||o===top||(!!knob&&knobOf(o)===knob)||own(top||e,o)||own(o,top||e)||(!!(e||top)&&!(e||top).isConnected&&!!(o.closest&&o.closest((e||top).tagName)));}
+  /* a button, link or field of its own inside what was meant is not what was meant, unless it lies under the point */
+  function inner(o){var n=e&&!!top&&top.isConnected&&knobOf(o);return !!n&&n!==e&&n!==knob&&holds(e,n)&&!own(top,n)&&!own(n,top);}
+  /* a click that came away from its touch: is it still for what was touched? Stricter than same: what is held back wrongly gets one click from script */
+  var m=top||e,was=m?nameOf(m):'',mine=knob||(m&&knobOf(m));
+  function strange(o,pth){return inner(o)||!(pth.indexOf(m)>=0||(!!mine&&(o===mine||(/^(A|BUTTON|SELECT|SUMMARY)$/.test(mine.tagName)&&knobOf(o)===mine)))||own(m,o)||own(m,knobOf(o))||own(o,m)||(!m.isConnected&&o.tagName===m.tagName&&nameOf(o)===was));}
+  var g=function(ev){var w=ev.currentTarget,pth=ev.composedPath?ev.composedPath():[ev.target],o=pth[0],k=ev.type,c=ev.touches?(ev.touches[0]||ev.changedTouches[0]):ev;
+    if(!o||o.nodeType!==1)o=(w.document||document).documentElement;
+    if(!A.due||!ev.isTrusted)return;
+    /* (when it happened, not when a busy page got to it; each frame has a clock of its own) */
+    var age=ev.timeStamp+((w.performance.timeOrigin||0)-(performance.timeOrigin||0))-A.due;
+    if(age<-100)return;if(age>3000){A.late=true;A.off();return;}
+    var over=/over$/.test(k);if(!over)A.seen=true; /* (the pointer over a frame of another site is heard here, the touch in it is not) */
+    if(/^touch/.test(k))A.evs.push(ev);
+    var q=c?outOf(w,c.clientX,c.clientY):null,p=q&&[Math.round(q[0]),Math.round(q[1])],far=p?Math.max(Math.abs(p[0]-x),Math.abs(p[1]-y)):0;
+    var slant=far>3&&w!==window&&turned(w);if(slant)far=0;
+    /* a finger is wide: the touch was right, but Android gives its click to a button some px beside plain words. That one was not meant */
+    if(A.touched&&e&&(far>3||slant)&&/^(mouse(down|up|over)|pointerover|(dbl)?click)$/.test(k)&&strange(o,pth)){if(!over)A.aside=nameOf(o);ev.stopImmediatePropagation();ev.preventDefault();return;}
+    if(A.touched){if(k==='click'&&!A.clicked){A.trusted=true;A.active=!!(w.navigator.userActivation&&w.navigator.userActivation.isActive);if(e&&!its(o,pth))A.on=nameOf(o);else{A.clicked=true;A.on=e?'':nameOf(o);}}return;}
+    if(far<=3?!e||(same(o,pth)&&!inner(o))||(top&&pth.indexOf(top)>=0&&!holds(top,e)):far<=12&&same(o,pth)&&!inner(o)){if(/^(pointerdown|touchstart|mousedown)$/.test(k)){A.touched=true;A.name=nameOf(o);}return;}
+    if(!over){if(!A.stopped){A.on=nameOf(o);A.at=p;}A.stopped=true;}
+    ev.stopImmediatePropagation();ev.preventDefault();};
+  var ks=['pointerover','mouseover','pointerdown','touchstart','mousedown','pointerup','touchend','mouseup','click','dblclick','contextmenu'],op={capture:true,passive:false};
+  function all(how){ws.forEach(function(w){try{ks.forEach(function(k){w[how](k,g,op);});}catch(x){}});}
+  A.start=function(){fresh();if(!A.off){all('addEventListener');A.off=function(){A.off=null;A.due=0;all('removeEventListener');};}A.due=performance.now();};
+  /* your own finger came first: it is yours */
+  A.rest=function(){if(A.off)A.off();fresh();};
+  fresh();window.__ocmAim=A;}
 /* A saved password typed here (decision 602): the page's "show password" turned it into plain text, and the next picture
    or page list gave it to the model. The field – and any other with the same text – is a password field again before the
    page is shown, and its value is left out. shown: it stands in the page's own text, where it cannot be hidden. */
@@ -250,14 +311,13 @@ window.__ocmB={
   var o=Math.max(0,off|0),m=Math.max(50,Math.min(20000,max|0||6000)),text=(full=scrub(full)).slice(o,o+m),sc=scroller();
   var dl=window.__ocmDialogs||[],ds=window.__ocmDlgSeen||0;window.__ocmDlgSeen=dl.length;
   return JSON.stringify({overlay:ov?{what:ov.what,pct:ov.pct,frame:ov.frame,n:ovN}:null,downloads:(window.__ocmDownloads||[]).length,dialogs:dl.slice(ds).slice(-5),url:location.href,title:document.title,scrollY:Math.round(sc.scrollTop),pageHeight:sc.scrollHeight,viewHeight:sc.clientHeight,elements:out,moreElements:more+above+below,moreAbove:above,moreBelow:below,text:text,textFrom:o,textLen:full.length});},
- where:function(t){return JSON.stringify(whereOf(pick(t)));},
+ where:function(t,o){var e=pick(t),p=whereOf(e);if(o&&o.arm)arm(e,p.x,p.y,p.top);delete p.top;return JSON.stringify(p);},
  /* scroll it into view at once (a smooth-scrolling page moved it while it was tapped), arm the check that the next click
     reaches it, and say where it is (where) */
  aim:function(t,o){o=o||{};var e=pick(t),W=e.ownerDocument.defaultView||window;var fe=W!==window&&W.frameElement;
   if(o.scroll!==false){var ins={block:'center',inline:'center',behavior:'instant'};if(fe)fe.scrollIntoView(ins);e.scrollIntoView(ins);}
-  var A0=window.__ocmAim;if(A0&&A0.f)A0.W.removeEventListener('click',A0.f,true);
-  var A={e:e,clicked:false,trusted:false,active:false,n0:(window.__ocmClip||{}).n||0,W:W};var f=function(ev){var pth=ev.composedPath?ev.composedPath():[ev.target];if(pth.indexOf(e)<0&&!(ev.target===e||e.contains(ev.target)))return;W.removeEventListener('click',f,true);var a=window.__ocmAim;a.clicked=true;a.trusted=ev.isTrusted;a.active=!!(W.navigator.userActivation&&W.navigator.userActivation.isActive);};A.f=f;window.__ocmAim=A;W.addEventListener('click',f,true);
-  return JSON.stringify(whereOf(e));},
+  var p=whereOf(e);if(!o.look)arm(e,p.x,p.y,p.top);else disarm();delete p.top;
+  return JSON.stringify(p);},
  /* pdf: scroll one screen further (lazy pages load what comes into view) → where it is */
  stepDown:function(){var d=document.scrollingElement||document.documentElement,list=[scroller()],r=null;if(list[0]!==d)list.push(d);
   for(var k=0;k<list.length;k++){var sc=list[k],y0=sc.scrollTop;sc.style.setProperty('scroll-behavior','auto','important');d.style.setProperty('scroll-behavior','auto','important');
@@ -273,10 +333,22 @@ window.__ocmB={
   var st=document.createElement('style');st.id='__ocmPrint';st.textContent='@media print{html,body{height:auto!important;overflow:visible!important}}';document.head.appendChild(st);
   return JSON.stringify({inner:true,box:sc.tagName.toLowerCase()+(sc.id?'#'+sc.id:'')+(sc.className&&typeof sc.className==='string'?'.'+sc.className.trim().split(/ +/)[0]:''),height:sc.scrollHeight});},
  reclip:function(){(window.__ocmUnclip||[]).forEach(function(p){if(p[1]==null)p[0].removeAttribute('style');else p[0].setAttribute('style',p[1]);});window.__ocmUnclip=[];var st=document.getElementById('__ocmPrint');if(st)st.remove();return 'ok';},
- aimed:function(){var a=window.__ocmAim||{},C=window.__ocmClip||{};return JSON.stringify({hit:!!a.clicked,trusted:!!a.trusted,active:!!a.active,copied:(C.n||0)>(a.n0||0)?String(C.text).slice(0,300):null});},
- click:function(t,o){o=o||{};var e=pick(t);if(!o.right&&e.matches&&e.matches(':disabled'))throw new Error('That element is disabled (greyed out): a click does nothing until the page enables it – something it waits for is missing (a required field, a checkbox, a choice). Read the page for what.');e.scrollIntoView({block:'center'});var r=e.getBoundingClientRect(),pt={clientX:r.left+r.width/2,clientY:r.top+r.height/2,button:o.right?2:0};
+ /* keep: only look; else it is over. touched: the touch began on it. took: the page took the touch for itself, so no click follows.
+   on, at: what else it came to, and where. stopped: it was kept from that.
+   aside: what its click went to, a few px away, and was kept from. anew: what was touched is not on the page any more. seen: some touch reached this page at all */
+aimed:function(keep){var a=window.__ocmAim||{},C=window.__ocmClip||{};if(!keep)disarm();
+  var took=(a.evs||[]).some(function(v){return v.defaultPrevented}),fr=0;if(!a.seen){var n=windowsOf();fr=n.blind+n.docs.filter(function(d){return (a.docs||[]).indexOf(d)<0;}).length;}
+  return JSON.stringify({hit:!!a.clicked,trusted:!!a.trusted,active:!!a.active,copied:(C.n||0)>(a.n0||0)?String(C.text).slice(0,300):null,seen:!!a.seen,late:!!a.late,touched:!!a.touched,took:!!(a.touched&&took),name:a.name||'',on:a.on||'',at:a.at||null,stopped:!!a.stopped,aside:a.aside||'',anew:!!(a.touched&&a.e&&!a.e.isConnected),frames:fr});},
+/* the same for a point (mouse): what is there now */
+aimAt:function(x,y){disarm();var e=deepAt(x,y);if(!e)return JSON.stringify({none:true,w:innerWidth,h:innerHeight});arm(null,x,y,e);return JSON.stringify({name:nameOf(e),frame:/^I?FRAME$/.test(e.tagName)});},
+disarm:function(){disarm();return '1';},
+/* is the mouse over it? else what it is over */
+over:function(t){var e=pick(t),l=(e.ownerDocument||document).querySelectorAll(':hover'),o=l[l.length-1],p=whereOf(e);return JSON.stringify({over:e.matches(':hover')||!!(o&&p.top&&holds(p.top,e)&&holds(p.top,o)&&p.top.matches(':hover')),on:o?nameOf(o):''});},
+ /* the touch was right and its click was kept from something beside it: the very element that was touched gets it (from what lay under the finger upwards, as a real click), never one that has come in its place */
+ clickTouched:function(o){var a=window.__ocmAim||{},e=a.e,t=a.top;disarm();if(!e||!e.isConnected||greyed(e))return JSON.stringify({gone:true});if(!t||!t.isConnected||!holds(e,t))t=e;press1(t);if(o&&o.dbl){press1(t);fire(t,['dblclick'],{});}return JSON.stringify({done:true});},
+ click:function(t,o){o=o||{};var e=pick(t);disarm();if(!o.right&&greyed(e))throw new Error('That element is disabled (greyed out): a click does nothing until the page enables it – something it waits for is missing (a required field, a checkbox, a choice). Read the page for what.');e.scrollIntoView({block:'center'});var r=e.getBoundingClientRect(),pt={clientX:r.left+r.width/2,clientY:r.top+r.height/2,button:o.right?2:0};
   if(o.right){fire(e,['pointerdown','mousedown','pointerup','mouseup','contextmenu'],pt);return 'right-clicked';}
-  e.focus&&e.focus();if(o.dbl){e.click();e.click();fire(e,['dblclick'],pt);return 'double-clicked';}e.click();return 'clicked';},
+  e.focus&&e.focus();var u=under(e);if(o.dbl){press1(u);press1(u);fire(u,['dblclick'],pt);return 'double-clicked';}press1(u);return 'clicked';},
  hover:function(t){var e=pick(t);e.scrollIntoView({block:'center'});var r=e.getBoundingClientRect(),pt={clientX:r.left+r.width/2,clientY:r.top+r.height/2};fire(e,['pointerover','pointerenter','mouseover','mouseenter','pointermove','mousemove'],pt);return 'hovered';},
  upload:function(t,files){var e=t&&(t.id!=null||t.selector)?pick(t):null;
   if(!e||!(e.tagName==='INPUT'&&e.type==='file')){var inner=e&&(e.querySelector&&e.querySelector('input[type=file]')||e.control||(e.htmlFor&&D.getElementById(e.htmlFor)));
@@ -303,7 +375,7 @@ window.__ocmB={
  keyboardType:function(text){var e=document.activeElement||document.body;if(e.isContentEditable){document.execCommand('insertText',false,text);return 'typed';}
   if('value' in e){var v=String(e.value||''),a=e.selectionStart==null?v.length:e.selectionStart,b=e.selectionEnd==null?a:e.selectionEnd;setVal(e,v.slice(0,a)+text+v.slice(b));try{e.setSelectionRange(a+text.length,a+text.length);}catch(x){}return 'typed';}
   for(var i=0;i<text.length;i++)keyEv(e,text[i],{});return 'typed';},
- mouse:function(x,y,kind){var e=document.elementFromPoint(x,y);if(!e)throw new Error('Nothing at that point');var pt={clientX:x,clientY:y};
+ mouse:function(x,y,kind){var e=deepAt(x,y);if(!e)throw new Error('Nothing at that point');var W=e.ownerDocument.defaultView||window,c=outOf(W,0,0),c1=outOf(W,1,1),pt={clientX:(x-c[0])/(c1[0]-c[0]||1),clientY:(y-c[1])/(c1[1]-c[1]||1)};disarm();
   if(kind==='move')fire(e,['pointerover','mouseover','pointermove','mousemove'],pt);else if(kind==='down')fire(e,['pointerdown','mousedown'],pt);else if(kind==='up')fire(e,['pointerup','mouseup'],pt);else{fire(e,['pointerdown','mousedown','pointerup','mouseup'],pt);e.click();}return 'mouse '+kind;},
  drag:function(t,to){var a=pick(t),b=pick(to),ra=a.getBoundingClientRect(),rb=b.getBoundingClientRect(),dt=new DataTransfer(),pa={clientX:ra.left+ra.width/2,clientY:ra.top+ra.height/2},pb={clientX:rb.left+rb.width/2,clientY:rb.top+rb.height/2};
   fire(a,['pointerdown','mousedown'],pa);var d=function(el,ty,pt){el.dispatchEvent(new DragEvent(ty,Object.assign({bubbles:true,cancelable:true,dataTransfer:dt},pt)));};

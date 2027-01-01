@@ -45,6 +45,7 @@ test('aiming twice arms one click check, and the click on the element is seen', 
   await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width"><body><button id="b">B</button>`);
   await run(page, `window.__ocmB.aim(${T('#b')})`);
   await run(page, `window.__ocmB.aim(${T('#b')})`);
+  await page.evaluate('window.__ocmAim.start()'); // (the phone does this right before its touch, decision 772)
   await page.click('#b');
   const got = await run(page, 'window.__ocmB.aimed()');
   expect(got.hit).toBe(true);

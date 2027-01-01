@@ -42,7 +42,8 @@ public class SecureStoreTest {
         static final java.util.Set<String> gone = new java.util.HashSet<>();
 
         /** Those made later, by name. */
-        static final java.util.Map<String, SecretKey> more = new java.util.HashMap<>();
+        static final java.util.Map<String, SecretKey> more = new java.util.LinkedHashMap<>(); // (in the order they were made: a run goes the same way each time)
+        static int made;
 
         private static boolean there() {
             if (away <= 0) return key != null;
@@ -105,9 +106,9 @@ public class SecureStoreTest {
         app.remove();
     }
 
-    /** As Android does: a new key under a name there is takes that one's place. */
+    /** As Android does: a new key under a name there is takes that one's place, and what that one had encrypted stays unreadable. */
     private static SecretKey made(String alias) {
-        SecretKey k = new SecretKeySpec(java.util.Arrays.copyOf((alias + "0123456789abcdef").getBytes(), 16), "AES");
+        SecretKey k = new SecretKeySpec(java.util.Arrays.copyOf((++OneKey.made + " 0123456789abcdef").getBytes(), 16), "AES");
         if (alias.equals("ocm_secrets_v1")) OneKey.key = k;
         else OneKey.more.put(alias, k);
         return k;
@@ -373,6 +374,49 @@ public class SecureStoreTest {
         assertFalse(get().has("kept"));
     }
 
+    private long last() throws Exception {
+        OnPc.Call c = new OnPc.Call();
+        plugin.last(c);
+        return c.answer().getLong("n");
+    }
+
+    /** Decision 771: the page's last number is there when no key can be read or used, and never goes down. */
+    @Test
+    public void theLastNumberNeedsNoKey() throws Exception {
+        assertEquals(0, last());
+        call("name", "secrets", "value", "{}", "n", 3);
+        assertEquals(3, last());
+        call("name", "secrets:new", "value", "{}", "n", 2);
+        assertEquals(3, last());
+        OneKey.gone.add("ocm_secrets_v1");
+        assertEquals(3, last());
+        call("name", "secrets:new");
+        assertEquals(3, last());
+        OneKey.gone.clear();
+        plugin = process();
+        OneKey.broken = 99;
+        OnPc.Call c = new OnPc.Call("name", "secrets", "value", "{}", "n", 7);
+        plugin.set(c);
+        assertNotEquals("", c.error());
+        assertEquals("a save that was refused: the page keeps the keys, with their numbers", 7, last());
+    }
+
+    /** Decision 771: two keys made in the same moment (the clock was set back) are two keys. The second took the first one's name, and its place. */
+    @Test
+    public void everyNewKeyHasANameOfItsOwn() throws Exception {
+        set("{\"a\":1}");
+        for (int n = 2; n < 40; n++) {
+            OneKey.gone.add("ocm_secrets_v1");
+            OneKey.gone.addAll(OneKey.more.keySet());
+            get();
+            set("{\"a\":" + n + "}");
+            assertEquals(n - 1, OneKey.more.size());
+        }
+        OneKey.gone.clear();
+        assertEquals("{\"a\":39}", get().getString("value"));
+        assertEquals(38, get().getJSONArray("kept").length());
+    }
+
     /** By chance, a thousand times: starts and saves with the keys of the key store there or not. What was saved and not changed since is there when all can be read. */
     @Test
     public void nothingSavedIsEverLost() throws Exception {
@@ -398,7 +442,7 @@ public class SecureStoreTest {
                         org.json.JSONObject old = new org.json.JSONObject(got.getJSONArray("kept").getString(i));
                         for (java.util.Iterator<String> k = old.keys(); k.hasNext(); ) {
                             String name = k.next();
-                            if (!has.has(name)) has.put(name, old.get(name));
+                            if (old.getInt(name) > has.optInt(name)) has.put(name, old.get(name)); // the later one counts, as in src/store.js (771)
                         }
                     }
                 }
