@@ -2,7 +2,7 @@
 
 The newest version is at the top. Install it from the [latest release](https://github.com/amon28/chronicle-harness/releases/tag/latest): it goes over the version you have, and your chats stay. The build number is in Settings, under App updates. Some older versions have no number here, because it was not written down.
 
-## 1 January 2027
+## 1 January 2027 · build 526244
 
 **Fixed**
 - **The keyboard no longer opens by itself while an agent uses the browser.** What you are typing stays in your message, and no letter goes to the agent's page.
