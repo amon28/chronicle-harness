@@ -82,9 +82,11 @@ for (const [what, answer, said] of [
 
 // (the review of 764)
 const free = { id: 'zed-free', name: 'Zed Free', type: 'chat', cost: { text: { input: { price: 0 }, output: { price: 0 } } }, api: { 'chat-completions': true } };
+// the real site is kept out from the first page on: with a connection (as on GitHub) its list came then and was kept for the next start
+const sealed = { page: async ({ page }, use) => (await zen(page, () => false), await use(page)) };
 const zen = (page, up) => page.route('https://opencode.ai/zen/v1/models', (r) => (up() ? r.fulfill({ status: 200, headers: { 'access-control-allow-origin': '*' }, contentType: 'application/json', body: JSON.stringify({ data: [free] }) }) : r.abort()));
 test.describe('only the free models, without a connection', () => {
-  test.use({ appSettings: { apiKey: '', zenFreeMigrated: true, prefs: { zenFree: true } } });
+  test.use({ ...sealed, appSettings: { apiKey: '', zenFreeMigrated: true, prefs: { zenFree: true } } });
 
   test('the model list says so, and Try again gets them', async ({ app: page }) => {
     let up = false;
@@ -100,7 +102,7 @@ test.describe('only the free models, without a connection', () => {
   });
 });
 test.describe('the free models beside a key', () => {
-  test.use({ appSettings: { apiKey: 'good', zenFreeMigrated: true, prefs: { zenFree: true } } });
+  test.use({ ...sealed, appSettings: { apiKey: 'good', zenFreeMigrated: true, prefs: { zenFree: true } } });
 
   test('a free one that is picked stays picked when only their list does not come', async ({ app: page }) => {
     let up = true;
